@@ -9,6 +9,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using ObservableCollections;
+using Percolator.Application.Ports;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Simulator.Features.Nodes;
@@ -20,10 +21,12 @@ using R3;
 public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateService
 {
     private readonly ISimulatedNodeFactory _nodeFactory;
+    private readonly IPortReservationService? _portReservationService;
     private readonly ObservableList<ExchangeSummary> _exchanges = new();
     private readonly ObservableList<PersonaSummary> _personas = new();
     private readonly ReactiveProperty<SelectedNodeRef?> _selectedNode = new(null);
     private readonly ReactiveProperty<bool> _isBusy = new(false);
+    private int _busyCount;
 
     private readonly ConcurrentDictionary<SimulatedNodeId, ISimulatedRelayHost> _relayHosts = new();
     private readonly ConcurrentDictionary<SimulatedNodeId, ISimulatedPersonaHost> _personaHosts = new();
@@ -39,9 +42,22 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
     public ReadOnlyReactiveProperty<SelectedNodeRef?> SelectedNode => _selectedNode;
     public ReadOnlyReactiveProperty<bool> IsBusy => _isBusy;
 
-    internal SimulatorTopologyStateService(ISimulatedNodeFactory nodeFactory)
+    internal SimulatorTopologyStateService(
+        ISimulatedNodeFactory nodeFactory,
+        IPortReservationService? portReservationService = null)
     {
         _nodeFactory = nodeFactory ?? throw new ArgumentNullException(nameof(nodeFactory));
+        _portReservationService = portReservationService;
+    }
+
+    private void EnterBusy()
+    {
+        _isBusy.Value = Interlocked.Increment(ref _busyCount) > 0;
+    }
+
+    private void ExitBusy()
+    {
+        _isBusy.Value = Interlocked.Decrement(ref _busyCount) > 0;
     }
 
     public async Task<SimulatedNodeId> SpawnExchangeAsync(
@@ -50,10 +66,10 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
         RelayHostingPolicy? initialPolicy = null,
         CancellationToken ct = default)
     {
-        _isBusy.Value = true;
+        EnterBusy();
         try
         {
-            var host = await _nodeFactory.CreateRelayHostAsync(displayName, ct).ConfigureAwait(false);
+            var host = await _nodeFactory.CreateRelayHostAsync(displayName, preferredPort, ct).ConfigureAwait(false);
             if (initialPolicy != null)
             {
                 host.Policy = initialPolicy;
@@ -65,15 +81,23 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
             _relayHosts[nodeId] = host;
             _exchangeFacades[nodeId] = facade;
 
-            var summary = CreateExchangeSummary(host);
+            var summary = await CreateExchangeSummaryAsync(host, facade, ct).ConfigureAwait(false);
             lock (_lock)
             {
                 _exchanges.Add(summary);
             }
 
             // Bind reactive state tracking out of lock
-            var sub = host.IsOnline.Subscribe(_ => RefreshExchangeSummary(nodeId));
-            _nodeSubscriptions[nodeId] = sub;
+            var composite = new CompositeDisposable();
+            composite.Add(host.IsOnline.Subscribe(_ =>
+            {
+                Task.Run(async () => await RefreshExchangeSummaryAsync(nodeId).ConfigureAwait(false));
+            }));
+            composite.Add(facade.Events.Subscribe(_ =>
+            {
+                Task.Run(async () => await RefreshExchangeSummaryAsync(nodeId).ConfigureAwait(false));
+            }));
+            _nodeSubscriptions[nodeId] = composite;
 
             // Auto-select if first node
             if (_selectedNode.Value == null)
@@ -85,7 +109,7 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
         }
         finally
         {
-            _isBusy.Value = false;
+            ExitBusy();
         }
     }
 
@@ -94,7 +118,7 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
         RelayEndpoint? initialRelay = null,
         CancellationToken ct = default)
     {
-        _isBusy.Value = true;
+        EnterBusy();
         try
         {
             var host = await _nodeFactory.CreatePersonaHostAsync(displayName, ct).ConfigureAwait(false);
@@ -115,11 +139,16 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
                 _personas.Add(summary);
             }
 
-            var sub = host.IsListening.Subscribe(isListening =>
+            var composite = new CompositeDisposable();
+            composite.Add(host.IsListening.Subscribe(_ =>
             {
                 Task.Run(async () => await RefreshPersonaSummaryAsync(nodeId).ConfigureAwait(false));
-            });
-            _nodeSubscriptions[nodeId] = sub;
+            }));
+            composite.Add(facade.Events.Subscribe(_ =>
+            {
+                Task.Run(async () => await RefreshPersonaSummaryAsync(nodeId).ConfigureAwait(false));
+            }));
+            _nodeSubscriptions[nodeId] = composite;
 
             if (_selectedNode.Value == null)
             {
@@ -130,13 +159,13 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
         }
         finally
         {
-            _isBusy.Value = false;
+            ExitBusy();
         }
     }
 
     public async Task RemoveNodeAsync(SimulatedNodeId id, CancellationToken ct = default)
     {
-        _isBusy.Value = true;
+        EnterBusy();
         try
         {
             if (_nodeSubscriptions.TryRemove(id, out var sub))
@@ -177,7 +206,6 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
 
             if (wasSelected)
             {
-                // Fall back to first available node or null
                 SelectedNodeRef? nextSelection = null;
                 lock (_lock)
                 {
@@ -196,7 +224,7 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
         }
         finally
         {
-            _isBusy.Value = false;
+            ExitBusy();
         }
     }
 
@@ -207,7 +235,7 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
 
     public async Task ResetEnvironmentAsync(CancellationToken ct = default)
     {
-        _isBusy.Value = true;
+        EnterBusy();
         try
         {
             _selectedNode.Value = null;
@@ -218,15 +246,35 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
             }
             _nodeSubscriptions.Clear();
 
-            var personaDisposals = _personaHosts.Values.Select(p => p.DisposeAsync().AsTask()).ToList();
-            await Task.WhenAll(personaDisposals).ConfigureAwait(false);
+            foreach (var persona in _personaHosts.Values)
+            {
+                try
+                {
+                    await persona.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Continue tearing down remaining nodes
+                }
+            }
             _personaHosts.Clear();
             _personaFacades.Clear();
 
-            var relayDisposals = _relayHosts.Values.Select(r => r.DisposeAsync().AsTask()).ToList();
-            await Task.WhenAll(relayDisposals).ConfigureAwait(false);
+            foreach (var relay in _relayHosts.Values)
+            {
+                try
+                {
+                    await relay.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Continue tearing down remaining nodes
+                }
+            }
             _relayHosts.Clear();
             _exchangeFacades.Clear();
+
+            (_portReservationService as ISimulatedPortReservationService)?.Reset();
 
             lock (_lock)
             {
@@ -236,7 +284,7 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
         }
         finally
         {
-            _isBusy.Value = false;
+            ExitBusy();
         }
     }
 
@@ -250,8 +298,14 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
         return _exchangeFacades.TryGetValue(id, out facade);
     }
 
-    private static ExchangeSummary CreateExchangeSummary(ISimulatedRelayHost host)
+    private static async Task<ExchangeSummary> CreateExchangeSummaryAsync(
+        ISimulatedRelayHost host,
+        IExchangeNodeFacade facade,
+        CancellationToken ct)
     {
+        var mailboxes = await facade.GetMailboxQueuesAsync(ct).ConfigureAwait(false);
+        var pending = await facade.GetPendingRegistrationsAsync(ct).ConfigureAwait(false);
+
         return new ExchangeSummary(
             host.Id,
             host.RelayIdentityId,
@@ -261,8 +315,8 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
             host.IsOnline.CurrentValue,
             host.Policy.RegistrationStrategy,
             host.TotalHeldEnvelopeCount,
-            0,
-            0);
+            mailboxes.Count,
+            pending.Count);
     }
 
     private static async Task<PersonaSummary> CreatePersonaSummaryAsync(
@@ -272,9 +326,11 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
     {
         var exchanges = await facade.GetLinkedExchangesAsync(ct).ConfigureAwait(false);
         var pending = await facade.GetPendingInboundRequestsAsync(ct).ConfigureAwait(false);
+        var conversations = await facade.GetConversationsAsync(ct).ConfigureAwait(false);
 
         var hex = Convert.ToHexString(host.IdentityPublicKey.Span);
         var shortHex = hex.Length >= 8 ? hex[..8] : hex;
+        var unread = conversations.Sum(c => c.UnreadCount);
 
         return new PersonaSummary(
             host.Id,
@@ -285,54 +341,68 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
             host.IsListening.CurrentValue,
             exchanges.Count,
             pending.Count,
-            UnreadMessageCount: 0);
+            unread);
     }
 
-    private void RefreshExchangeSummary(SimulatedNodeId id)
+    private async Task RefreshExchangeSummaryAsync(SimulatedNodeId id)
     {
-        if (!_relayHosts.TryGetValue(id, out var host)) return;
-        var summary = CreateExchangeSummary(host);
-
-        lock (_lock)
+        if (!_relayHosts.TryGetValue(id, out var host) || !_exchangeFacades.TryGetValue(id, out var facade)) return;
+        try
         {
-            var idx = -1;
-            for (var i = 0; i < _exchanges.Count; i++)
+            var summary = await CreateExchangeSummaryAsync(host, facade, CancellationToken.None).ConfigureAwait(false);
+
+            lock (_lock)
             {
-                if (_exchanges[i].NodeId == id)
+                var idx = -1;
+                for (var i = 0; i < _exchanges.Count; i++)
                 {
-                    idx = i;
-                    break;
+                    if (_exchanges[i].NodeId == id)
+                    {
+                        idx = i;
+                        break;
+                    }
+                }
+
+                if (idx >= 0)
+                {
+                    _exchanges[idx] = summary;
                 }
             }
-
-            if (idx >= 0)
-            {
-                _exchanges[idx] = summary;
-            }
+        }
+        catch (Exception) when (_disposed || !_relayHosts.ContainsKey(id))
+        {
+            // Node removed or disposed concurrently
         }
     }
 
     private async Task RefreshPersonaSummaryAsync(SimulatedNodeId id)
     {
         if (!_personaHosts.TryGetValue(id, out var host) || !_personaFacades.TryGetValue(id, out var facade)) return;
-        var summary = await CreatePersonaSummaryAsync(host, facade, CancellationToken.None).ConfigureAwait(false);
-
-        lock (_lock)
+        try
         {
-            var idx = -1;
-            for (var i = 0; i < _personas.Count; i++)
+            var summary = await CreatePersonaSummaryAsync(host, facade, CancellationToken.None).ConfigureAwait(false);
+
+            lock (_lock)
             {
-                if (_personas[i].NodeId == id)
+                var idx = -1;
+                for (var i = 0; i < _personas.Count; i++)
                 {
-                    idx = i;
-                    break;
+                    if (_personas[i].NodeId == id)
+                    {
+                        idx = i;
+                        break;
+                    }
+                }
+
+                if (idx >= 0)
+                {
+                    _personas[idx] = summary;
                 }
             }
-
-            if (idx >= 0)
-            {
-                _personas[idx] = summary;
-            }
+        }
+        catch (Exception) when (_disposed || !_personaHosts.ContainsKey(id))
+        {
+            // Node removed or disposed concurrently
         }
     }
 

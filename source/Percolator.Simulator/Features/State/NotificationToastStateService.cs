@@ -11,6 +11,7 @@ public sealed class NotificationToastStateService : INotificationToastStateServi
     private readonly TimeProvider _timeProvider;
     private readonly object _lock = new();
     private ITimer? _dismissTimer;
+    private long _toastSeq;
     private bool _disposed;
 
     public ReadOnlyReactiveProperty<ToastNotification?> ActiveToast => _activeToast;
@@ -23,15 +24,17 @@ public sealed class NotificationToastStateService : INotificationToastStateServi
     public void Show(string title, string message, ToastSeverity severity = ToastSeverity.Information)
     {
         var toast = new ToastNotification(title, message, severity);
+        long currentSeq;
 
         lock (_lock)
         {
             if (_disposed) return;
 
+            currentSeq = ++_toastSeq;
             _dismissTimer?.Dispose();
             _dismissTimer = _timeProvider.CreateTimer(
-                _ => Dismiss(),
-                null,
+                s => DismissIfSequenceMatch((long)s!),
+                currentSeq,
                 TimeSpan.FromSeconds(4),
                 Timeout.InfiniteTimeSpan);
         }
@@ -46,11 +49,30 @@ public sealed class NotificationToastStateService : INotificationToastStateServi
         {
             if (_disposed) return;
 
+            _toastSeq++;
             _dismissTimer?.Dispose();
             _dismissTimer = null;
         }
 
         _activeToast.Value = null;
+    }
+
+    private void DismissIfSequenceMatch(long expectedSeq)
+    {
+        var shouldClear = false;
+        lock (_lock)
+        {
+            if (_disposed || _toastSeq != expectedSeq) return;
+
+            _dismissTimer?.Dispose();
+            _dismissTimer = null;
+            shouldClear = true;
+        }
+
+        if (shouldClear)
+        {
+            _activeToast.Value = null;
+        }
     }
 
     public void Dispose()

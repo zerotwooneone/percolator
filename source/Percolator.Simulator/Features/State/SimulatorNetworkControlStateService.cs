@@ -79,7 +79,13 @@ public sealed class SimulatorNetworkControlStateService : ISimulatorNetworkContr
 
     public void SetChaosProfile(NetworkChaosProfile profile)
     {
-        var sanitized = profile ?? new NetworkChaosProfile();
+        var sanitized = profile != null
+            ? new NetworkChaosProfile(
+                Math.Max(0, profile.LatencyMs),
+                Math.Clamp(profile.PacketDropPercent, 0, 100),
+                Math.Max(0, profile.JitterMs))
+            : new NetworkChaosProfile();
+
         _chaosProfile.Value = sanitized;
     }
 

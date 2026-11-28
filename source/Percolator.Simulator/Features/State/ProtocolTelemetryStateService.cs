@@ -27,7 +27,12 @@ public sealed class ProtocolTelemetryStateService : IProtocolTelemetryStateServi
 
             if (_events.Count >= MaxEvents)
             {
-                _events.RemoveAt(0);
+                // Amortized batch trim (10%) to prevent continuous O(N) array copying on every packet
+                var trimCount = Math.Min(MaxEvents / 10, _events.Count);
+                for (var i = 0; i < trimCount; i++)
+                {
+                    _events.RemoveAt(0);
+                }
             }
             _events.Add(telemetryEvent);
         }

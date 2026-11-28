@@ -81,7 +81,9 @@ public partial class App : Avalonia.Application
         services.AddSingleton<INotificationToastStateService>(sp => sp.GetRequiredService<NotificationToastStateService>());
 
         services.AddSingleton<ISimulatedNodeFactory, SimulatedNodeFactory>();
-        services.AddSingleton<ISimulatorTopologyStateService>(sp => new SimulatorTopologyStateService(sp.GetRequiredService<ISimulatedNodeFactory>()));
+        services.AddSingleton<ISimulatorTopologyStateService>(sp => new SimulatorTopologyStateService(
+            sp.GetRequiredService<ISimulatedNodeFactory>(),
+            sp.GetRequiredService<IPortReservationService>()));
 
         // 6. ViewModels & Window
         services.AddTransient<MainWindowViewModel>();
