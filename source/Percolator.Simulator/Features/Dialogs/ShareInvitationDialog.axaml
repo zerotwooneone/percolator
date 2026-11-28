@@ -1,0 +1,101 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Percolator.Simulator.Features.Dialogs"
+        x:Class="Percolator.Simulator.Features.Dialogs.ShareInvitationDialog"
+        x:DataType="vm:ShareInvitationDialogViewModel"
+        Title="Share Peer Invitation"
+        Width="540" Height="360"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource BgSurface}">
+
+    <Border Padding="24">
+        <Grid RowDefinitions="Auto,*,Auto">
+            <!-- Header -->
+            <StackPanel Grid.Row="0" Spacing="4" Margin="0,0,0,16">
+                <TextBlock Text="🔗 Share Peer Invitation"
+                           FontSize="16"
+                           FontWeight="Bold"
+                           Foreground="{DynamicResource TextPrimary}" />
+                <TextBlock Text="Select a Sovereign Exchange to host the initial mailbox rendezvous and routing tokens."
+                           FontSize="12"
+                           Foreground="{DynamicResource TextSecondary}" />
+            </StackPanel>
+
+            <!-- Body -->
+            <StackPanel Grid.Row="1" Spacing="14">
+                <!-- Exchange Selection -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Rendezvous Sovereign Exchange"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimary}" />
+                    <ComboBox ItemsSource="{Binding AvailableRelays}"
+                              SelectedItem="{Binding SelectedRelay}"
+                              HorizontalAlignment="Stretch">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:RelayOption">
+                                <TextBlock Text="{Binding Label}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </StackPanel>
+
+                <!-- Generated URI Box -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Invitation Link (percolator://invite/...)"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimary}" />
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBox Grid.Column="0"
+                                 Text="{Binding InviteUrl}"
+                                 IsReadOnly="True"
+                                 FontFamily="{DynamicResource MonospaceFont}"
+                                 FontSize="11"
+                                 Margin="0,0,8,0" />
+                        <Button Grid.Column="1"
+                                Command="{Binding CopyCommand}"
+                                Padding="12,6"
+                                Background="{DynamicResource AccentPrimary}"
+                                Foreground="White"
+                                CornerRadius="{DynamicResource ControlCornerRadius}">
+                            <StackPanel Orientation="Horizontal" Spacing="4">
+                                <TextBlock Text="📋 Copy" IsVisible="{Binding !IsCopied}" />
+                                <TextBlock Text="✅ Copied" IsVisible="{Binding IsCopied}" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                    <TextBlock Text="Copied to clipboard!"
+                               IsVisible="{Binding IsCopied}"
+                               FontSize="11"
+                               Foreground="{DynamicResource StatusSuccess}"
+                               FontWeight="SemiBold" />
+                </StackPanel>
+
+                <!-- Error Message -->
+                <Border Background="#33F85149"
+                        BorderBrush="{DynamicResource StatusDanger}"
+                        BorderThickness="1"
+                        CornerRadius="4"
+                        Padding="8"
+                        IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                    <TextBlock Text="{Binding ErrorMessage}"
+                               Foreground="{DynamicResource StatusDanger}"
+                               FontSize="11"
+                               TextWrapping="Wrap" />
+                </Border>
+            </StackPanel>
+
+            <!-- Bottom Actions -->
+            <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,16,0,0">
+                <Button Content="Done"
+                        Command="{Binding DoneCommand}"
+                        Padding="16,6"
+                        Background="{DynamicResource AccentPrimary}"
+                        Foreground="White"
+                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

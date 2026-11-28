@@ -412,22 +412,48 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
 
         var opkCount = await preKeyStore.CountAvailableOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
+        var currentSpk = await preKeyStore.GetSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
+
+        var spkHex = currentSpk != null ? Convert.ToHexString(currentSpk.PublicKey.Span) : Convert.ToHexString(_personaHost.SignedPreKeyPublic.Span);
+        var spkId = currentSpk != null ? (int)currentSpk.KeyId.Value : 1;
 
         return new PersonaCryptoStateReadModel(
             Convert.ToHexString(_personaHost.IdentityPublicKey.Span),
-            Convert.ToHexString(_personaHost.SignedPreKeyPublic.Span),
-            1,
+            spkHex,
+            spkId,
             opkCount,
             1);
     }
 
     public async Task<DomainResult> RotateSignedPreKeyAsync(CancellationToken ct = default)
     {
-        return await Task.FromResult(DomainResult.Success());
+        using var scope = _personaHost.Services.CreateScope();
+        var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
+        var crypto = new Percolator.Infrastructure.Security.SignalCryptoEngine(new Percolator.Infrastructure.Security.CryptographyOptions());
+
+        var (newSpkPriv, newSpkPub) = crypto.GenerateEphemeralKeyPair();
+        var sigBytes = crypto.SignEd25519(_personaHost.IdentityPrivateKey.Span, newSpkPub.Span);
+        var newSig = DeviceLinkProof.FromSpan(sigBytes);
+
+        await preKeyStore.StoreSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, newSpkPriv, newSpkPub, newSig, ct).ConfigureAwait(false);
+        return DomainResult.Success();
     }
 
     public async Task<DomainResult> ReplenishOneTimePreKeysAsync(CancellationToken ct = default)
     {
-        return await Task.FromResult(DomainResult.Success());
+        using var scope = _personaHost.Services.CreateScope();
+        var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
+        var crypto = new Percolator.Infrastructure.Security.SignalCryptoEngine(new Percolator.Infrastructure.Security.CryptographyOptions());
+
+        var startId = await preKeyStore.GetNextOneTimePreKeyIdAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
+        var keys = new List<OneTimePreKeyMaterial>(25);
+        for (uint i = 0; i < 25; i++)
+        {
+            var (opkPriv, opkPub) = crypto.GenerateEphemeralKeyPair();
+            keys.Add(new OneTimePreKeyMaterial(startId + i, opkPriv, opkPub));
+        }
+
+        await preKeyStore.StoreOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, keys, ct).ConfigureAwait(false);
+        return DomainResult.Success();
     }
 }

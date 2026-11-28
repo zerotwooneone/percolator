@@ -1,0 +1,187 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Percolator.Simulator.Features.PersonaInspector"
+             xmlns:nodes="using:Percolator.Simulator.Features.Nodes"
+             x:Class="Percolator.Simulator.Features.PersonaInspector.PersonaConversationsTabView"
+             x:DataType="vm:PersonaConversationsTabViewModel">
+
+    <Grid ColumnDefinitions="220,1,*">
+        <!-- Sub-Column 1: Conversations Roster (Width 220px) -->
+        <Border Grid.Column="0"
+                Background="{DynamicResource BgSurface}"
+                BorderBrush="{DynamicResource BorderSubtle}"
+                BorderThickness="0,0,1,0">
+            <Grid RowDefinitions="Auto,*">
+                <Border Grid.Row="0" Padding="12,10" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="0,0,0,1">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="CHANNELS" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Content="↻" Command="{Binding RefreshConversationsCommand}" Padding="6,2" FontSize="11" Background="Transparent" Foreground="{DynamicResource TextSecondary}" />
+                    </Grid>
+                </Border>
+
+                <!-- Conversations List -->
+                <ListBox Grid.Row="1"
+                         ItemsSource="{Binding Conversations}"
+                         SelectedItem="{Binding SelectedConversation}"
+                         Background="Transparent">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="nodes:ConversationSummaryReadModel">
+                            <Border Padding="4,6">
+                                <Grid ColumnDefinitions="Auto,*">
+                                    <TextBlock Grid.Column="0" Text="💬" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" Spacing="2">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Grid.Column="0" Text="{Binding Title}" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" />
+                                            <Border Grid.Column="1" Background="{DynamicResource AccentPrimary}" CornerRadius="6" Padding="4,0" IsVisible="{Binding UnreadCount}">
+                                                <TextBlock Text="{Binding UnreadCount}" FontSize="9" Foreground="White" FontWeight="Bold" />
+                                            </Border>
+                                        </Grid>
+                                        <TextBlock Text="{Binding LastMessageSnippet, FallbackValue='No messages yet'}"
+                                                   FontSize="10"
+                                                   Foreground="{DynamicResource TextSecondary}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
+        </Border>
+
+        <!-- Divider -->
+        <Rectangle Grid.Column="1" Fill="{DynamicResource BorderSubtle}" />
+
+        <!-- Sub-Column 2: Timeline & Composer -->
+        <Grid Grid.Column="2" RowDefinitions="*,Auto">
+            <!-- Timeline Pane -->
+            <Grid Grid.Row="0">
+                <!-- Empty State -->
+                <StackPanel IsVisible="{Binding !HasSelectedConversation}"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Spacing="8">
+                    <TextBlock Text="💬 No Channel Selected"
+                               FontSize="14"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource TextPrimary}"
+                               HorizontalAlignment="Center" />
+                    <TextBlock Text="Connect to a peer or create a group to start messaging over Sovereign Exchanges."
+                               FontSize="11"
+                               Foreground="{DynamicResource TextSecondary}"
+                               HorizontalAlignment="Center" />
+                </StackPanel>
+
+                <!-- Virtualized Messages List -->
+                <ScrollViewer IsVisible="{Binding HasSelectedConversation}" VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding Messages}" Margin="16">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="nodes:ChatMessageReadModel">
+                                <Border Margin="0,4"
+                                        Padding="10"
+                                        CornerRadius="{DynamicResource CardCornerRadius}"
+                                        Background="{Binding IsOutgoing, Converter={x:Null}, FallbackValue='#1A2233'}"
+                                        BorderBrush="{DynamicResource BorderSubtle}"
+                                        BorderThickness="1"
+                                        MaxWidth="550"
+                                        HorizontalAlignment="{Binding IsOutgoing, Converter={x:Null}, FallbackValue='Right'}">
+                                    <StackPanel Spacing="4">
+                                        <!-- Header: Author + Timestamp + Crypto Badge -->
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <TextBlock Grid.Column="0" Text="{Binding SenderDisplayName}" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource TextPrimary}" Margin="0,0,8,0" />
+                                            <TextBlock Grid.Column="1" Text="{Binding SentAtUtc, StringFormat='{}{0:HH:mm:ss.fff}'}" FontSize="10" Foreground="{DynamicResource TextSecondary}" FontFamily="{DynamicResource MonospaceFont}" VerticalAlignment="Center" />
+                                            <Border Grid.Column="2" Background="{DynamicResource BgCanvas}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="4" Padding="4,1">
+                                                <TextBlock Text="{Binding CryptoBadgeText}" FontSize="9" FontFamily="{DynamicResource MonospaceFont}" Foreground="{DynamicResource TextMonospace}" />
+                                            </Border>
+                                        </Grid>
+
+                                        <!-- Message Body -->
+                                        <TextBlock Text="{Binding Text}"
+                                                   FontSize="12"
+                                                   Foreground="{DynamicResource TextPrimary}"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,4" />
+
+                                        <!-- Message Actions / Reactions Row -->
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <!-- Reactions Display -->
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4">
+                                                <!-- Reactions badges -->
+                                            </StackPanel>
+
+                                            <!-- Quick Emoji Reactions & Delete -->
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                                                <Button Content="👍" Command="{Binding $parent[UserControl].((vm:PersonaConversationsTabViewModel)DataContext).AddReactionCommand}" CommandParameter="👍" Padding="4,1" FontSize="10" Background="Transparent" />
+                                                <Button Content="❤️" Command="{Binding $parent[UserControl].((vm:PersonaConversationsTabViewModel)DataContext).AddReactionCommand}" CommandParameter="❤️" Padding="4,1" FontSize="10" Background="Transparent" />
+                                                <Button Content="🗑" Command="{Binding $parent[UserControl].((vm:PersonaConversationsTabViewModel)DataContext).DeleteMessageCommand}" CommandParameter="{Binding MessageId}" Padding="4,1" FontSize="10" Background="Transparent" Foreground="{DynamicResource StatusDanger}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Grid>
+
+            <!-- Composer Dock -->
+            <Border Grid.Row="1"
+                    IsVisible="{Binding HasSelectedConversation}"
+                    Background="{DynamicResource BgSurface}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="0,1,0,0"
+                    Padding="12,10">
+                <Grid RowDefinitions="Auto,Auto">
+                    <!-- Top composer controls (TTL & Attach) -->
+                    <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,8">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
+                            <Button Content="📎 Attach File"
+                                    Command="{Binding AttachFileCommand}"
+                                    Padding="8,4"
+                                    FontSize="11"
+                                    Background="{DynamicResource BgSubtle}"
+                                    Foreground="{DynamicResource TextPrimary}"
+                                    CornerRadius="{DynamicResource ControlCornerRadius}" />
+
+                            <!-- TTL Dropdown -->
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="⏳ TTL:" FontSize="11" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
+                                <ComboBox ItemsSource="{Binding TtlOptions}"
+                                          SelectedItem="{Binding SelectedTtl}"
+                                          FontSize="11"
+                                          Padding="6,2">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:TtlOption">
+                                            <TextBlock Text="{Binding Label}" />
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Text input + Send button -->
+                    <Grid Grid.Row="1" ColumnDefinitions="*,Auto">
+                        <TextBox Grid.Column="0"
+                                 Text="{Binding ComposeText}"
+                                 Watermark="Type a message... (Enter to send)"
+                                 AcceptsReturn="False"
+                                 FontSize="12"
+                                 Margin="0,0,8,0">
+                            <TextBox.KeyBindings>
+                                <KeyBinding Gesture="Enter" Command="{Binding SendMessageCommand}" />
+                            </TextBox.KeyBindings>
+                        </TextBox>
+                        <Button Grid.Column="1"
+                                Content="Send 🚀"
+                                Command="{Binding SendMessageCommand}"
+                                Padding="16,6"
+                                Background="{DynamicResource AccentPrimary}"
+                                Foreground="White"
+                                CornerRadius="{DynamicResource ControlCornerRadius}" />
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

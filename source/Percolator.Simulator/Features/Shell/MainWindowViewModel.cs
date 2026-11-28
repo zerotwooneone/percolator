@@ -6,6 +6,9 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Percolator.Common.Windowing;
+using Percolator.Simulator.Features.ExchangeInspector;
+using Percolator.Simulator.Features.PersonaInspector;
+using Percolator.Simulator.Platform;
 using Percolator.Simulator.Features.State;
 using Percolator.Simulator.Features.State.Models;
 using Percolator.Simulator.Features.TelemetryDock;
@@ -19,10 +22,15 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private readonly ISimulatorNetworkControlStateService _networkControl;
     private readonly INotificationToastStateService _toastService;
     private readonly IWindowManager _windowManager;
+    private readonly ISimulatorClipboardService _clipboard;
+    private readonly ISimulatorFilePickerService _filePicker;
 
     public TopBarViewModel TopBar { get; }
     public TopologyRailViewModel TopologyRail { get; }
     public TelemetryDockViewModel TelemetryDock { get; }
+
+    [ObservableProperty]
+    private ViewModelBase? _activeInspector;
 
     [ObservableProperty]
     private bool _isPlatformMismatchWarningVisible;
@@ -58,7 +66,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         ISimulatorTopologyStateService topologyState,
         ISimulatorNetworkControlStateService networkControl,
         INotificationToastStateService toastService,
-        IWindowManager windowManager)
+        IWindowManager windowManager,
+        ISimulatorClipboardService clipboard,
+        ISimulatorFilePickerService filePicker)
     {
         TopBar = topBar ?? throw new ArgumentNullException(nameof(topBar));
         TopologyRail = topologyRail ?? throw new ArgumentNullException(nameof(topologyRail));
@@ -67,6 +77,8 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         _networkControl = networkControl ?? throw new ArgumentNullException(nameof(networkControl));
         _toastService = toastService ?? throw new ArgumentNullException(nameof(toastService));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
+        _clipboard = clipboard ?? throw new ArgumentNullException(nameof(clipboard));
+        _filePicker = filePicker ?? throw new ArgumentNullException(nameof(filePicker));
 
 #if !WINDOWS
         if (OperatingSystem.IsWindows())
@@ -99,16 +111,20 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             })
             .AddTo(ref Bag);
 
-        // Subscribe to SelectedNode to update workspace header
+        // Subscribe to SelectedNode to update workspace inspector
         _topologyState.SelectedNode
             .ObserveOnCurrentSynchronizationContext()
             .Subscribe(selected =>
             {
+                _activeInspector?.Dispose();
+                _activeInspector = null;
+
                 HasSelectedNode = selected != null;
                 if (selected == null)
                 {
                     SelectedNodeTitle = string.Empty;
                     SelectedNodeKindText = string.Empty;
+                    ActiveInspector = null;
                 }
                 else if (selected.Value.Kind == SimulatedNodeKind.Exchange)
                 {
@@ -116,6 +132,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     if (_topologyState.TryGetExchangeFacade(selected.Value.NodeId, out var facade))
                     {
                         SelectedNodeTitle = $"{facade.DisplayName} ({facade.Endpoint})";
+                        ActiveInspector = new ExchangeInspectorViewModel(facade, _topologyState);
+                    }
+                    else
+                    {
+                        ActiveInspector = null;
                     }
                 }
                 else
@@ -124,6 +145,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                     if (_topologyState.TryGetPersonaFacade(selected.Value.NodeId, out var facade))
                     {
                         SelectedNodeTitle = facade.DisplayName;
+                        ActiveInspector = new PersonaInspectorViewModel(facade, _topologyState, _windowManager, _clipboard, _filePicker);
+                    }
+                    else
+                    {
+                        ActiveInspector = null;
                     }
                 }
             })
@@ -177,6 +203,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
     protected override void DisposeCore()
     {
+        ActiveInspector?.Dispose();
         TopBar.Dispose();
         TopologyRail.Dispose();
         TelemetryDock.Dispose();

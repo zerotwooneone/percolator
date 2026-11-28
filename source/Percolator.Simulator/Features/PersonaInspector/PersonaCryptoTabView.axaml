@@ -1,0 +1,177 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Percolator.Simulator.Features.PersonaInspector"
+             x:Class="Percolator.Simulator.Features.PersonaInspector.PersonaCryptoTabView"
+             x:DataType="vm:PersonaCryptoTabViewModel">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="16" Margin="20">
+            <!-- Header -->
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Spacing="4">
+                    <TextBlock Text="CRYPTOGRAPHIC &amp; RATCHET STATE"
+                               FontSize="11"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource TextSecondary}" />
+                    <TextBlock Text="Local Ed25519 identity key, Signed Pre-Key (SPK), and One-Time Pre-Key (OPK) pool status."
+                               FontSize="12"
+                               Foreground="{DynamicResource TextPrimary}" />
+                </StackPanel>
+                <Button Grid.Column="1"
+                        Content="↻ Refresh"
+                        Command="{Binding RefreshCryptoStateCommand}"
+                        Padding="10,4"
+                        FontSize="11"
+                        Background="{DynamicResource BgSubtle}"
+                        Foreground="{DynamicResource TextPrimary}"
+                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+            </Grid>
+
+            <!-- Card 1: Ed25519 Identity Public Key -->
+            <Border Background="{DynamicResource BgSurface}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="{DynamicResource CardCornerRadius}"
+                    Padding="16">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Ed25519 Identity Public Key (Long-Term Signing Key)"
+                               FontWeight="Bold"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextPrimary}" />
+                    <TextBox Text="{Binding IdentityKeyHex}"
+                             IsReadOnly="True"
+                             FontFamily="{DynamicResource MonospaceFont}"
+                             FontSize="11" />
+                </StackPanel>
+            </Border>
+
+            <!-- Card 2: Signed Pre-Key (SPK) -->
+            <Border Background="{DynamicResource BgSurface}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="{DynamicResource CardCornerRadius}"
+                    Padding="16">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Grid.Column="0" Spacing="8">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="Signed Pre-Key (SPK)"
+                                       FontWeight="Bold"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextPrimary}" />
+                            <Border Background="{DynamicResource BgSubtle}" CornerRadius="4" Padding="6,1">
+                                <TextBlock Text="{Binding SignedPreKeyId, StringFormat='Key ID: #{0}'}"
+                                           FontFamily="{DynamicResource MonospaceFont}"
+                                           FontSize="10"
+                                           Foreground="{DynamicResource TextSecondary}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBox Text="{Binding SignedPreKeyHex}"
+                                 IsReadOnly="True"
+                                 FontFamily="{DynamicResource MonospaceFont}"
+                                 FontSize="11" />
+                    </StackPanel>
+
+                    <Button Grid.Column="1"
+                            Content="🔄 Rotate SPK Now"
+                            Command="{Binding RotateSignedPreKeyCommand}"
+                            Padding="12,6"
+                            FontSize="11"
+                            Background="{DynamicResource BgSubtle}"
+                            Foreground="{DynamicResource TextPrimary}"
+                            CornerRadius="{DynamicResource ControlCornerRadius}"
+                            VerticalAlignment="Center"
+                            Margin="16,0,0,0" />
+                </Grid>
+            </Border>
+
+            <!-- Card 3: One-Time Pre-Key (OPK) Pool Gauge -->
+            <Border Background="{DynamicResource BgSurface}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="{DynamicResource CardCornerRadius}"
+                    Padding="16">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Grid.Column="0" Spacing="8">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="One-Time Pre-Key (OPK) Pool"
+                                       FontWeight="Bold"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextPrimary}" />
+                            <!-- Warning badge when pool < 35 -->
+                            <Border Background="#33F85149" CornerRadius="4" Padding="6,1" IsVisible="{Binding IsOpkPoolLow}">
+                                <TextBlock Text="⚠️ LOW POOL (&lt; 35)" FontSize="10" Foreground="{DynamicResource StatusDanger}" FontWeight="Bold" />
+                            </Border>
+                        </StackPanel>
+
+                        <!-- Gauge readout -->
+                        <Grid ColumnDefinitions="Auto,*">
+                            <TextBlock Grid.Column="0"
+                                       Text="{Binding AvailableOpkCount, StringFormat='{}{0} / 100 available'}"
+                                       FontFamily="{DynamicResource MonospaceFont}"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimary}"
+                                       Margin="0,0,16,0" />
+                            <ProgressBar Grid.Column="1"
+                                         Value="{Binding AvailableOpkCount}"
+                                         Minimum="0"
+                                         Maximum="100"
+                                         Height="8"
+                                         VerticalAlignment="Center" />
+                        </Grid>
+                    </StackPanel>
+
+                    <Button Grid.Column="1"
+                            Content="⚡ Replenish Pool"
+                            Command="{Binding ReplenishOpkPoolCommand}"
+                            Padding="12,6"
+                            FontSize="11"
+                            Background="{DynamicResource AccentPrimary}"
+                            Foreground="White"
+                            CornerRadius="{DynamicResource ControlCornerRadius}"
+                            VerticalAlignment="Center"
+                            Margin="16,0,0,0" />
+                </Grid>
+            </Border>
+
+            <!-- Card 4: Active Channel Sessions -->
+            <Border Background="{DynamicResource BgSurface}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="{DynamicResource CardCornerRadius}"
+                    Padding="16">
+                <StackPanel Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock Text="Active Cryptographic Sessions"
+                                   FontWeight="Bold"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource TextPrimary}" />
+                        <Border Background="{DynamicResource BgSubtle}" CornerRadius="4" Padding="6,1">
+                            <TextBlock Text="{Binding TotalActiveSessions, StringFormat='{}{0} Sessions'}"
+                                       FontFamily="{DynamicResource MonospaceFont}"
+                                       FontSize="10"
+                                       Foreground="{DynamicResource TextSecondary}" />
+                        </Border>
+                    </StackPanel>
+
+                    <TextBlock Text="Double Ratchet (1:1) and SenderKey (Group V2) state is active for channels associated with this persona."
+                               FontSize="11"
+                               Foreground="{DynamicResource TextSecondary}" />
+                </StackPanel>
+            </Border>
+
+            <!-- Error Banner -->
+            <Border Background="#33F85149"
+                    BorderBrush="{DynamicResource StatusDanger}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="8"
+                    IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                <TextBlock Text="{Binding ErrorMessage}"
+                           Foreground="{DynamicResource StatusDanger}"
+                           FontSize="11"
+                           TextWrapping="Wrap" />
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

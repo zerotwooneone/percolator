@@ -1,0 +1,128 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Percolator.Simulator.Features.ExchangeInspector"
+             xmlns:nodes="using:Percolator.Simulator.Features.Nodes"
+             x:Class="Percolator.Simulator.Features.ExchangeInspector.ExchangeModerationTabView"
+             x:DataType="vm:ExchangeModerationTabViewModel">
+
+    <Grid RowDefinitions="Auto,*,Auto" Margin="20">
+        <!-- Header -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
+            <StackPanel Grid.Column="0" Spacing="4">
+                <TextBlock Text="PENDING REGISTRATION QUEUE (MODERATION)"
+                           FontSize="11"
+                           FontWeight="Bold"
+                           Foreground="{DynamicResource TextSecondary}" />
+                <TextBlock Text="Mailbox applicants queued under the 'ApprovalRequired' registration strategy."
+                           FontSize="12"
+                           Foreground="{DynamicResource TextPrimary}" />
+            </StackPanel>
+            <Button Grid.Column="1"
+                    Content="↻ Refresh"
+                    Command="{Binding RefreshRegistrationsCommand}"
+                    Padding="10,4"
+                    FontSize="11"
+                    Background="{DynamicResource BgSubtle}"
+                    Foreground="{DynamicResource TextPrimary}"
+                    CornerRadius="{DynamicResource ControlCornerRadius}" />
+        </Grid>
+
+        <!-- Body / Data Table -->
+        <Border Grid.Row="1"
+                Background="{DynamicResource BgSurface}"
+                BorderBrush="{DynamicResource BorderSubtle}"
+                BorderThickness="1"
+                CornerRadius="{DynamicResource CardCornerRadius}">
+            <Grid>
+                <!-- Empty State -->
+                <StackPanel IsVisible="{Binding !Registrations.Count}"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Spacing="8">
+                    <TextBlock Text="✅ Moderation Queue Empty"
+                               FontSize="14"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource TextPrimary}"
+                               HorizontalAlignment="Center" />
+                    <TextBlock Text="No pending mailbox applicants. Inbound requests will appear here when ApprovalRequired strategy is active."
+                               FontSize="11"
+                               Foreground="{DynamicResource TextSecondary}"
+                               HorizontalAlignment="Center" />
+                </StackPanel>
+
+                <!-- Table -->
+                <ScrollViewer IsVisible="{Binding Registrations.Count}" VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding Registrations}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="nodes:PendingRegistrationReadModel">
+                                <Border BorderBrush="{DynamicResource BorderSubtle}"
+                                        BorderThickness="0,0,0,1"
+                                        Padding="16,12">
+                                    <Grid ColumnDefinitions="Auto,*,Auto">
+                                        <!-- Key Icon -->
+                                        <TextBlock Grid.Column="0" Text="🔑" FontSize="20" Margin="0,0,14,0" VerticalAlignment="Center" />
+
+                                        <!-- Details -->
+                                        <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding RoutingTokenHex, StringFormat='Applicant Routing Token: {0}'}"
+                                                       FontFamily="{DynamicResource MonospaceFont}"
+                                                       FontWeight="Bold"
+                                                       FontSize="12"
+                                                       Foreground="{DynamicResource TextPrimary}" />
+                                            <TextBlock Text="{Binding RequestedAtUtc, StringFormat='Requested At: {0:yyyy-MM-dd HH:mm:ss} UTC'}"
+                                                       FontSize="11"
+                                                       Foreground="{DynamicResource TextSecondary}" />
+                                        </StackPanel>
+
+                                        <!-- Actions -->
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <Button Content="✓ Approve Mailbox"
+                                                    Command="{Binding $parent[UserControl].((vm:ExchangeModerationTabViewModel)DataContext).ApproveCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    Padding="12,6"
+                                                    FontSize="11"
+                                                    Background="{DynamicResource AccentPrimary}"
+                                                    Foreground="White"
+                                                    CornerRadius="{DynamicResource ControlCornerRadius}" />
+                                            <Button Content="✕ Reject"
+                                                    Command="{Binding $parent[UserControl].((vm:ExchangeModerationTabViewModel)DataContext).RejectCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    Padding="12,6"
+                                                    FontSize="11"
+                                                    Background="{DynamicResource BgSubtle}"
+                                                    Foreground="{DynamicResource TextPrimary}"
+                                                    CornerRadius="{DynamicResource ControlCornerRadius}" />
+                                            <Button Content="⊘ Block"
+                                                    Command="{Binding $parent[UserControl].((vm:ExchangeModerationTabViewModel)DataContext).BlockCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    Padding="12,6"
+                                                    FontSize="11"
+                                                    Background="#33F85149"
+                                                    Foreground="{DynamicResource StatusDanger}"
+                                                    CornerRadius="{DynamicResource ControlCornerRadius}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+
+        <!-- Error Banner -->
+        <Border Grid.Row="2"
+                Margin="0,12,0,0"
+                Background="#33F85149"
+                BorderBrush="{DynamicResource StatusDanger}"
+                BorderThickness="1"
+                CornerRadius="4"
+                Padding="8"
+                IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+            <TextBlock Text="{Binding ErrorMessage}"
+                       Foreground="{DynamicResource StatusDanger}"
+                       FontSize="11"
+                       TextWrapping="Wrap" />
+        </Border>
+    </Grid>
+</UserControl>

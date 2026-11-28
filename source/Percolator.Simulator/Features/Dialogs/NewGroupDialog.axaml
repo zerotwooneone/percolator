@@ -1,0 +1,118 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Percolator.Simulator.Features.Dialogs"
+        x:Class="Percolator.Simulator.Features.Dialogs.NewGroupDialog"
+        x:DataType="vm:NewGroupDialogViewModel"
+        Title="Create New Group Channel"
+        Width="540" Height="480"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource BgSurface}">
+
+    <Border Padding="24">
+        <Grid RowDefinitions="Auto,*,Auto">
+            <!-- Header -->
+            <StackPanel Grid.Row="0" Spacing="4" Margin="0,0,0,16">
+                <TextBlock Text="👥 Create Group Channel"
+                           FontSize="16"
+                           FontWeight="Bold"
+                           Foreground="{DynamicResource TextPrimary}" />
+                <TextBlock Text="Provisions a Group V2 ledger on a Sovereign Exchange and distributes genesis SenderKeys."
+                           FontSize="12"
+                           Foreground="{DynamicResource TextSecondary}" />
+            </StackPanel>
+
+            <!-- Body -->
+            <StackPanel Grid.Row="1" Spacing="14">
+                <!-- Group Title -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Group Title"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimary}" />
+                    <TextBox Text="{Binding GroupTitle}"
+                             Watermark="e.g. Engineering Core"
+                             FontSize="12" />
+                </StackPanel>
+
+                <!-- Hosting Exchange -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Hosting Sovereign Exchange"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimary}" />
+                    <ComboBox ItemsSource="{Binding AvailableRelays}"
+                              SelectedItem="{Binding SelectedRelay}"
+                              HorizontalAlignment="Stretch">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:RelayOption">
+                                <TextBlock Text="{Binding Label}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </StackPanel>
+
+                <!-- Initial Member Checklist -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Select Initial Members (SenderKey Distribution)"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimary}" />
+                    <Border Background="{DynamicResource BgSubtle}"
+                            BorderBrush="{DynamicResource BorderSubtle}"
+                            BorderThickness="1"
+                            CornerRadius="{DynamicResource CardCornerRadius}"
+                            MaxHeight="150"
+                            Padding="8">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <ItemsControl ItemsSource="{Binding Contacts}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ContactCheckItemViewModel">
+                                        <CheckBox IsChecked="{Binding IsSelected}" Margin="4,2">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="12" />
+                                                <TextBlock Text="{Binding KeyHex, StringFormat='({0})'}" 
+                                                           FontFamily="{DynamicResource MonospaceFont}" 
+                                                           FontSize="11" 
+                                                           Foreground="{DynamicResource TextSecondary}" />
+                                            </StackPanel>
+                                        </CheckBox>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Border>
+                </StackPanel>
+
+                <!-- Error Message -->
+                <Border Background="#33F85149"
+                        BorderBrush="{DynamicResource StatusDanger}"
+                        BorderThickness="1"
+                        CornerRadius="4"
+                        Padding="8"
+                        IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                    <TextBlock Text="{Binding ErrorMessage}"
+                               Foreground="{DynamicResource StatusDanger}"
+                               FontSize="11"
+                               TextWrapping="Wrap" />
+                </Border>
+            </StackPanel>
+
+            <!-- Bottom Actions -->
+            <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,16,0,0">
+                <Button Content="Cancel"
+                        Command="{Binding CancelCommand}"
+                        Padding="16,6"
+                        Background="{DynamicResource BgSubtle}"
+                        Foreground="{DynamicResource TextPrimary}"
+                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                <Button Content="Create Group"
+                        Command="{Binding CreateGroupCommand}"
+                        Padding="16,6"
+                        Background="{DynamicResource AccentPrimary}"
+                        Foreground="White"
+                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

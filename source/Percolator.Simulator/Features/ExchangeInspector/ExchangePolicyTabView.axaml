@@ -1,0 +1,152 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Percolator.Simulator.Features.ExchangeInspector"
+             x:Class="Percolator.Simulator.Features.ExchangeInspector.ExchangePolicyTabView"
+             x:DataType="vm:ExchangePolicyTabViewModel">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="16" Margin="20">
+            <!-- Header -->
+            <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Spacing="4">
+                    <TextBlock Text="LIVE RELAY HOSTING POLICY"
+                               FontSize="11"
+                               FontWeight="Bold"
+                               Foreground="{DynamicResource TextSecondary}" />
+                    <TextBlock Text="Modify registration strategies, loopback fast-paths, feature flags, and storage retention in real-time."
+                               FontSize="12"
+                               Foreground="{DynamicResource TextPrimary}" />
+                </StackPanel>
+
+                <Button Grid.Column="1"
+                        Content="💾 Apply Policy Changes"
+                        Command="{Binding ApplyPolicyChangesCommand}"
+                        Padding="14,6"
+                        FontSize="11"
+                        Background="{DynamicResource AccentPrimary}"
+                        Foreground="White"
+                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+            </Grid>
+
+            <!-- Success Confirmation Banner -->
+            <Border Background="#202EA043"
+                    BorderBrush="{DynamicResource StatusSuccess}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="10"
+                    IsVisible="{Binding IsAppliedSuccess}">
+                <TextBlock Text="✅ Relay hosting policy successfully updated and hot-reloaded."
+                           Foreground="{DynamicResource StatusSuccess}"
+                           FontWeight="SemiBold"
+                           FontSize="11" />
+            </Border>
+
+            <!-- Card 1: Registration Strategy -->
+            <Border Background="{DynamicResource BgSurface}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="{DynamicResource CardCornerRadius}"
+                    Padding="16">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Mailbox Registration Strategy"
+                               FontWeight="Bold"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextPrimary}" />
+                    <StackPanel Spacing="6">
+                        <RadioButton Content="Approval Required (Stage into moderation queue for operator approval)"
+                                     IsChecked="{Binding IsApprovalRequiredStrategy}"
+                                     GroupName="RelayStrategy" />
+                        <RadioButton Content="Open (Auto-approve registrations up to mailbox quota)"
+                                     IsChecked="{Binding IsOpenStrategy}"
+                                     GroupName="RelayStrategy" />
+                        <RadioButton Content="Closed (Silently reject new registrations via HttpContext.Abort)"
+                                     IsChecked="{Binding IsClosedStrategy}"
+                                     GroupName="RelayStrategy" />
+                    </StackPanel>
+
+                    <Separator Background="{DynamicResource BorderSubtle}" Margin="0,4" />
+
+                    <!-- Localhost fast-path -->
+                    <CheckBox Content="Auto-Approve Localhost (Permit loopback test nodes to register automatically)"
+                              IsChecked="{Binding AutoApproveLocalhost}" />
+                </StackPanel>
+            </Border>
+
+            <!-- Card 2: Relay Feature Flags -->
+            <Border Background="{DynamicResource BgSurface}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="{DynamicResource CardCornerRadius}"
+                    Padding="16">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="Enabled Relay Services &amp; Feature Flags"
+                               FontWeight="Bold"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextPrimary}" />
+                    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto">
+                        <CheckBox Grid.Row="0" Grid.Column="0" Content="PreKeys (Host PreKey bundles)" IsChecked="{Binding FeaturePreKeys}" Margin="0,2" />
+                        <CheckBox Grid.Row="0" Grid.Column="1" Content="Profiles (Host blind profiles)" IsChecked="{Binding FeatureProfiles}" Margin="0,2" />
+                        <CheckBox Grid.Row="1" Grid.Column="0" Content="Blobs (Chunked blind blob storage)" IsChecked="{Binding FeatureBlobs}" Margin="0,2" />
+                        <CheckBox Grid.Row="1" Grid.Column="1" Content="Groups (Group V2 Anonymous Ledgers)" IsChecked="{Binding FeatureGroups}" Margin="0,2" />
+                        <CheckBox Grid.Row="2" Grid.Column="0" Content="SwarmTracker (DHT Swarm rendezvous)" IsChecked="{Binding FeatureSwarmTracker}" Margin="0,2" />
+                        <CheckBox Grid.Row="2" Grid.Column="1" Content="TransferPipe (High-bandwidth relay pipe)" IsChecked="{Binding FeatureTransferPipe}" Margin="0,2" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Card 3: Storage Quotas & Retention -->
+            <Border Background="{DynamicResource BgSurface}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="1"
+                    CornerRadius="{DynamicResource CardCornerRadius}"
+                    Padding="16">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="Storage Quotas &amp; Retention"
+                               FontWeight="Bold"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextPrimary}" />
+
+                    <Grid ColumnDefinitions="*,*,*" RowDefinitions="Auto,Auto">
+                        <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4" Margin="0,0,10,0">
+                            <TextBlock Text="Max Mailboxes" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                            <NumericUpDown Value="{Binding MaxMailboxes}" Minimum="1" Maximum="10000" FormatString="0" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4" Margin="0,0,10,0">
+                            <TextBlock Text="Max Mailbox (MB)" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                            <NumericUpDown Value="{Binding MaxMailboxMegabytes}" Minimum="1" Maximum="1024" FormatString="0" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Row="0" Grid.Column="2" Spacing="4">
+                            <TextBlock Text="Envelope TTL (Days)" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                            <NumericUpDown Value="{Binding EnvelopeTtlDays}" Minimum="1" Maximum="365" FormatString="0" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Row="1" Grid.Column="0" Spacing="4" Margin="0,10,10,0">
+                            <TextBlock Text="Max Active Swarms" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                            <NumericUpDown Value="{Binding MaxActiveSwarms}" Minimum="1" Maximum="2048" FormatString="0" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4" Margin="0,10,10,0">
+                            <TextBlock Text="Max Concurrent Pipes" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                            <NumericUpDown Value="{Binding MaxConcurrentPipes}" Minimum="1" Maximum="256" FormatString="0" />
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Error Banner -->
+            <Border Background="#33F85149"
+                    BorderBrush="{DynamicResource StatusDanger}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="8"
+                    IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                <TextBlock Text="{Binding ErrorMessage}"
+                           Foreground="{DynamicResource StatusDanger}"
+                           FontSize="11"
+                           TextWrapping="Wrap" />
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

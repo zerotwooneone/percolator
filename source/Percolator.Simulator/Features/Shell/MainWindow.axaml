@@ -4,6 +4,8 @@
         xmlns:topbar="using:Percolator.Simulator.Features.TopBar"
         xmlns:rail="using:Percolator.Simulator.Features.TopologyRail"
         xmlns:dock="using:Percolator.Simulator.Features.TelemetryDock"
+        xmlns:persona="using:Percolator.Simulator.Features.PersonaInspector"
+        xmlns:exchange="using:Percolator.Simulator.Features.ExchangeInspector"
         x:Class="Percolator.Simulator.Features.Shell.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Title="Percolator Simulator (QA Sandbox Workbench)"
@@ -86,44 +88,17 @@
                             </StackPanel>
                         </StackPanel>
 
-                        <!-- Contextual Selection Card Placeholder (Ready for SIM-005 full inspectors) -->
-                        <Border IsVisible="{Binding HasSelectedNode}" Padding="20">
-                            <Grid RowDefinitions="Auto,*">
-                                <Border Grid.Row="0"
-                                        Background="{DynamicResource BgSurface}"
-                                        BorderBrush="{DynamicResource BorderSubtle}"
-                                        BorderThickness="1"
-                                        CornerRadius="{DynamicResource CardCornerRadius}"
-                                        Padding="16">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <StackPanel Grid.Column="0" Spacing="4">
-                                            <TextBlock Text="{Binding SelectedNodeKindText}"
-                                                       FontSize="11"
-                                                       FontWeight="Bold"
-                                                       Foreground="{DynamicResource TextSecondary}" />
-                                            <TextBlock Text="{Binding SelectedNodeTitle}"
-                                                       FontSize="18"
-                                                       FontWeight="Bold"
-                                                       Foreground="{DynamicResource TextPrimary}" />
-                                        </StackPanel>
-                                    </Grid>
-                                </Border>
-
-                                <Border Grid.Row="1"
-                                        Background="{DynamicResource BgSurface}"
-                                        BorderBrush="{DynamicResource BorderSubtle}"
-                                        BorderThickness="1"
-                                        CornerRadius="{DynamicResource CardCornerRadius}"
-                                        Margin="0,16,0,0"
-                                        Padding="20">
-                                    <TextBlock Text="Node Inspector active. Interactive tabs (Chat, Inbound TOFU Handshakes, Ratchet Crypto State, Linked Exchanges / Policy, Moderation, Mailboxes) will be mounted in SIM-005."
-                                               FontSize="12"
-                                               Foreground="{DynamicResource TextSecondary}"
-                                               HorizontalAlignment="Center"
-                                               VerticalAlignment="Center" />
-                                </Border>
-                            </Grid>
-                        </Border>
+                        <!-- Active Contextual Inspector (Mounted for Persona or Exchange in SIM-005) -->
+                        <ContentControl Content="{Binding ActiveInspector}" IsVisible="{Binding HasSelectedNode}">
+                            <ContentControl.DataTemplates>
+                                <DataTemplate DataType="{x:Type persona:PersonaInspectorViewModel}">
+                                    <persona:PersonaInspectorView />
+                                </DataTemplate>
+                                <DataTemplate DataType="{x:Type exchange:ExchangeInspectorViewModel}">
+                                    <exchange:ExchangeInspectorView />
+                                </DataTemplate>
+                            </ContentControl.DataTemplates>
+                        </ContentControl>
                     </Grid>
                 </Border>
             </Grid>

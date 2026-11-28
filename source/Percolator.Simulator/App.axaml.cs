@@ -95,6 +95,10 @@ public partial class App : Avalonia.Application
         services.AddTransient<TelemetryDockViewModel>();
         services.AddTransient<AddExchangeDialogViewModel>();
         services.AddTransient<AddPersonaDialogViewModel>();
+        services.AddTransient<ShareInvitationDialogViewModel>();
+        services.AddTransient<ConnectToPeerDialogViewModel>();
+        services.AddTransient<NewGroupDialogViewModel>();
+        services.AddTransient<LinkExchangeDialogViewModel>();
         services.AddTransient<MainWindowViewModel>();
         services.AddTransient<MainWindow>();
 

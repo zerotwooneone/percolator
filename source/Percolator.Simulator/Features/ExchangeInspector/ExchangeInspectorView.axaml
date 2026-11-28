@@ -1,0 +1,130 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Percolator.Simulator.Features.ExchangeInspector"
+             x:Class="Percolator.Simulator.Features.ExchangeInspector.ExchangeInspectorView"
+             x:DataType="vm:ExchangeInspectorViewModel">
+
+    <Grid RowDefinitions="Auto,*">
+        <!-- Header Panel -->
+        <Border Grid.Row="0"
+                Background="{DynamicResource BgSurface}"
+                BorderBrush="{DynamicResource BorderSubtle}"
+                BorderThickness="0,0,0,1"
+                Padding="20,16">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+                <!-- Left: Relay Icon + Name + Leased Port Badge + Counters -->
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
+                    <!-- Icon 48x48 -->
+                    <Border Width="48" Height="48"
+                            CornerRadius="8"
+                            Background="{DynamicResource BgSubtle}"
+                            BorderBrush="{DynamicResource BorderSubtle}"
+                            BorderThickness="1">
+                        <TextBlock Text="🏛️" FontSize="24" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+
+                    <StackPanel Spacing="4" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="{Binding DisplayName}"
+                                       FontSize="16"
+                                       FontWeight="Bold"
+                                       Foreground="{DynamicResource TextPrimary}" />
+                            <Border Background="{DynamicResource AccentPrimary}" CornerRadius="4" Padding="6,1">
+                                <TextBlock Text="SOVEREIGN EXCHANGE (RELAY)" FontSize="9" Foreground="White" FontWeight="Bold" />
+                            </Border>
+                        </StackPanel>
+
+                        <!-- Leased Port Badge & Endpoint -->
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border Background="{DynamicResource BgSubtle}" CornerRadius="4" Padding="6,1">
+                                <TextBlock Text="{Binding BoundPort, StringFormat='Port: {0} (IPortReservationService)'}"
+                                           FontFamily="{DynamicResource MonospaceFont}"
+                                           FontSize="10"
+                                           Foreground="{DynamicResource TextSecondary}" />
+                            </Border>
+
+                            <TextBlock Text="{Binding EndpointText}"
+                                       FontFamily="{DynamicResource MonospaceFont}"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource TextMonospace}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+
+                        <!-- Counters Summary -->
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <TextBlock Text="{Binding TotalQueuedEnvelopes, StringFormat='Queued Envelopes: {0}'}"
+                                       FontSize="10"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimary}" />
+                            <TextBlock Text="|" Foreground="{DynamicResource BorderSubtle}" />
+                            <TextBlock Text="{Binding TotalMailboxes, StringFormat='Total Mailboxes: {0}'}"
+                                       FontSize="10"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimary}" />
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- Right: Kestrel Listener Switch -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <Button Command="{Binding ToggleOnlineCommand}"
+                            Padding="14,8"
+                            CornerRadius="{DynamicResource ControlCornerRadius}"
+                            Background="{DynamicResource BgSubtle}"
+                            Foreground="{Binding OnlineToggleColor}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="{Binding OnlineToggleText}" FontWeight="Bold" FontSize="12" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Contextual Tabs -->
+        <TabControl Grid.Row="1" Background="{DynamicResource BgCanvas}">
+            <!-- Tab 1: Live Policy Editor -->
+            <TabItem Header="⚙️ Policy &amp; Flags">
+                <ContentControl Content="{Binding PolicyTab}">
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate DataType="{x:Type vm:ExchangePolicyTabViewModel}">
+                            <vm:ExchangePolicyTabView />
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
+            </TabItem>
+
+            <!-- Tab 2: Moderation Queue -->
+            <TabItem Header="🛡️ Moderation Queue">
+                <ContentControl Content="{Binding ModerationTab}">
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate DataType="{x:Type vm:ExchangeModerationTabViewModel}">
+                            <vm:ExchangeModerationTabView />
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
+            </TabItem>
+
+            <!-- Tab 3: Mailbox Queues -->
+            <TabItem Header="📦 Mailbox Queues">
+                <ContentControl Content="{Binding MailboxesTab}">
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate DataType="{x:Type vm:ExchangeMailboxesTabViewModel}">
+                            <vm:ExchangeMailboxesTabView />
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
+            </TabItem>
+
+            <!-- Tab 4: PreKeys & Group Ledgers -->
+            <TabItem Header="🔐 PreKeys &amp; Groups">
+                <ContentControl Content="{Binding PreKeysAndGroupsTab}">
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate DataType="{x:Type vm:ExchangePreKeysAndGroupsTabViewModel}">
+                            <vm:ExchangePreKeysAndGroupsTabView />
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</UserControl>

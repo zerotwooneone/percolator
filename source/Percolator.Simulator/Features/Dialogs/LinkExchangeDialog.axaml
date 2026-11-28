@@ -1,0 +1,94 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Percolator.Simulator.Features.Dialogs"
+        x:Class="Percolator.Simulator.Features.Dialogs.LinkExchangeDialog"
+        x:DataType="vm:LinkExchangeDialogViewModel"
+        Title="Link Sovereign Exchange"
+        Width="520" Height="420"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource BgSurface}">
+
+    <Border Padding="24">
+        <Grid RowDefinitions="Auto,*,Auto">
+            <!-- Header -->
+            <StackPanel Grid.Row="0" Spacing="4" Margin="0,0,0,16">
+                <TextBlock Text="🔗 Link Sovereign Exchange (Multi-Exchange 3A)"
+                           FontSize="16"
+                           FontWeight="Bold"
+                           Foreground="{DynamicResource TextPrimary}" />
+                <TextBlock Text="Establishes a blinded routing token and drain capability on a Sovereign Exchange."
+                           FontSize="12"
+                           Foreground="{DynamicResource TextSecondary}" />
+            </StackPanel>
+
+            <!-- Body -->
+            <StackPanel Grid.Row="1" Spacing="14">
+                <!-- Mode Selection -->
+                <StackPanel Spacing="8">
+                    <RadioButton Content="Select running Sovereign Exchange"
+                                 IsChecked="{Binding IsExistingRelay}"
+                                 GroupName="ExchangeMode" />
+
+                    <ComboBox ItemsSource="{Binding AvailableRelays}"
+                              SelectedItem="{Binding SelectedRelay}"
+                              IsEnabled="{Binding IsExistingRelay}"
+                              HorizontalAlignment="Stretch"
+                              Margin="24,0,0,0">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:RelayOption">
+                                <TextBlock Text="{Binding Label}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+
+                    <RadioButton Content="Custom endpoint address"
+                                 IsChecked="{Binding IsCustomRelay}"
+                                 GroupName="ExchangeMode"
+                                 Margin="0,8,0,0" />
+
+                    <Grid ColumnDefinitions="*,100" Margin="24,0,0,0" IsEnabled="{Binding IsCustomRelay}">
+                        <TextBox Grid.Column="0"
+                                 Text="{Binding CustomHost}"
+                                 Watermark="Host (e.g. 127.0.0.1)"
+                                 Margin="0,0,8,0" />
+                        <NumericUpDown Grid.Column="1"
+                                       Value="{Binding CustomPort}"
+                                       Minimum="1024"
+                                       Maximum="65535"
+                                       FormatString="0" />
+                    </Grid>
+                </StackPanel>
+
+                <!-- Error Message -->
+                <Border Background="#33F85149"
+                        BorderBrush="{DynamicResource StatusDanger}"
+                        BorderThickness="1"
+                        CornerRadius="4"
+                        Padding="8"
+                        IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                    <TextBlock Text="{Binding ErrorMessage}"
+                               Foreground="{DynamicResource StatusDanger}"
+                               FontSize="11"
+                               TextWrapping="Wrap" />
+                </Border>
+            </StackPanel>
+
+            <!-- Bottom Actions -->
+            <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,16,0,0">
+                <Button Content="Cancel"
+                        Command="{Binding CancelCommand}"
+                        Padding="16,6"
+                        Background="{DynamicResource BgSubtle}"
+                        Foreground="{DynamicResource TextPrimary}"
+                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                <Button Content="Link Exchange"
+                        Command="{Binding LinkCommand}"
+                        Padding="16,6"
+                        Background="{DynamicResource AccentPrimary}"
+                        Foreground="White"
+                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>
