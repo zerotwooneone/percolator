@@ -36,7 +36,6 @@ using Percolator.Infrastructure.Vault;
 #if WINDOWS
 using Percolator.Infrastructure.Windows.Security;
 #endif
-using Percolator.Simulator.Features.Chaos;
 using Percolator.Simulator.Features.Logging;
 using Percolator.Simulator.Features.RichChatAndProfiles;
 using Percolator.Simulator.Features.Shell;
@@ -61,9 +60,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
 {
     private readonly MasterKeyHandle _masterKeyHandle = MasterKeyHandle.GenerateRandom();
     private readonly ISimulatorLogSink _logSink;
-    private readonly ISimulatorStateBus _stateBus;
     private readonly IVirtualClockStateService _virtualClock;
-    private readonly ISimulatorChaosController _chaosController;
     private readonly IPortReservationService _portReservationService;
     private readonly string _relayTempDirectory;
     private SimulatorNotifyingRelayCapabilityStoreDecorator? _capabilityStore;
@@ -103,9 +100,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         string displayName,
         int port,
         ISimulatorLogSink logSink,
-        ISimulatorStateBus stateBus,
         IVirtualClockStateService virtualClock,
-        ISimulatorChaosController chaosController,
         IPortReservationService portReservationService)
     {
         Id = id;
@@ -113,9 +108,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         BoundPort = port;
         BoundEndpoint = new Uri($"percolator://127.0.0.1:{BoundPort}");
         _logSink = logSink ?? throw new ArgumentNullException(nameof(logSink));
-        _stateBus = stateBus ?? throw new ArgumentNullException(nameof(stateBus));
         _virtualClock = virtualClock ?? throw new ArgumentNullException(nameof(virtualClock));
-        _chaosController = chaosController ?? throw new ArgumentNullException(nameof(chaosController));
         _portReservationService = portReservationService ?? throw new ArgumentNullException(nameof(portReservationService));
 
         _relayTempDirectory = Path.Combine(Path.GetTempPath(), "PercolatorSim", $"relay_{Id.Value:N}");
@@ -174,20 +167,16 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         }
 
         _capabilityStore = new SimulatorNotifyingRelayCapabilityStoreDecorator(
-            _stateBus,
             Id,
             new SqliteRelayMailboxCapabilityStore(contextFactory),
             contextFactory);
 
-        _chaosCapabilityStore = new ChaosRelayMailboxCapabilityStoreDecorator(
-            _capabilityStore,
-            _chaosController,
-            Id);
+        _chaosCapabilityStore = _capabilityStore;
 
         _queryService = new SimulatorRelayQueryService(contextFactory);
 
         var sqlitePreKeyRepo = new SqliteRelayPreKeyRepository(contextFactory);
-        _preKeyRepository = new SimulatorNotifyingRelayPreKeyRepositoryDecorator(sqlitePreKeyRepo, _stateBus, Id);
+        _preKeyRepository = new SimulatorNotifyingRelayPreKeyRepositoryDecorator(sqlitePreKeyRepo, Id);
 
         var profileRepo = new SqliteRelayProfileRepository(contextFactory);
         var chunkStore = new LocalFileChunkStore(Path.Combine(_relayTempDirectory, "Chunks"));

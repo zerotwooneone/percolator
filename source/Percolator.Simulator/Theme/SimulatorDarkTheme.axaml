@@ -1,0 +1,49 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Background & Surface Colors -->
+    <Color x:Key="BgCanvasColor">#121418</Color>
+    <SolidColorBrush x:Key="BgCanvas" Color="{StaticResource BgCanvasColor}" />
+
+    <Color x:Key="BgSurfaceColor">#1A1D24</Color>
+    <SolidColorBrush x:Key="BgSurface" Color="{StaticResource BgSurfaceColor}" />
+
+    <Color x:Key="BgSubtleColor">#222630</Color>
+    <SolidColorBrush x:Key="BgSubtle" Color="{StaticResource BgSubtleColor}" />
+
+    <Color x:Key="BorderSubtleColor">#2D323E</Color>
+    <SolidColorBrush x:Key="BorderSubtle" Color="{StaticResource BorderSubtleColor}" />
+
+    <!-- Text Colors -->
+    <Color x:Key="TextPrimaryColor">#E6EDF3</Color>
+    <SolidColorBrush x:Key="TextPrimary" Color="{StaticResource TextPrimaryColor}" />
+
+    <Color x:Key="TextSecondaryColor">#8B949E</Color>
+    <SolidColorBrush x:Key="TextSecondary" Color="{StaticResource TextSecondaryColor}" />
+
+    <Color x:Key="TextMonospaceColor">#7EE787</Color>
+    <SolidColorBrush x:Key="TextMonospace" Color="{StaticResource TextMonospaceColor}" />
+
+    <!-- Status & Accent Colors -->
+    <Color x:Key="AccentPrimaryColor">#2F81F7</Color>
+    <SolidColorBrush x:Key="AccentPrimary" Color="{StaticResource AccentPrimaryColor}" />
+
+    <Color x:Key="StatusActiveColor">#2EA043</Color>
+    <SolidColorBrush x:Key="StatusActive" Color="{StaticResource StatusActiveColor}" />
+
+    <Color x:Key="StatusPendingColor">#D29922</Color>
+    <SolidColorBrush x:Key="StatusPending" Color="{StaticResource StatusPendingColor}" />
+
+    <Color x:Key="StatusDangerColor">#F85149</Color>
+    <SolidColorBrush x:Key="StatusDanger" Color="{StaticResource StatusDangerColor}" />
+
+    <Color x:Key="BadgeRelayColor">#A371F7</Color>
+    <SolidColorBrush x:Key="BadgeRelay" Color="{StaticResource BadgeRelayColor}" />
+
+    <!-- Corner Radius Tokens -->
+    <CornerRadius x:Key="ControlCornerRadius">4</CornerRadius>
+    <CornerRadius x:Key="CardCornerRadius">6</CornerRadius>
+    <CornerRadius x:Key="OverlayCornerRadius">8</CornerRadius>
+
+    <!-- Font Family -->
+    <FontFamily x:Key="MonospaceFont">Cascadia Code, Consolas, Courier New, monospace</FontFamily>
+</ResourceDictionary>

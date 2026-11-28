@@ -3,6 +3,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Percolator.Simulator.Features.Scenarios;
+using R3;
 
 namespace Percolator.Simulator;
 
@@ -30,5 +31,6 @@ sealed class Program
             .WithDeveloperTools()
 #endif
             .WithInterFont()
-            .LogToTrace();
+            .LogToTrace()
+            .UseR3();
 }

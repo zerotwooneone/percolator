@@ -1,15 +1,25 @@
+namespace Percolator.Simulator.Features.Shell;
+
 using System;
 using CommunityToolkit.Mvvm.ComponentModel;
 using R3;
 
-namespace Percolator.Simulator.Features.Shell;
-
-internal abstract class ViewModelBase : ObservableObject, IDisposable
+public abstract class ViewModelBase : ObservableValidator, IDisposable
 {
-    protected DisposableBag Disposables;
+    private bool _disposed;
+    protected DisposableBag Bag;
 
-    public virtual void Dispose()
+    protected virtual void DisposeCore()
     {
-        Disposables.Dispose();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        Bag.Dispose();
+        DisposeCore();
+        GC.SuppressFinalize(this);
     }
 }

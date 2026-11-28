@@ -5,7 +5,6 @@ namespace Percolator.Simulator.Features.Scenarios.Model;
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "$type")]
 [JsonDerivedType(typeof(SpawnPersonasStep), "SpawnPersonas")]
-[JsonDerivedType(typeof(InitiateDirectHandshakeStep), "InitiateDirectHandshake")]
 [JsonDerivedType(typeof(ApprovePendingHandshakeStep), "ApprovePendingHandshake")]
 [JsonDerivedType(typeof(RejectPendingHandshakeStep), "RejectPendingHandshake")]
 [JsonDerivedType(typeof(SetListeningStateStep), "SetListeningState")]
@@ -47,11 +46,6 @@ public abstract record ScenarioStepDefinition
 public sealed record SpawnPersonasStep(IReadOnlyList<string> Aliases) : ScenarioStepDefinition
 {
     public override string DisplayText => $"Spawn Personas: [{string.Join(", ", Aliases)}]";
-}
-
-public sealed record InitiateDirectHandshakeStep(string InitiatorAlias, string TargetAlias) : ScenarioStepDefinition
-{
-    public override string DisplayText => $"Direct Handshake: '{InitiatorAlias}' ➔ '{TargetAlias}'";
 }
 
 public sealed record ApprovePendingHandshakeStep(string OwnerAlias, string SenderAlias) : ScenarioStepDefinition

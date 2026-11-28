@@ -22,18 +22,15 @@ namespace Percolator.Simulator.Features.RelayedChat;
 
 internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMailboxCapabilityStore, IRelayQueueChaosController
 {
-    private readonly ISimulatorStateBus _stateBus;
-    private readonly SimulatedNodeId _nodeId;
+        private readonly SimulatedNodeId _nodeId;
     private readonly IRelayMailboxCapabilityStore _inner;
     private readonly IDbContextFactory<PercolatorDbContext> _contextFactory;
 
     public SimulatorNotifyingRelayCapabilityStoreDecorator(
-        ISimulatorStateBus stateBus,
         SimulatedNodeId nodeId,
         IRelayMailboxCapabilityStore inner,
         IDbContextFactory<PercolatorDbContext> contextFactory)
     {
-        _stateBus = stateBus ?? throw new ArgumentNullException(nameof(stateBus));
         _nodeId = nodeId;
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
@@ -66,7 +63,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         CancellationToken ct = default)
     {
         await _inner.RegisterAsync(routingToken, deliveryToken, drainToken, ct).ConfigureAwait(false);
-        _stateBus.Publish(new SimulatorStateSignal(_nodeId, SignalCategory.RelayQueueChanged, "MailboxRegistered"));
     }
 
     public async ValueTask<DomainResult> RegisterVerifiedAsync(
@@ -81,7 +77,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
 
         if (result.IsSuccess)
         {
-            _stateBus.Publish(new SimulatorStateSignal(_nodeId, SignalCategory.RelayQueueChanged, "MailboxRegistered"));
         }
 
         return result;
@@ -116,7 +111,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         CancellationToken ct = default)
     {
         await _inner.EnqueueEnvelopeAsync(routingToken, envelope, ct).ConfigureAwait(false);
-        _stateBus.Publish(new SimulatorStateSignal(_nodeId, SignalCategory.RelayQueueChanged, "EnvelopeEnqueued"));
     }
 
     public async ValueTask<DomainResult> EnqueueEnvelopeAsync(
@@ -129,7 +123,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         var result = await _inner.EnqueueEnvelopeAsync(routingToken, deliveryToken, envelope, maxMailboxBytes, ct).ConfigureAwait(false);
         if (result.IsSuccess)
         {
-            _stateBus.Publish(new SimulatorStateSignal(_nodeId, SignalCategory.RelayQueueChanged, "EnvelopeEnqueued"));
         }
         return result;
     }
@@ -143,7 +136,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         var result = await _inner.EnqueueAuthenticatedInitialAsync(routingToken, envelope, maxMailboxBytes, ct).ConfigureAwait(false);
         if (result.IsSuccess)
         {
-            _stateBus.Publish(new SimulatorStateSignal(_nodeId, SignalCategory.RelayQueueChanged, "EnvelopeEnqueued"));
         }
         return result;
     }
@@ -162,7 +154,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         var purged = await _inner.PurgeMailboxAsync(routingToken, ct).ConfigureAwait(false);
         if (purged > 0)
         {
-            _stateBus.Publish(new SimulatorStateSignal(_nodeId, SignalCategory.RelayQueueChanged, "MailboxPurged"));
         }
         return purged;
     }
@@ -182,7 +173,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         bool acknowledged = await _inner.AcknowledgeEnvelopeAsync(routingToken, queueId, ct).ConfigureAwait(false);
         if (acknowledged)
         {
-            _stateBus.Publish(new SimulatorStateSignal(_nodeId, SignalCategory.RelayQueueChanged, "EnvelopeAcknowledged"));
         }
         return acknowledged;
     }
@@ -214,8 +204,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
             EnqueuedAtUtc = target.EnqueuedAtUtc
         });
         db.SaveChanges();
-
-        _stateBus.Publish(new SimulatorStateSignal(_nodeId, SignalCategory.RelayQueueChanged, "ChaosDuplicate"));
         return true;
     }
 
@@ -257,8 +245,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
 
         target.EnvelopePayload = payloadBytes;
         db.SaveChanges();
-
-        _stateBus.Publish(new SimulatorStateSignal(_nodeId, SignalCategory.RelayQueueChanged, "ChaosFlipBit"));
         return true;
     }
 
@@ -309,7 +295,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
 
         if (shuffledAny)
         {
-            _stateBus.Publish(new SimulatorStateSignal(_nodeId, SignalCategory.RelayQueueChanged, "ChaosShuffle"));
         }
         return shuffledAny;
     }
@@ -321,3 +306,4 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         EnqueuedAtUtc = Timestamp.FromDateTimeOffset(entity.EnqueuedAtUtc)
     };
 }
+
