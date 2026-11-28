@@ -1,0 +1,134 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Percolator.Simulator.Features.Dialogs"
+        xmlns:hosting="using:Percolator.Domain.Delivery.Hosting"
+        x:Class="Percolator.Simulator.Features.Dialogs.AddExchangeDialog"
+        x:DataType="vm:AddExchangeDialogViewModel"
+        Title="Create Sovereign Exchange (Relay)"
+        Width="520" Height="580"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource BgSurface}">
+
+    <Border Padding="20">
+        <Grid RowDefinitions="Auto,16,*,16,Auto">
+            <!-- Header -->
+            <StackPanel Grid.Row="0" Spacing="4">
+                <TextBlock Text="Create Sovereign Exchange"
+                           FontSize="16"
+                           FontWeight="Bold"
+                           Foreground="{DynamicResource TextPrimary}" />
+                <TextBlock Text="Initializes a real localhost Kestrel gRPC transport server in the canonical port range (5100..5199)."
+                           FontSize="11"
+                           Foreground="{DynamicResource TextSecondary}"
+                           TextWrapping="Wrap" />
+            </StackPanel>
+
+            <!-- Scrollable Form Body -->
+            <ScrollViewer Grid.Row="2">
+                <StackPanel Spacing="16">
+                    <!-- Error Message Banner -->
+                    <Border Background="{DynamicResource StatusDanger}"
+                            CornerRadius="{DynamicResource ControlCornerRadius}"
+                            Padding="12,8"
+                            IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Text="{Binding ErrorMessage}" Foreground="White" FontSize="11" TextWrapping="Wrap" />
+                    </Border>
+
+                    <!-- Section: Display Name -->
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Exchange Name" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimary}" />
+                        <TextBox Text="{Binding DisplayName, Mode=TwoWay}"
+                                 Watermark="e.g. Relay-1"
+                                 Background="{DynamicResource BgSubtle}"
+                                 Foreground="{DynamicResource TextPrimary}"
+                                 BorderBrush="{DynamicResource BorderSubtle}" />
+                    </StackPanel>
+
+                    <!-- Section: Port Mode -->
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Listening Port (Loopback)" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimary}" />
+                        <RadioButton GroupName="PortMode"
+                                     IsChecked="{Binding IsAutoPort, Mode=TwoWay}"
+                                     Content="Auto-Lease Next Canonical Port (IPortReservationService)"
+                                     FontSize="12" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <RadioButton GroupName="PortMode"
+                                         IsChecked="{Binding !IsAutoPort, Mode=TwoWay}"
+                                         Content="Custom Port:"
+                                         FontSize="12"
+                                         VerticalAlignment="Center" />
+                            <NumericUpDown Value="{Binding CustomPort, Mode=TwoWay}"
+                                           Minimum="5100" Maximum="5199"
+                                           IsEnabled="{Binding !IsAutoPort}"
+                                           Width="120"
+                                           Background="{DynamicResource BgSubtle}"
+                                           Foreground="{DynamicResource TextPrimary}"
+                                           BorderBrush="{DynamicResource BorderSubtle}" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- Section: Registration Strategy -->
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Registration Strategy" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimary}" />
+                        <StackPanel Spacing="6">
+                            <RadioButton GroupName="Strategy"
+                                         IsChecked="{Binding SelectedStrategy, Converter={x:Null}}"
+                                         Content="Open — Automatically approve incoming mailbox registrations"
+                                         FontSize="12" />
+                            <RadioButton GroupName="Strategy"
+                                         Content="Approval Required — Stage applicants into moderation queue"
+                                         FontSize="12" />
+                            <RadioButton GroupName="Strategy"
+                                         Content="Closed — Silently reject new registration requests"
+                                         FontSize="12" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- Section: Fast-Path Options -->
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Localhost Fast-Path" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimary}" />
+                        <CheckBox IsChecked="{Binding AutoApproveLocalhost, Mode=TwoWay}"
+                                  Content="Auto-Approve Localhost Nodes (Loopback fast-path)"
+                                  FontSize="12" />
+                    </StackPanel>
+
+                    <!-- Section: Enabled Feature Flags -->
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="Relay Feature Flags" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimary}" />
+                        <Grid ColumnDefinitions="*,*">
+                            <StackPanel Grid.Column="0" Spacing="6">
+                                <CheckBox IsChecked="{Binding EnablePreKeys, Mode=TwoWay}" Content="PreKey Hosting" FontSize="11" />
+                                <CheckBox IsChecked="{Binding EnableProfiles, Mode=TwoWay}" Content="Profile Storage" FontSize="11" />
+                                <CheckBox IsChecked="{Binding EnableBlobs, Mode=TwoWay}" Content="Blind Blob Storage" FontSize="11" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Spacing="6">
+                                <CheckBox IsChecked="{Binding EnableGroups, Mode=TwoWay}" Content="Anonymous Groups" FontSize="11" />
+                                <CheckBox IsChecked="{Binding EnableSwarmTracker, Mode=TwoWay}" Content="Swarm Tracker" FontSize="11" />
+                                <CheckBox IsChecked="{Binding EnableTransferPipe, Mode=TwoWay}" Content="Transfer Pipe" FontSize="11" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Dialog Actions -->
+            <Grid Grid.Row="4" ColumnDefinitions="*,Auto,Auto">
+                <ProgressBar Grid.Column="0" IsIndeterminate="True" IsVisible="{Binding IsBusy}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                <Button Grid.Column="1" Content="Cancel" Command="{Binding CancelCommand}"
+                        Padding="16,8"
+                        Margin="0,0,8,0"
+                        Background="{DynamicResource BgSubtle}"
+                        Foreground="{DynamicResource TextPrimary}"
+                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                <Button Grid.Column="2" Content="Create Exchange" Command="{Binding CreateCommand}"
+                        Padding="16,8"
+                        Background="{DynamicResource AccentPrimary}"
+                        Foreground="White"
+                        FontWeight="SemiBold"
+                        CornerRadius="{DynamicResource ControlCornerRadius}"
+                        IsEnabled="{Binding !IsBusy}" />
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

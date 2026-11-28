@@ -1,33 +1,196 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Percolator.Simulator.Features.Shell"
+        xmlns:topbar="using:Percolator.Simulator.Features.TopBar"
+        xmlns:rail="using:Percolator.Simulator.Features.TopologyRail"
+        xmlns:dock="using:Percolator.Simulator.Features.TelemetryDock"
         x:Class="Percolator.Simulator.Features.Shell.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Title="Percolator Simulator (QA Sandbox)"
+        Title="Percolator Simulator (QA Sandbox Workbench)"
         Width="1400" Height="900"
+        MinWidth="1000" MinHeight="650"
         WindowStartupLocation="CenterScreen">
 
-    <Grid RowDefinitions="Auto,*">
-        <!-- Zone 0: Platform Mismatch Warning Banner -->
-        <Border Grid.Row="0"
-                Background="#B71C1C"
-                Padding="16,8"
-                IsVisible="{Binding IsPlatformMismatchWarningVisible}">
-            <Grid ColumnDefinitions="Auto,*,Auto">
-                <TextBlock Grid.Column="0" Text="⚠️" FontSize="16" Margin="0,0,8,0" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="1" Text="{Binding PlatformMismatchWarningMessage}" 
-                           FontWeight="SemiBold" Foreground="White" TextWrapping="Wrap" VerticalAlignment="Center" />
-                <Button Grid.Column="2" Content="Dismiss" Padding="8,2" Command="{Binding DismissPlatformWarningCommand}" Background="#D32F2F" Foreground="White" />
+    <!-- Keyboard Accelerators per [VIEW-009] -->
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Ctrl+Shift+E" Command="{Binding OpenAddExchangeCommand}" />
+        <KeyBinding Gesture="Ctrl+Shift+P" Command="{Binding OpenAddPersonaCommand}" />
+        <KeyBinding Gesture="Ctrl+Shift+T" Command="{Binding ToggleTelemetryDockCommand}" />
+        <KeyBinding Gesture="Ctrl+Space" Command="{Binding ToggleTrafficPauseCommand}" />
+        <KeyBinding Gesture="Escape" Command="{Binding EscapeCommand}" />
+    </Window.KeyBindings>
+
+    <Grid>
+        <!-- Primary 4-Pane Workbench Layout -->
+        <Grid RowDefinitions="Auto,44,*,Auto,Auto">
+            <!-- Row 0: Platform Mismatch Warning Banner -->
+            <Border Grid.Row="0"
+                    Background="#B71C1C"
+                    Padding="16,8"
+                    IsVisible="{Binding IsPlatformMismatchWarningVisible}">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <TextBlock Grid.Column="0" Text="⚠️" FontSize="16" Margin="0,0,8,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding PlatformMismatchWarningMessage}" 
+                               FontWeight="SemiBold" Foreground="White" TextWrapping="Wrap" VerticalAlignment="Center" />
+                    <Button Grid.Column="2" Content="Dismiss" Padding="8,2" Command="{Binding DismissPlatformWarningCommand}" Background="#D32F2F" Foreground="White" />
+                </Grid>
+            </Border>
+
+            <!-- Row 1: Top Global Action Bar (Height 44px) -->
+            <topbar:TopBarView Grid.Row="1" DataContext="{Binding TopBar}" />
+
+            <!-- Row 2: Left Topology Rail + Center Workspace -->
+            <Grid Grid.Row="2" ColumnDefinitions="300,4,*">
+                <!-- Left Topology Rail (Default 300px, Min 220px, Max 480px) -->
+                <rail:TopologyRailView Grid.Column="0"
+                                       DataContext="{Binding TopologyRail}"
+                                       MinWidth="220"
+                                       MaxWidth="480" />
+
+                <!-- Left Splitter -->
+                <GridSplitter Grid.Column="1"
+                              Width="4"
+                              Background="{DynamicResource BorderSubtle}"
+                              ResizeDirection="Columns" />
+
+                <!-- Center Workspace (Flex Star-Sizing) -->
+                <Border Grid.Column="2" Background="{DynamicResource BgCanvas}">
+                    <!-- Empty State (When no node is selected) -->
+                    <Grid>
+                        <StackPanel IsVisible="{Binding !HasSelectedNode}"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Spacing="12">
+                            <TextBlock Text="🔬 Percolator Multi-Node Workbench"
+                                       FontSize="18"
+                                       FontWeight="Bold"
+                                       Foreground="{DynamicResource TextPrimary}"
+                                       HorizontalAlignment="Center" />
+                            <TextBlock Text="Select a Persona or Exchange node from the left topology rail to inspect."
+                                       FontSize="13"
+                                       Foreground="{DynamicResource TextSecondary}"
+                                       HorizontalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" Margin="0,8,0,0">
+                                <Button Content="+ Add Exchange (Ctrl+Shift+E)"
+                                        Command="{Binding OpenAddExchangeCommand}"
+                                        Padding="12,6"
+                                        Background="{DynamicResource AccentPrimary}"
+                                        Foreground="White"
+                                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                                <Button Content="+ Add Persona (Ctrl+Shift+P)"
+                                        Command="{Binding OpenAddPersonaCommand}"
+                                        Padding="12,6"
+                                        Background="{DynamicResource BgSubtle}"
+                                        Foreground="{DynamicResource TextPrimary}"
+                                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- Contextual Selection Card Placeholder (Ready for SIM-005 full inspectors) -->
+                        <Border IsVisible="{Binding HasSelectedNode}" Padding="20">
+                            <Grid RowDefinitions="Auto,*">
+                                <Border Grid.Row="0"
+                                        Background="{DynamicResource BgSurface}"
+                                        BorderBrush="{DynamicResource BorderSubtle}"
+                                        BorderThickness="1"
+                                        CornerRadius="{DynamicResource CardCornerRadius}"
+                                        Padding="16">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Grid.Column="0" Spacing="4">
+                                            <TextBlock Text="{Binding SelectedNodeKindText}"
+                                                       FontSize="11"
+                                                       FontWeight="Bold"
+                                                       Foreground="{DynamicResource TextSecondary}" />
+                                            <TextBlock Text="{Binding SelectedNodeTitle}"
+                                                       FontSize="18"
+                                                       FontWeight="Bold"
+                                                       Foreground="{DynamicResource TextPrimary}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <Border Grid.Row="1"
+                                        Background="{DynamicResource BgSurface}"
+                                        BorderBrush="{DynamicResource BorderSubtle}"
+                                        BorderThickness="1"
+                                        CornerRadius="{DynamicResource CardCornerRadius}"
+                                        Margin="0,16,0,0"
+                                        Padding="20">
+                                    <TextBlock Text="Node Inspector active. Interactive tabs (Chat, Inbound TOFU Handshakes, Ratchet Crypto State, Linked Exchanges / Policy, Moderation, Mailboxes) will be mounted in SIM-005."
+                                               FontSize="12"
+                                               Foreground="{DynamicResource TextSecondary}"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" />
+                                </Border>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- Row 3: Vertical Splitter (Collapsible with Telemetry Dock) -->
+            <GridSplitter Grid.Row="3"
+                          Height="4"
+                          Background="{DynamicResource BorderSubtle}"
+                          ResizeDirection="Rows"
+                          IsVisible="{Binding TopBar.IsTelemetryDockVisible}" />
+
+            <!-- Row 4: Bottom Wire Telemetry Dock (Default 220px, Min 120px, Max 600px, Collapsible) -->
+            <Border Grid.Row="4"
+                    Height="220"
+                    MinHeight="120"
+                    MaxHeight="600"
+                    IsVisible="{Binding TopBar.IsTelemetryDockVisible}">
+                <dock:TelemetryDockView DataContext="{Binding TelemetryDock}" />
+            </Border>
+        </Grid>
+
+        <!-- Toast Overlay Banner (Anchored Top-Right) -->
+        <Border ZIndex="100"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Top"
+                Margin="0,52,16,0"
+                Width="360"
+                Background="{DynamicResource BgSurface}"
+                BorderBrush="{Binding ToastSeverityColor}"
+                BorderThickness="2,1,1,1"
+                CornerRadius="{DynamicResource OverlayCornerRadius}"
+                BoxShadow="0 4 16 #80000000"
+                Padding="14,12"
+                IsVisible="{Binding HasActiveToast}">
+            <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto">
+                <!-- Icon -->
+                <TextBlock Grid.Column="0" Grid.RowSpan="2"
+                           Text="{Binding ToastIcon}"
+                           FontSize="16"
+                           VerticalAlignment="Center"
+                           Margin="0,0,10,0" />
+
+                <!-- Title -->
+                <TextBlock Grid.Column="1" Grid.Row="0"
+                           Text="{Binding ActiveToast.Title}"
+                           FontWeight="Bold"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextPrimary}" />
+
+                <!-- Message -->
+                <TextBlock Grid.Column="1" Grid.Row="1"
+                           Text="{Binding ActiveToast.Message}"
+                           FontSize="11"
+                           Foreground="{DynamicResource TextSecondary}"
+                           TextWrapping="Wrap"
+                           Margin="0,2,0,0" />
+
+                <!-- Dismiss Button -->
+                <Button Grid.Column="2" Grid.RowSpan="2"
+                        Content="✕"
+                        Command="{Binding DismissToastCommand}"
+                        Padding="6,2"
+                        FontSize="10"
+                        Background="Transparent"
+                        Foreground="{DynamicResource TextSecondary}"
+                        VerticalAlignment="Top" />
             </Grid>
         </Border>
-
-        <!-- Main Content Placeholder (Ready for SIM-004 Shell Assembly) -->
-        <Grid Grid.Row="1" Background="{DynamicResource BgCanvas}">
-            <TextBlock Text="Percolator Simulator Workbench"
-                       Foreground="{DynamicResource TextSecondary}"
-                       HorizontalAlignment="Center"
-                       VerticalAlignment="Center"
-                       FontSize="16" />
-        </Grid>
     </Grid>
 </Window>

@@ -1,0 +1,167 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Percolator.Simulator.Features.TopBar"
+             x:Class="Percolator.Simulator.Features.TopBar.TopBarView"
+             x:DataType="vm:TopBarViewModel">
+
+    <Border Background="{DynamicResource BgSurface}"
+            BorderBrush="{DynamicResource BorderSubtle}"
+            BorderThickness="0,0,0,1"
+            Height="44"
+            Padding="12,0">
+        <Grid ColumnDefinitions="Auto,*,Auto,*,Auto">
+            <!-- Left: Environment Status Indicator & Clock -->
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <!-- Status Dot -->
+                <Ellipse Width="10" Height="10" Fill="{Binding StatusDotColor}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding StatusText}"
+                           FontWeight="SemiBold"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextPrimary}"
+                           VerticalAlignment="Center" />
+
+                <!-- Separator -->
+                <Rectangle Width="1" Height="16" Fill="{DynamicResource BorderSubtle}" VerticalAlignment="Center" />
+
+                <!-- Virtual Clock Readout -->
+                <TextBlock Text="{Binding VirtualClockText}"
+                           FontFamily="{DynamicResource MonospaceFont}"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextMonospace}"
+                           VerticalAlignment="Center" />
+            </StackPanel>
+
+            <!-- Center Controls: Traffic Pause & Chaos Flyout -->
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <!-- Pause / Resume Traffic Button -->
+                <Button Command="{Binding ToggleTrafficPauseCommand}"
+                        Padding="12,6"
+                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <Button.Styles>
+                        <Style Selector="Button">
+                            <Setter Property="Background" Value="{DynamicResource BgSubtle}" />
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                        </Style>
+                    </Button.Styles>
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="{Binding IsTrafficPaused, Converter={x:Null}}" 
+                                   TextAlignment="Center">
+                            <TextBlock.Text>
+                                <MultiBinding StringFormat="{}{0}">
+                                    <!-- Fallback text switch -->
+                                </MultiBinding>
+                            </TextBlock.Text>
+                        </TextBlock>
+                        <TextBlock Text="⏸ Pause Traffic" IsVisible="{Binding !IsTrafficPaused}" FontSize="12" />
+                        <TextBlock Text="▶ Resume Traffic" IsVisible="{Binding IsTrafficPaused}" Foreground="{DynamicResource StatusDanger}" FontWeight="Bold" FontSize="12" />
+                    </StackPanel>
+                </Button>
+
+                <!-- Network Chaos & Clock Button with Flyout -->
+                <Button Padding="12,6" CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <Button.Styles>
+                        <Style Selector="Button">
+                            <Setter Property="Background" Value="{DynamicResource BgSubtle}" />
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                        </Style>
+                    </Button.Styles>
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="⚡ Network Chaos &amp; Clock" FontSize="12" />
+                        <Border Background="{DynamicResource AccentPrimary}" 
+                                CornerRadius="8" 
+                                Padding="6,1" 
+                                IsVisible="{Binding HasActiveChaos}">
+                            <TextBlock Text="{Binding ChaosBadgeText}" FontSize="10" Foreground="White" FontWeight="Bold" />
+                        </Border>
+                    </StackPanel>
+
+                    <Button.Flyout>
+                        <Flyout Placement="Bottom">
+                            <Border Background="{DynamicResource BgSurface}" 
+                                    BorderBrush="{DynamicResource BorderSubtle}" 
+                                    BorderThickness="1" 
+                                    CornerRadius="{DynamicResource CardCornerRadius}" 
+                                    Padding="16" 
+                                    Width="320">
+                                <StackPanel Spacing="14">
+                                    <TextBlock Text="Network Chaos Controls" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource TextPrimary}" />
+
+                                    <!-- Latency Slider -->
+                                    <StackPanel Spacing="4">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Grid.Column="0" Text="Artificial Latency" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                                            <TextBlock Grid.Column="1" Text="{Binding LatencyMs, StringFormat='{}{0} ms'}" FontFamily="{DynamicResource MonospaceFont}" FontSize="11" Foreground="{DynamicResource TextMonospace}" />
+                                        </Grid>
+                                        <Slider Minimum="0" Maximum="2000" Value="{Binding LatencyMs}" SmallChange="50" LargeChange="200" />
+                                    </StackPanel>
+
+                                    <!-- Packet Drop Slider -->
+                                    <StackPanel Spacing="4">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Grid.Column="0" Text="Packet Drop Rate" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                                            <TextBlock Grid.Column="1" Text="{Binding PacketDropPercent, StringFormat='{}{0} %'}" FontFamily="{DynamicResource MonospaceFont}" FontSize="11" Foreground="{DynamicResource TextMonospace}" />
+                                        </Grid>
+                                        <Slider Minimum="0" Maximum="25" Value="{Binding PacketDropPercent}" SmallChange="1" LargeChange="5" />
+                                    </StackPanel>
+
+                                    <!-- Jitter Slider -->
+                                    <StackPanel Spacing="4">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Grid.Column="0" Text="Network Jitter" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                                            <TextBlock Grid.Column="1" Text="{Binding JitterMs, StringFormat='{}{0} ms'}" FontFamily="{DynamicResource MonospaceFont}" FontSize="11" Foreground="{DynamicResource TextMonospace}" />
+                                        </Grid>
+                                        <Slider Minimum="0" Maximum="500" Value="{Binding JitterMs}" SmallChange="25" LargeChange="100" />
+                                    </StackPanel>
+
+                                    <Grid ColumnDefinitions="*,*">
+                                        <Button Grid.Column="0" Content="Apply Profile" Command="{Binding ApplyChaosProfileCommand}" 
+                                                Background="{DynamicResource AccentPrimary}" Foreground="White" HorizontalAlignment="Stretch" Margin="0,0,4,0" HorizontalContentAlignment="Center" />
+                                        <Button Grid.Column="1" Content="Reset Chaos" Command="{Binding ResetChaosCommand}" 
+                                                Background="{DynamicResource BgSubtle}" Foreground="{DynamicResource TextPrimary}" HorizontalAlignment="Stretch" Margin="4,0,0,0" HorizontalContentAlignment="Center" />
+                                    </Grid>
+
+                                    <Separator Background="{DynamicResource BorderSubtle}" Margin="0,2" />
+
+                                    <!-- Virtual Clock Acceleration -->
+                                    <TextBlock Text="Virtual Time Acceleration" FontWeight="Bold" FontSize="12" Foreground="{DynamicResource TextPrimary}" />
+                                    <Grid ColumnDefinitions="*,*,*">
+                                        <Button Grid.Column="0" Content="+60s" Command="{Binding AdvanceTimeCommand}" CommandParameter="60" 
+                                                Background="{DynamicResource BgSubtle}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,2,0" HorizontalContentAlignment="Center" HorizontalAlignment="Stretch" />
+                                        <Button Grid.Column="1" Content="+1h" Command="{Binding AdvanceTimeCommand}" CommandParameter="3600" 
+                                                Background="{DynamicResource BgSubtle}" Foreground="{DynamicResource TextPrimary}" Margin="2,0,2,0" HorizontalContentAlignment="Center" HorizontalAlignment="Stretch" />
+                                        <Button Grid.Column="2" Content="+24h" Command="{Binding AdvanceTimeCommand}" CommandParameter="86400" 
+                                                Background="{DynamicResource BgSubtle}" Foreground="{DynamicResource TextPrimary}" Margin="2,0,0,0" HorizontalContentAlignment="Center" HorizontalAlignment="Stretch" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+            </StackPanel>
+
+            <!-- Right Controls: Wire Telemetry Dock & Reset Environment -->
+            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <!-- Wire Telemetry Dock Toggle Button -->
+                <ToggleButton IsChecked="{Binding IsTelemetryDockVisible}"
+                              Padding="10,6"
+                              CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="📡 Wire Dock" FontSize="12" />
+                    </StackPanel>
+                </ToggleButton>
+
+                <!-- Reset Environment Danger Button -->
+                <Button Command="{Binding ResetEnvironmentCommand}"
+                        Background="{DynamicResource StatusDanger}"
+                        Foreground="White"
+                        Padding="10,6"
+                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <TextBlock Text="🗑" FontSize="11" />
+                        <TextBlock Text="Reset Workbench" FontSize="12" FontWeight="SemiBold" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

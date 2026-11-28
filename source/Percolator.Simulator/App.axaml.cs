@@ -11,12 +11,16 @@ using Percolator.Application.Ports;
 using Percolator.Common.Windowing;
 using Percolator.Infrastructure.Transport;
 using Percolator.Simulator.Features.Chaos;
+using Percolator.Simulator.Features.Dialogs;
 using Percolator.Simulator.Features.Logging;
 using Percolator.Simulator.Features.RichChatAndProfiles;
 using Percolator.Simulator.Features.Shell;
 using Percolator.Simulator.Features.State;
 using Percolator.Simulator.Features.Telemetry;
+using Percolator.Simulator.Features.TelemetryDock;
+using Percolator.Simulator.Features.TopBar;
 using Percolator.Simulator.Features.Topology;
+using Percolator.Simulator.Features.TopologyRail;
 using Percolator.Simulator.Platform;
 using R3;
 
@@ -86,6 +90,11 @@ public partial class App : Avalonia.Application
             sp.GetRequiredService<IPortReservationService>()));
 
         // 6. ViewModels & Window
+        services.AddTransient<TopBarViewModel>();
+        services.AddTransient<TopologyRailViewModel>();
+        services.AddTransient<TelemetryDockViewModel>();
+        services.AddTransient<AddExchangeDialogViewModel>();
+        services.AddTransient<AddPersonaDialogViewModel>();
         services.AddTransient<MainWindowViewModel>();
         services.AddTransient<MainWindow>();
 

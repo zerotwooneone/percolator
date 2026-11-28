@@ -1,0 +1,45 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Percolator.Simulator.Features.TelemetryDock"
+             x:Class="Percolator.Simulator.Features.TelemetryDock.TelemetryDockView"
+             x:DataType="vm:TelemetryDockViewModel">
+
+    <Border Background="{DynamicResource BgSurface}"
+            BorderBrush="{DynamicResource BorderSubtle}"
+            BorderThickness="0,1,0,0">
+        <Grid RowDefinitions="Auto,*">
+            <!-- Header Bar -->
+            <Border Grid.Row="0"
+                    Background="{DynamicResource BgSubtle}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="0,0,0,1"
+                    Padding="12,6">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding HeaderText}"
+                               FontWeight="Bold"
+                               FontSize="11"
+                               Foreground="{DynamicResource TextSecondary}"
+                               VerticalAlignment="Center" />
+                    <Button Grid.Column="1"
+                            Content="Clear Log"
+                            Command="{Binding ClearCommand}"
+                            FontSize="10"
+                            Padding="8,2"
+                            Background="{DynamicResource BgCanvas}"
+                            Foreground="{DynamicResource TextSecondary}"
+                            CornerRadius="4" />
+                </Grid>
+            </Border>
+
+            <!-- Placeholder content ready for SIM-006 DataGrid -->
+            <Border Grid.Row="1" Background="{DynamicResource BgCanvas}" Padding="16">
+                <TextBlock Text="Protocol Wire Telemetry stream active. Telemetry inspector data grid will be bound in SIM-006."
+                           Foreground="{DynamicResource TextSecondary}"
+                           FontSize="11"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center" />
+            </Border>
+        </Grid>
+    </Border>
+</UserControl>

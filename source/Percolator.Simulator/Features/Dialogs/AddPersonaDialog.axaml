@@ -1,0 +1,115 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Percolator.Simulator.Features.Dialogs"
+        xmlns:converters="using:Percolator.Simulator.Converters"
+        x:Class="Percolator.Simulator.Features.Dialogs.AddPersonaDialog"
+        x:DataType="vm:AddPersonaDialogViewModel"
+        Title="Create Client Persona"
+        Width="460" Height="420"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource BgSurface}">
+
+    <Window.Resources>
+        <converters:PngBytesToBitmapConverter x:Key="PngBytesToBitmapConverter" />
+    </Window.Resources>
+
+    <Border Padding="20">
+        <Grid RowDefinitions="Auto,16,*,16,Auto">
+            <!-- Header -->
+            <StackPanel Grid.Row="0" Spacing="4">
+                <TextBlock Text="Create Client Persona"
+                           FontSize="16"
+                           FontWeight="Bold"
+                           Foreground="{DynamicResource TextPrimary}" />
+                <TextBlock Text="Generates an isolated client node with dedicated cryptographic keys, in-memory SQLite storage, and background drain hosts."
+                           FontSize="11"
+                           Foreground="{DynamicResource TextSecondary}"
+                           TextWrapping="Wrap" />
+            </StackPanel>
+
+            <!-- Form Body -->
+            <StackPanel Grid.Row="2" Spacing="16">
+                <!-- Error Message Banner -->
+                <Border Background="{DynamicResource StatusDanger}"
+                        CornerRadius="{DynamicResource ControlCornerRadius}"
+                        Padding="12,8"
+                        IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                    <TextBlock Text="{Binding ErrorMessage}" Foreground="White" FontSize="11" TextWrapping="Wrap" />
+                </Border>
+
+                <!-- Persona Name & Avatar Preview -->
+                <Grid ColumnDefinitions="Auto,*" Margin="0,4,0,0">
+                    <Border Grid.Column="0"
+                            Width="52" Height="52"
+                            CornerRadius="8"
+                            ClipToBounds="True"
+                            BorderBrush="{DynamicResource BorderSubtle}"
+                            BorderThickness="1"
+                            Margin="0,0,16,0"
+                            VerticalAlignment="Center">
+                        <Image Source="{Binding IdenticonPng, Converter={StaticResource PngBytesToBitmapConverter}}" />
+                    </Border>
+
+                    <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
+                        <TextBlock Text="Persona Display Name" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimary}" />
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBox Grid.Column="0"
+                                     Text="{Binding DisplayName, Mode=TwoWay}"
+                                     Watermark="e.g. Amber-Otter"
+                                     Margin="0,0,6,0"
+                                     Background="{DynamicResource BgSubtle}"
+                                     Foreground="{DynamicResource TextPrimary}"
+                                     BorderBrush="{DynamicResource BorderSubtle}" />
+                            <Button Grid.Column="1"
+                                    Content="🎲 Reroll"
+                                    Command="{Binding RandomizeNameCommand}"
+                                    Padding="10,6"
+                                    Background="{DynamicResource BgSubtle}"
+                                    Foreground="{DynamicResource TextPrimary}"
+                                    CornerRadius="{DynamicResource ControlCornerRadius}" />
+                        </Grid>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Initial Exchange Selection -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Initial Home Exchange (Relay)" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimary}" />
+                    <ComboBox ItemsSource="{Binding AvailableRelays}"
+                              SelectedItem="{Binding SelectedRelay, Mode=TwoWay}"
+                              HorizontalAlignment="Stretch"
+                              Background="{DynamicResource BgSubtle}"
+                              Foreground="{DynamicResource TextPrimary}"
+                              BorderBrush="{DynamicResource BorderSubtle}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:RelayOption">
+                                <TextBlock Text="{Binding Label}" FontSize="12" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <TextBlock Text="Linking on boot registers a mailbox and begins autonomous envelope draining."
+                               FontSize="10"
+                               Foreground="{DynamicResource TextSecondary}" />
+                </StackPanel>
+            </StackPanel>
+
+            <!-- Dialog Actions -->
+            <Grid Grid.Row="4" ColumnDefinitions="*,Auto,Auto">
+                <ProgressBar Grid.Column="0" IsIndeterminate="True" IsVisible="{Binding IsBusy}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                <Button Grid.Column="1" Content="Cancel" Command="{Binding CancelCommand}"
+                        Padding="16,8"
+                        Margin="0,0,8,0"
+                        Background="{DynamicResource BgSubtle}"
+                        Foreground="{DynamicResource TextPrimary}"
+                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                <Button Grid.Column="2" Content="Create Persona" Command="{Binding CreateCommand}"
+                        Padding="16,8"
+                        Background="{DynamicResource AccentPrimary}"
+                        Foreground="White"
+                        FontWeight="SemiBold"
+                        CornerRadius="{DynamicResource ControlCornerRadius}"
+                        IsEnabled="{Binding !IsBusy}" />
+            </Grid>
+        </Grid>
+    </Border>
+</Window>
