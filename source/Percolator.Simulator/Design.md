@@ -178,6 +178,10 @@ Percolator.Simulator.Tests/RelayedChat/*
       Task<string?> PickOpenFileAsync(string title, string[]? filters = null);
   }
   ```
+- `Percolator.Simulator/Platform/Windowing/IDialogContext.cs`, `DialogContext.cs`, `IWindowManager.cs`, `WindowManager.cs`:
+  - Shared modal windowing and dialog lifecycle pattern mirroring `Percolator.Desktop` in namespace `Percolator.Common.Windowing`.
+  - Supports `IDialogContext`, `IDialogContext<TData>`, `IDialogResultContext<TResult>`, and `IDialogContext<TData, TResult>`.
+  - Windows are decorated with `[DialogFor(typeof(TViewModel))]` and resolved automatically via source-generated `GeneratedDialogRegistry` emitted by `Percolator.Desktop.Generators`.
 - `Percolator.Simulator/Converters/PngBytesToBitmapConverter.cs`:
   - `IValueConverter` converting `byte[]?` PNG data to Avalonia `Bitmap?` with zero memory leaks.
 
@@ -467,8 +471,12 @@ Percolator.Simulator.Tests/RelayedChat/*
   - Section `EXCHANGES (RELAYS)` with `[+]` button; virtualized `ListBox` of `ExchangeRailItemViewModel` (status dot, name, `[ON/OFF]` switch, port, strategy badge, envelope count, mailbox count).
   - Section `PERSONAS` with `[+]` button; virtualized `ListBox` of `PersonaRailItemViewModel` (identicon, name, `[ON/OFF]` drain switch, truncated identity hex, unread badge, linked exchange count, pending request count).
 - `Percolator.Simulator/Features/Dialogs/AddExchangeDialog.axaml` (.axaml.cs, `AddExchangeDialogViewModel.cs`):
+  - Decorated with `[DialogFor(typeof(AddExchangeDialogViewModel))]` in namespace `Percolator.Common.Windowing`.
+  - `AddExchangeDialogViewModel` injects `IDialogContext<Unit, SimulatedNodeId>` (or result context) for affirmative creation and cancellation.
   - Exchange Name input, Port mode (Auto-Lease `IPortReservationService` vs custom `5100..5199`), `RegistrationStrategy` radio buttons, `AutoApproveLocalhost` toggle, 6 `RelayFeatureFlags` checkboxes (`PreKeys`, `Profiles`, `Blobs`, `Groups`, `SwarmTracker`, `TransferPipe`).
 - `Percolator.Simulator/Features/Dialogs/AddPersonaDialog.axaml` (.axaml.cs, `AddPersonaDialogViewModel.cs`):
+  - Decorated with `[DialogFor(typeof(AddPersonaDialogViewModel))]` in namespace `Percolator.Common.Windowing`.
+  - `AddPersonaDialogViewModel` injects `IDialogContext<Unit, SimulatedNodeId>` (or result context) for affirmative creation and cancellation.
   - Name input with randomize word-pair button, optional initial Exchange dropdown (`None` or active running Exchange).
 
 #### 3. Acceptance Criteria
@@ -491,7 +499,7 @@ Percolator.Simulator.Tests/RelayedChat/*
   - Tab 2 (`PersonaInboundRequestsTabView`): Pending TOFU handshakes table with `[Approve (TOFU)]`, `[Reject]`, `[Block]`.
   - Tab 3 (`PersonaCryptoTabView`): Identity key hex, SPK card with `[Rotate SPK Now]`, OPK pool gauge with `[Replenish Pool]`, sessions table, right-side `<SplitView>` session detail drawer.
   - Tab 4 (`PersonaExchangesTabView`): Connected Exchanges table (endpoints, tokens, stream status) with `[+ Link to Another Exchange]`, `[Force Re-Drain]`, `[Unlink]`.
-- Persona Dialogs:
+- Persona Dialogs (all decorated with `[DialogFor]` and consuming `IDialogContext<TData, TResult>`):
   - `Features/Dialogs/ShareInvitationDialog.axaml` (.axaml.cs, `ShareInvitationDialogViewModel.cs`): linked Exchange selector, `percolator://invite/<base64url>` output with copy button.
   - `Features/Dialogs/ConnectToPeerDialog.axaml` (.axaml.cs, `ConnectToPeerDialogViewModel.cs`): invite URI input, reactive preview card, `[Connect]`.
   - `Features/Dialogs/NewGroupDialog.axaml` (.axaml.cs, `NewGroupDialogViewModel.cs`): group title, Exchange selector, contact checklist from own contact repository.

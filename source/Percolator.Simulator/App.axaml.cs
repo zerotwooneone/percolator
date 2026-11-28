@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Percolator.Application.Invitations;
 using Percolator.Application.Ports;
+using Percolator.Common.Windowing;
 using Percolator.Infrastructure.Transport;
 using Percolator.Simulator.Features.Logging;
 using Percolator.Simulator.Features.RichChatAndProfiles;
@@ -55,6 +56,7 @@ public partial class App : Avalonia.Application
         services.AddSingleton<ISimulatorDialogService, AvaloniaSimulatorDialogService>();
         services.AddSingleton<ISimulatorClipboardService, AvaloniaSimulatorClipboardService>();
         services.AddSingleton<ISimulatorFilePickerService, AvaloniaSimulatorFilePickerService>();
+        services.AddSingleton<IWindowManager, WindowManager>();
 
         // 4. Infrastructure Ports
         services.AddSingleton<PortReservationService>();

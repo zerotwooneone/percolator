@@ -36,6 +36,7 @@
 
   <!-- Real Infrastructure & Protocol Project References (Cross-Platform Core) -->
   <ItemGroup>
+    <ProjectReference Include="..\Percolator.Desktop.Generators\Percolator.Desktop.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\Percolator.Domain\Percolator.Domain.csproj" />
     <ProjectReference Include="..\Percolator.Application\Percolator.Application.csproj" />
     <ProjectReference Include="..\Percolator.Infrastructure\Percolator.Infrastructure.csproj" />

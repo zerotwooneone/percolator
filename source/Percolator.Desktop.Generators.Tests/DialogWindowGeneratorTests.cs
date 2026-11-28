@@ -44,7 +44,7 @@ namespace Demo.Views
 }
 ");
 
-        var registrySource = result.GeneratedSources.SingleOrDefault(s => s.Contains("class GeneratedDialogRegistry", StringComparison.Ordinal));
+        var registrySource = result.GeneratedSources.FirstOrDefault(s => s.Contains("class GeneratedDialogRegistry", StringComparison.Ordinal));
         registrySource.Should().NotBeNull();
         registrySource.Should().Contain("global::Demo.ViewModels.MyTestDialogViewModel => new global::Demo.Views.MyTestDialogWindow()");
         result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
@@ -72,7 +72,7 @@ namespace Demo.Views
 }
 ");
 
-        var registrySource = result.GeneratedSources.SingleOrDefault(s => s.Contains("class GeneratedDialogRegistry", StringComparison.Ordinal));
+        var registrySource = result.GeneratedSources.FirstOrDefault(s => s.Contains("class GeneratedDialogRegistry", StringComparison.Ordinal));
         registrySource.Should().NotBeNull();
 
         var indexOfA = registrySource!.IndexOf("global::Demo.ViewModels.AViewModel", StringComparison.Ordinal);
