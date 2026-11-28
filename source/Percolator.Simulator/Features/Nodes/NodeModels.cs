@@ -54,7 +54,16 @@ public sealed record PendingRegistrationReadModel(
 public abstract record PersonaDomainEvent(PublicIdentityId PersonaId, DateTimeOffset TimestampUtc);
 public sealed record PersonaMessageReceivedEvent(PublicIdentityId PersonaId, ChannelId ChannelId, Guid MessageId, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
 public sealed record PersonaDrainStateChangedEvent(PublicIdentityId PersonaId, bool IsActive, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
+public sealed record PersonaInboundRequestReceivedEvent(PublicIdentityId PersonaId, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
+public sealed record PersonaInboundRequestResolvedEvent(PublicIdentityId PersonaId, PublicIdentityId RemotePeerId, bool IsApproved, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
+public sealed record PersonaExchangeBindingChangedEvent(PublicIdentityId PersonaId, PublicIdentityId RelayId, bool IsLinked, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
+public sealed record PersonaChannelUpdatedEvent(PublicIdentityId PersonaId, ChannelId ChannelId, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
+public sealed record PersonaProfileUpdatedEvent(PublicIdentityId PersonaId, string DisplayName, byte[] IdenticonPng, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
+public sealed record PersonaCryptoStateChangedEvent(PublicIdentityId PersonaId, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
 
 public abstract record ExchangeDomainEvent(PublicIdentityId RelayId, DateTimeOffset TimestampUtc);
 public sealed record ExchangeEnvelopeEnqueuedEvent(PublicIdentityId RelayId, string RoutingTokenHex, int EnvelopeSizeBytes, DateTimeOffset TimestampUtc) : ExchangeDomainEvent(RelayId, TimestampUtc);
+public sealed record ExchangeEnvelopeDrainedEvent(PublicIdentityId RelayId, string RoutingTokenHex, DateTimeOffset TimestampUtc) : ExchangeDomainEvent(RelayId, TimestampUtc);
+public sealed record ExchangeMailboxRegisteredEvent(PublicIdentityId RelayId, string RoutingTokenHex, DateTimeOffset TimestampUtc) : ExchangeDomainEvent(RelayId, TimestampUtc);
+public sealed record ExchangeRegistrationModerationChangedEvent(PublicIdentityId RelayId, string RoutingTokenHex, DateTimeOffset TimestampUtc) : ExchangeDomainEvent(RelayId, TimestampUtc);
 public sealed record ExchangeOnlineStateChangedEvent(PublicIdentityId RelayId, bool IsOnline, DateTimeOffset TimestampUtc) : ExchangeDomainEvent(RelayId, TimestampUtc);

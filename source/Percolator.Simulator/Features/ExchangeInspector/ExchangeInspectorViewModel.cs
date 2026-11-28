@@ -78,10 +78,14 @@ public sealed partial class ExchangeInspectorViewModel : ViewModelBase
         // Subscribe to events
         _facade.Events
             .ObserveOnCurrentSynchronizationContext()
-            .Subscribe(async _ =>
+            .Subscribe(async evt =>
             {
                 await RefreshCountersAsync();
                 await MailboxesTab.RefreshMailboxesAsync();
+                if (evt is ExchangeRegistrationModerationChangedEvent)
+                {
+                    await ModerationTab.RefreshRegistrationsAsync();
+                }
             })
             .AddTo(ref Bag);
 

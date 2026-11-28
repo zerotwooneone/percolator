@@ -6,12 +6,15 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Percolator.Application.Channels.Events;
 using Percolator.Application.Connections;
+using Percolator.Application.Delivery.Events;
 using Percolator.Application.Egress;
 using Percolator.Application.Handshake;
 using Percolator.Application.Ingress;
 using Percolator.Application.Invitations;
 using Percolator.Application.Ports;
+using Percolator.Application.Profiles.Events;
 using Percolator.Application.Routing;
 using Percolator.Application.Services;
 using Percolator.Apps.Chat.Features.Introductions;
@@ -37,6 +40,7 @@ using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Transport;
 using Percolator.PluginSdk;
+using Percolator.PluginSdk.Events;
 using Percolator.Simulator.Features.DirectChat;
 using Percolator.Simulator.Features.Topology;
 using R3;
@@ -63,6 +67,62 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         {
             _events.OnNext(new PersonaDrainStateChangedEvent(PublicIdentityId, active, DateTimeOffset.UtcNow));
         });
+
+        var eventSubscriber = _personaHost.Services.GetService<IEventSubscriber>();
+        if (eventSubscriber != null)
+        {
+            eventSubscriber.Subscribe<ChannelPayloadAppendedEvent>((evt, ct) =>
+            {
+                _events.OnNext(new PersonaMessageReceivedEvent(PublicIdentityId, evt.ChannelId, evt.PayloadId.Value, evt.OccurredOnUtc));
+                return ValueTask.CompletedTask;
+            });
+
+            eventSubscriber.Subscribe<InboundContactRequestReceivedEvent>((evt, ct) =>
+            {
+                if (evt.OwnerIdentityId == PublicIdentityId)
+                {
+                    _events.OnNext(new PersonaInboundRequestReceivedEvent(PublicIdentityId, evt.OccurredOnUtc));
+                }
+                return ValueTask.CompletedTask;
+            });
+
+            eventSubscriber.Subscribe<DirectChannelActivatedEvent>((evt, ct) =>
+            {
+                if (evt.OwnerIdentityId == PublicIdentityId)
+                {
+                    _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, evt.ChannelId, evt.OccurredOnUtc));
+                    _events.OnNext(new PersonaCryptoStateChangedEvent(PublicIdentityId, evt.OccurredOnUtc));
+                }
+                return ValueTask.CompletedTask;
+            });
+
+            eventSubscriber.Subscribe<ContactRequestApprovedEvent>((evt, ct) =>
+            {
+                if (evt.OwnerIdentityId == PublicIdentityId)
+                {
+                    _events.OnNext(new PersonaInboundRequestResolvedEvent(PublicIdentityId, evt.RemotePeerId, IsApproved: true, evt.OccurredOnUtc));
+                }
+                return ValueTask.CompletedTask;
+            });
+
+            eventSubscriber.Subscribe<ContactRequestRejectedEvent>((evt, ct) =>
+            {
+                if (evt.OwnerIdentityId == PublicIdentityId)
+                {
+                    _events.OnNext(new PersonaInboundRequestResolvedEvent(PublicIdentityId, evt.RemotePeerId, IsApproved: false, evt.OccurredOnUtc));
+                }
+                return ValueTask.CompletedTask;
+            });
+
+            eventSubscriber.Subscribe<MailboxBindingChangedEvent>((evt, ct) =>
+            {
+                if (evt.OwnerIdentityId == PublicIdentityId)
+                {
+                    _events.OnNext(new PersonaExchangeBindingChangedEvent(PublicIdentityId, evt.RelayIdentityId, evt.Kind == MailboxBindingChangeKind.Linked, evt.OccurredOnUtc));
+                }
+                return ValueTask.CompletedTask;
+            });
+        }
     }
 
     public async Task SetDrainActiveAsync(bool active)
@@ -97,10 +157,24 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         using var scope = _personaHost.Services.CreateScope();
         var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
         var relayIdentityId = new PublicIdentityId(Guid.NewGuid());
-        await relayDirectory.RegisterRemoteRelayAsync(relayIdentityId, endpoint, ct: ct).ConfigureAwait(false);
+        var regResult = await relayDirectory.RegisterRemoteRelayAsync(relayIdentityId, endpoint, ct: ct).ConfigureAwait(false);
+        if (regResult.IsFailure && regResult.Error.Code != "RELAY_ALREADY_REGISTERED")
+        {
+            return DomainResult.Failure(regResult.Error);
+        }
 
-        await relayDirectory.LinkIdentityAsync(
+        var linkResult = await relayDirectory.LinkIdentityAsync(
             relayIdentityId, PublicIdentityId, _personaHost.MailboxRoutingToken, _personaHost.MailboxDrainToken, ct).ConfigureAwait(false);
+        if (linkResult.IsFailure)
+        {
+            return DomainResult.Failure(linkResult.Error);
+        }
+
+        var provResult = await relayDirectory.EnsureMailboxProvisionedAsync(relayIdentityId, PublicIdentityId, ct).ConfigureAwait(false);
+        if (provResult.IsFailure)
+        {
+            return DomainResult.Failure(provResult.Error);
+        }
 
         return DomainResult.Success();
     }
@@ -177,42 +251,44 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     public async Task<DomainResult> ApproveInboundRequestAsync(PublicIdentityId requesterId, CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
-        var contactRepo = scope.ServiceProvider.GetRequiredService<IPeerContactRepository>();
-        var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
-        var contact = await contactRepo.GetByPeerIdAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
-        if (contact == null)
-        {
-            return DomainResult.Failure(new DomainError("CONTACT_NOT_FOUND", "Pending contact not found."));
-        }
-
-        var approveResult = contact.Approve(PeerTrustLevel.Tofu, timeProvider);
-        if (approveResult.IsFailure) return approveResult;
-
-        await contactRepo.SaveAsync(contact, ct).ConfigureAwait(false);
-        return DomainResult.Success();
+        var workflow = scope.ServiceProvider.GetRequiredService<IInboundConnectionWorkflow>();
+        var result = await workflow.AcceptRequestAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
+        return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
     }
 
     public async Task<DomainResult> RejectInboundRequestAsync(PublicIdentityId requesterId, CancellationToken ct = default)
     {
-        return await Task.FromResult(DomainResult.Success());
+        using var scope = _personaHost.Services.CreateScope();
+        var workflow = scope.ServiceProvider.GetRequiredService<IInboundConnectionWorkflow>();
+        var result = await workflow.RejectRequestAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
+        return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
     }
 
     public async Task<DomainResult> BlockInboundRequestAsync(PublicIdentityId requesterId, CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
-        var contactRepo = scope.ServiceProvider.GetRequiredService<IPeerContactRepository>();
-        var contact = await contactRepo.GetByPeerIdAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
-        if (contact != null)
-        {
-            contact.Block();
-            await contactRepo.SaveAsync(contact, ct).ConfigureAwait(false);
-        }
-        return DomainResult.Success();
+        var workflow = scope.ServiceProvider.GetRequiredService<IInboundConnectionWorkflow>();
+        var result = await workflow.BlockRequestAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
+        return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
     }
 
     public async Task<IReadOnlyList<ConversationSummaryReadModel>> GetConversationsAsync(CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
+        var convQuery = scope.ServiceProvider.GetService<IConversationListQueryService>();
+        if (convQuery != null)
+        {
+            var nowMs = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var summaries = await convQuery.GetConversationsAsync(PublicIdentityId, nowMs, ct).ConfigureAwait(false);
+            return summaries.Select(c => new ConversationSummaryReadModel(
+                c.ChannelId,
+                c.Title,
+                IsGroup: c.Kind == ConversationChannelKind.Group,
+                UnreadCount: c.UnreadCount,
+                LastMessageSnippet: c.LastMessageSnippet,
+                LastMessageTimeUtc: c.LastActivityTimestampUnixMs > 0 ? DateTimeOffset.FromUnixTimeMilliseconds((long)c.LastActivityTimestampUnixMs) : null)).ToList();
+        }
+
         var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
         var groups = await channelRepo.GetAllGroupsForOwnerAsync(PublicIdentityId, ct).ConfigureAwait(false);
 
@@ -403,7 +479,9 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         var targetName = newDisplayName ?? DisplayName;
         _personaHost.UpdateProfile(targetName, IdenticonPng);
-        return await _personaHost.PublishProfileAsync(ct).ConfigureAwait(false);
+        var res = await _personaHost.PublishProfileAsync(ct).ConfigureAwait(false);
+        _events.OnNext(new PersonaProfileUpdatedEvent(PublicIdentityId, targetName, IdenticonPng, DateTimeOffset.UtcNow));
+        return res;
     }
 
     public async Task<PersonaCryptoStateReadModel> GetCryptoStateAsync(CancellationToken ct = default)
@@ -436,6 +514,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var newSig = DeviceLinkProof.FromSpan(sigBytes);
 
         await preKeyStore.StoreSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, newSpkPriv, newSpkPub, newSig, ct).ConfigureAwait(false);
+        _events.OnNext(new PersonaCryptoStateChangedEvent(PublicIdentityId, DateTimeOffset.UtcNow));
         return DomainResult.Success();
     }
 
@@ -454,6 +533,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         }
 
         await preKeyStore.StoreOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, keys, ct).ConfigureAwait(false);
+        _events.OnNext(new PersonaCryptoStateChangedEvent(PublicIdentityId, DateTimeOffset.UtcNow));
         return DomainResult.Success();
     }
 }

@@ -37,6 +37,7 @@ using Percolator.Infrastructure.Vault;
 using Percolator.Infrastructure.Windows.Security;
 #endif
 using Percolator.Simulator.Features.Logging;
+using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Features.RichChatAndProfiles;
 using Percolator.Simulator.Features.Shell;
 using Percolator.Simulator.Features.Topology;
@@ -67,6 +68,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
     private readonly IProtocolTelemetrySink? _telemetrySink;
     private readonly string _relayTempDirectory;
     private readonly ReactiveProperty<bool> _isOnline = new(false);
+    private readonly Subject<ExchangeDomainEvent> _events = new();
     private SimulatorNotifyingRelayCapabilityStoreDecorator? _capabilityStore;
     private IRelayMailboxCapabilityStore? _chaosCapabilityStore;
     private SimulatorNotifyingRelayPreKeyRepositoryDecorator? _preKeyRepository;
@@ -83,6 +85,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
     public Uri BoundEndpoint { get; private set; }
     public RelayEndpoint Endpoint => RelayEndpoint.FromHostAndPort("127.0.0.1", BoundPort);
     public ReadOnlyReactiveProperty<bool> IsOnline => _isOnline;
+    public Observable<ExchangeDomainEvent> Events => _events;
     public RelayHostingPolicy Policy
     {
         get => _policyHolder.GetPolicy();
@@ -188,7 +191,8 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         _capabilityStore = new SimulatorNotifyingRelayCapabilityStoreDecorator(
             Id,
             new SqliteRelayMailboxCapabilityStore(contextFactory),
-            contextFactory);
+            contextFactory,
+            evt => _events.OnNext(evt));
 
         _chaosCapabilityStore = _capabilityStore;
 
@@ -236,7 +240,10 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         });
 
         var localAssociationRepo = new SqliteLocalRelayAssociationRepository(contextFactory);
-        var pendingRegistrationRepo = new SqlitePendingMailboxRegistrationRepository(contextFactory);
+        var sqlitePendingRegistrationRepo = new SqlitePendingMailboxRegistrationRepository(contextFactory);
+        var pendingRegistrationRepo = new SimulatorNotifyingPendingMailboxRegistrationRepositoryDecorator(
+            sqlitePendingRegistrationRepo,
+            evt => _events.OnNext(evt));
         var rateLimiter = new InMemoryAuthenticatedMemberRateLimiter(new AuthenticatedMemberRateLimiterOptions());
         _moderationService = new ExchangeRegistrationModerationService(pendingRegistrationRepo);
 

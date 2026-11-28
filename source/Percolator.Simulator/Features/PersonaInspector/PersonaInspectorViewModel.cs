@@ -90,6 +90,29 @@ public sealed partial class PersonaInspectorViewModel : ViewModelBase
                     await ExchangesTab.RefreshExchangesAsync();
                     await RefreshHeaderStateAsync();
                 }
+                else if (evt is PersonaInboundRequestReceivedEvent or PersonaInboundRequestResolvedEvent)
+                {
+                    await InboundRequestsTab.RefreshRequestsAsync();
+                    await ConversationsTab.RefreshConversationsAsync();
+                }
+                else if (evt is PersonaExchangeBindingChangedEvent)
+                {
+                    await ExchangesTab.RefreshExchangesAsync();
+                    await RefreshHeaderStateAsync();
+                }
+                else if (evt is PersonaCryptoStateChangedEvent)
+                {
+                    await CryptoTab.RefreshCryptoStateAsync();
+                }
+                else if (evt is PersonaChannelUpdatedEvent)
+                {
+                    await ConversationsTab.RefreshConversationsAsync();
+                }
+                else if (evt is PersonaProfileUpdatedEvent prof)
+                {
+                    DisplayName = prof.DisplayName;
+                    UpdateIdenticonBitmap(prof.IdenticonPng);
+                }
             })
             .AddTo(ref Bag);
 
@@ -169,10 +192,9 @@ public sealed partial class PersonaInspectorViewModel : ViewModelBase
     public async Task RerollProfileAsync(CancellationToken ct)
     {
         var newName = WordPairNameGenerator.Generate();
-        DisplayName = newName;
         var seed = (uint)newName.GetHashCode();
         var png = IdenticonGenerator.CreatePng(seed);
-        UpdateIdenticonBitmap(png);
+        _topologyState.UpdatePersonaProfile(_facade.NodeId, newName, png);
         await _facade.RerollProfileAsync(newName, ct);
     }
 

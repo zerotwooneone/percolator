@@ -6,6 +6,7 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Infrastructure.Transport;
+using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Features.Topology;
 using R3;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -31,6 +32,7 @@ internal interface ISimulatedRelayHost : IAsyncDisposable
 
     int TotalHeldEnvelopeCount { get; }
     int TotalHostedOpkCount { get; }
+    Observable<ExchangeDomainEvent> Events { get; }
 
     Task SetOnlineAsync(bool online, CancellationToken ct = default);
     Task StartAsync(CancellationToken ct = default);

@@ -15,6 +15,7 @@ using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Entities;
 using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Transport;
+using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Features.Shell;
 using Percolator.Simulator.Features.Topology;
 
@@ -25,15 +26,18 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         private readonly SimulatedNodeId _nodeId;
     private readonly IRelayMailboxCapabilityStore _inner;
     private readonly IDbContextFactory<PercolatorDbContext> _contextFactory;
+    private readonly Action<ExchangeDomainEvent>? _onEvent;
 
     public SimulatorNotifyingRelayCapabilityStoreDecorator(
         SimulatedNodeId nodeId,
         IRelayMailboxCapabilityStore inner,
-        IDbContextFactory<PercolatorDbContext> contextFactory)
+        IDbContextFactory<PercolatorDbContext> contextFactory,
+        Action<ExchangeDomainEvent>? onEvent = null)
     {
         _nodeId = nodeId;
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
+        _onEvent = onEvent;
     }
 
     public int TotalEnvelopeCount
@@ -63,6 +67,10 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         CancellationToken ct = default)
     {
         await _inner.RegisterAsync(routingToken, deliveryToken, drainToken, ct).ConfigureAwait(false);
+        _onEvent?.Invoke(new ExchangeMailboxRegisteredEvent(
+            new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
+            Convert.ToHexString(routingToken.ToByteArray()),
+            DateTimeOffset.UtcNow));
     }
 
     public async ValueTask<DomainResult> RegisterVerifiedAsync(
@@ -77,6 +85,10 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
 
         if (result.IsSuccess)
         {
+            _onEvent?.Invoke(new ExchangeMailboxRegisteredEvent(
+                new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
+                Convert.ToHexString(routingToken.ToByteArray()),
+                DateTimeOffset.UtcNow));
         }
 
         return result;
@@ -111,6 +123,11 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         CancellationToken ct = default)
     {
         await _inner.EnqueueEnvelopeAsync(routingToken, envelope, ct).ConfigureAwait(false);
+        _onEvent?.Invoke(new ExchangeEnvelopeEnqueuedEvent(
+            new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
+            Convert.ToHexString(routingToken.ToByteArray()),
+            envelope.EnvelopePayload.Length,
+            DateTimeOffset.UtcNow));
     }
 
     public async ValueTask<DomainResult> EnqueueEnvelopeAsync(
@@ -123,6 +140,11 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         var result = await _inner.EnqueueEnvelopeAsync(routingToken, deliveryToken, envelope, maxMailboxBytes, ct).ConfigureAwait(false);
         if (result.IsSuccess)
         {
+            _onEvent?.Invoke(new ExchangeEnvelopeEnqueuedEvent(
+                new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
+                Convert.ToHexString(routingToken.ToByteArray()),
+                envelope.Ciphertext.Length,
+                DateTimeOffset.UtcNow));
         }
         return result;
     }
@@ -136,6 +158,11 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         var result = await _inner.EnqueueAuthenticatedInitialAsync(routingToken, envelope, maxMailboxBytes, ct).ConfigureAwait(false);
         if (result.IsSuccess)
         {
+            _onEvent?.Invoke(new ExchangeEnvelopeEnqueuedEvent(
+                new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
+                Convert.ToHexString(routingToken.ToByteArray()),
+                envelope.Ciphertext.Length,
+                DateTimeOffset.UtcNow));
         }
         return result;
     }
@@ -154,6 +181,10 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         var purged = await _inner.PurgeMailboxAsync(routingToken, ct).ConfigureAwait(false);
         if (purged > 0)
         {
+            _onEvent?.Invoke(new ExchangeEnvelopeDrainedEvent(
+                new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
+                Convert.ToHexString(routingToken.ToByteArray()),
+                DateTimeOffset.UtcNow));
         }
         return purged;
     }
@@ -173,6 +204,10 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         bool acknowledged = await _inner.AcknowledgeEnvelopeAsync(routingToken, queueId, ct).ConfigureAwait(false);
         if (acknowledged)
         {
+            _onEvent?.Invoke(new ExchangeEnvelopeDrainedEvent(
+                new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
+                Convert.ToHexString(routingToken.ToByteArray()),
+                DateTimeOffset.UtcNow));
         }
         return acknowledged;
     }

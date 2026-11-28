@@ -24,6 +24,7 @@ public interface ISimulatorTopologyStateService : IDisposable
     Task<SimulatedNodeId> SpawnPersonaAsync(string displayName, RelayEndpoint? initialRelay = null, CancellationToken ct = default);
     Task RemoveNodeAsync(SimulatedNodeId id, CancellationToken ct = default);
     void SelectNode(SelectedNodeRef? nodeRef);
+    void UpdatePersonaProfile(SimulatedNodeId id, string displayName, byte[] identiconPng);
     Task ResetEnvironmentAsync(CancellationToken ct = default);
 
     bool TryGetPersonaFacade(SimulatedNodeId id, [NotNullWhen(true)] out IPersonaNodeFacade? facade);

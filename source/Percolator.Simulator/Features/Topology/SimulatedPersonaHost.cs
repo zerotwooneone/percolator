@@ -295,22 +295,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             await idKeyStore.SaveIdentityKeysAsync(PublicIdentityId, _identityPrivateKey, IdentityPublicKey, ProfileKey, ct);
             var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
             await preKeyStore.StoreSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, _signedPreKeyPrivate, SignedPreKeyPublic, SignedPreKeySignature, ct);
-            var capStore = scope.ServiceProvider.GetRequiredService<IRelayMailboxCapabilityStore>();
-            await capStore.RegisterVerifiedAsync(
-                MailboxRoutingToken,
-                MailboxDeliveryToken,
-                MailboxDrainToken,
-                ct: ct);
-            var preKeyRepo = scope.ServiceProvider.GetRequiredService<IRelayPreKeyRepository>();
-            var hostedBundle = RelayHostedPreKeyBundle.Rehydrate(
-                MailboxRoutingToken,
-                DeviceId.Primary,
-                IdentityPublicKey,
-                SignedPreKeyPublic,
-                SignedPreKeySignature,
-                SignedPreKeyId.First,
-                oneTimePreKeys: null);
-            await preKeyRepo.SaveAsync(hostedBundle, ct);
         }
         // 2. Populate IActiveIdentitySet before hosted services start so the drain
         // scheduler's first reconciliation sees this persona; bridge IsListening so a

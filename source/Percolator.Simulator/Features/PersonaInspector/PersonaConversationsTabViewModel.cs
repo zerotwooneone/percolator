@@ -11,6 +11,7 @@ using CommunityToolkit.Mvvm.Input;
 using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Platform;
 using Percolator.Simulator.Features.Shell;
+using R3;
 
 public sealed record TtlOption(string Label, TimeSpan? Duration);
 
@@ -56,6 +57,24 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
         TtlOptions.Add(new TtlOption("1 Hour", TimeSpan.FromHours(1)));
         TtlOptions.Add(new TtlOption("24 Hours", TimeSpan.FromHours(24)));
         SelectedTtl = TtlOptions[0];
+
+        _facade.Events
+            .Subscribe(evt =>
+            {
+                if (evt is PersonaChannelUpdatedEvent)
+                {
+                    _ = RefreshConversationsAsync();
+                }
+                else if (evt is PersonaMessageReceivedEvent msg)
+                {
+                    _ = RefreshConversationsAsync();
+                    if (SelectedConversation?.ChannelId == msg.ChannelId)
+                    {
+                        _ = LoadTranscriptAsync();
+                    }
+                }
+            })
+            .AddTo(ref Bag);
 
         _ = RefreshConversationsAsync();
     }

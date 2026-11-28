@@ -13,6 +13,7 @@ using Percolator.Simulator.Features.Dialogs;
 using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Features.Shell;
 using Percolator.Simulator.Features.Topology;
+using R3;
 
 public sealed partial class PersonaExchangesTabViewModel : ViewModelBase
 {
@@ -33,6 +34,15 @@ public sealed partial class PersonaExchangesTabViewModel : ViewModelBase
     {
         _facade = facade ?? throw new ArgumentNullException(nameof(facade));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
+
+        _facade.Events
+            .Where(evt => evt is PersonaExchangeBindingChangedEvent)
+            .Subscribe(evt =>
+            {
+                _ = RefreshExchangesAsync();
+            })
+            .AddTo(ref Bag);
+
         _ = RefreshExchangesAsync();
     }
 

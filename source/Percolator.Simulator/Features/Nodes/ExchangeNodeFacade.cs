@@ -37,6 +37,11 @@ internal sealed class ExchangeNodeFacade : IExchangeNodeFacade
         {
             _events.OnNext(new ExchangeOnlineStateChangedEvent(RelayIdentityId, online, DateTimeOffset.UtcNow));
         });
+
+        _relayHost.Events.Subscribe(evt =>
+        {
+            _events.OnNext(evt);
+        });
     }
 
     public async Task SetOnlineAsync(bool online)
@@ -64,16 +69,19 @@ internal sealed class ExchangeNodeFacade : IExchangeNodeFacade
     public async Task ApproveRegistrationAsync(BlindedRoutingToken token, CancellationToken ct = default)
     {
         await _relayHost.ModerationService.ApproveAsync(RelayIdentityId, token, ct).ConfigureAwait(false);
+        _events.OnNext(new ExchangeRegistrationModerationChangedEvent(RelayIdentityId, Convert.ToHexString(token.ToByteArray()), DateTimeOffset.UtcNow));
     }
 
     public async Task RejectRegistrationAsync(BlindedRoutingToken token, CancellationToken ct = default)
     {
         await _relayHost.ModerationService.RejectAsync(RelayIdentityId, token, ct).ConfigureAwait(false);
+        _events.OnNext(new ExchangeRegistrationModerationChangedEvent(RelayIdentityId, Convert.ToHexString(token.ToByteArray()), DateTimeOffset.UtcNow));
     }
 
     public async Task BlockRegistrationAsync(BlindedRoutingToken token, CancellationToken ct = default)
     {
         await _relayHost.ModerationService.BlockAsync(RelayIdentityId, token, ct).ConfigureAwait(false);
+        _events.OnNext(new ExchangeRegistrationModerationChangedEvent(RelayIdentityId, Convert.ToHexString(token.ToByteArray()), DateTimeOffset.UtcNow));
     }
 
     public async Task<IReadOnlyList<ExchangeMailboxQueueReadModel>> GetMailboxQueuesAsync(CancellationToken ct = default)

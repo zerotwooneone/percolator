@@ -233,6 +233,37 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
         _selectedNode.Value = nodeRef;
     }
 
+    public void UpdatePersonaProfile(SimulatedNodeId id, string displayName, byte[] identiconPng)
+    {
+        lock (_lock)
+        {
+            var idx = -1;
+            for (var i = 0; i < _personas.Count; i++)
+            {
+                if (_personas[i].NodeId == id)
+                {
+                    idx = i;
+                    break;
+                }
+            }
+
+            if (idx >= 0)
+            {
+                var current = _personas[idx];
+                _personas[idx] = new PersonaSummary(
+                    current.NodeId,
+                    current.PublicIdentityId,
+                    displayName,
+                    identiconPng,
+                    current.ShortIdentityHex,
+                    current.IsDrainActive,
+                    current.LinkedExchangeCount,
+                    current.PendingRequestCount,
+                    current.UnreadMessageCount);
+            }
+        }
+    }
+
     public async Task ResetEnvironmentAsync(CancellationToken ct = default)
     {
         EnterBusy();

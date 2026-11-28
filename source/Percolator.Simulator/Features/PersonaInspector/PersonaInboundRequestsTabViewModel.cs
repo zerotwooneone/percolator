@@ -9,6 +9,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Features.Shell;
+using R3;
 
 public sealed partial class PersonaInboundRequestsTabViewModel : ViewModelBase
 {
@@ -25,6 +26,15 @@ public sealed partial class PersonaInboundRequestsTabViewModel : ViewModelBase
     public PersonaInboundRequestsTabViewModel(IPersonaNodeFacade facade)
     {
         _facade = facade ?? throw new ArgumentNullException(nameof(facade));
+        
+        _facade.Events
+            .Where(evt => evt is PersonaInboundRequestReceivedEvent or PersonaInboundRequestResolvedEvent)
+            .Subscribe(evt =>
+            {
+                _ = RefreshRequestsAsync();
+            })
+            .AddTo(ref Bag);
+
         _ = RefreshRequestsAsync();
     }
 
