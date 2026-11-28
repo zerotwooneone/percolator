@@ -88,9 +88,18 @@ internal sealed class ExchangeNodeFacade : IExchangeNodeFacade
         var queues = await _relayHost.QueryService.GetMailboxQueuesAsync(ct).ConfigureAwait(false);
         foreach (var q in queues)
         {
-            if (Guid.TryParse(q.RoutingTokenHex, out var guid))
+            try
             {
-                await _relayHost.MailboxStore.PurgeMailboxAsync(new BlindedRoutingToken(guid), ct).ConfigureAwait(false);
+                var bytes = Convert.FromHexString(q.RoutingTokenHex);
+                if (bytes.Length == 16)
+                {
+                    var token = new BlindedRoutingToken(new Guid(bytes));
+                    await _relayHost.MailboxStore.PurgeMailboxAsync(token, ct).ConfigureAwait(false);
+                }
+            }
+            catch (FormatException)
+            {
+                // Skip invalid tokens
             }
         }
     }

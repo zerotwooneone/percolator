@@ -55,7 +55,9 @@ using Percolator.Infrastructure.Windows.DependencyInjection;
 using Percolator.Infrastructure.Windows.Security;
 using Percolator.Infrastructure.Windows.Storage;
 #endif
+using Percolator.Simulator.Features.Chaos;
 using Percolator.Simulator.Features.RichChatAndProfiles;
+using Percolator.Simulator.Features.Telemetry;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
 using Percolator.PluginSdk.Profiles;
@@ -78,6 +80,8 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
     private readonly string _nodeTempDirectory;
     private readonly EphemeralPrivateKey _identityPrivateKey;
     private readonly EphemeralPrivateKey _signedPreKeyPrivate;
+    private readonly IProtocolTelemetrySink? _telemetrySink;
+    private readonly INetworkControlPolicyProvider? _chaosPolicy;
     private IHost? _host;
     private IDisposable? _relayQueueSubscription;
     private IDisposable? _activeIdentitySubscription;
@@ -125,13 +129,17 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         string displayName,
         byte[] identiconPng,
         ISimulatorLogSink logSink,
-        IVirtualClockStateService virtualClock)
+        IVirtualClockStateService virtualClock,
+        IProtocolTelemetrySink? telemetrySink = null,
+        INetworkControlPolicyProvider? chaosPolicy = null)
     {
         Id = id;
         DisplayName = displayName;
         IdenticonPng = identiconPng;
         _logSink = logSink ?? throw new ArgumentNullException(nameof(logSink));
         _virtualClock = virtualClock ?? throw new ArgumentNullException(nameof(virtualClock));
+        _telemetrySink = telemetrySink;
+        _chaosPolicy = chaosPolicy;
         _masterKeyHandle = MasterKeyHandle.GenerateRandom();
         _nodeTempDirectory = Path.Combine(Path.GetTempPath(), "PercolatorSim", $"node_{Id.Value:N}");
         Directory.CreateDirectory(_nodeTempDirectory);
@@ -184,6 +192,12 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         {
             // 1. Core infrastructure registration
             services.AddAuthenticatedInfrastructure(_masterKeyHandle, storageOptions);
+            services.AddSingleton<IPeerGrpcChannelFactory>(sp => new SimulatorPeerGrpcChannelFactory(
+                sp.GetRequiredService<PeerGrpcChannelFactoryOptions>(),
+                _telemetrySink,
+                DisplayName,
+                _chaosPolicy,
+                TimeProvider.System));
             services.AddSingleton<Percolator.Apps.FileTransfer.Ports.INetworkEndpointDiscoveryPort>(_ => new NetworkInterfaceEndpointDiscoveryPort(allowLoopback: true));
             services.AddSingleton<IRelayMailboxCapabilityStore, SqliteRelayMailboxCapabilityStore>();
             services.AddSingleton<IDateTimeProvider>(_virtualClock);
