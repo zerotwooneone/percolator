@@ -29,11 +29,20 @@ public sealed partial class AddExchangeDialogViewModel : ViewModelBase
     private bool _isAutoPort = true;
 
     [ObservableProperty]
+    private bool _isCustomPort;
+
+    [ObservableProperty]
     [Range(5100, 5199, ErrorMessage = "Port must be in canonical range 5100..5199.")]
     private int _customPort = 5100;
 
     [ObservableProperty]
-    private RelayRegistrationStrategy _selectedStrategy = RelayRegistrationStrategy.Open;
+    private bool _isOpenStrategy = true;
+
+    [ObservableProperty]
+    private bool _isApprovalRequiredStrategy;
+
+    [ObservableProperty]
+    private bool _isClosedStrategy;
 
     [ObservableProperty]
     private bool _autoApproveLocalhost = true;
@@ -62,6 +71,11 @@ public sealed partial class AddExchangeDialogViewModel : ViewModelBase
     [ObservableProperty]
     private bool _isBusy;
 
+    public RelayRegistrationStrategy SelectedStrategy =>
+        IsApprovalRequiredStrategy ? RelayRegistrationStrategy.ApprovalRequired :
+        IsClosedStrategy ? RelayRegistrationStrategy.Closed :
+        RelayRegistrationStrategy.Open;
+
     public AddExchangeDialogViewModel(
         IDialogResultContext<SimulatedNodeId> dialogContext,
         ISimulatorTopologyStateService topologyState,
@@ -73,6 +87,49 @@ public sealed partial class AddExchangeDialogViewModel : ViewModelBase
 
         var counter = _topologyState.Exchanges.Count + 1;
         _displayName = $"Relay-{counter}";
+    }
+
+    partial void OnIsAutoPortChanged(bool value)
+    {
+        if (value && IsCustomPort)
+        {
+            IsCustomPort = false;
+        }
+    }
+
+    partial void OnIsCustomPortChanged(bool value)
+    {
+        if (value && IsAutoPort)
+        {
+            IsAutoPort = false;
+        }
+    }
+
+    partial void OnIsOpenStrategyChanged(bool value)
+    {
+        if (value)
+        {
+            IsApprovalRequiredStrategy = false;
+            IsClosedStrategy = false;
+        }
+    }
+
+    partial void OnIsApprovalRequiredStrategyChanged(bool value)
+    {
+        if (value)
+        {
+            IsOpenStrategy = false;
+            IsClosedStrategy = false;
+        }
+    }
+
+    partial void OnIsClosedStrategyChanged(bool value)
+    {
+        if (value)
+        {
+            IsOpenStrategy = false;
+            IsApprovalRequiredStrategy = false;
+        }
     }
 
     [RelayCommand]

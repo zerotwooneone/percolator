@@ -43,8 +43,22 @@ public sealed partial class TopologyRailViewModel : ViewModelBase
         _topologyState = topologyState ?? throw new ArgumentNullException(nameof(topologyState));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
 
+        // Populate initial collections from topology state
+        foreach (var ex in _topologyState.Exchanges)
+        {
+            Exchanges.Add(new ExchangeRailItemViewModel(ex, _topologyState));
+        }
+        UpdateExchangesHeader();
+
+        foreach (var persona in _topologyState.Personas)
+        {
+            Personas.Add(new PersonaRailItemViewModel(persona, _topologyState));
+        }
+        UpdatePersonasHeader();
+
         // Observe Exchanges collection changes
         _topologyState.Exchanges.ObserveAdd()
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(e =>
             {
                 var item = new ExchangeRailItemViewModel(e.Value, _topologyState);
@@ -54,6 +68,7 @@ public sealed partial class TopologyRailViewModel : ViewModelBase
             .AddTo(ref Bag);
 
         _topologyState.Exchanges.ObserveRemove()
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(e =>
             {
                 var existing = Exchanges.FirstOrDefault(x => x.NodeId == e.Value.NodeId);
@@ -67,6 +82,7 @@ public sealed partial class TopologyRailViewModel : ViewModelBase
             .AddTo(ref Bag);
 
         _topologyState.Exchanges.ObserveReplace()
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(e =>
             {
                 var existing = Exchanges.FirstOrDefault(x => x.NodeId == e.NewValue.NodeId);
@@ -75,6 +91,7 @@ public sealed partial class TopologyRailViewModel : ViewModelBase
             .AddTo(ref Bag);
 
         _topologyState.Exchanges.ObserveReset()
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(_ =>
             {
                 foreach (var item in Exchanges)
@@ -88,6 +105,7 @@ public sealed partial class TopologyRailViewModel : ViewModelBase
 
         // Observe Personas collection changes
         _topologyState.Personas.ObserveAdd()
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(p =>
             {
                 var item = new PersonaRailItemViewModel(p.Value, _topologyState);
@@ -97,6 +115,7 @@ public sealed partial class TopologyRailViewModel : ViewModelBase
             .AddTo(ref Bag);
 
         _topologyState.Personas.ObserveRemove()
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(p =>
             {
                 var existing = Personas.FirstOrDefault(x => x.NodeId == p.Value.NodeId);
@@ -110,6 +129,7 @@ public sealed partial class TopologyRailViewModel : ViewModelBase
             .AddTo(ref Bag);
 
         _topologyState.Personas.ObserveReplace()
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(p =>
             {
                 var existing = Personas.FirstOrDefault(x => x.NodeId == p.NewValue.NodeId);
@@ -118,6 +138,7 @@ public sealed partial class TopologyRailViewModel : ViewModelBase
             .AddTo(ref Bag);
 
         _topologyState.Personas.ObserveReset()
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(_ =>
             {
                 foreach (var item in Personas)
@@ -131,6 +152,7 @@ public sealed partial class TopologyRailViewModel : ViewModelBase
 
         // Sync with SelectedNode in State Service
         _topologyState.SelectedNode
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(selected =>
             {
                 SyncSelection(selected);

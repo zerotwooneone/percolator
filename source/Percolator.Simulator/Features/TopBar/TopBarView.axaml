@@ -44,14 +44,6 @@
                         </Style>
                     </Button.Styles>
                     <StackPanel Orientation="Horizontal" Spacing="6">
-                        <TextBlock Text="{Binding IsTrafficPaused, Converter={x:Null}}" 
-                                   TextAlignment="Center">
-                            <TextBlock.Text>
-                                <MultiBinding StringFormat="{}{0}">
-                                    <!-- Fallback text switch -->
-                                </MultiBinding>
-                            </TextBlock.Text>
-                        </TextBlock>
                         <TextBlock Text="⏸ Pause Traffic" IsVisible="{Binding !IsTrafficPaused}" FontSize="12" />
                         <TextBlock Text="▶ Resume Traffic" IsVisible="{Binding IsTrafficPaused}" Foreground="{DynamicResource StatusDanger}" FontWeight="Bold" FontSize="12" />
                     </StackPanel>
@@ -139,8 +131,31 @@
                 </Button>
             </StackPanel>
 
-            <!-- Right Controls: Wire Telemetry Dock & Reset Environment -->
+            <!-- Right Controls: Automated Scenarios, Wire Telemetry Dock & Reset Environment -->
             <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <!-- Automated Scenarios Dropdown (Placeholder for SIM-006) -->
+                <Button Padding="10,6"
+                        CornerRadius="{DynamicResource ControlCornerRadius}">
+                    <Button.Styles>
+                        <Style Selector="Button">
+                            <Setter Property="Background" Value="{DynamicResource BgSubtle}" />
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                        </Style>
+                    </Button.Styles>
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <TextBlock Text="⚡ Scenarios ▾" FontSize="12" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <MenuFlyout Placement="Bottom">
+                            <MenuItem Header="1:1 Double Ratchet Symmetric Exchange" IsEnabled="False" />
+                            <MenuItem Header="Multi-Exchange Shared Mailboxes (Option 3A)" IsEnabled="False" />
+                            <MenuItem Header="Offline Mailbox Buffering &amp; Recovery" IsEnabled="False" />
+                            <Separator />
+                            <MenuItem Header="Scenario runner available in SIM-006" IsEnabled="False" />
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+
                 <!-- Wire Telemetry Dock Toggle Button -->
                 <ToggleButton IsChecked="{Binding IsTelemetryDockVisible}"
                               Padding="10,6"

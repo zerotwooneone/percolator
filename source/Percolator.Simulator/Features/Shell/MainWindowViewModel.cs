@@ -81,6 +81,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         // Subscribe to ActiveToast
         _toastService.ActiveToast
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(toast =>
             {
                 ActiveToast = toast;
@@ -100,6 +101,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         // Subscribe to SelectedNode to update workspace header
         _topologyState.SelectedNode
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(selected =>
             {
                 HasSelectedNode = selected != null;

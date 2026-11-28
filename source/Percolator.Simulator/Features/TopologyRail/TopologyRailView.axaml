@@ -73,26 +73,13 @@
                                                VerticalAlignment="Center" />
                                     <Button Grid.Column="2"
                                             Command="{Binding ToggleOnlineCommand}"
-                                            Padding="6,2"
+                                            Content="{Binding OnlineButtonText}"
+                                            Foreground="{Binding OnlineButtonColor}"
+                                            Background="{DynamicResource BgCanvas}"
+                                            Padding="8,2"
                                             FontSize="10"
                                             FontWeight="Bold"
-                                            CornerRadius="4">
-                                        <Button.Styles>
-                                            <Style Selector="Button">
-                                                <Setter Property="Background" Value="{DynamicResource BgCanvas}" />
-                                                <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
-                                            </Style>
-                                        </Button.Styles>
-                                        <TextBlock Text="{Binding IsOnline, Converter={x:Null}}">
-                                            <TextBlock.Text>
-                                                <MultiBinding StringFormat="{}{0}">
-                                                    <!-- Label switcher -->
-                                                </MultiBinding>
-                                            </TextBlock.Text>
-                                            <TextBlock Text="ON" IsVisible="{Binding IsOnline}" Foreground="{DynamicResource StatusActive}" />
-                                            <TextBlock Text="OFF" IsVisible="{Binding !IsOnline}" Foreground="{DynamicResource StatusDanger}" />
-                                        </TextBlock>
-                                    </Button>
+                                            CornerRadius="4" />
                                 </Grid>
 
                                 <!-- Row 2: Leased Port & Strategy Badge -->
@@ -197,26 +184,13 @@
                                                VerticalAlignment="Center" />
                                     <Button Grid.Column="2"
                                             Command="{Binding ToggleDrainCommand}"
-                                            Padding="6,2"
+                                            Content="{Binding DrainButtonText}"
+                                            Foreground="{Binding DrainButtonColor}"
+                                            Background="{DynamicResource BgCanvas}"
+                                            Padding="8,2"
                                             FontSize="10"
                                             FontWeight="Bold"
-                                            CornerRadius="4">
-                                        <Button.Styles>
-                                            <Style Selector="Button">
-                                                <Setter Property="Background" Value="{DynamicResource BgCanvas}" />
-                                                <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
-                                            </Style>
-                                        </Button.Styles>
-                                        <TextBlock Text="{Binding IsDrainActive, Converter={x:Null}}">
-                                            <TextBlock.Text>
-                                                <MultiBinding StringFormat="{}{0}">
-                                                    <!-- Switcher -->
-                                                </MultiBinding>
-                                            </TextBlock.Text>
-                                            <TextBlock Text="DRAIN" IsVisible="{Binding IsDrainActive}" Foreground="{DynamicResource StatusActive}" />
-                                            <TextBlock Text="OFF" IsVisible="{Binding !IsDrainActive}" Foreground="{DynamicResource StatusDanger}" />
-                                        </TextBlock>
-                                    </Button>
+                                            CornerRadius="4" />
                                 </Grid>
 
                                 <!-- Row 2: Short Identity Hex & Unread Badge -->

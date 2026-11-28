@@ -59,6 +59,7 @@ public sealed partial class TopBarViewModel : ViewModelBase
 
         // Subscribe to pause state
         _networkControl.IsTrafficPaused
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(paused =>
             {
                 IsTrafficPaused = paused;
@@ -68,6 +69,7 @@ public sealed partial class TopBarViewModel : ViewModelBase
 
         // Subscribe to chaos profile
         _networkControl.ChaosProfile
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(profile =>
             {
                 LatencyMs = profile.LatencyMs;
@@ -83,6 +85,7 @@ public sealed partial class TopBarViewModel : ViewModelBase
 
         // Subscribe to virtual clock
         _networkControl.VirtualUtcNow
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(utc =>
             {
                 VirtualClockText = $"UTC {utc:HH:mm:ss}";

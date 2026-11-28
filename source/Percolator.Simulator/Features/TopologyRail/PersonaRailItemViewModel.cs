@@ -29,6 +29,12 @@ public sealed partial class PersonaRailItemViewModel : ViewModelBase
     private bool _isDrainActive;
 
     [ObservableProperty]
+    private string _drainButtonText = "DRAIN";
+
+    [ObservableProperty]
+    private string _drainButtonColor = "#2EA043";
+
+    [ObservableProperty]
     private int _linkedExchangeCount;
 
     [ObservableProperty]
@@ -55,6 +61,8 @@ public sealed partial class PersonaRailItemViewModel : ViewModelBase
         _identiconPng = summary.IdenticonPng;
         _shortIdentityHex = summary.ShortIdentityHex;
         _isDrainActive = summary.IsDrainActive;
+        _drainButtonText = summary.IsDrainActive ? "DRAIN" : "OFF";
+        _drainButtonColor = summary.IsDrainActive ? "#2EA043" : "#F85149";
         _linkedExchangeCount = summary.LinkedExchangeCount;
         _pendingRequestCount = summary.PendingRequestCount;
         _unreadMessageCount = summary.UnreadMessageCount;
@@ -67,6 +75,8 @@ public sealed partial class PersonaRailItemViewModel : ViewModelBase
         IdenticonPng = summary.IdenticonPng;
         ShortIdentityHex = summary.ShortIdentityHex;
         IsDrainActive = summary.IsDrainActive;
+        DrainButtonText = summary.IsDrainActive ? "DRAIN" : "OFF";
+        DrainButtonColor = summary.IsDrainActive ? "#2EA043" : "#F85149";
         LinkedExchangeCount = summary.LinkedExchangeCount;
         PendingRequestCount = summary.PendingRequestCount;
         UnreadMessageCount = summary.UnreadMessageCount;

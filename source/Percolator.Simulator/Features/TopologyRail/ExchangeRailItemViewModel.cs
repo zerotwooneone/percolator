@@ -33,6 +33,12 @@ public sealed partial class ExchangeRailItemViewModel : ViewModelBase
     private string _statusColor = "#2EA043";
 
     [ObservableProperty]
+    private string _onlineButtonText = "ON";
+
+    [ObservableProperty]
+    private string _onlineButtonColor = "#2EA043";
+
+    [ObservableProperty]
     private RelayRegistrationStrategy _strategy;
 
     [ObservableProperty]
@@ -85,6 +91,9 @@ public sealed partial class ExchangeRailItemViewModel : ViewModelBase
     private void UpdateVisuals()
     {
         StatusColor = IsOnline ? "#2EA043" : "#F85149";
+        OnlineButtonText = IsOnline ? "ON" : "OFF";
+        OnlineButtonColor = IsOnline ? "#2EA043" : "#F85149";
+
         (StrategyText, StrategyBadgeColor) = Strategy switch
         {
             RelayRegistrationStrategy.Open => ("Open", "#2EA043"),

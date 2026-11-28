@@ -4,7 +4,6 @@ namespace Percolator.Simulator.Features.Dialogs;
 using System;
 using System.Collections.ObjectModel;
 using System.ComponentModel.DataAnnotations;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -49,7 +48,7 @@ public sealed partial class AddPersonaDialogViewModel : ViewModelBase
         _topologyState = topologyState ?? throw new ArgumentNullException(nameof(topologyState));
 
         _displayName = WordPairNameGenerator.Generate();
-        var seed = (uint)Random.Shared.Next();
+        var seed = (uint)_displayName.GetHashCode();
         _identiconPng = IdenticonGenerator.CreatePng(seed);
 
         // Populate available relays
@@ -64,11 +63,20 @@ public sealed partial class AddPersonaDialogViewModel : ViewModelBase
         SelectedRelay = AvailableRelays.Count > 1 ? AvailableRelays[1] : AvailableRelays[0];
     }
 
+    partial void OnDisplayNameChanged(string value)
+    {
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            var seed = (uint)value.Trim().GetHashCode();
+            IdenticonPng = IdenticonGenerator.CreatePng(seed);
+        }
+    }
+
     [RelayCommand]
     public void RandomizeName()
     {
         DisplayName = WordPairNameGenerator.Generate();
-        var seed = (uint)Random.Shared.Next();
+        var seed = (uint)DisplayName.GetHashCode();
         IdenticonPng = IdenticonGenerator.CreatePng(seed);
     }
 
