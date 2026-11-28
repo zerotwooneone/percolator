@@ -2,7 +2,7 @@ using System;
 
 namespace Percolator.Simulator.Features.Topology;
 
-internal readonly record struct SimulatedNodeId
+public readonly record struct SimulatedNodeId
 {
     public Guid Value { get; }
 

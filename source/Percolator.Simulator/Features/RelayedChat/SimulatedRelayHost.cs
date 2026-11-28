@@ -40,6 +40,8 @@ using Percolator.Simulator.Features.Logging;
 using Percolator.Simulator.Features.RichChatAndProfiles;
 using Percolator.Simulator.Features.Shell;
 using Percolator.Simulator.Features.Topology;
+using Percolator.Simulator.Features.Telemetry;
+using R3;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Simulator.Features.RelayedChat;
@@ -62,7 +64,9 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
     private readonly ISimulatorLogSink _logSink;
     private readonly IVirtualClockStateService _virtualClock;
     private readonly IPortReservationService _portReservationService;
+    private readonly IProtocolTelemetrySink? _telemetrySink;
     private readonly string _relayTempDirectory;
+    private readonly ReactiveProperty<bool> _isOnline = new(false);
     private SimulatorNotifyingRelayCapabilityStoreDecorator? _capabilityStore;
     private IRelayMailboxCapabilityStore? _chaosCapabilityStore;
     private SimulatorNotifyingRelayPreKeyRepositoryDecorator? _preKeyRepository;
@@ -78,6 +82,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
     public int BoundPort { get; private set; }
     public Uri BoundEndpoint { get; private set; }
     public RelayEndpoint Endpoint => RelayEndpoint.FromHostAndPort("127.0.0.1", BoundPort);
+    public ReadOnlyReactiveProperty<bool> IsOnline => _isOnline;
     public RelayHostingPolicy Policy
     {
         get => _policyHolder.GetPolicy();
@@ -101,7 +106,8 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         int port,
         ISimulatorLogSink logSink,
         IVirtualClockStateService virtualClock,
-        IPortReservationService portReservationService)
+        IPortReservationService portReservationService,
+        IProtocolTelemetrySink? telemetrySink = null)
     {
         Id = id;
         DisplayName = displayName;
@@ -110,9 +116,22 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         _logSink = logSink ?? throw new ArgumentNullException(nameof(logSink));
         _virtualClock = virtualClock ?? throw new ArgumentNullException(nameof(virtualClock));
         _portReservationService = portReservationService ?? throw new ArgumentNullException(nameof(portReservationService));
+        _telemetrySink = telemetrySink;
 
         _relayTempDirectory = Path.Combine(Path.GetTempPath(), "PercolatorSim", $"relay_{Id.Value:N}");
         Directory.CreateDirectory(_relayTempDirectory);
+    }
+
+    public async Task SetOnlineAsync(bool online, CancellationToken ct = default)
+    {
+        if (online)
+        {
+            await StartAsync(ct);
+        }
+        else
+        {
+            await StopAsync(ct);
+        }
     }
 
     public async Task StartAsync(CancellationToken ct = default)
@@ -199,7 +218,17 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
             });
         });
 
-        builder.Services.AddGrpc();
+        builder.Services.AddGrpc(grpcOptions =>
+        {
+            if (_telemetrySink != null)
+            {
+                grpcOptions.Interceptors.Add<SimulatorGrpcTelemetryServerInterceptor>();
+            }
+        });
+        if (_telemetrySink != null)
+        {
+            builder.Services.AddSingleton(new SimulatorGrpcTelemetryServerInterceptor(_telemetrySink, DisplayName));
+        }
         builder.Services.AddLogging(lb =>
         {
             lb.ClearProviders();
@@ -245,6 +274,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
 
         await _app.StartAsync(ct);
         _isRunning = true;
+        _isOnline.Value = true;
 
         BoundEndpoint = new Uri($"percolator://127.0.0.1:{BoundPort}");
 
@@ -265,6 +295,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         await _app.DisposeAsync();
         _app = null;
         _isRunning = false;
+        _isOnline.Value = false;
 
         _logSink.Log(new SimulatorLogEntry(
             DateTimeOffset.UtcNow,

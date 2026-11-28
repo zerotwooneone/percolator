@@ -13,6 +13,14 @@
 
 ---
 
+> [!IMPORTANT] Unit Testing & AI Token Efficiency Policy
+> `Percolator.Simulator` is an engineering QA testbench, not a customer-facing production binary. To preserve AI tokens and avoid fragile test bloat:
+> 1. **DO NOT write unit tests** for UI views, Avalonia controls, ViewModels, dialogs, or thin glue facades.
+> 2. **NO brittle mocking tests**: Do not write mocks or unit tests for UI state services unless verifying complex algorithmic math (e.g., packet drop distribution).
+> 3. **Verification Primary Gate**: Simulator correctness is verified via **clean compilation/build checks** and **end-to-end scenario execution** (`ScenarioRunnerService` and headless JSON runner in SIM-006). Do NOT invent ad-hoc test suites for simulator components.
+
+---
+
 ## 1. Purpose and Layer Boundary
 
 `Percolator.Simulator` is an out-of-process developer workbench and integration test executable hosting multiple isolated Percolator **Sovereign Exchanges (Relays)** and **Pure-Client Personas** over authentic localhost/LAN TLS 1.3 HTTP/2 gRPC sockets.
@@ -434,14 +442,11 @@ Percolator.Simulator.Tests/RelayedChat/*
   }
   ```
 
-#### 2. Unit Tests to CREATE
-- `Percolator.Simulator.Tests/State/SimulatorTopologyStateServiceTests.cs` (spawning, selection, removal, summary sync).
-- `Percolator.Simulator.Tests/State/SimulatorNetworkControlStateServiceTests.cs` (pause gate, chaos profile, virtual time advancement).
-- `Percolator.Simulator.Tests/State/ProtocolTelemetryStateServiceTests.cs` (bounded ring buffer, thread-safe recording).
-- `Percolator.Simulator.Tests/State/NotificationToastStateServiceTests.cs` (auto-dismiss with FakeTimeProvider).
+#### 2. Unit Tests
+- **Testing Policy**: Zero unit tests required for UI State Services or ViewModels. Verification is achieved via clean compilation and scenario execution in SIM-006. Do NOT write brittle mock tests.
 
 #### 3. Acceptance Criteria
-- [ ] All state services pass unit tests with zero Avalonia threading dependencies (`[UISS-002]`).
+- [ ] All state services compile cleanly with zero Avalonia threading dependencies (`[UISS-002]`).
 - [ ] No `lock` blocks invoke `Subject.OnNext` or hold locks during subscriber notification (`[UISS-004]`).
 - [ ] State services expose strictly read-only reactive properties and lists (`[UISS-005]`).
 

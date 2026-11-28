@@ -11,6 +11,24 @@ public sealed record SimulatorHostedPreKeyReadModel(
     uint KeyId,
     byte[] PublicKey);
 
+public sealed record HostedPreKeySummaryReadModel(
+    string RoutingTokenHex,
+    int DeviceId,
+    bool HasSignedPreKey,
+    int OneTimePreKeyCount);
+
+public sealed record ExchangeMailboxQueueReadModel(
+    string RoutingTokenHex,
+    int HeldEnvelopeCount,
+    long TotalBytes,
+    string OpaqueSummary);
+
+public sealed record HostedGroupLedgerReadModel(
+    string GroupIdHex,
+    ulong CurrentEpoch,
+    int RosterSize,
+    int CommitCount);
+
 public interface ISimulatorRelayQueryService
 {
     Task<int> GetHostedOpkCountAsync(
@@ -25,5 +43,14 @@ public interface ISimulatorRelayQueryService
     Task<IReadOnlyList<SimulatorHostedPreKeyReadModel>> GetHostedOneTimePreKeysAsync(
         BlindedRoutingToken routingToken,
         DeviceId deviceId,
+        CancellationToken ct = default);
+
+    Task<IReadOnlyList<HostedPreKeySummaryReadModel>> GetHostedPreKeySummariesAsync(
+        CancellationToken ct = default);
+
+    Task<IReadOnlyList<ExchangeMailboxQueueReadModel>> GetMailboxQueuesAsync(
+        CancellationToken ct = default);
+
+    Task<IReadOnlyList<HostedGroupLedgerReadModel>> GetHostedGroupLedgersAsync(
         CancellationToken ct = default);
 }

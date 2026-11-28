@@ -5,9 +5,9 @@ using Percolator.Application.Hosting;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Transport;
 using Percolator.Simulator.Features.Topology;
+using R3;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Simulator.Features.RelayedChat;
@@ -22,6 +22,7 @@ internal interface ISimulatedRelayHost : IAsyncDisposable
     RelayHostingPolicy Policy { get; set; }
     IServiceProvider Services { get; }
     PublicIdentityId RelayIdentityId { get; }
+    ReadOnlyReactiveProperty<bool> IsOnline { get; }
 
     IRelayMailboxCapabilityStore MailboxStore { get; }
     ISimulatorRelayQueryService QueryService { get; }
@@ -31,6 +32,7 @@ internal interface ISimulatedRelayHost : IAsyncDisposable
     int TotalHeldEnvelopeCount { get; }
     int TotalHostedOpkCount { get; }
 
+    Task SetOnlineAsync(bool online, CancellationToken ct = default);
     Task StartAsync(CancellationToken ct = default);
     Task StopAsync(CancellationToken ct = default);
 }

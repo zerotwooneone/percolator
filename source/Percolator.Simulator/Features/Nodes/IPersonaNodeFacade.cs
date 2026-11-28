@@ -1,0 +1,55 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
+using Percolator.Simulator.Features.Topology;
+using R3;
+
+namespace Percolator.Simulator.Features.Nodes;
+
+public interface IPersonaNodeFacade
+{
+    SimulatedNodeId NodeId { get; }
+    PublicIdentityId PublicIdentityId { get; }
+    string DisplayName { get; }
+    byte[] IdenticonPng { get; }
+    ReadOnlyReactiveProperty<bool> IsDrainActive { get; }
+    Observable<PersonaDomainEvent> Events { get; }
+
+    Task SetDrainActiveAsync(bool active);
+    Task<IReadOnlyList<LinkedExchangeReadModel>> GetLinkedExchangesAsync(CancellationToken ct = default);
+    Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default);
+    Task<DomainResult> UnlinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default);
+    Task<DomainResult> ForceReDrainAsync(RelayEndpoint endpoint, CancellationToken ct = default);
+
+    Task<DomainResult<string>> CreateInvitationAsync(RelayEndpoint endpoint, CancellationToken ct = default);
+    Task<DomainResult> ConnectWithInvitationAsync(string inviteUri, CancellationToken ct = default);
+    Task<IReadOnlyList<PendingInboundRequestReadModel>> GetPendingInboundRequestsAsync(CancellationToken ct = default);
+    Task<DomainResult> ApproveInboundRequestAsync(PublicIdentityId requesterId, CancellationToken ct = default);
+    Task<DomainResult> RejectInboundRequestAsync(PublicIdentityId requesterId, CancellationToken ct = default);
+    Task<DomainResult> BlockInboundRequestAsync(PublicIdentityId requesterId, CancellationToken ct = default);
+
+    Task<IReadOnlyList<ConversationSummaryReadModel>> GetConversationsAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<ChatMessageReadModel>> GetTranscriptAsync(ChannelId channelId, CancellationToken ct = default);
+    Task<DomainResult> SendDirectMessageAsync(ChannelId channelId, string text, TimeSpan? expireAfter = null, CancellationToken ct = default);
+    Task<DomainResult> EditMessageAsync(ChannelId channelId, Guid messageId, string newText, CancellationToken ct = default);
+    Task<DomainResult> AddReactionAsync(ChannelId channelId, Guid messageId, string emoji, CancellationToken ct = default);
+    Task<DomainResult> DeleteMessageAsync(ChannelId channelId, Guid messageId, CancellationToken ct = default);
+    Task<DomainResult> SendAttachmentAsync(ChannelId channelId, string filePath, CancellationToken ct = default);
+
+    Task<DomainResult<ChannelId>> CreateGroupAsync(string title, RelayEndpoint relay, IReadOnlyList<PublicIdentityId> members, CancellationToken ct = default);
+    Task<DomainResult> SendGroupMessageAsync(ChannelId channelId, string text, CancellationToken ct = default);
+    Task<DomainResult> EvictGroupMemberAsync(ChannelId channelId, PublicIdentityId memberToEvict, CancellationToken ct = default);
+
+    Task<DomainResult> IntroducePeersAsync(ChannelId channelId, PublicIdentityId peerA, PublicIdentityId peerB, CancellationToken ct = default);
+    Task<DomainResult> RespondToIntroductionConsentAsync(Guid consentId, bool accept, CancellationToken ct = default);
+
+    Task<DomainResult> RerollProfileAsync(string? newDisplayName = null, CancellationToken ct = default);
+    Task<PersonaCryptoStateReadModel> GetCryptoStateAsync(CancellationToken ct = default);
+    Task<DomainResult> RotateSignedPreKeyAsync(CancellationToken ct = default);
+    Task<DomainResult> ReplenishOneTimePreKeysAsync(CancellationToken ct = default);
+}

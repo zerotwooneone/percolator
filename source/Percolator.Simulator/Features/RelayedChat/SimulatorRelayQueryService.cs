@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
@@ -76,6 +75,81 @@ internal sealed class SimulatorRelayQueryService : ISimulatorRelayQueryService
                 .ToListAsync(ct);
 
             return opks.Select(d => new SimulatorHostedPreKeyReadModel(d.PreKeyId, d.PublicKey)).ToList();
+        });
+    }
+
+    public Task<IReadOnlyList<HostedPreKeySummaryReadModel>> GetHostedPreKeySummariesAsync(
+        CancellationToken ct = default)
+    {
+        return WithContextAsync<IReadOnlyList<HostedPreKeySummaryReadModel>>(async dbContext =>
+        {
+            var prekeys = await dbContext.RelayPreKeys.AsNoTracking().ToListAsync(ct);
+            var opks = await dbContext.RelayOneTimePreKeys.AsNoTracking().ToListAsync(ct);
+
+            var groupedOpks = opks
+                .GroupBy(o => Convert.ToHexString(o.OwnerRoutingToken))
+                .ToDictionary(g => g.Key, g => g.Count());
+
+            var result = new List<HostedPreKeySummaryReadModel>();
+            foreach (var pk in prekeys)
+            {
+                var hex = Convert.ToHexString(pk.RoutingToken);
+                groupedOpks.TryGetValue(hex, out var count);
+                result.Add(new HostedPreKeySummaryReadModel(
+                    hex,
+                    1,
+                    HasSignedPreKey: true,
+                    count));
+            }
+
+            foreach (var (hex, count) in groupedOpks)
+            {
+                if (result.All(r => r.RoutingTokenHex != hex))
+                {
+                    result.Add(new HostedPreKeySummaryReadModel(
+                        hex,
+                        1,
+                        HasSignedPreKey: false,
+                        count));
+                }
+            }
+
+            return result;
+        });
+    }
+
+    public Task<IReadOnlyList<ExchangeMailboxQueueReadModel>> GetMailboxQueuesAsync(
+        CancellationToken ct = default)
+    {
+        return WithContextAsync<IReadOnlyList<ExchangeMailboxQueueReadModel>>(async dbContext =>
+        {
+            var capabilities = await dbContext.RelayMailboxCapabilities.AsNoTracking().ToListAsync(ct);
+            var list = new List<ExchangeMailboxQueueReadModel>();
+            foreach (var cap in capabilities)
+            {
+                var hex = Convert.ToHexString(cap.RoutingToken);
+                list.Add(new ExchangeMailboxQueueReadModel(
+                    hex,
+                    0,
+                    0,
+                    $"[EncryptedPackage: 0 envelopes, 0 bytes]"));
+            }
+
+            return list;
+        });
+    }
+
+    public Task<IReadOnlyList<HostedGroupLedgerReadModel>> GetHostedGroupLedgersAsync(
+        CancellationToken ct = default)
+    {
+        return WithContextAsync<IReadOnlyList<HostedGroupLedgerReadModel>>(async dbContext =>
+        {
+            var epochs = await dbContext.RelayLedgerEpochs.AsNoTracking().ToListAsync(ct);
+            return epochs.Select(l => new HostedGroupLedgerReadModel(
+                l.ChannelId.ToString("N"),
+                l.CurrentEpoch,
+                0,
+                0)).ToList();
         });
     }
 }

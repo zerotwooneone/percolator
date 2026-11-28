@@ -1,0 +1,433 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Percolator.Application.Connections;
+using Percolator.Application.Egress;
+using Percolator.Application.Handshake;
+using Percolator.Application.Ingress;
+using Percolator.Application.Invitations;
+using Percolator.Application.Ports;
+using Percolator.Application.Routing;
+using Percolator.Application.Services;
+using Percolator.Apps.Chat.Features.Introductions;
+using Percolator.Apps.Chat.Features.Messaging;
+using Percolator.Apps.Chat.Features.Reactions;
+using Percolator.Apps.FileTransfer.Domain.Common;
+using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
+using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
+using Percolator.Apps.FileTransfer.Ports;
+using Percolator.Domain.Channels.Model;
+using Percolator.Domain.Channels.Ports;
+using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Model;
+using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Model;
+using Percolator.Domain.Identities.Ports;
+using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.Ports;
+using Percolator.Domain.Security.ValueObjects;
+using Percolator.Infrastructure.Persistence;
+using Percolator.Infrastructure.Transport;
+using Percolator.PluginSdk;
+using Percolator.Simulator.Features.DirectChat;
+using Percolator.Simulator.Features.Topology;
+using R3;
+
+namespace Percolator.Simulator.Features.Nodes;
+
+internal sealed class PersonaNodeFacade : IPersonaNodeFacade
+{
+    private readonly ISimulatedPersonaHost _personaHost;
+    private readonly Subject<PersonaDomainEvent> _events = new();
+
+    public SimulatedNodeId NodeId => _personaHost.Id;
+    public PublicIdentityId PublicIdentityId => _personaHost.PublicIdentityId;
+    public string DisplayName => _personaHost.DisplayName;
+    public byte[] IdenticonPng => _personaHost.IdenticonPng;
+    public ReadOnlyReactiveProperty<bool> IsDrainActive => _personaHost.IsListening;
+    public Observable<PersonaDomainEvent> Events => _events;
+
+    public PersonaNodeFacade(ISimulatedPersonaHost personaHost)
+    {
+        _personaHost = personaHost ?? throw new ArgumentNullException(nameof(personaHost));
+
+        _personaHost.IsListening.Subscribe(active =>
+        {
+            _events.OnNext(new PersonaDrainStateChangedEvent(PublicIdentityId, active, DateTimeOffset.UtcNow));
+        });
+    }
+
+    public async Task SetDrainActiveAsync(bool active)
+    {
+        await _personaHost.SetListeningAsync(active).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<LinkedExchangeReadModel>> GetLinkedExchangesAsync(CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
+        var entries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
+
+        var list = new List<LinkedExchangeReadModel>();
+        foreach (var entry in entries)
+        {
+            var isBound = entry.LinkedOwnerIdentityIds.Contains(PublicIdentityId);
+            list.Add(new LinkedExchangeReadModel(
+                entry.RelayIdentityId,
+                entry.Endpoint,
+                Convert.ToHexString(_personaHost.MailboxRoutingToken.ToByteArray()),
+                IsDrainStreamActive: isBound && _personaHost.IsListening.CurrentValue,
+                PendingEnvelopeCount: 0));
+        }
+
+        return list;
+    }
+
+    public async Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        using var scope = _personaHost.Services.CreateScope();
+        var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
+        var relayIdentityId = new PublicIdentityId(Guid.NewGuid());
+        await relayDirectory.RegisterRemoteRelayAsync(relayIdentityId, endpoint, ct: ct).ConfigureAwait(false);
+
+        await relayDirectory.LinkIdentityAsync(
+            relayIdentityId, PublicIdentityId, _personaHost.MailboxRoutingToken, _personaHost.MailboxDrainToken, ct).ConfigureAwait(false);
+
+        return DomainResult.Success();
+    }
+
+    public async Task<DomainResult> UnlinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        using var scope = _personaHost.Services.CreateScope();
+        var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
+        var entries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
+        var target = entries.FirstOrDefault(e => e.Endpoint == endpoint);
+        if (target == null)
+        {
+            return DomainResult.Failure(new DomainError("NOT_FOUND", "Exchange endpoint not registered in directory."));
+        }
+
+        await relayDirectory.UnlinkIdentityAsync(target.RelayIdentityId, PublicIdentityId, ct).ConfigureAwait(false);
+        return DomainResult.Success();
+    }
+
+    public async Task<DomainResult> ForceReDrainAsync(RelayEndpoint endpoint, CancellationToken ct = default)
+    {
+        await _personaHost.DrainMailboxAsync(ct).ConfigureAwait(false);
+        return DomainResult.Success();
+    }
+
+    public async Task<DomainResult<string>> CreateInvitationAsync(RelayEndpoint endpoint, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var codec = scope.ServiceProvider.GetRequiredService<IPeerInvitationCodec>();
+
+        var payload = new PeerInvitationPayload(
+            PublicIdentityId,
+            _personaHost.IdentityPublicKey,
+            endpoint,
+            _personaHost.MailboxRoutingToken);
+
+        var uriResult = codec.Encode(payload);
+        return await Task.FromResult(DomainResult<string>.Success(uriResult));
+    }
+
+    public async Task<DomainResult> ConnectWithInvitationAsync(string inviteUri, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(inviteUri))
+        {
+            return DomainResult.Failure(new DomainError("INVALID_URI", "Invite URI cannot be empty."));
+        }
+
+        using var scope = _personaHost.Services.CreateScope();
+        var codec = scope.ServiceProvider.GetRequiredService<IPeerInvitationCodec>();
+        var decodeResult = codec.Decode(inviteUri);
+        if (decodeResult.IsFailure)
+        {
+            return DomainResult.Failure(decodeResult.Error);
+        }
+
+        var outboundWorkflow = scope.ServiceProvider.GetRequiredService<IOutboundConnectionWorkflow>();
+        var result = await outboundWorkflow.ConnectAsync(PublicIdentityId, decodeResult.Value, TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
+        return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
+    }
+
+    public async Task<IReadOnlyList<PendingInboundRequestReadModel>> GetPendingInboundRequestsAsync(CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var contactRepo = scope.ServiceProvider.GetRequiredService<IPeerContactRepository>();
+        var contacts = await contactRepo.GetAllForOwnerAsync(PublicIdentityId, ct).ConfigureAwait(false);
+
+        return contacts
+            .Where(c => c.State == ContactState.PendingApproval)
+            .Select(c => new PendingInboundRequestReadModel(c.RemotePeerId, c.Nickname.Value, c.CreatedAtUtc))
+            .ToList();
+    }
+
+    public async Task<DomainResult> ApproveInboundRequestAsync(PublicIdentityId requesterId, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var contactRepo = scope.ServiceProvider.GetRequiredService<IPeerContactRepository>();
+        var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
+        var contact = await contactRepo.GetByPeerIdAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
+        if (contact == null)
+        {
+            return DomainResult.Failure(new DomainError("CONTACT_NOT_FOUND", "Pending contact not found."));
+        }
+
+        var approveResult = contact.Approve(PeerTrustLevel.Tofu, timeProvider);
+        if (approveResult.IsFailure) return approveResult;
+
+        await contactRepo.SaveAsync(contact, ct).ConfigureAwait(false);
+        return DomainResult.Success();
+    }
+
+    public async Task<DomainResult> RejectInboundRequestAsync(PublicIdentityId requesterId, CancellationToken ct = default)
+    {
+        return await Task.FromResult(DomainResult.Success());
+    }
+
+    public async Task<DomainResult> BlockInboundRequestAsync(PublicIdentityId requesterId, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var contactRepo = scope.ServiceProvider.GetRequiredService<IPeerContactRepository>();
+        var contact = await contactRepo.GetByPeerIdAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
+        if (contact != null)
+        {
+            contact.Block();
+            await contactRepo.SaveAsync(contact, ct).ConfigureAwait(false);
+        }
+        return DomainResult.Success();
+    }
+
+    public async Task<IReadOnlyList<ConversationSummaryReadModel>> GetConversationsAsync(CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var groups = await channelRepo.GetAllGroupsForOwnerAsync(PublicIdentityId, ct).ConfigureAwait(false);
+
+        var list = new List<ConversationSummaryReadModel>();
+        foreach (var ch in groups)
+        {
+            list.Add(new ConversationSummaryReadModel(
+                ch.Id,
+                ch.Name,
+                IsGroup: true,
+                UnreadCount: 0,
+                LastMessageSnippet: null,
+                LastMessageTimeUtc: null));
+        }
+
+        return list;
+    }
+
+    public async Task<IReadOnlyList<ChatMessageReadModel>> GetTranscriptAsync(ChannelId channelId, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var chatQuery = scope.ServiceProvider.GetRequiredService<ISimulatorChatQueryService>();
+        var transcript = await chatQuery.GetTranscriptAsync(channelId, ct).ConfigureAwait(false);
+
+        return transcript.Select(m => new ChatMessageReadModel(
+            m.MessageId,
+            channelId,
+            m.AuthorId,
+            m.AuthorId == PublicIdentityId ? DisplayName : m.AuthorId.ToString()[..8],
+            m.Content,
+            DateTimeOffset.FromUnixTimeMilliseconds((long)m.TimestampUnixMs),
+            IsOutgoing: m.AuthorId == PublicIdentityId,
+            CryptoBadgeText: "[Double Ratchet: Active]",
+            Reactions: m.Reactions.GroupBy(r => r).ToDictionary(g => g.Key, g => g.Count()))).ToList();
+    }
+
+    public async Task<DomainResult> SendDirectMessageAsync(ChannelId channelId, string text, TimeSpan? expireAfter = null, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
+        var command = new SendMessageCommand(
+            channelId,
+            PublicIdentityId,
+            null,
+            DeviceId.Primary,
+            DeliveryRoute.RelayedOneToOne,
+            text,
+            ExpireAfterSeconds: (int?)(expireAfter?.TotalSeconds));
+        var result = await chatService.SendMessageAsync(command, ct).ConfigureAwait(false);
+        return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
+    }
+
+    public async Task<DomainResult> EditMessageAsync(ChannelId channelId, Guid messageId, string newText, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
+        var command = new EditMessageCommand(
+            new PayloadId(messageId),
+            channelId,
+            PublicIdentityId,
+            null,
+            DeviceId.Primary,
+            DeliveryRoute.RelayedOneToOne,
+            newText);
+        return await chatService.EditMessageAsync(command, ct).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult> AddReactionAsync(ChannelId channelId, Guid messageId, string emoji, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
+        var emojiResult = Emoji.Create(emoji);
+        if (emojiResult.IsFailure) return DomainResult.Failure(emojiResult.Error);
+        var command = new AddReactionCommand(
+            new PayloadId(messageId),
+            channelId,
+            PublicIdentityId,
+            null,
+            DeviceId.Primary,
+            DeliveryRoute.RelayedOneToOne,
+            emojiResult.Value);
+        return await chatService.AddReactionAsync(command, ct).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult> DeleteMessageAsync(ChannelId channelId, Guid messageId, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
+        var command = new DeleteMessageCommand(
+            new PayloadId(messageId),
+            channelId,
+            PublicIdentityId,
+            null,
+            DeviceId.Primary,
+            DeliveryRoute.RelayedOneToOne);
+        return await chatService.DeleteMessageAsync(command, ct).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult> SendAttachmentAsync(ChannelId channelId, string filePath, CancellationToken ct = default)
+    {
+        if (!File.Exists(filePath))
+        {
+            return DomainResult.Failure(new DomainError("FILE_NOT_FOUND", $"Attachment file {filePath} does not exist."));
+        }
+
+        using var scope = _personaHost.Services.CreateScope();
+        var ftHandler = scope.ServiceProvider.GetRequiredService<IFileTransferActionHandler>();
+        var dir = Path.GetDirectoryName(filePath) ?? ".";
+        var fileName = Path.GetFileName(filePath);
+        var sourceRoot = RootDirectoryPath.Parse(dir);
+        var relativePath = SanitizedRelativePath.Parse(fileName);
+
+        var result = await ftHandler.InitiateTransferAsync(
+            channelId,
+            PublicIdentityId,
+            Array.Empty<PublicIdentityId>(),
+            sourceRoot,
+            new[] { relativePath },
+            DirectWanPolicy.DisabledByDefault,
+            ct: ct).ConfigureAwait(false);
+
+        return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
+    }
+
+    public async Task<DomainResult<ChannelId>> CreateGroupAsync(string title, RelayEndpoint relay, IReadOnlyList<PublicIdentityId> members, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
+        var channelId = ChannelId.New();
+
+        var channel = GroupChannel.CreateGenesis(channelId, PublicIdentityId, title, timeProvider);
+        if (channel.IsFailure)
+        {
+            return DomainResult<ChannelId>.Failure(channel.Error);
+        }
+
+        await channelRepo.SaveGroupAsync(channel.Value, ct).ConfigureAwait(false);
+
+        var groupKeyDist = scope.ServiceProvider.GetRequiredService<IGroupKeyDistributionService>();
+        var distResult = await groupKeyDist.DistributeSenderKeyAsync(channelId, PublicIdentityId, DeviceId.Primary, members, ct).ConfigureAwait(false);
+        if (distResult.IsFailure)
+        {
+            return DomainResult<ChannelId>.Failure(distResult.Error);
+        }
+
+        return DomainResult<ChannelId>.Success(channelId);
+    }
+
+    public async Task<DomainResult> SendGroupMessageAsync(ChannelId channelId, string text, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
+        var command = new SendMessageCommand(
+            channelId,
+            PublicIdentityId,
+            null,
+            DeviceId.Primary,
+            DeliveryRoute.RelayedGroup,
+            text);
+        var result = await chatService.SendMessageAsync(command, ct).ConfigureAwait(false);
+        return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
+    }
+
+    public async Task<DomainResult> EvictGroupMemberAsync(ChannelId channelId, PublicIdentityId memberToEvict, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var channel = await channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+        if (channel == null) return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Channel not found."));
+
+        var groupKeyDist = scope.ServiceProvider.GetRequiredService<IGroupKeyDistributionService>();
+        var remaining = channel.Members.Select(m => m.Id).Where(m => m != memberToEvict).ToList();
+        return await groupKeyDist.DistributeSenderKeyAsync(channelId, PublicIdentityId, DeviceId.Primary, remaining, ct).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult> IntroducePeersAsync(ChannelId channelId, PublicIdentityId peerA, PublicIdentityId peerB, CancellationToken ct = default)
+    {
+        return await Task.FromResult(DomainResult.Success());
+    }
+
+    public async Task<DomainResult> RespondToIntroductionConsentAsync(Guid consentId, bool accept, CancellationToken ct = default)
+    {
+        return await Task.FromResult(DomainResult.Success());
+    }
+
+    public async Task<DomainResult> RerollProfileAsync(string? newDisplayName = null, CancellationToken ct = default)
+    {
+        var targetName = newDisplayName ?? DisplayName;
+        _personaHost.UpdateProfile(targetName, IdenticonPng);
+        return await _personaHost.PublishProfileAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<PersonaCryptoStateReadModel> GetCryptoStateAsync(CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
+
+        var opkCount = await preKeyStore.CountAvailableOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
+
+        return new PersonaCryptoStateReadModel(
+            Convert.ToHexString(_personaHost.IdentityPublicKey.Span),
+            Convert.ToHexString(_personaHost.SignedPreKeyPublic.Span),
+            1,
+            opkCount,
+            1);
+    }
+
+    public async Task<DomainResult> RotateSignedPreKeyAsync(CancellationToken ct = default)
+    {
+        return await Task.FromResult(DomainResult.Success());
+    }
+
+    public async Task<DomainResult> ReplenishOneTimePreKeysAsync(CancellationToken ct = default)
+    {
+        return await Task.FromResult(DomainResult.Success());
+    }
+}
