@@ -10,9 +10,12 @@ using Percolator.Application.Invitations;
 using Percolator.Application.Ports;
 using Percolator.Common.Windowing;
 using Percolator.Infrastructure.Transport;
+using Percolator.Simulator.Features.Chaos;
 using Percolator.Simulator.Features.Logging;
 using Percolator.Simulator.Features.RichChatAndProfiles;
 using Percolator.Simulator.Features.Shell;
+using Percolator.Simulator.Features.State;
+using Percolator.Simulator.Features.Telemetry;
 using Percolator.Simulator.Features.Topology;
 using Percolator.Simulator.Platform;
 using R3;
@@ -58,15 +61,29 @@ public partial class App : Avalonia.Application
         services.AddSingleton<ISimulatorFilePickerService, AvaloniaSimulatorFilePickerService>();
         services.AddSingleton<IWindowManager, WindowManager>();
 
-        // 4. Infrastructure Ports
+        // 4. Infrastructure Ports & Clocks
         services.AddSingleton<PortReservationService>();
         services.AddSingleton<IPortReservationService>(sp => sp.GetRequiredService<PortReservationService>());
         services.AddSingleton<ISimulatedPortReservationService>(sp => sp.GetRequiredService<PortReservationService>());
         services.AddSingleton<IPeerInvitationCodec, PeerInvitationCodec>();
         services.AddSingleton<IVirtualClockStateService, VirtualClockStateService>();
-        services.AddSingleton<ISimulatedNodeFactory, SimulatedNodeFactory>();
 
-        // 5. ViewModels & Window
+        // 5. Free-Threaded UI State Services per [UISS-001]-[UISS-010]
+        services.AddSingleton(sp => new SimulatorNetworkControlStateService(sp.GetRequiredService<IVirtualClockStateService>()));
+        services.AddSingleton<ISimulatorNetworkControlStateService>(sp => sp.GetRequiredService<SimulatorNetworkControlStateService>());
+        services.AddSingleton<INetworkControlPolicyProvider>(sp => sp.GetRequiredService<SimulatorNetworkControlStateService>());
+
+        services.AddSingleton<ProtocolTelemetryStateService>();
+        services.AddSingleton<IProtocolTelemetryStateService>(sp => sp.GetRequiredService<ProtocolTelemetryStateService>());
+        services.AddSingleton<IProtocolTelemetrySink>(sp => sp.GetRequiredService<ProtocolTelemetryStateService>());
+
+        services.AddSingleton<NotificationToastStateService>();
+        services.AddSingleton<INotificationToastStateService>(sp => sp.GetRequiredService<NotificationToastStateService>());
+
+        services.AddSingleton<ISimulatedNodeFactory, SimulatedNodeFactory>();
+        services.AddSingleton<ISimulatorTopologyStateService>(sp => new SimulatorTopologyStateService(sp.GetRequiredService<ISimulatedNodeFactory>()));
+
+        // 6. ViewModels & Window
         services.AddTransient<MainWindowViewModel>();
         services.AddTransient<MainWindow>();
 
