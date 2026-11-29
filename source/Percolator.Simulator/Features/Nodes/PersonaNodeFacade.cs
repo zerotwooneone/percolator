@@ -328,28 +328,45 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     public async Task<DomainResult> SendDirectMessageAsync(ChannelId channelId, string text, TimeSpan? expireAfter = null, CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var channel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+        if (channel == null)
+        {
+            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Direct channel not found."));
+        }
+
         var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
         var command = new SendMessageCommand(
             channelId,
             PublicIdentityId,
-            null,
+            channel.RemotePeerId,
             DeviceId.Primary,
             DeliveryRoute.RelayedOneToOne,
             text,
             ExpireAfterSeconds: (int?)(expireAfter?.TotalSeconds));
         var result = await chatService.SendMessageAsync(command, ct).ConfigureAwait(false);
-        return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
+        if (result.IsFailure) return DomainResult.Failure(result.Error);
+
+        _events.OnNext(new PersonaMessageReceivedEvent(PublicIdentityId, channelId, result.Value.Value, DateTimeOffset.UtcNow));
+        return DomainResult.Success();
     }
 
     public async Task<DomainResult> EditMessageAsync(ChannelId channelId, Guid messageId, string newText, CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var channel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+        if (channel == null)
+        {
+            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Direct channel not found."));
+        }
+
         var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
         var command = new EditMessageCommand(
             new PayloadId(messageId),
             channelId,
             PublicIdentityId,
-            null,
+            channel.RemotePeerId,
             DeviceId.Primary,
             DeliveryRoute.RelayedOneToOne,
             newText);
@@ -359,6 +376,13 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     public async Task<DomainResult> AddReactionAsync(ChannelId channelId, Guid messageId, string emoji, CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var channel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+        if (channel == null)
+        {
+            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Direct channel not found."));
+        }
+
         var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
         var emojiResult = Emoji.Create(emoji);
         if (emojiResult.IsFailure) return DomainResult.Failure(emojiResult.Error);
@@ -366,7 +390,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             new PayloadId(messageId),
             channelId,
             PublicIdentityId,
-            null,
+            channel.RemotePeerId,
             DeviceId.Primary,
             DeliveryRoute.RelayedOneToOne,
             emojiResult.Value);
@@ -376,12 +400,19 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     public async Task<DomainResult> DeleteMessageAsync(ChannelId channelId, Guid messageId, CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var channel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+        if (channel == null)
+        {
+            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Direct channel not found."));
+        }
+
         var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
         var command = new DeleteMessageCommand(
             new PayloadId(messageId),
             channelId,
             PublicIdentityId,
-            null,
+            channel.RemotePeerId,
             DeviceId.Primary,
             DeliveryRoute.RelayedOneToOne);
         return await chatService.DeleteMessageAsync(command, ct).ConfigureAwait(false);
@@ -450,7 +481,10 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             DeliveryRoute.RelayedGroup,
             text);
         var result = await chatService.SendMessageAsync(command, ct).ConfigureAwait(false);
-        return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
+        if (result.IsFailure) return DomainResult.Failure(result.Error);
+
+        _events.OnNext(new PersonaMessageReceivedEvent(PublicIdentityId, channelId, result.Value.Value, DateTimeOffset.UtcNow));
+        return DomainResult.Success();
     }
 
     public async Task<DomainResult> EvictGroupMemberAsync(ChannelId channelId, PublicIdentityId memberToEvict, CancellationToken ct = default)
