@@ -32,9 +32,10 @@
       "oneTimeKeyCount": 25
     },
     {
-      "$type": "InitiateDirectHandshake",
+      "$type": "InitiateRelayedHandshake",
       "initiatorAlias": "Alice",
-      "targetAlias": "Bob"
+      "targetAlias": "Bob",
+      "relayAlias": "Relay-1"
     },
     {
       "$type": "ApprovePendingHandshake",

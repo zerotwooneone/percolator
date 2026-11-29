@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Percolator.Application.Channels.Events;
 using Percolator.Application.Connections;
 using Percolator.Application.Delivery.Events;
+using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Egress;
 using Percolator.Application.Handshake;
 using Percolator.Application.Ingress;
@@ -24,6 +25,7 @@ using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Apps.FileTransfer.Domain.Common;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
+using Percolator.Apps.FileTransfer.Features.IngressControl;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Domain.Channels.Model;
@@ -196,6 +198,13 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         if (provResult.IsFailure)
         {
             return DomainResult.Failure(provResult.Error);
+        }
+
+        var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
+        var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, relayIdentityId, ct).ConfigureAwait(false);
+        if (tokensResult.IsSuccess)
+        {
+            await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, endpoint, tokensResult.Value!, 0u, ct).ConfigureAwait(false);
         }
 
         return DomainResult.Success();
@@ -505,6 +514,25 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         }
 
         using var scope = _personaHost.Services.CreateScope();
+        var ftFilter = scope.ServiceProvider.GetService<FileTransferIngressFilter>();
+        if (ftFilter != null)
+        {
+            ftFilter.IsEnabled = true;
+        }
+
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var directChannel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+        IReadOnlyList<PublicIdentityId> recipients;
+        if (directChannel != null)
+        {
+            recipients = new[] { directChannel.RemotePeerId };
+        }
+        else
+        {
+            var grp = await channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+            recipients = grp?.Members.Where(m => m.Id != PublicIdentityId).Select(m => m.Id).ToList() ?? (IReadOnlyList<PublicIdentityId>)Array.Empty<PublicIdentityId>();
+        }
+
         var ftHandler = scope.ServiceProvider.GetRequiredService<IFileTransferActionHandler>();
         var dir = Path.GetDirectoryName(filePath) ?? ".";
         var fileName = Path.GetFileName(filePath);
@@ -514,7 +542,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var result = await ftHandler.InitiateTransferAsync(
             channelId,
             PublicIdentityId,
-            Array.Empty<PublicIdentityId>(),
+            recipients,
             sourceRoot,
             new[] { relativePath },
             DirectWanPolicy.DisabledByDefault,
@@ -530,7 +558,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
         var channelId = ChannelId.New();
 
-        var channel = GroupChannel.CreateGenesis(channelId, PublicIdentityId, title, timeProvider);
+        var channel = GroupChannel.CreateGenesis(channelId, PublicIdentityId, title, timeProvider, relay);
         if (channel.IsFailure)
         {
             return DomainResult<ChannelId>.Failure(channel.Error);
@@ -548,9 +576,56 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         return DomainResult<ChannelId>.Success(channelId);
     }
 
+    public async Task<DomainResult> AcceptGroupInviteAsync(ChannelId channelId, string groupName, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var inviteRepo = scope.ServiceProvider.GetService<Percolator.Apps.Chat.Features.GroupInvitations.IGroupInvitationRepository>();
+        var groupService = scope.ServiceProvider.GetService<Percolator.Apps.Chat.Features.GroupInvitations.GroupInvitationService>();
+        var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+
+        var pendingInvites = inviteRepo != null
+            ? await inviteRepo.GetAllPendingAsync(ct).ConfigureAwait(false)
+            : Array.Empty<Percolator.Apps.Chat.Features.GroupInvitations.PendingGroupInvitation>();
+
+        var invite = pendingInvites.FirstOrDefault(i => i.TargetGroupChannelId == channelId || i.GroupName == groupName);
+        if (invite != null && groupService != null)
+        {
+            var directChan = await channelRepo.GetDirectByPeerAsync(PublicIdentityId, invite.InviterId, ct).ConfigureAwait(false);
+            var directChanId = directChan?.Id ?? channelId;
+            return await groupService.AcceptInvitationAsync(invite.InvitationId, PublicIdentityId, DeviceId.Primary, directChanId, DeliveryRoute.RelayedOneToOne, ct).ConfigureAwait(false);
+        }
+
+        // Ensure GroupChannel aggregate exists locally on this member
+        var existing = await channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+        if (existing == null)
+        {
+            var linked = await GetLinkedExchangesAsync(ct).ConfigureAwait(false);
+            var defaultRelay = linked.FirstOrDefault()?.Endpoint;
+            var grp = GroupChannel.CreateGenesis(channelId, PublicIdentityId, groupName, timeProvider, defaultRelay);
+            if (grp.IsSuccess)
+            {
+                await channelRepo.SaveGroupAsync(grp.Value, ct).ConfigureAwait(false);
+            }
+        }
+
+        return DomainResult.Success();
+    }
+
     public async Task<DomainResult> SendGroupMessageAsync(ChannelId channelId, string text, CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
+        var senderKeyRepo = scope.ServiceProvider.GetRequiredService<IGroupSenderKeyRepository>();
+        var ratchet = await senderKeyRepo.GetSenderKeyRatchetAsync(channelId, PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
+        if (ratchet == null)
+        {
+            var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+            var group = await channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+            var others = group?.Members.Where(m => m.Id != PublicIdentityId).Select(m => m.Id).ToList() ?? new List<PublicIdentityId>();
+            var groupKeyDist = scope.ServiceProvider.GetRequiredService<IGroupKeyDistributionService>();
+            await groupKeyDist.DistributeSenderKeyAsync(channelId, PublicIdentityId, DeviceId.Primary, others, ct).ConfigureAwait(false);
+        }
+
         var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
         var command = new SendMessageCommand(
             channelId,
@@ -627,6 +702,20 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var newSig = DeviceLinkProof.FromSpan(sigBytes);
 
         await preKeyStore.StoreSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, newSpkPriv, newSpkPub, newSig, ct).ConfigureAwait(false);
+
+        var relayRepo = scope.ServiceProvider.GetRequiredService<IRelayRegistrationRepository>();
+        var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
+        var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
+        var regs = await relayRepo.GetByOwnerIdentityAsync(PublicIdentityId, ct).ConfigureAwait(false);
+        foreach (var reg in regs)
+        {
+            var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, reg.Id, ct).ConfigureAwait(false);
+            if (tokensResult.IsSuccess)
+            {
+                await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, reg.Endpoint, tokensResult.Value!, 0u, ct).ConfigureAwait(false);
+            }
+        }
+
         _events.OnNext(new PersonaCryptoStateChangedEvent(PublicIdentityId, DateTimeOffset.UtcNow));
         return DomainResult.Success();
     }
@@ -634,18 +723,36 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     public async Task<DomainResult> ReplenishOneTimePreKeysAsync(CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
-        var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
-        var crypto = new Percolator.Infrastructure.Security.SignalCryptoEngine(new Percolator.Infrastructure.Security.CryptographyOptions());
+        var relayRepo = scope.ServiceProvider.GetRequiredService<IRelayRegistrationRepository>();
+        var regs = await relayRepo.GetByOwnerIdentityAsync(PublicIdentityId, ct).ConfigureAwait(false);
 
-        var startId = await preKeyStore.GetNextOneTimePreKeyIdAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
-        var keys = new List<OneTimePreKeyMaterial>(25);
-        for (uint i = 0; i < 25; i++)
+        if (regs.Count > 0)
         {
-            var (opkPriv, opkPub) = crypto.GenerateEphemeralKeyPair();
-            keys.Add(new OneTimePreKeyMaterial(startId + i, opkPriv, opkPub));
+            var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
+            var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
+            foreach (var reg in regs)
+            {
+                var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, reg.Id, ct).ConfigureAwait(false);
+                if (tokensResult.IsSuccess)
+                {
+                    await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, reg.Endpoint, tokensResult.Value!, 25u, ct).ConfigureAwait(false);
+                }
+            }
+        }
+        else
+        {
+            var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
+            var crypto = new Percolator.Infrastructure.Security.SignalCryptoEngine(new Percolator.Infrastructure.Security.CryptographyOptions());
+            var startId = await preKeyStore.GetNextOneTimePreKeyIdAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
+            var keys = new List<OneTimePreKeyMaterial>(25);
+            for (uint i = 0; i < 25; i++)
+            {
+                var (opkPriv, opkPub) = crypto.GenerateEphemeralKeyPair();
+                keys.Add(new OneTimePreKeyMaterial(startId + i, opkPriv, opkPub));
+            }
+            await preKeyStore.StoreOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, keys, ct).ConfigureAwait(false);
         }
 
-        await preKeyStore.StoreOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, keys, ct).ConfigureAwait(false);
         _events.OnNext(new PersonaCryptoStateChangedEvent(PublicIdentityId, DateTimeOffset.UtcNow));
         return DomainResult.Success();
     }

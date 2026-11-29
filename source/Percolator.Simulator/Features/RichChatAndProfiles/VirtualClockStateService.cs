@@ -49,6 +49,32 @@ internal sealed class VirtualClockStateService : IVirtualClockStateService, IDis
         }
     }
 
+    public void Reset()
+    {
+        _ = ResetAsync();
+    }
+
+    public async Task ResetAsync(CancellationToken ct = default)
+    {
+        await _advanceGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            _currentTime.Value = now;
+            _logSink.Log(new SimulatorLogEntry(
+                now,
+                LogLevel.Information,
+                "VirtualClock",
+                null,
+                "Reset",
+                $"Virtual clock reset to real UTC: {now:yyyy-MM-dd HH:mm:ss}"));
+        }
+        finally
+        {
+            _advanceGate.Release();
+        }
+    }
+
     public void Dispose()
     {
         _currentTime.Dispose();

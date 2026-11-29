@@ -7,39 +7,355 @@
     <Border Background="{DynamicResource BgSurface}"
             BorderBrush="{DynamicResource BorderSubtle}"
             BorderThickness="0,1,0,0">
-        <Grid RowDefinitions="Auto,*">
+        <Grid RowDefinitions="Auto,Auto,*">
             <!-- Header Bar -->
             <Border Grid.Row="0"
                     Background="{DynamicResource BgSubtle}"
                     BorderBrush="{DynamicResource BorderSubtle}"
                     BorderThickness="0,0,0,1"
                     Padding="12,6">
-                <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Grid.Column="0"
-                               Text="{Binding HeaderText}"
-                               FontWeight="Bold"
-                               FontSize="11"
-                               Foreground="{DynamicResource TextSecondary}"
-                               VerticalAlignment="Center" />
-                    <Button Grid.Column="1"
-                            Content="Clear Log"
-                            Command="{Binding ClearCommand}"
-                            FontSize="10"
-                            Padding="8,2"
-                            Background="{DynamicResource BgCanvas}"
-                            Foreground="{DynamicResource TextSecondary}"
-                            CornerRadius="4" />
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <TextBlock Text="📡" FontSize="12" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding HeaderText}"
+                                   FontWeight="Bold"
+                                   FontSize="11"
+                                   Foreground="{DynamicResource TextSecondary}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <!-- Filter & Category Controls -->
+                    <StackPanel Grid.Column="1"
+                                Orientation="Horizontal"
+                                Spacing="6"
+                                HorizontalAlignment="Right"
+                                Margin="0,0,12,0"
+                                VerticalAlignment="Center">
+                        <!-- Search Box -->
+                        <TextBox Width="160"
+                                 Height="26"
+                                 FontSize="11"
+                                 Watermark="Search RPC, peer..."
+                                 Text="{Binding SearchText, Mode=TwoWay}"
+                                 Padding="6,2"
+                                 CornerRadius="{DynamicResource ControlCornerRadius}" />
+
+                        <!-- Node Filter Picker -->
+                        <ComboBox ItemsSource="{Binding NodeFilters}"
+                                  SelectedItem="{Binding SelectedNodeFilter, Mode=TwoWay}"
+                                  Height="26"
+                                  FontSize="11"
+                                  Padding="6,2"
+                                  CornerRadius="{DynamicResource ControlCornerRadius}" />
+
+                        <!-- Category Toggles -->
+                        <ToggleButton IsChecked="{Binding IsGrpcCategoryActive}"
+                                      Content="gRPC"
+                                      FontSize="10"
+                                      Padding="6,2"
+                                      Height="26"
+                                      CornerRadius="{DynamicResource ControlCornerRadius}" />
+                        <ToggleButton IsChecked="{Binding IsOutboxCategoryActive}"
+                                      Content="Outbox"
+                                      FontSize="10"
+                                      Padding="6,2"
+                                      Height="26"
+                                      CornerRadius="{DynamicResource ControlCornerRadius}" />
+                        <ToggleButton IsChecked="{Binding IsSecurityCategoryActive}"
+                                      Content="Security"
+                                      FontSize="10"
+                                      Padding="6,2"
+                                      Height="26"
+                                      CornerRadius="{DynamicResource ControlCornerRadius}" />
+                        <ToggleButton IsChecked="{Binding IsChaosCategoryActive}"
+                                      Content="Chaos"
+                                      FontSize="10"
+                                      Padding="6,2"
+                                      Height="26"
+                                      CornerRadius="{DynamicResource ControlCornerRadius}" />
+
+                        <!-- Auto-Scroll Toggle -->
+                        <ToggleButton IsChecked="{Binding IsAutoScrollEnabled}"
+                                      Content="Auto-Scroll"
+                                      FontSize="10"
+                                      Padding="6,2"
+                                      Height="26"
+                                      CornerRadius="{DynamicResource ControlCornerRadius}" />
+                    </StackPanel>
+
+                    <!-- Action Buttons -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button Content="Inspector ▨"
+                                Command="{Binding ToggleDetailPaneCommand}"
+                                FontSize="10"
+                                Padding="8,3"
+                                Height="26"
+                                Background="{DynamicResource BgCanvas}"
+                                Foreground="{DynamicResource TextSecondary}"
+                                CornerRadius="{DynamicResource ControlCornerRadius}" />
+                        <Button Content="Clear Log"
+                                Command="{Binding ClearCommand}"
+                                FontSize="10"
+                                Padding="8,3"
+                                Height="26"
+                                Background="{DynamicResource BgCanvas}"
+                                Foreground="{DynamicResource TextSecondary}"
+                                CornerRadius="{DynamicResource ControlCornerRadius}" />
+                    </StackPanel>
                 </Grid>
             </Border>
 
-            <!-- Placeholder content ready for SIM-006 DataGrid -->
-            <Border Grid.Row="1" Background="{DynamicResource BgCanvas}" Padding="16">
-                <TextBlock Text="Protocol Wire Telemetry stream active. Telemetry inspector data grid will be bound in SIM-006."
-                           Foreground="{DynamicResource TextSecondary}"
-                           FontSize="11"
-                           HorizontalAlignment="Center"
-                           VerticalAlignment="Center" />
+            <!-- Column Headers -->
+            <Border Grid.Row="1"
+                    Background="{DynamicResource BgCanvas}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="0,0,0,1"
+                    Padding="12,4">
+                <Grid ColumnDefinitions="80,120,120,70,60,180,*,90">
+                    <TextBlock Grid.Column="0" Text="TIME" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" />
+                    <TextBlock Grid.Column="1" Text="SOURCE" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" />
+                    <TextBlock Grid.Column="2" Text="DEST / RELAY" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" />
+                    <TextBlock Grid.Column="3" Text="CATEGORY" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" />
+                    <TextBlock Grid.Column="4" Text="POOL" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" />
+                    <TextBlock Grid.Column="5" Text="RPC / EVENT" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" />
+                    <TextBlock Grid.Column="6" Text="TARGET / PAYLOAD ID" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" />
+                    <TextBlock Grid.Column="7" Text="STATUS / LAT" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" HorizontalAlignment="Right" />
+                </Grid>
             </Border>
+
+            <!-- Main Content Area with SplitView Details Drawer -->
+            <SplitView Grid.Row="2"
+                       IsPaneOpen="{Binding IsDetailPaneOpen}"
+                       DisplayMode="Inline"
+                       PanePlacement="Right"
+                       OpenPaneLength="400">
+                <!-- Virtualized Event List -->
+                <ListBox x:Name="EventsListBox"
+                         ItemsSource="{Binding FilteredEvents}"
+                         SelectedItem="{Binding SelectedEvent, Mode=TwoWay}"
+                         Background="{DynamicResource BgCanvas}"
+                         Padding="0">
+                    <ListBox.Styles>
+                        <Style Selector="ListBoxItem">
+                            <Setter Property="Padding" Value="12,3" />
+                            <Setter Property="BorderThickness" Value="0,0,0,1" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+                        </Style>
+                        <Style Selector="ListBoxItem:selected">
+                            <Setter Property="Background" Value="{DynamicResource BgSubtle}" />
+                        </Style>
+                    </ListBox.Styles>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:TelemetryEventItemModel">
+                            <Grid ColumnDefinitions="80,120,120,70,60,180,*,90" VerticalAlignment="Center">
+                                <!-- Time -->
+                                <TextBlock Grid.Column="0"
+                                           Text="{Binding FormattedTime}"
+                                           FontFamily="{DynamicResource MonospaceFont}"
+                                           FontSize="10"
+                                           Foreground="{DynamicResource TextSecondary}"
+                                           VerticalAlignment="Center" />
+
+                                <!-- Source -->
+                                <TextBlock Grid.Column="1"
+                                           Text="{Binding SourceLabel}"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextPrimary}"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" />
+
+                                <!-- Dest / Relay -->
+                                <TextBlock Grid.Column="2"
+                                           Text="{Binding DestinationLabel}"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource TextSecondary}"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" />
+
+                                <!-- Category Badge -->
+                                <Border Grid.Column="3"
+                                        Background="{Binding CategoryBadgeColor}"
+                                        CornerRadius="3"
+                                        Padding="4,1"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding CategoryBadgeText}"
+                                               FontSize="9"
+                                               FontWeight="Bold"
+                                               Foreground="White" />
+                                </Border>
+
+                                <!-- Pool Badge -->
+                                <Border Grid.Column="4"
+                                        Background="{Binding PoolBadgeColor}"
+                                        CornerRadius="3"
+                                        Padding="4,1"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding PoolBadgeText}"
+                                               FontSize="9"
+                                               FontWeight="Bold"
+                                               Foreground="White" />
+                                </Border>
+
+                                <!-- RPC / Event Name -->
+                                <TextBlock Grid.Column="5"
+                                           Text="{Binding RpcOrEventName}"
+                                           FontFamily="{DynamicResource MonospaceFont}"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource AccentPrimary}"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" />
+
+                                <!-- Target / Payload ID -->
+                                <TextBlock Grid.Column="6"
+                                           Text="{Binding TargetOrPayloadId}"
+                                           FontFamily="{DynamicResource MonospaceFont}"
+                                           FontSize="10"
+                                           Foreground="{DynamicResource TextSecondary}"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" />
+
+                                <!-- Status / Latency -->
+                                <StackPanel Grid.Column="7"
+                                            Orientation="Horizontal"
+                                            Spacing="4"
+                                            HorizontalAlignment="Right"
+                                            VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding StatusText}"
+                                               FontSize="10"
+                                               FontWeight="SemiBold"
+                                               Foreground="{Binding StatusColor}" />
+                                    <TextBlock Text="{Binding FormattedDuration}"
+                                               FontSize="9"
+                                               Foreground="{DynamicResource TextSecondary}" />
+                                </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
+                <!-- Details Drawer Pane -->
+                <SplitView.Pane>
+                    <Border Background="{DynamicResource BgSurface}"
+                            BorderBrush="{DynamicResource BorderSubtle}"
+                            BorderThickness="1,0,0,0">
+                        <Grid RowDefinitions="Auto,Auto,*">
+                            <!-- Drawer Header -->
+                            <Border Grid.Row="0"
+                                    Background="{DynamicResource BgSubtle}"
+                                    BorderBrush="{DynamicResource BorderSubtle}"
+                                    BorderThickness="0,0,0,1"
+                                    Padding="12,8">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Grid.Column="0"
+                                               Text="WIRE PAYLOAD INSPECTOR"
+                                               FontSize="11"
+                                               FontWeight="Bold"
+                                               Foreground="{DynamicResource TextSecondary}"
+                                               VerticalAlignment="Center" />
+                                    <Button Grid.Column="1"
+                                            Content="✕"
+                                            Command="{Binding CloseDetailPaneCommand}"
+                                            FontSize="11"
+                                            Padding="6,2"
+                                            Background="Transparent"
+                                            Foreground="{DynamicResource TextSecondary}"
+                                            CornerRadius="4" />
+                                </Grid>
+                            </Border>
+
+                            <!-- Event Metadata Card -->
+                            <Border Grid.Row="1"
+                                    Background="{DynamicResource BgCanvas}"
+                                    BorderBrush="{DynamicResource BorderSubtle}"
+                                    BorderThickness="0,0,0,1"
+                                    Padding="12,8"
+                                    DataContext="{Binding SelectedEvent}">
+                                <StackPanel Spacing="4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="{Binding RpcOrEventName}"
+                                                   FontFamily="{DynamicResource MonospaceFont}"
+                                                   FontSize="12"
+                                                   FontWeight="Bold"
+                                                   Foreground="{DynamicResource AccentPrimary}" />
+                                        <TextBlock Grid.Column="1"
+                                                   Text="{Binding FormattedDuration}"
+                                                   FontSize="11"
+                                                   Foreground="{DynamicResource TextSecondary}" />
+                                    </Grid>
+                                    <Grid ColumnDefinitions="Auto,*">
+                                        <TextBlock Grid.Column="0" Text="Route: " FontSize="10" Foreground="{DynamicResource TextSecondary}" />
+                                        <TextBlock Grid.Column="1"
+                                                   Text="{Binding SourceLabel, StringFormat='{}{0} ➔ '}"
+                                                   FontSize="10"
+                                                   Foreground="{DynamicResource TextPrimary}" />
+                                    </Grid>
+                                    <Grid ColumnDefinitions="Auto,*">
+                                        <TextBlock Grid.Column="0" Text="Target: " FontSize="10" Foreground="{DynamicResource TextSecondary}" />
+                                        <TextBlock Grid.Column="1"
+                                                   Text="{Binding TargetOrPayloadId}"
+                                                   FontFamily="{DynamicResource MonospaceFont}"
+                                                   FontSize="10"
+                                                   Foreground="{DynamicResource TextMonospace}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </Grid>
+                                    <Grid ColumnDefinitions="Auto,*">
+                                        <TextBlock Grid.Column="0" Text="Status: " FontSize="10" Foreground="{DynamicResource TextSecondary}" />
+                                        <TextBlock Grid.Column="1"
+                                                   Text="{Binding StatusText}"
+                                                   FontSize="10"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{Binding StatusColor}" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Protobuf / Hex Details ScrollView -->
+                            <ScrollViewer Grid.Row="2"
+                                          Padding="12"
+                                          DataContext="{Binding SelectedEvent}">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="Protobuf Payload / Headers:"
+                                               FontSize="10"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextSecondary}" />
+                                    <Border Background="{DynamicResource BgCanvas}"
+                                            BorderBrush="{DynamicResource BorderSubtle}"
+                                            BorderThickness="1"
+                                            CornerRadius="{DynamicResource ControlCornerRadius}"
+                                            Padding="8">
+                                        <SelectableTextBlock Text="{Binding RawDetailsJson, FallbackValue='(No payload details captured)'}"
+                                                             FontFamily="{DynamicResource MonospaceFont}"
+                                                             FontSize="10"
+                                                             Foreground="{DynamicResource TextPrimary}"
+                                                             TextWrapping="Wrap" />
+                                    </Border>
+
+                                    <TextBlock Text="Wire Hex Preview:"
+                                               FontSize="10"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextSecondary}" />
+                                    <Border Background="{DynamicResource BgCanvas}"
+                                            BorderBrush="{DynamicResource BorderSubtle}"
+                                            BorderThickness="1"
+                                            CornerRadius="{DynamicResource ControlCornerRadius}"
+                                            Padding="8">
+                                        <SelectableTextBlock Text="{Binding RawPayloadHexPreview, FallbackValue='(No hex dump)'}"
+                                                             FontFamily="{DynamicResource MonospaceFont}"
+                                                             FontSize="10"
+                                                             Foreground="{DynamicResource TextMonospace}"
+                                                             TextWrapping="Wrap" />
+                                    </Border>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+                    </Border>
+                </SplitView.Pane>
+            </SplitView>
         </Grid>
     </Border>
 </UserControl>

@@ -12,6 +12,40 @@
       ]
     },
     {
+      "$type": "SpawnRelay",
+      "relayAlias": "Relay-1"
+    },
+    {
+      "$type": "RegisterMailboxes",
+      "relayAlias": "Relay-1",
+      "personaAliases": [
+        "Alice",
+        "Bob",
+        "Charlie"
+      ]
+    },
+    {
+      "$type": "PublishPreKeys",
+      "relayAlias": "Relay-1",
+      "personaAliases": [
+        "Alice",
+        "Bob",
+        "Charlie"
+      ],
+      "oneTimeKeyCount": 25
+    },
+    {
+      "$type": "InitiateRelayedHandshake",
+      "initiatorAlias": "Alice",
+      "targetAlias": "Bob",
+      "relayAlias": "Relay-1"
+    },
+    {
+      "$type": "ApprovePendingHandshake",
+      "ownerAlias": "Bob",
+      "senderAlias": "Alice"
+    },
+    {
       "$type": "InitiateFileTransfer",
       "initiatorAlias": "Alice",
       "recipientAliases": [

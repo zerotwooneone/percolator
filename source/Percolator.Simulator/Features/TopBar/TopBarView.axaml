@@ -147,11 +147,10 @@
                     </StackPanel>
                     <Button.Flyout>
                         <MenuFlyout Placement="Bottom">
-                            <MenuItem Header="1:1 Double Ratchet Symmetric Exchange" IsEnabled="False" />
-                            <MenuItem Header="Multi-Exchange Shared Mailboxes (Option 3A)" IsEnabled="False" />
-                            <MenuItem Header="Offline Mailbox Buffering &amp; Recovery" IsEnabled="False" />
-                            <Separator />
-                            <MenuItem Header="Scenario runner available in SIM-006" IsEnabled="False" />
+                            <MenuItem Header="1:1 Double Ratchet Symmetric Exchange" Command="{Binding RunPreset1Command}" />
+                            <MenuItem Header="Multi-Exchange Shared Mailboxes (Option 3A)" Command="{Binding RunPreset2Command}" />
+                            <MenuItem Header="Offline Mailbox Buffering &amp; Recovery" Command="{Binding RunPreset3Command}" />
+                            <MenuItem Header="Group V2 Epoch Rotation &amp; Eviction" Command="{Binding RunPreset4Command}" />
                         </MenuFlyout>
                     </Button.Flyout>
                 </Button>

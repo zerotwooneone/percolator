@@ -16,10 +16,12 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
 {
     private static long _globalSequenceNumber = DateTimeOffset.UtcNow.Ticks;
     private readonly PercolatorDbContext _dbContext;
+    private readonly Domain.Common.IDateTimeProvider _timeProvider;
 
-    public SqliteOutboxRepository(PercolatorDbContext dbContext)
+    public SqliteOutboxRepository(PercolatorDbContext dbContext, Domain.Common.IDateTimeProvider? timeProvider = null)
     {
         _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _timeProvider = timeProvider ?? new Common.SystemDateTimeProvider();
     }
     public async Task<OutboxJob?> GetByIdAsync(Guid id, CancellationToken ct = default)
     {
@@ -54,7 +56,7 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
     public async Task<IReadOnlyList<OutboxJob>> ClaimDuePendingJobsAsync(int batchSize, string workerInstanceId, TimeSpan leaseDuration, CancellationToken ct = default)
     {
         if (batchSize <= 0) return Array.Empty<OutboxJob>();
-        var now = DateTimeOffset.UtcNow;
+        var now = _timeProvider.UtcNow;
         var pendingStatus = (int)OutboxStatus.Pending;
         var inFlightStatus = (int)OutboxStatus.InFlight;
 

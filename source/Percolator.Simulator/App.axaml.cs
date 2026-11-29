@@ -89,6 +89,9 @@ public partial class App : Avalonia.Application
             sp.GetRequiredService<ISimulatedNodeFactory>(),
             sp.GetRequiredService<IPortReservationService>()));
 
+        // Scenario Presets
+        services.AddSingleton<Percolator.Simulator.Features.Scenarios.Presets.ISimulatorPresetRunner, Percolator.Simulator.Features.Scenarios.Presets.SimulatorPresetRunner>();
+
         // 6. ViewModels & Window
         services.AddTransient<TopBarViewModel>();
         services.AddTransient<TopologyRailViewModel>();

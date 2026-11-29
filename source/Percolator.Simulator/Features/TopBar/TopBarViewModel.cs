@@ -17,6 +17,7 @@ public sealed partial class TopBarViewModel : ViewModelBase
     private readonly ISimulatorNetworkControlStateService _networkControl;
     private readonly ISimulatorTopologyStateService _topologyState;
     private readonly INotificationToastStateService _toastService;
+    private readonly Percolator.Simulator.Features.Scenarios.Presets.ISimulatorPresetRunner? _presetRunner;
 
     [ObservableProperty]
     private string _statusText = "Running";
@@ -51,11 +52,13 @@ public sealed partial class TopBarViewModel : ViewModelBase
     public TopBarViewModel(
         ISimulatorNetworkControlStateService networkControl,
         ISimulatorTopologyStateService topologyState,
-        INotificationToastStateService toastService)
+        INotificationToastStateService toastService,
+        Percolator.Simulator.Features.Scenarios.Presets.ISimulatorPresetRunner? presetRunner = null)
     {
         _networkControl = networkControl ?? throw new ArgumentNullException(nameof(networkControl));
         _topologyState = topologyState ?? throw new ArgumentNullException(nameof(topologyState));
         _toastService = toastService ?? throw new ArgumentNullException(nameof(toastService));
+        _presetRunner = presetRunner;
 
         // Subscribe to pause state
         _networkControl.IsTrafficPaused
@@ -146,6 +149,42 @@ public sealed partial class TopBarViewModel : ViewModelBase
             var delta = TimeSpan.FromSeconds(seconds);
             await _networkControl.AdvanceVirtualTimeAsync(delta, ct);
             _toastService.Show("Virtual Time Advanced", $"Clock advanced by {delta}.", ToastSeverity.Information);
+        }
+    }
+
+    [RelayCommand]
+    public async Task RunPreset1Async(CancellationToken ct)
+    {
+        if (_presetRunner != null)
+        {
+            await _presetRunner.RunSymmetric1To1Async(ct);
+        }
+    }
+
+    [RelayCommand]
+    public async Task RunPreset2Async(CancellationToken ct)
+    {
+        if (_presetRunner != null)
+        {
+            await _presetRunner.RunMultiExchangeOption3AAsync(ct);
+        }
+    }
+
+    [RelayCommand]
+    public async Task RunPreset3Async(CancellationToken ct)
+    {
+        if (_presetRunner != null)
+        {
+            await _presetRunner.RunOfflineBufferingAndRecoveryAsync(ct);
+        }
+    }
+
+    [RelayCommand]
+    public async Task RunPreset4Async(CancellationToken ct)
+    {
+        if (_presetRunner != null)
+        {
+            await _presetRunner.RunGroupV2EpochRotationAsync(ct);
         }
     }
 

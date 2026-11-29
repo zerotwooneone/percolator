@@ -28,10 +28,10 @@ using Percolator.Infrastructure.Adapters;
 using Percolator.Infrastructure.Common;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Repositories;
-using Percolator.Infrastructure.Plugins.BlobStorage;
-using Percolator.Infrastructure.Security;
 using Percolator.Infrastructure.Transport;
 using Percolator.Infrastructure.Transport.Endpoints;
+using Percolator.Infrastructure.Plugins.BlobStorage;
+using Percolator.Infrastructure.Security;
 using Percolator.Infrastructure.Vault;
 #if WINDOWS
 using Percolator.Infrastructure.Windows.Security;
@@ -73,7 +73,10 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
     private IRelayMailboxCapabilityStore? _chaosCapabilityStore;
     private SimulatorNotifyingRelayPreKeyRepositoryDecorator? _preKeyRepository;
     private SimulatorRelayQueryService? _queryService;
-    private readonly RelayHostingPolicyHolder _policyHolder = new(RelayHostingPolicy.Default);
+    private readonly RelayHostingPolicyHolder _policyHolder = new(new RelayHostingPolicy(
+        RelayRegistrationStrategy.Open,
+        autoApproveLocalhost: true,
+        enabledFeatures: RelayFeatureFlags.All));
     private IExchangeRegistrationModerationService? _moderationService;
     private WebApplication? _app;
     private bool _isRunning;
@@ -259,6 +262,11 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
             RelayIdentityId);
         var timeProvider = new SystemDateTimeProvider();
         var groupEndpoint = new AnonymousGroupRelayEndpoint(ledgerRepo, zkEngine, _chaosCapabilityStore, timeProvider, RelayIdentityId);
+        var swarmRegistry = new InMemorySwarmTrackerRegistry(timeProvider);
+        var stunProvider = new NullUdpStunEndpointProvider();
+        var swarmEndpoint = new ExchangeSwarmTrackerEndpoint(swarmRegistry, _policyHolder, stunProvider);
+        var pipeBroker = new InMemoryTransferPipeBroker();
+        var pipeEndpoint = new ExchangeTransferPipeEndpoint(pipeBroker, _policyHolder);
 
         builder.Services.AddSingleton<IRelayHostingPolicyProvider>(_policyHolder);
         builder.Services.AddSingleton<ILocalRelayAssociationRepository>(localAssociationRepo);
@@ -272,12 +280,16 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         builder.Services.AddSingleton(unauthEndpoint);
         builder.Services.AddSingleton(authEndpoint);
         builder.Services.AddSingleton(groupEndpoint);
+        builder.Services.AddSingleton(swarmEndpoint);
+        builder.Services.AddSingleton(pipeEndpoint);
 
         _app = builder.Build();
 
         _app.MapGrpcService<UnauthenticatedDeliveryEndpoint>();
         _app.MapGrpcService<AuthenticatedRelayEndpoint>();
         _app.MapGrpcService<AnonymousGroupRelayEndpoint>();
+        _app.MapGrpcService<ExchangeSwarmTrackerEndpoint>();
+        _app.MapGrpcService<ExchangeTransferPipeEndpoint>();
 
         await _app.StartAsync(ct);
         _isRunning = true;
@@ -345,4 +357,10 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
     {
         DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
+}
+
+file sealed class NullUdpStunEndpointProvider : IUdpStunEndpointProvider
+{
+    public IPEndPoint? BoundEndpoint => null;
+    public bool IsRunning => false;
 }

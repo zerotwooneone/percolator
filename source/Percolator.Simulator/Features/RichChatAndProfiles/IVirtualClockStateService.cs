@@ -11,4 +11,6 @@ internal interface IVirtualClockStateService : IDateTimeProvider
     ReadOnlyReactiveProperty<DateTimeOffset> CurrentUtcNow { get; }
     void AdvanceTime(TimeSpan delta);
     Task AdvanceTimeAsync(TimeSpan delta, CancellationToken ct = default);
+    void Reset();
+    Task ResetAsync(CancellationToken ct = default);
 }

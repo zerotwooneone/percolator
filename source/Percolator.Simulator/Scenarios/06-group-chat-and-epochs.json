@@ -22,9 +22,10 @@
       "OneTimeKeyCount": 25
     },
     {
-      "$type": "InitiateDirectHandshake",
+      "$type": "InitiateRelayedHandshake",
       "InitiatorAlias": "Alice",
-      "TargetAlias": "Bob"
+      "TargetAlias": "Bob",
+      "RelayAlias": "Relay-1"
     },
     {
       "$type": "ApprovePendingHandshake",
@@ -32,9 +33,10 @@
       "SenderAlias": "Alice"
     },
     {
-      "$type": "InitiateDirectHandshake",
+      "$type": "InitiateRelayedHandshake",
       "InitiatorAlias": "Alice",
-      "TargetAlias": "Charlie"
+      "TargetAlias": "Charlie",
+      "RelayAlias": "Relay-1"
     },
     {
       "$type": "ApprovePendingHandshake",
@@ -42,9 +44,10 @@
       "SenderAlias": "Alice"
     },
     {
-      "$type": "InitiateDirectHandshake",
+      "$type": "InitiateRelayedHandshake",
       "InitiatorAlias": "Bob",
-      "TargetAlias": "Charlie"
+      "TargetAlias": "Charlie",
+      "RelayAlias": "Relay-1"
     },
     {
       "$type": "ApprovePendingHandshake",
