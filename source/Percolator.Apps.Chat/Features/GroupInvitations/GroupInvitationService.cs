@@ -55,17 +55,6 @@ public sealed class GroupInvitationService
     {
         ArgumentNullException.ThrowIfNull(dto);
 
-        var invitation = new PendingGroupInvitation(
-            dto.InvitationId,
-            dto.TargetGroupChannelId,
-            dto.GroupName,
-            dto.InviterId,
-            dto.RelayEndpoint,
-            dto.ExpiresAtUnixMs,
-            initialMembers: dto.Members);
-
-        await _invitationRepo.AddAsync(invitation, ct).ConfigureAwait(false);
-
         var envelopeBytes = SteppedPadding.CreatePaddedEnvelopeBytes(_serializer, ChatPayloadType.GroupInvitation, dto);
         var outboundContext = new OutboundPayloadContext(
             directChannelId,

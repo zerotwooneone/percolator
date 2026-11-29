@@ -16,6 +16,7 @@ public sealed partial class PersonaInboundRequestsTabViewModel : ViewModelBase
     private readonly IPersonaNodeFacade _facade;
 
     public ObservableCollection<PendingInboundRequestReadModel> Requests { get; } = new();
+    public ObservableCollection<PendingGroupInviteReadModel> GroupInvites { get; } = new();
 
     [ObservableProperty]
     private string? _errorMessage;
@@ -23,15 +24,21 @@ public sealed partial class PersonaInboundRequestsTabViewModel : ViewModelBase
     [ObservableProperty]
     private bool _isBusy;
 
+    [ObservableProperty]
+    private bool _hasAnyPendingRequests;
+
     public PersonaInboundRequestsTabViewModel(IPersonaNodeFacade facade)
     {
         _facade = facade ?? throw new ArgumentNullException(nameof(facade));
-        
+
         _facade.Events
-            .Where(evt => evt is PersonaInboundRequestReceivedEvent or PersonaInboundRequestResolvedEvent)
-            .Subscribe(evt =>
+            .Where(evt => evt is PersonaInboundRequestReceivedEvent
+                       or PersonaInboundRequestResolvedEvent
+                       or PersonaGroupInvitationReceivedEvent
+                       or PersonaChannelUpdatedEvent)
+            .SubscribeAwait(async (_,ct) =>
             {
-                _ = RefreshRequestsAsync();
+                await RefreshRequestsAsync();
             })
             .AddTo(ref Bag);
 
@@ -45,12 +52,21 @@ public sealed partial class PersonaInboundRequestsTabViewModel : ViewModelBase
         ErrorMessage = null;
         try
         {
-            var list = await _facade.GetPendingInboundRequestsAsync();
+            var reqList = await _facade.GetPendingInboundRequestsAsync();
             Requests.Clear();
-            foreach (var r in list)
+            foreach (var r in reqList)
             {
                 Requests.Add(r);
             }
+
+            var inviteList = await _facade.GetPendingGroupInvitesAsync();
+            GroupInvites.Clear();
+            foreach (var inv in inviteList)
+            {
+                GroupInvites.Add(inv);
+            }
+
+            HasAnyPendingRequests = Requests.Count > 0 || GroupInvites.Count > 0;
         }
         catch (Exception ex)
         {
@@ -128,6 +144,52 @@ public sealed partial class PersonaInboundRequestsTabViewModel : ViewModelBase
         catch (Exception ex)
         {
             ErrorMessage = $"Block error: {ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    public async Task AcceptGroupInviteAsync(PendingGroupInviteReadModel invite, CancellationToken ct)
+    {
+        if (invite == null) return;
+        ErrorMessage = null;
+        try
+        {
+            var result = await _facade.AcceptGroupInviteAsync(invite.InvitationId, ct);
+            if (result.IsFailure)
+            {
+                ErrorMessage = $"Accept group invite failed: {result.Error.Description}";
+            }
+            else
+            {
+                await RefreshRequestsAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Accept group invite error: {ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    public async Task DeclineGroupInviteAsync(PendingGroupInviteReadModel invite, CancellationToken ct)
+    {
+        if (invite == null) return;
+        ErrorMessage = null;
+        try
+        {
+            var result = await _facade.DeclineGroupInviteAsync(invite.InvitationId, ct);
+            if (result.IsFailure)
+            {
+                ErrorMessage = $"Decline group invite failed: {result.Error.Description}";
+            }
+            else
+            {
+                await RefreshRequestsAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Decline group invite error: {ex.Message}";
         }
     }
 }

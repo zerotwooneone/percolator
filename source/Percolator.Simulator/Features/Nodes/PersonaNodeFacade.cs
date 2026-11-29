@@ -695,6 +695,11 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
 
         foreach (var inv in pending)
         {
+            if (inv.InviterId == PublicIdentityId)
+            {
+                continue;
+            }
+
             var contact = await contactRepo.GetByPeerIdAsync(PublicIdentityId, inv.InviterId, ct).ConfigureAwait(false);
             var inviterName = contact?.Nickname.Value ?? ("#" + inv.InviterId.ToString()[..8]);
             var expiresAt = DateTimeOffset.FromUnixTimeMilliseconds((long)inv.ExpiresAtUnixMs);
