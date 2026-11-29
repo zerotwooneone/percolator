@@ -65,7 +65,7 @@
 
 ---
 
-## 4. Greenfield Implementation Plan (SIM-001 through SIM-006)
+## 4. Greenfield Implementation Plan (SIM-001 through SIM-007)
 
 ```mermaid
 flowchart TD
@@ -75,6 +75,7 @@ flowchart TD
     SIM004["SIM-004: 4-Pane Workbench Shell, Top Bar, Left Topology Rail & Dialogs"]
     SIM005["SIM-005: Contextual Inspectors (Persona & Exchange) with All Interactive Tabs"]
     SIM006["SIM-006: Telemetry Bottom Dock, Presets, Headless Runner (02-06, 08) & Gate"]
+    SIM007["SIM-007: Protocol Fidelity Audit & Eradication of Cheats, Stubs & Bypasses"]
 
     SIM001 --> SIM002
     SIM002 --> SIM003
@@ -84,6 +85,7 @@ flowchart TD
     SIM003 --> SIM005
     SIM005 --> SIM006
     SIM003 --> SIM006
+    SIM006 --> SIM007
 ```
 
 ---
@@ -579,4 +581,101 @@ Percolator.Simulator.Tests/RelayedChat/*
 - [ ] All 4 UI Scenario Presets and all 6 Headless JSON Scenarios (`02`, `03`, `04`, `05`, `06`, `08`) execute cleanly over localhost TLS 1.3 gRPC.
 - [ ] Telemetry dock virtualizes and filters live RPC streams with sub-millisecond overhead.
 - [ ] Static anti-shortcut scan and full solution tests pass 100%.
+
+---
+
+### Ticket `SIM-007` - Protocol Fidelity Audit: Eradication of Harness Cheats, Stubbed Assertions, and Ingress Bypasses
+
+- **Scope**: Conduct a systematic audit and complete remediation of all test harness shortcuts, false-passing assertion stubs, no-op step handlers, cross-peer lookup cheats, and application-layer state-machine bypasses across `Percolator.Simulator`, `Percolator.Application`, and `Percolator.Apps.Chat`.
+- **Dependencies**: `SIM-006`.
+
+#### 1. Candidate Bypasses & Cheating Patterns to Research and Remediate
+
+##### A. Harness Assertion Stubs & "Silent-Pass" Invalidation (`Heuristic 12: Semantic Test Assertions`)
+- **Location**: `Percolator.Simulator/Features/Scenarios/ScenarioRunnerService.cs` (`ExecuteAssertionAsync`).
+- **Technical Problem**: Multiple assertion types in the scenario runner are completely stubbed out or invert their boolean conditions, creating an illusion of 100% scenario pass rates when protocol invariants are completely unverified:
+  1. `AssertFileTransferCompletedAssertion`: Hardcoded as `// Passed; break;`. Zero check that bytes were written to disk or sessions reached completion.
+  2. `AssertFileIntegrityVerifiedAssertion`: Hardcoded as `// Passed; break;`. Never verifies SHA-256 hash matches source bundle.
+  3. `AssertMemberCannotDecryptAssertion` (Forward Secrecy Verification): Hardcoded as `// Passed; break;`. Never verifies that evicted group members fail to decrypt messages sent in higher epochs.
+  4. `AssertGroupEpochAssertion`: Hardcoded as `// Passed; break;`. Never queries the local `GroupChannel` or relay `RelayGroupLedger` to assert epoch number matches expectation.
+  5. `AssertMessageReadAssertion`, `AssertLogContainsCodeAssertion`, `AssertZeroErrorsAssertion`: All hit empty `// Passed; break;` stubs.
+  6. `AssertHostedOpkCountAssertion`: Merely logs an informational entry if `match.OneTimePreKeyCount < a.ExpectedCount`; never throws `ScenarioAssertionException` on count mismatch.
+  7. `AssertMailboxQueueDepthAssertion`: Computes queue depth and logs to sink; never asserts or throws if `totalEnvelopes != a.ExpectedDepth`.
+  8. `AssertReactionPresentAssertion`: Inverted conditional bug (`if (!reactionFound) { Log("verified"); }`). If the reaction is missing, it logs that it was verified and exits cleanly without throwing!
+  9. `AssertMessageEditedAssertion` & `AssertMessageTombstonedAssertion`: If edit or tombstone is NOT found, it logs and exits cleanly without throwing `ScenarioAssertionException`.
+  10. `AssertProfileSyncedAssertion`: Calls `GetConversationsAsync` without checking profile display names or avatars; unconditionally emits a success log.
+- **Required Invariant**: Every assertion in `ExecuteAssertionAsync` must poll for up to a bounded timeout (e.g., 10–12 seconds), query real local CQRS query services or relay state, and strictly throw `ScenarioAssertionException` with diagnostic details whenever an expectation is unmet.
+
+##### B. Harness Scenario Step Execution No-Ops (`Heuristic 3 & 15: State Machine Integrity`)
+- **Location**: `Percolator.Simulator/Features/Scenarios/ScenarioRunnerService.cs` (`ExecuteStepAsync`).
+- **Technical Problem**: Eight critical scenario steps are grouped under a graceful fallback branch that simply executes `await Task.Delay(100, ct); break;`:
+  - `AcceptFileTransferStep`: The recipient never calls `IFileTransferActionHandler.AcceptTransferAsync`. No transfer session activates, no data pipes open, and no blocks flow. Scenario 08 passes only because this step and its assertions are stubbed!
+  - `InjectLateDownloaderStep`: No-op. Never tests mid-stream swarm join or bitfield reconciliation.
+  - `PauseFileTransferStep`, `ResumeFileTransferStep`, `CancelFileTransferStep`: No-ops. Transfer session state transitions are unexercised.
+  - `DeclineGroupInviteStep`: No-op. Rejection wire response is unexercised.
+  - `RenameGroupStep`: No-op. Group metadata mutation and broadcast are unexercised.
+  - `MarkConversationReadStep`: No-op. Read receipt dispatch is unexercised.
+- **Required Invariant**: All step types in `ScenarioRunnerService` must execute real protocol operations through `IPersonaNodeFacade` / `IExchangeNodeFacade` or be explicitly documented as unsupported with an explicit exception rather than silent sleep no-ops.
+
+##### C. Blind Multi-Peer 1:1 Channel Resolution Cheat in `ResolveDirectChannelIdAsync` (`Heuristic 2 & 4: Actor Boundary & Observer Isolation`)
+- **Location**: `Percolator.Simulator/Features/Scenarios/ScenarioRunnerService.cs` (`ResolveDirectChannelIdAsync`).
+- **Technical Problem**:
+  ```csharp
+  var convs = await sender.GetConversationsAsync(ct).ConfigureAwait(false);
+  var match = convs.FirstOrDefault(c => !c.IsGroup);
+  if (match != null) return match.ChannelId;
+  ```
+  The lookup indiscriminately selects the **first** non-group conversation belonging to `sender`, completely ignoring whether `c.RemotePeerId == recipient.PublicIdentityId`. In any scenario where a persona has direct channels with multiple peers (e.g., Alice handshaking with Bob AND Charlie), Alice's messages or file transfers intended for Charlie will be sent to Bob's channel! Furthermore, the fallback at line 753 fabricates a deterministic channel ID `ChannelId.DeterministicForDirect(...)` out-of-band if the conversation is not yet found, concealing handshake timing failures.
+- **Required Invariant**: `ResolveDirectChannelIdAsync` must filter by `c.RemotePeerId == recipient.PublicIdentityId` and must throw `ScenarioExecutionException` if no direct channel exists between the specified pair.
+
+##### D. Ingress Aggregate Forgery on Profile Capability (`ChatPayloadHandler.cs:199`) (`Heuristic 3: State Machine Integrity`)
+- **Location**: `Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs` (lines 196–211).
+- **Technical Problem**: When processing an inbound `ProfileCapability` payload, if `directChannel == null`, the handler invokes `DirectChannel.Create(targetChannelId, ..., DirectChannelStatus.Active, relayEndpoint)` and persists it directly to `IChannelRepository`.
+- **Architectural Violation**: Direct channels represent mutually authenticated X3DH/Double Ratchet cryptographic relationships and must be created strictly during the handshake completion workflows (`InboundConnectionWorkflow` / `OutboundConnectionWorkflow`). Synthesizing an active direct channel simply because an unauthenticated profile capability payload arrived on the wire bypasses TOFU approval, identity key verification, and initial ratchet initialization.
+- **Required Invariant**: Remove inline `DirectChannel.Create` from `ChatPayloadHandler`. If a profile capability arrives for an unknown channel, it must be rejected or cached, never used to forge an active channel aggregate.
+
+##### E. Stubbed Peer Introduction Subsystem in Facade (`Heuristic 3: State Machine Integrity`)
+- **Location**: `Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs` (`IntroducePeersAsync`, `RespondToIntroductionConsentAsync`).
+- **Technical Problem**: Both methods are dummy stubs returning `Task.FromResult(DomainResult.Success())`. While `Percolator.Apps.Chat` contains full introduction DTOs and repositories (`PeerIntroductionConsent`, `IntroductionConsentRequestDto`), the facade has zero integration with `IChatService` or `IPeerIntroductionConsentRepository`. The UI also lacks the interactive introduction consent banner and flyout required by `Design.md` §5.2.
+- **Required Invariant**: Connect `IntroducePeersAsync` to real chat introduction commands and wire reactive introduction consent notifications into `PersonaConversationsTabViewModel`.
+
+##### F. Redundant Profile Capability Side-Channel in Handshake Approval (`Heuristic 11 & 14`)
+- **Location**: `Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs` (`ApproveInboundRequestAsync`, lines 318–360).
+- **Technical Problem**: Following `workflow.AcceptRequestAsync`, the facade manually constructs and dispatches a `ShareProfileCapabilityCommand` specifically to transport the inviter's `DeliveryToken` to the requester.
+- **Architectural Violation**: `ContactRequestApprovedPayload` was enhanced to carry the authenticated `MailboxCapabilityRecord` (RoutingToken + DeliveryToken) directly over the wire during handshake acceptance. Sending a redundant profile capability creates an unnecessary second outbox job and introduces a fragile side-channel dependency.
+- **Required Invariant**: Verify that `ContactRequestApprovedPayload` reliably installs the recipient's delivery token into `IPeerMailboxRoutingRepository` on the requester, and remove the redundant manual `ShareProfileCapabilityCommand` dispatch from the facade.
+
+##### G. Manual Crypto Engine Instantiation in `ReplenishOneTimePreKeysAsync` (`Heuristic 1 & 9`)
+- **Location**: `Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs` (line 1023).
+- **Technical Problem**: News up `new Percolator.Infrastructure.Security.SignalCryptoEngine(...)` with manual options instead of resolving `ICryptoEngine` from the scoped service provider.
+- **Required Invariant**: Resolve `ICryptoEngine` directly from `scope.ServiceProvider.GetRequiredService<ICryptoEngine>()`.
+
+##### H. UI Scenario Preset Incomplete Joining Flow (`SimulatorPresetRunner.cs`) (`Heuristic 5: Workflow Parity`)
+- **Location**: `Percolator.Simulator/Features/Scenarios/Presets/SimulatorPresetRunner.cs` (`RunGroupV2EpochRotationAsync`).
+- **Technical Problem**: Alice creates group `Core Squad` and sends messages in Epoch 1 and Epoch 2, but Bob and Charlie never accept their group invitations. Because group invitations now traverse the wire over pairwise channels, Bob and Charlie remain in pending invite state and never join the group.
+- **Required Invariant**: Update `RunGroupV2EpochRotationAsync` so that Bob and Charlie accept their group invitations via `AcceptGroupInviteAsync` before group messages are broadcast.
+
+---
+
+#### 2. Files to MODIFY
+- `Percolator.Simulator/Features/Scenarios/ScenarioRunnerService.cs`:
+  - Fix inverted and stubbed assertions (`AssertHostedOpkCountAssertion`, `AssertMailboxQueueDepthAssertion`, `AssertReactionPresentAssertion`, `AssertMessageEditedAssertion`, `AssertMessageTombstonedAssertion`, `AssertProfileSyncedAssertion`, `AssertGroupEpochAssertion`, `AssertMemberCannotDecryptAssertion`, `AssertFileTransferCompletedAssertion`, `AssertFileIntegrityVerifiedAssertion`, `AssertMessageReadAssertion`).
+  - Implement step handlers (`AcceptFileTransferStep`, `InjectLateDownloaderStep`, `DeclineGroupInviteStep`, `MarkConversationReadStep`).
+  - Fix `ResolveDirectChannelIdAsync` to filter strictly by `RemotePeerId == recipient.PublicIdentityId`.
+- `Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs`:
+  - Delete inline `DirectChannel.Create` aggregate forgery upon `ProfileCapability` receipt.
+- `Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs`:
+  - Implement `IntroducePeersAsync` and `RespondToIntroductionConsentAsync`.
+  - Remove redundant `ShareProfileCapabilityCommand` dispatch from `ApproveInboundRequestAsync`.
+  - Resolve `ICryptoEngine` from DI in `ReplenishOneTimePreKeysAsync`.
+- `Percolator.Simulator/Features/Scenarios/Presets/SimulatorPresetRunner.cs`:
+  - Add `AcceptGroupInviteAsync` calls for Bob and Charlie in `RunGroupV2EpochRotationAsync`.
+
+#### 3. Acceptance Criteria
+- [ ] Zero stubbed assertions (`break; // Passed`) remain in `ScenarioRunnerService.ExecuteAssertionAsync`.
+- [ ] All assertions strictly poll and throw `ScenarioAssertionException` on failure or timeout.
+- [ ] Zero inline aggregate forgery (`DirectChannel.Create`) remains in `ChatPayloadHandler`.
+- [ ] `ResolveDirectChannelIdAsync` strictly resolves pairwise channels by recipient identity with zero ambiguous fallbacks.
+- [ ] Scenarios `02`, `03`, `04`, `05`, `06`, and `08` pass real, non-stubbed assertions with 100% protocol fidelity.
+
 
