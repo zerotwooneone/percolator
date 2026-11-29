@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
@@ -424,7 +425,18 @@ internal sealed class ScenarioRunnerService
                 var invitee = GetPersona(ctx, s.PersonaAlias);
                 if (ctx.GroupChannels.TryGetValue(s.GroupName, out var targetChannelId))
                 {
-                    await invitee.AcceptGroupInviteAsync(targetChannelId, s.GroupName, ct).ConfigureAwait(false);
+                    var inviteDeadline = DateTimeOffset.UtcNow.AddSeconds(10);
+                    DomainResult acceptRes = DomainResult.Failure(new DomainError("TIMEOUT", $"Waiting for group invitation '{s.GroupName}' to arrive over the wire."));
+                    while (DateTimeOffset.UtcNow < inviteDeadline)
+                    {
+                        acceptRes = await invitee.AcceptGroupInviteAsync(targetChannelId, s.GroupName, ct).ConfigureAwait(false);
+                        if (acceptRes.IsSuccess) break;
+                        await Task.Delay(100, ct).ConfigureAwait(false);
+                    }
+                    if (acceptRes.IsFailure)
+                    {
+                        throw new ScenarioExecutionException($"Accept group invite failed on '{s.PersonaAlias}': {acceptRes.Error.Description}");
+                    }
                 }
                 await Task.Delay(250, ct).ConfigureAwait(false);
                 break;
@@ -649,26 +661,38 @@ internal sealed class ScenarioRunnerService
 
             case AssertGroupMessageDeliveredAssertion a:
                 var grpRecip = GetPersona(ctx, a.PersonaAlias);
-                var grpConvs = await grpRecip.GetConversationsAsync(ct).ConfigureAwait(false);
+                var grpDeadline = DateTimeOffset.UtcNow.AddSeconds(12);
                 bool grpDelivered = false;
-                foreach (var conv in grpConvs)
+
+                while (DateTimeOffset.UtcNow < grpDeadline && !ct.IsCancellationRequested)
                 {
-                    var transcript = await grpRecip.GetTranscriptAsync(conv.ChannelId, ct).ConfigureAwait(false);
-                    if (transcript.Any(m => m.Text.Contains(a.ExpectedText)))
+                    var grpConvs = await grpRecip.GetConversationsAsync(ct).ConfigureAwait(false);
+                    foreach (var conv in grpConvs)
                     {
-                        grpDelivered = true;
-                        break;
+                        var transcript = await grpRecip.GetTranscriptAsync(conv.ChannelId, ct).ConfigureAwait(false);
+                        if (transcript.Any(m => m.Text.Contains(a.ExpectedText)))
+                        {
+                            grpDelivered = true;
+                            break;
+                        }
                     }
+
+                    if (grpDelivered) break;
+                    await Task.Delay(200, ct).ConfigureAwait(false);
                 }
+
+                if (!grpDelivered)
+                {
+                    throw new ScenarioAssertionException($"Group message \"{a.ExpectedText}\" was not delivered to '{a.PersonaAlias}'.");
+                }
+
                 _logSink?.Log(new SimulatorLogEntry(
                     DateTimeOffset.UtcNow,
-                    grpDelivered ? LogLevel.Information : LogLevel.Warning,
+                    LogLevel.Information,
                     "ScenarioRunner",
                     null,
                     "Assertion",
-                    grpDelivered
-                        ? $"Group message \"{a.ExpectedText}\" delivery verified on '{a.PersonaAlias}'."
-                        : $"Group message \"{a.ExpectedText}\" delivery was not found on '{a.PersonaAlias}'."));
+                    $"Group message \"{a.ExpectedText}\" delivery verified on '{a.PersonaAlias}'."));
                 break;
 
             case AssertGroupEpochAssertion:

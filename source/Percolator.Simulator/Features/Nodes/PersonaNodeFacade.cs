@@ -19,6 +19,7 @@ using Percolator.Application.Ports;
 using Percolator.Application.Profiles.Events;
 using Percolator.Application.Routing;
 using Percolator.Application.Services;
+using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Features.Profiles;
@@ -32,6 +33,7 @@ using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -39,9 +41,13 @@ using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.Model;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
+using Google.Protobuf;
 using Percolator.Infrastructure.Persistence;
+using Percolator.Infrastructure.Plugins.BlobStorage;
+using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Transport;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
@@ -144,6 +150,24 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                 {
                     _events.OnNext(new PersonaExchangeBindingChangedEvent(PublicIdentityId, evt.RelayIdentityId, evt.Kind == MailboxBindingChangeKind.Linked, evt.OccurredOnUtc));
                 }
+                return ValueTask.CompletedTask;
+            });
+
+            eventSubscriber.Subscribe<GroupInvitationReceivedApplicationEvent>((evt, ct) =>
+            {
+                _events.OnNext(new PersonaGroupInvitationReceivedEvent(
+                    PublicIdentityId,
+                    evt.InvitationId.Value,
+                    evt.TargetGroupChannelId,
+                    evt.GroupName,
+                    evt.InviterId,
+                    evt.OccurredOnUtc));
+                return ValueTask.CompletedTask;
+            });
+
+            eventSubscriber.Subscribe<GroupInvitationResponseReceivedApplicationEvent>((evt, ct) =>
+            {
+                _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, evt.TargetGroupChannelId, evt.OccurredOnUtc));
                 return ValueTask.CompletedTask;
             });
         }
@@ -558,6 +582,60 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
         var channelId = ChannelId.New();
 
+        // 1. Creator's own routing token on this relay
+        var initialRoutingTokens = new List<BlindedRoutingToken>
+        {
+            _personaHost.MailboxRoutingToken
+        };
+
+        // 2. Resolve members' routing tokens on this relay from local routing repository (zero cross-host RAM peeking!)
+        var routingRepo = scope.ServiceProvider.GetRequiredService<IPeerMailboxRoutingRepository>();
+        foreach (var memberId in members.Where(m => m != PublicIdentityId))
+        {
+            var route = await routingRepo.GetRouteForExchangeAsync(memberId, relay, timeProvider.UtcNow, ct).ConfigureAwait(false);
+            if (route != null)
+            {
+                initialRoutingTokens.Add(route.RoutingToken);
+            }
+        }
+
+        // 3. Register group on Relay via real loopback gRPC endpoint (Rule 13: Zero In-Process Transport Bypasses)
+        var channelFactory = scope.ServiceProvider.GetRequiredService<IPeerGrpcChannelFactory>();
+        var grpcChannel = channelFactory.GetOrCreateChannel(relay.ToUri());
+        var client = new AnonymousGroupRelayService.AnonymousGroupRelayServiceClient(grpcChannel);
+
+        var createReq = new CreateGroupRequest
+        {
+            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
+            EncryptedGenesisBlob = ByteString.CopyFrom(new byte[128]),
+            ZkPublicParams = ByteString.CopyFrom(new byte[64])
+        };
+        foreach (var token in initialRoutingTokens)
+        {
+            createReq.InitialRoutingTokens.Add(ByteString.CopyFrom(token.ToByteArray()));
+        }
+
+        var createResp = await client.CreateGroupAsync(createReq, cancellationToken: ct).ConfigureAwait(false);
+        if (!createResp.Created)
+        {
+            return DomainResult<ChannelId>.Failure(new DomainError("RELAY_GROUP_CREATION_REJECTED", $"Relay rejected group creation for {channelId}"));
+        }
+
+        // 4. Persist genesis GroupCredentials & register relay
+        var credRepo = scope.ServiceProvider.GetRequiredService<IGroupCredentialsRepository>();
+        var cred = GroupCredentials.CreateGenesis(
+            channelId,
+            GroupMasterKey.FromSpan(new byte[32]),
+            AuthCredentialMacBytes.FromSpan(new byte[64])).Value!;
+        await credRepo.SaveAsync(cred, ct).ConfigureAwait(false);
+
+        var relayResolver = scope.ServiceProvider.GetService<IChannelRelayResolver>();
+        if (relayResolver is ChannelRelayResolver crr)
+        {
+            crr.RegisterRelayForChannel(channelId, relay.ToUri());
+        }
+
+        // 5. Persist GroupChannel
         var channel = GroupChannel.CreateGenesis(channelId, PublicIdentityId, title, timeProvider, relay);
         if (channel.IsFailure)
         {
@@ -566,6 +644,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
 
         await channelRepo.SaveGroupAsync(channel.Value, ct).ConfigureAwait(false);
 
+        // 6. Distribute creator SenderKey
         var groupKeyDist = scope.ServiceProvider.GetRequiredService<IGroupKeyDistributionService>();
         var distResult = await groupKeyDist.DistributeSenderKeyAsync(channelId, PublicIdentityId, DeviceId.Primary, members, ct).ConfigureAwait(false);
         if (distResult.IsFailure)
@@ -573,43 +652,175 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             return DomainResult<ChannelId>.Failure(distResult.Error);
         }
 
+        // 7. Send group invitation over pairwise 1:1 direct channel to each invitee
+        var groupInviteService = scope.ServiceProvider.GetRequiredService<GroupInvitationService>();
+        var allMembers = members.Concat(new[] { PublicIdentityId }).Distinct().ToList();
+
+        foreach (var memberId in members.Where(m => m != PublicIdentityId))
+        {
+            var directChan = await channelRepo.GetDirectByPeerAsync(PublicIdentityId, memberId, ct).ConfigureAwait(false);
+            if (directChan != null)
+            {
+                var inviteDto = new GroupInvitationDto(
+                    InvitationId.New(),
+                    channelId,
+                    title,
+                    PublicIdentityId,
+                    relay.ToString(),
+                    (ulong)timeProvider.UtcNow.AddDays(7).ToUnixTimeMilliseconds(),
+                    allMembers);
+
+                await groupInviteService.SendInvitationAsync(
+                    inviteDto,
+                    directChan.Id,
+                    memberId,
+                    DeviceId.Primary,
+                    DeliveryRoute.RelayedOneToOne,
+                    ct).ConfigureAwait(false);
+            }
+        }
+
+        _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, channelId, timeProvider.UtcNow));
         return DomainResult<ChannelId>.Success(channelId);
+    }
+
+    public async Task<IReadOnlyList<PendingGroupInviteReadModel>> GetPendingGroupInvitesAsync(CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var inviteRepo = scope.ServiceProvider.GetRequiredService<IGroupInvitationRepository>();
+        var contactRepo = scope.ServiceProvider.GetRequiredService<IPeerContactRepository>();
+
+        var pending = await inviteRepo.GetAllPendingAsync(ct).ConfigureAwait(false);
+        var result = new List<PendingGroupInviteReadModel>();
+
+        foreach (var inv in pending)
+        {
+            var contact = await contactRepo.GetByPeerIdAsync(PublicIdentityId, inv.InviterId, ct).ConfigureAwait(false);
+            var inviterName = contact?.Nickname.Value ?? ("#" + inv.InviterId.ToString()[..8]);
+            var expiresAt = DateTimeOffset.FromUnixTimeMilliseconds((long)inv.ExpiresAtUnixMs);
+
+            result.Add(new PendingGroupInviteReadModel(
+                inv.InvitationId.Value,
+                inv.TargetGroupChannelId,
+                inv.GroupName,
+                inv.InviterId,
+                inviterName,
+                expiresAt));
+        }
+
+        return result;
+    }
+
+    public async Task<DomainResult> AcceptGroupInviteAsync(string invitationId, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var inviteRepo = scope.ServiceProvider.GetRequiredService<IGroupInvitationRepository>();
+        var groupService = scope.ServiceProvider.GetRequiredService<GroupInvitationService>();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+
+        var invId = new InvitationId(invitationId);
+        var invitation = await inviteRepo.GetByIdAsync(invId, ct).ConfigureAwait(false);
+        if (invitation == null)
+        {
+            return DomainResult.Failure(new DomainError("INVITATION_NOT_FOUND", "Group invitation was not found."));
+        }
+
+        var directChan = await channelRepo.GetDirectByPeerAsync(PublicIdentityId, invitation.InviterId, ct).ConfigureAwait(false);
+        if (directChan == null)
+        {
+            return DomainResult.Failure(new DomainError("DIRECT_CHANNEL_NOT_FOUND", "Direct channel to inviter was not found."));
+        }
+
+        var result = await groupService.AcceptInvitationAsync(
+            invId,
+            PublicIdentityId,
+            DeviceId.Primary,
+            directChan.Id,
+            DeliveryRoute.RelayedOneToOne,
+            ct).ConfigureAwait(false);
+
+        if (result.IsSuccess)
+        {
+            var credRepo = scope.ServiceProvider.GetRequiredService<IGroupCredentialsRepository>();
+            var existingCred = await credRepo.GetAsync(invitation.TargetGroupChannelId, ct).ConfigureAwait(false);
+            if (existingCred == null)
+            {
+                var cred = GroupCredentials.CreateGenesis(
+                    invitation.TargetGroupChannelId,
+                    GroupMasterKey.FromSpan(new byte[32]),
+                    AuthCredentialMacBytes.FromSpan(new byte[64])).Value!;
+                await credRepo.SaveAsync(cred, ct).ConfigureAwait(false);
+            }
+
+            if (!string.IsNullOrWhiteSpace(invitation.RelayEndpoint))
+            {
+                var relayResolver = scope.ServiceProvider.GetService<IChannelRelayResolver>();
+                if (relayResolver is ChannelRelayResolver crr)
+                {
+                    var ep = RelayEndpoint.Parse(invitation.RelayEndpoint);
+                    crr.RegisterRelayForChannel(invitation.TargetGroupChannelId, ep.ToUri());
+                }
+            }
+
+            var groupKeyDist = scope.ServiceProvider.GetRequiredService<IGroupKeyDistributionService>();
+            var allOtherMembers = (invitation.InitialMembers ?? new List<PublicIdentityId>())
+                .Concat(new[] { invitation.InviterId })
+                .Where(m => m != PublicIdentityId)
+                .Distinct()
+                .ToList();
+            if (allOtherMembers.Count > 0)
+            {
+                await groupKeyDist.DistributeSenderKeyAsync(invitation.TargetGroupChannelId, PublicIdentityId, DeviceId.Primary, allOtherMembers, ct).ConfigureAwait(false);
+            }
+
+            _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, invitation.TargetGroupChannelId, DateTimeOffset.UtcNow));
+        }
+
+        return result;
+    }
+
+    public async Task<DomainResult> DeclineGroupInviteAsync(string invitationId, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var inviteRepo = scope.ServiceProvider.GetRequiredService<IGroupInvitationRepository>();
+        var groupService = scope.ServiceProvider.GetRequiredService<GroupInvitationService>();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+
+        var invId = new InvitationId(invitationId);
+        var invitation = await inviteRepo.GetByIdAsync(invId, ct).ConfigureAwait(false);
+        if (invitation == null)
+        {
+            return DomainResult.Failure(new DomainError("INVITATION_NOT_FOUND", "Group invitation was not found."));
+        }
+
+        var directChan = await channelRepo.GetDirectByPeerAsync(PublicIdentityId, invitation.InviterId, ct).ConfigureAwait(false);
+        if (directChan == null)
+        {
+            return DomainResult.Failure(new DomainError("DIRECT_CHANNEL_NOT_FOUND", "Direct channel to inviter was not found."));
+        }
+
+        return await groupService.DeclineInvitationAsync(
+            invId,
+            PublicIdentityId,
+            DeviceId.Primary,
+            directChan.Id,
+            DeliveryRoute.RelayedOneToOne,
+            ct).ConfigureAwait(false);
     }
 
     public async Task<DomainResult> AcceptGroupInviteAsync(ChannelId channelId, string groupName, CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
-        var inviteRepo = scope.ServiceProvider.GetService<Percolator.Apps.Chat.Features.GroupInvitations.IGroupInvitationRepository>();
-        var groupService = scope.ServiceProvider.GetService<Percolator.Apps.Chat.Features.GroupInvitations.GroupInvitationService>();
-        var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
-        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var inviteRepo = scope.ServiceProvider.GetRequiredService<IGroupInvitationRepository>();
 
-        var pendingInvites = inviteRepo != null
-            ? await inviteRepo.GetAllPendingAsync(ct).ConfigureAwait(false)
-            : Array.Empty<Percolator.Apps.Chat.Features.GroupInvitations.PendingGroupInvitation>();
-
-        var invite = pendingInvites.FirstOrDefault(i => i.TargetGroupChannelId == channelId || i.GroupName == groupName);
-        if (invite != null && groupService != null)
+        var pendingInvites = await inviteRepo.GetAllPendingAsync(ct).ConfigureAwait(false);
+        var invite = pendingInvites.FirstOrDefault(i => i.TargetGroupChannelId == channelId || string.Equals(i.GroupName, groupName, StringComparison.OrdinalIgnoreCase));
+        if (invite == null)
         {
-            var directChan = await channelRepo.GetDirectByPeerAsync(PublicIdentityId, invite.InviterId, ct).ConfigureAwait(false);
-            var directChanId = directChan?.Id ?? channelId;
-            return await groupService.AcceptInvitationAsync(invite.InvitationId, PublicIdentityId, DeviceId.Primary, directChanId, DeliveryRoute.RelayedOneToOne, ct).ConfigureAwait(false);
+            return DomainResult.Failure(new DomainError("INVITATION_NOT_FOUND", $"No pending group invitation found for group '{groupName}'."));
         }
 
-        // Ensure GroupChannel aggregate exists locally on this member
-        var existing = await channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
-        if (existing == null)
-        {
-            var linked = await GetLinkedExchangesAsync(ct).ConfigureAwait(false);
-            var defaultRelay = linked.FirstOrDefault()?.Endpoint;
-            var grp = GroupChannel.CreateGenesis(channelId, PublicIdentityId, groupName, timeProvider, defaultRelay);
-            if (grp.IsSuccess)
-            {
-                await channelRepo.SaveGroupAsync(grp.Value, ct).ConfigureAwait(false);
-            }
-        }
-
-        return DomainResult.Success();
+        return await AcceptGroupInviteAsync(invite.InvitationId.Value, ct).ConfigureAwait(false);
     }
 
     public async Task<DomainResult> SendGroupMessageAsync(ChannelId channelId, string text, CancellationToken ct = default)
@@ -648,8 +859,75 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var channel = await channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
         if (channel == null) return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Channel not found."));
 
+        var relay = channel.RelayEndpoint;
+        if (relay != null)
+        {
+            var channelFactory = scope.ServiceProvider.GetRequiredService<IPeerGrpcChannelFactory>();
+            var grpcChannel = channelFactory.GetOrCreateChannel(relay.ToUri());
+            var client = new AnonymousGroupRelayService.AnonymousGroupRelayServiceClient(grpcChannel);
+
+            var credRepo = scope.ServiceProvider.GetRequiredService<IGroupCredentialsRepository>();
+            var cred = await credRepo.GetAsync(channelId, ct).ConfigureAwait(false);
+            uint currentEpoch = cred?.CurrentEpoch.Value ?? 1;
+
+            var zkEngine = scope.ServiceProvider.GetRequiredService<IZkProofEngine>();
+            Span<byte> readChallenge = stackalloc byte[32];
+            RelayGroupLedger.ComputeReadChallenge(channelId, new EpochNumber(currentEpoch), readChallenge);
+            var readProof = zkEngine.GenerateGroupPresentation(currentEpoch, readChallenge, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty);
+
+            var stateResponse = await client.FetchGroupStateAsync(new FetchGroupStateRequest
+            {
+                ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
+                ZkPresentationProof = ByteString.CopyFrom(readProof.Span)
+            }, cancellationToken: ct).ConfigureAwait(false);
+
+            var remainingTokens = new HashSet<BlindedRoutingToken>
+            {
+                _personaHost.MailboxRoutingToken
+            };
+
+            var routingRepo = scope.ServiceProvider.GetRequiredService<IPeerMailboxRoutingRepository>();
+            var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
+            var remainingMembers = channel.Members.Select(m => m.Id).Where(m => m != memberToEvict && m != PublicIdentityId);
+            foreach (var m in remainingMembers)
+            {
+                var route = await routingRepo.GetRouteForExchangeAsync(m, relay, timeProvider.UtcNow, ct).ConfigureAwait(false);
+                if (route != null) remainingTokens.Add(route.RoutingToken);
+            }
+
+            Span<byte> challenge = stackalloc byte[32];
+            var newBlob = EncryptedEntriesBlob.FromSpan(stateResponse.EncryptedRosterBlob.Span);
+            RelayGroupLedger.ComputeMutationChallenge(newBlob, remainingTokens, challenge);
+            var proof = zkEngine.GenerateGroupPresentation(stateResponse.CurrentEpoch, challenge, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty);
+
+            var mutationReq = new CommitRosterMutationRequest
+            {
+                ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
+                BaseEpoch = stateResponse.CurrentEpoch,
+                NewRosterBlob = stateResponse.EncryptedRosterBlob,
+                ZkPresentationProof = ByteString.CopyFrom(proof.Span)
+            };
+
+            foreach (var token in remainingTokens)
+            {
+                mutationReq.NewRoutingTokens.Add(ByteString.CopyFrom(token.ToByteArray()));
+            }
+
+            var response = await client.CommitRosterMutationAsync(mutationReq, cancellationToken: ct).ConfigureAwait(false);
+            if (!response.Committed)
+            {
+                return DomainResult.Failure(new DomainError("ROSTER_MUTATION_REJECTED", $"Relay rejected roster mutation for {channelId}"));
+            }
+
+            if (cred != null)
+            {
+                cred.UpdateEpoch(new EpochNumber(response.NewEpoch));
+                await credRepo.SaveAsync(cred, ct).ConfigureAwait(false);
+            }
+        }
+
         var groupKeyDist = scope.ServiceProvider.GetRequiredService<IGroupKeyDistributionService>();
-        var remaining = channel.Members.Select(m => m.Id).Where(m => m != memberToEvict).ToList();
+        var remaining = channel.Members.Select(m => m.Id).Where(m => m != memberToEvict && m != PublicIdentityId).ToList();
         return await groupKeyDist.DistributeSenderKeyAsync(channelId, PublicIdentityId, DeviceId.Primary, remaining, ct).ConfigureAwait(false);
     }
 

@@ -51,6 +51,14 @@ public sealed record PendingRegistrationReadModel(
     string RoutingTokenHex,
     DateTimeOffset RequestedAtUtc);
 
+public sealed record PendingGroupInviteReadModel(
+    string InvitationId,
+    ChannelId TargetGroupChannelId,
+    string GroupName,
+    PublicIdentityId InviterId,
+    string InviterDisplayName,
+    DateTimeOffset ExpiresAtUtc);
+
 public abstract record PersonaDomainEvent(PublicIdentityId PersonaId, DateTimeOffset TimestampUtc);
 public sealed record PersonaMessageReceivedEvent(PublicIdentityId PersonaId, ChannelId ChannelId, Guid MessageId, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
 public sealed record PersonaDrainStateChangedEvent(PublicIdentityId PersonaId, bool IsActive, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
@@ -58,6 +66,7 @@ public sealed record PersonaInboundRequestReceivedEvent(PublicIdentityId Persona
 public sealed record PersonaInboundRequestResolvedEvent(PublicIdentityId PersonaId, PublicIdentityId RemotePeerId, bool IsApproved, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
 public sealed record PersonaExchangeBindingChangedEvent(PublicIdentityId PersonaId, PublicIdentityId RelayId, bool IsLinked, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
 public sealed record PersonaChannelUpdatedEvent(PublicIdentityId PersonaId, ChannelId ChannelId, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
+public sealed record PersonaGroupInvitationReceivedEvent(PublicIdentityId PersonaId, string InvitationId, ChannelId ChannelId, string GroupName, PublicIdentityId InviterId, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
 public sealed record PersonaProfileUpdatedEvent(PublicIdentityId PersonaId, string DisplayName, byte[] IdenticonPng, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
 public sealed record PersonaCryptoStateChangedEvent(PublicIdentityId PersonaId, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
 

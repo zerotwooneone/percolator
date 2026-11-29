@@ -767,6 +767,16 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             initialMembers: dto.Members);
 
         await _invitationRepo.AddAsync(invitation, ct).ConfigureAwait(false);
+
+        await _eventPublisher.PublishAsync(new GroupInvitationReceivedApplicationEvent(
+            dto.InvitationId,
+            dto.TargetGroupChannelId,
+            dto.GroupName,
+            dto.InviterId,
+            dto.RelayEndpoint,
+            dto.Members,
+            _timeProvider.UtcNow), ct).ConfigureAwait(false);
+
         return DomainResult.Success();
     }
 
@@ -808,6 +818,13 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             }
 
             await _invitationRepo.UpdateAsync(existing, ct).ConfigureAwait(false);
+
+            await _eventPublisher.PublishAsync(new GroupInvitationResponseReceivedApplicationEvent(
+                dto.InvitationId,
+                dto.TargetGroupChannelId,
+                dto.ResponderId,
+                dto.Accepted,
+                _timeProvider.UtcNow), ct).ConfigureAwait(false);
         }
 
         return DomainResult.Success();

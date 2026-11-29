@@ -8,6 +8,7 @@ using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -128,11 +129,13 @@ public sealed class GroupInvitationService
         var groupChannel = await _channelRepo.GetGroupByIdAsync(invitation.TargetGroupChannelId, ct).ConfigureAwait(false);
         if (groupChannel is null)
         {
+            var relayEp = !string.IsNullOrWhiteSpace(invitation.RelayEndpoint) ? RelayEndpoint.Parse(invitation.RelayEndpoint) : null;
             var createResult = GroupChannel.CreateGenesis(
                 invitation.TargetGroupChannelId,
                 invitation.InviterId,
                 invitation.GroupName,
-                _timeProvider);
+                _timeProvider,
+                relayEp);
 
             if (createResult.IsSuccess)
             {

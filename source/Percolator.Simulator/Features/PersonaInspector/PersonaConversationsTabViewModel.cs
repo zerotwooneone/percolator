@@ -22,6 +22,11 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
 
     public ObservableCollection<ConversationSummaryReadModel> Conversations { get; } = new();
 
+    public ObservableCollection<PendingGroupInviteReadModel> PendingGroupInvites { get; } = new();
+
+    [ObservableProperty]
+    private bool _hasPendingGroupInvites;
+
     [ObservableProperty]
     private ConversationSummaryReadModel? _selectedConversation;
 
@@ -61,7 +66,7 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
         _facade.Events
             .Subscribe(evt =>
             {
-                if (evt is PersonaChannelUpdatedEvent)
+                if (evt is PersonaChannelUpdatedEvent || evt is PersonaGroupInvitationReceivedEvent)
                 {
                     _ = RefreshConversationsAsync();
                 }
@@ -84,6 +89,14 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
     {
         try
         {
+            var pendingInvites = await _facade.GetPendingGroupInvitesAsync();
+            PendingGroupInvites.Clear();
+            foreach (var inv in pendingInvites)
+            {
+                PendingGroupInvites.Add(inv);
+            }
+            HasPendingGroupInvites = PendingGroupInvites.Count > 0;
+
             var list = await _facade.GetConversationsAsync();
             Conversations.Clear();
             foreach (var c in list)
@@ -207,6 +220,50 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
         catch (Exception ex)
         {
             ErrorMessage = $"Reaction error: {ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    public async Task AcceptGroupInviteAsync(string invitationId)
+    {
+        ErrorMessage = null;
+        try
+        {
+            var res = await _facade.AcceptGroupInviteAsync(invitationId);
+            if (res.IsFailure)
+            {
+                ErrorMessage = $"Failed to accept group invite: {res.Error.Description}";
+            }
+            else
+            {
+                await RefreshConversationsAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Error accepting group invite: {ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    public async Task DeclineGroupInviteAsync(string invitationId)
+    {
+        ErrorMessage = null;
+        try
+        {
+            var res = await _facade.DeclineGroupInviteAsync(invitationId);
+            if (res.IsFailure)
+            {
+                ErrorMessage = $"Failed to decline group invite: {res.Error.Description}";
+            }
+            else
+            {
+                await RefreshConversationsAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Error declining group invite: {ex.Message}";
         }
     }
 
