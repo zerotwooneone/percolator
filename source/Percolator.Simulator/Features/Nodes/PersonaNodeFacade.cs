@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Percolator.Application.Channels.Events;
 using Percolator.Application.Connections;
 using Percolator.Application.Delivery.Events;
@@ -19,6 +20,7 @@ using Percolator.Application.Routing;
 using Percolator.Application.Services;
 using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Messaging;
+using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Apps.FileTransfer.Domain.Common;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
@@ -41,6 +43,7 @@ using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Transport;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
+using Percolator.PluginSdk.Profiles;
 using Percolator.Simulator.Features.DirectChat;
 using Percolator.Simulator.Features.Topology;
 using R3;
@@ -91,6 +94,25 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                 if (evt.OwnerIdentityId == PublicIdentityId)
                 {
                     _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, evt.ChannelId, evt.OccurredOnUtc));
+                    _events.OnNext(new PersonaCryptoStateChangedEvent(PublicIdentityId, evt.OccurredOnUtc));
+                }
+                return ValueTask.CompletedTask;
+            });
+
+            eventSubscriber.Subscribe<DirectChannelCreatedEvent>((evt, ct) =>
+            {
+                if (evt.OwnerIdentityId == PublicIdentityId)
+                {
+                    _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, evt.ChannelId, evt.OccurredOnUtc));
+                }
+                return ValueTask.CompletedTask;
+            });
+
+            eventSubscriber.Subscribe<ContactOutboundAcceptedEvent>((evt, ct) =>
+            {
+                if (evt.OwnerIdentityId == PublicIdentityId)
+                {
+                    _events.OnNext(new PersonaInboundRequestResolvedEvent(PublicIdentityId, evt.RemotePeerId, IsApproved: true, evt.OccurredOnUtc));
                     _events.OnNext(new PersonaCryptoStateChangedEvent(PublicIdentityId, evt.OccurredOnUtc));
                 }
                 return ValueTask.CompletedTask;
@@ -253,7 +275,64 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         using var scope = _personaHost.Services.CreateScope();
         var workflow = scope.ServiceProvider.GetRequiredService<IInboundConnectionWorkflow>();
         var result = await workflow.AcceptRequestAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
-        return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
+        if (!result.IsSuccess)
+        {
+            return DomainResult.Failure(result.Error);
+        }
+
+        // Relay protocol flow: Send inviter's Profile Capability to requester
+        // so the requester acquires the inviter's authentic DeliveryToken on this Exchange.
+        try
+        {
+            var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+            var directChannel = await channelRepo.GetDirectByPeerAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
+            if (directChannel?.RelayEndpoint != null)
+            {
+                var relayDir = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
+                var relayList = await relayDir.ListAsync(ct).ConfigureAwait(false);
+                var matchingRelay = relayList.FirstOrDefault(r => r.Endpoint == directChannel.RelayEndpoint);
+                if (matchingRelay != null)
+                {
+                    var triadResult = await relayDir.GetMailboxTokensAsync(PublicIdentityId, matchingRelay.RelayIdentityId, ct).ConfigureAwait(false);
+                    if (triadResult.IsSuccess && triadResult.Value != null)
+                    {
+                        var idKeyStore = scope.ServiceProvider.GetRequiredService<ILocalIdentityKeyStore>();
+                        var cryptoEngine = scope.ServiceProvider.GetRequiredService<ICryptoEngine>();
+                        var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
+
+                        var profileKey = await idKeyStore.GetProfileKeyAsync(PublicIdentityId, ct).ConfigureAwait(false);
+                        var pubKey = await idKeyStore.GetIdentityPublicKeyAsync(PublicIdentityId, ct).ConfigureAwait(false);
+
+                        if (profileKey != null && pubKey != null)
+                        {
+                            var blindedLocator = BlindedProfileLocator.Derive(pubKey, profileKey, cryptoEngine);
+                            var cmd = new ShareProfileCapabilityCommand(
+                                directChannel.Id,
+                                PublicIdentityId,
+                                requesterId,
+                                DeviceId.Primary,
+                                profileKey,
+                                blindedLocator,
+                                triadResult.Value.RoutingToken,
+                                1u,
+                                DeliveryRoute.RelayedOneToOne,
+                                AuthorPublicKey: pubKey,
+                                SourceEndpoint: directChannel.RelayEndpoint.Value,
+                                SourceType: ProfileSourceType.Relay);
+
+                            await chatService.ShareProfileCapabilityAsync(cmd, ct).ConfigureAwait(false);
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            var logger = scope.ServiceProvider.GetService<ILogger<PersonaNodeFacade>>();
+            logger?.LogWarning(ex, "Failed to dispatch ProfileCapability reply: {Message}", ex.Message);
+        }
+
+        return DomainResult.Success();
     }
 
     public async Task<DomainResult> RejectInboundRequestAsync(PublicIdentityId requesterId, CancellationToken ct = default)
