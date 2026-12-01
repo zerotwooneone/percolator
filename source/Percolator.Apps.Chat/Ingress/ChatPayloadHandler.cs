@@ -800,17 +800,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             if (dto.Accepted)
             {
                 existing.Accept(dto.RespondedAtUnixMs);
-
-                // If the local node manages the target GroupChannel, add the accepting responder as a Member
-                var group = await _channelRepo.GetGroupByIdAsync(existing.TargetGroupChannelId, ct).ConfigureAwait(false);
-                if (group is not null && !group.Members.Any(m => m.Id == dto.ResponderId))
-                {
-                    var addResult = group.AddMember(existing.InviterId, dto.ResponderId, ChannelRole.Member, _timeProvider);
-                    if (addResult.IsSuccess)
-                    {
-                        await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
-                    }
-                }
             }
             else
             {
@@ -818,14 +807,30 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             }
 
             await _invitationRepo.UpdateAsync(existing, ct).ConfigureAwait(false);
-
-            await _eventPublisher.PublishAsync(new GroupInvitationResponseReceivedApplicationEvent(
-                dto.InvitationId,
-                dto.TargetGroupChannelId,
-                dto.ResponderId,
-                dto.Accepted,
-                _timeProvider.UtcNow), ct).ConfigureAwait(false);
         }
+
+        // If the local node manages the target GroupChannel, add the accepting responder as a Member.
+        // This must not depend on a locally persisted invitation row: the inviter only tracks inbound
+        // invitations, so outbound invite responses arrive without a matching row.
+        if (dto.Accepted)
+        {
+            var group = await _channelRepo.GetGroupByIdAsync(dto.TargetGroupChannelId, ct).ConfigureAwait(false);
+            if (group is not null && !group.Members.Any(m => m.Id == dto.ResponderId))
+            {
+                var addResult = group.AddMember(context.RecipientIdentityId, dto.ResponderId, ChannelRole.Member, _timeProvider);
+                if (addResult.IsSuccess)
+                {
+                    await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
+                }
+            }
+        }
+
+        await _eventPublisher.PublishAsync(new GroupInvitationResponseReceivedApplicationEvent(
+            dto.InvitationId,
+            dto.TargetGroupChannelId,
+            dto.ResponderId,
+            dto.Accepted,
+            _timeProvider.UtcNow), ct).ConfigureAwait(false);
 
         return DomainResult.Success();
     }

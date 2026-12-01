@@ -35,77 +35,134 @@
                 CornerRadius="{DynamicResource CardCornerRadius}">
             <Grid>
                 <!-- Empty State -->
-                <StackPanel IsVisible="{Binding !Requests.Count}"
+                <StackPanel IsVisible="{Binding !HasAnyPendingRequests}"
                             HorizontalAlignment="Center"
                             VerticalAlignment="Center"
                             Spacing="8">
-                    <TextBlock Text="✅ No Pending Inbound Handshakes"
+                    <TextBlock Text="✅ No Pending Inbound Requests"
                                FontSize="14"
                                FontWeight="Bold"
                                Foreground="{DynamicResource TextPrimary}"
                                HorizontalAlignment="Center" />
-                    <TextBlock Text="Incoming contact requests via AuthenticatedRelayEndpoint will be queued here."
+                    <TextBlock Text="Incoming contact requests and group invitations will be queued here."
                                FontSize="11"
                                Foreground="{DynamicResource TextSecondary}"
                                HorizontalAlignment="Center" />
                 </StackPanel>
 
                 <!-- Table -->
-                <ScrollViewer IsVisible="{Binding Requests.Count}" VerticalScrollBarVisibility="Auto">
-                    <ItemsControl ItemsSource="{Binding Requests}">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="nodes:PendingInboundRequestReadModel">
-                                <Border BorderBrush="{DynamicResource BorderSubtle}"
-                                        BorderThickness="0,0,0,1"
-                                        Padding="16,12">
-                                    <Grid ColumnDefinitions="Auto,*,Auto">
-                                        <!-- Avatar / Icon -->
-                                        <TextBlock Grid.Column="0" Text="👤" FontSize="20" Margin="0,0,14,0" VerticalAlignment="Center" />
+                <ScrollViewer IsVisible="{Binding HasAnyPendingRequests}" VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <!-- TOFU Handshake Requests -->
+                        <ItemsControl ItemsSource="{Binding Requests}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="nodes:PendingInboundRequestReadModel">
+                                    <Border BorderBrush="{DynamicResource BorderSubtle}"
+                                            BorderThickness="0,0,0,1"
+                                            Padding="16,12">
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <!-- Avatar / Icon -->
+                                            <TextBlock Grid.Column="0" Text="👤" FontSize="20" Margin="0,0,14,0" VerticalAlignment="Center" />
 
-                                        <!-- Details -->
-                                        <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding DisplayName}" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource TextPrimary}" />
-                                            <TextBlock Text="{Binding RequesterId, StringFormat='Public Identity: {0}'}"
-                                                       FontFamily="{DynamicResource MonospaceFont}"
-                                                       FontSize="11"
-                                                       Foreground="{DynamicResource TextSecondary}" />
-                                            <TextBlock Text="{Binding RequestedAtUtc, StringFormat='Requested At: {0:yyyy-MM-dd HH:mm:ss} UTC'}"
-                                                       FontSize="10"
-                                                       Foreground="{DynamicResource TextSecondary}" />
-                                        </StackPanel>
+                                            <!-- Details -->
+                                            <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding DisplayName}" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource TextPrimary}" />
+                                                <TextBlock Text="{Binding RequesterId, StringFormat='Public Identity: {0}'}"
+                                                           FontFamily="{DynamicResource MonospaceFont}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource TextSecondary}" />
+                                                <TextBlock Text="{Binding RequestedAtUtc, StringFormat='Requested At: {0:yyyy-MM-dd HH:mm:ss} UTC'}"
+                                                           FontSize="10"
+                                                           Foreground="{DynamicResource TextSecondary}" />
+                                            </StackPanel>
 
-                                        <!-- Action Buttons -->
-                                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                            <Button Content="✓ Approve (TOFU)"
-                                                    Command="{Binding $parent[UserControl].((vm:PersonaInboundRequestsTabViewModel)DataContext).ApproveCommand}"
-                                                    CommandParameter="{Binding}"
-                                                    Padding="12,6"
-                                                    FontSize="11"
-                                                    Background="{DynamicResource AccentPrimary}"
-                                                    Foreground="White"
-                                                    CornerRadius="{DynamicResource ControlCornerRadius}" />
-                                            <Button Content="✕ Reject"
-                                                    Command="{Binding $parent[UserControl].((vm:PersonaInboundRequestsTabViewModel)DataContext).RejectCommand}"
-                                                    CommandParameter="{Binding}"
-                                                    Padding="12,6"
-                                                    FontSize="11"
-                                                    Background="{DynamicResource BgSubtle}"
-                                                    Foreground="{DynamicResource TextPrimary}"
-                                                    CornerRadius="{DynamicResource ControlCornerRadius}" />
-                                            <Button Content="⊘ Block"
-                                                    Command="{Binding $parent[UserControl].((vm:PersonaInboundRequestsTabViewModel)DataContext).BlockCommand}"
-                                                    CommandParameter="{Binding}"
-                                                    Padding="12,6"
-                                                    FontSize="11"
-                                                    Background="#33F85149"
-                                                    Foreground="{DynamicResource StatusDanger}"
-                                                    CornerRadius="{DynamicResource ControlCornerRadius}" />
-                                        </StackPanel>
-                                    </Grid>
-                                </Border>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                                            <!-- Action Buttons -->
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                <Button Content="✓ Approve (TOFU)"
+                                                        Command="{Binding $parent[UserControl].((vm:PersonaInboundRequestsTabViewModel)DataContext).ApproveCommand}"
+                                                        CommandParameter="{Binding}"
+                                                        Padding="12,6"
+                                                        FontSize="11"
+                                                        Background="{DynamicResource AccentPrimary}"
+                                                        Foreground="White"
+                                                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                                                <Button Content="✕ Reject"
+                                                        Command="{Binding $parent[UserControl].((vm:PersonaInboundRequestsTabViewModel)DataContext).RejectCommand}"
+                                                        CommandParameter="{Binding}"
+                                                        Padding="12,6"
+                                                        FontSize="11"
+                                                        Background="{DynamicResource BgSubtle}"
+                                                        Foreground="{DynamicResource TextPrimary}"
+                                                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                                                <Button Content="⊘ Block"
+                                                        Command="{Binding $parent[UserControl].((vm:PersonaInboundRequestsTabViewModel)DataContext).BlockCommand}"
+                                                        CommandParameter="{Binding}"
+                                                        Padding="12,6"
+                                                        FontSize="11"
+                                                        Background="#33F85149"
+                                                        Foreground="{DynamicResource StatusDanger}"
+                                                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- Pending Group Invitations -->
+                        <Border IsVisible="{Binding GroupInvites.Count}"
+                                Background="#2B2117"
+                                BorderBrush="#E3B341"
+                                BorderThickness="0,1,0,0"
+                                Padding="16,10">
+                            <TextBlock Text="PENDING GROUP INVITES" FontSize="11" FontWeight="Bold" Foreground="#E3B341" />
+                        </Border>
+                        <ItemsControl ItemsSource="{Binding GroupInvites}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="nodes:PendingGroupInviteReadModel">
+                                    <Border BorderBrush="{DynamicResource BorderSubtle}"
+                                            BorderThickness="0,0,0,1"
+                                            Padding="16,12">
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <!-- Avatar / Icon -->
+                                            <TextBlock Grid.Column="0" Text="👥" FontSize="20" Margin="0,0,14,0" VerticalAlignment="Center" />
+
+                                            <!-- Details -->
+                                            <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding GroupName}" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource TextPrimary}" />
+                                                <TextBlock Text="{Binding InviterDisplayName, StringFormat='Invited by {0}'}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource TextSecondary}" />
+                                                <TextBlock Text="{Binding ExpiresAtUtc, StringFormat='Expires: {0:yyyy-MM-dd HH:mm:ss} UTC'}"
+                                                           FontSize="10"
+                                                           Foreground="{DynamicResource TextSecondary}" />
+                                            </StackPanel>
+
+                                            <!-- Action Buttons -->
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                <Button Content="✓ Accept &amp; Join"
+                                                        Command="{Binding $parent[UserControl].((vm:PersonaInboundRequestsTabViewModel)DataContext).AcceptGroupInviteCommand}"
+                                                        CommandParameter="{Binding}"
+                                                        Padding="12,6"
+                                                        FontSize="11"
+                                                        Background="{DynamicResource AccentPrimary}"
+                                                        Foreground="White"
+                                                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                                                <Button Content="✕ Decline"
+                                                        Command="{Binding $parent[UserControl].((vm:PersonaInboundRequestsTabViewModel)DataContext).DeclineGroupInviteCommand}"
+                                                        CommandParameter="{Binding}"
+                                                        Padding="12,6"
+                                                        FontSize="11"
+                                                        Background="{DynamicResource BgSubtle}"
+                                                        Foreground="{DynamicResource TextPrimary}"
+                                                        CornerRadius="{DynamicResource ControlCornerRadius}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
                 </ScrollViewer>
             </Grid>
         </Border>

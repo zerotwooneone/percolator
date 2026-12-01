@@ -1356,5 +1356,81 @@ public class ChatPayloadHandlerTests
         updatedGroup!.Members.Select(m => m.Id).Should().Contain(newMemberId);
     }
 
+    [Test]
+    public async Task HandleInboundAsync_GroupInvitationResponseAccepted_WithoutLocalInvitationRow_AddsResponderToGroupAndPublishesEvent()
+    {
+        // The inviter only persists inbound invitations, so outbound invite responses arrive
+        // without a matching local row. Roster mutation must not depend on one existing.
+        var group = ChatTestFactory.CreateGroupChannel(_timeProvider);
+        var inviterId = group.Members.First().Id;
+        await _channelRepo.SaveGroupAsync(group);
+
+        var responderId = PublicIdentityId.New();
+        var responseDto = new GroupInvitationResponseDto(
+            InvitationId.New(),
+            group.Id,
+            responderId,
+            Accepted: true,
+            _timeProvider.UtcNowUnixMs);
+
+        var envelope = new ChatPayloadEnvelopeDto(
+            ChatPayloadType.GroupInvitationResponse,
+            _serializer.Serialize(responseDto),
+            Array.Empty<byte>());
+
+        var context = new InboundPayloadContext(
+            ChannelId.New(),
+            inviterId,
+            responderId,
+            ChatTestFactory.BobDeviceId,
+            AppId.Chat,
+            _serializer.Serialize(envelope),
+            _timeProvider.UtcNow);
+
+        var result = await _sut.HandleInboundAsync(context);
+        result.IsSuccess.Should().BeTrue(result.Error.Code + ": " + result.Error.Description);
+
+        var updatedGroup = await _channelRepo.GetGroupByIdAsync(group.Id);
+        updatedGroup!.Members.Select(m => m.Id).Should().Contain(responderId);
+        _eventPublisher.PublishedEvents.Should().ContainSingle(e => e is GroupInvitationResponseReceivedApplicationEvent);
+    }
+
+    [Test]
+    public async Task HandleInboundAsync_GroupInvitationResponseDeclined_DoesNotAddResponderButPublishesEvent()
+    {
+        var group = ChatTestFactory.CreateGroupChannel(_timeProvider);
+        var inviterId = group.Members.First().Id;
+        await _channelRepo.SaveGroupAsync(group);
+
+        var responderId = PublicIdentityId.New();
+        var responseDto = new GroupInvitationResponseDto(
+            InvitationId.New(),
+            group.Id,
+            responderId,
+            Accepted: false,
+            _timeProvider.UtcNowUnixMs);
+
+        var envelope = new ChatPayloadEnvelopeDto(
+            ChatPayloadType.GroupInvitationResponse,
+            _serializer.Serialize(responseDto),
+            Array.Empty<byte>());
+
+        var context = new InboundPayloadContext(
+            ChannelId.New(),
+            inviterId,
+            responderId,
+            ChatTestFactory.BobDeviceId,
+            AppId.Chat,
+            _serializer.Serialize(envelope),
+            _timeProvider.UtcNow);
+
+        var result = await _sut.HandleInboundAsync(context);
+        result.IsSuccess.Should().BeTrue(result.Error.Code + ": " + result.Error.Description);
+
+        var updatedGroup = await _channelRepo.GetGroupByIdAsync(group.Id);
+        updatedGroup!.Members.Select(m => m.Id).Should().NotContain(responderId);
+        _eventPublisher.PublishedEvents.Should().ContainSingle(e => e is GroupInvitationResponseReceivedApplicationEvent);
+    }
+
     #endregion
 }

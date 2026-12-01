@@ -1,4 +1,4 @@
-﻿# Percolator.Simulator - Architectural Specification & Greenfield Implementation Plan
+# Percolator.Simulator - Architectural Specification & Greenfield Implementation Plan
 
 **Target Deployable**: `Percolator.Simulator` (.NET 10 Avalonia Desktop / Headless CLI)  
 **Spec References**: [`ui-design.md`](ui-design.md) | MVVM & State: [`ViewModel.spec.md`](../Percolator.Desktop/spec/ViewModel.spec.md), [`UiStateService.spec.md`](../Percolator.Desktop/spec/UiStateService.spec.md), [`R3.spec.md`](../Percolator.Desktop/spec/R3.spec.md), [`View.spec.md`](../Percolator.Desktop/spec/View.spec.md), [`CodeBehind.spec.md`](../Percolator.Desktop/spec/CodeBehind.spec.md)
@@ -502,8 +502,8 @@ Percolator.Simulator.Tests/RelayedChat/*
 - `Percolator.Simulator/Features/PersonaInspector/PersonaInspectorView.axaml` (.axaml.cs, `PersonaInspectorViewModel.cs`):
   - Header: Identicon ($48 \times 48$), Name, Identity Key hex + `[Copy]`, linked Exchange badges, `[+ Connect to Peer]`, `[Share Invitation]`, `[+ New Group]`, `[Reroll Profile]`.
   - Zero-Exchange warning banner when `LinkedExchangeCount == 0`.
-  - Tab 1 (`PersonaConversationsTabView`): Roster sub-column (Direct + Group channels + pending group invites banner + E2E Introduction consent banner + `🤝 Introduce Contact ▼` flyout); timeline sub-column with virtualized bubbles, crypto badges (`[Double Ratchet: Step N, DH #M]` / `[SenderKey: Epoch E]`), hover toolbar (`Reply`, `Edit`, `React`, `Delete Tombstone`), composer dock (TTL dropdown, attachment button, multi-line text input).
-  - Tab 2 (`PersonaInboundRequestsTabView`): Pending TOFU handshakes table with `[Approve (TOFU)]`, `[Reject]`, `[Block]`.
+  - Tab 1 (`PersonaConversationsTabView`): Roster sub-column (Direct + Group channels + E2E Introduction consent banner + `🤝 Introduce Contact ▼` flyout); timeline sub-column with virtualized bubbles, crypto badges (`[Double Ratchet: Step N, DH #M]` / `[SenderKey: Epoch E]`), hover toolbar (`Reply`, `Edit`, `React`, `Delete Tombstone`), composer dock (TTL dropdown, attachment button, multi-line text input).
+  - Tab 2 (`PersonaInboundRequestsTabView`): Pending TOFU handshakes table with `[Approve (TOFU)]`, `[Reject]`, `[Block]`; pending group invitations table with `[Accept & Join]`, `[Decline]` (invitations arrive over pairwise relayed channels and are actionable only by the invitee, never the inviter).
   - Tab 3 (`PersonaCryptoTabView`): Identity key hex, SPK card with `[Rotate SPK Now]`, OPK pool gauge with `[Replenish Pool]`, sessions table, right-side `<SplitView>` session detail drawer.
   - Tab 4 (`PersonaExchangesTabView`): Connected Exchanges table (endpoints, tokens, stream status) with `[+ Link to Another Exchange]`, `[Force Re-Drain]`, `[Unlink]`.
 - Persona Dialogs (all decorated with `[DialogFor]` and consuming `IDialogContext<TData, TResult>`):

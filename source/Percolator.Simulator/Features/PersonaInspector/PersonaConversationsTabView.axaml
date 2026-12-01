@@ -11,7 +11,7 @@
                 Background="{DynamicResource BgSurface}"
                 BorderBrush="{DynamicResource BorderSubtle}"
                 BorderThickness="0,0,1,0">
-            <Grid RowDefinitions="Auto,Auto,*">
+            <Grid RowDefinitions="Auto,*">
                 <Border Grid.Row="0" Padding="12,10" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="0,0,0,1">
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock Grid.Column="0" Text="CHANNELS" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
@@ -19,46 +19,8 @@
                     </Grid>
                 </Border>
 
-                <!-- Pending Group Invites Banner -->
-                <Border Grid.Row="1"
-                        IsVisible="{Binding HasPendingGroupInvites}"
-                        Background="#2B2117"
-                        BorderBrush="#E3B341"
-                        BorderThickness="0,0,0,1"
-                        Padding="8,6">
-                    <StackPanel Spacing="4">
-                        <TextBlock Text="PENDING GROUP INVITES" FontSize="9" FontWeight="Bold" Foreground="#E3B341" />
-                        <ItemsControl ItemsSource="{Binding PendingGroupInvites}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="nodes:PendingGroupInviteReadModel">
-                                    <Border Background="#1C1510" CornerRadius="4" Padding="6,4" Margin="0,2">
-                                        <Grid RowDefinitions="Auto,Auto,Auto">
-                                            <TextBlock Grid.Row="0" Text="{Binding GroupName}" FontWeight="SemiBold" FontSize="11" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Grid.Row="1" Text="{Binding InviterDisplayName, StringFormat='Invited by {0}'}" FontSize="10" Foreground="{DynamicResource TextSecondary}" TextTrimming="CharacterEllipsis" Margin="0,1,0,3" />
-                                            <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="4">
-                                                <Button Content="Accept"
-                                                        Command="{Binding $parent[UserControl].((vm:PersonaConversationsTabViewModel)DataContext).AcceptGroupInviteCommand}"
-                                                        CommandParameter="{Binding InvitationId}"
-                                                        Background="{DynamicResource AccentPrimary}"
-                                                        Foreground="White"
-                                                        Padding="6,2" FontSize="10" />
-                                                <Button Content="Decline"
-                                                        Command="{Binding $parent[UserControl].((vm:PersonaConversationsTabViewModel)DataContext).DeclineGroupInviteCommand}"
-                                                        CommandParameter="{Binding InvitationId}"
-                                                        Background="Transparent"
-                                                        Foreground="{DynamicResource TextSecondary}"
-                                                        Padding="6,2" FontSize="10" />
-                                            </StackPanel>
-                                        </Grid>
-                                    </Border>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </StackPanel>
-                </Border>
-
                 <!-- Conversations List -->
-                <ListBox Grid.Row="2"
+                <ListBox Grid.Row="1"
                          ItemsSource="{Binding Conversations}"
                          SelectedItem="{Binding SelectedConversation}"
                          Background="Transparent">
