@@ -584,98 +584,297 @@ Percolator.Simulator.Tests/RelayedChat/*
 
 ---
 
-### Ticket `SIM-007` - Protocol Fidelity Audit: Eradication of Harness Cheats, Stubbed Assertions, and Ingress Bypasses
+### Ticket `SIM-007` - Group V2 Signal Protocol Alignment: `Percolator.Domain` & Unit Tests
 
-- **Scope**: Conduct a systematic audit and complete remediation of all test harness shortcuts, false-passing assertion stubs, no-op step handlers, cross-peer lookup cheats, and application-layer state-machine bypasses across `Percolator.Simulator`, `Percolator.Application`, and `Percolator.Apps.Chat`.
+- **Scope**: Update `Percolator.Domain` aggregates, value objects, domain events, and `Percolator.Domain.Tests` to align with Signal's Private Group System (Groups V2) (`source/session-flow.md` §6–§9).
 - **Dependencies**: `SIM-006`.
+- **Build Note**: Working inside-out from `Percolator.Domain`; downstream projects (`Application`, `Apps.Chat`, `Infrastructure`, `Simulator`) are expected to fail compilation until `SIM-008`–`SIM-010` complete.
 
-#### 1. Candidate Bypasses & Cheating Patterns to Research and Remediate
+#### 1. Concrete Domain Contracts (Zero Ambiguity, Idiomatic `Percolator.Domain` DDD)
 
-##### A. Harness Assertion Stubs & "Silent-Pass" Invalidation (`Heuristic 12: Semantic Test Assertions`)
-- **Location**: `Percolator.Simulator/Features/Scenarios/ScenarioRunnerService.cs` (`ExecuteAssertionAsync`).
-- **Technical Problem**: Multiple assertion types in the scenario runner are completely stubbed out or invert their boolean conditions, creating an illusion of 100% scenario pass rates when protocol invariants are completely unverified:
-  1. `AssertFileTransferCompletedAssertion`: Hardcoded as `// Passed; break;`. Zero check that bytes were written to disk or sessions reached completion.
-  2. `AssertFileIntegrityVerifiedAssertion`: Hardcoded as `// Passed; break;`. Never verifies SHA-256 hash matches source bundle.
-  3. `AssertMemberCannotDecryptAssertion` (Forward Secrecy Verification): Hardcoded as `// Passed; break;`. Never verifies that evicted group members fail to decrypt messages sent in higher epochs.
-  4. `AssertGroupEpochAssertion`: Hardcoded as `// Passed; break;`. Never queries the local `GroupChannel` or relay `RelayGroupLedger` to assert epoch number matches expectation.
-  5. `AssertMessageReadAssertion`, `AssertLogContainsCodeAssertion`, `AssertZeroErrorsAssertion`: All hit empty `// Passed; break;` stubs.
-  6. `AssertHostedOpkCountAssertion`: Merely logs an informational entry if `match.OneTimePreKeyCount < a.ExpectedCount`; never throws `ScenarioAssertionException` on count mismatch.
-  7. `AssertMailboxQueueDepthAssertion`: Computes queue depth and logs to sink; never asserts or throws if `totalEnvelopes != a.ExpectedDepth`.
-  8. `AssertReactionPresentAssertion`: Inverted conditional bug (`if (!reactionFound) { Log("verified"); }`). If the reaction is missing, it logs that it was verified and exits cleanly without throwing!
-  9. `AssertMessageEditedAssertion` & `AssertMessageTombstonedAssertion`: If edit or tombstone is NOT found, it logs and exits cleanly without throwing `ScenarioAssertionException`.
-  10. `AssertProfileSyncedAssertion`: Calls `GetConversationsAsync` without checking profile display names or avatars; unconditionally emits a success log.
-- **Required Invariant**: Every assertion in `ExecuteAssertionAsync` must poll for up to a bounded timeout (e.g., 10–12 seconds), query real local CQRS query services or relay state, and strictly throw `ScenarioAssertionException` with diagnostic details whenever an expectation is unmet.
+> **DDD Invariants**: Zero primitive obsession, zero naked `byte[]`/`Guid`/`uint` parameters where value objects exist (`ChannelId`, `PublicIdentityId`, `DeviceId`, `EpochNumber`, `ZkGroupPublicParams`, `ZkPresentationBytes`, `EncryptedEntriesBlob`, `GroupMasterKey`), and discriminated unions to make illegal states unrepresentable.
 
-##### B. Harness Scenario Step Execution No-Ops (`Heuristic 3 & 15: State Machine Integrity`)
-- **Location**: `Percolator.Simulator/Features/Scenarios/ScenarioRunnerService.cs` (`ExecuteStepAsync`).
-- **Technical Problem**: Eight critical scenario steps are grouped under a graceful fallback branch that simply executes `await Task.Delay(100, ct); break;`:
-  - `AcceptFileTransferStep`: The recipient never calls `IFileTransferActionHandler.AcceptTransferAsync`. No transfer session activates, no data pipes open, and no blocks flow. Scenario 08 passes only because this step and its assertions are stubbed!
-  - `InjectLateDownloaderStep`: No-op. Never tests mid-stream swarm join or bitfield reconciliation.
-  - `PauseFileTransferStep`, `ResumeFileTransferStep`, `CancelFileTransferStep`: No-ops. Transfer session state transitions are unexercised.
-  - `DeclineGroupInviteStep`: No-op. Rejection wire response is unexercised.
-  - `RenameGroupStep`: No-op. Group metadata mutation and broadcast are unexercised.
-  - `MarkConversationReadStep`: No-op. Read receipt dispatch is unexercised.
-- **Required Invariant**: All step types in `ScenarioRunnerService` must execute real protocol operations through `IPersonaNodeFacade` / `IExchangeNodeFacade` or be explicitly documented as unsupported with an explicit exception rather than silent sleep no-ops.
+1. **`MembershipState` Discriminated Union (`Percolator.Domain/Channels/ValueObjects/MembershipState.cs`, new)**:
+   Replaces a flat enum + nullable properties with a closed discriminated union so `InvitedBy` only exists while `Invited`, and `JoinedAtEpoch` only exists while `Active`:
+   ```csharp
+   public abstract record MembershipState
+   {
+       private MembershipState() { }
 
-##### C. Blind Multi-Peer 1:1 Channel Resolution Cheat in `ResolveDirectChannelIdAsync` (`Heuristic 2 & 4: Actor Boundary & Observer Isolation`)
-- **Location**: `Percolator.Simulator/Features/Scenarios/ScenarioRunnerService.cs` (`ResolveDirectChannelIdAsync`).
-- **Technical Problem**:
-  ```csharp
-  var convs = await sender.GetConversationsAsync(ct).ConfigureAwait(false);
-  var match = convs.FirstOrDefault(c => !c.IsGroup);
-  if (match != null) return match.ChannelId;
-  ```
-  The lookup indiscriminately selects the **first** non-group conversation belonging to `sender`, completely ignoring whether `c.RemotePeerId == recipient.PublicIdentityId`. In any scenario where a persona has direct channels with multiple peers (e.g., Alice handshaking with Bob AND Charlie), Alice's messages or file transfers intended for Charlie will be sent to Bob's channel! Furthermore, the fallback at line 753 fabricates a deterministic channel ID `ChannelId.DeterministicForDirect(...)` out-of-band if the conversation is not yet found, concealing handshake timing failures.
-- **Required Invariant**: `ResolveDirectChannelIdAsync` must filter by `c.RemotePeerId == recipient.PublicIdentityId` and must throw `ScenarioExecutionException` if no direct channel exists between the specified pair.
+       public sealed record Invited(PublicIdentityId InvitedBy, DateTimeOffset InvitedAtUtc) : MembershipState;
+       public sealed record Active(EpochNumber JoinedAtEpoch, DateTimeOffset JoinedAtUtc) : MembershipState;
+       public sealed record Declined(DateTimeOffset DeclinedAtUtc) : MembershipState;
+       public sealed record Expired(DateTimeOffset ExpiredAtUtc) : MembershipState;
+   }
+   ```
+2. **`ChannelMember` (`Percolator.Domain/Channels/Model/ChannelMember.cs`)**:
+   - Properties: `PublicIdentityId Id`, `ChannelRole Role`, `MembershipState State`.
+   - Convenience predicate: `public bool IsActive => State is MembershipState.Active;` / `public bool IsInvited => State is MembershipState.Invited;`.
+   - Internal state transitions (called only by `GroupChannel`, returning `DomainResult` if current state is invalid): `Activate(EpochNumber epoch, DateTimeOffset activatedAtUtc)`, `MarkDeclined(DateTimeOffset declinedAtUtc)`, `MarkExpired(DateTimeOffset expiredAtUtc)`, `ChangeRole(ChannelRole newRole)`.
+3. **`GroupChannel` (`Percolator.Domain/Channels/Model/GroupChannel.cs`)**:
+   - Projection: `public IEnumerable<ChannelMember> ActiveMembers => _members.Where(m => m.IsActive);`
+   - Projection: `public IEnumerable<ChannelMember> PendingMembers => _members.Where(m => m.IsInvited);`
+   - **Genesis**: `GroupChannel.Create(...)` adds the creator with `State = new MembershipState.Active(EpochNumber.Initial, utcNow)`, `Role = ChannelRole.Admin`. Any initial invitees are added via `InviteMember(...)` with `State = new MembershipState.Invited(creatorId, utcNow)`.
+   - **Mutations** (every structural mutation increments `CurrentEpoch` 1:1 with the Relay `Revision` per `session-flow.md` §6.2):
+     - `InviteMember(PublicIdentityId actorId, PublicIdentityId inviteeId, ChannelRole role, IDateTimeProvider timeProvider)` → requires `actorId` is `Active` `Admin`, adds member with `MembershipState.Invited(actorId, utcNow)`, increments `CurrentEpoch`, emits `MemberInvitedEvent(ChannelId, inviteeId, actorId, role, CurrentEpoch, utcNow)`.
+     - `PromotePendingMember(PublicIdentityId memberId, IDateTimeProvider timeProvider)` → **self-promotion** (actor is `memberId` itself; no admin required). Requires `memberId` is `Invited`, transitions to `MembershipState.Active(CurrentEpoch.Next(), utcNow)`, increments `CurrentEpoch`, emits `MemberJoinedEvent(ChannelId, memberId, member.Role, CurrentEpoch, utcNow)`.
+     - `DeclineInvitation(PublicIdentityId memberId, IDateTimeProvider timeProvider)` → **self-decline**. Requires `memberId` is `Invited`, transitions to `MembershipState.Declined(utcNow)`, increments `CurrentEpoch`, emits `MemberInvitationDeclinedEvent(ChannelId, memberId, CurrentEpoch, utcNow)`.
+     - `ExpireInvitation(PublicIdentityId memberId, IDateTimeProvider timeProvider)` → requires `memberId` is `Invited`, transitions to `MembershipState.Expired(utcNow)` (local sweep).
+     - `RemoveMember(PublicIdentityId actorId, PublicIdentityId targetId, IDateTimeProvider timeProvider)` → requires `actorId` is `Active` `Admin`, removes `targetId`, increments `CurrentEpoch`, emits `MemberRemovedEvent`.
+   - Remove/replace old unconditional `AddMember` so callers cannot bypass `Invited` → `Active` semantics.
+4. **`RelayGroupLedger` (`Percolator.Domain/Delivery/Hosting/RelayGroupLedger.cs`)**:
+   - Remove `_activeRoutingTokens` / `ActiveRoutingTokens` and all routing-token parameters from `Create`, `Rehydrate`, and `CommitMutation` (adopting Signal's sender-provided transient fan-out per `session-flow.md` §8.3).
+   - Keep `CurrentEpoch` (`EpochNumber`), `EncryptedRosterBlob` (`EncryptedEntriesBlob` storing serialized `Group` state containing encrypted `members` + `pendingMembers` + `AccessControl`), and `PublicParams` (`ZkGroupPublicParams`).
+   - `CommitMutation(..., ZkPresentationBytes presentation, EncryptedEntriesBlob newRosterBlob, ...)` verifies `presentation` against `PublicParams` and `EncryptedRosterBlob` (authorizing `Active` admins for `AddPending`/`DeleteMember`, and `PendingMember` self-proofs for `PromotePending`/`DeletePending`), atomically updates `EncryptedRosterBlob`, and increments `CurrentEpoch`.
+5. **Sender Key Distribution Tracking (`Percolator.Domain/Security/ValueObjects/SenderKeyChainId.cs` & `Percolator.Domain/Security/Model/SenderKeyDistributionRecord.cs`, new)**:
+   - Value object `SenderKeyChainId`: `public readonly record struct SenderKeyChainId(uint Value)` enforcing Signal's 31-bit non-zero chain ID invariant (no naked `uint` in domain signatures).
+   - Domain record `SenderKeyDistributionRecord(ChannelId ChannelId, PublicIdentityId RecipientIdentityId, DeviceId RecipientDeviceId, SenderKeyChainId ChainId, DateTimeOffset DistributedAtUtc)` representing `SenderKeySharedWith` (`session-flow.md` §9.2).
+   - Repository port (`Percolator.Domain/Security/Ports/ISenderKeyDistributionRepository.cs`, new):
+     - `GetDistributedRecipientsAsync(ChannelId channelId, SenderKeyChainId chainId, CancellationToken ct)`
+     - `MarkDistributedAsync(SenderKeyDistributionRecord record, CancellationToken ct)`
+     - `ClearForChannelAsync(ChannelId channelId, CancellationToken ct)` (called on member removal to trigger lazy rotation).
 
-##### D. Ingress Aggregate Forgery on Profile Capability (`ChatPayloadHandler.cs:199`) (`Heuristic 3: State Machine Integrity`)
-- **Location**: `Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs` (lines 196–211).
-- **Technical Problem**: When processing an inbound `ProfileCapability` payload, if `directChannel == null`, the handler invokes `DirectChannel.Create(targetChannelId, ..., DirectChannelStatus.Active, relayEndpoint)` and persists it directly to `IChannelRepository`.
-- **Architectural Violation**: Direct channels represent mutually authenticated X3DH/Double Ratchet cryptographic relationships and must be created strictly during the handshake completion workflows (`InboundConnectionWorkflow` / `OutboundConnectionWorkflow`). Synthesizing an active direct channel simply because an unauthenticated profile capability payload arrived on the wire bypasses TOFU approval, identity key verification, and initial ratchet initialization.
-- **Required Invariant**: Remove inline `DirectChannel.Create` from `ChatPayloadHandler`. If a profile capability arrives for an unknown channel, it must be rejected or cached, never used to forge an active channel aggregate.
+#### 2. Files to MODIFY
+- `Percolator.Domain/Channels/ValueObjects/MembershipState.cs` (new)
+- `Percolator.Domain/Channels/Model/ChannelMember.cs`
+- `Percolator.Domain/Channels/Model/GroupChannel.cs`
+- `Percolator.Domain/Channels/Events/MemberInvitedEvent.cs` (new), `MemberInvitationDeclinedEvent.cs` (new), `MemberJoinedEvent.cs`, `MemberRemovedEvent.cs`
+- `Percolator.Domain/Delivery/Hosting/RelayGroupLedger.cs`
+- `Percolator.Domain/Security/ValueObjects/SenderKeyChainId.cs` (new)
+- `Percolator.Domain/Security/Model/SenderKeyDistributionRecord.cs` (new), `Percolator.Domain/Security/Ports/ISenderKeyDistributionRepository.cs` (new)
+- `Percolator.Domain.Tests/` — unit tests for `MembershipState` transitions, `GroupChannel` lifecycle & `ActiveMembers` projection, `RelayGroupLedger` without routing tokens, and `SenderKeyChainId` / `SenderKeyDistributionRecord`.
 
-##### E. Stubbed Peer Introduction Subsystem in Facade (`Heuristic 3: State Machine Integrity`)
-- **Location**: `Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs` (`IntroducePeersAsync`, `RespondToIntroductionConsentAsync`).
-- **Technical Problem**: Both methods are dummy stubs returning `Task.FromResult(DomainResult.Success())`. While `Percolator.Apps.Chat` contains full introduction DTOs and repositories (`PeerIntroductionConsent`, `IntroductionConsentRequestDto`), the facade has zero integration with `IChatService` or `IPeerIntroductionConsentRepository`. The UI also lacks the interactive introduction consent banner and flyout required by `Design.md` §5.2.
-- **Required Invariant**: Connect `IntroducePeersAsync` to real chat introduction commands and wire reactive introduction consent notifications into `PersonaConversationsTabViewModel`.
-
-##### F. Redundant Profile Capability Side-Channel in Handshake Approval (`Heuristic 11 & 14`)
-- **Location**: `Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs` (`ApproveInboundRequestAsync`, lines 318–360).
-- **Technical Problem**: Following `workflow.AcceptRequestAsync`, the facade manually constructs and dispatches a `ShareProfileCapabilityCommand` specifically to transport the inviter's `DeliveryToken` to the requester.
-- **Architectural Violation**: `ContactRequestApprovedPayload` was enhanced to carry the authenticated `MailboxCapabilityRecord` (RoutingToken + DeliveryToken) directly over the wire during handshake acceptance. Sending a redundant profile capability creates an unnecessary second outbox job and introduces a fragile side-channel dependency.
-- **Required Invariant**: Verify that `ContactRequestApprovedPayload` reliably installs the recipient's delivery token into `IPeerMailboxRoutingRepository` on the requester, and remove the redundant manual `ShareProfileCapabilityCommand` dispatch from the facade.
-
-##### G. Manual Crypto Engine Instantiation in `ReplenishOneTimePreKeysAsync` (`Heuristic 1 & 9`)
-- **Location**: `Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs` (line 1023).
-- **Technical Problem**: News up `new Percolator.Infrastructure.Security.SignalCryptoEngine(...)` with manual options instead of resolving `ICryptoEngine` from the scoped service provider.
-- **Required Invariant**: Resolve `ICryptoEngine` directly from `scope.ServiceProvider.GetRequiredService<ICryptoEngine>()`.
-
-##### H. UI Scenario Preset Incomplete Joining Flow (`SimulatorPresetRunner.cs`) (`Heuristic 5: Workflow Parity`)
-- **Location**: `Percolator.Simulator/Features/Scenarios/Presets/SimulatorPresetRunner.cs` (`RunGroupV2EpochRotationAsync`).
-- **Technical Problem**: Alice creates group `Core Squad` and sends messages in Epoch 1 and Epoch 2, but Bob and Charlie never accept their group invitations. Because group invitations now traverse the wire over pairwise channels, Bob and Charlie remain in pending invite state and never join the group.
-- **Required Invariant**: Update `RunGroupV2EpochRotationAsync` so that Bob and Charlie accept their group invitations via `AcceptGroupInviteAsync` before group messages are broadcast.
+#### 3. Acceptance Criteria
+- [ ] `Percolator.Domain` and `Percolator.Domain.Tests` build and pass 100%.
+- [ ] `GroupChannel` enforces `Invited` → `Active` / `Declined` / `Expired` transitions and exposes `ActiveMembers` strictly excluding non-active members.
+- [ ] `RelayGroupLedger` no longer persists `ActiveRoutingTokens` and supports `PendingMember` self-promotion/decline mutations.
 
 ---
 
+### Ticket `SIM-008` - Group V2 Signal Protocol Alignment: `Percolator.Application`, `Percolator.Apps.Chat` & Unit Tests
+
+- **Scope**: Implement Signal-aligned Group V2 application services, lazy Sender Key distribution, on-demand pairwise session establishment, `GroupLifecycleService` extraction, and ingress handler cleanup across `Percolator.Application`, `Percolator.Apps.Chat`, and their unit test projects.
+- **Dependencies**: `SIM-007`.
+- **Build Note**: `Percolator.Infrastructure` and `Percolator.Simulator` are expected to fail compilation until `SIM-009`–`SIM-010` implement the updated ports.
+
+#### 1. Concrete Application & Chat Contracts
+
+##### A. Consent-Gated Inbound SKDM & Lazy Distribution (`Percolator.Application`)
+- **Location**: `Percolator.Application/Services/GroupKeyDistributionService.cs` & `Percolator.Application/Ports/IGroupKeyDistributionService.cs`.
+- **Consent Gate in `ProcessInboundDistributionAsync`**:
+  1. Load `GroupChannel` by `channelId`.
+  2. Verify local node (`context.RecipientIdentityId`) is in `group.ActiveMembers` AND `context.SenderIdentityId` is in `group.ActiveMembers`.
+  3. If either check fails, return `DomainResult.Failure("Unauthorized or unaccepted group")` and **do not** save a `GroupReceiverSession`.
+- **Lazy Distribution Method (`EnsureSenderKeyDistributedAsync(GroupChannel group, PublicIdentityId senderId, CancellationToken ct)`)**:
+  1. Load or create local `GroupSenderSession` for `(group.Id, senderId)`.
+  2. Query `ISenderKeyDistributionRepository.GetDistributedRecipientsAsync(group.Id, session.KeyId, ct)`.
+  3. Diff `group.ActiveMembers` (excluding `senderId`) against already-distributed recipients.
+  4. For each missing active member:
+     - **On-Demand Pairwise Session (`session-flow.md` §8.1)**: If no 1:1 Double Ratchet session exists with that member, fetch their hosted pre-key bundle and establish a PQXDH session on-demand (authorized by group co-membership `ProfileKey` → UAK; no contact-approval ceremony required).
+     - Export SKDM at the **current `session.Iteration`** (enforcing Signal join secrecy) and send via `IPayloadSender.SendPayloadAsync`.
+     - Call `ISenderKeyDistributionRepository.MarkDistributedAsync(...)`.
+- **Lazy Rotation on Removal (`InvalidateSenderKeyAsync(ChannelId channelId, PublicIdentityId senderId, CancellationToken ct)`)**:
+  - Delete local `GroupSenderSession` for `(channelId, senderId)` and call `ISenderKeyDistributionRepository.ClearForChannelAsync(channelId, ct)`. Next outbound group message automatically generates a fresh `ChainId` + `ChainKey` + signing keypair and distributes to remaining `ActiveMembers` only.
+- **Outbound Group Fan-Out (`Percolator.Application/Egress/`)**:
+  - Call `EnsureSenderKeyDistributedAsync` before encrypting each outbound group message.
+  - Pass explicit `group.ActiveMembers` routing tokens per dispatch (transient fan-out; never include `Invited`/`Declined`/`Expired` members).
+
+##### B. Shared Group Lifecycle Orchestration — Strict Hexagonal Split (`Percolator.Application` + `Percolator.Apps.Chat`)
+- **Driven Port (`Percolator.Application/Ports/IAnonymousGroupRelayClient.cs`, new)**:
+  Owned by `Percolator.Application` (core transport port layer, alongside `IPayloadSender` and `IGroupKeyDistributionService`), **not** `Percolator.Apps.Chat`. Uses domain value objects exclusively (zero protobuf types, zero naked `byte[]`/`Guid`):
+  ```csharp
+  public interface IAnonymousGroupRelayClient
+  {
+      Task<DomainResult<EpochNumber>> CreateGroupAsync(CreateGroupRelayRequest request, CancellationToken ct);
+      Task<DomainResult<GroupChangeRelayResult>> ApplyGroupChangeAsync(ApplyGroupChangeRelayRequest request, CancellationToken ct);
+      Task<DomainResult<GroupStateRelaySnapshot>> FetchGroupStateAsync(ChannelId channelId, ZkPresentationBytes authPresentation, CancellationToken ct);
+  }
+  ```
+- **Driving Port (`Percolator.Apps.Chat/Features/Groups/IGroupLifecycleService.cs`, new)** + **Command Records (`GroupCommands.cs`, new)**:
+  Follows `Percolator.Apps.Chat`'s established command-record + interface pattern (`IChatService` + `SendMessageCommand` / `IntroductionCommands.cs`). Strict CQRS: write/command orchestration only (all read queries stay on `IConversationListQueryService` / `IGroupInvitationQueryService`).
+  - `CreateGroupAsync(CreateGroupCommand command, CancellationToken ct)`:
+    1. Generate random 32-byte `GroupMasterKey`, derive `GroupSecretParams` & `GroupPublicParams`.
+    2. Create `GroupChannel` (creator `Active` `Admin`; invitees added via `InviteMember` → `Invited`).
+    3. Call `IAnonymousGroupRelayClient.CreateGroupAsync` (`Revision = 0`, encrypted `members` + `pendingMembers`).
+    4. Persist `GroupChannel`, drain `DomainEvents`, and send `GroupInvitationMessage` (`GroupMasterKey`, `GroupPublicParams`, `Revision`, Relay info) over 1:1 to each invitee. **Zero SKDMs sent.**
+  - `AcceptGroupInvitationAsync(AcceptGroupInvitationCommand command, CancellationToken ct)` (**Invitee Self-Promotion**, `session-flow.md` §7.2):
+    1. Load `PendingGroupInvitation` (contains `GroupMasterKey`, `GroupPublicParams`, Relay info) and mark accepted.
+    2. Call `IAnonymousGroupRelayClient.FetchGroupStateAsync` with invitee's `ZkPresentationBytes`.
+    3. Call `IAnonymousGroupRelayClient.ApplyGroupChangeAsync` with `PromotePendingMemberAction` (works even if inviter is offline).
+    4. Persist local `GroupChannel` (reconciled from decrypted state with self `Active`), drain `DomainEvents`, and fan out server-signed `GroupChange` to `ActiveMembers`. **Zero proactive SKDM flood.**
+  - `DeclineGroupInvitationAsync(DeclineGroupInvitationCommand command, CancellationToken ct)` (`session-flow.md` §7.3):
+    1. Mark `PendingGroupInvitation` declined; call `IAnonymousGroupRelayClient.ApplyGroupChangeAsync` with `DeletePendingMemberAction`.
+    2. Purge any `UnknownGroupMessageRecord`s for `ChannelId`.
+  - `EvictGroupMemberAsync(EvictGroupMemberCommand command, CancellationToken ct)` (`session-flow.md` §7.4):
+    1. Load `GroupChannel`, call `group.RemoveMember(...)`, call `IAnonymousGroupRelayClient.ApplyGroupChangeAsync` with `DeleteMemberAction`.
+    2. Persist `GroupChannel`, drain `DomainEvents` → call `IGroupKeyDistributionService.InvalidateSenderKeyAsync(...)` and fan out `GroupChange` to remaining `ActiveMembers`.
+  - `ApplyInboundGroupChangeAsync(ApplyInboundGroupChangeCommand command, CancellationToken ct)`:
+    - Verify relay signature, reconcile local `GroupChannel` (or fetch state if revision gap), and if a member was removed, call `InvalidateSenderKeyAsync`.
+  - `ExpireStaleInvitationsAsync(CancellationToken ct)`:
+    - Pure application-layer sweep (no `BackgroundService` / hosting dependency in `Apps.Chat`) transitioning `Invited` members past the 7-day TTL to `Expired`; invoked by a thin worker in `Percolator.Infrastructure` (`SIM-009`, matching `UnknownGroupMessageCachePruner`).
+
+##### C. Ingress Handler Cleanup & Pre-Join History Semantics (`Percolator.Apps.Chat`)
+- **Location**: `Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs`.
+- **Delete Aggregate Forgery**: Remove inline `DirectChannel.Create` on `ProfileCapability` receipt (`ChatPayloadHandler.cs:196-211`). Reject or cache unknown-channel profile capabilities.
+- **Pure Translation**: Slim group invitation / group change / system notice ingress handlers to validate + deserialize + dispatch commands to `IGroupLifecycleService`. Zero cascade orchestration in ingress.
+- **No Pre-Join History Replay (`session-flow.md` §8.4)**: Remove replay-on-accept of pre-acceptance messages from `IUnknownGroupMessageCacheRepository` / `GroupInvitationService`. Retain `UnknownGroupMessageCache` strictly as a bounded FIFO ring buffer with TTL for ordering races where a group message arrives just before an SKDM.
+
 #### 2. Files to MODIFY
-- `Percolator.Simulator/Features/Scenarios/ScenarioRunnerService.cs`:
-  - Fix inverted and stubbed assertions (`AssertHostedOpkCountAssertion`, `AssertMailboxQueueDepthAssertion`, `AssertReactionPresentAssertion`, `AssertMessageEditedAssertion`, `AssertMessageTombstonedAssertion`, `AssertProfileSyncedAssertion`, `AssertGroupEpochAssertion`, `AssertMemberCannotDecryptAssertion`, `AssertFileTransferCompletedAssertion`, `AssertFileIntegrityVerifiedAssertion`, `AssertMessageReadAssertion`).
-  - Implement step handlers (`AcceptFileTransferStep`, `InjectLateDownloaderStep`, `DeclineGroupInviteStep`, `MarkConversationReadStep`).
-  - Fix `ResolveDirectChannelIdAsync` to filter strictly by `RemotePeerId == recipient.PublicIdentityId`.
-- `Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs`:
-  - Delete inline `DirectChannel.Create` aggregate forgery upon `ProfileCapability` receipt.
-- `Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs`:
-  - Implement `IntroducePeersAsync` and `RespondToIntroductionConsentAsync`.
-  - Remove redundant `ShareProfileCapabilityCommand` dispatch from `ApproveInboundRequestAsync`.
-  - Resolve `ICryptoEngine` from DI in `ReplenishOneTimePreKeysAsync`.
-- `Percolator.Simulator/Features/Scenarios/Presets/SimulatorPresetRunner.cs`:
-  - Add `AcceptGroupInviteAsync` calls for Bob and Charlie in `RunGroupV2EpochRotationAsync`.
+- `Percolator.Application/Ports/IGroupKeyDistributionService.cs`
+- `Percolator.Application/Ports/IAnonymousGroupRelayClient.cs` (new)
+- `Percolator.Application/Services/GroupKeyDistributionService.cs`
+- `Percolator.Application/Egress/` (lazy SKDM call before group send; transient `ActiveMembers` fan-out; on-demand pairwise session for group co-members)
+- `Percolator.Apps.Chat/Features/Groups/IGroupLifecycleService.cs` (new), `GroupCommands.cs` (new), `GroupLifecycleService.cs` (new)
+- `Percolator.Apps.Chat/Features/GroupInvitations/GroupInvitationService.cs` (remove pre-join replay)
+- `Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs`
+- `Percolator.Application.Tests/` & `Percolator.Apps.Chat.Tests/` — unit tests for consent-gated SKDM, lazy distribution, self-promotion/decline, lazy rotation on eviction, no pre-join replay, and removal of `DirectChannel.Create` forgery.
 
 #### 3. Acceptance Criteria
-- [ ] Zero stubbed assertions (`break; // Passed`) remain in `ScenarioRunnerService.ExecuteAssertionAsync`.
+- [ ] `Percolator.Application`, `Percolator.Apps.Chat`, and their unit test projects build and pass 100%.
+- [ ] Zero Sender Keys are distributed before acceptance; inbound SKDMs for non-active groups are rejected.
+- [ ] Invitee acceptance self-promotes via `IAnonymousGroupRelayClient` without requiring the inviter to be online.
+- [ ] Zero inline `DirectChannel.Create` forgery or cascade orchestration remains in `ChatPayloadHandler`.
+
+---
+
+### Ticket `SIM-009` - Group V2 Signal Protocol Alignment: `Percolator.Infrastructure` & Unit Tests
+
+- **Scope**: Update SQLite persistence entities/repositories, `PercolatorDbContext` model configuration, gRPC contracts (`anonymous_group.proto`), `AnonymousGroupRelayEndpoint`, `GrpcAnonymousGroupRelayClient`, and the invitation-expiry background worker in `Percolator.Infrastructure`.
+- **Dependencies**: `SIM-008`.
+- **Database Note**: **No EF Core migration required**—the SQLite DB file will be deleted by the user before execution.
+
+#### 1. Concrete Infrastructure Contracts (EF Core & SQLite Conventions)
+> **Conventions**: Entities use `Guid` for `ChannelId`/`PublicIdentityId`, `uint` for `DeviceId`/`Epoch`/`ChainId`, `DateTimeOffset` for timestamps; repositories use `Sqlite*Repository`; `PercolatorDbContext.OnModelCreating` configures snake_case table names (`chat_*`, `vault_*`, `relay_*`) and index names (`ix_*`).
+
+1. **SQLite Persistence**:
+   - **`ChatChannelMemberEntity`** (`Persistence/Entities/ChannelEntities.cs`, table `chat_channel_members`) & **`SqliteChannelRepository`**:
+     - Add `int MembershipStatus` (`0 = Active`, `1 = Invited`, `2 = Declined`, `3 = Expired`), `Guid? InvitedByIdentityId`, `uint? JoinedAtEpoch`, and `DateTimeOffset? StateChangedAtUtc`.
+     - Map cleanly to/from the `MembershipState` discriminated union in `SqliteChannelRepository`.
+   - **`VaultSenderKeyDistributionEntity`** (new, table `vault_sender_key_distributions`) & **`SqliteSenderKeyDistributionRepository`** (new, implements `ISenderKeyDistributionRepository`):
+     - Columns: `Guid ChannelId`, `Guid RecipientIdentityId`, `uint RecipientDeviceId`, `uint ChainId`, `DateTimeOffset DistributedAtUtc`.
+     - Composite PK in `PercolatorDbContext`: `entity.HasKey(e => new { e.ChannelId, e.RecipientIdentityId, e.RecipientDeviceId });` + index `ix_vault_sender_key_dist_channel_chain` on `(ChannelId, ChainId)`.
+   - **Relay Group Ledger Persistence**:
+     - Remove `ActiveRoutingTokens` persistence; store `ConversationId` (`Guid`), `Epoch` (`uint`), `GroupPublicParams` (`byte[]`), and `EncryptedStateBlob` (`byte[]`).
+2. **Relay gRPC Contract & Endpoint (`anonymous_group.proto`, `AnonymousGroupRelayEndpoint.cs`)**:
+   - Remove `initial_routing_tokens` / `new_routing_tokens` from `CreateGroupRequest` and `CommitRosterMutationRequest`.
+   - Support `ApplyGroupChange` / `CommitRosterMutation` for `AddPendingMember`, `PromotePendingMember`, `DeletePendingMember`, `DeleteMember`, and `ModifyTitle`, returning a server-signed `GroupChange`.
+   - Update `DispatchGroupMessageRequest` to accept sender-provided `repeated bytes target_routing_tokens` (enqueued into each target mailbox and immediately discarded from memory).
+3. **`IAnonymousGroupRelayClient` & Background Worker**:
+   - Implement `GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient` in `Percolator.Infrastructure/Transport/` and register in DI.
+   - Add `Percolator.Infrastructure/Transport/Workers/GroupInvitationExpiryWorker.cs` (matching `UnknownGroupMessageCachePruner.cs`) invoking `IGroupLifecycleService.ExpireStaleInvitationsAsync`.
+
+#### 2. Files to MODIFY
+- `Percolator.Infrastructure/Persistence/PercolatorDbContext.cs`
+- `Percolator.Infrastructure/Persistence/Entities/ChannelEntities.cs` (`ChatChannelMemberEntity`)
+- `Percolator.Infrastructure/Persistence/Repositories/SqliteChannelRepository.cs`
+- `Percolator.Infrastructure/Persistence/Entities/VaultSenderKeyDistributionEntity.cs` (new)
+- `Percolator.Infrastructure/Persistence/Repositories/SqliteSenderKeyDistributionRepository.cs` (new)
+- `Percolator.Infrastructure/Persistence/` (relay group ledger entity/repo)
+- `Percolator.Infrastructure/Protos/anonymous_group.proto`
+- `Percolator.Infrastructure/Transport/Endpoints/AnonymousGroupRelayEndpoint.cs`
+- `Percolator.Infrastructure/Transport/GrpcAnonymousGroupRelayClient.cs` (new) + DI registration
+- `Percolator.Infrastructure/Transport/Workers/GroupInvitationExpiryWorker.cs` (new)
+- `Percolator.Infrastructure.Tests/` — unit tests for updated repositories and relay endpoint authorization/transient fan-out.
+
+#### 3. Acceptance Criteria
+- [ ] `Percolator.Infrastructure` and `Percolator.Infrastructure.Tests` build and pass 100%.
+- [ ] Relay endpoint authorizes `PendingMember` self-promotion/decline and performs transient fan-out without persisting routing tables.
+
+---
+
+### Ticket `SIM-010` - Simulator Group V2 Integration & Group Scenario Fidelity
+
+- **Scope**: Wire `Percolator.Simulator` to the shared `IGroupLifecycleService` driving port (`SIM-008`) and `GrpcAnonymousGroupRelayClient` (`SIM-009`), delete all cut-off group orchestration dead code from `PersonaNodeFacade`, update group UI/presets, and implement real network-verified group scenario steps and assertions.
+- **Dependencies**: `SIM-009`.
+
+#### 1. Simulator Group Requirements (Zero Memory Peeking, Real Network Only)
+> **Anti-Shortcut Invariant**: Every simulated peer interacts strictly through its own scoped `IServiceProvider` and local SQLite DB, communicating exclusively over localhost TLS 1.3 gRPC. Zero cross-persona memory peeking, zero direct DB sharing, and zero in-process network bypasses.
+
+1. **Thin Facade Adapter & Dead Code Deletion (`PersonaNodeFacade.cs`)**:
+   - Degrade `CreateGroupAsync`, `AcceptGroupInviteAsync`, `DeclineGroupInviteAsync`, `EvictGroupMemberAsync`, and `RenameGroupAsync` to thin adapters resolving **`IGroupLifecycleService`** from the persona's own `IServiceProvider`, dispatching the corresponding command record (`CreateGroupCommand`, `AcceptGroupInvitationCommand`, `DeclineGroupInvitationCommand`, `EvictGroupMemberCommand`, `RenameGroupCommand`), mapping errors, and publishing simulator UI events.
+   - **Delete Dead Code**: Remove all cut-off group orchestration from `PersonaNodeFacade.cs` and any orphaned simulator helpers:
+     - Direct `AnonymousGroupRelayServiceClient` / `GrpcChannel` construction for group RPCs.
+     - Manual `CreateGroupRequest`, `CommitRosterMutationRequest`, and `FetchGroupStateRequest` assembly.
+     - Creation-time `IGroupKeyDistributionService.DistributeSenderKeyAsync` loops and manual `ActiveRoutingTokens` wiring.
+     - Any obsolete simulator-only group credential/epoch helper methods superseded by `GroupLifecycleService`.
+2. **UI Scenario Preset (`SimulatorPresetRunner.cs`)**:
+   - Update `RunGroupV2EpochRotationAsync` so Bob and Charlie accept their group invitations via `AcceptGroupInviteAsync` (executing real self-promotion over gRPC to the Relay) before group messages are broadcast.
+3. **Group Scenario Steps & Real Assertions (`ScenarioRunnerService.cs`)**:
+   - Implement `DeclineGroupInviteStep` and `RenameGroupStep` via `IPersonaNodeFacade` (replacing silent `Task.Delay(100)` no-ops).
+   - Implement `AssertGroupEpochAssertion`: poll each target persona's own local CQRS query / `IChannelRepository` and the relay's own `IExchangeNodeFacade` for matching `EpochNumber`; throw `ScenarioAssertionException` on mismatch or timeout.
+   - Implement `AssertMemberCannotDecryptAssertion`: verify via the target persona's own local message query service (after real wire delivery) that zero plaintext messages from the forbidden window exist in their timeline—covering (a) declining invitees vs. group ciphertext, (b) new joiners vs. pre-join ciphertext (Signal join secrecy), and (c) evicted members vs. post-eviction ciphertext (forward secrecy).
+4. **Inviter Visibility (CQRS Read Model)**:
+   - Surface per-member `MembershipState` (`Invited` / `Active` / `Declined` / `Expired`) in the Persona Inspector UI sourced strictly from the persona's own `IConversationListQueryService` (never queried across personas).
+
+#### 2. Files to MODIFY
+- `Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs` (thin adapters + dead code deletion)
+- `Percolator.Simulator/Features/Scenarios/Presets/SimulatorPresetRunner.cs`
+- `Percolator.Simulator/Features/Scenarios/ScenarioRunnerService.cs` (group steps & assertions)
+- `Percolator.Simulator/Features/PersonaInspector/` (member `MembershipState` display)
+- `Percolator.Simulator.Tests/` — group lifecycle & scenario verification.
+
+#### 3. Acceptance Criteria
+- [ ] `PersonaNodeFacade` contains zero group-protocol orchestration and zero dead gRPC/key-distribution code; all group operations dispatch `GroupCommands` to `IGroupLifecycleService`.
+- [ ] Zero cross-persona memory peeking or network bypasses exist in group steps or assertions.
+- [ ] Zero sender-key distribution or relay fan-out occurs before acceptance; declining invitees, new joiners (for pre-join messages), and evicted members (for post-eviction messages) cannot decrypt (`AssertMemberCannotDecryptAssertion`).
+- [ ] Group V2 preset and group JSON scenarios pass over real localhost TLS 1.3 gRPC with non-stubbed assertions.
+
+---
+
+### Ticket `SIM-011` - Simulator Protocol Fidelity Audit: Remaining Harness Cleanup, Anti-Bypass Eradication & Integration Tests
+
+- **Scope**: Delete or replace all remaining non-group memory-peeking, network-bypass, stubbed-assertion, no-op-step, and facade shortcut code in `Percolator.Simulator`, and verify `Percolator.ApplicationIntegrationTests` and the full solution build/test green.
+- **Dependencies**: `SIM-010`.
+- **Mandatory Stop-and-Ask Rule**: Deleting peeking/bypassing code may break existing simulator scenarios or UI flows—this is **expected** when a shortcut was masking a missing or broken capability in `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.Chat`, or `Percolator.Infrastructure`. **If removing a shortcut exposes a missing piece in the core layers, STOP executing the plan and ask the user how to proceed.** Never re-introduce a simulator workaround or memory-peeking cheat to make a test pass.
+
+#### 1. Remaining Remediations
+
+##### A. Remaining Harness Assertion Stubs & "Silent-Pass" Invalidation (`ScenarioRunnerService.cs`)
+- Poll for up to a bounded timeout (10–12s), query each target persona's own local CQRS query services or the relay's own `IExchangeNodeFacade` (zero cross-persona memory peeking), and strictly throw `ScenarioAssertionException` on failure for:
+  1. `AssertFileTransferCompletedAssertion`: Verify bytes written to disk and transfer session reached completion.
+  2. `AssertFileIntegrityVerifiedAssertion`: Verify SHA-256 hash matches source bundle.
+  3. `AssertMessageReadAssertion`, `AssertLogContainsCodeAssertion`, `AssertZeroErrorsAssertion`: Replace empty `// Passed; break;` stubs with real checks.
+  4. `AssertHostedOpkCountAssertion`: Throw `ScenarioAssertionException` on `match.OneTimePreKeyCount < a.ExpectedCount` instead of only logging.
+  5. `AssertMailboxQueueDepthAssertion`: Assert and throw if `totalEnvelopes != a.ExpectedDepth`.
+  6. `AssertReactionPresentAssertion`: Fix inverted conditional (`if (!reactionFound)` currently logs "verified" and exits cleanly).
+  7. `AssertMessageEditedAssertion` & `AssertMessageTombstonedAssertion`: Throw `ScenarioAssertionException` when edit/tombstone is not found.
+  8. `AssertProfileSyncedAssertion`: Verify actual profile display names/avatars rather than unconditionally logging success.
+
+##### B. Remaining Scenario Step No-Ops (`ScenarioRunnerService.cs`)
+- Replace `Task.Delay(100)` no-ops with real protocol execution via `IPersonaNodeFacade` / `IExchangeNodeFacade` (or explicit unsupported exception):
+  - `AcceptFileTransferStep` (invoke `IFileTransferActionHandler.AcceptTransferAsync`).
+  - `InjectLateDownloaderStep` (mid-stream swarm join & bitfield reconciliation).
+  - `PauseFileTransferStep`, `ResumeFileTransferStep`, `CancelFileTransferStep`.
+  - `MarkConversationReadStep` (read receipt dispatch).
+
+##### C. Blind Multi-Peer 1:1 Channel Resolution Cheat (`ScenarioRunnerService.cs`)
+- Fix `ResolveDirectChannelIdAsync` to filter strictly by `c.RemotePeerId == recipient.PublicIdentityId` instead of `convs.FirstOrDefault(c => !c.IsGroup)`.
+- Delete the out-of-band `ChannelId.DeterministicForDirect(...)` fallback and throw `ScenarioExecutionException` if no direct channel exists between the specified pair.
+
+##### D. Stubbed Peer Introduction Subsystem (`PersonaNodeFacade.cs`)
+- Replace the dummy `DomainResult.Success()` stubs in `IntroducePeersAsync` and `RespondToIntroductionConsentAsync` with real `Percolator.Apps.Chat` introduction commands (`PeerIntroductionConsent`, `IntroductionConsentRequestDto`) and wire reactive introduction consent notifications into `PersonaConversationsTabViewModel`.
+
+##### E. Redundant Profile Capability Side-Channel (`PersonaNodeFacade.cs`)
+- Verify `ContactRequestApprovedPayload` reliably installs the recipient's `MailboxCapabilityRecord` (`RoutingToken` + `DeliveryToken`) into `IPeerMailboxRoutingRepository` on the requester, and delete the redundant manual `ShareProfileCapabilityCommand` dispatch from `ApproveInboundRequestAsync`.
+
+##### F. Manual Crypto Engine Instantiation (`PersonaNodeFacade.cs`)
+- Replace `new Percolator.Infrastructure.Security.SignalCryptoEngine(...)` in `ReplenishOneTimePreKeysAsync` with `scope.ServiceProvider.GetRequiredService<ICryptoEngine>()`.
+
+##### G. Simulator-Wide Anti-Peeking & Anti-Bypass Sweep + Integration Verification
+- Audit `Percolator.Simulator/Features/` (`ScenarioRunnerService.cs`, `PersonaNodeFacade.cs`, `SimulatedPersonaHost.cs`, `SimulatorPresetRunner.cs`) to confirm zero remaining cross-persona memory peeking, zero in-process network bypasses, and zero dead/stubbed code paths.
+- Update any affected tests in `Percolator.ApplicationIntegrationTests` and run `dotnet test Percolator.sln`.
+
+#### 2. Files to MODIFY
+- `Percolator.Simulator/Features/Scenarios/ScenarioRunnerService.cs`
+- `Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs`
+- `Percolator.Simulator/Features/PersonaInspector/PersonaConversationsTabViewModel.cs`
+- `Percolator.ApplicationIntegrationTests/` (as needed)
+
+#### 3. Acceptance Criteria
+- [ ] Zero stubbed assertions (`break; // Passed`), zero silent no-op steps (`Task.Delay(100)`), and zero cross-persona memory peeking or network bypasses remain in `Percolator.Simulator`.
 - [ ] All assertions strictly poll and throw `ScenarioAssertionException` on failure or timeout.
-- [ ] Zero inline aggregate forgery (`DirectChannel.Create`) remains in `ChatPayloadHandler`.
 - [ ] `ResolveDirectChannelIdAsync` strictly resolves pairwise channels by recipient identity with zero ambiguous fallbacks.
-- [ ] Scenarios `02`, `03`, `04`, `05`, `06`, and `08` pass real, non-stubbed assertions with 100% protocol fidelity.
+- [ ] Scenarios `02`, `03`, `04`, `05`, `06`, and `08` pass real, non-stubbed assertions over real localhost TLS 1.3 gRPC.
+- [ ] `dotnet test Percolator.sln` passes 100%.
 
 
