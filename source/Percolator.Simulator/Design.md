@@ -266,16 +266,16 @@ flowchart TD
     3. Call `IAnonymousGroupRelayClient.CreateGroupAsync` (`Revision = 0`, encrypted `members` + `pendingMembers`).
     4. Persist `GroupChannel`, drain `DomainEvents`, and send `GroupInvitationMessage` (`GroupMasterKey`, `GroupPublicParams`, `Revision`, Relay info) over 1:1 to each invitee. **Zero SKDMs sent.**
   - `AcceptGroupInvitationAsync(AcceptGroupInvitationCommand command, CancellationToken ct)` (**Invitee Self-Promotion**, `session-flow.md` §7.2):
-    1. Load `PendingGroupInvitation` (contains `GroupMasterKey`, `GroupPublicParams`, Relay info) and mark accepted.
+    1. Load `PendingGroupInvitation` (contains `GroupMasterKey`, `ZkGroupPublicParams`, Relay info) without mutating its status yet.
     2. Call `IAnonymousGroupRelayClient.FetchGroupStateAsync` with invitee's `ZkPresentationBytes`.
     3. Call `IAnonymousGroupRelayClient.ApplyGroupChangeAsync` with `PromotePendingMemberAction` (works even if inviter is offline).
-    4. Persist local `GroupChannel` (reconciled from decrypted state with self `Active`), drain `DomainEvents`, and fan out server-signed `GroupChange` to `ActiveMembers`. **Zero proactive SKDM flood.**
+    4. **Only after Relay commit succeeds**: mark `PendingGroupInvitation` accepted, persist local `GroupChannel` (reconciled from decrypted state with self `Active`), drain `DomainEvents`, and fan out `SignedGroupChangeBytes` to `ActiveMembers`. **Zero proactive SKDM flood.**
   - `DeclineGroupInvitationAsync(DeclineGroupInvitationCommand command, CancellationToken ct)` (`session-flow.md` §7.3):
-    1. Mark `PendingGroupInvitation` declined; call `IAnonymousGroupRelayClient.ApplyGroupChangeAsync` with `DeletePendingMemberAction`.
-    2. Purge any `UnknownGroupMessageRecord`s for `ChannelId`.
+    1. Call `IAnonymousGroupRelayClient.ApplyGroupChangeAsync` with `DeletePendingMemberAction`.
+    2. **Only after Relay commit succeeds**: mark `PendingGroupInvitation` declined and purge any `UnknownGroupMessageRecord`s for `ChannelId`.
   - `EvictGroupMemberAsync(EvictGroupMemberCommand command, CancellationToken ct)` (`session-flow.md` §7.4):
-    1. Load `GroupChannel`, call `group.RemoveMember(...)`, call `IAnonymousGroupRelayClient.ApplyGroupChangeAsync` with `DeleteMemberAction`.
-    2. Persist `GroupChannel`, drain `DomainEvents` → call `IGroupKeyDistributionService.InvalidateSenderKeyAsync(...)` and fan out `GroupChange` to remaining `ActiveMembers`.
+    1. Load `GroupChannel`, validate `group.RemoveMember(...)` (including last-admin guard), and call `IAnonymousGroupRelayClient.ApplyGroupChangeAsync` with `DeleteMemberAction`.
+    2. **Only after Relay commit succeeds**: persist `GroupChannel`, drain `DomainEvents` → call `IGroupKeyDistributionService.InvalidateSenderKeyAsync(...)` and fan out `SignedGroupChangeBytes` to remaining `ActiveMembers`.
   - `ApplyInboundGroupChangeAsync(ApplyInboundGroupChangeCommand command, CancellationToken ct)`:
     - Verify relay signature, reconcile local `GroupChannel` (or fetch state if revision gap), and if a member was removed, call `InvalidateSenderKeyAsync`.
   - `ExpireStaleInvitationsAsync(CancellationToken ct)`:
@@ -321,11 +321,12 @@ flowchart TD
    - **`VaultSenderKeyDistributionEntity`** (new, table `vault_sender_key_distributions`) & **`SqliteSenderKeyDistributionRepository`** (new, implements `ISenderKeyDistributionRepository`):
      - Columns: `Guid ChannelId`, `Guid RecipientIdentityId`, `uint RecipientDeviceId`, `uint ChainId`, `DateTimeOffset DistributedAtUtc`.
      - Composite PK in `PercolatorDbContext`: `entity.HasKey(e => new { e.ChannelId, e.RecipientIdentityId, e.RecipientDeviceId });` + index `ix_vault_sender_key_dist_channel_chain` on `(ChannelId, ChainId)`.
+     - `MarkDistributedAsync` must perform an **upsert** (updating `ChainId` and `DistributedAtUtc` if the composite key already exists) to prevent PK violations on key rotation.
    - **Relay Group Ledger Persistence (`SqliteRelayLedgerRepository.cs` / `RelayGroupLedgerEntity`)**:
      - Remove `ActiveRoutingTokens` persistence; store `ConversationId` (`Guid`), `Epoch` (`uint`), `GroupPublicParams` (`byte[]`), and `EncryptedStateBlob` (`byte[]`).
 2. **Relay gRPC Contract & Endpoint (`anonymous_group.proto`, `AnonymousGroupRelayEndpoint.cs`)**:
    - Remove `initial_routing_tokens` / `new_routing_tokens` from `CreateGroupRequest` and `CommitRosterMutationRequest`.
-   - Keep RPC `CommitRosterMutation` (or alias `ApplyGroupChange`) supporting `AddPendingMember`, `PromotePendingMember`, `DeletePendingMember`, `DeleteMember`, and `ModifyTitle`, returning `CommitRosterMutationResponse` with `uint32 new_revision`, `bytes change_actions`, and `bytes server_signature`.
+   - Keep RPC `CommitRosterMutation` (or alias `ApplyGroupChange`) supporting `AddPendingMember`, `PromotePendingMember`, `DeletePendingMember`, `DeleteMember`, and `ModifyTitle`, checking `ExpectedRevision == CurrentEpoch` atomically and returning `EPOCH_CONFLICT` on mismatch or `CommitRosterMutationResponse` with `uint32 new_revision`, `bytes change_actions`, and `bytes server_signature` on success.
    - Update `DispatchGroupMessageRequest` to accept sender-provided `repeated bytes target_routing_tokens` (enqueued into each target mailbox and immediately discarded from memory).
 3. **`IAnonymousGroupRelayClient` & Background Worker**:
    - Implement `GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient` in `Percolator.Infrastructure/Transport/` and register in DI.
@@ -370,7 +371,7 @@ flowchart TD
 3. **Group Scenario Steps & Real Assertions (`ScenarioRunnerService.cs`)**:
    - Implement `DeclineGroupInviteStep` and `RenameGroupStep` via `IPersonaNodeFacade` (replacing silent `Task.Delay(100)` no-ops).
    - Implement `AssertGroupEpochAssertion`: poll each target persona's own local CQRS query / `IChannelRepository` and the relay's own `IExchangeNodeFacade` for matching `EpochNumber`; throw `ScenarioAssertionException` on mismatch or timeout.
-   - Implement `AssertMemberCannotDecryptAssertion`: verify via the target persona's own local message query service (after real wire delivery) that zero plaintext messages from the forbidden window exist in their timeline—covering (a) declining invitees vs. group ciphertext, (b) new joiners vs. pre-join ciphertext (Signal join secrecy), and (c) evicted members vs. post-eviction ciphertext (forward secrecy).
+   - Implement `AssertMemberCannotDecryptAssertion`: wait for active recipients to receive the message (or for the excluded peer's mailbox drain to complete), then verify via the target persona's own local message query service that zero plaintext messages from the forbidden window exist in their timeline—covering (a) declining invitees vs. group ciphertext, (b) new joiners vs. pre-join ciphertext (Signal join secrecy), and (c) evicted members vs. post-eviction ciphertext (forward secrecy).
 4. **Inviter Visibility (CQRS Read Model)**:
    - Surface per-member `MembershipState` (`Invited` / `Active` / `Declined` / `Expired`) in `PersonaConversationsTabView` via a dedicated `IGroupMemberQueryService` / `GetGroupMembersAsync(ChannelId)` read query (never bloating `IConversationListQueryService` / `ConversationSummaryReadModel` and never querying across personas).
 
