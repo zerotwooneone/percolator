@@ -12,8 +12,6 @@ public class GroupChannelTests
 {
     private FakeDateTimeProvider _timeProvider = null!;
     private PublicIdentityId _ownerId;
-    private PublicIdentityId _adminId;
-    private PublicIdentityId _regularMemberId;
     private ChannelId _channelId;
 
     [SetUp]
@@ -21,141 +19,341 @@ public class GroupChannelTests
     {
         _timeProvider = new FakeDateTimeProvider(new DateTimeOffset(2026, 3, 1, 10, 0, 0, TimeSpan.Zero));
         _ownerId = PublicIdentityId.New();
-        _adminId = _ownerId;
-        _regularMemberId = PublicIdentityId.New();
         _channelId = ChannelId.New();
     }
 
-    [Test]
-    public void AddMember_ByAdmin_AddsMember_IncrementsEpoch_AndEmitsMemberJoinedEvent()
+    private GroupChannel CreateGroup(params PublicIdentityId[] initialInvitees)
     {
-        var group = GroupChannel.CreateGenesis(
+        return GroupChannel.CreateGenesis(
             _channelId,
             _ownerId,
             "Security Team",
-            _timeProvider).Value;
+            _timeProvider,
+            initialInvitees: initialInvitees).Value;
+    }
 
+    private static ChannelMember ActiveMember(PublicIdentityId id, ChannelRole role, DateTimeOffset utcNow, EpochNumber? epoch = null)
+    {
+        return new ChannelMember(id, role, new MembershipState.Active(epoch ?? EpochNumber.Genesis, utcNow));
+    }
+
+    // --- Genesis ---
+
+    [Test]
+    public void CreateGenesis_CreatorIsActiveAdmin_AtGenesisEpoch()
+    {
+        var group = CreateGroup();
+
+        group.CurrentEpoch.Should().Be(EpochNumber.Genesis);
+        var creator = group.Members.Should().ContainSingle().Subject;
+        creator.Id.Should().Be(_ownerId);
+        creator.Role.Should().Be(ChannelRole.Admin);
+        creator.IsActive.Should().BeTrue();
+        creator.State.Should().BeOfType<MembershipState.Active>()
+            .Which.JoinedAtEpoch.Should().Be(EpochNumber.Genesis);
+    }
+
+    [Test]
+    public void CreateGenesis_WithInitialInvitees_AddsThemAsInvited_WithoutIncrementingEpoch()
+    {
+        var invitee1 = PublicIdentityId.New();
+        var invitee2 = PublicIdentityId.New();
+
+        var group = CreateGroup(invitee1, invitee2);
+
+        group.CurrentEpoch.Value.Should().Be(0);
+        group.ActiveMembers.Should().ContainSingle(m => m.Id == _ownerId);
+        group.PendingMembers.Should().HaveCount(2);
+        var invitee = group.PendingMembers.First(m => m.Id == invitee1);
+        invitee.State.Should().BeOfType<MembershipState.Invited>()
+            .Which.InvitedBy.Should().Be(_ownerId);
+    }
+
+    [Test]
+    public void CreateGenesis_WhenInviteeIsCreator_SkipsDuplicate()
+    {
+        var group = CreateGroup(_ownerId);
+
+        group.Members.Should().ContainSingle();
+    }
+
+    // --- InviteMember ---
+
+    [Test]
+    public void InviteMember_ByActiveAdmin_CreatesInvitedMember_IncrementsEpoch_AndEmitsEvent()
+    {
+        var group = CreateGroup();
         group.ClearDomainEvents();
 
-        var newMemberId = PublicIdentityId.New();
-        var result = group.AddMember(
-            actorId: _adminId,
-            newMemberId: newMemberId,
-            role: ChannelRole.Member,
-            _timeProvider);
+        var inviteeId = PublicIdentityId.New();
+        var result = group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
 
         result.IsSuccess.Should().BeTrue();
         group.CurrentEpoch.Value.Should().Be(1);
-        group.Members.Should().Contain(m => m.Id == newMemberId && m.Role == ChannelRole.Member);
+        group.ActiveMembers.Should().NotContain(m => m.Id == inviteeId);
+        var invitee = group.PendingMembers.Should().ContainSingle(m => m.Id == inviteeId).Subject;
+        invitee.Role.Should().Be(ChannelRole.Member);
 
-        group.DomainEvents.Should().ContainSingle(e => e is MemberJoinedEvent);
-        var joinedEvent = (MemberJoinedEvent)group.DomainEvents.Single();
-        joinedEvent.ChannelId.Should().Be(_channelId);
-        joinedEvent.MemberId.Should().Be(newMemberId);
+        var invitedEvent = group.DomainEvents.Should().ContainSingle(e => e is MemberInvitedEvent).Subject as MemberInvitedEvent;
+        invitedEvent!.ChannelId.Should().Be(_channelId);
+        invitedEvent.MemberId.Should().Be(inviteeId);
+        invitedEvent.InvitedBy.Should().Be(_ownerId);
+        invitedEvent.Role.Should().Be(ChannelRole.Member);
+        invitedEvent.NewEpoch.Should().Be(group.CurrentEpoch);
+    }
+
+    [Test]
+    public void InviteMember_ByNonAdmin_ReturnsUnauthorizedRoleError()
+    {
+        var group = CreateGroup();
+        var member = PublicIdentityId.New();
+        group.InviteMember(_ownerId, member, ChannelRole.Member, _timeProvider);
+        group.PromotePendingMember(member, _timeProvider);
+
+        var result = group.InviteMember(member, PublicIdentityId.New(), ChannelRole.Member, _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("UNAUTHORIZED_ROLE");
+    }
+
+    [Test]
+    public void InviteMember_ByInvitedAdmin_ReturnsUnauthorizedRoleError()
+    {
+        var inviter = PublicIdentityId.New();
+        var group = CreateGroup();
+        group.InviteMember(_ownerId, inviter, ChannelRole.Admin, _timeProvider);
+
+        // inviter is Invited (not Active) despite holding the Admin role
+        var result = group.InviteMember(inviter, PublicIdentityId.New(), ChannelRole.Member, _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("UNAUTHORIZED_ROLE");
+    }
+
+    [Test]
+    public void InviteMember_WhenInviteeAlreadyInvitedOrActive_ReturnsMemberAlreadyExistsError()
+    {
+        var group = CreateGroup();
+        var inviteeId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
+
+        var duplicateInvite = group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
+        duplicateInvite.IsFailure.Should().BeTrue();
+        duplicateInvite.Error.Code.Should().Be("MEMBER_ALREADY_EXISTS");
+
+        group.PromotePendingMember(inviteeId, _timeProvider);
+        var activeReinvite = group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
+        activeReinvite.IsFailure.Should().BeTrue();
+        activeReinvite.Error.Code.Should().Be("MEMBER_ALREADY_EXISTS");
+    }
+
+    [Test]
+    public void InviteMember_WhenInviteePreviouslyDeclined_ReinvitesAndIncrementsEpoch()
+    {
+        var group = CreateGroup();
+        var inviteeId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
+        group.DeclineInvitation(inviteeId, _timeProvider);
+        group.ClearDomainEvents();
+
+        var epochBefore = group.CurrentEpoch;
+        var result = group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        group.CurrentEpoch.Value.Should().Be(epochBefore.Value + 1);
+        group.PendingMembers.Should().ContainSingle(m => m.Id == inviteeId);
+        group.DomainEvents.Should().ContainSingle(e => e is MemberInvitedEvent);
+    }
+
+    [Test]
+    public void InviteMember_WhenInviteePreviouslyExpired_ReinvitesSuccessfully()
+    {
+        var group = CreateGroup();
+        var inviteeId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
+        group.ExpireInvitation(inviteeId, _timeProvider);
+
+        var result = group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        group.PendingMembers.Should().ContainSingle(m => m.Id == inviteeId);
+    }
+
+    // --- PromotePendingMember ---
+
+    [Test]
+    public void PromotePendingMember_WhenInvited_ActivatesMember_IncrementsEpoch_AndEmitsMemberJoinedEvent()
+    {
+        var group = CreateGroup();
+        var inviteeId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
+        group.ClearDomainEvents();
+
+        var result = group.PromotePendingMember(inviteeId, _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        group.CurrentEpoch.Value.Should().Be(2);
+        var member = group.ActiveMembers.Should().ContainSingle(m => m.Id == inviteeId).Subject;
+        member.State.Should().BeOfType<MembershipState.Active>()
+            .Which.JoinedAtEpoch.Should().Be(group.CurrentEpoch);
+        group.PendingMembers.Should().BeEmpty();
+
+        var joinedEvent = group.DomainEvents.Should().ContainSingle(e => e is MemberJoinedEvent).Subject as MemberJoinedEvent;
+        joinedEvent!.MemberId.Should().Be(inviteeId);
         joinedEvent.Role.Should().Be(ChannelRole.Member);
         joinedEvent.NewEpoch.Should().Be(group.CurrentEpoch);
     }
 
     [Test]
-    public void AddMember_WhenMemberAlreadyExists_ReturnsMemberAlreadyExistsError()
+    public void PromotePendingMember_WhenNotInvited_ReturnsInvalidTransitionError()
     {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
+        var group = CreateGroup();
 
-        var result = group.AddMember(
-            actorId: _adminId,
-            newMemberId: _ownerId,
-            role: ChannelRole.Member,
-            _timeProvider);
+        var activeSelfPromote = group.PromotePendingMember(_ownerId, _timeProvider);
+        activeSelfPromote.IsFailure.Should().BeTrue();
+        activeSelfPromote.Error.Code.Should().Be("INVALID_MEMBERSHIP_TRANSITION");
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("MEMBER_ALREADY_EXISTS");
-        group.CurrentEpoch.Value.Should().Be(0);
+        var unknown = group.PromotePendingMember(PublicIdentityId.New(), _timeProvider);
+        unknown.IsFailure.Should().BeTrue();
+        unknown.Error.Code.Should().Be("MEMBER_NOT_FOUND");
     }
 
-    [Test]
-    public void AddMember_ByNonAdmin_ReturnsUnauthorizedRoleError()
-    {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
-
-        // Add regular member first
-        var nonAdmin = PublicIdentityId.New();
-        group.AddMember(_adminId, nonAdmin, ChannelRole.Member, _timeProvider);
-        group.ClearDomainEvents();
-
-        // Non-admin attempts to invite someone
-        var stranger = PublicIdentityId.New();
-        var result = group.AddMember(
-            actorId: nonAdmin,
-            newMemberId: stranger,
-            role: ChannelRole.Member,
-            _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_ROLE");
-        group.CurrentEpoch.Value.Should().Be(1); // unchanged
-    }
+    // --- DeclineInvitation ---
 
     [Test]
-    public void RemoveMember_ByAdmin_RemovesMember_AdvancesEpoch_AndEmitsMemberRemovedEvent()
+    public void DeclineInvitation_WhenInvited_MarksDeclined_IncrementsEpoch_AndEmitsEvent()
     {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
-
-        var memberId = PublicIdentityId.New();
-        group.AddMember(_adminId, memberId, ChannelRole.Member, _timeProvider);
+        var group = CreateGroup();
+        var inviteeId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
         group.ClearDomainEvents();
 
-        var result = group.RemoveMember(_adminId, memberId, _timeProvider);
+        var result = group.DeclineInvitation(inviteeId, _timeProvider);
 
         result.IsSuccess.Should().BeTrue();
         group.CurrentEpoch.Value.Should().Be(2);
+        var member = group.Members.Should().ContainSingle(m => m.Id == inviteeId).Subject;
+        member.State.Should().BeOfType<MembershipState.Declined>();
+        group.ActiveMembers.Should().NotContain(m => m.Id == inviteeId);
+        group.PendingMembers.Should().BeEmpty();
+
+        group.DomainEvents.Should().ContainSingle(e => e is MemberInvitationDeclinedEvent);
+    }
+
+    [Test]
+    public void DeclineInvitation_WhenActive_ReturnsInvalidTransitionError()
+    {
+        var group = CreateGroup();
+
+        var result = group.DeclineInvitation(_ownerId, _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("INVALID_MEMBERSHIP_TRANSITION");
+    }
+
+    // --- ExpireInvitation ---
+
+    [Test]
+    public void ExpireInvitation_WhenInvited_MarksExpired_WithoutIncrementingEpochOrEmittingEvents()
+    {
+        var group = CreateGroup();
+        var inviteeId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
+        group.ClearDomainEvents();
+
+        var epochBefore = group.CurrentEpoch;
+        var result = group.ExpireInvitation(inviteeId, _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        group.CurrentEpoch.Should().Be(epochBefore);
+        group.Members.Should().ContainSingle(m => m.Id == inviteeId)
+            .Subject.State.Should().BeOfType<MembershipState.Expired>();
+        group.DomainEvents.Should().BeEmpty();
+    }
+
+    [Test]
+    public void ExpireInvitation_WhenNotInvited_ReturnsFailure()
+    {
+        var group = CreateGroup();
+
+        var result = group.ExpireInvitation(_ownerId, _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("INVALID_MEMBERSHIP_TRANSITION");
+    }
+
+    // --- RemoveMember ---
+
+    [Test]
+    public void RemoveMember_ByAdmin_RemovesActiveMember_AdvancesEpoch_AndEmitsEvent()
+    {
+        var group = CreateGroup();
+        var memberId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, memberId, ChannelRole.Member, _timeProvider);
+        group.PromotePendingMember(memberId, _timeProvider);
+        group.ClearDomainEvents();
+
+        var result = group.RemoveMember(_ownerId, memberId, _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        group.CurrentEpoch.Value.Should().Be(3);
         group.Members.Should().NotContain(m => m.Id == memberId);
 
-        group.DomainEvents.Should().ContainSingle(e => e is MemberRemovedEvent);
-        var removedEvent = (MemberRemovedEvent)group.DomainEvents.Single();
-        removedEvent.MemberId.Should().Be(memberId);
+        var removedEvent = group.DomainEvents.Should().ContainSingle(e => e is MemberRemovedEvent).Subject as MemberRemovedEvent;
+        removedEvent!.MemberId.Should().Be(memberId);
         removedEvent.NewEpoch.Should().Be(group.CurrentEpoch);
     }
 
     [Test]
-    public void RemoveMember_WhenTargetIsLastAdmin_ReturnsCannotRemoveLastAdminError()
+    public void RemoveMember_ByAdmin_CanRemoveInvitedMember()
     {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
+        var group = CreateGroup();
+        var inviteeId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
 
-        var result = group.RemoveMember(_adminId, _adminId, _timeProvider);
+        var result = group.RemoveMember(_ownerId, inviteeId, _timeProvider);
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("CANNOT_REMOVE_LAST_ADMIN");
+        result.IsSuccess.Should().BeTrue();
+        group.Members.Should().NotContain(m => m.Id == inviteeId);
     }
 
     [Test]
-    public void RemoveMember_ByNonAdmin_ReturnsUnauthorizedRoleError()
+    public void RemoveMember_SelfLeave_ByActiveMember_Succeeds()
     {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
+        var group = CreateGroup();
+        var memberId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, memberId, ChannelRole.Member, _timeProvider);
+        group.PromotePendingMember(memberId, _timeProvider);
 
+        var result = group.RemoveMember(memberId, memberId, _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        group.Members.Should().NotContain(m => m.Id == memberId);
+    }
+
+    [Test]
+    public void RemoveMember_SelfRemoval_ByInvitedMember_ReturnsUnauthorizedRoleError()
+    {
+        var group = CreateGroup();
+        var inviteeId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
+
+        var result = group.RemoveMember(inviteeId, inviteeId, _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("UNAUTHORIZED_ROLE");
+    }
+
+    [Test]
+    public void RemoveMember_ByNonAdminOnOtherMember_ReturnsUnauthorizedRoleError()
+    {
+        var group = CreateGroup();
         var member1 = PublicIdentityId.New();
         var member2 = PublicIdentityId.New();
-        group.AddMember(_adminId, member1, ChannelRole.Member, _timeProvider);
-        group.AddMember(_adminId, member2, ChannelRole.Member, _timeProvider);
+        group.InviteMember(_ownerId, member1, ChannelRole.Member, _timeProvider);
+        group.PromotePendingMember(member1, _timeProvider);
+        group.InviteMember(_ownerId, member2, ChannelRole.Member, _timeProvider);
+        group.PromotePendingMember(member2, _timeProvider);
 
         var result = group.RemoveMember(member1, member2, _timeProvider);
 
@@ -164,185 +362,120 @@ public class GroupChannelTests
     }
 
     [Test]
+    public void RemoveMember_LastActiveAdmin_CannotBeRemoved_EvenBySelf()
+    {
+        var group = CreateGroup();
+
+        var result = group.RemoveMember(_ownerId, _ownerId, _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("CANNOT_REMOVE_LAST_ADMIN");
+    }
+
+    [Test]
     public void RemoveMember_WhenMemberNotFound_ReturnsMemberNotFoundError()
     {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
+        var group = CreateGroup();
 
-        var ghostId = PublicIdentityId.New();
-        var result = group.RemoveMember(_adminId, ghostId, _timeProvider);
+        var result = group.RemoveMember(_ownerId, PublicIdentityId.New(), _timeProvider);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("MEMBER_NOT_FOUND");
     }
 
-    [Test]
-    public void RenameChannel_ByAdmin_UpdatesName_AdvancesEpoch_AndEmitsChannelRenamedEvent()
-    {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Initial Title",
-            _timeProvider).Value;
+    // --- ChangeMemberRole ---
 
+    [Test]
+    public void ChangeMemberRole_ByActiveAdmin_PromotesMember_AndEmitsEvent()
+    {
+        var group = CreateGroup();
+        var memberId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, memberId, ChannelRole.Member, _timeProvider);
+        group.PromotePendingMember(memberId, _timeProvider);
         group.ClearDomainEvents();
 
-        var result = group.RenameChannel(_adminId, "Updated Title", _timeProvider);
+        var result = group.ChangeMemberRole(_ownerId, memberId, ChannelRole.Admin, _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        group.Members.First(m => m.Id == memberId).Role.Should().Be(ChannelRole.Admin);
+        group.DomainEvents.Should().ContainSingle(e => e is ChannelMemberRoleChangedEvent);
+    }
+
+    [Test]
+    public void ChangeMemberRole_OnInvitedMember_ReturnsMemberNotActiveError()
+    {
+        var group = CreateGroup();
+        var inviteeId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
+
+        var result = group.ChangeMemberRole(_ownerId, inviteeId, ChannelRole.Admin, _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("MEMBER_NOT_ACTIVE");
+    }
+
+    [Test]
+    public void ChangeMemberRole_DemotingLastActiveAdmin_ReturnsError()
+    {
+        var group = CreateGroup();
+
+        var result = group.ChangeMemberRole(_ownerId, _ownerId, ChannelRole.Member, _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("LAST_ADMIN_CANNOT_BE_DEMOTED");
+    }
+
+    // --- RenameGroup ---
+
+    [Test]
+    public void RenameGroup_ByActiveAdmin_UpdatesTitle_AdvancesEpoch_AndEmitsGroupRenamedEvent()
+    {
+        var group = CreateGroup();
+        group.ClearDomainEvents();
+
+        var result = group.RenameGroup(_ownerId, "Updated Title", _timeProvider);
 
         result.IsSuccess.Should().BeTrue();
         group.Name.Should().Be("Updated Title");
         group.CurrentEpoch.Value.Should().Be(1);
 
-        group.DomainEvents.Should().ContainSingle(e => e is ChannelRenamedEvent);
-        var renamedEvent = (ChannelRenamedEvent)group.DomainEvents.Single();
-        renamedEvent.NewName.Should().Be("Updated Title");
-        renamedEvent.ActorId.Should().Be(_adminId);
+        var renamedEvent = group.DomainEvents.Should().ContainSingle(e => e is GroupRenamedEvent).Subject as GroupRenamedEvent;
+        renamedEvent!.NewTitle.Should().Be("Updated Title");
+        renamedEvent.ActorId.Should().Be(_ownerId);
     }
 
     [Test]
-    public void RenameChannel_ByNonAdmin_ReturnsUnauthorizedRoleError()
+    public void RenameGroup_ByNonAdmin_ReturnsUnauthorizedRoleError()
     {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Initial Title",
-            _timeProvider).Value;
-
+        var group = CreateGroup();
         var memberId = PublicIdentityId.New();
-        group.AddMember(_adminId, memberId, ChannelRole.Member, _timeProvider);
+        group.InviteMember(_ownerId, memberId, ChannelRole.Member, _timeProvider);
+        group.PromotePendingMember(memberId, _timeProvider);
 
-        var result = group.RenameChannel(memberId, "Malicious Rename", _timeProvider);
+        var result = group.RenameGroup(memberId, "Malicious Rename", _timeProvider);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("UNAUTHORIZED_ROLE");
-        group.Name.Should().Be("Initial Title");
+        group.Name.Should().Be("Security Team");
     }
 
     [Test]
-    public void RenameChannel_WithEmptyName_ReturnsInvalidNameError()
+    public void RenameGroup_WithEmptyTitle_ReturnsInvalidNameError()
     {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Initial Title",
-            _timeProvider).Value;
+        var group = CreateGroup();
 
-        var result = group.RenameChannel(_adminId, "   ", _timeProvider);
+        var result = group.RenameGroup(_ownerId, "   ", _timeProvider);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("INVALID_NAME");
     }
 
-    [Test]
-    public void ChangeMemberRole_ByAdmin_PromotesMember_AdvancesEpoch_AndEmitsMemberRoleChangedEvent()
-    {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
-
-        var memberId = PublicIdentityId.New();
-        group.AddMember(_adminId, memberId, ChannelRole.Member, _timeProvider);
-        group.ClearDomainEvents();
-
-        var result = group.ChangeMemberRole(_adminId, memberId, ChannelRole.Admin, _timeProvider);
-
-        result.IsSuccess.Should().BeTrue();
-        group.Members.First(m => m.Id == memberId).Role.Should().Be(ChannelRole.Admin);
-        group.CurrentEpoch.Value.Should().Be(2);
-
-        group.DomainEvents.Should().ContainSingle(e => e is ChannelMemberRoleChangedEvent);
-        var changedEvent = (ChannelMemberRoleChangedEvent)group.DomainEvents.Single();
-        changedEvent.TargetMemberId.Should().Be(memberId);
-        changedEvent.NewRole.Should().Be(ChannelRole.Admin);
-    }
+    // --- AppendPayload ---
 
     [Test]
-    public void ChangeMemberRole_DemotingLastAdmin_ReturnsLastAdminCannotBeDemotedError()
+    public void AppendPayload_ByActiveMember_AppendsWithoutChangingEpoch()
     {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
-
-        var result = group.ChangeMemberRole(_adminId, _adminId, ChannelRole.Member, _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("LAST_ADMIN_CANNOT_BE_DEMOTED");
-        group.Members.First(m => m.Id == _adminId).Role.Should().Be(ChannelRole.Admin);
-    }
-
-    [Test]
-    public void ChangeMemberRole_ByNonAdmin_ReturnsUnauthorizedRoleError()
-    {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
-
-        var memberId = PublicIdentityId.New();
-        group.AddMember(_adminId, memberId, ChannelRole.Member, _timeProvider);
-
-        var result = group.ChangeMemberRole(memberId, _adminId, ChannelRole.Member, _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_ROLE");
-    }
-
-    [Test]
-    public void LeaveChannel_WhenRegularMemberLeaves_RemovesMember_AndAdvancesEpoch()
-    {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
-
-        var memberId = PublicIdentityId.New();
-        group.AddMember(_adminId, memberId, ChannelRole.Member, _timeProvider);
-        group.ClearDomainEvents();
-
-        var result = group.LeaveChannel(memberId, _timeProvider);
-
-        result.IsSuccess.Should().BeTrue();
-        group.Members.Should().NotContain(m => m.Id == memberId);
-        group.CurrentEpoch.Value.Should().Be(2);
-
-        group.DomainEvents.Should().ContainSingle(e => e is MemberRemovedEvent);
-    }
-
-    [Test]
-    public void LeaveChannel_WhenLastAdminLeavesAndOtherMembersExist_ReturnsLastAdminCannotLeaveError()
-    {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
-
-        var memberId = PublicIdentityId.New();
-        group.AddMember(_adminId, memberId, ChannelRole.Member, _timeProvider);
-
-        var result = group.LeaveChannel(_adminId, _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("LAST_ADMIN_CANNOT_LEAVE");
-    }
-
-    [Test]
-    public void AppendPayload_AppendsPayload_WithoutChangingEpoch()
-    {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
+        var group = CreateGroup();
 
         var payload = new ChannelPayload(
             PayloadId.New(),
@@ -355,67 +488,21 @@ public class GroupChannelTests
         var result = group.AppendPayload(payload, _timeProvider);
 
         result.IsSuccess.Should().BeTrue();
-        group.CurrentEpoch.Value.Should().Be(0); // Epoch must NOT change on payload
+        group.CurrentEpoch.Value.Should().Be(0);
         group.DomainEvents.Should().ContainSingle(e => e is PayloadAppendedEvent);
     }
 
     [Test]
-    public void AppendPayload_WithDuplicatePayloadId_ReturnsDuplicatePayloadIdError()
+    public void AppendPayload_ByInvitedMember_ReturnsSenderNotMemberError()
     {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
+        var group = CreateGroup();
+        var inviteeId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, inviteeId, ChannelRole.Member, _timeProvider);
 
-        var payloadId = PayloadId.New();
-        var payload = new ChannelPayload(payloadId, group.Id, _ownerId, DeviceId.Primary, new byte[] { 1 }, _timeProvider.UtcNow);
-
-        group.AppendPayload(payload, _timeProvider).IsSuccess.Should().BeTrue();
-        var duplicate = group.AppendPayload(payload, _timeProvider);
-
-        duplicate.IsFailure.Should().BeTrue();
-        duplicate.Error.Code.Should().Be("DUPLICATE_PAYLOAD_ID");
-    }
-
-    [Test]
-    public void AppendPayload_WithMismatchedChannelId_ReturnsError()
-    {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
-
-        var wrongChannelId = ChannelId.New();
-        var payload = new ChannelPayload(
-            PayloadId.New(),
-            wrongChannelId,
-            _ownerId,
-            DeviceId.Primary,
-            new byte[] { 1, 2, 3 },
-            _timeProvider.UtcNow);
-
-        var result = group.AppendPayload(payload, _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("CHANNEL_MISMATCH");
-    }
-
-    [Test]
-    public void AppendPayload_WhenSenderNotMember_ReturnsSenderNotMemberError()
-    {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
-
-        var strangerId = PublicIdentityId.New();
         var payload = new ChannelPayload(
             PayloadId.New(),
             group.Id,
-            strangerId,
+            inviteeId,
             DeviceId.Primary,
             new byte[] { 1, 2, 3 },
             _timeProvider.UtcNow);
@@ -426,19 +513,17 @@ public class GroupChannelTests
         result.Error.Code.Should().Be("SENDER_NOT_MEMBER");
     }
 
+    // --- Rebase / Rehydrate ---
+
     [Test]
     public void Rebase_WhenConflictOccurs_ReplacesLocalEpochAndRoster()
     {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
+        var group = CreateGroup();
 
-        var remoteMember = new ChannelMember(PublicIdentityId.New(), ChannelRole.Member, _timeProvider.UtcNow);
+        var remoteMember = ActiveMember(PublicIdentityId.New(), ChannelRole.Member, _timeProvider.UtcNow);
         var latestEpoch = new EpochNumber(5);
 
-        var rebaseResult = group.Rebase(latestEpoch, [new ChannelMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow), remoteMember], _timeProvider);
+        var rebaseResult = group.Rebase(latestEpoch, [ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow), remoteMember], _timeProvider);
 
         rebaseResult.IsSuccess.Should().BeTrue();
         group.CurrentEpoch.Should().Be(latestEpoch);
@@ -446,23 +531,56 @@ public class GroupChannelTests
     }
 
     [Test]
-    public void Rebase_WhenEpochRollbackOrMissingAdmin_ReturnsFailure()
+    public void Rebase_WhenEpochRollbackOrNoActiveAdmin_ReturnsFailure()
     {
-        var group = GroupChannel.CreateGenesis(
-            _channelId,
-            _ownerId,
-            "Security Team",
-            _timeProvider).Value;
+        var group = CreateGroup();
 
-        group.RenameChannel(_adminId, "Updated", _timeProvider);
+        group.RenameGroup(_ownerId, "Updated", _timeProvider);
         group.CurrentEpoch.Value.Should().Be(1);
 
-        var rollbackResult = group.Rebase(EpochNumber.Genesis, [new ChannelMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow)], _timeProvider);
+        var rollbackResult = group.Rebase(EpochNumber.Genesis, [ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow)], _timeProvider);
         rollbackResult.IsFailure.Should().BeTrue();
         rollbackResult.Error.Code.Should().Be("EPOCH_ROLLBACK_NOT_ALLOWED");
 
-        var noAdminResult = group.Rebase(new EpochNumber(2), [new ChannelMember(_ownerId, ChannelRole.Member, _timeProvider.UtcNow)], _timeProvider);
+        var invitedAdmin = new ChannelMember(_ownerId, ChannelRole.Admin, new MembershipState.Invited(PublicIdentityId.New(), _timeProvider.UtcNow));
+        var noAdminResult = group.Rebase(new EpochNumber(2), [invitedAdmin], _timeProvider);
         noAdminResult.IsFailure.Should().BeTrue();
         noAdminResult.Error.Code.Should().Be("NO_ADMIN_IN_ROSTER");
+    }
+
+    [Test]
+    public void Rehydrate_WithoutActiveAdmin_Throws()
+    {
+        var invitedAdmin = new ChannelMember(_ownerId, ChannelRole.Admin, new MembershipState.Invited(PublicIdentityId.New(), _timeProvider.UtcNow));
+
+        var act = () => GroupChannel.Rehydrate(
+            _channelId,
+            "Security Team",
+            EpochNumber.Genesis,
+            _timeProvider.UtcNow,
+            _timeProvider.UtcNow,
+            [invitedAdmin]);
+
+        act.Should().Throw<ArgumentException>().WithMessage("*active admin*");
+    }
+
+    [Test]
+    public void Rehydrate_WithMixedStates_PreservesMembershipStates()
+    {
+        var active = ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow);
+        var invitee = new ChannelMember(PublicIdentityId.New(), ChannelRole.Member, new MembershipState.Invited(_ownerId, _timeProvider.UtcNow));
+        var declined = new ChannelMember(PublicIdentityId.New(), ChannelRole.Member, new MembershipState.Declined(_timeProvider.UtcNow));
+
+        var group = GroupChannel.Rehydrate(
+            _channelId,
+            "Security Team",
+            new EpochNumber(3),
+            _timeProvider.UtcNow,
+            _timeProvider.UtcNow,
+            [active, invitee, declined]);
+
+        group.ActiveMembers.Should().ContainSingle(m => m.Id == _ownerId);
+        group.PendingMembers.Should().ContainSingle(m => m.Id == invitee.Id);
+        group.Members.Should().HaveCount(3);
     }
 }

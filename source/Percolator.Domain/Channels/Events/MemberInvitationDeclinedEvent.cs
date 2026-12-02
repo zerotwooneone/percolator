@@ -1,14 +1,12 @@
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
-using Percolator.Domain.Identities.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Domain.Channels.Events;
 
-public sealed record ChannelRenamedEvent(
+public sealed record MemberInvitationDeclinedEvent(
     ChannelId ChannelId,
-    PublicIdentityId ActorId,
-    string NewName,
+    PublicIdentityId MemberId,
     EpochNumber NewEpoch,
     DateTimeOffset OccurredOnUtc) : IDomainEvent
 {

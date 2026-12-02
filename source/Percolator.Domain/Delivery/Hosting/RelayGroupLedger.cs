@@ -4,17 +4,22 @@ using System.ComponentModel;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Events;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
-using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Domain.Delivery.Hosting;
 
+/// <summary>
+/// Blind relay-side ledger for a group channel, aligned with Signal's Private Group System.
+/// The relay persists only the opaque encrypted roster blob, the current epoch, and the group
+/// public parameters. No routing tokens are stored: fan-out targets are provided transiently
+/// by the sender per dispatch (session-flow §8.3). Roster mutations are authorized through
+/// the <see cref="IZkGroupVerifier"/> port against the current encrypted roster.
+/// </summary>
 public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
 {
-    public const int MaxGroupMembers = 1000;
     public const int MaxTrackedDispatches = 1024;
 
     public override ChannelId Id => ChannelId;
@@ -25,9 +30,6 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
     public ZkGroupPublicParams PublicParams { get; }
     public DateTimeOffset LastUpdatedUtc { get; private set; }
 
-    private readonly HashSet<BlindedRoutingToken> _activeRoutingTokens = [];
-    public IReadOnlySet<BlindedRoutingToken> ActiveRoutingTokens => _activeRoutingTokens;
-
     private readonly HashSet<Guid> _recentDispatchDigests = [];
     private readonly Queue<Guid> _recentDispatchOrder = new();
 
@@ -36,7 +38,6 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         PublicIdentityId relayIdentityId,
         EpochNumber initialEpoch,
         EncryptedEntriesBlob initialBlob,
-        IEnumerable<BlindedRoutingToken> initialTokens,
         ZkGroupPublicParams publicParams,
         DateTimeOffset createdAtUtc)
     {
@@ -46,11 +47,6 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         EncryptedRosterBlob = initialBlob;
         PublicParams = publicParams;
         LastUpdatedUtc = createdAtUtc;
-
-        foreach (var token in initialTokens)
-        {
-            _activeRoutingTokens.Add(token);
-        }
     }
 
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -59,14 +55,12 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         PublicIdentityId relayIdentityId,
         EpochNumber epoch,
         EncryptedEntriesBlob rosterBlob,
-        IEnumerable<BlindedRoutingToken> activeTokens,
         ZkGroupPublicParams publicParams,
         DateTimeOffset lastUpdatedUtc)
     {
         if (!channelId.IsValid) throw new ArgumentException("ChannelId cannot be empty.", nameof(channelId));
         if (!relayIdentityId.IsValid) throw new ArgumentException("RelayIdentityId cannot be empty.", nameof(relayIdentityId));
         ArgumentNullException.ThrowIfNull(rosterBlob);
-        ArgumentNullException.ThrowIfNull(activeTokens);
         ArgumentNullException.ThrowIfNull(publicParams);
 
         if (rosterBlob.Length == 0)
@@ -74,20 +68,13 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             throw new ArgumentException("Encrypted roster blob cannot be empty.", nameof(rosterBlob));
         }
 
-        var tokenList = activeTokens as IList<BlindedRoutingToken> ?? activeTokens.ToList();
-        if (tokenList.Count == 0 || tokenList.Count > MaxGroupMembers)
-        {
-            throw new ArgumentException($"Active routing token count must be between 1 and {MaxGroupMembers}.", nameof(activeTokens));
-        }
-
-        return new RelayGroupLedger(channelId, relayIdentityId, epoch, rosterBlob, tokenList, publicParams, lastUpdatedUtc);
+        return new RelayGroupLedger(channelId, relayIdentityId, epoch, rosterBlob, publicParams, lastUpdatedUtc);
     }
 
     public static DomainResult<RelayGroupLedger> CreateGenesis(
         ChannelId channelId,
         PublicIdentityId relayIdentityId,
         EncryptedEntriesBlob genesisBlob,
-        IReadOnlySet<BlindedRoutingToken> initialTokens,
         ZkGroupPublicParams publicParams,
         IDateTimeProvider timeProvider)
     {
@@ -96,14 +83,14 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             return DomainResult<RelayGroupLedger>.Failure(new DomainError("INVALID_CHANNEL_ID", "ChannelId cannot be empty."));
         }
 
-        if (initialTokens == null || initialTokens.Count == 0)
+        if (genesisBlob == null || genesisBlob.Length == 0)
         {
-            return DomainResult<RelayGroupLedger>.Failure(new DomainError("EMPTY_ROSTER", "Group genesis must contain at least one member routing token."));
+            return DomainResult<RelayGroupLedger>.Failure(new DomainError("EMPTY_ROSTER", "Group genesis roster blob cannot be empty."));
         }
 
-        if (initialTokens.Count > MaxGroupMembers)
+        if (publicParams == null || publicParams.Length == 0)
         {
-            return DomainResult<RelayGroupLedger>.Failure(new DomainError("MAX_GROUP_CAPACITY_EXCEEDED", $"Group size cannot exceed {MaxGroupMembers} members."));
+            return DomainResult<RelayGroupLedger>.Failure(new DomainError("INVALID_PUBLIC_PARAMS", "Group public parameters cannot be empty."));
         }
 
         var ledger = new RelayGroupLedger(
@@ -111,50 +98,52 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             relayIdentityId,
             EpochNumber.Genesis,
             genesisBlob,
-            initialTokens,
             publicParams,
             timeProvider.UtcNow);
 
         return DomainResult<RelayGroupLedger>.Success(ledger);
     }
 
+    /// <summary>
+    /// Atomically commits a roster mutation after verifying the presenter's zero-knowledge proof
+    /// against the current encrypted roster. The mutation kind determines the required proof class:
+    /// active-admin proofs for AddPending/DeleteMember/ModifyTitle, pending-member self-proofs
+    /// for PromotePending/DeletePending.
+    /// </summary>
     public DomainResult CommitMutation(
         EpochNumber baseEpoch,
-        EncryptedEntriesBlob newBlob,
-        IReadOnlySet<BlindedRoutingToken> newTokens,
-        ZkPresentationBytes proof,
-        IZkProofEngine proofEngine,
+        GroupLedgerMutationKind mutationKind,
+        EncryptedEntriesBlob newRosterBlob,
+        ZkPresentationBytes presentation,
+        IZkGroupVerifier zkVerifier,
         IDateTimeProvider timeProvider)
     {
+        ArgumentNullException.ThrowIfNull(zkVerifier);
+
         if (baseEpoch != CurrentEpoch)
         {
             return DomainResult.Failure(new DomainError("EPOCH_CONFLICT", $"Base epoch {baseEpoch.Value} does not match ledger current epoch {CurrentEpoch.Value}. Rebase required."));
         }
 
-        if (newTokens == null || newTokens.Count == 0)
+        if (newRosterBlob == null || newRosterBlob.Length == 0)
         {
-            return DomainResult.Failure(new DomainError("EMPTY_ROSTER", "Group mutation must leave at least one active member routing token."));
+            return DomainResult.Failure(new DomainError("EMPTY_ROSTER", "Group mutation roster blob cannot be empty."));
         }
 
-        if (newTokens.Count > MaxGroupMembers)
+        if (presentation == null)
         {
-            return DomainResult.Failure(new DomainError("MAX_GROUP_CAPACITY_EXCEEDED", $"Group size cannot exceed {MaxGroupMembers} members."));
+            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation proof cannot be null."));
         }
 
         Span<byte> transcriptChallenge = stackalloc byte[32];
-        ComputeMutationChallenge(newBlob, newTokens, transcriptChallenge);
+        ComputeMutationChallenge(newRosterBlob, mutationKind, transcriptChallenge);
 
-        if (!proofEngine.VerifyGroupPresentation(CurrentEpoch.Value, proof, transcriptChallenge, PublicParams))
+        if (!zkVerifier.VerifyMutationPresentation(CurrentEpoch, presentation, transcriptChallenge, PublicParams, EncryptedRosterBlob, mutationKind))
         {
             return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK membership presentation proof is invalid for this mutation."));
         }
 
-        EncryptedRosterBlob = newBlob;
-        _activeRoutingTokens.Clear();
-        foreach (var token in newTokens)
-        {
-            _activeRoutingTokens.Add(token);
-        }
+        EncryptedRosterBlob = newRosterBlob;
 
         _recentDispatchDigests.Clear();
         _recentDispatchOrder.Clear();
@@ -170,7 +159,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
     public DomainResult VerifyDispatch(
         ZkPresentationBytes proof,
         ReadOnlySpan<byte> envelopeCiphertext,
-        IZkProofEngine proofEngine)
+        IZkGroupVerifier zkVerifier)
     {
         if (proof == null)
         {
@@ -193,7 +182,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
                 "Duplicate group dispatch envelope and ZK proof detected."));
         }
 
-        if (!proofEngine.VerifyGroupPresentation(CurrentEpoch.Value, proof, challengeHash, PublicParams))
+        if (!zkVerifier.VerifyMemberPresentation(CurrentEpoch, proof, challengeHash, PublicParams))
         {
             return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK membership presentation proof is invalid for group message dispatch."));
         }
@@ -202,12 +191,9 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         return DomainResult.Success();
     }
 
-    public DomainResult VerifyReadPresentation(ZkPresentationBytes proof, IZkProofEngine proofEngine)
+    public DomainResult VerifyReadPresentation(ZkPresentationBytes proof, IZkGroupVerifier zkVerifier)
     {
-        if (proofEngine == null)
-        {
-            return DomainResult.Failure(new DomainError("INVALID_PROOF_ENGINE", "ZK proof engine cannot be null."));
-        }
+        ArgumentNullException.ThrowIfNull(zkVerifier);
         if (proof == null)
         {
             return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation proof cannot be null."));
@@ -215,7 +201,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
 
         Span<byte> challenge = stackalloc byte[32];
         ComputeReadChallenge(ChannelId, CurrentEpoch, challenge);
-        if (!proofEngine.VerifyGroupPresentation(CurrentEpoch.Value, proof, challenge, PublicParams))
+        if (!zkVerifier.VerifyMemberPresentation(CurrentEpoch, proof, challenge, PublicParams))
         {
             return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK membership presentation proof is invalid for group state read."));
         }
@@ -242,20 +228,13 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
     }
 
     public static void ComputeMutationChallenge(
-        EncryptedEntriesBlob newBlob,
-        IReadOnlySet<BlindedRoutingToken> newTokens,
+        EncryptedEntriesBlob newRosterBlob,
+        GroupLedgerMutationKind mutationKind,
         Span<byte> destination)
     {
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        sha.AppendData(newBlob.Span);
-
-        Span<byte> guidBytes = stackalloc byte[16];
-        foreach (var token in newTokens.OrderBy(t => t.Value))
-        {
-            token.TryWriteBytes(guidBytes);
-            sha.AppendData(guidBytes);
-        }
-
+        sha.AppendData(newRosterBlob.Span);
+        sha.AppendData([(byte)mutationKind]);
         sha.GetHashAndReset(destination);
     }
 

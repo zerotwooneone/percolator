@@ -8,6 +8,13 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Domain.Channels.Model;
 
+/// <summary>
+/// Group channel aggregate aligned with Signal's Private Group System (Groups V2).
+/// Members pass through an explicit <see cref="MembershipState"/> lifecycle:
+/// admins invite (<c>Invited</c>), invitees self-promote (<c>Active</c>) or self-decline (<c>Declined</c>),
+/// and stale invitations are expired locally. Every post-genesis structural mutation increments
+/// <see cref="CurrentEpoch"/> 1:1 with the relay ledger revision.
+/// </summary>
 public sealed class GroupChannel : AggregateRoot<ChannelId>
 {
     public const int MaxRetainedPayloads = 1000;
@@ -23,6 +30,9 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
     private readonly List<ChannelMember> _members = [];
     private readonly Dictionary<PublicIdentityId, ChannelMember> _membersById = [];
     public IReadOnlyCollection<ChannelMember> Members => _members.AsReadOnly();
+
+    public IEnumerable<ChannelMember> ActiveMembers => _members.Where(m => m.IsActive);
+    public IEnumerable<ChannelMember> PendingMembers => _members.Where(m => m.IsInvited);
 
     private readonly List<ChannelPayload> _payloads = [];
     private readonly HashSet<PayloadId> _payloadIds = [];
@@ -43,12 +53,19 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         RelayEndpoint = relayEndpoint;
     }
 
+    /// <summary>
+    /// Creates the genesis group at <see cref="EpochNumber.Genesis"/> (relay revision 0).
+    /// The creator is an <c>Active</c> admin; any initial invitees are added directly as
+    /// <c>Invited</c> <b>without</b> incrementing the epoch, since they are part of the
+    /// genesis roster state.
+    /// </summary>
     public static DomainResult<GroupChannel> CreateGenesis(
         ChannelId id,
         PublicIdentityId creatorId,
         string name,
         IDateTimeProvider timeProvider,
-        RelayEndpoint? relayEndpoint = null)
+        RelayEndpoint? relayEndpoint = null,
+        IEnumerable<PublicIdentityId>? initialInvitees = null)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -56,9 +73,30 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         }
 
         var group = new GroupChannel(id, name, EpochNumber.Genesis, timeProvider.UtcNow, relayEndpoint);
-        var creatorMember = new ChannelMember(creatorId, ChannelRole.Admin, timeProvider.UtcNow);
+        var creatorMember = new ChannelMember(
+            creatorId,
+            ChannelRole.Admin,
+            new MembershipState.Active(EpochNumber.Genesis, timeProvider.UtcNow));
         group._members.Add(creatorMember);
         group._membersById[creatorId] = creatorMember;
+
+        if (initialInvitees != null)
+        {
+            foreach (var inviteeId in initialInvitees)
+            {
+                if (inviteeId == creatorId || group._membersById.ContainsKey(inviteeId))
+                {
+                    continue;
+                }
+
+                var invitee = new ChannelMember(
+                    inviteeId,
+                    ChannelRole.Member,
+                    new MembershipState.Invited(creatorId, timeProvider.UtcNow));
+                group._membersById[inviteeId] = invitee;
+                group._members.Add(invitee);
+            }
+        }
 
         return DomainResult<GroupChannel>.Success(group);
     }
@@ -83,7 +121,7 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
             LastActivityUtc = lastActivityUtc
         };
 
-        bool hasAdmin = false;
+        bool hasActiveAdmin = false;
         foreach (var member in members)
         {
             ArgumentNullException.ThrowIfNull(member);
@@ -92,9 +130,9 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
                 throw new ArgumentException($"Duplicate member with identity {member.Id} cannot be rehydrated.", nameof(members));
             }
             channel._members.Add(member);
-            if (member.Role == ChannelRole.Admin)
+            if (member.Role == ChannelRole.Admin && member.IsActive)
             {
-                hasAdmin = true;
+                hasActiveAdmin = true;
             }
         }
 
@@ -108,9 +146,9 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
             throw new ArgumentException($"GroupChannel cannot have more than {MaxGroupMembers} members.", nameof(members));
         }
 
-        if (!hasAdmin)
+        if (!hasActiveAdmin)
         {
-            throw new ArgumentException("GroupChannel must contain at least one admin upon rehydration.", nameof(members));
+            throw new ArgumentException("GroupChannel must contain at least one active admin upon rehydration.", nameof(members));
         }
 
         if (payloads != null)
@@ -133,116 +171,154 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         return channel;
     }
 
-    public DomainResult RenameChannel(
+    /// <summary>
+    /// Admin-authorized invitation. Rejects invitees that are already <c>Active</c> or <c>Invited</c>,
+    /// but allows re-inviting <c>Declined</c>/<c>Expired</c> members.
+    /// </summary>
+    public DomainResult InviteMember(
         PublicIdentityId actorId,
-        string newName,
-        IDateTimeProvider timeProvider)
-    {
-        if (string.IsNullOrWhiteSpace(newName))
-        {
-            return DomainResult.Failure(new DomainError("INVALID_NAME", "Channel name cannot be empty."));
-        }
-
-        if (!_membersById.TryGetValue(actorId, out var actor) || actor.Role != ChannelRole.Admin)
-        {
-            return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only channel admins can rename the channel."));
-        }
-
-        if (Name == newName)
-        {
-            return DomainResult.Success();
-        }
-
-        Name = newName;
-        CurrentEpoch = CurrentEpoch.Next();
-        LastActivityUtc = timeProvider.UtcNow;
-
-        AddDomainEvent(new ChannelRenamedEvent(Id, actorId, newName, CurrentEpoch, LastActivityUtc));
-
-        return DomainResult.Success();
-    }
-
-    public DomainResult AddMember(
-        PublicIdentityId actorId,
-        PublicIdentityId newMemberId,
+        PublicIdentityId inviteeId,
         ChannelRole role,
         IDateTimeProvider timeProvider)
     {
-        if (!_membersById.TryGetValue(actorId, out var actor) || actor.Role != ChannelRole.Admin)
+        if (!IsActiveAdmin(actorId))
         {
-            return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only channel admins can add new members."));
+            return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only active channel admins can invite new members."));
         }
 
-        if (_membersById.ContainsKey(newMemberId))
+        if (_membersById.TryGetValue(inviteeId, out var existing))
         {
-            return DomainResult.Failure(new DomainError("MEMBER_ALREADY_EXISTS", "Member is already part of this channel."));
-        }
+            if (existing.IsActive || existing.IsInvited)
+            {
+                return DomainResult.Failure(new DomainError("MEMBER_ALREADY_EXISTS", "Member is already active or invited in this channel."));
+            }
 
-        var newMember = new ChannelMember(newMemberId, role, timeProvider.UtcNow);
-        _members.Add(newMember);
-        _membersById[newMemberId] = newMember;
+            var reInvite = existing.MarkInvited(actorId, timeProvider.UtcNow);
+            if (reInvite.IsFailure)
+            {
+                return reInvite;
+            }
+
+            existing.ChangeRole(role);
+        }
+        else
+        {
+            if (_members.Count >= MaxGroupMembers)
+            {
+                return DomainResult.Failure(new DomainError("MAX_GROUP_CAPACITY_EXCEEDED", $"Group size cannot exceed {MaxGroupMembers} members."));
+            }
+
+            var invitee = new ChannelMember(inviteeId, role, new MembershipState.Invited(actorId, timeProvider.UtcNow));
+            _members.Add(invitee);
+            _membersById[inviteeId] = invitee;
+        }
 
         CurrentEpoch = CurrentEpoch.Next();
         LastActivityUtc = timeProvider.UtcNow;
 
-        AddDomainEvent(new MemberJoinedEvent(Id, newMemberId, role, CurrentEpoch, LastActivityUtc));
+        AddDomainEvent(new MemberInvitedEvent(Id, inviteeId, actorId, role, CurrentEpoch, LastActivityUtc));
 
         return DomainResult.Success();
     }
 
-    public DomainResult ChangeMemberRole(
-        PublicIdentityId actorId,
-        PublicIdentityId targetMemberId,
-        ChannelRole newRole,
+    /// <summary>
+    /// Invitee self-promotion from <c>Invited</c> to <c>Active</c>; no admin authorization required.
+    /// </summary>
+    public DomainResult PromotePendingMember(
+        PublicIdentityId memberId,
         IDateTimeProvider timeProvider)
     {
-        if (!_membersById.TryGetValue(actorId, out var actor) || actor.Role != ChannelRole.Admin)
+        if (!_membersById.TryGetValue(memberId, out var member))
         {
-            return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only channel admins can change member roles."));
+            return DomainResult.Failure(new DomainError("MEMBER_NOT_FOUND", "Member does not exist in channel."));
         }
 
-        if (!_membersById.TryGetValue(targetMemberId, out var targetMember))
+        var newEpoch = CurrentEpoch.Next();
+        var transition = member.Activate(newEpoch, timeProvider.UtcNow);
+        if (transition.IsFailure)
         {
-            return DomainResult.Failure(new DomainError("MEMBER_NOT_FOUND", "Target member does not exist in channel."));
+            return transition;
         }
 
-        if (targetMember.Role == newRole)
-        {
-            return DomainResult.Success();
-        }
-
-        if (targetMember.Role == ChannelRole.Admin && newRole != ChannelRole.Admin && CountAdmins() <= 1)
-        {
-            return DomainResult.Failure(new DomainError("LAST_ADMIN_CANNOT_BE_DEMOTED", "Cannot demote the last remaining admin in the channel."));
-        }
-
-        targetMember.ChangeRole(newRole);
-        CurrentEpoch = CurrentEpoch.Next();
+        CurrentEpoch = newEpoch;
         LastActivityUtc = timeProvider.UtcNow;
 
-        AddDomainEvent(new ChannelMemberRoleChangedEvent(Id, targetMemberId, newRole, CurrentEpoch, LastActivityUtc));
+        AddDomainEvent(new MemberJoinedEvent(Id, memberId, member.Role, CurrentEpoch, LastActivityUtc));
 
         return DomainResult.Success();
     }
 
+    /// <summary>
+    /// Invitee self-decline; no admin authorization required.
+    /// </summary>
+    public DomainResult DeclineInvitation(
+        PublicIdentityId memberId,
+        IDateTimeProvider timeProvider)
+    {
+        if (!_membersById.TryGetValue(memberId, out var member))
+        {
+            return DomainResult.Failure(new DomainError("MEMBER_NOT_FOUND", "Member does not exist in channel."));
+        }
+
+        var transition = member.MarkDeclined(timeProvider.UtcNow);
+        if (transition.IsFailure)
+        {
+            return transition;
+        }
+
+        CurrentEpoch = CurrentEpoch.Next();
+        LastActivityUtc = timeProvider.UtcNow;
+
+        AddDomainEvent(new MemberInvitationDeclinedEvent(Id, memberId, CurrentEpoch, LastActivityUtc));
+
+        return DomainResult.Success();
+    }
+
+    /// <summary>
+    /// Local sweep of a stale invitation. Does not increment the epoch; the relay roster is unaffected.
+    /// </summary>
+    public DomainResult ExpireInvitation(
+        PublicIdentityId memberId,
+        IDateTimeProvider timeProvider)
+    {
+        if (!_membersById.TryGetValue(memberId, out var member))
+        {
+            return DomainResult.Failure(new DomainError("MEMBER_NOT_FOUND", "Member does not exist in channel."));
+        }
+
+        return member.MarkExpired(timeProvider.UtcNow);
+    }
+
+    /// <summary>
+    /// Removes a member. Requires the actor is an <c>Active</c> admin, or a self-leave where
+    /// <c>actorId == targetId</c> and the member is <c>Active</c>. The last active admin can never be removed.
+    /// </summary>
     public DomainResult RemoveMember(
         PublicIdentityId actorId,
         PublicIdentityId targetMemberId,
         IDateTimeProvider timeProvider)
     {
-        if (!_membersById.TryGetValue(actorId, out var actor) || actor.Role != ChannelRole.Admin)
-        {
-            return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only channel admins can remove members."));
-        }
-
         if (!_membersById.TryGetValue(targetMemberId, out var memberToRemove))
         {
             return DomainResult.Failure(new DomainError("MEMBER_NOT_FOUND", "Member does not exist in channel."));
         }
 
-        if (memberToRemove.Role == ChannelRole.Admin && CountAdmins() <= 1)
+        var isSelfLeave = actorId == targetMemberId;
+        if (isSelfLeave)
         {
-            return DomainResult.Failure(new DomainError("CANNOT_REMOVE_LAST_ADMIN", "Cannot remove the last remaining admin from the channel."));
+            if (!memberToRemove.IsActive)
+            {
+                return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only active members can leave the channel; invited members must decline their invitation instead."));
+            }
+        }
+        else if (!IsActiveAdmin(actorId))
+        {
+            return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only active channel admins can remove members."));
+        }
+
+        if (memberToRemove.Role == ChannelRole.Admin && memberToRemove.IsActive && CountActiveAdmins() <= 1)
+        {
+            return DomainResult.Failure(new DomainError("CANNOT_REMOVE_LAST_ADMIN", "Cannot remove the last remaining active admin from the channel."));
         }
 
         _members.Remove(memberToRemove);
@@ -256,27 +332,76 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         return DomainResult.Success();
     }
 
-    public DomainResult LeaveChannel(
-        PublicIdentityId memberId,
+    public DomainResult ChangeMemberRole(
+        PublicIdentityId actorId,
+        PublicIdentityId targetMemberId,
+        ChannelRole newRole,
         IDateTimeProvider timeProvider)
     {
-        if (!_membersById.TryGetValue(memberId, out var member))
+        if (!IsActiveAdmin(actorId))
         {
-            return DomainResult.Failure(new DomainError("MEMBER_NOT_FOUND", "Member does not exist in channel."));
+            return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only active channel admins can change member roles."));
         }
 
-        if (member.Role == ChannelRole.Admin && CountAdmins() <= 1 && _members.Count > 1)
+        if (!_membersById.TryGetValue(targetMemberId, out var targetMember))
         {
-            return DomainResult.Failure(new DomainError("LAST_ADMIN_CANNOT_LEAVE", "The last remaining admin cannot leave the channel without promoting another member to admin first."));
+            return DomainResult.Failure(new DomainError("MEMBER_NOT_FOUND", "Target member does not exist in channel."));
         }
 
-        _members.Remove(member);
-        _membersById.Remove(memberId);
+        if (!targetMember.IsActive)
+        {
+            return DomainResult.Failure(new DomainError("MEMBER_NOT_ACTIVE", "Only active members can have their role changed."));
+        }
+
+        if (targetMember.Role == newRole)
+        {
+            return DomainResult.Success();
+        }
+
+        if (targetMember.Role == ChannelRole.Admin && newRole != ChannelRole.Admin && CountActiveAdmins() <= 1)
+        {
+            return DomainResult.Failure(new DomainError("LAST_ADMIN_CANNOT_BE_DEMOTED", "Cannot demote the last remaining active admin in the channel."));
+        }
+
+        var transition = targetMember.ChangeRole(newRole);
+        if (transition.IsFailure)
+        {
+            return transition;
+        }
 
         CurrentEpoch = CurrentEpoch.Next();
         LastActivityUtc = timeProvider.UtcNow;
 
-        AddDomainEvent(new MemberRemovedEvent(Id, memberId, CurrentEpoch, LastActivityUtc));
+        AddDomainEvent(new ChannelMemberRoleChangedEvent(Id, targetMemberId, newRole, CurrentEpoch, LastActivityUtc));
+
+        return DomainResult.Success();
+    }
+
+    public DomainResult RenameGroup(
+        PublicIdentityId actorId,
+        string newTitle,
+        IDateTimeProvider timeProvider)
+    {
+        if (string.IsNullOrWhiteSpace(newTitle))
+        {
+            return DomainResult.Failure(new DomainError("INVALID_NAME", "Channel name cannot be empty."));
+        }
+
+        if (!IsActiveAdmin(actorId))
+        {
+            return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only active channel admins can rename the channel."));
+        }
+
+        if (Name == newTitle)
+        {
+            return DomainResult.Success();
+        }
+
+        Name = newTitle;
+        CurrentEpoch = CurrentEpoch.Next();
+        LastActivityUtc = timeProvider.UtcNow;
+
+        AddDomainEvent(new GroupRenamedEvent(Id, actorId, newTitle, CurrentEpoch, LastActivityUtc));
 
         return DomainResult.Success();
     }
@@ -295,7 +420,7 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
             return DomainResult.Failure(new DomainError("CHANNEL_MISMATCH", "Payload does not belong to this group channel."));
         }
 
-        if (!_membersById.ContainsKey(payload.AuthorId))
+        if (!_membersById.TryGetValue(payload.AuthorId, out var author) || !author.IsActive)
         {
             return DomainResult.Failure(new DomainError("SENDER_NOT_MEMBER", "Payload author is not an active member of this channel."));
         }
@@ -344,21 +469,21 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
                 "Rebased channel roster must contain at least one member."));
         }
 
-        bool hasAdmin = false;
+        bool hasActiveAdmin = false;
         foreach (var m in rosterList)
         {
-            if (m.Role == ChannelRole.Admin)
+            if (m.Role == ChannelRole.Admin && m.IsActive)
             {
-                hasAdmin = true;
+                hasActiveAdmin = true;
                 break;
             }
         }
 
-        if (!hasAdmin)
+        if (!hasActiveAdmin)
         {
             return DomainResult.Failure(new DomainError(
                 "NO_ADMIN_IN_ROSTER",
-                "Rebased channel roster must contain at least one administrator."));
+                "Rebased channel roster must contain at least one active administrator."));
         }
 
         _members.Clear();
@@ -376,12 +501,19 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         return DomainResult.Success();
     }
 
-    private int CountAdmins()
+    private bool IsActiveAdmin(PublicIdentityId identityId)
+    {
+        return _membersById.TryGetValue(identityId, out var member)
+            && member.IsActive
+            && member.Role == ChannelRole.Admin;
+    }
+
+    private int CountActiveAdmins()
     {
         int count = 0;
         foreach (var m in _members)
         {
-            if (m.Role == ChannelRole.Admin)
+            if (m.Role == ChannelRole.Admin && m.IsActive)
             {
                 count++;
             }

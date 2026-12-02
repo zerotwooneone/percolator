@@ -13,6 +13,7 @@ public sealed class GroupCredentials : AggregateRoot<ChannelId>, ISensitiveSecre
 {
     public override ChannelId Id { get; }
     public GroupMasterKey MasterKey { get; private set; }
+    public ZkGroupPublicParams PublicParams { get; }
     public AuthCredentialMacBytes AuthCredentialMac { get; private set; }
     public EpochNumber CurrentEpoch { get; private set; }
     public BlobKey? LocalBlobKey { get; private set; }
@@ -21,12 +22,14 @@ public sealed class GroupCredentials : AggregateRoot<ChannelId>, ISensitiveSecre
     public GroupCredentials(
         ChannelId channelId,
         GroupMasterKey masterKey,
+        ZkGroupPublicParams publicParams,
         AuthCredentialMacBytes authCredentialMac,
         BlobKey? localBlobKey = null,
         EpochNumber currentEpoch = default)
     {
         Id = channelId;
         MasterKey = masterKey ?? throw new ArgumentNullException(nameof(masterKey));
+        PublicParams = publicParams ?? throw new ArgumentNullException(nameof(publicParams));
         AuthCredentialMac = authCredentialMac ?? throw new ArgumentNullException(nameof(authCredentialMac));
         LocalBlobKey = localBlobKey;
         CurrentEpoch = currentEpoch.Value == 0 ? EpochNumber.Genesis : currentEpoch;
@@ -35,6 +38,7 @@ public sealed class GroupCredentials : AggregateRoot<ChannelId>, ISensitiveSecre
     public static DomainResult<GroupCredentials> CreateGenesis(
         ChannelId channelId,
         GroupMasterKey masterKey,
+        ZkGroupPublicParams publicParams,
         AuthCredentialMacBytes authCredentialMac,
         BlobKey? localBlobKey = null)
     {
@@ -44,13 +48,19 @@ public sealed class GroupCredentials : AggregateRoot<ChannelId>, ISensitiveSecre
                 "INVALID_MASTER_KEY", "Group master key cannot be null."));
         }
 
+        if (publicParams == null || publicParams.Length == 0)
+        {
+            return DomainResult<GroupCredentials>.Failure(new DomainError(
+                "INVALID_PUBLIC_PARAMS", "Group public parameters cannot be empty."));
+        }
+
         if (authCredentialMac == null || authCredentialMac.Span.IsEmpty)
         {
             return DomainResult<GroupCredentials>.Failure(new DomainError(
                 "INVALID_AUTH_MAC", "Auth credential MAC cannot be empty."));
         }
 
-        var credentials = new GroupCredentials(channelId, masterKey, authCredentialMac, localBlobKey, EpochNumber.Genesis);
+        var credentials = new GroupCredentials(channelId, masterKey, publicParams, authCredentialMac, localBlobKey, EpochNumber.Genesis);
         return DomainResult<GroupCredentials>.Success(credentials);
     }
 

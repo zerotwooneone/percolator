@@ -198,9 +198,16 @@ flowchart TD
 - `Percolator.Domain.Tests/` — unit tests for `MembershipState` transitions, `GroupChannel` lifecycle & `ActiveMembers` projection, `RelayGroupLedger` without routing tokens, and `SenderKeyChainId` / `SenderKeyDistributionRecord`.
 
 #### 3. Acceptance Criteria
-- [ ] `Percolator.Domain` and `Percolator.Domain.Tests` build and pass 100%.
-- [ ] `GroupChannel` enforces `Invited` → `Active` / `Declined` / `Expired` transitions and exposes `ActiveMembers` strictly excluding non-active members.
-- [ ] `RelayGroupLedger` no longer persists `ActiveRoutingTokens` and supports `PendingMember` self-promotion/decline mutations.
+- [x] `Percolator.Domain` and `Percolator.Domain.Tests` build and pass 100%.
+- [x] `GroupChannel` enforces `Invited` → `Active` / `Declined` / `Expired` transitions and exposes `ActiveMembers` strictly excluding non-active members.
+- [x] `RelayGroupLedger` no longer persists `ActiveRoutingTokens` and supports `PendingMember` self-promotion/decline mutations.
+
+#### 4. Implementation Outcome (final API shapes binding on SIM-008+)
+- `GroupChannel.CreateGenesis(...)` (name retained instead of `Create`) accepts optional `IEnumerable<PublicIdentityId>? initialInvitees`, added as `Invited` at `EpochNumber.Genesis` **without** epoch increment. `InviteMember` / `PromotePendingMember` / `DeclineInvitation` / `ExpireInvitation` / `RemoveMember` / `ChangeMemberRole` / `RenameGroup` implemented as specified; `AddMember` and `LeaveChannel` are deleted (`RemoveMember` handles both admin eviction and active-member self-leave). `RenameChannel`/`ChannelRenamedEvent` are replaced by `RenameGroup`/`GroupRenamedEvent`.
+- `RelayGroupLedger.CommitMutation(EpochNumber baseEpoch, GroupLedgerMutationKind mutationKind, EncryptedEntriesBlob newRosterBlob, ZkPresentationBytes presentation, IZkGroupVerifier zkVerifier, IDateTimeProvider timeProvider)` — the mutation kind is required because the relay is blind and the verifier must enforce the correct proof class. New enum `Percolator.Domain/Delivery/Hosting/GroupLedgerMutationKind.cs`: `AddPending`, `PromotePending`, `DeletePending`, `DeleteMember`, `ModifyTitle`. The ledger no longer enforces `MaxGroupMembers` (impossible when blind); capacity enforcement lives in `GroupChannel.InviteMember`.
+- `Percolator.Domain/Delivery/Ports/IZkGroupVerifier.cs` has two methods: `VerifyMutationPresentation` (epoch, presentation, challenge, public params, current roster blob, mutation kind) and `VerifyMemberPresentation` (epoch, presentation, challenge, public params) used by both `VerifyDispatch` and `VerifyReadPresentation`. `IZkProofEngine` remains the client-side generation port.
+- `GroupCredentials` constructor/`CreateGenesis` now require `ZkGroupPublicParams`.
+- `SenderKeyChainId` validates in its constructor (throws `ArgumentOutOfRangeException` for 0 or > 0x7FFFFFFF). `GetDistributedRecipientsAsync` returns `Task<IReadOnlyCollection<SenderKeyDistributionRecord>>`.
 
 ---
 
@@ -262,7 +269,7 @@ flowchart TD
   - **`EPOCH_CONFLICT` Retry & `GroupChange` Fan-Out**: If `ApplyGroupChangeAsync` fails with `EPOCH_CONFLICT`, call `FetchGroupStateAsync`, decrypt with `GroupSecretParams`, reconcile local `GroupChannel`, and retry at `Revision + 1`. Fan out `SignedGroupChangeBytes` to `ActiveMembers` via `IPayloadSender` using `ChatPayloadType.GroupChange`.
   - `CreateGroupAsync(CreateGroupCommand command, CancellationToken ct)`:
     1. Request `GroupMasterKey`, `GroupSecretParams`, and `GroupPublicParams` generation/derivation from the `Percolator.Application` / `Percolator.Domain` ZKGroup crypto port (never inline raw key derivation in `Apps.Chat`).
-    2. Create `GroupChannel` (creator `Active` `Admin`; invitees added via `InviteMember` → `Invited`).
+    2. Create `GroupChannel` via `GroupChannel.CreateGenesis(..., initialInvitees: command.Invitees)` — invitees are part of the genesis roster (`Invited`) so local epoch stays 0, matching relay `Revision = 0`. Do **not** call `InviteMember` per invitee at creation (that would increment the epoch per invitee and break the 1:1 epoch/revision invariant); `InviteMember` is only for post-genesis invitations.
     3. Call `IAnonymousGroupRelayClient.CreateGroupAsync` (`Revision = 0`, encrypted `members` + `pendingMembers`).
     4. Persist `GroupChannel`, drain `DomainEvents`, and send `GroupInvitationMessage` (`GroupMasterKey`, `GroupPublicParams`, `Revision`, Relay info) over 1:1 to each invitee. **Zero SKDMs sent.**
   - `AcceptGroupInvitationAsync(AcceptGroupInvitationCommand command, CancellationToken ct)` (**Invitee Self-Promotion**, `session-flow.md` §7.2):
@@ -327,6 +334,7 @@ flowchart TD
 2. **Relay gRPC Contract & Endpoint (`anonymous_group.proto`, `AnonymousGroupRelayEndpoint.cs`)**:
    - Remove `initial_routing_tokens` / `new_routing_tokens` from `CreateGroupRequest` and `CommitRosterMutationRequest`.
    - Keep RPC `CommitRosterMutation` (or alias `ApplyGroupChange`) supporting `AddPendingMember`, `PromotePendingMember`, `DeletePendingMember`, `DeleteMember`, and `ModifyTitle`, checking `ExpectedRevision == CurrentEpoch` atomically and returning `EPOCH_CONFLICT` on mismatch or `CommitRosterMutationResponse` with `uint32 new_revision`, `bytes change_actions`, and `bytes server_signature` on success.
+   - Map the RPC mutation action onto domain `GroupLedgerMutationKind` (`AddPendingMember`→`AddPending`, `PromotePendingMember`→`PromotePending`, `DeletePendingMember`→`DeletePending`, `DeleteMember`→`DeleteMember`, `ModifyTitle`→`ModifyTitle`) and pass it to `RelayGroupLedger.CommitMutation` along with an `IZkGroupVerifier` implementation; the same verifier implementation serves `VerifyDispatch`/`VerifyReadPresentation` (`VerifyMemberPresentation`). The endpoint itself never inspects or persists roster contents or routing tokens.
    - Update `DispatchGroupMessageRequest` to accept sender-provided `repeated bytes target_routing_tokens` (enqueued into each target mailbox and immediately discarded from memory).
 3. **`IAnonymousGroupRelayClient` & Background Worker**:
    - Implement `GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient` in `Percolator.Infrastructure/Transport/` and register in DI.
