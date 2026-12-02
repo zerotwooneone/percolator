@@ -65,7 +65,7 @@
 
 ---
 
-## 4. Greenfield Implementation Plan (SIM-001 through SIM-007)
+## 4. Greenfield Implementation Plan (SIM-001 through SIM-011)
 
 ```mermaid
 flowchart TD
@@ -75,7 +75,11 @@ flowchart TD
     SIM004["SIM-004: 4-Pane Workbench Shell, Top Bar, Left Topology Rail & Dialogs"]
     SIM005["SIM-005: Contextual Inspectors (Persona & Exchange) with All Interactive Tabs"]
     SIM006["SIM-006: Telemetry Bottom Dock, Presets, Headless Runner (02-06, 08) & Gate"]
-    SIM007["SIM-007: Protocol Fidelity Audit & Eradication of Cheats, Stubs & Bypasses"]
+    SIM007["SIM-007: Group V2 Alignment — Percolator.Domain & Unit Tests"]
+    SIM008["SIM-008: Group V2 Alignment — Percolator.Application, Apps.Chat & Unit Tests"]
+    SIM009["SIM-009: Group V2 Alignment — Percolator.Infrastructure & Unit Tests"]
+    SIM010["SIM-010: Simulator Group V2 Integration & Group Scenario Fidelity"]
+    SIM011["SIM-011: Simulator Protocol Fidelity Audit & Anti-Bypass Eradication"]
 
     SIM001 --> SIM002
     SIM002 --> SIM003
@@ -86,6 +90,10 @@ flowchart TD
     SIM005 --> SIM006
     SIM003 --> SIM006
     SIM006 --> SIM007
+    SIM007 --> SIM008
+    SIM008 --> SIM009
+    SIM009 --> SIM010
+    SIM010 --> SIM011
 ```
 
 ---
@@ -286,9 +294,10 @@ Percolator.Simulator.Tests/RelayedChat/*
       Task<DomainResult<ChannelId>> CreateGroupAsync(string title, RelayEndpoint relay, IReadOnlyList<PublicIdentityId> members, CancellationToken ct = default);
       Task<DomainResult> SendGroupMessageAsync(ChannelId channelId, string text, CancellationToken ct = default);
       Task<DomainResult> EvictGroupMemberAsync(ChannelId channelId, PublicIdentityId memberToEvict, CancellationToken ct = default);
+      Task<DomainResult> RenameGroupAsync(ChannelId channelId, string newTitle, CancellationToken ct = default);
 
       Task<DomainResult> IntroducePeersAsync(ChannelId channelId, PublicIdentityId peerA, PublicIdentityId peerB, CancellationToken ct = default);
-      Task<DomainResult> RespondToIntroductionConsentAsync(Guid consentId, bool accept, CancellationToken ct = default);
+      Task<DomainResult> RespondToIntroductionConsentAsync(IntroductionConsentId consentId, bool accept, CancellationToken ct = default);
 
       Task<DomainResult> RerollProfileAsync(string? newDisplayName = null, CancellationToken ct = default);
       Task<PersonaCryptoStateReadModel> GetCryptoStateAsync(CancellationToken ct = default);
@@ -625,7 +634,8 @@ Percolator.Simulator.Tests/RelayedChat/*
 4. **`RelayGroupLedger` (`Percolator.Domain/Delivery/Hosting/RelayGroupLedger.cs`)**:
    - Remove `_activeRoutingTokens` / `ActiveRoutingTokens` and all routing-token parameters from `Create`, `Rehydrate`, and `CommitMutation` (adopting Signal's sender-provided transient fan-out per `session-flow.md` §8.3).
    - Keep `CurrentEpoch` (`EpochNumber`), `EncryptedRosterBlob` (`EncryptedEntriesBlob` storing serialized `Group` state containing encrypted `members` + `pendingMembers` + `AccessControl`), and `PublicParams` (`ZkGroupPublicParams`).
-   - `CommitMutation(..., ZkPresentationBytes presentation, EncryptedEntriesBlob newRosterBlob, ...)` verifies `presentation` against `PublicParams` and `EncryptedRosterBlob` (authorizing `Active` admins for `AddPending`/`DeleteMember`, and `PendingMember` self-proofs for `PromotePending`/`DeletePending`), atomically updates `EncryptedRosterBlob`, and increments `CurrentEpoch`.
+   - `CommitMutation(..., ZkPresentationBytes presentation, EncryptedEntriesBlob newRosterBlob, IZkGroupVerifier zkVerifier, ...)` verifies `presentation` via the `IZkGroupVerifier` domain port passed as a method parameter against `PublicParams` and `EncryptedRosterBlob` (authorizing `Active` admins for `AddPending`/`DeleteMember`/`ModifyTitle`, and `PendingMember` self-proofs for `PromotePending`/`DeletePending`), atomically updates `EncryptedRosterBlob`, and increments `CurrentEpoch`.
+   - **`GroupCredentials`**: Populate `GroupMasterKey` and `GroupPublicParams` from `CreateGroupCommand` (for creator) or `GroupInvitationDto` (for invitees); remove all `new byte[32]` / `new byte[64]` dummy placeholders.
 5. **Sender Key Distribution Tracking (`Percolator.Domain/Security/ValueObjects/SenderKeyChainId.cs` & `Percolator.Domain/Security/Model/SenderKeyDistributionRecord.cs`, new)**:
    - Value object `SenderKeyChainId`: `public readonly record struct SenderKeyChainId(uint Value)` enforcing Signal's 31-bit non-zero chain ID invariant (no naked `uint` in domain signatures).
    - Domain record `SenderKeyDistributionRecord(ChannelId ChannelId, PublicIdentityId RecipientIdentityId, DeviceId RecipientDeviceId, SenderKeyChainId ChainId, DateTimeOffset DistributedAtUtc)` representing `SenderKeySharedWith` (`session-flow.md` §9.2).
@@ -639,7 +649,8 @@ Percolator.Simulator.Tests/RelayedChat/*
 - `Percolator.Domain/Channels/Model/ChannelMember.cs`
 - `Percolator.Domain/Channels/Model/GroupChannel.cs`
 - `Percolator.Domain/Channels/Events/MemberInvitedEvent.cs` (new), `MemberInvitationDeclinedEvent.cs` (new), `MemberJoinedEvent.cs`, `MemberRemovedEvent.cs`
-- `Percolator.Domain/Delivery/Hosting/RelayGroupLedger.cs`
+- `Percolator.Domain/Delivery/Hosting/RelayGroupLedger.cs`, `Percolator.Domain/Delivery/Ports/IZkGroupVerifier.cs` (new)
+- `Percolator.Domain/Security/ValueObjects/GroupChangeActionsBytes.cs` (new, `[ByteArray]`), `SignedGroupChangeBytes.cs` (new, `[ByteArray]`)
 - `Percolator.Domain/Security/ValueObjects/SenderKeyChainId.cs` (new)
 - `Percolator.Domain/Security/Model/SenderKeyDistributionRecord.cs` (new), `Percolator.Domain/Security/Ports/ISenderKeyDistributionRepository.cs` (new)
 - `Percolator.Domain.Tests/` — unit tests for `MembershipState` transitions, `GroupChannel` lifecycle & `ActiveMembers` projection, `RelayGroupLedger` without routing tokens, and `SenderKeyChainId` / `SenderKeyDistributionRecord`.
@@ -670,7 +681,7 @@ Percolator.Simulator.Tests/RelayedChat/*
   2. Query `ISenderKeyDistributionRepository.GetDistributedRecipientsAsync(group.Id, session.KeyId, ct)`.
   3. Diff `group.ActiveMembers` (excluding `senderId`) against already-distributed recipients.
   4. For each missing active member:
-     - **On-Demand Pairwise Session (`session-flow.md` §8.1)**: If no 1:1 Double Ratchet session exists with that member, fetch their hosted pre-key bundle and establish a PQXDH session on-demand (authorized by group co-membership `ProfileKey` → UAK; no contact-approval ceremony required).
+     - **On-Demand Pairwise Session (`session-flow.md` §8.1)**: If no 1:1 Double Ratchet session exists with that member, fetch their hosted pre-key bundle via `IPreKeyBundleProvider` (using the group's linked `RelayEndpoint` and the member's `UAK` derived from their decrypted `ProfileKey` in the group roster) and establish a PQXDH session on-demand (no contact-approval ceremony required).
      - Export SKDM at the **current `session.Iteration`** (enforcing Signal join secrecy) and send via `IPayloadSender.SendPayloadAsync`.
      - Call `ISenderKeyDistributionRepository.MarkDistributedAsync(...)`.
 - **Lazy Rotation on Removal (`InvalidateSenderKeyAsync(ChannelId channelId, PublicIdentityId senderId, CancellationToken ct)`)**:
@@ -683,6 +694,11 @@ Percolator.Simulator.Tests/RelayedChat/*
 - **Driven Port (`Percolator.Application/Ports/IAnonymousGroupRelayClient.cs`, new)**:
   Owned by `Percolator.Application` (core transport port layer, alongside `IPayloadSender` and `IGroupKeyDistributionService`), **not** `Percolator.Apps.Chat`. Uses domain value objects exclusively (zero protobuf types, zero naked `byte[]`/`Guid`):
   ```csharp
+  public sealed record CreateGroupRelayRequest(ChannelId ChannelId, ZkGroupPublicParams PublicParams, ZkPresentationBytes AuthPresentation, EncryptedEntriesBlob InitialStateBlob);
+  public sealed record ApplyGroupChangeRelayRequest(ChannelId ChannelId, EpochNumber ExpectedRevision, ZkPresentationBytes AuthPresentation, EncryptedEntriesBlob NewStateBlob, GroupChangeActionsBytes ChangeActions);
+  public sealed record GroupChangeRelayResult(EpochNumber NewRevision, SignedGroupChangeBytes SignedGroupChange);
+  public sealed record GroupStateRelaySnapshot(EpochNumber Revision, ZkGroupPublicParams PublicParams, EncryptedEntriesBlob EncryptedStateBlob);
+
   public interface IAnonymousGroupRelayClient
   {
       Task<DomainResult<EpochNumber>> CreateGroupAsync(CreateGroupRelayRequest request, CancellationToken ct);
@@ -692,8 +708,18 @@ Percolator.Simulator.Tests/RelayedChat/*
   ```
 - **Driving Port (`Percolator.Apps.Chat/Features/Groups/IGroupLifecycleService.cs`, new)** + **Command Records (`GroupCommands.cs`, new)**:
   Follows `Percolator.Apps.Chat`'s established command-record + interface pattern (`IChatService` + `SendMessageCommand` / `IntroductionCommands.cs`). Strict CQRS: write/command orchestration only (all read queries stay on `IConversationListQueryService` / `IGroupInvitationQueryService`).
+  ```csharp
+  public sealed record CreateGroupCommand(PublicIdentityId CreatorId, string Title, RelayEndpoint Relay, IReadOnlyList<PublicIdentityId> Invitees);
+  public sealed record AcceptGroupInvitationCommand(InvitationId InvitationId, PublicIdentityId AccepterId);
+  public sealed record DeclineGroupInvitationCommand(InvitationId InvitationId, PublicIdentityId DeclinerId);
+  public sealed record EvictGroupMemberCommand(ChannelId ChannelId, PublicIdentityId ActorId, PublicIdentityId TargetMemberId);
+  public sealed record RenameGroupCommand(ChannelId ChannelId, PublicIdentityId ActorId, string NewTitle);
+  public sealed record ApplyInboundGroupChangeCommand(ChannelId ChannelId, PublicIdentityId LocalMemberId, SignedGroupChangeBytes SignedGroupChange);
+  ```
+  - **`GroupInvitationDto` & `PendingGroupInvitation` Additions**: Add `GroupMasterKey`, `ZkGroupPublicParams`, and `EpochNumber Revision` so the invitee can decrypt group state and self-promote without contacting the inviter.
+  - **`EPOCH_CONFLICT` Retry & `GroupChange` Fan-Out**: If `ApplyGroupChangeAsync` fails with `EPOCH_CONFLICT`, call `FetchGroupStateAsync`, decrypt with `GroupSecretParams`, reconcile local `GroupChannel`, and retry at `Revision + 1`. Fan out `SignedGroupChangeBytes` to `ActiveMembers` via `IPayloadSender` using `ChatPayloadType.GroupChange`.
   - `CreateGroupAsync(CreateGroupCommand command, CancellationToken ct)`:
-    1. Generate random 32-byte `GroupMasterKey`, derive `GroupSecretParams` & `GroupPublicParams`.
+    1. Request `GroupMasterKey`, `GroupSecretParams`, and `GroupPublicParams` generation/derivation from the `Percolator.Application` / `Percolator.Domain` ZKGroup crypto port (never inline raw key derivation in `Apps.Chat`).
     2. Create `GroupChannel` (creator `Active` `Admin`; invitees added via `InviteMember` → `Invited`).
     3. Call `IAnonymousGroupRelayClient.CreateGroupAsync` (`Revision = 0`, encrypted `members` + `pendingMembers`).
     4. Persist `GroupChannel`, drain `DomainEvents`, and send `GroupInvitationMessage` (`GroupMasterKey`, `GroupPublicParams`, `Revision`, Relay info) over 1:1 to each invitee. **Zero SKDMs sent.**
@@ -753,11 +779,11 @@ Percolator.Simulator.Tests/RelayedChat/*
    - **`VaultSenderKeyDistributionEntity`** (new, table `vault_sender_key_distributions`) & **`SqliteSenderKeyDistributionRepository`** (new, implements `ISenderKeyDistributionRepository`):
      - Columns: `Guid ChannelId`, `Guid RecipientIdentityId`, `uint RecipientDeviceId`, `uint ChainId`, `DateTimeOffset DistributedAtUtc`.
      - Composite PK in `PercolatorDbContext`: `entity.HasKey(e => new { e.ChannelId, e.RecipientIdentityId, e.RecipientDeviceId });` + index `ix_vault_sender_key_dist_channel_chain` on `(ChannelId, ChainId)`.
-   - **Relay Group Ledger Persistence**:
+   - **Relay Group Ledger Persistence (`SqliteRelayLedgerRepository.cs` / `RelayGroupLedgerEntity`)**:
      - Remove `ActiveRoutingTokens` persistence; store `ConversationId` (`Guid`), `Epoch` (`uint`), `GroupPublicParams` (`byte[]`), and `EncryptedStateBlob` (`byte[]`).
 2. **Relay gRPC Contract & Endpoint (`anonymous_group.proto`, `AnonymousGroupRelayEndpoint.cs`)**:
    - Remove `initial_routing_tokens` / `new_routing_tokens` from `CreateGroupRequest` and `CommitRosterMutationRequest`.
-   - Support `ApplyGroupChange` / `CommitRosterMutation` for `AddPendingMember`, `PromotePendingMember`, `DeletePendingMember`, `DeleteMember`, and `ModifyTitle`, returning a server-signed `GroupChange`.
+   - Keep RPC `CommitRosterMutation` (or alias `ApplyGroupChange`) supporting `AddPendingMember`, `PromotePendingMember`, `DeletePendingMember`, `DeleteMember`, and `ModifyTitle`, returning `CommitRosterMutationResponse` with `uint32 new_revision`, `bytes change_actions`, and `bytes server_signature`.
    - Update `DispatchGroupMessageRequest` to accept sender-provided `repeated bytes target_routing_tokens` (enqueued into each target mailbox and immediately discarded from memory).
 3. **`IAnonymousGroupRelayClient` & Background Worker**:
    - Implement `GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient` in `Percolator.Infrastructure/Transport/` and register in DI.
@@ -769,7 +795,7 @@ Percolator.Simulator.Tests/RelayedChat/*
 - `Percolator.Infrastructure/Persistence/Repositories/SqliteChannelRepository.cs`
 - `Percolator.Infrastructure/Persistence/Entities/VaultSenderKeyDistributionEntity.cs` (new)
 - `Percolator.Infrastructure/Persistence/Repositories/SqliteSenderKeyDistributionRepository.cs` (new)
-- `Percolator.Infrastructure/Persistence/` (relay group ledger entity/repo)
+- `Percolator.Infrastructure/Persistence/Repositories/SqliteRelayLedgerRepository.cs` (relay group ledger entity/repo)
 - `Percolator.Infrastructure/Protos/anonymous_group.proto`
 - `Percolator.Infrastructure/Transport/Endpoints/AnonymousGroupRelayEndpoint.cs`
 - `Percolator.Infrastructure/Transport/GrpcAnonymousGroupRelayClient.cs` (new) + DI registration
@@ -804,7 +830,7 @@ Percolator.Simulator.Tests/RelayedChat/*
    - Implement `AssertGroupEpochAssertion`: poll each target persona's own local CQRS query / `IChannelRepository` and the relay's own `IExchangeNodeFacade` for matching `EpochNumber`; throw `ScenarioAssertionException` on mismatch or timeout.
    - Implement `AssertMemberCannotDecryptAssertion`: verify via the target persona's own local message query service (after real wire delivery) that zero plaintext messages from the forbidden window exist in their timeline—covering (a) declining invitees vs. group ciphertext, (b) new joiners vs. pre-join ciphertext (Signal join secrecy), and (c) evicted members vs. post-eviction ciphertext (forward secrecy).
 4. **Inviter Visibility (CQRS Read Model)**:
-   - Surface per-member `MembershipState` (`Invited` / `Active` / `Declined` / `Expired`) in the Persona Inspector UI sourced strictly from the persona's own `IConversationListQueryService` (never queried across personas).
+   - Surface per-member `MembershipState` (`Invited` / `Active` / `Declined` / `Expired`) in `PersonaConversationsTabView` via a dedicated `IGroupMemberQueryService` / `GetGroupMembersAsync(ChannelId)` read query (never bloating `IConversationListQueryService` / `ConversationSummaryReadModel` and never querying across personas).
 
 #### 2. Files to MODIFY
 - `Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs` (thin adapters + dead code deletion)
@@ -852,7 +878,7 @@ Percolator.Simulator.Tests/RelayedChat/*
 - Delete the out-of-band `ChannelId.DeterministicForDirect(...)` fallback and throw `ScenarioExecutionException` if no direct channel exists between the specified pair.
 
 ##### D. Stubbed Peer Introduction Subsystem (`PersonaNodeFacade.cs`)
-- Replace the dummy `DomainResult.Success()` stubs in `IntroducePeersAsync` and `RespondToIntroductionConsentAsync` with real `Percolator.Apps.Chat` introduction commands (`PeerIntroductionConsent`, `IntroductionConsentRequestDto`) and wire reactive introduction consent notifications into `PersonaConversationsTabViewModel`.
+- Replace the dummy `DomainResult.Success()` stubs in `IntroducePeersAsync` and `RespondToIntroductionConsentAsync` with real `Percolator.Apps.Chat` introduction commands (`IChatService` / `IntroductionCommands.cs`: `PeerIntroductionConsent`, `IntroductionConsentRequestDto`) and wire reactive introduction consent notifications into `PersonaConversationsTabViewModel`.
 
 ##### E. Redundant Profile Capability Side-Channel (`PersonaNodeFacade.cs`)
 - Verify `ContactRequestApprovedPayload` reliably installs the recipient's `MailboxCapabilityRecord` (`RoutingToken` + `DeliveryToken`) into `IPeerMailboxRoutingRepository` on the requester, and delete the redundant manual `ShareProfileCapabilityCommand` dispatch from `ApproveInboundRequestAsync`.
