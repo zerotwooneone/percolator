@@ -84,6 +84,14 @@ public sealed class GroupLifecycleServiceTests
         _relayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com");
     }
 
+    private void AssertLastCommittedMutationKind(GroupLedgerMutationKind expected)
+    {
+        var committed = _relayClient.CommittedChanges.Last();
+        var actionsResult = GroupChangeActionsCodec.Deserialize(committed.Actions);
+        actionsResult.IsSuccess.Should().BeTrue("committed actions must decode through the shared codec");
+        actionsResult.Value!.MutationKind.Should().Be((int)expected);
+    }
+
     [Test]
     public async Task CreateGroupAsync_CommitsGenesisAtRevisionZero_ThenPersistsLocalState()
     {
@@ -192,9 +200,7 @@ public sealed class GroupLifecycleServiceTests
         _keyDistribution.LastInvalidatedChannelId.Should().Be(channelId);
 
         // Committed change used DeleteMember mutation kind.
-        var committed = _relayClient.CommittedChanges.Last();
-        var actionsDoc = System.Text.Json.JsonDocument.Parse(committed.Actions.Span.ToArray());
-        actionsDoc.RootElement.GetProperty("MutationKind").GetInt32().Should().Be((int)GroupLedgerMutationKind.DeleteMember);
+        AssertLastCommittedMutationKind(GroupLedgerMutationKind.DeleteMember);
     }
 
     [Test]
@@ -243,9 +249,7 @@ public sealed class GroupLifecycleServiceTests
         var updated = await _channelRepo.GetGroupByIdAsync(channelId);
         updated!.Name.Should().Be("New Name");
 
-        var committed = _relayClient.CommittedChanges.Last();
-        var actionsDoc = System.Text.Json.JsonDocument.Parse(committed.Actions.Span.ToArray());
-        actionsDoc.RootElement.GetProperty("MutationKind").GetInt32().Should().Be((int)GroupLedgerMutationKind.ModifyTitle);
+        AssertLastCommittedMutationKind(GroupLedgerMutationKind.ModifyTitle);
     }
 
     [Test]
@@ -385,9 +389,7 @@ public sealed class GroupLifecycleServiceTests
         var updated = await _invitationRepo.GetByIdAsync(invitationId);
         updated!.Status.Should().Be(GroupInvitationStatus.Declined);
 
-        var committed = _relayClient.CommittedChanges.Last();
-        var actionsDoc = System.Text.Json.JsonDocument.Parse(committed.Actions.Span.ToArray());
-        actionsDoc.RootElement.GetProperty("MutationKind").GetInt32().Should().Be((int)GroupLedgerMutationKind.DeletePending);
+        AssertLastCommittedMutationKind(GroupLedgerMutationKind.DeletePending);
 
         var cached = await _unknownGroupCache.GetByChannelIdAsync(channelId);
         cached.Should().BeEmpty();

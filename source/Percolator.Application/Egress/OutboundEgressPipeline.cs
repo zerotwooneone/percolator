@@ -1,6 +1,7 @@
 namespace Percolator.Application.Egress;
 
 using System;
+using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -9,6 +10,7 @@ using Percolator.Application.Delivery.Events;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Application.Security;
+using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -22,7 +24,7 @@ using PluginRoute = Percolator.PluginSdk.DeliveryRoute;
 
 public sealed class OutboundEgressPipeline : IPayloadSender
 {
-    private readonly IRatchetSessionRepository _sessionRepo;
+    private readonly IPairwisePayloadSender _pairwiseSender;
     private readonly IGroupSenderKeyRepository _groupSenderKeyRepo;
     private readonly ISessionWirePacker _sessionWirePacker;
     private readonly ICryptoEngine _cryptoEngine;
@@ -32,10 +34,10 @@ public sealed class OutboundEgressPipeline : IPayloadSender
     private readonly IDateTimeProvider _timeProvider;
     private readonly IChannelLockService _channelLockService;
     private readonly IEventPublisher _eventPublisher;
-    private readonly Lazy<IGroupKeyDistributionService> _groupKeyDistributionService;
+    private readonly IGroupKeyDistributionService _groupKeyDistributionService;
 
     public OutboundEgressPipeline(
-        IRatchetSessionRepository sessionRepo,
+        IPairwisePayloadSender pairwiseSender,
         IGroupSenderKeyRepository groupSenderKeyRepo,
         ISessionWirePacker sessionWirePacker,
         ICryptoEngine cryptoEngine,
@@ -45,9 +47,9 @@ public sealed class OutboundEgressPipeline : IPayloadSender
         IDateTimeProvider timeProvider,
         IChannelLockService channelLockService,
         IEventPublisher eventPublisher,
-        Lazy<IGroupKeyDistributionService> groupKeyDistributionService)
+        IGroupKeyDistributionService groupKeyDistributionService)
     {
-        _sessionRepo = sessionRepo ?? throw new ArgumentNullException(nameof(sessionRepo));
+        _pairwiseSender = pairwiseSender ?? throw new ArgumentNullException(nameof(pairwiseSender));
         _groupSenderKeyRepo = groupSenderKeyRepo ?? throw new ArgumentNullException(nameof(groupSenderKeyRepo));
         _sessionWirePacker = sessionWirePacker ?? throw new ArgumentNullException(nameof(sessionWirePacker));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
@@ -62,6 +64,16 @@ public sealed class OutboundEgressPipeline : IPayloadSender
 
     public async ValueTask<DomainResult> SendPayloadAsync(OutboundPayloadContext context, CancellationToken ct = default)
     {
+        if (context.RecipientIdentityId.HasValue)
+        {
+            return await _pairwiseSender.SendPairwisePayloadAsync(context, ct).ConfigureAwait(false);
+        }
+
+        return await SendGroupBroadcastAsync(context, ct).ConfigureAwait(false);
+    }
+
+    private async Task<DomainResult> SendGroupBroadcastAsync(OutboundPayloadContext context, CancellationToken ct)
+    {
         // -------------------------------------------------------------
         // Phase 1: Payload Pack with Bucketed Padding (SYS-PAYLOAD-LENGTH-PADDING)
         // -------------------------------------------------------------
@@ -72,109 +84,68 @@ public sealed class OutboundEgressPipeline : IPayloadSender
         byte[] padded = PayloadPadding.ApplyPadding(innerPlaintext);
 
         ReadOnlyMemory<byte> packedWireBytes;
+        GroupChannel groupChannel;
 
         try
         {
             // -------------------------------------------------------------
-            // Phase 2: Crypto Ratchet Step & AD Construction (Scoped Lock)
+            // Phase 2: Sender-Key Step (Scoped Lock)
             // -------------------------------------------------------------
             using (await _channelLockService.AcquireLockAsync(context.ChannelId, ct).ConfigureAwait(false))
             {
-                if (context.RecipientIdentityId.HasValue)
+                // Lazy sender-key distribution before encryption (session-flow §8.1).
+                // Only active members receive SKDMs; invited/declined/expired members are excluded.
+                groupChannel = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
+                if (groupChannel == null)
                 {
-                    // Pairwise Relayed 1:1 message
-                    var targetId = context.RecipientIdentityId.Value;
-                    var session = await _sessionRepo.GetSessionAsync(
-                        context.SenderIdentityId, targetId, context.RecipientDeviceId, ct).ConfigureAwait(false);
-                    if (session == null)
-                    {
-                        return DomainResult.Failure(new DomainError(
-                            "SESSION_NOT_FOUND", "No active ratchet session exists for recipient."));
-                    }
-
-                    var stepResult = session.StepSendingChain(_cryptoEngine);
-                    if (!stepResult.IsSuccess)
-                    {
-                        return DomainResult.Failure(stepResult.Error!);
-                    }
-
-                    var (msgCounter, msgKey, localEphemeralKey) = stepResult.Value;
-                    var header = new RatchetHeader(
-                        localEphemeralKey ?? session.LocalEphemeralPublicKey!,
-                        msgCounter,
-                        session.PreviousSendingChainLength);
-
-                    byte[] ciphertext;
-                    using (msgKey)
-                    using (var expanded = msgKey.Expand(msgCounter))
-                    {
-                        ciphertext = _cryptoEngine.EncryptAesGcm(
-                            expanded.CipherKey,
-                            expanded.Nonce,
-                            padded,
-                            header.EphemeralPublicKey.Span);
-                    }
-
-                    await _sessionRepo.SaveSessionAsync(session, ct).ConfigureAwait(false);
-
-                    packedWireBytes = _sessionWirePacker.PackDirectRatchetMessage(header, ciphertext);
+                    return DomainResult.Failure(new DomainError(
+                        "CHANNEL_NOT_FOUND", "Group channel was not found for sender key distribution."));
                 }
-                else
+
+                var distributionResult = await _groupKeyDistributionService.EnsureSenderKeyDistributedAsync(
+                    groupChannel, context.SenderIdentityId, ct).ConfigureAwait(false);
+                if (distributionResult.IsFailure)
                 {
-                    // Group broadcast: lazy sender-key distribution before encryption (session-flow §8.1).
-                    // Only active members receive SKDMs; invited/declined/expired members are excluded.
-                    var groupForDistribution = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
-                    if (groupForDistribution == null)
-                    {
-                        return DomainResult.Failure(new DomainError(
-                            "CHANNEL_NOT_FOUND", "Group channel was not found for sender key distribution."));
-                    }
-
-                    var distributionResult = await _groupKeyDistributionService.Value.EnsureSenderKeyDistributedAsync(
-                        groupForDistribution, context.SenderIdentityId, ct).ConfigureAwait(false);
-                    if (distributionResult.IsFailure)
-                    {
-                        return DomainResult.Failure(distributionResult.Error!);
-                    }
-
-                    var ratchet = await _groupSenderKeyRepo.GetSenderKeyRatchetAsync(
-                        context.ChannelId, context.SenderIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
-
-                    if (ratchet == null)
-                    {
-                        return DomainResult.Failure(new DomainError(
-                            "SENDER_KEY_RATCHET_NOT_FOUND", "No active group sender key ratchet exists for channel."));
-                    }
-
-                    var advanceResult = ratchet.Advance(_cryptoEngine);
-                    if (!advanceResult.IsSuccess)
-                    {
-                        return DomainResult.Failure(advanceResult.Error!);
-                    }
-
-                    var (iteration, msgKey) = advanceResult.Value;
-                    byte[] ciphertext;
-                    using (msgKey)
-                    using (var expanded = msgKey.Expand(iteration))
-                    {
-                        ciphertext = _cryptoEngine.EncryptAesGcm(
-                            expanded.CipherKey,
-                            expanded.Nonce,
-                            padded,
-                            ReadOnlySpan<byte>.Empty);
-                    }
-
-                    var signResult = ratchet.SignPayload(ciphertext, _cryptoEngine);
-                    if (!signResult.IsSuccess)
-                    {
-                        return DomainResult.Failure(signResult.Error!);
-                    }
-
-                    var signature = signResult.Value!;
-                    await _groupSenderKeyRepo.SaveSenderKeyRatchetAsync(ratchet, ct).ConfigureAwait(false);
-
-                    packedWireBytes = _sessionWirePacker.PackGroupMessage(context.ChannelId, iteration, signature, ciphertext);
+                    return DomainResult.Failure(distributionResult.Error!);
                 }
+
+                var ratchet = await _groupSenderKeyRepo.GetSenderKeyRatchetAsync(
+                    context.ChannelId, context.SenderIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
+
+                if (ratchet == null)
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "SENDER_KEY_RATCHET_NOT_FOUND", "No active group sender key ratchet exists for channel."));
+                }
+
+                var advanceResult = ratchet.Advance(_cryptoEngine);
+                if (!advanceResult.IsSuccess)
+                {
+                    return DomainResult.Failure(advanceResult.Error!);
+                }
+
+                var (iteration, msgKey) = advanceResult.Value;
+                byte[] ciphertext;
+                using (msgKey)
+                using (var expanded = msgKey.Expand(iteration))
+                {
+                    ciphertext = _cryptoEngine.EncryptAesGcm(
+                        expanded.CipherKey,
+                        expanded.Nonce,
+                        padded,
+                        ReadOnlySpan<byte>.Empty);
+                }
+
+                var signResult = ratchet.SignPayload(ciphertext, _cryptoEngine);
+                if (!signResult.IsSuccess)
+                {
+                    return DomainResult.Failure(signResult.Error!);
+                }
+
+                var signature = signResult.Value!;
+                await _groupSenderKeyRepo.SaveSenderKeyRatchetAsync(ratchet, ct).ConfigureAwait(false);
+
+                packedWireBytes = _sessionWirePacker.PackGroupMessage(context.ChannelId, iteration, signature, ciphertext);
             }
         }
         finally
@@ -185,77 +156,38 @@ public sealed class OutboundEgressPipeline : IPayloadSender
         }
 
         // -------------------------------------------------------------
-        // Phase 3: Route Resolve
+        // Phase 3: Route Resolve — reuses the group aggregate already loaded for distribution.
         // -------------------------------------------------------------
-        Delivery.DeliveryRoute route;
-        if (context.RecipientIdentityId.HasValue)
+        if (groupChannel.RelayEndpoint == null)
         {
-            var directChannel = await _channelRepo.GetDirectByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
-            RelayEndpoint? relayEndpoint = directChannel?.RelayEndpoint;
-            if (relayEndpoint == null)
+            return DomainResult.Failure(new DomainError(
+                "MISSING_RELAY_ENDPOINT", "Group channel has no associated RelayEndpoint."));
+        }
+
+        // Transient fan-out (session-flow §8.3): resolve routing tokens for active members
+        // only. Invited/declined/expired members never receive dispatches. Members without a
+        // currently routable mailbox on the group relay are skipped for this dispatch.
+        var targetTokens = new List<BlindedRoutingToken>();
+        foreach (var member in groupChannel.ActiveMembers)
+        {
+            if (member.Id == context.SenderIdentityId)
             {
-                var groupChannel = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
-                relayEndpoint = groupChannel?.RelayEndpoint;
+                continue;
             }
 
-            if (relayEndpoint == null)
-            {
-                return DomainResult.Failure(new DomainError(
-                    "MISSING_RELAY_ENDPOINT", "Channel has no associated RelayEndpoint."));
-            }
-
-            var cap = await _routingRepo.GetRouteForExchangeAsync(
-                context.RecipientIdentityId.Value,
-                relayEndpoint,
+            var memberRoute = await _routingRepo.GetRouteForExchangeAsync(
+                member.Id,
+                groupChannel.RelayEndpoint,
                 _timeProvider.UtcNow,
                 ct).ConfigureAwait(false);
 
-            if (cap == null)
+            if (memberRoute != null)
             {
-                return DomainResult.Failure(new DomainError(
-                    "NO_RELAY_ROUTE_AVAILABLE", $"No active relay route available for peer {context.RecipientIdentityId.Value} on {relayEndpoint.Value}."));
+                targetTokens.Add(memberRoute.RoutingToken);
             }
-
-            route = new Delivery.DeliveryRoute(
-                DeliveryRouteType.RelayedOneToOne,
-                cap.RoutingToken,
-                cap.RelayEndpoint,
-                cap.DeliveryToken);
         }
-        else
-        {
-            var groupChannel = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
-            if (groupChannel == null || groupChannel.RelayEndpoint == null)
-            {
-                return DomainResult.Failure(new DomainError(
-                    "MISSING_RELAY_ENDPOINT", "Group channel has no associated RelayEndpoint."));
-            }
 
-            // Transient fan-out (session-flow §8.3): resolve routing tokens for active members
-            // only. Invited/declined/expired members never receive dispatches. Members without a
-            // currently routable mailbox on the group relay are skipped for this dispatch.
-            var targetTokens = new List<BlindedRoutingToken>();
-            foreach (var member in groupChannel.ActiveMembers)
-            {
-                if (member.Id == context.SenderIdentityId)
-                {
-                    continue;
-                }
-
-                var memberRoute = await _routingRepo.GetRouteForExchangeAsync(
-                    member.Id,
-                    groupChannel.RelayEndpoint,
-                    _timeProvider.UtcNow,
-                    ct).ConfigureAwait(false);
-
-                if (memberRoute != null)
-                {
-                    targetTokens.Add(memberRoute.RoutingToken);
-                }
-            }
-
-            route = Delivery.DeliveryRoute.RelayedGroup(context.ChannelId, groupChannel.RelayEndpoint, targetTokens);
-        }
+        var route = Delivery.DeliveryRoute.RelayedGroup(context.ChannelId, groupChannel.RelayEndpoint, targetTokens);
 
         // -------------------------------------------------------------
         // Phase 4: Atomic Outbox Persistence Guarantee

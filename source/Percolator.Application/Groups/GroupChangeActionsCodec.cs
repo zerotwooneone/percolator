@@ -2,37 +2,28 @@ using System.Text.Json;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Security.ValueObjects;
-using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Application.Groups;
 
 /// <summary>
-/// Client-side serialization of group change actions. The actions document is transmitted
-/// in cleartext (it carries no roster contents — only the mutation kind and target) and is
-/// counter-signed by the relay into <see cref="SignedGroupChangeBytes"/> on commit.
+/// Client-side serialization of group change actions. The actions document is relay
+/// bookkeeping only: it carries the mutation kind and base revision so the relay can
+/// validate ordering and counter-sign the change. It must NEVER carry plaintext member
+/// identities, roles, or titles — the blind relay learns nothing about group contents
+/// (Groups V2 zero-knowledge requirement). Membership and title truth is reconciled by
+/// members exclusively from the encrypted roster blob.
 /// </summary>
 public static class GroupChangeActionsCodec
 {
     public sealed record ActionsDocument(
         int MutationKind,
-        Guid? TargetMemberId,
-        int? Role,
-        string? NewTitle,
         uint BaseRevision);
 
     public static GroupChangeActionsBytes Serialize(
         GroupLedgerMutationKind kind,
-        PublicIdentityId? targetMemberId,
-        int? role,
-        string? newTitle,
         uint baseRevision)
     {
-        var document = new ActionsDocument(
-            (int)kind,
-            targetMemberId?.Value,
-            role,
-            newTitle,
-            baseRevision);
+        var document = new ActionsDocument((int)kind, baseRevision);
 
         return GroupChangeActionsBytes.FromSpan(JsonSerializer.SerializeToUtf8Bytes(document));
     }

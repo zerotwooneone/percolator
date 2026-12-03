@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Percolator.Application.Ports;
 using Percolator.Application.Routing;
+using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
@@ -20,12 +21,14 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
     private const byte MessageTypeSenderKeyDistribution = 0x01;
     public const int DistributionPayloadLength = 1 + 16 + 4 + 4 + 32 + 32; // 89 bytes
 
+    // TODO(multi-device): distribution records, ratchets, and pairwise sessions are all pinned
+    // to DeviceId.Primary. Multi-device support requires per-device fan-out of SKDMs.
     private readonly IGroupSenderKeyRepository _senderKeyRepo;
     private readonly IGroupReceiverSessionRepository _receiverSessionRepo;
     private readonly ISenderKeyDistributionRepository _distributionRepo;
     private readonly IRatchetSessionRepository _ratchetSessionRepo;
     private readonly IChannelRepository _channelRepo;
-    private readonly IPayloadSender _payloadSender;
+    private readonly IPairwisePayloadSender _payloadSender;
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IPreKeyBundleProvider _preKeyBundleProvider;
     private readonly IHandshakeService _handshakeService;
@@ -37,7 +40,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         ISenderKeyDistributionRepository distributionRepo,
         IRatchetSessionRepository ratchetSessionRepo,
         IChannelRepository channelRepo,
-        IPayloadSender payloadSender,
+        IPairwisePayloadSender payloadSender,
         ICryptoEngine cryptoEngine,
         IPreKeyBundleProvider preKeyBundleProvider,
         IHandshakeService handshakeService,
@@ -71,11 +74,9 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
             var (signingPriv, signingPub) = _cryptoEngine.GenerateEphemeralKeyPair();
             var signingKey = IdentityKey.FromSpan(signingPub.Span);
 
-            uint keyId;
-            do
-            {
-                keyId = (uint)RandomNumberGenerator.GetInt32(1, int.MaxValue);
-            } while (keyId == 0 || keyId > SenderKeyChainId.MaxValue);
+            // GetInt32 lower bound is inclusive, upper exclusive — result is always a valid
+            // non-zero chain id; no retry loop needed.
+            var keyId = (uint)RandomNumberGenerator.GetInt32(1, int.MaxValue);
 
             ratchet = new GroupSenderKeyRatchet(
                 group.Id,
@@ -128,27 +129,11 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         {
             // On-demand pairwise session establishment (session-flow §8.1):
             // no contact-approval ceremony is required for group co-members.
-            var session = await _ratchetSessionRepo.GetSessionAsync(senderId, recipient, DeviceId.Primary, ct);
-            if (session == null)
+            var sessionEnsure = await PairwiseSessionEstablishment.EnsureSessionAsync(
+                senderId, recipient, group.RelayEndpoint!, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeService, ct);
+            if (sessionEnsure.IsFailure)
             {
-                var bundleResult = await _preKeyBundleProvider.FetchConsumableBundleAsync(
-                    senderId, recipient, DeviceId.Primary, group.RelayEndpoint, ct);
-                if (bundleResult.IsFailure)
-                {
-                    return DomainResult.Failure(bundleResult.Error);
-                }
-
-                var handshakeResult = await _handshakeService.InitiateHandshakeAsync(
-                    senderId,
-                    DeviceId.Primary,
-                    recipient,
-                    group.RelayEndpoint!,
-                    bundleResult.Value,
-                    ct: ct);
-                if (handshakeResult.IsFailure)
-                {
-                    return DomainResult.Failure(handshakeResult.Error);
-                }
+                return sessionEnsure;
             }
 
             var outboundContext = new OutboundPayloadContext(
@@ -160,7 +145,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                 payload,
                 DeliveryRoute.RelayedOneToOne);
 
-            var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct);
+            var sendResult = await _payloadSender.SendPairwisePayloadAsync(outboundContext, ct);
             if (!sendResult.IsSuccess)
             {
                 return sendResult;

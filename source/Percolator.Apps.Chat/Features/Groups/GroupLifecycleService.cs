@@ -8,6 +8,7 @@ using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Ingress;
 using Percolator.Application.Groups;
 using Percolator.Application.Ports;
+using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
@@ -147,6 +148,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         await DrainDomainEventsAsync(group, ct).ConfigureAwait(false);
 
         // 4. Send invitations over pairwise channels. Zero SKDMs are distributed.
+        // Best-effort per invitee: the group is already committed on the relay and persisted
+        // locally, so a failed session or send must not fail creation (a retry would duplicate
+        // the relay group). Undelivered invitations can be re-sent when the inviter retries.
         ulong expiresAtUnixMs = (ulong)(_timeProvider.UtcNow + InvitationTtl).ToUnixTimeMilliseconds();
         foreach (var invitee in command.Invitees ?? Array.Empty<PublicIdentityId>())
         {
@@ -158,7 +162,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             var sessionEnsure = await EnsurePairwiseSessionAsync(command.CreatorId, invitee, command.Relay, ct).ConfigureAwait(false);
             if (sessionEnsure.IsFailure)
             {
-                return DomainResult<ChannelId>.Failure(sessionEnsure.Error);
+                continue;
             }
 
             var dto = new GroupInvitationDto(
@@ -183,11 +187,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 envelopeBytes,
                 DeliveryRoute.RelayedOneToOne);
 
-            var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
-            if (sendResult.IsFailure)
-            {
-                return DomainResult<ChannelId>.Failure(sendResult.Error);
-            }
+            await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
         }
 
         return DomainResult<ChannelId>.Success(channelId);
@@ -252,7 +252,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             }
 
             var (title, entries) = rosterResult.Value;
-            var members = BuildMembersFromRoster(entries, invitation.InviterId);
+            var members = BuildMembersFromRoster(entries, invitation.InviterId, _timeProvider);
             var group = GroupChannel.Rehydrate(
                 invitation.TargetGroupChannelId,
                 title,
@@ -272,7 +272,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
             var newBlob = GroupRosterCodec.EncryptRoster(group, blobKey, group.CurrentEpoch, _cryptoEngine);
             var actions = GroupChangeActionsCodec.Serialize(
-                GroupLedgerMutationKind.PromotePending, command.AccepterId, null, null, snapshot.Revision.Value);
+                GroupLedgerMutationKind.PromotePending, snapshot.Revision.Value);
             var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.PromotePending, snapshot.Revision, masterKey, authMac);
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
@@ -383,7 +383,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             }
 
             var (title, entries) = rosterResult.Value;
-            var members = BuildMembersFromRoster(entries, invitation.InviterId);
+            var members = BuildMembersFromRoster(entries, invitation.InviterId, _timeProvider);
             var group = GroupChannel.Rehydrate(
                 invitation.TargetGroupChannelId,
                 title,
@@ -403,7 +403,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
             var newBlob = GroupRosterCodec.EncryptRoster(group, blobKey, group.CurrentEpoch, _cryptoEngine);
             var actions = GroupChangeActionsCodec.Serialize(
-                GroupLedgerMutationKind.DeletePending, command.DeclinerId, null, null, snapshot.Revision.Value);
+                GroupLedgerMutationKind.DeletePending, snapshot.Revision.Value);
             var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.DeletePending, snapshot.Revision, masterKey, authMac);
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
@@ -495,7 +495,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
             var newBlob = GroupRosterCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch, _cryptoEngine);
             var actions = GroupChangeActionsCodec.Serialize(
-                GroupLedgerMutationKind.DeleteMember, command.TargetMemberId, null, null, baseEpoch.Value);
+                GroupLedgerMutationKind.DeleteMember, baseEpoch.Value);
             var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.DeleteMember, baseEpoch, masterKeyCopy, authMac);
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
@@ -592,7 +592,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
             var newBlob = GroupRosterCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch, _cryptoEngine);
             var actions = GroupChangeActionsCodec.Serialize(
-                GroupLedgerMutationKind.ModifyTitle, null, null, command.NewTitle, baseEpoch.Value);
+                GroupLedgerMutationKind.ModifyTitle, baseEpoch.Value);
             var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.ModifyTitle, baseEpoch, masterKeyCopy, authMac);
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
@@ -669,8 +669,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         await DrainDomainEventsAsync(group, ct).ConfigureAwait(false);
 
         // If a member was removed, sender-key state must be invalidated for lazy rotation.
-        var removalDetected = TryParseRemovalMutation(command.SignedGroupChange, out _);
-        if (removalDetected)
+        if (IsRemovalMutation(command.SignedGroupChange))
         {
             await _keyDistributionService.InvalidateSenderKeyAsync(command.ChannelId, command.LocalMemberId, ct).ConfigureAwait(false);
         }
@@ -767,7 +766,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         var (title, entries) = rosterResult.Value;
-        var members = BuildMembersFromRoster(entries, committedGroup.Members.FirstOrDefault()?.Id ?? default);
+        var members = BuildMembersFromRoster(entries, committedGroup.Members.FirstOrDefault()?.Id ?? default, _timeProvider);
         var rebaseResult = committedGroup.Rebase(snapshot.Revision, members, _timeProvider, title);
         if (rebaseResult.IsFailure)
         {
@@ -809,7 +808,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         var (title, entries) = rosterResult.Value;
-        var members = BuildMembersFromRoster(entries, group.Members.FirstOrDefault()?.Id ?? default);
+        var members = BuildMembersFromRoster(entries, group.Members.FirstOrDefault()?.Id ?? default, _timeProvider);
         var rebaseResult = group.Rebase(snapshot.Revision, members, _timeProvider, title);
         if (rebaseResult.IsFailure)
         {
@@ -853,34 +852,14 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
     }
 
-    private async Task<DomainResult> EnsurePairwiseSessionAsync(
+    private Task<DomainResult> EnsurePairwiseSessionAsync(
         PublicIdentityId ownerId,
         PublicIdentityId remotePeerId,
         RelayEndpoint relayEndpoint,
         CancellationToken ct)
     {
-        var session = await _ratchetSessionRepo.GetSessionAsync(ownerId, remotePeerId, DeviceId.Primary, ct).ConfigureAwait(false);
-        if (session is not null)
-        {
-            return DomainResult.Success();
-        }
-
-        var bundleResult = await _preKeyBundleProvider.FetchConsumableBundleAsync(
-            ownerId, remotePeerId, DeviceId.Primary, relayEndpoint, ct).ConfigureAwait(false);
-        if (bundleResult.IsFailure)
-        {
-            return DomainResult.Failure(bundleResult.Error);
-        }
-
-        var handshakeResult = await _handshakeService.InitiateHandshakeAsync(
-            ownerId,
-            DeviceId.Primary,
-            remotePeerId,
-            relayEndpoint,
-            bundleResult.Value,
-            ct: ct).ConfigureAwait(false);
-
-        return handshakeResult.IsFailure ? DomainResult.Failure(handshakeResult.Error) : DomainResult.Success();
+        return PairwiseSessionEstablishment.EnsureSessionAsync(
+            ownerId, remotePeerId, relayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeService, ct);
     }
 
     private ZkPresentationBytes GenerateReadPresentation(
@@ -908,70 +887,44 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
     private static IReadOnlyList<ChannelMember> BuildMembersFromRoster(
         IReadOnlyList<GroupRosterCodec.RosterEntry> entries,
-        PublicIdentityId fallbackInviterId)
+        PublicIdentityId fallbackInviterId,
+        IDateTimeProvider timeProvider)
     {
         var members = new List<ChannelMember>();
         foreach (var entry in entries)
         {
-            MembershipState state = entry.MembershipStatus switch
+            // JoinedAtEpoch is not recoverable from the relay roster projection; Genesis is a
+            // placeholder. The epoch is informational only — authorization depends on IsActive.
+            MembershipState? state = entry.MembershipStatus switch
             {
-                "Active" => new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow),
+                "Active" => new MembershipState.Active(EpochNumber.Genesis, timeProvider.UtcNow),
                 "Invited" => new MembershipState.Invited(
                     entry.InvitedBy.HasValue ? new PublicIdentityId(entry.InvitedBy.Value) : fallbackInviterId,
-                    DateTimeOffset.UtcNow),
-                _ => null!
+                    timeProvider.UtcNow),
+                _ => null
             };
 
-            if (state is null)
+            if (state is not null)
             {
-                continue;
+                members.Add(new ChannelMember(entry.MemberId, entry.Role, state));
             }
-
-            members.Add(new ChannelMember(entry.MemberId, entry.Role, state));
         }
 
         return members;
     }
 
-    private static bool TryParseRemovalMutation(SignedGroupChangeBytes signedChange, out Guid removedMemberId)
+    /// <summary>
+    /// Detects member-removal mutations in a signed group change. The signed change currently
+    /// carries the actions document verbatim; if SIM-009 wraps it in a signature envelope,
+    /// this is the single place to update. Undecodable input is treated as non-removal —
+    /// worst case a stale sender key survives until the next membership change.
+    /// </summary>
+    private static bool IsRemovalMutation(SignedGroupChangeBytes signedChange)
     {
-        removedMemberId = default;
-        try
-        {
-            using var document = System.Text.Json.JsonDocument.Parse(signedChange.Span.ToArray());
-            if (!document.RootElement.TryGetProperty("actions", out var actionsElement))
-            {
-                // Tolerate a bare actions document without an envelope.
-                actionsElement = document.RootElement;
-            }
-
-            if (!actionsElement.TryGetProperty("MutationKind", out var kindElement) &&
-                !actionsElement.TryGetProperty("mutationKind", out kindElement))
-            {
-                return false;
-            }
-
-            var kind = kindElement.GetInt32();
-            if (kind != (int)GroupLedgerMutationKind.DeleteMember)
-            {
-                return false;
-            }
-
-            if ((actionsElement.TryGetProperty("TargetMemberId", out var targetElement) ||
-                 actionsElement.TryGetProperty("targetMemberId", out targetElement)) &&
-                targetElement.ValueKind == System.Text.Json.JsonValueKind.String &&
-                Guid.TryParse(targetElement.GetString(), out var parsed))
-            {
-                removedMemberId = parsed;
-                return true;
-            }
-
-            return true;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
+        var actionsResult = GroupChangeActionsCodec.Deserialize(
+            GroupChangeActionsBytes.FromSpan(signedChange.Span));
+        return actionsResult.IsSuccess &&
+               actionsResult.Value!.MutationKind == (int)GroupLedgerMutationKind.DeleteMember;
     }
 
     private async Task DrainDomainEventsAsync(GroupChannel group, CancellationToken ct)

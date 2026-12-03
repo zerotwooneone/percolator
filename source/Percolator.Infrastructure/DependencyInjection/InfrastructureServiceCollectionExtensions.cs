@@ -276,6 +276,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IPreKeyMaintenanceService, PreKeyMaintenanceService>();
         services.AddScoped<IContactRequestCoordinator, ContactRequestCoordinator>();
         services.AddScoped<IRoutingCoordinator, RoutingCoordinator>();
+        services.AddScoped<IPairwisePayloadSender, PairwisePayloadSender>();
         services.AddScoped<IPayloadSender, OutboundEgressPipeline>();
         services.AddScoped<IGroupKeyDistributionService, GroupKeyDistributionService>();
         services.AddScoped<IPeerInvitationService, PeerInvitationService>();

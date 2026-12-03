@@ -52,8 +52,19 @@ public sealed class EgressPipelineTests
 
         _groupKeyDistributionService = new FakeGroupKeyDistributionService();
 
-        _egressPipeline = new OutboundEgressPipeline(
+        var pairwiseSender = new PairwisePayloadSender(
             _sessionRepo,
+            _sessionWirePacker,
+            _cryptoEngine,
+            _outboxRepo,
+            _routingRepo,
+            _channelRepo,
+            _timeProvider,
+            _channelLockService,
+            _eventPublisher);
+
+        _egressPipeline = new OutboundEgressPipeline(
+            pairwiseSender,
             _groupSenderKeyRepo,
             _sessionWirePacker,
             _cryptoEngine,
@@ -63,7 +74,7 @@ public sealed class EgressPipelineTests
             _timeProvider,
             _channelLockService,
             _eventPublisher,
-            new Lazy<Percolator.Application.Ports.IGroupKeyDistributionService>(() => _groupKeyDistributionService));
+            _groupKeyDistributionService);
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;

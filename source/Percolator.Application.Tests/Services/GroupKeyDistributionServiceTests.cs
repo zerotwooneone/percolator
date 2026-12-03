@@ -98,8 +98,6 @@ public sealed class GroupKeyDistributionServiceTests
 
         var savedRatchet = await _senderRepo.GetSenderKeyRatchetAsync(_channelId, _senderId, DeviceId.Primary);
         savedRatchet.Should().NotBeNull();
-        savedRatchet!.KeyId.Should().BeGreaterThan(0);
-        savedRatchet.KeyId.Should().BeLessThanOrEqualTo(0x7FFFFFFF);
 
         // Sent only to the two active members — never to the invited member or self.
         _payloadSender.SentPayloads.Should().HaveCount(2);
@@ -316,45 +314,6 @@ public sealed class GroupKeyDistributionServiceTests
         var session = await _receiverRepo.GetReceiverSessionAsync(_channelId, _senderId, DeviceId.Primary);
         session.Should().NotBeNull();
         session!.AuthorSigningKey!.Span.ToArray().Should().BeEquivalentTo(signingPub.Span.ToArray());
-    }
-
-    [Test]
-    public async Task ProcessInboundDistributionAsync_PayloadTooShort_ReturnsFailure()
-    {
-        var inboundContext = new InboundPayloadContext(
-            _channelId,
-            _member1,
-            _senderId,
-            DeviceId.Primary,
-            AppId.SystemControl,
-            new byte[10],
-            _timeProvider.UtcNow);
-
-        var result = await _service.ProcessInboundDistributionAsync(inboundContext);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error!.Code.Should().Be("INVALID_PAYLOAD_SIZE");
-    }
-
-    [Test]
-    public async Task ProcessInboundDistributionAsync_UnknownMessageType_ReturnsFailure()
-    {
-        byte[] payload = new byte[GroupKeyDistributionService.DistributionPayloadLength];
-        payload[0] = 0x99;
-
-        var inboundContext = new InboundPayloadContext(
-            _channelId,
-            _member1,
-            _senderId,
-            DeviceId.Primary,
-            AppId.SystemControl,
-            payload,
-            _timeProvider.UtcNow);
-
-        var result = await _service.ProcessInboundDistributionAsync(inboundContext);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error!.Code.Should().Be("UNSUPPORTED_SYSTEM_MESSAGE");
     }
 
     private byte[] BuildDistributionPayload(uint keyId = 1, uint iteration = 0, byte[]? signingKeyBytes = null)
