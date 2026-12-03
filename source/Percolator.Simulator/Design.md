@@ -78,8 +78,11 @@ flowchart TD
     SIM007["SIM-007: Group V2 Alignment — Percolator.Domain & Unit Tests"]
     SIM008["SIM-008: Group V2 Alignment — Percolator.Application, Apps.Chat & Unit Tests"]
     SIM009["SIM-009: Group V2 Alignment — Percolator.Infrastructure & Unit Tests"]
+    SIM009A["SIM-009A: Infrastructure Self-Audit & Protocol Wire Gate"]
     SIM010["SIM-010: Simulator Group V2 Integration & Group Scenario Fidelity"]
+    SIM010A["SIM-010A: Simulator Group V2 Self-Audit & Anti-Peeking Gate"]
     SIM011["SIM-011: Simulator Protocol Fidelity Audit & Anti-Bypass Eradication"]
+    SIM011A["SIM-011A: Final End-to-End Fidelity & Hygiene Gate"]
 
     SIM001 --> SIM002
     SIM002 --> SIM003
@@ -92,8 +95,11 @@ flowchart TD
     SIM006 --> SIM007
     SIM007 --> SIM008
     SIM008 --> SIM009
-    SIM009 --> SIM010
-    SIM010 --> SIM011
+    SIM009 --> SIM009A
+    SIM009A --> SIM010
+    SIM010 --> SIM010A
+    SIM010A --> SIM011
+    SIM011 --> SIM011A
 ```
 
 ---
@@ -342,8 +348,9 @@ flowchart TD
    - Map the RPC mutation action onto domain `GroupLedgerMutationKind` (`AddPendingMember`→`AddPending`, `PromotePendingMember`→`PromotePending`, `DeletePendingMember`→`DeletePending`, `DeleteMember`→`DeleteMember`, `ModifyTitle`→`ModifyTitle`) and pass it to `RelayGroupLedger.CommitMutation` along with an `IZkGroupVerifier` implementation; the same verifier implementation serves `VerifyDispatch`/`VerifyReadPresentation` (`VerifyMemberPresentation`). The endpoint itself never inspects or persists roster contents or routing tokens.
    - Update `DispatchGroupMessageRequest` to accept sender-provided `repeated bytes target_routing_tokens` (enqueued into each target mailbox and immediately discarded from memory).
    - **SIM-008 outcome affecting this step**: `OutboundEgressPipeline` currently resolves `ActiveMembers` routing tokens at *enqueue* time and embeds them in `DeliveryRoute.GroupTargetTokens`, which is persisted inside the `OutboxJob`. This violates the transient-token requirement (tokens at rest in the outbox). SIM-009 must move fan-out token resolution to *drain* time (re-enumerating `ActiveMembers` and resolving mailbox routing when the outbox job is dispatched) and drop token persistence from the outbox schema/entity.
-3. **`IAnonymousGroupRelayClient` & Background Worker**:
-   - Implement `GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient` in `Percolator.Infrastructure/Transport/` and register in DI.
+3. **`IAnonymousGroupRelayClient`, Protobuf Wire Codecs & Background Worker**:
+   - **Zero `System.Text.Json` / Zero Cleartext PII on Relay Wire**: Implement Protobuf serialization (`ProtobufGroupStateSerializer` / `anonymous_group.proto`) for `GroupState`, `GroupChangeActions`, and `GroupChange` in `Percolator.Infrastructure` (replacing `SIM-008`'s temporary JSON codecs and `"Active"`/`"Invited"` magic strings). Member IDs (`user_id_ciphertext`) and titles (`modify_title_ciphertext`) **must** be encrypted under `GroupSecretParams` before leaving the client—never transmit plaintext `Guid` or `string` titles to the blind Relay.
+   - Implement `GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient` in `Percolator.Infrastructure/Transport/` and register in DI (zero `Lazy<T>` cycle workarounds).
    - Add `Percolator.Infrastructure/Transport/Workers/GroupInvitationExpiryWorker.cs` (matching `UnknownGroupMessageCachePruner.cs`) invoking `IGroupLifecycleService.ExpireStaleInvitationsAsync`.
 
 #### 2. Files to MODIFY
@@ -362,13 +369,27 @@ flowchart TD
 #### 3. Acceptance Criteria
 - [ ] `Percolator.Infrastructure` and `Percolator.Infrastructure.Tests` build and pass 100%.
 - [ ] Relay endpoint authorizes `PendingMember` self-promotion/decline and performs transient fan-out without persisting routing tables.
+- [ ] Unit tests cover only infrastructure contracts (SQLite upsert/round-trip, relay `EPOCH_CONFLICT`, authorization, transient fan-out)—no duplicated domain value-object invariant assertions.
+
+---
+
+### Ticket `SIM-009A` - Infrastructure Self-Audit & Protocol Wire Gate
+
+- **Scope**: Mandatory AI self-audit before starting `SIM-010`. Verify `Percolator.Infrastructure` and `Percolator.Application` wire contracts, persistence, DI, and repo hygiene.
+- **Dependencies**: `SIM-009`.
+- **Self-Audit Checklist (Must Pass 100% Before Proceeding)**:
+  1. **Zero Cleartext PII on Relay Wire**: Inspect `anonymous_group.proto`, `AnonymousGroupRelayEndpoint.cs`, and `GrpcAnonymousGroupRelayClient.cs`—confirm zero plaintext `Guid`/`PublicIdentityId`, zero plaintext group titles, and zero `System.Text.Json` / magic-string `"Active"`/`"Invited"` codecs on the relay wire.
+  2. **Transient Fan-Out Verified**: Confirm `OutboxJob` / SQLite outbox tables persist zero `GroupTargetTokens`, and `RelayGroupLedgerEntity` persists zero `ActiveRoutingTokens`.
+  3. **Upsert & Atomic Revision**: Confirm `SqliteSenderKeyDistributionRepository.MarkDistributedAsync` upserts (no PK collision on key rotation) and `CommitRosterMutation` checks `ExpectedRevision == CurrentEpoch` atomically.
+  4. **Zero `Lazy<T>` DI Cycle Hacks**: Run `git grep "Lazy<" -- source/Percolator.Infrastructure source/Percolator.Application` and confirm zero new circular-dependency workarounds.
+  5. **Repo Hygiene**: Run `git status` and confirm zero 0-byte, `.new`, `.bak`, or orphaned duplicate files.
 
 ---
 
 ### Ticket `SIM-010` - Simulator Group V2 Integration & Group Scenario Fidelity
 
 - **Scope**: Wire `Percolator.Simulator` to the shared `IGroupLifecycleService` driving port (`SIM-008`) and `GrpcAnonymousGroupRelayClient` (`SIM-009`), delete all cut-off group orchestration dead code from `PersonaNodeFacade`, update group UI/presets, and implement real network-verified group scenario steps and assertions.
-- **Dependencies**: `SIM-009`.
+- **Dependencies**: `SIM-009A`.
 - **Compile/Test Scope**: At completion of this ticket, everything from `SIM-009`'s scope plus `Percolator.Simulator` and `Percolator.Simulator.Tests` are required to compile and pass 100%. `Percolator.Desktop*` projects must also compile (the shared application-layer API surface is stable by this point) unless a step explicitly defers a Desktop concern to `SIM-011`. Not yet required: `Percolator.ApplicationIntegrationTests` end-to-end passes and the full-solution `dotnet test` gate — both are owned by `SIM-011`.
 
 #### 1. Simulator Group Requirements (Zero Memory Peeking, Real Network Only)
@@ -405,10 +426,22 @@ flowchart TD
 
 ---
 
+### Ticket `SIM-010A` - Simulator Group V2 Self-Audit & Anti-Peeking Gate
+
+- **Scope**: Mandatory AI self-audit before starting `SIM-011`. Verify Simulator group integration has zero dead code, zero RAM peeking, and non-flaky assertions.
+- **Dependencies**: `SIM-010`.
+- **Self-Audit Checklist (Must Pass 100% Before Proceeding)**:
+  1. **Zero Dead Group Code in `PersonaNodeFacade`**: Confirm `PersonaNodeFacade.cs` has zero direct `AnonymousGroupRelayServiceClient` calls, zero manual `CreateGroupRequest`/`CommitRosterMutationRequest` construction, and zero creation-time `DistributeSenderKeyAsync` loops.
+  2. **CQRS Separation**: Confirm per-member `MembershipState` is loaded via `IGroupMemberQueryService` / `GetGroupMembersAsync(ChannelId)` and not stuffed into `ConversationSummaryReadModel`.
+  3. **No False-Pass Assertions**: Confirm `AssertMemberCannotDecryptAssertion` waits for active-recipient delivery or excluded-peer mailbox drain before asserting zero plaintext messages.
+  4. **Zero `WorldState` / Cross-Persona Peeking & Repo Hygiene**: Run `git grep "WorldState\|_worldState" -- source/Percolator.Simulator` (0 matches) and verify `git status` has zero 0-byte or stray files.
+
+---
+
 ### Ticket `SIM-011` - Simulator Protocol Fidelity Audit: Remaining Harness Cleanup, Anti-Bypass Eradication & Integration Tests
 
 - **Scope**: Delete or replace all remaining non-group memory-peeking, network-bypass, stubbed-assertion, no-op-step, and facade shortcut code in `Percolator.Simulator`, and verify `Percolator.ApplicationIntegrationTests` and the full solution build/test green.
-- **Dependencies**: `SIM-010`.
+- **Dependencies**: `SIM-010A`.
 - **Compile/Test Scope**: This is the final gate. At completion of this ticket, **every project in the solution** — including `Percolator.ApplicationIntegrationTests`, `Percolator.InfrastructureTests`, `Percolator.MessageQueueTests`, `Percolator.ContractsTests`, `Percolator.Desktop*`, and `Percolator.Web` — must compile and `dotnet test Percolator.sln` must pass 100%. Any project still failing at this stage is a defect in this ticket's execution, not expected breakage.
 - **Mandatory Stop-and-Ask Rule**: Deleting peeking/bypassing code may break existing simulator scenarios or UI flows—this is **expected** when a shortcut was masking a missing or broken capability in `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.Chat`, or `Percolator.Infrastructure`. **If removing a shortcut exposes a missing piece in the core layers, STOP executing the plan and ask the user how to proceed.** Never re-introduce a simulator workaround or memory-peeking cheat to make a test pass.
 
@@ -461,5 +494,17 @@ flowchart TD
 - [ ] `ResolveDirectChannelIdAsync` strictly resolves pairwise channels by recipient identity with zero ambiguous fallbacks.
 - [ ] Scenarios `02`, `03`, `04`, `05`, `06`, and `08` pass real, non-stubbed assertions over real localhost TLS 1.3 gRPC.
 - [ ] `dotnet test Percolator.sln` passes 100%.
+
+---
+
+### Ticket `SIM-011A` - Final End-to-End Fidelity & Hygiene Gate
+
+- **Scope**: Final mandatory AI self-audit across the entire solution before declaring Group V2 alignment and Simulator fidelity complete.
+- **Dependencies**: `SIM-011`.
+- **Self-Audit Checklist (Must Pass 100%)**:
+  1. **Zero Stubs or No-Ops**: Grep `ScenarioRunnerService.cs` for `Task.Delay(100)`, `// Passed`, and `ChannelId.DeterministicForDirect`—confirm 0 matches.
+  2. **Zero Manual Crypto / DI Hacks**: Grep `Percolator.Simulator` for `new Percolator.Infrastructure.Security.SignalCryptoEngine` and `Lazy<`—confirm 0 matches.
+  3. **Full Solution Build & Test**: Run `dotnet test Percolator.sln` and verify 100% green across all test projects.
+  4. **Repo Hygiene**: Run `git status` and confirm zero 0-byte, `.new`, `.bak`, or orphaned duplicate files.
 
 
