@@ -16,4 +16,10 @@ public interface IGroupSenderKeyRepository
     Task SaveSenderKeyRatchetAsync(
         GroupSenderKeyRatchet ratchet,
         CancellationToken ct = default);
+
+    Task DeleteSenderKeyRatchetAsync(
+        ChannelId channelId,
+        PublicIdentityId authorId,
+        DeviceId authorDeviceId,
+        CancellationToken ct = default);
 }

@@ -33,11 +33,31 @@ public static class ChatTestFactory
         IDateTimeProvider timeProvider,
         ChannelId? channelId = null,
         PublicIdentityId? creatorId = null,
-        string name = "Test Group")
+        string name = "Test Group",
+        IReadOnlyList<PublicIdentityId>? activeMembers = null)
     {
         var id = channelId ?? ChannelId.New();
         var creator = creatorId ?? AliceId;
-        return GroupChannel.CreateGenesis(id, creator, name, timeProvider).Value;
+        var group = GroupChannel.CreateGenesis(
+            id,
+            creator,
+            name,
+            timeProvider,
+            initialInvitees: activeMembers).Value!;
+
+        if (activeMembers is not null)
+        {
+            foreach (var member in activeMembers)
+            {
+                var promoteResult = group.PromotePendingMember(member, timeProvider);
+                if (promoteResult.IsFailure)
+                {
+                    throw new InvalidOperationException($"Factory failed to promote member: {promoteResult.Error!.Description}");
+                }
+            }
+        }
+
+        return group;
     }
 
     public static SendMessageCommand CreateSendMessageCommand(

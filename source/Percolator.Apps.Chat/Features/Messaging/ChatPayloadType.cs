@@ -14,6 +14,7 @@ public enum ChatPayloadType : byte
     DeliveryReceipt = 10,
     IntroductionConsentRequest = 11,
     IntroductionConsentResponse = 12,
-    PeerIntroductionCard = 13
+    PeerIntroductionCard = 13,
+    GroupChange = 14
 }
 

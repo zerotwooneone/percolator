@@ -32,6 +32,7 @@ public sealed class OutboundEgressPipeline : IPayloadSender
     private readonly IDateTimeProvider _timeProvider;
     private readonly IChannelLockService _channelLockService;
     private readonly IEventPublisher _eventPublisher;
+    private readonly Lazy<IGroupKeyDistributionService> _groupKeyDistributionService;
 
     public OutboundEgressPipeline(
         IRatchetSessionRepository sessionRepo,
@@ -43,7 +44,8 @@ public sealed class OutboundEgressPipeline : IPayloadSender
         IChannelRepository channelRepo,
         IDateTimeProvider timeProvider,
         IChannelLockService channelLockService,
-        IEventPublisher eventPublisher)
+        IEventPublisher eventPublisher,
+        Lazy<IGroupKeyDistributionService> groupKeyDistributionService)
     {
         _sessionRepo = sessionRepo ?? throw new ArgumentNullException(nameof(sessionRepo));
         _groupSenderKeyRepo = groupSenderKeyRepo ?? throw new ArgumentNullException(nameof(groupSenderKeyRepo));
@@ -55,6 +57,7 @@ public sealed class OutboundEgressPipeline : IPayloadSender
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
+        _groupKeyDistributionService = groupKeyDistributionService ?? throw new ArgumentNullException(nameof(groupKeyDistributionService));
     }
 
     public async ValueTask<DomainResult> SendPayloadAsync(OutboundPayloadContext context, CancellationToken ct = default)
@@ -118,7 +121,22 @@ public sealed class OutboundEgressPipeline : IPayloadSender
                 }
                 else
                 {
-                    // Group broadcast
+                    // Group broadcast: lazy sender-key distribution before encryption (session-flow §8.1).
+                    // Only active members receive SKDMs; invited/declined/expired members are excluded.
+                    var groupForDistribution = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
+                    if (groupForDistribution == null)
+                    {
+                        return DomainResult.Failure(new DomainError(
+                            "CHANNEL_NOT_FOUND", "Group channel was not found for sender key distribution."));
+                    }
+
+                    var distributionResult = await _groupKeyDistributionService.Value.EnsureSenderKeyDistributedAsync(
+                        groupForDistribution, context.SenderIdentityId, ct).ConfigureAwait(false);
+                    if (distributionResult.IsFailure)
+                    {
+                        return DomainResult.Failure(distributionResult.Error!);
+                    }
+
                     var ratchet = await _groupSenderKeyRepo.GetSenderKeyRatchetAsync(
                         context.ChannelId, context.SenderIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
 
@@ -213,7 +231,30 @@ public sealed class OutboundEgressPipeline : IPayloadSender
                     "MISSING_RELAY_ENDPOINT", "Group channel has no associated RelayEndpoint."));
             }
 
-            route = Delivery.DeliveryRoute.RelayedGroup(context.ChannelId, groupChannel.RelayEndpoint);
+            // Transient fan-out (session-flow §8.3): resolve routing tokens for active members
+            // only. Invited/declined/expired members never receive dispatches. Members without a
+            // currently routable mailbox on the group relay are skipped for this dispatch.
+            var targetTokens = new List<BlindedRoutingToken>();
+            foreach (var member in groupChannel.ActiveMembers)
+            {
+                if (member.Id == context.SenderIdentityId)
+                {
+                    continue;
+                }
+
+                var memberRoute = await _routingRepo.GetRouteForExchangeAsync(
+                    member.Id,
+                    groupChannel.RelayEndpoint,
+                    _timeProvider.UtcNow,
+                    ct).ConfigureAwait(false);
+
+                if (memberRoute != null)
+                {
+                    targetTokens.Add(memberRoute.RoutingToken);
+                }
+            }
+
+            route = Delivery.DeliveryRoute.RelayedGroup(context.ChannelId, groupChannel.RelayEndpoint, targetTokens);
         }
 
         // -------------------------------------------------------------

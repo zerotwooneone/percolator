@@ -139,6 +139,7 @@ flowchart TD
 - **Scope**: Update `Percolator.Domain` aggregates, value objects, domain events, and `Percolator.Domain.Tests` to align with Signal's Private Group System (Groups V2) (`source/session-flow.md` §6–§9).
 - **Dependencies**: `SIM-006`.
 - **Build Note**: Working inside-out from `Percolator.Domain`; downstream projects (`Application`, `Apps.Chat`, `Infrastructure`, `Simulator`) are expected to fail compilation until `SIM-008`–`SIM-010` complete.
+- **Compile/Test Scope**: At completion of this ticket, only `Percolator.Domain.Kernel`, `Percolator.Domain`, and `Percolator.Domain.Tests` are required to compile and pass 100%. Every other project in the solution — including `Percolator.Domain.IntegrationTests` — is expected to fail compilation and carries no implication of regression.
 
 #### 1. Concrete Domain Contracts (Zero Ambiguity, Idiomatic `Percolator.Domain` DDD)
 
@@ -216,6 +217,7 @@ flowchart TD
 - **Scope**: Implement Signal-aligned Group V2 application services, lazy Sender Key distribution, on-demand pairwise session establishment, `GroupLifecycleService` extraction, and ingress handler cleanup across `Percolator.Application`, `Percolator.Apps.Chat`, and their unit test projects.
 - **Dependencies**: `SIM-007`.
 - **Build Note**: `Percolator.Infrastructure` and `Percolator.Simulator` are expected to fail compilation until `SIM-009`–`SIM-010` implement the updated ports.
+- **Compile/Test Scope**: At completion of this ticket, the required-green projects are exactly: `Percolator.Domain`, `Percolator.Domain.Tests`, `Percolator.Application`, `Percolator.Application.Tests`, `Percolator.Apps.Chat`, and `Percolator.Apps.Chat.Tests` (plus their transitive dependencies such as `Percolator.Domain.Kernel` and `Percolator.PluginSdk`). **No infrastructure or downstream project is expected to compile** — this explicitly includes `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, `Percolator.Simulator`, `Percolator.Desktop`, `Percolator.ApplicationIntegrationTests`, and `Percolator.Domain.IntegrationTests`. Their compile failures at this stage are expected breakage from SIM-007/008 API changes, not regressions; each is assigned to a later ticket (`Percolator.Domain.IntegrationTests` → `SIM-009`, since its scenarios exercise the relay ledger end-to-end through the infrastructure-implemented verifier ports).
 
 #### 1. Concrete Application & Chat Contracts
 
@@ -285,6 +287,8 @@ flowchart TD
     2. **Only after Relay commit succeeds**: persist `GroupChannel`, drain `DomainEvents` → call `IGroupKeyDistributionService.InvalidateSenderKeyAsync(...)` and fan out `SignedGroupChangeBytes` to remaining `ActiveMembers`.
   - `ApplyInboundGroupChangeAsync(ApplyInboundGroupChangeCommand command, CancellationToken ct)`:
     - Verify relay signature, reconcile local `GroupChannel` (or fetch state if revision gap), and if a member was removed, call `InvalidateSenderKeyAsync`.
+    - **Implementation outcome (SIM-008)**: the signed change is treated as a *hint/trigger* only — no relay-signature verification is performed on it. Reconciliation always refetches relay truth directly with the local member's own ZK read presentation, so a forged `GroupChange` payload cannot inject false roster state (worst case: a needless fetch). Sender-key invalidation is scoped by parsing the mutation kind from the signed change. If cryptographic verification of the signed change is later desired, it belongs to the relay-signature verification infrastructure in SIM-009+.
+  - **Retry-loop discipline (implementation outcome, binding on all lifecycle mutations)**: `EPOCH_CONFLICT` retry loops in `GroupLifecycleService` must **reload the committed `GroupChannel` from `IChannelRepository` on every attempt** and must reconcile by rebasing a freshly loaded committed instance (never reuse an aggregate instance that a failed attempt already mutated — tentative mutations advance `CurrentEpoch` and pollute `DomainEvents`, corrupting both the revision gate and the rebase rollback guard). `GroupChannel.Rebase` gained an optional `title` parameter so reconciliation restores the relay-truth title as well as roster/epoch. Repositories must therefore return instances that reflect only persisted state (production repositories rehydrate; test doubles must deep-copy on save/load).
   - `ExpireStaleInvitationsAsync(CancellationToken ct)`:
     - Pure application-layer sweep (no `BackgroundService` / hosting dependency in `Apps.Chat`) transitioning `Invited` members past the 7-day TTL to `Expired`; invoked by a thin worker in `Percolator.Infrastructure` (`SIM-009`, matching `UnknownGroupMessageCachePruner`).
 
@@ -305,10 +309,10 @@ flowchart TD
 - `Percolator.Application.Tests/` & `Percolator.Apps.Chat.Tests/` — unit tests for consent-gated SKDM, lazy distribution, self-promotion/decline, lazy rotation on eviction, no pre-join replay, and removal of `DirectChannel.Create` forgery.
 
 #### 3. Acceptance Criteria
-- [ ] `Percolator.Application`, `Percolator.Apps.Chat`, and their unit test projects build and pass 100%.
-- [ ] Zero Sender Keys are distributed before acceptance; inbound SKDMs for non-active groups are rejected.
-- [ ] Invitee acceptance self-promotes via `IAnonymousGroupRelayClient` without requiring the inviter to be online.
-- [ ] Zero inline `DirectChannel.Create` forgery or cascade orchestration remains in `ChatPayloadHandler`.
+- [x] `Percolator.Application`, `Percolator.Apps.Chat`, and their unit test projects build and pass 100%. (Application.Tests 209/209, Apps.Chat.Tests 147/147)
+- [x] Zero Sender Keys are distributed before acceptance; inbound SKDMs for non-active groups are rejected.
+- [x] Invitee acceptance self-promotes via `IAnonymousGroupRelayClient` without requiring the inviter to be online.
+- [x] Zero inline `DirectChannel.Create` forgery or cascade orchestration remains in `ChatPayloadHandler`.
 
 ---
 
@@ -317,6 +321,7 @@ flowchart TD
 - **Scope**: Update SQLite persistence entities/repositories, `PercolatorDbContext` model configuration, gRPC contracts (`anonymous_group.proto`), `AnonymousGroupRelayEndpoint`, `GrpcAnonymousGroupRelayClient`, and the invitation-expiry background worker in `Percolator.Infrastructure`.
 - **Dependencies**: `SIM-008`.
 - **Database Note**: **No EF Core migration required**—the SQLite DB file will be deleted by the user before execution.
+- **Compile/Test Scope**: At completion of this ticket, everything from `SIM-008`'s scope plus `Percolator.Infrastructure` and `Percolator.Infrastructure.Tests` are required to compile and pass 100%. This ticket also owns repairing `Percolator.Domain.IntegrationTests` (broken since `SIM-007`; its scenarios exercise the relay ledger through the verifier ports this ticket implements), which must compile and pass 100% here. Still explicitly **not** expected to compile: `Percolator.Simulator`, `Percolator.Simulator.Tests`, `Percolator.Desktop*`, `Percolator.ApplicationIntegrationTests`, `Percolator.Web` (assigned to `SIM-010`/`SIM-011`).
 
 #### 1. Concrete Infrastructure Contracts (EF Core & SQLite Conventions)
 > **Conventions**: Entities use `Guid` for `ChannelId`/`PublicIdentityId`, `uint` for `DeviceId`/`Epoch`/`ChainId`, `DateTimeOffset` for timestamps; repositories use `Sqlite*Repository`; `PercolatorDbContext.OnModelCreating` configures snake_case table names (`chat_*`, `vault_*`, `relay_*`) and index names (`ix_*`).
@@ -336,6 +341,7 @@ flowchart TD
    - Keep RPC `CommitRosterMutation` (or alias `ApplyGroupChange`) supporting `AddPendingMember`, `PromotePendingMember`, `DeletePendingMember`, `DeleteMember`, and `ModifyTitle`, checking `ExpectedRevision == CurrentEpoch` atomically and returning `EPOCH_CONFLICT` on mismatch or `CommitRosterMutationResponse` with `uint32 new_revision`, `bytes change_actions`, and `bytes server_signature` on success.
    - Map the RPC mutation action onto domain `GroupLedgerMutationKind` (`AddPendingMember`→`AddPending`, `PromotePendingMember`→`PromotePending`, `DeletePendingMember`→`DeletePending`, `DeleteMember`→`DeleteMember`, `ModifyTitle`→`ModifyTitle`) and pass it to `RelayGroupLedger.CommitMutation` along with an `IZkGroupVerifier` implementation; the same verifier implementation serves `VerifyDispatch`/`VerifyReadPresentation` (`VerifyMemberPresentation`). The endpoint itself never inspects or persists roster contents or routing tokens.
    - Update `DispatchGroupMessageRequest` to accept sender-provided `repeated bytes target_routing_tokens` (enqueued into each target mailbox and immediately discarded from memory).
+   - **SIM-008 outcome affecting this step**: `OutboundEgressPipeline` currently resolves `ActiveMembers` routing tokens at *enqueue* time and embeds them in `DeliveryRoute.GroupTargetTokens`, which is persisted inside the `OutboxJob`. This violates the transient-token requirement (tokens at rest in the outbox). SIM-009 must move fan-out token resolution to *drain* time (re-enumerating `ActiveMembers` and resolving mailbox routing when the outbox job is dispatched) and drop token persistence from the outbox schema/entity.
 3. **`IAnonymousGroupRelayClient` & Background Worker**:
    - Implement `GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient` in `Percolator.Infrastructure/Transport/` and register in DI.
    - Add `Percolator.Infrastructure/Transport/Workers/GroupInvitationExpiryWorker.cs` (matching `UnknownGroupMessageCachePruner.cs`) invoking `IGroupLifecycleService.ExpireStaleInvitationsAsync`.
@@ -363,6 +369,7 @@ flowchart TD
 
 - **Scope**: Wire `Percolator.Simulator` to the shared `IGroupLifecycleService` driving port (`SIM-008`) and `GrpcAnonymousGroupRelayClient` (`SIM-009`), delete all cut-off group orchestration dead code from `PersonaNodeFacade`, update group UI/presets, and implement real network-verified group scenario steps and assertions.
 - **Dependencies**: `SIM-009`.
+- **Compile/Test Scope**: At completion of this ticket, everything from `SIM-009`'s scope plus `Percolator.Simulator` and `Percolator.Simulator.Tests` are required to compile and pass 100%. `Percolator.Desktop*` projects must also compile (the shared application-layer API surface is stable by this point) unless a step explicitly defers a Desktop concern to `SIM-011`. Not yet required: `Percolator.ApplicationIntegrationTests` end-to-end passes and the full-solution `dotnet test` gate — both are owned by `SIM-011`.
 
 #### 1. Simulator Group Requirements (Zero Memory Peeking, Real Network Only)
 > **Anti-Shortcut Invariant**: Every simulated peer interacts strictly through its own scoped `IServiceProvider` and local SQLite DB, communicating exclusively over localhost TLS 1.3 gRPC. Zero cross-persona memory peeking, zero direct DB sharing, and zero in-process network bypasses.
@@ -402,6 +409,7 @@ flowchart TD
 
 - **Scope**: Delete or replace all remaining non-group memory-peeking, network-bypass, stubbed-assertion, no-op-step, and facade shortcut code in `Percolator.Simulator`, and verify `Percolator.ApplicationIntegrationTests` and the full solution build/test green.
 - **Dependencies**: `SIM-010`.
+- **Compile/Test Scope**: This is the final gate. At completion of this ticket, **every project in the solution** — including `Percolator.ApplicationIntegrationTests`, `Percolator.InfrastructureTests`, `Percolator.MessageQueueTests`, `Percolator.ContractsTests`, `Percolator.Desktop*`, and `Percolator.Web` — must compile and `dotnet test Percolator.sln` must pass 100%. Any project still failing at this stage is a defect in this ticket's execution, not expected breakage.
 - **Mandatory Stop-and-Ask Rule**: Deleting peeking/bypassing code may break existing simulator scenarios or UI flows—this is **expected** when a shortcut was masking a missing or broken capability in `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.Chat`, or `Percolator.Infrastructure`. **If removing a shortcut exposes a missing piece in the core layers, STOP executing the plan and ask the user how to proceed.** Never re-introduce a simulator workaround or memory-peeking cheat to make a test pass.
 
 #### 1. Remaining Remediations

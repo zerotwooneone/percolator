@@ -5,6 +5,7 @@ using Percolator.Application.Profiles;
 using Percolator.Application.Services;
 using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Model;
 using Percolator.Domain.Security.ValueObjects;
@@ -85,9 +86,14 @@ public sealed class AppHostPipelineTests
         _groupKeyDistributionService = new GroupKeyDistributionService(
             _senderKeyRepo,
             _groupReceiverRepo,
+            new InMemorySenderKeyDistributionRepository(),
+            _sessionRepo,
+            _channelRepo,
             _payloadSender,
             _cryptoEngine,
-            new FakeRoutingCoordinator());
+            new FakePreKeyBundleProvider(),
+            new FakeHandshakeService(),
+            _timeProvider);
 
         _pipeline = new InboundIngressPipeline(
             _filterService,
@@ -364,6 +370,20 @@ public sealed class AppHostPipelineTests
         await _sessionRepo.SaveSessionAsync(bobSession);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
+
+        // SIM-008 consent gate: both the local recipient (Bob) and the SKDM author (Alice)
+        // must be active members of the group.
+        var groupResult = Percolator.Domain.Channels.Model.GroupChannel.CreateGenesis(
+            _channelId,
+            _bobId,
+            "Test Group",
+            _timeProvider,
+            RelayEndpoint.Parse("percolator://relay.example.com"),
+            initialInvitees: new[] { _aliceId });
+        groupResult.IsSuccess.Should().BeTrue();
+        var group = groupResult.Value!;
+        group.PromotePendingMember(_aliceId, _timeProvider).IsSuccess.Should().BeTrue();
+        await _channelRepo.SaveGroupAsync(group);
 
         // Alice prepares a group sender key distribution payload
         byte[] distPayload = new byte[GroupKeyDistributionService.DistributionPayloadLength];

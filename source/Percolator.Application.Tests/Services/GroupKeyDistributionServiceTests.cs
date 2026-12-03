@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using Percolator.Application.Services;
 using Percolator.Application.Tests.TestDoubles;
+using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Model;
 using Percolator.Domain.Security.ValueObjects;
@@ -15,157 +17,303 @@ public sealed class GroupKeyDistributionServiceTests
 {
     private InMemoryGroupSenderKeyRepository _senderRepo = null!;
     private InMemoryGroupReceiverSessionRepository _receiverRepo = null!;
+    private InMemorySenderKeyDistributionRepository _distributionRepo = null!;
+    private InMemoryRatchetSessionRepository _ratchetSessionRepo = null!;
+    private InMemoryChannelRepository _channelRepo = null!;
     private FakePayloadSender _payloadSender = null!;
     private ApplicationTestCryptoEngine _cryptoEngine = null!;
+    private FakePreKeyBundleProvider _preKeyBundleProvider = null!;
+    private FakeHandshakeService _handshakeService = null!;
+    private TestDateTimeProvider _timeProvider = null!;
     private GroupKeyDistributionService _service = null!;
 
     private ChannelId _channelId;
     private PublicIdentityId _senderId;
-    private DeviceId _senderDeviceId;
-    private PublicIdentityId _recipient1;
-    private PublicIdentityId _recipient2;
+    private PublicIdentityId _member1;
+    private PublicIdentityId _member2;
+    private PublicIdentityId _invitedMember;
 
     [SetUp]
     public void SetUp()
     {
         _senderRepo = new InMemoryGroupSenderKeyRepository();
         _receiverRepo = new InMemoryGroupReceiverSessionRepository();
+        _distributionRepo = new InMemorySenderKeyDistributionRepository();
+        _ratchetSessionRepo = new InMemoryRatchetSessionRepository();
+        _channelRepo = new InMemoryChannelRepository();
         _payloadSender = new FakePayloadSender();
         _cryptoEngine = new ApplicationTestCryptoEngine();
+        _preKeyBundleProvider = new FakePreKeyBundleProvider();
+        _handshakeService = new FakeHandshakeService();
+        _timeProvider = new TestDateTimeProvider();
 
         _service = new GroupKeyDistributionService(
             _senderRepo,
             _receiverRepo,
+            _distributionRepo,
+            _ratchetSessionRepo,
+            _channelRepo,
             _payloadSender,
             _cryptoEngine,
-            new FakeRoutingCoordinator());
+            _preKeyBundleProvider,
+            _handshakeService,
+            _timeProvider);
 
         _channelId = ChannelId.New();
         _senderId = PublicIdentityId.New();
-        _senderDeviceId = DeviceId.Primary;
-        _recipient1 = PublicIdentityId.New();
-        _recipient2 = PublicIdentityId.New();
+        _member1 = PublicIdentityId.New();
+        _member2 = PublicIdentityId.New();
+        _invitedMember = PublicIdentityId.New();
+    }
+
+    /// <summary>
+    /// Builds a group where the sender is the active admin, member1/member2 have been promoted
+    /// to active, and invitedMember is still in the Invited state.
+    /// </summary>
+    private GroupChannel BuildActiveGroup()
+    {
+        var genesisResult = GroupChannel.CreateGenesis(
+            _channelId,
+            _senderId,
+            "Test Group",
+            _timeProvider,
+            RelayEndpoint.Parse("percolator://relay.example.com"),
+            initialInvitees: new[] { _member1, _member2, _invitedMember });
+        genesisResult.IsSuccess.Should().BeTrue();
+        var group = genesisResult.Value!;
+
+        group.PromotePendingMember(_member1, _timeProvider).IsSuccess.Should().BeTrue();
+        group.PromotePendingMember(_member2, _timeProvider).IsSuccess.Should().BeTrue();
+        return group;
     }
 
     [Test]
-    public async Task DistributeSenderKeyAsync_WhenNoRatchetExists_GeneratesNewRatchetAndDispatchesToRecipients()
+    public async Task EnsureSenderKeyDistributedAsync_NoRatchet_GeneratesRatchetAndDistributesToActiveMembersOnly()
     {
-        // Arrange
-        var recipients = new[] { _senderId, _recipient1, _recipient2 };
+        var group = BuildActiveGroup();
 
-        // Act
-        var result = await _service.DistributeSenderKeyAsync(
-            _channelId,
-            _senderId,
-            _senderDeviceId,
-            recipients);
+        var result = await _service.EnsureSenderKeyDistributedAsync(group, _senderId);
 
-        // Assert
         result.IsSuccess.Should().BeTrue();
 
-        // 1. Ratchet saved in repo
-        var savedRatchet = await _senderRepo.GetSenderKeyRatchetAsync(_channelId, _senderId, _senderDeviceId);
+        var savedRatchet = await _senderRepo.GetSenderKeyRatchetAsync(_channelId, _senderId, DeviceId.Primary);
         savedRatchet.Should().NotBeNull();
-        savedRatchet!.KeyId.Should().Be(1);
-        savedRatchet.Iteration.Should().Be(0);
+        savedRatchet!.KeyId.Should().BeGreaterThan(0);
+        savedRatchet.KeyId.Should().BeLessThanOrEqualTo(0x7FFFFFFF);
 
-        // 2. Sent to 2 recipients (excluding self)
+        // Sent only to the two active members — never to the invited member or self.
+        _payloadSender.SentPayloads.Should().HaveCount(2);
+        var recipients = _payloadSender.SentPayloads.Select(p => p.RecipientIdentityId).ToList();
+        recipients.Should().Contain(_member1);
+        recipients.Should().Contain(_member2);
+        recipients.Should().NotContain(_invitedMember);
+        recipients.Should().NotContain(_senderId);
+
+        var payload = _payloadSender.SentPayloads[0].Payload;
+        payload.Length.Should().Be(GroupKeyDistributionService.DistributionPayloadLength);
+        payload.Span[0].Should().Be(0x01);
+
+        // Distribution recorded for each recipient.
+        _distributionRepo.AllRecords.Should().HaveCount(2);
+
+        // Pairwise sessions established on demand (no contact-approval ceremony).
+        _preKeyBundleProvider.FetchCount.Should().Be(2);
+        _handshakeService.InitiateCount.Should().Be(2);
+    }
+
+    [Test]
+    public async Task EnsureSenderKeyDistributedAsync_RecipientAlreadyDistributed_SkipsRecipient()
+    {
+        var group = BuildActiveGroup();
+
+        // First distribution populates records for both members.
+        (await _service.EnsureSenderKeyDistributedAsync(group, _senderId)).IsSuccess.Should().BeTrue();
         _payloadSender.SentPayloads.Should().HaveCount(2);
 
-        var p1 = _payloadSender.SentPayloads[0];
-        p1.SenderIdentityId.Should().Be(_senderId);
-        p1.RecipientIdentityId.Should().Be(_recipient1);
-        p1.AppId.Should().Be(AppId.SystemControl);
-        p1.Payload.Length.Should().Be(GroupKeyDistributionService.DistributionPayloadLength);
-
-        var p2 = _payloadSender.SentPayloads[1];
-        p2.RecipientIdentityId.Should().Be(_recipient2);
-        p2.AppId.Should().Be(AppId.SystemControl);
-
-        // Verify payload contents
-        var span = p1.Payload.Span;
-        span[0].Should().Be(0x01); // MessageTypeSenderKeyDistribution
-        var channelBytes = new byte[16];
-        _channelId.TryWriteBytes(channelBytes);
-        span.Slice(1, 16).ToArray().Should().BeEquivalentTo(channelBytes);
-
-        var keyId = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(17, 4));
-        keyId.Should().Be(1);
-        var iteration = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(21, 4));
-        iteration.Should().Be(0);
+        // Second distribution: no one is missing the current chain.
+        var result = await _service.EnsureSenderKeyDistributedAsync(group, _senderId);
+        result.IsSuccess.Should().BeTrue();
+        _payloadSender.SentPayloads.Should().HaveCount(2, "no additional SKDMs should be sent");
     }
 
     [Test]
-    public async Task DistributeSenderKeyAsync_WhenRatchetExists_UsesExistingRatchet()
+    public async Task EnsureSenderKeyDistributedAsync_ExistingPairwiseSession_DoesNotReHandshake()
     {
-        // Arrange: Pre-populate existing ratchet
+        var group = BuildActiveGroup();
+
+        // Pre-populate an existing pairwise session for member1.
         using var chainKey = ChainKey.FromSpan(new byte[32]);
         var (signingPriv, signingPub) = _cryptoEngine.GenerateEphemeralKeyPair();
-        var authorKey = IdentityKey.FromSpan(signingPub.Span);
-
-        var existingRatchet = new GroupSenderKeyRatchet(
-            _channelId,
+        var existingSession = new DirectRatchetSession(
             _senderId,
-            _senderDeviceId,
-            chainKey,
-            initialIteration: 5,
-            keyId: 42,
-            signingPrivateKey: signingPriv,
-            authorSigningPublicKey: authorKey);
+            DeviceId.Primary,
+            _member1,
+            DeviceId.Primary,
+            rootKey: chainKey,
+            sendingChainKey: null,
+            receivingChainKey: null);
+        await _ratchetSessionRepo.SaveSessionAsync(existingSession);
 
-        await _senderRepo.SaveSenderKeyRatchetAsync(existingRatchet);
+        var result = await _service.EnsureSenderKeyDistributedAsync(group, _senderId);
 
-        // Act
-        var result = await _service.DistributeSenderKeyAsync(
-            _channelId,
-            _senderId,
-            _senderDeviceId,
-            [_recipient1]);
-
-        // Assert
         result.IsSuccess.Should().BeTrue();
-        _payloadSender.SentPayloads.Should().HaveCount(1);
-        var payload = _payloadSender.SentPayloads[0].Payload;
-
-        var keyId = BinaryPrimitives.ReadUInt32BigEndian(payload.Span.Slice(17, 4));
-        keyId.Should().Be(42);
-
-        var iteration = BinaryPrimitives.ReadUInt32BigEndian(payload.Span.Slice(21, 4));
-        iteration.Should().Be(5);
+        // Only member2 needed an on-demand session.
+        _handshakeService.InitiateCount.Should().Be(1);
     }
 
     [Test]
-    public async Task ProcessInboundDistributionAsync_ValidPayload_SavesReceiverSession()
+    public async Task InvalidateSenderKeyAsync_DeletesRatchetAndClearsDistributionRecords()
     {
-        // Arrange
-        byte[] payload = new byte[GroupKeyDistributionService.DistributionPayloadLength];
-        payload[0] = 0x01;
-        _channelId.TryWriteBytes(payload.AsSpan(1, 16));
-        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(17, 4), 1);
-        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(21, 4), 0);
+        var group = BuildActiveGroup();
 
-        byte[] chainBytes = new byte[32];
-        chainBytes[0] = 0x42;
-        chainBytes.CopyTo(payload.AsSpan(25, 32));
+        (await _service.EnsureSenderKeyDistributedAsync(group, _senderId)).IsSuccess.Should().BeTrue();
+        _distributionRepo.AllRecords.Should().HaveCount(2);
+        (await _senderRepo.GetSenderKeyRatchetAsync(_channelId, _senderId, DeviceId.Primary)).Should().NotBeNull();
 
-        var (_, signingPub) = _cryptoEngine.GenerateEphemeralKeyPair();
-        signingPub.Span.CopyTo(payload.AsSpan(57, 32));
+        var result = await _service.InvalidateSenderKeyAsync(_channelId, _senderId);
 
+        result.IsSuccess.Should().BeTrue();
+        (await _senderRepo.GetSenderKeyRatchetAsync(_channelId, _senderId, DeviceId.Primary)).Should().BeNull();
+        _distributionRepo.AllRecords.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task LazyRotation_AfterInvalidation_NextEnsureCreatesFreshChain()
+    {
+        var group = BuildActiveGroup();
+
+        (await _service.EnsureSenderKeyDistributedAsync(group, _senderId)).IsSuccess.Should().BeTrue();
+        var firstRatchet = await _senderRepo.GetSenderKeyRatchetAsync(_channelId, _senderId, DeviceId.Primary);
+        var firstKeyId = firstRatchet!.KeyId;
+
+        await _service.InvalidateSenderKeyAsync(_channelId, _senderId);
+
+        var beforeCount = _payloadSender.SentPayloads.Count;
+        (await _service.EnsureSenderKeyDistributedAsync(group, _senderId)).IsSuccess.Should().BeTrue();
+
+        var secondRatchet = await _senderRepo.GetSenderKeyRatchetAsync(_channelId, _senderId, DeviceId.Primary);
+        secondRatchet.Should().NotBeNull();
+        byte[] firstChain = new byte[32];
+        byte[] secondChain = new byte[32];
+        firstRatchet.TryExportChainKey(firstChain).Should().BeTrue();
+        secondRatchet!.TryExportChainKey(secondChain).Should().BeTrue();
+        secondChain.Should().NotBeEquivalentTo(firstChain);
+        // All active members receive the fresh chain again.
+        _payloadSender.SentPayloads.Count.Should().Be(beforeCount + 2);
+    }
+
+    [Test]
+    public async Task ProcessInboundDistributionAsync_RecipientNotActiveMember_RejectedWithoutSavingSession()
+    {
+        var group = BuildActiveGroup();
+        await _channelRepo.SaveGroupAsync(group);
+        var outsider = PublicIdentityId.New();
+
+        var payload = BuildDistributionPayload();
         var inboundContext = new InboundPayloadContext(
             _channelId,
-            _recipient1,
+            outsider, // recipient is not a member at all
             _senderId,
-            _senderDeviceId,
+            DeviceId.Primary,
             AppId.SystemControl,
             payload,
-            DateTimeOffset.UtcNow);
+            _timeProvider.UtcNow);
 
-        // Act
         var result = await _service.ProcessInboundDistributionAsync(inboundContext);
 
-        // Assert
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("UNAUTHORIZED_GROUP");
+        (await _receiverRepo.GetReceiverSessionAsync(_channelId, _senderId, DeviceId.Primary)).Should().BeNull();
+    }
+
+    [Test]
+    public async Task ProcessInboundDistributionAsync_SenderNotActiveMember_RejectedWithoutSavingSession()
+    {
+        var group = BuildActiveGroup();
+        await _channelRepo.SaveGroupAsync(group);
+        var nonMemberAuthor = PublicIdentityId.New();
+
+        var payload = BuildDistributionPayload();
+        var inboundContext = new InboundPayloadContext(
+            _channelId,
+            _member1,
+            nonMemberAuthor, // SKDM author is not an active member
+            DeviceId.Primary,
+            AppId.SystemControl,
+            payload,
+            _timeProvider.UtcNow);
+
+        var result = await _service.ProcessInboundDistributionAsync(inboundContext);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("UNAUTHORIZED_GROUP");
+        (await _receiverRepo.GetReceiverSessionAsync(_channelId, nonMemberAuthor, DeviceId.Primary)).Should().BeNull();
+    }
+
+    [Test]
+    public async Task ProcessInboundDistributionAsync_InvitedMemberRecipient_RejectedBeforeJoin()
+    {
+        var group = BuildActiveGroup();
+        await _channelRepo.SaveGroupAsync(group);
+
+        // The invited member has not yet promoted — accepting SKDMs pre-join must be impossible.
+        var payload = BuildDistributionPayload();
+        var inboundContext = new InboundPayloadContext(
+            _channelId,
+            _invitedMember,
+            _senderId,
+            DeviceId.Primary,
+            AppId.SystemControl,
+            payload,
+            _timeProvider.UtcNow);
+
+        var result = await _service.ProcessInboundDistributionAsync(inboundContext);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("UNAUTHORIZED_GROUP");
+        (await _receiverRepo.GetReceiverSessionAsync(_channelId, _senderId, DeviceId.Primary)).Should().BeNull();
+    }
+
+    [Test]
+    public async Task ProcessInboundDistributionAsync_NoLocalGroup_RejectedWithoutSavingSession()
+    {
+        var payload = BuildDistributionPayload();
+        var inboundContext = new InboundPayloadContext(
+            _channelId,
+            _member1,
+            _senderId,
+            DeviceId.Primary,
+            AppId.SystemControl,
+            payload,
+            _timeProvider.UtcNow);
+
+        var result = await _service.ProcessInboundDistributionAsync(inboundContext);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("UNAUTHORIZED_GROUP");
+    }
+
+    [Test]
+    public async Task ProcessInboundDistributionAsync_BothActiveMembers_SavesReceiverSession()
+    {
+        var group = BuildActiveGroup();
+        await _channelRepo.SaveGroupAsync(group);
+
+        var (_, signingPub) = _cryptoEngine.GenerateEphemeralKeyPair();
+        var payload = BuildDistributionPayload(signingKeyBytes: signingPub.Span.ToArray());
+        var inboundContext = new InboundPayloadContext(
+            _channelId,
+            _member1,
+            _senderId,
+            DeviceId.Primary,
+            AppId.SystemControl,
+            payload,
+            _timeProvider.UtcNow);
+
+        var result = await _service.ProcessInboundDistributionAsync(inboundContext);
+
         result.IsSuccess.Should().BeTrue();
-        var session = await _receiverRepo.GetReceiverSessionAsync(_channelId, _senderId, _senderDeviceId);
+        var session = await _receiverRepo.GetReceiverSessionAsync(_channelId, _senderId, DeviceId.Primary);
         session.Should().NotBeNull();
         session!.AuthorSigningKey!.Span.ToArray().Should().BeEquivalentTo(signingPub.Span.ToArray());
     }
@@ -173,46 +321,56 @@ public sealed class GroupKeyDistributionServiceTests
     [Test]
     public async Task ProcessInboundDistributionAsync_PayloadTooShort_ReturnsFailure()
     {
-        // Arrange
-        byte[] shortPayload = new byte[10];
         var inboundContext = new InboundPayloadContext(
             _channelId,
-            _recipient1,
+            _member1,
             _senderId,
-            _senderDeviceId,
+            DeviceId.Primary,
             AppId.SystemControl,
-            shortPayload,
-            DateTimeOffset.UtcNow);
+            new byte[10],
+            _timeProvider.UtcNow);
 
-        // Act
         var result = await _service.ProcessInboundDistributionAsync(inboundContext);
 
-        // Assert
-        result.IsSuccess.Should().BeFalse();
+        result.IsFailure.Should().BeTrue();
         result.Error!.Code.Should().Be("INVALID_PAYLOAD_SIZE");
     }
 
     [Test]
     public async Task ProcessInboundDistributionAsync_UnknownMessageType_ReturnsFailure()
     {
-        // Arrange
         byte[] payload = new byte[GroupKeyDistributionService.DistributionPayloadLength];
-        payload[0] = 0x99; // unknown message type
+        payload[0] = 0x99;
 
         var inboundContext = new InboundPayloadContext(
             _channelId,
-            _recipient1,
+            _member1,
             _senderId,
-            _senderDeviceId,
+            DeviceId.Primary,
             AppId.SystemControl,
             payload,
-            DateTimeOffset.UtcNow);
+            _timeProvider.UtcNow);
 
-        // Act
         var result = await _service.ProcessInboundDistributionAsync(inboundContext);
 
-        // Assert
-        result.IsSuccess.Should().BeFalse();
+        result.IsFailure.Should().BeTrue();
         result.Error!.Code.Should().Be("UNSUPPORTED_SYSTEM_MESSAGE");
+    }
+
+    private byte[] BuildDistributionPayload(uint keyId = 1, uint iteration = 0, byte[]? signingKeyBytes = null)
+    {
+        byte[] payload = new byte[GroupKeyDistributionService.DistributionPayloadLength];
+        payload[0] = 0x01;
+        _channelId.TryWriteBytes(payload.AsSpan(1, 16));
+        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(17, 4), keyId);
+        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(21, 4), iteration);
+
+        byte[] chainBytes = new byte[32];
+        chainBytes[0] = 0x42;
+        chainBytes.CopyTo(payload.AsSpan(25, 32));
+
+        var signing = signingKeyBytes ?? new byte[32];
+        signing.CopyTo(payload.AsSpan(57, 32));
+        return payload;
     }
 }

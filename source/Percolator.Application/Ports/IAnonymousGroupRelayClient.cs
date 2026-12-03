@@ -1,0 +1,52 @@
+using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
+
+namespace Percolator.Application.Ports;
+
+public sealed record CreateGroupRelayRequest(
+    ChannelId ChannelId,
+    RelayEndpoint RelayEndpoint,
+    ZkGroupPublicParams PublicParams,
+    ZkPresentationBytes AuthPresentation,
+    EncryptedEntriesBlob InitialStateBlob);
+
+public sealed record ApplyGroupChangeRelayRequest(
+    ChannelId ChannelId,
+    RelayEndpoint RelayEndpoint,
+    EpochNumber ExpectedRevision,
+    ZkPresentationBytes AuthPresentation,
+    EncryptedEntriesBlob NewStateBlob,
+    GroupChangeActionsBytes ChangeActions);
+
+public sealed record GroupChangeRelayResult(
+    EpochNumber NewRevision,
+    SignedGroupChangeBytes SignedGroupChange);
+
+public sealed record GroupStateRelaySnapshot(
+    EpochNumber Revision,
+    ZkGroupPublicParams PublicParams,
+    EncryptedEntriesBlob EncryptedStateBlob);
+
+/// <summary>
+/// Driven port for the anonymous group relay operations used by clients.
+/// Implemented by Infrastructure (SIM-009) or test harnesses.
+/// All operations are unauthenticated: authorization is carried exclusively by ZK presentations.
+/// </summary>
+public interface IAnonymousGroupRelayClient
+{
+    Task<DomainResult<EpochNumber>> CreateGroupAsync(CreateGroupRelayRequest request, CancellationToken ct);
+
+    /// <summary>
+    /// Applies a signed group mutation against the relay ledger at the expected revision.
+    /// Returns a failure with error code <c>EPOCH_CONFLICT</c> when the relay epoch has moved on.
+    /// </summary>
+    Task<DomainResult<GroupChangeRelayResult>> ApplyGroupChangeAsync(ApplyGroupChangeRelayRequest request, CancellationToken ct);
+
+    Task<DomainResult<GroupStateRelaySnapshot>> FetchGroupStateAsync(
+        ChannelId channelId,
+        RelayEndpoint relayEndpoint,
+        ZkPresentationBytes authPresentation,
+        CancellationToken ct);
+}

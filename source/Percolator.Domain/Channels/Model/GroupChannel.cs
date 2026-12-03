@@ -445,7 +445,7 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         return DomainResult.Success();
     }
 
-    public DomainResult Rebase(EpochNumber newEpoch, IEnumerable<ChannelMember> currentMembers, IDateTimeProvider timeProvider)
+    public DomainResult Rebase(EpochNumber newEpoch, IEnumerable<ChannelMember> currentMembers, IDateTimeProvider timeProvider, string? title = null)
     {
         if (newEpoch.Value < CurrentEpoch.Value)
         {
@@ -497,6 +497,11 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         }
 
         CurrentEpoch = newEpoch;
+        if (title is not null)
+        {
+            Name = title;
+        }
+
         LastActivityUtc = timeProvider.UtcNow;
         return DomainResult.Success();
     }

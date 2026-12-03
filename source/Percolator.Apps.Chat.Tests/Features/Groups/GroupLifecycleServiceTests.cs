@@ -1,0 +1,418 @@
+using FluentAssertions;
+using NUnit.Framework;
+using Percolator.Apps.Chat.Features.GroupInvitations;
+using Percolator.Apps.Chat.Features.Groups;
+using Percolator.Apps.Chat.Tests.TestDoubles;
+using Percolator.Application.Groups;
+using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Security.Model;
+using Percolator.Domain.Security.ValueObjects;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
+
+namespace Percolator.Apps.Chat.Tests.Features.Groups;
+
+[TestFixture]
+public sealed class GroupLifecycleServiceTests
+{
+    private InMemoryChannelRepository _channelRepo = null!;
+    private InMemoryGroupInvitationRepository _invitationRepo = null!;
+    private InMemoryGroupCredentialsRepository _credentialsRepo = null!;
+    private FakeAnonymousGroupRelayClient _relayClient = null!;
+    private FakeZkGroupCryptoOperations _zkCrypto = null!;
+    private FakeZkProofEngine _proofEngine = null!;
+    private ChatTestCryptoEngine _cryptoEngine = null!;
+    private TestPayloadSender _payloadSender = null!;
+    private TestPayloadSerializer _serializer = null!;
+    private FakeGroupKeyDistributionService _keyDistribution = null!;
+    private InMemoryRatchetSessionRepository _ratchetSessionRepo = null!;
+    private FakePreKeyBundleProvider _preKeyBundleProvider = null!;
+    private FakeHandshakeService _handshakeService = null!;
+    private InMemoryIdentityProfileRepository _identityProfileRepo = null!;
+    private InMemoryUnknownGroupCache _unknownGroupCache = null!;
+    private FakeDateTimeProvider _timeProvider = null!;
+    private RecordingEventPublisher _eventPublisher = null!;
+    private GroupLifecycleService _sut = null!;
+
+    private PublicIdentityId _creatorId;
+    private PublicIdentityId _inviteeId;
+    private RelayEndpoint _relayEndpoint;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _channelRepo = new InMemoryChannelRepository();
+        _invitationRepo = new InMemoryGroupInvitationRepository();
+        _credentialsRepo = new InMemoryGroupCredentialsRepository();
+        _relayClient = new FakeAnonymousGroupRelayClient();
+        _zkCrypto = new FakeZkGroupCryptoOperations();
+        _proofEngine = new FakeZkProofEngine();
+        _cryptoEngine = new ChatTestCryptoEngine();
+        _payloadSender = new TestPayloadSender();
+        _serializer = new TestPayloadSerializer();
+        _keyDistribution = new FakeGroupKeyDistributionService();
+        _ratchetSessionRepo = new InMemoryRatchetSessionRepository();
+        _preKeyBundleProvider = new FakePreKeyBundleProvider();
+        _handshakeService = new FakeHandshakeService();
+        _identityProfileRepo = new InMemoryIdentityProfileRepository();
+        _unknownGroupCache = new InMemoryUnknownGroupCache();
+        _timeProvider = new FakeDateTimeProvider(new DateTimeOffset(2026, 10, 10, 12, 0, 0, TimeSpan.Zero));
+        _eventPublisher = new RecordingEventPublisher();
+
+        _sut = new GroupLifecycleService(
+            _channelRepo,
+            _invitationRepo,
+            _credentialsRepo,
+            _relayClient,
+            _zkCrypto,
+            _proofEngine,
+            _cryptoEngine,
+            _payloadSender,
+            _serializer,
+            _keyDistribution,
+            _ratchetSessionRepo,
+            _preKeyBundleProvider,
+            _handshakeService,
+            _identityProfileRepo,
+            _unknownGroupCache,
+            _timeProvider,
+            _eventPublisher);
+
+        _creatorId = PublicIdentityId.New();
+        _inviteeId = PublicIdentityId.New();
+        _relayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com");
+    }
+
+    [Test]
+    public async Task CreateGroupAsync_CommitsGenesisAtRevisionZero_ThenPersistsLocalState()
+    {
+        var result = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        var channelId = result.Value!;
+
+        // Relay commit happened exactly once at genesis revision.
+        _relayClient.CreateRequests.Should().ContainSingle();
+        _relayClient.CreateRequests[0].ChannelId.Should().Be(channelId);
+
+        // Local state persisted only after relay commit.
+        var group = await _channelRepo.GetGroupByIdAsync(channelId);
+        group.Should().NotBeNull();
+        group!.Name.Should().Be("Team Alpha");
+        group.ActiveMembers.Select(m => m.Id).Should().Contain(_creatorId);
+        group.PendingMembers.Select(m => m.Id).Should().Contain(_inviteeId);
+
+        // Credentials persisted with zeroized-copy semantics intact.
+        var credentials = await _credentialsRepo.GetAsync(channelId);
+        credentials.Should().NotBeNull();
+    }
+
+    [Test]
+    public async Task CreateGroupAsync_SendsInvitationsWithKeyMaterial_AndZeroSkdmDistribution()
+    {
+        var result = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+
+        // Invitation sent pairwise to invitee with key material (session-flow §7.1).
+        _payloadSender.SentPayloads.Should().ContainSingle(p => p.RecipientIdentityId == _inviteeId);
+
+        // Zero SKDMs are distributed at creation — distribution is lazy per first message.
+        _keyDistribution.EnsureCallCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task CreateGroupAsync_RelayFailure_PersistsNothing()
+    {
+        _relayClient.CreateErrorToReturn = new Percolator.Domain.Common.DomainError("RELAY_UNAVAILABLE", "Relay unreachable");
+
+        var result = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+
+        result.IsFailure.Should().BeTrue();
+        (await _channelRepo.GetAllGroupsForOwnerAsync(_creatorId)).Should().BeEmpty();
+        _credentialsRepo.All.Should().BeEmpty();
+        _payloadSender.SentPayloads.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Creates a group and drives the invitee through the full acceptance flow so that
+    /// local state and relay state are mutually consistent (invitee active, promotion
+    /// committed on the relay). This is the only realistic way an active co-member can exist.
+    /// </summary>
+    private async Task<ChannelId> CreateGroupWithAcceptedMemberAsync()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+        createResult.IsSuccess.Should().BeTrue(createResult.Error.Description);
+        var channelId = createResult.Value!;
+
+        var material = _zkCrypto.GenerateGroupMaterial();
+        var invitationId = InvitationId.New();
+        var invitation = new PendingGroupInvitation(
+            invitationId,
+            channelId,
+            "Team Alpha",
+            _creatorId,
+            _relayEndpoint.Value,
+            (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 3600_000,
+            groupMasterKey: material.MasterKey.Span.ToArray(),
+            zkGroupPublicParams: material.PublicParams.Span.ToArray(),
+            revision: 0);
+        await _invitationRepo.AddAsync(invitation);
+
+        var acceptResult = await _sut.AcceptGroupInvitationAsync(
+            new AcceptGroupInvitationCommand(invitationId, _inviteeId));
+        acceptResult.IsSuccess.Should().BeTrue(acceptResult.Error.Description);
+
+        return channelId;
+    }
+
+    [Test]
+    public async Task EvictGroupMemberAsync_RelayCommitSucceeds_RemovesMemberInvalidatesSenderKeyAndFansOut()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+        _payloadSender.SentPayloads.Clear();
+
+        // Act: creator evicts the now-active invitee.
+        var evictResult = await _sut.EvictGroupMemberAsync(
+            new EvictGroupMemberCommand(channelId, _creatorId, _inviteeId));
+
+        evictResult.IsSuccess.Should().BeTrue(evictResult.Error.Description);
+
+        // Local member removal persisted only after relay commit.
+        var updated = await _channelRepo.GetGroupByIdAsync(channelId);
+        updated!.Members.Select(m => m.Id).Should().NotContain(_inviteeId);
+
+        // Sender-key invalidation triggered for lazy rotation.
+        _keyDistribution.InvalidateCallCount.Should().Be(1);
+        _keyDistribution.LastInvalidatedChannelId.Should().Be(channelId);
+
+        // Committed change used DeleteMember mutation kind.
+        var committed = _relayClient.CommittedChanges.Last();
+        var actionsDoc = System.Text.Json.JsonDocument.Parse(committed.Actions.Span.ToArray());
+        actionsDoc.RootElement.GetProperty("MutationKind").GetInt32().Should().Be((int)GroupLedgerMutationKind.DeleteMember);
+    }
+
+    [Test]
+    public async Task EvictGroupMemberAsync_RelayFailure_LeavesMembershipUnchanged()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+
+        _relayClient.ApplyErrorToReturn = new Percolator.Domain.Common.DomainError("INVALID_PROOF", "proof rejected");
+
+        var evictResult = await _sut.EvictGroupMemberAsync(
+            new EvictGroupMemberCommand(channelId, _creatorId, _inviteeId));
+
+        evictResult.IsFailure.Should().BeTrue();
+        evictResult.Error!.Code.Should().Be("INVALID_PROOF");
+    }
+
+    [Test]
+    public async Task EvictGroupMemberAsync_LastAdminGuard_BlocksEvictionBeforeRelayCall()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, null));
+        var channelId = createResult.Value!;
+
+        var applyCallsBefore = _relayClient.ApplyCallCount;
+        var evictResult = await _sut.EvictGroupMemberAsync(
+            new EvictGroupMemberCommand(channelId, _creatorId, _creatorId));
+
+        evictResult.IsFailure.Should().BeTrue();
+        evictResult.Error!.Code.Should().Be("CANNOT_REMOVE_LAST_ADMIN");
+        _relayClient.ApplyCallCount.Should().Be(applyCallsBefore, "domain validation must run before any relay call");
+    }
+
+    [Test]
+    public async Task RenameGroupAsync_CommitsModifyTitle_AndFansOutSignedChange()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Old Name", _relayEndpoint, new[] { _inviteeId }));
+        var channelId = createResult.Value!;
+        _payloadSender.SentPayloads.Clear();
+
+        var renameResult = await _sut.RenameGroupAsync(
+            new RenameGroupCommand(channelId, _creatorId, "New Name"));
+
+        renameResult.IsSuccess.Should().BeTrue(renameResult.Error.Description);
+
+        var updated = await _channelRepo.GetGroupByIdAsync(channelId);
+        updated!.Name.Should().Be("New Name");
+
+        var committed = _relayClient.CommittedChanges.Last();
+        var actionsDoc = System.Text.Json.JsonDocument.Parse(committed.Actions.Span.ToArray());
+        actionsDoc.RootElement.GetProperty("MutationKind").GetInt32().Should().Be((int)GroupLedgerMutationKind.ModifyTitle);
+    }
+
+    [Test]
+    public async Task AcceptGroupInvitationAsync_SelfPromotesThroughRelay_ThenPersistsLocalGroup()
+    {
+        // Arrange: creator makes the group; invitee receives the invitation material.
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+        createResult.IsSuccess.Should().BeTrue();
+        var channelId = createResult.Value!;
+
+        var material = _zkCrypto.GenerateGroupMaterial();
+        var invitationId = InvitationId.New();
+        var invitation = new PendingGroupInvitation(
+            invitationId,
+            channelId,
+            "Team Alpha",
+            _creatorId,
+            _relayEndpoint.Value,
+            (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 3600_000,
+            groupMasterKey: material.MasterKey.Span.ToArray(),
+            zkGroupPublicParams: material.PublicParams.Span.ToArray(),
+            revision: 0);
+        await _invitationRepo.AddAsync(invitation);
+
+        // Act: invitee accepts — self-promotion through the relay without inviter involvement.
+        // NOTE: the invitation carries the same master key the creator used (fake derivation is deterministic).
+        var acceptResult = await _sut.AcceptGroupInvitationAsync(
+            new AcceptGroupInvitationCommand(invitationId, _inviteeId));
+
+        acceptResult.IsSuccess.Should().BeTrue(acceptResult.Error.Description);
+
+        // PromotePending mutation committed to the relay.
+        var committed = _relayClient.CommittedChanges.Last();
+        var actionsDoc = System.Text.Json.JsonDocument.Parse(committed.Actions.Span.ToArray());
+        actionsDoc.RootElement.GetProperty("MutationKind").GetInt32().Should().Be((int)GroupLedgerMutationKind.PromotePending);
+
+        // Invitation marked accepted only after relay commit.
+        var updated = await _invitationRepo.GetByIdAsync(invitationId);
+        updated!.Status.Should().Be(GroupInvitationStatus.Accepted);
+
+        // Local group aggregate exists with invitee active.
+        var group = await _channelRepo.GetGroupByIdAsync(channelId);
+        group.Should().NotBeNull();
+        group!.ActiveMembers.Select(m => m.Id).Should().Contain(_inviteeId);
+    }
+
+    [Test]
+    public async Task AcceptGroupInvitationAsync_RelayApplyFails_DoesNotMarkAccepted()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+        var channelId = createResult.Value!;
+
+        var material = _zkCrypto.GenerateGroupMaterial();
+        var invitationId = InvitationId.New();
+        var invitation = new PendingGroupInvitation(
+            invitationId,
+            channelId,
+            "Team Alpha",
+            _creatorId,
+            _relayEndpoint.Value,
+            (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 3600_000,
+            groupMasterKey: material.MasterKey.Span.ToArray(),
+            zkGroupPublicParams: material.PublicParams.Span.ToArray(),
+            revision: 0);
+        await _invitationRepo.AddAsync(invitation);
+
+        _relayClient.ApplyErrorToReturn = new Percolator.Domain.Common.DomainError("INVALID_PROOF", "rejected");
+
+        var acceptResult = await _sut.AcceptGroupInvitationAsync(
+            new AcceptGroupInvitationCommand(invitationId, _inviteeId));
+
+        acceptResult.IsFailure.Should().BeTrue();
+        var unchanged = await _invitationRepo.GetByIdAsync(invitationId);
+        unchanged!.Status.Should().Be(GroupInvitationStatus.Pending);
+    }
+
+    [Test]
+    public async Task RenameGroupAsync_EpochConflict_RetriesWithReconciliationAndCommits()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+        var channelId = createResult.Value!;
+        var applyCallsBefore = _relayClient.ApplyCallCount;
+
+        // One injected conflict: the retry must reconcile (refetch relay truth) and commit successfully.
+        // Rename is used because it is independent of member states, isolating the retry mechanics.
+        _relayClient.EpochConflictsToInject = 1;
+
+        var renameResult = await _sut.RenameGroupAsync(
+            new RenameGroupCommand(channelId, _creatorId, "Renamed After Conflict"));
+
+        renameResult.IsSuccess.Should().BeTrue(renameResult.Error.Description);
+        _relayClient.FetchCallCount.Should().BeGreaterThan(0, "conflict retry must refetch relay state");
+        _relayClient.ApplyCallCount.Should().BeGreaterThan(applyCallsBefore + 1, "the mutation must be retried after reconciliation");
+
+        var updated = await _channelRepo.GetGroupByIdAsync(channelId);
+        updated!.Name.Should().Be("Renamed After Conflict");
+    }
+
+    [Test]
+    public async Task DeclineGroupInvitationAsync_CommitsDeletePending_ThenMarksDeclinedAndPurgesCache()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+        var channelId = createResult.Value!;
+
+        var material = _zkCrypto.GenerateGroupMaterial();
+        var invitationId = InvitationId.New();
+        var invitation = new PendingGroupInvitation(
+            invitationId,
+            channelId,
+            "Team Alpha",
+            _creatorId,
+            _relayEndpoint.Value,
+            (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 3600_000,
+            groupMasterKey: material.MasterKey.Span.ToArray(),
+            zkGroupPublicParams: material.PublicParams.Span.ToArray(),
+            revision: 0);
+        await _invitationRepo.AddAsync(invitation);
+
+        // Seed a cached unknown-group message to verify the purge.
+        await _unknownGroupCache.AddAsync(new Percolator.Apps.Chat.Ingress.UnknownGroupMessageRecord(
+            Percolator.Domain.Channels.ValueObjects.PayloadId.New(),
+            channelId,
+            PublicIdentityId.New(),
+            new byte[] { 1, 2, 3 },
+            _timeProvider.UtcNowUnixMs,
+            _timeProvider.UtcNowUnixMs + 1000));
+
+        var declineResult = await _sut.DeclineGroupInvitationAsync(
+            new DeclineGroupInvitationCommand(invitationId, _inviteeId));
+
+        declineResult.IsSuccess.Should().BeTrue(declineResult.Error.Description);
+
+        var updated = await _invitationRepo.GetByIdAsync(invitationId);
+        updated!.Status.Should().Be(GroupInvitationStatus.Declined);
+
+        var committed = _relayClient.CommittedChanges.Last();
+        var actionsDoc = System.Text.Json.JsonDocument.Parse(committed.Actions.Span.ToArray());
+        actionsDoc.RootElement.GetProperty("MutationKind").GetInt32().Should().Be((int)GroupLedgerMutationKind.DeletePending);
+
+        var cached = await _unknownGroupCache.GetByChannelIdAsync(channelId);
+        cached.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task ExpireStaleInvitationsAsync_ExpiresInboundInvitationsPastTtl()
+    {
+        var invitationId = InvitationId.New();
+        var invitation = new PendingGroupInvitation(
+            invitationId,
+            ChannelId.New(),
+            "Expired Group",
+            _creatorId,
+            _relayEndpoint.Value,
+            (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 1000);
+        await _invitationRepo.AddAsync(invitation);
+
+        // Advance past expiry.
+        _timeProvider.Advance(TimeSpan.FromHours(2));
+
+        var result = await _sut.ExpireStaleInvitationsAsync();
+
+        result.IsSuccess.Should().BeTrue();
+        var updated = await _invitationRepo.GetByIdAsync(invitationId);
+        updated!.Status.Should().Be(GroupInvitationStatus.Expired);
+    }
+}

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Percolator.Apps.Chat.Features.GroupInvitations;
+using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;
@@ -43,6 +44,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
     private readonly IEventPublisher _eventPublisher;
     private readonly IPeerIntroductionConsentRepository _introConsentRepo;
     private readonly IPeerContactRepository _contactRepo;
+    private readonly IGroupLifecycleService _groupLifecycleService;
 
     public ChatPayloadHandler(
         IChatMessageRepository chatRepo,
@@ -60,7 +62,8 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         IPeerMailboxRoutingRepository peerMailboxRoutingRepo,
         IEventPublisher eventPublisher,
         IPeerIntroductionConsentRepository introConsentRepo,
-        IPeerContactRepository contactRepo)
+        IPeerContactRepository contactRepo,
+        IGroupLifecycleService groupLifecycleService)
     {
         _chatRepo = chatRepo ?? throw new ArgumentNullException(nameof(chatRepo));
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
@@ -78,6 +81,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _introConsentRepo = introConsentRepo ?? throw new ArgumentNullException(nameof(introConsentRepo));
         _contactRepo = contactRepo ?? throw new ArgumentNullException(nameof(contactRepo));
+        _groupLifecycleService = groupLifecycleService ?? throw new ArgumentNullException(nameof(groupLifecycleService));
     }
 
 
@@ -111,6 +115,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             ChatPayloadType.IntroductionConsentRequest => await HandleIntroductionConsentRequestAsync(envelope.Data, context, ct).ConfigureAwait(false),
             ChatPayloadType.IntroductionConsentResponse => await HandleIntroductionConsentResponseAsync(envelope.Data, context, ct).ConfigureAwait(false),
             ChatPayloadType.PeerIntroductionCard => await HandlePeerIntroductionCardAsync(envelope.Data, context, ct).ConfigureAwait(false),
+            ChatPayloadType.GroupChange => await HandleGroupChangeAsync(envelope.Data, context, ct).ConfigureAwait(false),
             _ => DomainResult.Success() // Forward compatibility: ignore unknown types
 
         };
@@ -193,23 +198,11 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                             ? dto.ChannelId
                             : context.ChannelId;
 
+                        // Aggregate forgery removed (SIM-008): ingress never fabricates a DirectChannel.
+                        // Only pre-existing channels are updated with fresh relay endpoints; capabilities
+                        // for unknown channels are still processed for routing/profile purposes below.
                         var directChannel = await _channelRepo.GetDirectByIdAsync(targetChannelId, ct).ConfigureAwait(false);
-                        if (directChannel == null && targetChannelId != default)
-                        {
-                            var createResult = DirectChannel.Create(
-                                targetChannelId,
-                                context.RecipientIdentityId,
-                                context.SenderIdentityId,
-                                _timeProvider,
-                                DirectChannelStatus.Active,
-                                relayEndpoint);
-                            if (createResult.IsSuccess)
-                            {
-                                directChannel = createResult.Value!;
-                                await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
-                            }
-                        }
-                        else if (directChannel != null)
+                        if (directChannel != null)
                         {
                             if (directChannel.RelayEndpoint != relayEndpoint)
                             {
@@ -764,7 +757,10 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             dto.InviterId,
             dto.RelayEndpoint,
             dto.ExpiresAtUnixMs,
-            initialMembers: dto.Members);
+            initialMembers: dto.Members,
+            groupMasterKey: dto.GroupMasterKey,
+            zkGroupPublicParams: dto.ZkGroupPublicParams,
+            revision: dto.Revision);
 
         await _invitationRepo.AddAsync(invitation, ct).ConfigureAwait(false);
 
@@ -809,22 +805,9 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             await _invitationRepo.UpdateAsync(existing, ct).ConfigureAwait(false);
         }
 
-        // If the local node manages the target GroupChannel, add the accepting responder as a Member.
-        // This must not depend on a locally persisted invitation row: the inviter only tracks inbound
-        // invitations, so outbound invite responses arrive without a matching row.
-        if (dto.Accepted)
-        {
-            var group = await _channelRepo.GetGroupByIdAsync(dto.TargetGroupChannelId, ct).ConfigureAwait(false);
-            if (group is not null && !group.Members.Any(m => m.Id == dto.ResponderId))
-            {
-                var addResult = group.AddMember(context.RecipientIdentityId, dto.ResponderId, ChannelRole.Member, _timeProvider);
-                if (addResult.IsSuccess)
-                {
-                    await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
-                }
-            }
-        }
-
+        // Membership orchestration removed (SIM-008): invitation responses are plain notifications.
+        // Membership convergence happens exclusively through relay-signed group changes fanned out
+        // by the group lifecycle service.
         await _eventPublisher.PublishAsync(new GroupInvitationResponseReceivedApplicationEvent(
             dto.InvitationId,
             dto.TargetGroupChannelId,
@@ -833,6 +816,29 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             _timeProvider.UtcNow), ct).ConfigureAwait(false);
 
         return DomainResult.Success();
+    }
+
+    private async ValueTask<DomainResult> HandleGroupChangeAsync(ReadOnlyMemory<byte> data, InboundPayloadContext context, CancellationToken ct)
+    {
+        var changeResult = _serializer.Deserialize<GroupChangeDto>(data);
+        if (changeResult.IsFailure)
+        {
+            return DomainResult.Failure(changeResult.Error);
+        }
+
+        var dto = changeResult.Value;
+        if (dto.SignedGroupChange is null || dto.SignedGroupChange.Length == 0)
+        {
+            return DomainResult.Failure(new DomainError("INVALID_PAYLOAD", "Group change payload carries no signed change bytes."));
+        }
+
+        // Pure translation: validate, deserialize, dispatch to the lifecycle service.
+        return await _groupLifecycleService.ApplyInboundGroupChangeAsync(
+            new ApplyInboundGroupChangeCommand(
+                dto.ChannelId,
+                context.RecipientIdentityId,
+                SignedGroupChangeBytes.FromSpan(dto.SignedGroupChange)),
+            ct).ConfigureAwait(false);
     }
 
     private async ValueTask<DomainResult> HandleSystemNoticeAsync(ReadOnlyMemory<byte> data, InboundPayloadContext context, CancellationToken ct)
@@ -854,58 +860,10 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             return DomainResult.Success();
         }
 
-        if (dto.NoticeType is SystemNoticeType.MemberLeft or SystemNoticeType.MemberJoined)
-        {
-            if (!dto.AffectedIdentity.HasValue)
-            {
-                return DomainResult.Failure(new DomainError("INVALID_PAYLOAD", "AffectedIdentity is required for group roster system notices."));
-            }
-
-            var group = await _channelRepo.GetGroupByIdAsync(dto.ChannelId, ct).ConfigureAwait(false);
-            if (group is null)
-            {
-                return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", $"Target group channel {dto.ChannelId} was not found."));
-            }
-
-            if (dto.NoticeType == SystemNoticeType.MemberLeft)
-            {
-                var removeResult = group.RemoveMember(context.SenderIdentityId, dto.AffectedIdentity.Value, _timeProvider);
-                if (removeResult.IsFailure)
-                {
-                    return removeResult;
-                }
-
-                await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
-                await _eventPublisher.PublishAsync(
-                    new GroupMemberRemovedApplicationEvent(
-                        group.Id,
-                        dto.AffectedIdentity.Value,
-                        group.CurrentEpoch,
-                        _timeProvider.UtcNow),
-                    ct).ConfigureAwait(false);
-            }
-            else
-            {
-                if (!group.Members.Any(m => m.Id == dto.AffectedIdentity.Value))
-                {
-                    var addResult = group.AddMember(context.SenderIdentityId, dto.AffectedIdentity.Value, ChannelRole.Member, _timeProvider);
-                    if (addResult.IsFailure)
-                    {
-                        return addResult;
-                    }
-
-                    await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
-                }
-            }
-
-        return DomainResult.Success();
-        }
-
-        if (dto.ChannelId != context.ChannelId)
-        {
-            return DomainResult.Failure(new DomainError("CHANNEL_MISMATCH", "System notice belongs to a different channel."));
-        }
-
+        // Group roster system notices no longer mutate membership (SIM-008): membership
+        // convergence happens exclusively through relay-signed group changes. Notices are
+        // informational only — they may legitimately arrive over a pairwise direct channel
+        // while targeting a group channel, so no channel-match guard applies.
         return DomainResult.Success();
     }
 

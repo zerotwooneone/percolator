@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Percolator.Application.Ports;
 using Percolator.Application.Routing;
+using Percolator.Domain.Channels.Model;
+using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Identities.ValueObjects;
@@ -20,32 +22,47 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
 
     private readonly IGroupSenderKeyRepository _senderKeyRepo;
     private readonly IGroupReceiverSessionRepository _receiverSessionRepo;
+    private readonly ISenderKeyDistributionRepository _distributionRepo;
+    private readonly IRatchetSessionRepository _ratchetSessionRepo;
+    private readonly IChannelRepository _channelRepo;
     private readonly IPayloadSender _payloadSender;
     private readonly ICryptoEngine _cryptoEngine;
-    private readonly IRoutingCoordinator _routingCoordinator;
+    private readonly IPreKeyBundleProvider _preKeyBundleProvider;
+    private readonly IHandshakeService _handshakeService;
+    private readonly IDateTimeProvider _timeProvider;
 
     public GroupKeyDistributionService(
         IGroupSenderKeyRepository senderKeyRepo,
         IGroupReceiverSessionRepository receiverSessionRepo,
+        ISenderKeyDistributionRepository distributionRepo,
+        IRatchetSessionRepository ratchetSessionRepo,
+        IChannelRepository channelRepo,
         IPayloadSender payloadSender,
         ICryptoEngine cryptoEngine,
-        IRoutingCoordinator routingCoordinator)
+        IPreKeyBundleProvider preKeyBundleProvider,
+        IHandshakeService handshakeService,
+        IDateTimeProvider timeProvider)
     {
         _senderKeyRepo = senderKeyRepo ?? throw new ArgumentNullException(nameof(senderKeyRepo));
         _receiverSessionRepo = receiverSessionRepo ?? throw new ArgumentNullException(nameof(receiverSessionRepo));
+        _distributionRepo = distributionRepo ?? throw new ArgumentNullException(nameof(distributionRepo));
+        _ratchetSessionRepo = ratchetSessionRepo ?? throw new ArgumentNullException(nameof(ratchetSessionRepo));
+        _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _payloadSender = payloadSender ?? throw new ArgumentNullException(nameof(payloadSender));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
-        _routingCoordinator = routingCoordinator ?? throw new ArgumentNullException(nameof(routingCoordinator));
+        _preKeyBundleProvider = preKeyBundleProvider ?? throw new ArgumentNullException(nameof(preKeyBundleProvider));
+        _handshakeService = handshakeService ?? throw new ArgumentNullException(nameof(handshakeService));
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
 
-    public async ValueTask<DomainResult> DistributeSenderKeyAsync(
-        ChannelId channelId,
+    public async ValueTask<DomainResult> EnsureSenderKeyDistributedAsync(
+        GroupChannel group,
         PublicIdentityId senderId,
-        DeviceId senderDeviceId,
-        IEnumerable<PublicIdentityId> recipientMemberIds,
         CancellationToken ct = default)
     {
-        var ratchet = await _senderKeyRepo.GetSenderKeyRatchetAsync(channelId, senderId, senderDeviceId, ct);
+        ArgumentNullException.ThrowIfNull(group);
+
+        var ratchet = await _senderKeyRepo.GetSenderKeyRatchetAsync(group.Id, senderId, DeviceId.Primary, ct);
         if (ratchet == null)
         {
             var initialChainBytes = new byte[32];
@@ -54,13 +71,19 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
             var (signingPriv, signingPub) = _cryptoEngine.GenerateEphemeralKeyPair();
             var signingKey = IdentityKey.FromSpan(signingPub.Span);
 
+            uint keyId;
+            do
+            {
+                keyId = (uint)RandomNumberGenerator.GetInt32(1, int.MaxValue);
+            } while (keyId == 0 || keyId > SenderKeyChainId.MaxValue);
+
             ratchet = new GroupSenderKeyRatchet(
-                channelId,
+                group.Id,
                 senderId,
-                senderDeviceId,
+                DeviceId.Primary,
                 initialChain,
                 initialIteration: 0,
-                keyId: 1,
+                keyId: keyId,
                 signingPrivateKey: signingPriv,
                 authorSigningPublicKey: signingKey);
 
@@ -73,9 +96,23 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                 "SENDER_KEY_CORRUPT", "Sender key ratchet has no valid chain key or author signing key."));
         }
 
+        var chainId = new SenderKeyChainId(ratchet.KeyId);
+        var distributed = await _distributionRepo.GetDistributedRecipientsAsync(group.Id, chainId, ct);
+        var distributedIds = new HashSet<PublicIdentityId>(distributed.Select(d => d.RecipientIdentityId));
+
+        var missingMembers = group.ActiveMembers
+            .Select(m => m.Id)
+            .Where(id => id != senderId && !distributedIds.Contains(id))
+            .ToList();
+
+        if (missingMembers.Count == 0)
+        {
+            return DomainResult.Success();
+        }
+
         byte[] payload = new byte[DistributionPayloadLength];
         payload[0] = MessageTypeSenderKeyDistribution;
-        channelId.TryWriteBytes(payload.AsSpan(1, 16));
+        group.Id.TryWriteBytes(payload.AsSpan(1, 16));
         BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(17, 4), ratchet.KeyId);
         BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(21, 4), ratchet.Iteration);
 
@@ -87,36 +124,68 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
 
         ratchet.AuthorSigningPublicKey.Span.CopyTo(payload.AsSpan(57, 32));
 
-        foreach (var recipient in recipientMemberIds)
+        foreach (var recipient in missingMembers)
         {
-            if (recipient == senderId)
+            // On-demand pairwise session establishment (session-flow §8.1):
+            // no contact-approval ceremony is required for group co-members.
+            var session = await _ratchetSessionRepo.GetSessionAsync(senderId, recipient, DeviceId.Primary, ct);
+            if (session == null)
             {
-                continue; // Do not distribute to self
-            }
+                var bundleResult = await _preKeyBundleProvider.FetchConsumableBundleAsync(
+                    senderId, recipient, DeviceId.Primary, group.RelayEndpoint, ct);
+                if (bundleResult.IsFailure)
+                {
+                    return DomainResult.Failure(bundleResult.Error);
+                }
 
-            var route = DeliveryRoute.RelayedOneToOne;
-            var resolved = await _routingCoordinator.ResolveRouteAsync(recipient, ct: ct).ConfigureAwait(false);
-            if (resolved.IsSuccess)
-            {
-                route = DeliveryRoute.RelayedOneToOne;
+                var handshakeResult = await _handshakeService.InitiateHandshakeAsync(
+                    senderId,
+                    DeviceId.Primary,
+                    recipient,
+                    group.RelayEndpoint!,
+                    bundleResult.Value,
+                    ct: ct);
+                if (handshakeResult.IsFailure)
+                {
+                    return DomainResult.Failure(handshakeResult.Error);
+                }
             }
 
             var outboundContext = new OutboundPayloadContext(
-                channelId,
+                group.Id,
                 senderId,
                 recipient,
                 DeviceId.Primary,
                 AppId.SystemControl,
                 payload,
-                route);
+                DeliveryRoute.RelayedOneToOne);
 
             var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct);
             if (!sendResult.IsSuccess)
             {
                 return sendResult;
             }
+
+            await _distributionRepo.MarkDistributedAsync(
+                new SenderKeyDistributionRecord(
+                    group.Id,
+                    recipient,
+                    DeviceId.Primary,
+                    chainId,
+                    _timeProvider.UtcNow),
+                ct);
         }
 
+        return DomainResult.Success();
+    }
+
+    public async ValueTask<DomainResult> InvalidateSenderKeyAsync(
+        ChannelId channelId,
+        PublicIdentityId senderId,
+        CancellationToken ct = default)
+    {
+        await _senderKeyRepo.DeleteSenderKeyRatchetAsync(channelId, senderId, DeviceId.Primary, ct);
+        await _distributionRepo.ClearForChannelAsync(channelId, ct);
         return DomainResult.Success();
     }
 
@@ -140,8 +209,25 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         var channelId = ChannelId.FromBytes(span.Slice(1, 16));
         uint keyId = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(17, 4));
         uint iteration = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(21, 4));
-        var chainKeyBytes = span.Slice(25, 32);
-        var signingKeyBytes = span.Slice(57, 32);
+        var chainKeyBytes = span.Slice(25, 32).ToArray();
+        var signingKeyBytes = span.Slice(57, 32).ToArray();
+
+        // Consent gate (session-flow §8.2): both the local recipient and the SKDM author
+        // must be active members of the target group. Reject otherwise without persisting
+        // any receiver session.
+        var group = await _channelRepo.GetGroupByIdAsync(channelId, ct);
+        if (group == null)
+        {
+            return DomainResult.Failure(new DomainError(
+                "UNAUTHORIZED_GROUP", "Unauthorized or unaccepted group: no local group channel exists."));
+        }
+
+        var activeIds = group.ActiveMembers.Select(m => m.Id).ToHashSet();
+        if (!activeIds.Contains(context.RecipientIdentityId) || !activeIds.Contains(context.SenderIdentityId))
+        {
+            return DomainResult.Failure(new DomainError(
+                "UNAUTHORIZED_GROUP", "Unauthorized or unaccepted group: sender or recipient is not an active member."));
+        }
 
         using var chainKey = ChainKey.FromSpan(chainKeyBytes);
         var signingKey = IdentityKey.FromSpan(signingKeyBytes);

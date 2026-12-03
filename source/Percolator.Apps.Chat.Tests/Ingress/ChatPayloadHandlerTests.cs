@@ -38,6 +38,7 @@ public class ChatPayloadHandlerTests
     private RecordingEventPublisher _eventPublisher = null!;
     private InMemoryPeerIntroductionConsentRepository _introConsentRepo = null!;
     private InMemoryPeerContactRepository _contactRepo = null!;
+    private FakeGroupLifecycleService _groupLifecycleService = null!;
     private ChatPayloadHandler _sut = null!;
 
     [SetUp]
@@ -59,6 +60,8 @@ public class ChatPayloadHandlerTests
         _introConsentRepo = new InMemoryPeerIntroductionConsentRepository();
         _contactRepo = new InMemoryPeerContactRepository();
 
+        _groupLifecycleService = new FakeGroupLifecycleService();
+
         _sut = new ChatPayloadHandler(
             _chatRepo,
             _channelRepo,
@@ -75,7 +78,8 @@ public class ChatPayloadHandlerTests
             _peerMailboxRoutingRepo,
             _eventPublisher,
             _introConsentRepo,
-            _contactRepo);
+            _contactRepo,
+            _groupLifecycleService);
     }
 
 
@@ -891,10 +895,9 @@ public class ChatPayloadHandlerTests
     [Test]
     public async Task HandleInboundAsync_GroupAdminTombstone_WhenAdmin_SucceedsWithAdminPlaceholder()
     {
-        var group = ChatTestFactory.CreateGroupChannel(_timeProvider);
-        var adminId = group.Members.First().Id;
         var authorId = PublicIdentityId.New();
-        group.AddMember(adminId, authorId, ChannelRole.Member, _timeProvider);
+        var group = ChatTestFactory.CreateGroupChannel(_timeProvider, activeMembers: new[] { authorId });
+        var adminId = group.Members.First().Id;
         await _channelRepo.SaveGroupAsync(group);
 
         var msgId = PayloadId.New();
@@ -923,12 +926,10 @@ public class ChatPayloadHandlerTests
     [Test]
     public async Task HandleInboundAsync_GroupAdminTombstone_WhenNonAdmin_ReturnsUnauthorizedRole()
     {
-        var group = ChatTestFactory.CreateGroupChannel(_timeProvider);
-        var adminId = group.Members.First().Id;
         var authorId = PublicIdentityId.New();
         var nonAdminId = PublicIdentityId.New();
-        group.AddMember(adminId, authorId, ChannelRole.Member, _timeProvider);
-        group.AddMember(adminId, nonAdminId, ChannelRole.Member, _timeProvider);
+        var group = ChatTestFactory.CreateGroupChannel(_timeProvider, activeMembers: new[] { authorId, nonAdminId });
+        var adminId = group.Members.First().Id;
         await _channelRepo.SaveGroupAsync(group);
 
         var msgId = PayloadId.New();
@@ -954,10 +955,9 @@ public class ChatPayloadHandlerTests
     [Test]
     public async Task HandleInboundAsync_GroupMessage_AppendsToGroupChannelAggregate()
     {
-        var group = ChatTestFactory.CreateGroupChannel(_timeProvider);
-        var adminId = group.Members.First().Id;
         var senderId = PublicIdentityId.New();
-        group.AddMember(adminId, senderId, ChannelRole.Member, _timeProvider);
+        var group = ChatTestFactory.CreateGroupChannel(_timeProvider, activeMembers: new[] { senderId });
+        var adminId = group.Members.First().Id;
         await _channelRepo.SaveGroupAsync(group);
 
         var msgId = PayloadId.New();
@@ -980,7 +980,8 @@ public class ChatPayloadHandlerTests
         var result = await _sut.HandleInboundAsync(context);
 
         result.IsSuccess.Should().BeTrue();
-        group.Payloads.Should().ContainSingle(p => p.Id == msgId);
+        var persistedGroup = await _channelRepo.GetGroupByIdAsync(group.Id);
+        persistedGroup!.Payloads.Should().ContainSingle(p => p.Id == msgId);
     }
 
     [Test]
@@ -1006,7 +1007,8 @@ public class ChatPayloadHandlerTests
             new FakePeerMailboxRoutingRepository(),
             _eventPublisher,
             _introConsentRepo,
-            _contactRepo);
+            _contactRepo,
+            new FakeGroupLifecycleService());
 
 
         var msgId = PayloadId.New();
@@ -1276,12 +1278,11 @@ public class ChatPayloadHandlerTests
     }
 
     [Test]
-    public async Task HandleInboundAsync_SystemNotice_MemberLeft_DeliveredOverDirectChannel_RemovesMemberFromGroupChannel()
+    public async Task HandleInboundAsync_SystemNotice_MemberLeft_IsInformationalOnly_DoesNotMutateMembership()
     {
-        var group = ChatTestFactory.CreateGroupChannel(_timeProvider);
-        var adminId = group.Members.First().Id;
         var memberToEvict = PublicIdentityId.New();
-        group.AddMember(adminId, memberToEvict, ChannelRole.Member, _timeProvider);
+        var group = ChatTestFactory.CreateGroupChannel(_timeProvider, activeMembers: new[] { memberToEvict });
+        var adminId = group.Members.First().Id;
         await _channelRepo.SaveGroupAsync(group);
 
         var directChannelId = ChannelId.New();
@@ -1308,19 +1309,18 @@ public class ChatPayloadHandlerTests
         var result = await _sut.HandleInboundAsync(context);
         result.IsSuccess.Should().BeTrue();
 
+        // SIM-008: roster system notices are informational only — membership convergence
+        // happens exclusively through relay-signed group changes, never through notices.
         var updatedGroup = await _channelRepo.GetGroupByIdAsync(group.Id);
         updatedGroup.Should().NotBeNull();
-        updatedGroup!.Members.Select(m => m.Id).Should().NotContain(memberToEvict);
+        updatedGroup!.Members.Select(m => m.Id).Should().Contain(memberToEvict);
         _eventPublisher.PublishedEvents
             .OfType<GroupMemberRemovedApplicationEvent>()
-            .Should().ContainSingle(ev =>
-                ev.ChannelId == group.Id &&
-                ev.MemberId == memberToEvict &&
-                ev.NewEpoch == updatedGroup.CurrentEpoch);
+            .Should().BeEmpty();
     }
 
     [Test]
-    public async Task HandleInboundAsync_SystemNotice_MemberJoined_DeliveredOverDirectChannel_AddsMemberToGroupChannel()
+    public async Task HandleInboundAsync_SystemNotice_MemberJoined_IsInformationalOnly_DoesNotMutateMembership()
     {
         var group = ChatTestFactory.CreateGroupChannel(_timeProvider);
         var adminId = group.Members.First().Id;
@@ -1351,16 +1351,18 @@ public class ChatPayloadHandlerTests
         var result = await _sut.HandleInboundAsync(context);
         result.IsSuccess.Should().BeTrue();
 
+        // SIM-008: roster system notices are informational only — membership convergence
+        // happens exclusively through relay-signed group changes, never through notices.
         var updatedGroup = await _channelRepo.GetGroupByIdAsync(group.Id);
         updatedGroup.Should().NotBeNull();
-        updatedGroup!.Members.Select(m => m.Id).Should().Contain(newMemberId);
+        updatedGroup!.Members.Select(m => m.Id).Should().NotContain(newMemberId);
     }
 
     [Test]
-    public async Task HandleInboundAsync_GroupInvitationResponseAccepted_WithoutLocalInvitationRow_AddsResponderToGroupAndPublishesEvent()
+    public async Task HandleInboundAsync_GroupInvitationResponseAccepted_DoesNotMutateMembership_PublishesEvent()
     {
-        // The inviter only persists inbound invitations, so outbound invite responses arrive
-        // without a matching local row. Roster mutation must not depend on one existing.
+        // SIM-008: invitation responses are plain notifications. Membership convergence happens
+        // exclusively through relay-signed group changes fanned out by the lifecycle service.
         var group = ChatTestFactory.CreateGroupChannel(_timeProvider);
         var inviterId = group.Members.First().Id;
         await _channelRepo.SaveGroupAsync(group);
@@ -1391,7 +1393,7 @@ public class ChatPayloadHandlerTests
         result.IsSuccess.Should().BeTrue(result.Error.Code + ": " + result.Error.Description);
 
         var updatedGroup = await _channelRepo.GetGroupByIdAsync(group.Id);
-        updatedGroup!.Members.Select(m => m.Id).Should().Contain(responderId);
+        updatedGroup!.Members.Select(m => m.Id).Should().NotContain(responderId);
         _eventPublisher.PublishedEvents.Should().ContainSingle(e => e is GroupInvitationResponseReceivedApplicationEvent);
     }
 

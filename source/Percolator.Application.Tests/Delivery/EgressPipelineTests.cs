@@ -27,6 +27,7 @@ public sealed class EgressPipelineTests
     private InMemoryPeerMailboxRoutingRepository _routingRepo = null!;
     private InMemoryChannelRepository _channelRepo = null!;
     private FakeEventPublisher _eventPublisher = null!;
+    private FakeGroupKeyDistributionService _groupKeyDistributionService = null!;
     private OutboundEgressPipeline _egressPipeline = null!;
 
     private PublicIdentityId _aliceId;
@@ -49,6 +50,8 @@ public sealed class EgressPipelineTests
         _channelLockService = new NoOpChannelLockService();
         _eventPublisher = new FakeEventPublisher();
 
+        _groupKeyDistributionService = new FakeGroupKeyDistributionService();
+
         _egressPipeline = new OutboundEgressPipeline(
             _sessionRepo,
             _groupSenderKeyRepo,
@@ -59,7 +62,8 @@ public sealed class EgressPipelineTests
             _channelRepo,
             _timeProvider,
             _channelLockService,
-            _eventPublisher);
+            _eventPublisher,
+            new Lazy<Percolator.Application.Ports.IGroupKeyDistributionService>(() => _groupKeyDistributionService));
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;

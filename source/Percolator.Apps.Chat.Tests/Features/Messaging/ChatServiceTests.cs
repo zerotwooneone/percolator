@@ -146,7 +146,8 @@ public class ChatServiceTests
         var messageId = result.Value;
 
         // Appended to group domain channel aggregate
-        group.Payloads.Should().ContainSingle(p => p.Id == messageId);
+        var persistedGroup = await _channelRepo.GetGroupByIdAsync(group.Id);
+        persistedGroup!.Payloads.Should().ContainSingle(p => p.Id == messageId);
     }
 
     [Test]
@@ -310,10 +311,9 @@ public class ChatServiceTests
     [Test]
     public async Task DeleteMessageAsync_GroupAdmin_CanDeleteOtherMemberMessage()
     {
-        var group = ChatTestFactory.CreateGroupChannel(_timeProvider);
-        var adminId = group.Members.First().Id;
         var memberId = PublicIdentityId.New();
-        group.AddMember(adminId, memberId, ChannelRole.Member, _timeProvider);
+        var group = ChatTestFactory.CreateGroupChannel(_timeProvider, activeMembers: new[] { memberId });
+        var adminId = group.Members.First().Id;
         await _channelRepo.SaveGroupAsync(group);
 
         var sendCmd = ChatTestFactory.CreateSendMessageCommand(channelId: group.Id, authorId: memberId, recipientId: null, content: "Spam");

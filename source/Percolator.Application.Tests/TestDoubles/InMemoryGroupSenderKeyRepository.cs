@@ -27,4 +27,14 @@ public sealed class InMemoryGroupSenderKeyRepository : IGroupSenderKeyRepository
         _ratchets[(ratchet.ChannelId, ratchet.AuthorId, ratchet.AuthorDeviceId)] = ratchet;
         return Task.CompletedTask;
     }
+
+    public Task DeleteSenderKeyRatchetAsync(
+        ChannelId channelId,
+        PublicIdentityId authorId,
+        DeviceId authorDeviceId,
+        CancellationToken ct = default)
+    {
+        _ratchets.Remove((channelId, authorId, authorDeviceId));
+        return Task.CompletedTask;
+    }
 }

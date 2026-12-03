@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
-using Percolator.Domain.Identities.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.Chat.Features.GroupInvitations;
@@ -19,6 +18,23 @@ public sealed class PendingGroupInvitation
     public string? RelayEndpoint { get; }
     public ulong ExpiresAtUnixMs { get; }
     public IReadOnlyList<PublicIdentityId>? InitialMembers { get; }
+
+    /// <summary>
+    /// The 32-byte group master key, required for the invitee to derive credentials,
+    /// decrypt relay group state, and self-promote without contacting the inviter.
+    /// </summary>
+    public byte[]? GroupMasterKey { get; }
+
+    /// <summary>
+    /// The serialized ZK group public parameters for the group.
+    /// </summary>
+    public byte[]? ZkGroupPublicParams { get; }
+
+    /// <summary>
+    /// The group ledger revision at the time the invitation was issued.
+    /// </summary>
+    public uint Revision { get; }
+
     public GroupInvitationStatus Status { get; private set; }
     public ulong? RespondedAtUnixMs { get; private set; }
 
@@ -31,7 +47,10 @@ public sealed class PendingGroupInvitation
         ulong expiresAtUnixMs,
         GroupInvitationStatus status = GroupInvitationStatus.Pending,
         ulong? respondedAtUnixMs = null,
-        IReadOnlyList<PublicIdentityId>? initialMembers = null)
+        IReadOnlyList<PublicIdentityId>? initialMembers = null,
+        byte[]? groupMasterKey = null,
+        byte[]? zkGroupPublicParams = null,
+        uint revision = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(groupName);
 
@@ -44,6 +63,9 @@ public sealed class PendingGroupInvitation
         Status = status;
         RespondedAtUnixMs = respondedAtUnixMs;
         InitialMembers = initialMembers;
+        GroupMasterKey = groupMasterKey;
+        ZkGroupPublicParams = zkGroupPublicParams;
+        Revision = revision;
     }
 
     public DomainResult Accept(ulong timestampUnixMs)

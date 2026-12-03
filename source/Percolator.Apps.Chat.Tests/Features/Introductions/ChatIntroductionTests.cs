@@ -81,7 +81,8 @@ public sealed class ChatIntroductionTests
             new FakePeerMailboxRoutingRepository(),
             _eventPublisher,
             _introConsentRepo,
-            _contactRepo);
+            _contactRepo,
+            new FakeGroupLifecycleService());
     }
 
     [Test]

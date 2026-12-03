@@ -29,13 +29,16 @@ public sealed class InMemoryChannelRepository : IChannelRepository
     public Task<GroupChannel?> GetGroupByIdAsync(ChannelId id, CancellationToken cancellationToken = default)
     {
         _groupChannels.TryGetValue(id, out var channel);
-        return Task.FromResult(channel);
+        // Deep-copy on load: callers must never observe uncommitted in-place mutations
+        // made to other instances — a real repository rehydrates from persisted state.
+        return Task.FromResult(channel is null ? null : CopyGroup(channel));
     }
 
     public Task<IReadOnlyList<GroupChannel>> GetAllGroupsForOwnerAsync(PublicIdentityId ownerId, CancellationToken cancellationToken = default)
     {
         var list = _groupChannels.Values
             .Where(g => g.Members.Any(m => m.Id == ownerId))
+            .Select(CopyGroup)
             .ToList();
         return Task.FromResult<IReadOnlyList<GroupChannel>>(list);
     }
@@ -48,7 +51,25 @@ public sealed class InMemoryChannelRepository : IChannelRepository
 
     public Task SaveGroupAsync(GroupChannel channel, CancellationToken cancellationToken = default)
     {
-        _groupChannels[channel.Id] = channel;
+        // Deep-copy on save: subsequent in-place mutation of the caller's instance
+        // must not corrupt the committed representation.
+        _groupChannels[channel.Id] = CopyGroup(channel);
         return Task.CompletedTask;
+    }
+
+    private static GroupChannel CopyGroup(GroupChannel source)
+    {
+        var members = source.Members
+            .Select(m => new ChannelMember(m.Id, m.Role, m.State))
+            .ToList();
+        return GroupChannel.Rehydrate(
+            source.Id,
+            source.Name,
+            source.CurrentEpoch,
+            source.CreatedAtUtc,
+            source.LastActivityUtc,
+            members,
+            source.Payloads,
+            source.RelayEndpoint);
     }
 }

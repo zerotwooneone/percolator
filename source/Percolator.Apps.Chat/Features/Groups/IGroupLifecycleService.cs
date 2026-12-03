@@ -1,0 +1,31 @@
+using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
+
+namespace Percolator.Apps.Chat.Features.Groups;
+
+/// <summary>
+/// Driving port for group lifecycle orchestration: creation, invitation acceptance/decline,
+/// eviction, rename, inbound group-change application, and invitation expiry.
+/// Strict CQRS: write/command orchestration only — read queries stay on the query services.
+/// </summary>
+public interface IGroupLifecycleService
+{
+    ValueTask<DomainResult<ChannelId>> CreateGroupAsync(CreateGroupCommand command, CancellationToken ct = default);
+
+    ValueTask<DomainResult> AcceptGroupInvitationAsync(AcceptGroupInvitationCommand command, CancellationToken ct = default);
+
+    ValueTask<DomainResult> DeclineGroupInvitationAsync(DeclineGroupInvitationCommand command, CancellationToken ct = default);
+
+    ValueTask<DomainResult> EvictGroupMemberAsync(EvictGroupMemberCommand command, CancellationToken ct = default);
+
+    ValueTask<DomainResult> RenameGroupAsync(RenameGroupCommand command, CancellationToken ct = default);
+
+    ValueTask<DomainResult> ApplyInboundGroupChangeAsync(ApplyInboundGroupChangeCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Pure application-layer sweep transitioning <c>Invited</c> members past the invitation TTL
+    /// to <c>Expired</c> and expiring stale inbound pending invitations. Invoked by a thin worker
+    /// in Infrastructure — no hosting dependency lives here.
+    /// </summary>
+    ValueTask<DomainResult> ExpireStaleInvitationsAsync(CancellationToken ct = default);
+}
