@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Percolator.Domain.Channels.Model;
@@ -15,8 +14,11 @@ namespace Percolator.Application.Groups;
 /// Client-side codec for the anonymous group roster state blob.
 /// The roster is serialized and encrypted with the group blob key; the relay only ever
 /// stores the opaque ciphertext. All group members share this encoding so any member can
-/// decrypt and reconcile local state. The AES-GCM nonce is derived from the blob key and
-/// the epoch the blob is stored at, preventing nonce reuse across revisions.
+/// decrypt and reconcile local state. Every encryption uses a fresh cryptographically random
+/// 12-byte AES-GCM nonce prepended to the ciphertext: a deterministic nonce (e.g. derived from
+/// the epoch) would repeat whenever two members race mutations against the same base epoch,
+/// and (key, nonce) reuse in AES-GCM is catastrophic — it exposes plaintext XOR and the GHASH
+/// authentication key.
 /// </summary>
 public static class GroupRosterCodec
 {
@@ -51,7 +53,6 @@ public static class GroupRosterCodec
         ArgumentNullException.ThrowIfNull(group);
         ArgumentNullException.ThrowIfNull(blobKey);
         ArgumentNullException.ThrowIfNull(cryptoEngine);
-
         // The relay roster only ever contains Active and Invited (pending) members.
         // Declined members are dropped via DeletePending mutations; expiry is local-only
         // and never appears in the relay projection.
@@ -73,12 +74,21 @@ public static class GroupRosterCodec
         Span<byte> channelIdBytes = stackalloc byte[16];
         group.Id.TryWriteBytes(channelIdBytes);
 
+        var nonce = new byte[NonceLength];
+        RandomNumberGenerator.Fill(nonce);
+
         var ciphertext = cryptoEngine.EncryptAesGcm(
             blobKey.Span,
-            DeriveNonce(blobKey.Span, targetEpoch),
+            nonce,
             plaintext,
             channelIdBytes);
-        return EncryptedEntriesBlob.FromSpan(ciphertext);
+
+        // Wire format: nonce || ciphertext. The nonce is random per encryption, so it must
+        // travel with the blob; it is not secret.
+        var blobBytes = new byte[NonceLength + ciphertext.Length];
+        nonce.CopyTo(blobBytes, 0);
+        ciphertext.CopyTo(blobBytes, NonceLength);
+        return EncryptedEntriesBlob.FromSpan(blobBytes);
     }
 
     /// <summary>
@@ -101,10 +111,16 @@ public static class GroupRosterCodec
             Span<byte> channelIdBytes = stackalloc byte[16];
             channelId.TryWriteBytes(channelIdBytes);
 
+            if (blob.Length <= NonceLength + AesGcmTagLength)
+            {
+                return DomainResult<(string, IReadOnlyList<RosterEntry>)>.Failure(
+                    new DomainError("ROSTER_DECODE_FAILED", "Roster blob is too short to contain a nonce and authentication tag."));
+            }
+
             var plaintext = cryptoEngine.DecryptAesGcm(
                 blobKey.Span,
-                DeriveNonce(blobKey.Span, epoch),
-                blob.Span,
+                blob.Span[..NonceLength],
+                blob.Span[NonceLength..],
                 channelIdBytes);
             var document = JsonSerializer.Deserialize<RosterDocument>(plaintext);
             if (document is null || document.Entries is null)
@@ -131,16 +147,8 @@ public static class GroupRosterCodec
         }
     }
 
-    private static byte[] DeriveNonce(ReadOnlySpan<byte> keyBytes, EpochNumber epoch)
-    {
-        Span<byte> buffer = stackalloc byte[36];
-        keyBytes.CopyTo(buffer);
-        BinaryPrimitives.WriteUInt32LittleEndian(buffer[32..], epoch.Value);
-
-        Span<byte> hash = stackalloc byte[32];
-        SHA256.HashData(buffer, hash);
-        return hash[..12].ToArray();
-    }
+    private const int NonceLength = 12;
+    private const int AesGcmTagLength = 16;
 
     private static string DescribeStatus(ChannelMember member)
     {
