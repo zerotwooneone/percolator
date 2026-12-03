@@ -36,6 +36,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
     private readonly IDateTimeProvider _timeProvider;
     private readonly IRelayMailboxProvisioner _provisioner;
     private readonly IEventPublisher _eventPublisher;
+    private readonly ILocalDeviceContext _localDeviceContext;
 
     public RelayDirectoryService(
         IRelayRegistrationRepository relayRepository,
@@ -45,7 +46,8 @@ public sealed class RelayDirectoryService : IRelayDirectory
         ICryptoEngine cryptoEngine,
         IDateTimeProvider timeProvider,
         IRelayMailboxProvisioner provisioner,
-        IEventPublisher eventPublisher)
+        IEventPublisher eventPublisher,
+        ILocalDeviceContext localDeviceContext)
     {
         _relayRepository = relayRepository;
         _profileRepository = profileRepository;
@@ -55,6 +57,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
         _timeProvider = timeProvider;
         _provisioner = provisioner;
         _eventPublisher = eventPublisher;
+        _localDeviceContext = localDeviceContext;
     }
 
     public async Task<IReadOnlyList<RelayDirectoryEntry>> ListAsync(CancellationToken ct = default)
@@ -383,7 +386,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
             }
 
             var publishResult = await _provisioner
-                .PublishPreKeyBundleAsync(ownerIdentityId, DeviceId.Primary, registration.Endpoint, tokens, 100u, ct: ct)
+                .PublishPreKeyBundleAsync(ownerIdentityId, _localDeviceContext.LocalDeviceId, registration.Endpoint, tokens, 100u, ct: ct)
                 .ConfigureAwait(false);
             if (publishResult.IsFailure)
             {

@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
+using Percolator.Application.Sessions;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Common;
@@ -51,6 +52,7 @@ public sealed class PreKeyMaintenanceServiceTests
             _provisioner,
             _directory,
             _time,
+            new PrimaryLocalDeviceContext(),
             NullLogger<PreKeyMaintenanceService>.Instance);
         _target = new MailboxDrainTarget(OwnerId, RelayId, Endpoint);
 

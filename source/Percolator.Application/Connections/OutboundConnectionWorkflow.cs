@@ -34,6 +34,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
     private readonly IInitialHandshakePayloadProvider _initialPayloadProvider;
     private readonly IHandshakeService _handshakeService;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly ILocalDeviceContext _localDeviceContext;
     private readonly ILogger<OutboundConnectionWorkflow> _logger;
 
     public OutboundConnectionWorkflow(
@@ -46,6 +47,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
         IInitialHandshakePayloadProvider initialPayloadProvider,
         IHandshakeService handshakeService,
         IDateTimeProvider timeProvider,
+        ILocalDeviceContext localDeviceContext,
         ILogger<OutboundConnectionWorkflow> logger)
     {
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
@@ -57,6 +59,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
         _initialPayloadProvider = initialPayloadProvider ?? throw new ArgumentNullException(nameof(initialPayloadProvider));
         _handshakeService = handshakeService ?? throw new ArgumentNullException(nameof(handshakeService));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -124,7 +127,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
                 ownerId,
                 invitation.RelayEndpoint,
                 invitation.RoutingToken,
-                DeviceId.Primary,
+                _localDeviceContext.LocalDeviceId,
                 cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -224,7 +227,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
         // 10. Call IHandshakeService.InitiateHandshakeAsync
         var handshakeResult = await _handshakeService.InitiateHandshakeAsync(
             ownerId,
-            DeviceId.Primary,
+            _localDeviceContext.LocalDeviceId,
             invitation.InviterIdentityId,
             invitation.RelayEndpoint,
             fetchedBundle,

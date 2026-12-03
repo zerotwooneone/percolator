@@ -4,6 +4,7 @@ using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Tests.TestDoubles;
 using Percolator.Application.Groups;
+using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -77,7 +78,9 @@ public sealed class GroupLifecycleServiceTests
             _identityProfileRepo,
             _unknownGroupCache,
             _timeProvider,
-            _eventPublisher);
+            _eventPublisher,
+            new PrimaryLocalDeviceContext(),
+            new InMemoryPeerContactRepository());
 
         _creatorId = PublicIdentityId.New();
         _inviteeId = PublicIdentityId.New();

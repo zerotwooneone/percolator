@@ -1,6 +1,7 @@
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Events;
 using Percolator.Application.Delivery.Ports;
+using Percolator.Application.Sessions;
 using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Model;
@@ -144,7 +145,8 @@ public sealed class RelayDirectoryServiceTests
             _cryptoEngine,
             _timeProvider,
             _provisioner,
-            _eventPublisher);
+            _eventPublisher,
+            new PrimaryLocalDeviceContext());
     }
 
     private static RelayEndpoint NewEndpoint(int port) => RelayEndpoint.FromHostAndPort("127.0.0.1", port);
@@ -492,7 +494,8 @@ public sealed class RelayDirectoryServiceTests
             _cryptoEngine,
             _timeProvider,
             new NullRelayMailboxProvisioner(),
-            _eventPublisher);
+            _eventPublisher,
+            new PrimaryLocalDeviceContext());
 
         var result = await service.ProvisionLinkedMailboxesAsync(ownerId);
 

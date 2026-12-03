@@ -7,6 +7,7 @@ using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Model;
 using Percolator.Domain.Security.Ports;
@@ -21,8 +22,6 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
     private const byte MessageTypeSenderKeyDistribution = 0x01;
     public const int DistributionPayloadLength = 1 + 16 + 4 + 4 + 32 + 32; // 89 bytes
 
-    // TODO(multi-device): distribution records, ratchets, and pairwise sessions are all pinned
-    // to DeviceId.Primary. Multi-device support requires per-device fan-out of SKDMs.
     private readonly IGroupSenderKeyRepository _senderKeyRepo;
     private readonly IGroupReceiverSessionRepository _receiverSessionRepo;
     private readonly ISenderKeyDistributionRepository _distributionRepo;
@@ -33,6 +32,8 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
     private readonly IPreKeyBundleProvider _preKeyBundleProvider;
     private readonly IHandshakeService _handshakeService;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly ILocalDeviceContext _localDeviceContext;
+    private readonly IPeerContactRepository _peerContactRepo;
 
     public GroupKeyDistributionService(
         IGroupSenderKeyRepository senderKeyRepo,
@@ -44,7 +45,9 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         ICryptoEngine cryptoEngine,
         IPreKeyBundleProvider preKeyBundleProvider,
         IHandshakeService handshakeService,
-        IDateTimeProvider timeProvider)
+        IDateTimeProvider timeProvider,
+        ILocalDeviceContext localDeviceContext,
+        IPeerContactRepository peerContactRepo)
     {
         _senderKeyRepo = senderKeyRepo ?? throw new ArgumentNullException(nameof(senderKeyRepo));
         _receiverSessionRepo = receiverSessionRepo ?? throw new ArgumentNullException(nameof(receiverSessionRepo));
@@ -56,6 +59,8 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         _preKeyBundleProvider = preKeyBundleProvider ?? throw new ArgumentNullException(nameof(preKeyBundleProvider));
         _handshakeService = handshakeService ?? throw new ArgumentNullException(nameof(handshakeService));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
+        _peerContactRepo = peerContactRepo ?? throw new ArgumentNullException(nameof(peerContactRepo));
     }
 
     public async ValueTask<DomainResult> EnsureSenderKeyDistributedAsync(
@@ -65,7 +70,8 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
     {
         ArgumentNullException.ThrowIfNull(group);
 
-        var ratchet = await _senderKeyRepo.GetSenderKeyRatchetAsync(group.Id, senderId, DeviceId.Primary, ct);
+        var localDeviceId = _localDeviceContext.LocalDeviceId;
+        var ratchet = await _senderKeyRepo.GetSenderKeyRatchetAsync(group.Id, senderId, localDeviceId, ct);
         if (ratchet == null)
         {
             var initialChainBytes = new byte[32];
@@ -81,7 +87,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
             ratchet = new GroupSenderKeyRatchet(
                 group.Id,
                 senderId,
-                DeviceId.Primary,
+                localDeviceId,
                 initialChain,
                 initialIteration: 0,
                 keyId: keyId,
@@ -99,14 +105,31 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
 
         var chainId = new SenderKeyChainId(ratchet.KeyId);
         var distributed = await _distributionRepo.GetDistributedRecipientsAsync(group.Id, chainId, ct);
-        var distributedIds = new HashSet<PublicIdentityId>(distributed.Select(d => d.RecipientIdentityId));
+        var distributedPairs = new HashSet<(PublicIdentityId, DeviceId)>(
+            distributed.Select(d => (d.RecipientIdentityId, d.RecipientDeviceId)));
 
-        var missingMembers = group.ActiveMembers
-            .Select(m => m.Id)
-            .Where(id => id != senderId && !distributedIds.Contains(id))
-            .ToList();
+        // Fan out per recipient device: every device registered on the peer's contact record,
+        // falling back to the primary device when no contact exists yet (on-demand co-members).
+        var missingTargets = new List<(PublicIdentityId Recipient, DeviceId Device)>();
+        foreach (var member in group.ActiveMembers)
+        {
+            if (member.Id == senderId)
+            {
+                continue;
+            }
 
-        if (missingMembers.Count == 0)
+            var devices = await PairwiseSessionEstablishment.ResolveRecipientDevicesAsync(
+                _peerContactRepo, senderId, member.Id, ct);
+            foreach (var device in devices)
+            {
+                if (!distributedPairs.Contains((member.Id, device)))
+                {
+                    missingTargets.Add((member.Id, device));
+                }
+            }
+        }
+
+        if (missingTargets.Count == 0)
         {
             return DomainResult.Success();
         }
@@ -125,12 +148,12 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
 
         ratchet.AuthorSigningPublicKey.Span.CopyTo(payload.AsSpan(57, 32));
 
-        foreach (var recipient in missingMembers)
+        foreach (var (recipient, recipientDevice) in missingTargets)
         {
             // On-demand pairwise session establishment (session-flow §8.1):
             // no contact-approval ceremony is required for group co-members.
             var sessionEnsure = await PairwiseSessionEstablishment.EnsureSessionAsync(
-                senderId, recipient, group.RelayEndpoint!, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeService, ct);
+                senderId, localDeviceId, recipient, recipientDevice, group.RelayEndpoint!, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeService, ct);
             if (sessionEnsure.IsFailure)
             {
                 return sessionEnsure;
@@ -140,7 +163,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                 group.Id,
                 senderId,
                 recipient,
-                DeviceId.Primary,
+                recipientDevice,
                 AppId.SystemControl,
                 payload,
                 DeliveryRoute.RelayedOneToOne);
@@ -155,7 +178,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                 new SenderKeyDistributionRecord(
                     group.Id,
                     recipient,
-                    DeviceId.Primary,
+                    recipientDevice,
                     chainId,
                     _timeProvider.UtcNow),
                 ct);
@@ -169,7 +192,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         PublicIdentityId senderId,
         CancellationToken ct = default)
     {
-        await _senderKeyRepo.DeleteSenderKeyRatchetAsync(channelId, senderId, DeviceId.Primary, ct);
+        await _senderKeyRepo.DeleteSenderKeyRatchetAsync(channelId, senderId, _localDeviceContext.LocalDeviceId, ct);
         await _distributionRepo.ClearForChannelAsync(channelId, ct);
         return DomainResult.Success();
     }

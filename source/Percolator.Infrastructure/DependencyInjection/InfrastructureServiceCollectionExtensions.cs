@@ -10,6 +10,7 @@ using Percolator.Application.Routing;
 using Percolator.Application.Services;
 using Percolator.Application.Session;
 using Percolator.Application.Session.Ports;
+using Percolator.Application.Sessions;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.PluginSdk.Profiles;
 
@@ -276,6 +277,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IPreKeyMaintenanceService, PreKeyMaintenanceService>();
         services.AddScoped<IContactRequestCoordinator, ContactRequestCoordinator>();
         services.AddScoped<IRoutingCoordinator, RoutingCoordinator>();
+        services.AddSingleton<ILocalDeviceContext, PrimaryLocalDeviceContext>();
         services.AddScoped<IPairwisePayloadSender, PairwisePayloadSender>();
         services.AddScoped<IPayloadSender, OutboundEgressPipeline>();
         services.AddScoped<IGroupKeyDistributionService, GroupKeyDistributionService>();

@@ -1,9 +1,11 @@
 using System.Buffers.Binary;
 using Percolator.Application.Services;
+using Percolator.Application.Sessions;
 using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Model;
 using Percolator.Domain.Security.ValueObjects;
@@ -25,6 +27,7 @@ public sealed class GroupKeyDistributionServiceTests
     private FakePreKeyBundleProvider _preKeyBundleProvider = null!;
     private FakeHandshakeService _handshakeService = null!;
     private TestDateTimeProvider _timeProvider = null!;
+    private InMemoryPeerContactRepository _contactRepo = null!;
     private GroupKeyDistributionService _service = null!;
 
     private ChannelId _channelId;
@@ -46,6 +49,7 @@ public sealed class GroupKeyDistributionServiceTests
         _preKeyBundleProvider = new FakePreKeyBundleProvider();
         _handshakeService = new FakeHandshakeService();
         _timeProvider = new TestDateTimeProvider();
+        _contactRepo = new InMemoryPeerContactRepository();
 
         _service = new GroupKeyDistributionService(
             _senderRepo,
@@ -57,7 +61,9 @@ public sealed class GroupKeyDistributionServiceTests
             _cryptoEngine,
             _preKeyBundleProvider,
             _handshakeService,
-            _timeProvider);
+            _timeProvider,
+            new PrimaryLocalDeviceContext(),
+            _contactRepo);
 
         _channelId = ChannelId.New();
         _senderId = PublicIdentityId.New();
@@ -117,6 +123,64 @@ public sealed class GroupKeyDistributionServiceTests
         // Pairwise sessions established on demand (no contact-approval ceremony).
         _preKeyBundleProvider.FetchCount.Should().Be(2);
         _handshakeService.InitiateCount.Should().Be(2);
+    }
+
+    [Test]
+    public async Task EnsureSenderKeyDistributedAsync_PeerWithMultipleRegisteredDevices_FansOutToEveryDevice()
+    {
+        var group = BuildActiveGroup();
+        var secondaryDevice = new DeviceId(2);
+        var contact = PeerContact.Rehydrate(
+            _senderId,
+            _member1,
+            ContactNickname.Create("Member1", _member1),
+            PeerTrustLevel.Tofu,
+            ContactState.Active,
+            _timeProvider.UtcNow,
+            lastSeenAtUtc: null,
+            primaryPublicKey: null,
+            registeredDevices: new[] { DeviceId.Primary, secondaryDevice });
+        await _contactRepo.SaveAsync(contact);
+
+        var result = await _service.EnsureSenderKeyDistributedAsync(group, _senderId);
+
+        result.IsSuccess.Should().BeTrue();
+        // member1 has two registered devices; member2 falls back to primary only.
+        _payloadSender.SentPayloads.Should().HaveCount(3);
+        var member1Payloads = _payloadSender.SentPayloads.Where(p => p.RecipientIdentityId == _member1).ToList();
+        member1Payloads.Should().HaveCount(2);
+        member1Payloads.Select(p => p.RecipientDeviceId).Should().BeEquivalentTo(new[] { DeviceId.Primary, secondaryDevice });
+        _distributionRepo.AllRecords.Should().HaveCount(3);
+    }
+
+    [Test]
+    public async Task EnsureSenderKeyDistributedAsync_SecondRunAfterDeviceRegistration_DistributesOnlyToNewDevice()
+    {
+        var group = BuildActiveGroup();
+        (await _service.EnsureSenderKeyDistributedAsync(group, _senderId)).IsSuccess.Should().BeTrue();
+        _payloadSender.SentPayloads.Should().HaveCount(2);
+
+        // member1 links a secondary device after initial distribution.
+        var secondaryDevice = new DeviceId(2);
+        var contact = PeerContact.Rehydrate(
+            _senderId,
+            _member1,
+            ContactNickname.Create("Member1", _member1),
+            PeerTrustLevel.Tofu,
+            ContactState.Active,
+            _timeProvider.UtcNow,
+            lastSeenAtUtc: null,
+            primaryPublicKey: null,
+            registeredDevices: new[] { DeviceId.Primary, secondaryDevice });
+        await _contactRepo.SaveAsync(contact);
+
+        var result = await _service.EnsureSenderKeyDistributedAsync(group, _senderId);
+
+        result.IsSuccess.Should().BeTrue();
+        _payloadSender.SentPayloads.Should().HaveCount(3, "only the newly registered device is missing the chain");
+        var newPayload = _payloadSender.SentPayloads.Last();
+        newPayload.RecipientIdentityId.Should().Be(_member1);
+        newPayload.RecipientDeviceId.Should().Be(secondaryDevice);
     }
 
     [Test]

@@ -35,6 +35,7 @@ public sealed class OutboundEgressPipeline : IPayloadSender
     private readonly IChannelLockService _channelLockService;
     private readonly IEventPublisher _eventPublisher;
     private readonly IGroupKeyDistributionService _groupKeyDistributionService;
+    private readonly ILocalDeviceContext _localDeviceContext;
 
     public OutboundEgressPipeline(
         IPairwisePayloadSender pairwiseSender,
@@ -47,7 +48,8 @@ public sealed class OutboundEgressPipeline : IPayloadSender
         IDateTimeProvider timeProvider,
         IChannelLockService channelLockService,
         IEventPublisher eventPublisher,
-        IGroupKeyDistributionService groupKeyDistributionService)
+        IGroupKeyDistributionService groupKeyDistributionService,
+        ILocalDeviceContext localDeviceContext)
     {
         _pairwiseSender = pairwiseSender ?? throw new ArgumentNullException(nameof(pairwiseSender));
         _groupSenderKeyRepo = groupSenderKeyRepo ?? throw new ArgumentNullException(nameof(groupSenderKeyRepo));
@@ -60,6 +62,7 @@ public sealed class OutboundEgressPipeline : IPayloadSender
         _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _groupKeyDistributionService = groupKeyDistributionService ?? throw new ArgumentNullException(nameof(groupKeyDistributionService));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
     }
 
     public async ValueTask<DomainResult> SendPayloadAsync(OutboundPayloadContext context, CancellationToken ct = default)
@@ -110,7 +113,7 @@ public sealed class OutboundEgressPipeline : IPayloadSender
                 }
 
                 var ratchet = await _groupSenderKeyRepo.GetSenderKeyRatchetAsync(
-                    context.ChannelId, context.SenderIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
+                    context.ChannelId, context.SenderIdentityId, _localDeviceContext.LocalDeviceId, ct).ConfigureAwait(false);
 
                 if (ratchet == null)
                 {

@@ -53,6 +53,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private readonly IUnknownGroupMessageCacheRepository _unknownGroupCache;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IEventPublisher _eventPublisher;
+    private readonly ILocalDeviceContext _localDeviceContext;
+    private readonly IPeerContactRepository _peerContactRepo;
 
     public GroupLifecycleService(
         IChannelRepository channelRepo,
@@ -71,7 +73,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         IIdentityProfileRepository identityProfileRepo,
         IUnknownGroupMessageCacheRepository unknownGroupCache,
         IDateTimeProvider timeProvider,
-        IEventPublisher eventPublisher)
+        IEventPublisher eventPublisher,
+        ILocalDeviceContext localDeviceContext,
+        IPeerContactRepository peerContactRepo)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _invitationRepo = invitationRepo ?? throw new ArgumentNullException(nameof(invitationRepo));
@@ -90,6 +94,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         _unknownGroupCache = unknownGroupCache ?? throw new ArgumentNullException(nameof(unknownGroupCache));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
+        _peerContactRepo = peerContactRepo ?? throw new ArgumentNullException(nameof(peerContactRepo));
     }
 
     public async ValueTask<DomainResult<ChannelId>> CreateGroupAsync(CreateGroupCommand command, CancellationToken ct = default)
@@ -159,35 +165,40 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 continue;
             }
 
-            var sessionEnsure = await EnsurePairwiseSessionAsync(command.CreatorId, invitee, command.Relay, ct).ConfigureAwait(false);
-            if (sessionEnsure.IsFailure)
+            var inviteeDevices = await PairwiseSessionEstablishment.ResolveRecipientDevicesAsync(
+                _peerContactRepo, command.CreatorId, invitee, ct).ConfigureAwait(false);
+            foreach (var inviteeDevice in inviteeDevices)
             {
-                continue;
+                var sessionEnsure = await EnsurePairwiseSessionAsync(command.CreatorId, invitee, inviteeDevice, command.Relay, ct).ConfigureAwait(false);
+                if (sessionEnsure.IsFailure)
+                {
+                    continue;
+                }
+
+                var dto = new GroupInvitationDto(
+                    InvitationId.New(),
+                    channelId,
+                    command.Title,
+                    command.CreatorId,
+                    command.Relay.Value,
+                    expiresAtUnixMs,
+                    Members: command.Invitees,
+                    GroupMasterKey: material.MasterKey.Span.ToArray(),
+                    ZkGroupPublicParams: material.PublicParams.Span.ToArray(),
+                    Revision: 0);
+
+                var envelopeBytes = SteppedPadding.CreatePaddedEnvelopeBytes(_serializer, ChatPayloadType.GroupInvitation, dto);
+                var outboundContext = new OutboundPayloadContext(
+                    channelId,
+                    command.CreatorId,
+                    invitee,
+                    inviteeDevice,
+                    AppId.Chat,
+                    envelopeBytes,
+                    DeliveryRoute.RelayedOneToOne);
+
+                await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
             }
-
-            var dto = new GroupInvitationDto(
-                InvitationId.New(),
-                channelId,
-                command.Title,
-                command.CreatorId,
-                command.Relay.Value,
-                expiresAtUnixMs,
-                Members: command.Invitees,
-                GroupMasterKey: material.MasterKey.Span.ToArray(),
-                ZkGroupPublicParams: material.PublicParams.Span.ToArray(),
-                Revision: 0);
-
-            var envelopeBytes = SteppedPadding.CreatePaddedEnvelopeBytes(_serializer, ChatPayloadType.GroupInvitation, dto);
-            var outboundContext = new OutboundPayloadContext(
-                channelId,
-                command.CreatorId,
-                invitee,
-                DeviceId.Primary,
-                AppId.Chat,
-                envelopeBytes,
-                DeliveryRoute.RelayedOneToOne);
-
-            await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
         }
 
         return DomainResult<ChannelId>.Success(channelId);
@@ -838,28 +849,34 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 continue;
             }
 
-            var outboundContext = new OutboundPayloadContext(
-                group.Id,
-                senderId,
-                member.Id,
-                DeviceId.Primary,
-                AppId.Chat,
-                payloadBytes,
-                DeliveryRoute.RelayedOneToOne);
+            var memberDevices = await PairwiseSessionEstablishment.ResolveRecipientDevicesAsync(
+                _peerContactRepo, senderId, member.Id, ct).ConfigureAwait(false);
+            foreach (var memberDevice in memberDevices)
+            {
+                var outboundContext = new OutboundPayloadContext(
+                    group.Id,
+                    senderId,
+                    member.Id,
+                    memberDevice,
+                    AppId.Chat,
+                    payloadBytes,
+                    DeliveryRoute.RelayedOneToOne);
 
-            // Best-effort per member: a failed fan-out send does not roll back the committed mutation.
-            await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
+                // Best-effort per member device: a failed fan-out send does not roll back the committed mutation.
+                await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
+            }
         }
     }
 
     private Task<DomainResult> EnsurePairwiseSessionAsync(
         PublicIdentityId ownerId,
         PublicIdentityId remotePeerId,
+        DeviceId remoteDeviceId,
         RelayEndpoint relayEndpoint,
         CancellationToken ct)
     {
         return PairwiseSessionEstablishment.EnsureSessionAsync(
-            ownerId, remotePeerId, relayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeService, ct);
+            ownerId, _localDeviceContext.LocalDeviceId, remotePeerId, remoteDeviceId, relayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeService, ct);
     }
 
     private ZkPresentationBytes GenerateReadPresentation(

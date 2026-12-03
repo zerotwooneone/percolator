@@ -1,3 +1,5 @@
+using Percolator.Application.Sessions;
+
 namespace Percolator.Application.Tests.Connections;
 
 using System;
@@ -100,6 +102,7 @@ public sealed class OutboundConnectionWorkflowTests
             _initialPayloadProvider,
             _handshakeService,
             _timeProvider,
+            new PrimaryLocalDeviceContext(),
             NullLogger<OutboundConnectionWorkflow>.Instance);
     }
 
@@ -107,16 +110,18 @@ public sealed class OutboundConnectionWorkflowTests
     public void Constructor_NullDependencies_ThrowsArgumentNullException()
     {
         var logger = NullLogger<OutboundConnectionWorkflow>.Instance;
-        Action act1 = () => new OutboundConnectionWorkflow(null!, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, logger);
-        Action act2 = () => new OutboundConnectionWorkflow(_relayDirectory, null!, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, logger);
-        Action act3 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, null!, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, logger);
-        Action act4 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, null!, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, logger);
-        Action act5 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, null!, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, logger);
-        Action act6 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, null!, _initialPayloadProvider, _handshakeService, _timeProvider, logger);
-        Action act7 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, null!, _handshakeService, _timeProvider, logger);
-        Action act8 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, null!, _timeProvider, logger);
-        Action act9 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, null!, logger);
-        Action act10 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, null!);
+        var deviceContext = new PrimaryLocalDeviceContext();
+        Action act1 = () => new OutboundConnectionWorkflow(null!, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, deviceContext, logger);
+        Action act2 = () => new OutboundConnectionWorkflow(_relayDirectory, null!, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, deviceContext, logger);
+        Action act3 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, null!, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, deviceContext, logger);
+        Action act4 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, null!, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, deviceContext, logger);
+        Action act5 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, null!, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, deviceContext, logger);
+        Action act6 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, null!, _initialPayloadProvider, _handshakeService, _timeProvider, deviceContext, logger);
+        Action act7 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, null!, _handshakeService, _timeProvider, deviceContext, logger);
+        Action act8 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, null!, _timeProvider, deviceContext, logger);
+        Action act9 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, null!, deviceContext, logger);
+        Action act10 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, null!, logger);
+        Action act11 = () => new OutboundConnectionWorkflow(_relayDirectory, _contactRepo, _bundleProvider, _cryptoEngine, _routingRepo, _channelRepo, _initialPayloadProvider, _handshakeService, _timeProvider, deviceContext, null!);
 
         act1.Should().Throw<ArgumentNullException>().WithParameterName("relayDirectory");
         act2.Should().Throw<ArgumentNullException>().WithParameterName("contactRepo");
@@ -127,7 +132,8 @@ public sealed class OutboundConnectionWorkflowTests
         act7.Should().Throw<ArgumentNullException>().WithParameterName("initialPayloadProvider");
         act8.Should().Throw<ArgumentNullException>().WithParameterName("handshakeService");
         act9.Should().Throw<ArgumentNullException>().WithParameterName("timeProvider");
-        act10.Should().Throw<ArgumentNullException>().WithParameterName("logger");
+        act10.Should().Throw<ArgumentNullException>().WithParameterName("localDeviceContext");
+        act11.Should().Throw<ArgumentNullException>().WithParameterName("logger");
     }
 
     [Test]

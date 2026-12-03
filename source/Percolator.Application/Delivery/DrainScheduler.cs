@@ -31,6 +31,7 @@ public sealed class DrainScheduler
     private readonly IEventSubscriber _events;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly ILocalDeviceContext _localDeviceContext;
     private readonly DrainSchedulerOptions _options;
     private readonly ILogger<DrainScheduler> _logger;
 
@@ -68,6 +69,7 @@ public sealed class DrainScheduler
         IEventSubscriber events,
         IServiceScopeFactory scopeFactory,
         IDateTimeProvider timeProvider,
+        ILocalDeviceContext localDeviceContext,
         DrainSchedulerOptions options,
         ILogger<DrainScheduler> logger)
     {
@@ -75,6 +77,7 @@ public sealed class DrainScheduler
         _events = events ?? throw new ArgumentNullException(nameof(events));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -341,11 +344,11 @@ public sealed class DrainScheduler
                 try
                 {
                     var status = await provisioner.GetPreKeyStatusAsync(
-                        DeviceId.Primary, target.Endpoint, tokens.Value!, ct).ConfigureAwait(false);
+                        _localDeviceContext.LocalDeviceId, target.Endpoint, tokens.Value!, ct).ConfigureAwait(false);
                     if (status.IsFailure || !status.Value!.Found)
                     {
                         var published = await provisioner.PublishPreKeyBundleAsync(
-                            target.OwnerIdentityId, DeviceId.Primary, target.Endpoint, tokens.Value!, 100u, ct: ct).ConfigureAwait(false);
+                            target.OwnerIdentityId, _localDeviceContext.LocalDeviceId, target.Endpoint, tokens.Value!, 100u, ct: ct).ConfigureAwait(false);
                         if (published.IsFailure)
                         {
                             throw new InvalidOperationException(

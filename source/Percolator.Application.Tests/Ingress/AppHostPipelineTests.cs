@@ -3,6 +3,7 @@ using Percolator.Application.Handshake;
 using Percolator.Application.Ingress;
 using Percolator.Application.Profiles;
 using Percolator.Application.Services;
+using Percolator.Application.Sessions;
 using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -93,7 +94,9 @@ public sealed class AppHostPipelineTests
             _cryptoEngine,
             new FakePreKeyBundleProvider(),
             new FakeHandshakeService(),
-            _timeProvider);
+            _timeProvider,
+            new PrimaryLocalDeviceContext(),
+            new InMemoryPeerContactRepository());
 
         _pipeline = new InboundIngressPipeline(
             _filterService,

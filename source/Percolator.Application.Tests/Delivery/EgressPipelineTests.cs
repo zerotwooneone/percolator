@@ -1,5 +1,6 @@
 using Percolator.Application.Delivery;
 using Percolator.Application.Egress;
+using Percolator.Application.Sessions;
 using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
@@ -74,7 +75,8 @@ public sealed class EgressPipelineTests
             _timeProvider,
             _channelLockService,
             _eventPublisher,
-            _groupKeyDistributionService);
+            _groupKeyDistributionService,
+            new PrimaryLocalDeviceContext());
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;

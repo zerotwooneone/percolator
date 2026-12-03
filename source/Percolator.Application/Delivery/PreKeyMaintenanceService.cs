@@ -39,6 +39,7 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
     private readonly IRelayMailboxProvisioner _provisioner;
     private readonly IRelayDirectory _relayDirectory;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly ILocalDeviceContext _localDeviceContext;
     private readonly ILogger<PreKeyMaintenanceService> _logger;
 
     // Serialize evaluations so a forced (post-consumption) run cannot interleave with
@@ -53,6 +54,7 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
         IRelayMailboxProvisioner provisioner,
         IRelayDirectory relayDirectory,
         IDateTimeProvider timeProvider,
+        ILocalDeviceContext localDeviceContext,
         ILogger<PreKeyMaintenanceService> logger)
     {
         _preKeyStore = preKeyStore ?? throw new ArgumentNullException(nameof(preKeyStore));
@@ -61,6 +63,7 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
         _provisioner = provisioner ?? throw new ArgumentNullException(nameof(provisioner));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -97,7 +100,7 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
             //    the persona bootstrap normally stores one, so null is an edge we
             //    still cover) and prune retained generations.
             var currentSpk = await _preKeyStore
-                .GetSignedPreKeyAsync(target.OwnerIdentityId, DeviceId.Primary, ct)
+                .GetSignedPreKeyAsync(target.OwnerIdentityId, _localDeviceContext.LocalDeviceId, ct)
                 .ConfigureAwait(false);
 
             SignedPreKeyId currentKeyId;
@@ -124,7 +127,7 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
                     var signature = DeviceLinkProof.FromSpan(
                         _cryptoEngine.SignEd25519(identityPriv.Span, spkPub.Span));
                     currentKeyId = await _preKeyStore
-                        .StoreSignedPreKeyAsync(target.OwnerIdentityId, DeviceId.Primary, spkPriv, spkPub, signature, ct)
+                        .StoreSignedPreKeyAsync(target.OwnerIdentityId, _localDeviceContext.LocalDeviceId, spkPriv, spkPub, signature, ct)
                         .ConfigureAwait(false);
                 }
                 finally
@@ -135,7 +138,7 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
                 await _preKeyStore
                     .PruneSignedPreKeysAsync(
                         target.OwnerIdentityId,
-                        DeviceId.Primary,
+                        _localDeviceContext.LocalDeviceId,
                         now - SignedPreKeyRetentionAge,
                         MinRetainedSignedPreKeys,
                         ct)
@@ -156,7 +159,7 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
             }
 
             var statusResult = await _provisioner
-                .GetPreKeyStatusAsync(DeviceId.Primary, target.Endpoint, tokensResult.Value!, ct)
+                .GetPreKeyStatusAsync(_localDeviceContext.LocalDeviceId, target.Endpoint, tokensResult.Value!, ct)
                 .ConfigureAwait(false);
             if (statusResult.IsFailure)
             {
@@ -183,7 +186,7 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
                 var published = await _provisioner
                     .PublishPreKeyBundleAsync(
                         target.OwnerIdentityId,
-                        DeviceId.Primary,
+                        _localDeviceContext.LocalDeviceId,
                         target.Endpoint,
                         tokensResult.Value!,
                         toGenerate,

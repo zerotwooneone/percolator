@@ -9,6 +9,7 @@ using Percolator.Application.Ports;
 using Percolator.PluginSdk.Events;
 using Percolator.Application.Session;
 using Percolator.Application.Session.Ports;
+using Percolator.Application.Sessions;
 using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Model;
@@ -81,7 +82,7 @@ public sealed class DrainSchedulerTests
         });
 
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, _time, _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
     }
 
     [TearDown]
@@ -206,7 +207,7 @@ public sealed class DrainSchedulerTests
     {
         _options = _options with { MaxConcurrentSessions = 1 };
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, _time, _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
         _active.Add(OwnerA);
         _active.Add(OwnerB);
         _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
@@ -233,7 +234,7 @@ public sealed class DrainSchedulerTests
     {
         _options = _options with { MaxSessionAge = TimeSpan.FromMilliseconds(60) };
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, _time, _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
         _store.UpsertGate = new TaskCompletionSource<PendingIngressRecord>(
             TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -272,7 +273,7 @@ public sealed class DrainSchedulerTests
         // Live clock: backoff requeue times must elapse in real time (the frozen
         // TestDateTimeProvider would leave dueAt permanently in the future).
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, new LiveDateTimeProvider(), _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _scopeProvider, new LiveDateTimeProvider(), new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
         _active.Add(OwnerA);
         _active.Add(OwnerB);
         _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
@@ -309,7 +310,7 @@ public sealed class DrainSchedulerTests
     {
         _options = _options with { ReconcileInterval = TimeSpan.FromMilliseconds(60) };
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, _time, _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
         _active.Add(OwnerA);
 
         using var cts = new CancellationTokenSource();
@@ -351,7 +352,7 @@ public sealed class DrainSchedulerTests
         _options = _options with { InitialBackoff = TimeSpan.FromMilliseconds(40) };
         // Live clock: backoff requeue times must elapse in real time.
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, new LiveDateTimeProvider(), _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _scopeProvider, new LiveDateTimeProvider(), new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
 
         var calls = 0;
         _directory.EnsureOverride = _ => Interlocked.Increment(ref calls) <= 2
@@ -381,7 +382,7 @@ public sealed class DrainSchedulerTests
     {
         _options = _options with { MaxSessionAge = TimeSpan.FromMilliseconds(60) };
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, _time, _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
 
         _active.Add(OwnerA);
         _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
@@ -462,7 +463,7 @@ public sealed class DrainSchedulerTests
     {
         _options = _options with { MaxSessionAge = TimeSpan.FromMilliseconds(60) };
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, _time, _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
 
         _active.Add(OwnerA);
         _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
