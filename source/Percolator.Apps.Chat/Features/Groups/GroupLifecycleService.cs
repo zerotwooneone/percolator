@@ -256,7 +256,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             committedSnapshot = snapshot;
 
             var rosterResult = GroupRosterCodec.DecryptRoster(
-                snapshot.EncryptedStateBlob, blobKey, invitation.TargetGroupChannelId, snapshot.Revision, _cryptoEngine);
+                snapshot.EncryptedStateBlob, blobKey, invitation.TargetGroupChannelId, _cryptoEngine);
             if (rosterResult.IsFailure)
             {
                 return DomainResult.Failure(rosterResult.Error);
@@ -387,7 +387,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
             var snapshot = fetchResult.Value!;
             var rosterResult = GroupRosterCodec.DecryptRoster(
-                snapshot.EncryptedStateBlob, blobKey, invitation.TargetGroupChannelId, snapshot.Revision, _cryptoEngine);
+                snapshot.EncryptedStateBlob, blobKey, invitation.TargetGroupChannelId, _cryptoEngine);
             if (rosterResult.IsFailure)
             {
                 return DomainResult.Failure(rosterResult.Error);
@@ -770,7 +770,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         var rosterResult = GroupRosterCodec.DecryptRoster(
-            snapshot.EncryptedStateBlob, credentials.LocalBlobKey!, channelId, snapshot.Revision, _cryptoEngine);
+            snapshot.EncryptedStateBlob, credentials.LocalBlobKey!, channelId, _cryptoEngine);
         if (rosterResult.IsFailure)
         {
             return DomainResult.Failure(rosterResult.Error);
@@ -812,7 +812,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         var rosterResult = GroupRosterCodec.DecryptRoster(
-            snapshot.EncryptedStateBlob, credentials.LocalBlobKey!, group.Id, snapshot.Revision, _cryptoEngine);
+            snapshot.EncryptedStateBlob, credentials.LocalBlobKey!, group.Id, _cryptoEngine);
         if (rosterResult.IsFailure)
         {
             return DomainResult.Failure(rosterResult.Error);

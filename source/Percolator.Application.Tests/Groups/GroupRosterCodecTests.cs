@@ -71,7 +71,7 @@ public sealed class GroupRosterCodecTests
         var targetEpoch = new EpochNumber(3);
 
         var blob = GroupRosterCodec.EncryptRoster(group, _blobKey, targetEpoch, _cryptoEngine);
-        var result = GroupRosterCodec.DecryptRoster(blob, _blobKey, _channelId, targetEpoch, _cryptoEngine);
+        var result = GroupRosterCodec.DecryptRoster(blob, _blobKey, _channelId, _cryptoEngine);
 
         result.IsSuccess.Should().BeTrue();
         result.Value.Title.Should().Be("Test Group");
@@ -90,9 +90,9 @@ public sealed class GroupRosterCodecTests
         var blob1 = GroupRosterCodec.EncryptRoster(group, _blobKey, targetEpoch, _cryptoEngine);
         var blob2 = GroupRosterCodec.EncryptRoster(group, _blobKey, targetEpoch, _cryptoEngine);
 
-        GroupRosterCodec.DecryptRoster(blob1, _blobKey, _channelId, targetEpoch, _cryptoEngine)
+        GroupRosterCodec.DecryptRoster(blob1, _blobKey, _channelId, _cryptoEngine)
             .IsSuccess.Should().BeTrue();
-        GroupRosterCodec.DecryptRoster(blob2, _blobKey, _channelId, targetEpoch, _cryptoEngine)
+        GroupRosterCodec.DecryptRoster(blob2, _blobKey, _channelId, _cryptoEngine)
             .IsSuccess.Should().BeTrue();
     }
 
@@ -103,7 +103,7 @@ public sealed class GroupRosterCodecTests
         var truncated = EncryptedEntriesBlob.FromSpan(new byte[20]);
 
         var result = GroupRosterCodec.DecryptRoster(
-            truncated, _blobKey, _channelId, EpochNumber.Genesis, _cryptoEngine);
+            truncated, _blobKey, _channelId, _cryptoEngine);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("ROSTER_DECODE_FAILED");

@@ -93,13 +93,11 @@ public static class GroupRosterCodec
 
     /// <summary>
     /// Decrypts and deserializes a roster blob fetched from the relay.
-    /// <paramref name="epoch"/> is the revision the relay reports for the blob.
     /// </summary>
     public static DomainResult<(string Title, IReadOnlyList<RosterEntry> Entries)> DecryptRoster(
         EncryptedEntriesBlob blob,
         BlobKey blobKey,
         ChannelId channelId,
-        EpochNumber epoch,
         ICryptoEngine cryptoEngine)
     {
         ArgumentNullException.ThrowIfNull(blob);
