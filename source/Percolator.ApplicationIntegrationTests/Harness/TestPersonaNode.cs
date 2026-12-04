@@ -613,7 +613,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
         var wireCodec = new Percolator.Infrastructure.Serialization.ProtobufGroupWireCodec(
             scope.ServiceProvider.GetRequiredService<ICryptoEngine>());
         var changeActions = wireCodec.SerializeChangeActions(
-            GroupLedgerMutationKind.DeleteMember, stateResponse.CurrentEpoch);
+            GroupLedgerMutationKind.DeleteMember, new EpochNumber(stateResponse.CurrentEpoch));
         var mutationReq = new CommitRosterMutationRequest
         {
             ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),

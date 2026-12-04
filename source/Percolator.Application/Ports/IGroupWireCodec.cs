@@ -37,8 +37,8 @@ public sealed record RosterEntry(
 /// base revision the mutation was committed against. Never carries member identities or titles.
 /// </summary>
 public sealed record GroupChangeActionsDocument(
-    int MutationKind,
-    uint BaseRevision);
+    GroupLedgerMutationKind MutationKind,
+    EpochNumber BaseRevision);
 
 /// <summary>
 /// Driven port for the Group V2 wire formats (session-flow §7.5). The application layer owns
@@ -71,7 +71,7 @@ public interface IGroupWireCodec
     /// <summary>Serializes relay bookkeeping actions for a mutation commit.</summary>
     GroupChangeActionsBytes SerializeChangeActions(
         GroupLedgerMutationKind kind,
-        uint baseRevision);
+        EpochNumber baseRevision);
 
     /// <summary>Deserializes relay bookkeeping actions.</summary>
     DomainResult<GroupChangeActionsDocument> DeserializeChangeActions(

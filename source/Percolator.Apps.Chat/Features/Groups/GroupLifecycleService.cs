@@ -285,7 +285,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
             var newBlob = _wireCodec.EncryptRoster(group, blobKey, group.CurrentEpoch);
             var actions = _wireCodec.SerializeChangeActions(
-                GroupLedgerMutationKind.PromotePending, snapshot.Revision.Value);
+                GroupLedgerMutationKind.PromotePending, snapshot.Revision);
             var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.PromotePending, snapshot.Revision, masterKey, authMac);
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
@@ -416,7 +416,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
             var newBlob = _wireCodec.EncryptRoster(group, blobKey, group.CurrentEpoch);
             var actions = _wireCodec.SerializeChangeActions(
-                GroupLedgerMutationKind.DeletePending, snapshot.Revision.Value);
+                GroupLedgerMutationKind.DeletePending, snapshot.Revision);
             var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.DeletePending, snapshot.Revision, masterKey, authMac);
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
@@ -508,7 +508,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
             var newBlob = _wireCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch);
             var actions = _wireCodec.SerializeChangeActions(
-                GroupLedgerMutationKind.DeleteMember, baseEpoch.Value);
+                GroupLedgerMutationKind.DeleteMember, baseEpoch);
             var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.DeleteMember, baseEpoch, masterKeyCopy, authMac);
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
@@ -605,7 +605,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
             var newBlob = _wireCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch);
             var actions = _wireCodec.SerializeChangeActions(
-                GroupLedgerMutationKind.ModifyTitle, baseEpoch.Value);
+                GroupLedgerMutationKind.ModifyTitle, baseEpoch);
             var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.ModifyTitle, baseEpoch, masterKeyCopy, authMac);
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
@@ -944,7 +944,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     {
         var actionsResult = _wireCodec.DeserializeSignedChangeActions(signedChange);
         return actionsResult.IsSuccess &&
-               actionsResult.Value!.MutationKind == (int)GroupLedgerMutationKind.DeleteMember;
+               actionsResult.Value!.MutationKind == GroupLedgerMutationKind.DeleteMember;
     }
 
     private async Task DrainDomainEventsAsync(GroupChannel group, CancellationToken ct)

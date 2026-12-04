@@ -95,7 +95,7 @@ public sealed class GroupLifecycleServiceTests
         var committed = _relayClient.CommittedChanges.Last();
         var actionsResult = _wireCodec.DeserializeChangeActions(committed.Actions);
         actionsResult.IsSuccess.Should().BeTrue("committed actions must decode through the shared codec");
-        actionsResult.Value!.MutationKind.Should().Be((int)expected);
+        actionsResult.Value!.MutationKind.Should().Be(expected);
     }
 
     [Test]

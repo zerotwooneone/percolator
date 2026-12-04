@@ -148,11 +148,11 @@ public sealed class FakeGroupWireCodec : IGroupWireCodec
         }
     }
 
-    public GroupChangeActionsBytes SerializeChangeActions(GroupLedgerMutationKind kind, uint baseRevision)
+    public GroupChangeActionsBytes SerializeChangeActions(GroupLedgerMutationKind kind, EpochNumber baseRevision)
     {
         var bytes = new byte[8];
         BitConverter.TryWriteBytes(bytes.AsSpan(0, 4), (int)kind);
-        BitConverter.TryWriteBytes(bytes.AsSpan(4, 4), baseRevision);
+        BitConverter.TryWriteBytes(bytes.AsSpan(4, 4), baseRevision.Value);
         return GroupChangeActionsBytes.FromSpan(bytes);
     }
 
@@ -165,8 +165,8 @@ public sealed class FakeGroupWireCodec : IGroupWireCodec
         }
 
         return DomainResult<GroupChangeActionsDocument>.Success(new GroupChangeActionsDocument(
-            BitConverter.ToInt32(actions.Span[..4]),
-            BitConverter.ToUInt32(actions.Span.Slice(4, 4))));
+            (GroupLedgerMutationKind)BitConverter.ToInt32(actions.Span[..4]),
+            new EpochNumber(BitConverter.ToUInt32(actions.Span.Slice(4, 4)))));
     }
 
     // The test relay passes raw actions bytes through as the signed-change payload,

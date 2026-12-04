@@ -169,12 +169,12 @@ public sealed class ProtobufGroupWireCodecTests
     [Test]
     public void ChangeActions_RoundTrips_MutationKindAndBaseRevision()
     {
-        var actions = _sut.SerializeChangeActions(GroupLedgerMutationKind.DeleteMember, 7);
+        var actions = _sut.SerializeChangeActions(GroupLedgerMutationKind.DeleteMember, new EpochNumber(7));
 
         var result = _sut.DeserializeChangeActions(actions);
 
         result.IsSuccess.Should().BeTrue();
-        result.Value!.MutationKind.Should().Be((int)GroupLedgerMutationKind.DeleteMember);
-        result.Value.BaseRevision.Should().Be(7u);
+        result.Value!.MutationKind.Should().Be(GroupLedgerMutationKind.DeleteMember);
+        result.Value.BaseRevision.Should().Be(new EpochNumber(7));
     }
 }

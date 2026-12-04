@@ -135,12 +135,12 @@ public sealed class ProtobufGroupWireCodec : IGroupWireCodec
 
     public GroupChangeActionsBytes SerializeChangeActions(
         GroupLedgerMutationKind kind,
-        uint baseRevision)
+        EpochNumber baseRevision)
     {
         var actions = new GroupChangeActions
         {
             MutationKind = (int)kind,
-            BaseRevision = baseRevision
+            BaseRevision = baseRevision.Value
         };
 
         return GroupChangeActionsBytes.FromSpan(actions.ToByteArray());
@@ -155,7 +155,9 @@ public sealed class ProtobufGroupWireCodec : IGroupWireCodec
         {
             var wire = GroupChangeActions.Parser.ParseFrom(actions.Span);
             return DomainResult<GroupChangeActionsDocument>.Success(
-                new GroupChangeActionsDocument(wire.MutationKind, wire.BaseRevision));
+                new GroupChangeActionsDocument(
+                    (GroupLedgerMutationKind)wire.MutationKind,
+                    new EpochNumber(wire.BaseRevision)));
         }
         catch (Exception ex)
         {
