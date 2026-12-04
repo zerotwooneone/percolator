@@ -71,7 +71,7 @@ public sealed class GroupRosterCodecTests
         var targetEpoch = new EpochNumber(3);
 
         var blob = GroupRosterCodec.EncryptRoster(group, _blobKey, targetEpoch, _cryptoEngine);
-        var result = GroupRosterCodec.DecryptRoster(blob, _blobKey, _channelId, _cryptoEngine);
+        var result = GroupRosterCodec.DecryptRoster(blob, _blobKey, _channelId, targetEpoch, _cryptoEngine);
 
         result.IsSuccess.Should().BeTrue();
         result.Value.Title.Should().Be("Test Group");
@@ -90,9 +90,9 @@ public sealed class GroupRosterCodecTests
         var blob1 = GroupRosterCodec.EncryptRoster(group, _blobKey, targetEpoch, _cryptoEngine);
         var blob2 = GroupRosterCodec.EncryptRoster(group, _blobKey, targetEpoch, _cryptoEngine);
 
-        GroupRosterCodec.DecryptRoster(blob1, _blobKey, _channelId, _cryptoEngine)
+        GroupRosterCodec.DecryptRoster(blob1, _blobKey, _channelId, targetEpoch, _cryptoEngine)
             .IsSuccess.Should().BeTrue();
-        GroupRosterCodec.DecryptRoster(blob2, _blobKey, _channelId, _cryptoEngine)
+        GroupRosterCodec.DecryptRoster(blob2, _blobKey, _channelId, targetEpoch, _cryptoEngine)
             .IsSuccess.Should().BeTrue();
     }
 
@@ -103,7 +103,43 @@ public sealed class GroupRosterCodecTests
         var truncated = EncryptedEntriesBlob.FromSpan(new byte[20]);
 
         var result = GroupRosterCodec.DecryptRoster(
-            truncated, _blobKey, _channelId, _cryptoEngine);
+            truncated, _blobKey, _channelId, EpochNumber.Genesis, _cryptoEngine);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("ROSTER_DECODE_FAILED");
+    }
+
+    [Test]
+    public void DecryptRoster_BlobEncryptedForOlderEpoch_FailsAuthentication()
+    {
+        // Regression for the relay rollback/replay vulnerability: a malicious relay replaying
+        // a stale roster blob (e.g. from epoch 2, before a member was evicted) while reporting
+        // a newer revision (epoch 5) must fail AES-GCM authentication because the epoch is
+        // bound into the associated data.
+        var group = BuildGroup();
+        var staleEpoch = new EpochNumber(2);
+        var reportedEpoch = new EpochNumber(5);
+
+        var staleBlob = GroupRosterCodec.EncryptRoster(group, _blobKey, staleEpoch, _cryptoEngine);
+
+        var result = GroupRosterCodec.DecryptRoster(staleBlob, _blobKey, _channelId, reportedEpoch, _cryptoEngine);
+
+        result.IsFailure.Should().BeTrue(
+            "the epoch is bound into the AAD, so a blob encrypted for epoch 2 must not authenticate as epoch 5");
+        result.Error.Code.Should().Be("ROSTER_DECODE_FAILED");
+    }
+
+    [Test]
+    public void DecryptRoster_BlobEncryptedForNewerEpoch_FailsAuthentication()
+    {
+        // Symmetric case: a blob from a newer epoch must not authenticate under an older revision.
+        var group = BuildGroup();
+        var newerEpoch = new EpochNumber(5);
+        var reportedEpoch = new EpochNumber(2);
+
+        var blob = GroupRosterCodec.EncryptRoster(group, _blobKey, newerEpoch, _cryptoEngine);
+
+        var result = GroupRosterCodec.DecryptRoster(blob, _blobKey, _channelId, reportedEpoch, _cryptoEngine);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("ROSTER_DECODE_FAILED");

@@ -94,12 +94,7 @@ public sealed class ApplicationTestCryptoEngine : ICryptoEngine
     {
         // Simple mock encryption: tag (16 bytes) + plaintext
         var result = new byte[16 + plaintext.Length];
-        var tag = result.AsSpan(0, 16);
-        tag.Fill(0xAA);
-        if (!associatedData.IsEmpty)
-        {
-            associatedData[..Math.Min(16, associatedData.Length)].CopyTo(tag);
-        }
+        ComputeMockTag(associatedData, result.AsSpan(0, 16));
         plaintext.CopyTo(result.AsSpan(16));
         return result;
     }
@@ -117,11 +112,7 @@ public sealed class ApplicationTestCryptoEngine : ICryptoEngine
         }
 
         Span<byte> expectedTag = stackalloc byte[16];
-        expectedTag.Fill(0xAA);
-        if (!associatedData.IsEmpty)
-        {
-            associatedData[..Math.Min(16, associatedData.Length)].CopyTo(expectedTag);
-        }
+        ComputeMockTag(associatedData, expectedTag);
 
         if (!ciphertext[..16].SequenceEqual(expectedTag))
         {
@@ -130,6 +121,33 @@ public sealed class ApplicationTestCryptoEngine : ICryptoEngine
 
         // Return the plaintext payload after the 16-byte tag
         return ciphertext[16..].ToArray();
+    }
+
+    // Mock tag derivation binds the FULL associated data, matching real AES-GCM semantics:
+    // the first 16 bytes overwrite the 0xAA fill, any additional 16-byte chunks are XOR-folded
+    // in. Truncating at 16 bytes would let trailing AAD bytes (e.g. the epoch suffix of the
+    // 20-byte group-roster AAD) change without failing authentication.
+    private static void ComputeMockTag(ReadOnlySpan<byte> associatedData, Span<byte> tag)
+    {
+        tag.Fill(0xAA);
+        if (associatedData.IsEmpty)
+        {
+            return;
+        }
+
+        associatedData[..Math.Min(16, associatedData.Length)].CopyTo(tag);
+
+        var offset = 16;
+        while (offset < associatedData.Length)
+        {
+            var chunkLength = Math.Min(16, associatedData.Length - offset);
+            for (var i = 0; i < chunkLength; i++)
+            {
+                tag[i] ^= associatedData[offset + i];
+            }
+
+            offset += chunkLength;
+        }
     }
 
     public bool VerifyEd25519Signature(IdentityKey publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature)

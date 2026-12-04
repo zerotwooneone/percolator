@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Percolator.Domain.Channels.Model;
@@ -71,8 +72,8 @@ public static class GroupRosterCodec
         var document = new RosterDocument(group.Name, wireEntries);
         var plaintext = JsonSerializer.SerializeToUtf8Bytes(document);
 
-        Span<byte> channelIdBytes = stackalloc byte[16];
-        group.Id.TryWriteBytes(channelIdBytes);
+        Span<byte> aad = stackalloc byte[AadLength];
+        WriteAad(group.Id, targetEpoch, aad);
 
         var nonce = new byte[NonceLength];
         RandomNumberGenerator.Fill(nonce);
@@ -81,7 +82,7 @@ public static class GroupRosterCodec
             blobKey.Span,
             nonce,
             plaintext,
-            channelIdBytes);
+            aad);
 
         // Wire format: nonce || ciphertext. The nonce is random per encryption, so it must
         // travel with the blob; it is not secret.
@@ -93,11 +94,15 @@ public static class GroupRosterCodec
 
     /// <summary>
     /// Decrypts and deserializes a roster blob fetched from the relay.
+    /// <paramref name="epoch"/> is the revision the relay reports for the blob. It is bound
+    /// into the AES-GCM associated data, so a blob encrypted for a different epoch fails
+    /// authentication — a malicious relay cannot replay a stale roster under a newer revision.
     /// </summary>
     public static DomainResult<(string Title, IReadOnlyList<RosterEntry> Entries)> DecryptRoster(
         EncryptedEntriesBlob blob,
         BlobKey blobKey,
         ChannelId channelId,
+        EpochNumber epoch,
         ICryptoEngine cryptoEngine)
     {
         ArgumentNullException.ThrowIfNull(blob);
@@ -106,8 +111,8 @@ public static class GroupRosterCodec
 
         try
         {
-            Span<byte> channelIdBytes = stackalloc byte[16];
-            channelId.TryWriteBytes(channelIdBytes);
+            Span<byte> aad = stackalloc byte[AadLength];
+            WriteAad(channelId, epoch, aad);
 
             if (blob.Length <= NonceLength + AesGcmTagLength)
             {
@@ -119,7 +124,7 @@ public static class GroupRosterCodec
                 blobKey.Span,
                 blob.Span[..NonceLength],
                 blob.Span[NonceLength..],
-                channelIdBytes);
+                aad);
             var document = JsonSerializer.Deserialize<RosterDocument>(plaintext);
             if (document is null || document.Entries is null)
             {
@@ -147,6 +152,17 @@ public static class GroupRosterCodec
 
     private const int NonceLength = 12;
     private const int AesGcmTagLength = 16;
+    // AAD binds the blob to exactly one (channel, epoch) pair: 16-byte ChannelId followed
+    // by the 4-byte little-endian epoch. The random nonce stays safe against concurrent
+    // EPOCH_CONFLICT races while the epoch binding cryptographically prevents cross-epoch
+    // blob replay by a malicious relay.
+    private const int AadLength = 20;
+
+    private static void WriteAad(ChannelId channelId, EpochNumber epoch, Span<byte> destination)
+    {
+        channelId.TryWriteBytes(destination[..16]);
+        BinaryPrimitives.WriteUInt32LittleEndian(destination[16..20], epoch.Value);
+    }
 
     private static string DescribeStatus(ChannelMember member)
     {
