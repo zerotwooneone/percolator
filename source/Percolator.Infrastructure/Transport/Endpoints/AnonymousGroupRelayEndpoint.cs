@@ -44,6 +44,13 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
     private readonly Domain.Identities.PublicIdentityId _relayIdentityId;
     private readonly ConcurrentDictionary<ChannelId, ConcurrentDictionary<Guid, GroupSubscriber>> _subscribers = new();
 
+    // Endpoint instances are scoped per-RPC, so mutation serialization must be process-wide.
+    // The embedded relay is single-process over SQLite (itself single-writer), so a keyed
+    // semaphore makes the load -> revision-check -> commit -> save sequence atomic per group:
+    // concurrent mutations against the same base epoch can no longer both pass the in-memory
+    // revision check and silently overwrite each other.
+    private static readonly ConcurrentDictionary<ChannelId, SemaphoreSlim> MutationLocks = new();
+
     public AnonymousGroupRelayEndpoint(
         IRelayLedgerRepository ledgerRepository,
         IZkGroupVerifier zkGroupVerifier,
@@ -166,55 +173,66 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
 
         var channelId = ParseConversationId(request.ConversationId);
-        var ledger = await _ledgerRepository.GetByChannelIdAsync(channelId, context.CancellationToken);
-        if (ledger == null)
+        var mutationLock = MutationLocks.GetOrAdd(channelId, _ => new SemaphoreSlim(1, 1));
+        await mutationLock.WaitAsync(context.CancellationToken);
+        try
         {
-            throw new RpcException(new Status(StatusCode.NotFound, "Group not found."));
+            var ledger = await _ledgerRepository.GetByChannelIdAsync(channelId, context.CancellationToken);
+            if (ledger == null)
+            {
+                throw new RpcException(new Status(StatusCode.NotFound, "Group not found."));
+            }
+
+            var newBlob = EncryptedEntriesBlob.FromSpan(request.NewRosterBlob.Span);
+            var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
+            var baseEpoch = new EpochNumber(request.BaseEpoch);
+
+            // The revision check (baseEpoch == CurrentEpoch), mutation commit, and persistence
+            // are serialized per channel by the mutation lock: a concurrent commit at the same
+            // base epoch observes the bumped revision and deterministically fails with
+            // EPOCH_CONFLICT instead of silently overwriting the winner's roster.
+            var result = ledger.CommitMutation(baseEpoch, mutationKind.Value, newBlob, proof, _zkGroupVerifier, _timeProvider);
+            if (result.IsFailure)
+            {
+                if (result.Error!.Code == "EPOCH_CONFLICT")
+                {
+                    throw new RpcException(new Status(StatusCode.Aborted, "EPOCH_CONFLICT"));
+                }
+                if (result.Error.Code == "INVALID_ZK_PROOF")
+                {
+                    throw new RpcException(new Status(StatusCode.PermissionDenied, "INVALID_ZK_PROOF"));
+                }
+                throw new RpcException(new Status(StatusCode.InvalidArgument, result.Error.Description));
+            }
+
+            await _ledgerRepository.SaveAsync(ledger, context.CancellationToken);
+
+            BroadcastMessage(channelId, new GroupStreamServerMessage
+            {
+                Mutation = new EpochMutationNotification
+                {
+                    ConversationId = request.ConversationId,
+                    NewEpoch = ledger.CurrentEpoch.Value
+                }
+            });
+
+            // Counter-sign the committed change with the relay identity key, binding
+            // channelId || new_revision || change_actions (session-flow §7.5).
+            var changeActions = request.ChangeActions.ToByteArray();
+            var serverSignature = await SignGroupChangeAsync(channelId, ledger.CurrentEpoch, changeActions, context.CancellationToken);
+
+            return new CommitRosterMutationResponse
+            {
+                Committed = true,
+                NewRevision = ledger.CurrentEpoch.Value,
+                ChangeActions = ByteString.CopyFrom(changeActions),
+                ServerSignature = ByteString.CopyFrom(serverSignature)
+            };
         }
-
-        var newBlob = EncryptedEntriesBlob.FromSpan(request.NewRosterBlob.Span);
-        var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
-        var baseEpoch = new EpochNumber(request.BaseEpoch);
-
-        // The revision check (baseEpoch == CurrentEpoch) and the mutation commit happen
-        // atomically inside the ledger aggregate before persistence.
-        var result = ledger.CommitMutation(baseEpoch, mutationKind.Value, newBlob, proof, _zkGroupVerifier, _timeProvider);
-        if (result.IsFailure)
+        finally
         {
-            if (result.Error!.Code == "EPOCH_CONFLICT")
-            {
-                throw new RpcException(new Status(StatusCode.Aborted, "EPOCH_CONFLICT"));
-            }
-            if (result.Error.Code == "INVALID_ZK_PROOF")
-            {
-                throw new RpcException(new Status(StatusCode.PermissionDenied, "INVALID_ZK_PROOF"));
-            }
-            throw new RpcException(new Status(StatusCode.InvalidArgument, result.Error.Description));
+            mutationLock.Release();
         }
-
-        await _ledgerRepository.SaveAsync(ledger, context.CancellationToken);
-
-        BroadcastMessage(channelId, new GroupStreamServerMessage
-        {
-            Mutation = new EpochMutationNotification
-            {
-                ConversationId = request.ConversationId,
-                NewEpoch = ledger.CurrentEpoch.Value
-            }
-        });
-
-        // Counter-sign the committed change with the relay identity key, binding
-        // channelId || new_revision || change_actions (session-flow §7.5).
-        var changeActions = request.ChangeActions.ToByteArray();
-        var serverSignature = await SignGroupChangeAsync(channelId, ledger.CurrentEpoch, changeActions, context.CancellationToken);
-
-        return new CommitRosterMutationResponse
-        {
-            Committed = true,
-            NewRevision = ledger.CurrentEpoch.Value,
-            ChangeActions = ByteString.CopyFrom(changeActions),
-            ServerSignature = ByteString.CopyFrom(serverSignature)
-        };
     }
 
     public override async Task<DispatchGroupMessageResponse> DispatchGroupMessage(DispatchGroupMessageRequest request, ServerCallContext context)

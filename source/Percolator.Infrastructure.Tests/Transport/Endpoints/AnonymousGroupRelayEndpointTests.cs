@@ -243,6 +243,65 @@ public sealed class AnonymousGroupRelayEndpointTests
     }
 
     [Test]
+    public async Task CommitRosterMutation_ConcurrentSameBaseCommits_ExactlyOneWins()
+    {
+        // Regression for the revision-check race: without per-channel serialization, two
+        // concurrent mutations at the same base epoch could both pass the in-memory
+        // baseEpoch == CurrentEpoch check and silently overwrite each other. The loser must
+        // deterministically observe the winner's bumped revision and fail with EPOCH_CONFLICT.
+        var repo = new InMemoryLedgerRepo();
+        var verifier = new TestZkGroupVerifier();
+        var timeProvider = new FixedTimeProvider();
+        var mailboxStore = new FakeRelayMailboxCapabilityStore();
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
+
+        var channelId = ChannelId.New();
+        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
+
+        var commitA = Task.Run(async () =>
+        {
+            try
+            {
+                var response = await endpoint.CommitRosterMutation(
+                    BuildMutationRequest(channelId, 0, new byte[] { 4, 5, 6 }),
+                    new TestServerCallContext());
+                return (Outcome: "committed", Revision: (int)response.NewRevision);
+            }
+            catch (RpcException ex) when (ex.StatusCode == StatusCode.Aborted)
+            {
+                return (Outcome: "conflict", Revision: -1);
+            }
+        });
+
+        var commitB = Task.Run(async () =>
+        {
+            try
+            {
+                var response = await endpoint.CommitRosterMutation(
+                    BuildMutationRequest(channelId, 0, new byte[] { 7, 8, 9 }),
+                    new TestServerCallContext());
+                return (Outcome: "committed", Revision: (int)response.NewRevision);
+            }
+            catch (RpcException ex) when (ex.StatusCode == StatusCode.Aborted)
+            {
+                return (Outcome: "conflict", Revision: -1);
+            }
+        });
+
+        var outcomes = await Task.WhenAll(commitA, commitB);
+
+        outcomes.Count(o => o.Outcome == "committed").Should().Be(1,
+            "exactly one concurrent same-base mutation may commit");
+        outcomes.Count(o => o.Outcome == "conflict").Should().Be(1,
+            "the loser must observe the winner's revision and fail with EPOCH_CONFLICT");
+        outcomes.Single(o => o.Outcome == "committed").Revision.Should().Be(1);
+
+        var ledger = await repo.GetByChannelIdAsync(channelId);
+        ledger!.CurrentEpoch.Value.Should().Be(1,
+            "the ledger advances exactly once despite two concurrent commit attempts");
+    }
+
+    [Test]
     public async Task CommitRosterMutation_UnspecifiedMutationAction_ThrowsInvalidArgument()
     {
         var repo = new InMemoryLedgerRepo();
