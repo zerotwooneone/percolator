@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
-using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Ingress;
 using Percolator.Domain.Channels.ValueObjects;
-using Percolator.Domain.Delivery.ValueObjects;
 
 namespace Percolator.Apps.Chat.Tests.TestDoubles;
 

@@ -1,7 +1,6 @@
 namespace Percolator.Application.Egress;
 
 using System;
-using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,14 +12,10 @@ using Percolator.Application.Security;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Common;
-using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
-using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
 using Percolator.PluginSdk.Profiles;
-using PluginRoute = Percolator.PluginSdk.DeliveryRoute;
 
 public sealed class OutboundEgressPipeline : IPayloadSender
 {

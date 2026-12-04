@@ -1,11 +1,5 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/R3.spec.md before modifying this file.
 
-using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-using FluentAssertions;
-using NUnit.Framework;
 using Percolator.PluginSdk.Events;
 using Percolator.Desktop.Common;
 using R3;

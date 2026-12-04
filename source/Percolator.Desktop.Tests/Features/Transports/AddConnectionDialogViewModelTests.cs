@@ -1,14 +1,7 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/ViewModel.spec.md before modifying this file.
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using NUnit.Framework;
 using IOutboundConnectionWorkflow = Percolator.Application.Connections.IOutboundConnectionWorkflow;
 using OutboundConnectionResult = Percolator.Application.Connections.OutboundConnectionResult;
 using AppOutboundStatus = Percolator.Application.Connections.OutboundConnectionStatus;
@@ -20,13 +13,11 @@ using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.ViewModels;
 using Percolator.Desktop.Tests.Features.Chats;
-using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
-using Percolator.PluginSdk;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Desktop.Tests.Features.Transports;

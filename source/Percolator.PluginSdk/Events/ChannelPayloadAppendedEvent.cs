@@ -1,4 +1,3 @@
-using System;
 using Percolator.Domain.Channels.ValueObjects;
 
 namespace Percolator.PluginSdk.Events;

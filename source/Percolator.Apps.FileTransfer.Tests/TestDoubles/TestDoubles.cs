@@ -10,7 +10,6 @@ using Percolator.Apps.FileTransfer.Features.MultiStreamEngine;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Domain.Common;
-using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;

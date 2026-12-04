@@ -1,11 +1,5 @@
-using System;
-using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
-using Percolator.Application.Ports;
 using Percolator.PluginSdk.Events;
 using Percolator.Application.Session.Events;
 using Percolator.Application.Session.Ports;

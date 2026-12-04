@@ -1,6 +1,5 @@
 namespace Percolator.Desktop.Tests.Features.Transports;
 
-using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;

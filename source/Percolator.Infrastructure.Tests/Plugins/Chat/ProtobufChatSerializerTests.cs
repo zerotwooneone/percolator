@@ -3,14 +3,12 @@ using Percolator.Infrastructure.Serialization;
 namespace Percolator.Infrastructure.Tests.Plugins.Chat;
 
 using System;
-using System.Collections.Generic;
 using FluentAssertions;
 using NUnit.Framework;
 using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
-using Percolator.PluginSdk;
 
 [TestFixture]
 public sealed class ProtobufChatSerializerTests

@@ -1,6 +1,3 @@
-using System.Collections.Concurrent;
-using FluentAssertions;
-using NUnit.Framework;
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;

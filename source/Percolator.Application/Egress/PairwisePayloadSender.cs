@@ -1,7 +1,4 @@
-using System;
 using System.Security.Cryptography;
-using System.Threading;
-using System.Threading.Tasks;
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Events;
 using Percolator.Application.Delivery.Ports;

@@ -1,5 +1,3 @@
-using System.Threading.Tasks;
-
 namespace Percolator.Desktop.Common.Services;
 
 public interface IClipboardService

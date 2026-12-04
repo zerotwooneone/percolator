@@ -6,16 +6,13 @@ using System;
 using System.Linq;
 using System.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
 using Percolator.Desktop.Common.Navigation;
-using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
-using Percolator.Domain.Channels.ValueObjects;
 using R3;
 
 /// <summary>

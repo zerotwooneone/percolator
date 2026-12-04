@@ -6,7 +6,6 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
-using Percolator.Application.Delivery;
 using Percolator.Application.Invitations;
 using Percolator.Application.Ports;
 using Percolator.Domain.Channels.Model;

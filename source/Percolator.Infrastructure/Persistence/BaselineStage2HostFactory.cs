@@ -11,7 +11,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Options;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
@@ -25,7 +24,6 @@ using Percolator.Infrastructure.Persistence.Queries;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Transport;
 using Percolator.Infrastructure.Vault;
-using Percolator.PluginSdk;
 
 public sealed class BaselineStage2HostFactory
 {

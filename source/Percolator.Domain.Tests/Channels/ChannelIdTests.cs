@@ -1,5 +1,3 @@
-using FluentAssertions;
-using NUnit.Framework;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;

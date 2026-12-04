@@ -1,8 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-
 namespace Percolator.Application.Ports;
 
 /// <summary>Outcome of probing a preferred port ([INV-DESKTOP-STEALTH-ACTIVATION-GATE]).</summary>

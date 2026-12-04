@@ -1,7 +1,5 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/CodeBehind.spec.md before modifying this file.
 
-using System.Threading;
-using System.Threading.Tasks;
 using Avalonia.Controls;
 
 namespace Percolator.Desktop.Common.Windowing;

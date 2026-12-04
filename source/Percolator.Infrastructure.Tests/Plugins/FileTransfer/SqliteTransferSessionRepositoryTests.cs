@@ -9,7 +9,6 @@ using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
 using Percolator.Apps.FileTransfer.Domain.Common;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
-using Percolator.Apps.FileTransfer.Domain.SwarmCoordination;
 using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.IngressControl;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
@@ -18,7 +17,6 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Identities;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Repositories;
-using Percolator.Infrastructure.Plugins.FileTransfer;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
 
 [TestFixture]

@@ -2,8 +2,6 @@
 
 using System.Globalization;
 using Avalonia.Media;
-using FluentAssertions;
-using NUnit.Framework;
 using Percolator.Desktop.Common.Controls;
 using Percolator.Desktop.Common.Converters;
 

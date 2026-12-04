@@ -8,7 +8,6 @@ using Percolator.Application.Ingress;
 using Percolator.Application.Ports;
 using Percolator.PluginSdk.Events;
 using Percolator.Application.Session;
-using Percolator.Application.Session.Ports;
 using Percolator.Application.Sessions;
 using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Common;

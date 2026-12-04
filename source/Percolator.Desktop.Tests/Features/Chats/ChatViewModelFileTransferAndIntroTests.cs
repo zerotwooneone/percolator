@@ -20,14 +20,12 @@ using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Desktop.Common.Services;
-using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Chats.ViewModels;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Identities;
-using Percolator.Domain.Identities.ValueObjects;
 using R3;
 
 [TestFixture]

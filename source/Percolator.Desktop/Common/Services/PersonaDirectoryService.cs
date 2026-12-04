@@ -1,8 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using Percolator.Application.Ports;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Features.Startup.Models;

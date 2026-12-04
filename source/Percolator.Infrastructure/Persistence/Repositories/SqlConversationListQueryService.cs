@@ -10,7 +10,6 @@ using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
 
 public sealed class SqlConversationListQueryService : IConversationListQueryService
 {

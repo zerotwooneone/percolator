@@ -1,7 +1,5 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/ViewModel.spec.md before modifying this file.
 
-using System.Collections.Generic;
-
 namespace Percolator.Desktop.Features.Startup.Models;
 
 /// <summary>

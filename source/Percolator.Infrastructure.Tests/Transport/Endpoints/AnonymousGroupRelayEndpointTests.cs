@@ -20,7 +20,6 @@ using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
-using Percolator.Infrastructure.Transport;
 using Percolator.Infrastructure.Tests.Fakes;
 using Percolator.Infrastructure.Transport.Endpoints;
 

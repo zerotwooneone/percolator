@@ -6,10 +6,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
-using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
-using Percolator.Domain.Identities.ValueObjects;
 
 /// <summary>
 /// Observable presentation model representing a chat message in the UI ([INV-DESKTOP-PRESENTATION-MODELS]).

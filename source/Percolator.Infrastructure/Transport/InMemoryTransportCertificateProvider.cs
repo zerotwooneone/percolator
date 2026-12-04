@@ -1,7 +1,6 @@
 namespace Percolator.Infrastructure.Transport;
 
 using System;
-using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;

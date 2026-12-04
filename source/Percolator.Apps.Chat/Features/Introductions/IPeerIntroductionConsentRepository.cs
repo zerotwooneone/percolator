@@ -1,6 +1,3 @@
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
 using Percolator.Domain.Identities;
 
 namespace Percolator.Apps.Chat.Features.Introductions;

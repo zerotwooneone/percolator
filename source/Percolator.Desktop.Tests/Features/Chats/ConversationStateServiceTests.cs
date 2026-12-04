@@ -25,7 +25,6 @@ using Percolator.Desktop.Tests.Features.Transports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
-using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
 using R3;
 

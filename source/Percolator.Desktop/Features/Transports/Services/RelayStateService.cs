@@ -14,7 +14,6 @@ using ObservableCollections;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Transports.Models;
-using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using R3;

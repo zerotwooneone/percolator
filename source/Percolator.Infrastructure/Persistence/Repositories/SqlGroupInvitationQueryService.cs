@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Domain.Channels.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
 
 public sealed class SqlGroupInvitationQueryService : IGroupInvitationQueryService
 {

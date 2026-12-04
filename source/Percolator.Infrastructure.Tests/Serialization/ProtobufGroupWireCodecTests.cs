@@ -1,5 +1,3 @@
-using FluentAssertions;
-using NUnit.Framework;
 using Percolator.Application.Ports;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;

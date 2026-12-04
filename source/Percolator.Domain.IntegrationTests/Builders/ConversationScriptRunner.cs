@@ -1,4 +1,3 @@
-using FluentAssertions;
 using Percolator.Domain.Security.Model;
 using Percolator.Domain.IntegrationTests.TestDoubles;
 

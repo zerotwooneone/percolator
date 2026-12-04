@@ -2,7 +2,6 @@
 
 namespace Percolator.Desktop.Features.Transports.Models;
 
-using System;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;

@@ -1,4 +1,3 @@
-using System;
 using Percolator.Domain.Identities;
 using Percolator.PluginSdk.Events;
 

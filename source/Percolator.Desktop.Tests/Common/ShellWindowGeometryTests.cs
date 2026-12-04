@@ -1,12 +1,6 @@
-using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
-using NUnit.Framework;
 using Percolator.Application.Ports;
 using Percolator.Desktop.Common.Windowing;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;

@@ -1,5 +1,3 @@
-using System;
-using System.Threading.Tasks;
 using Percolator.PluginSdk.Events;
 using R3;
 

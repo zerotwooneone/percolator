@@ -1,6 +1,4 @@
-using System;
 using Avalonia;
-using R3;
 
 namespace Percolator.Desktop;
 

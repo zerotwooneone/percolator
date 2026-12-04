@@ -6,14 +6,12 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Threading.Tasks;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.ViewModels;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
-using Percolator.Domain.Identities.ValueObjects;
 
 /// <summary>
 /// Presentation ViewModel representing an individual chat message bubble in <see cref="ChatView"/> ([INV-DESKTOP-PRESENTATION-MODELS], [VM-001]).

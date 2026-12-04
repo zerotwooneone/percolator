@@ -10,7 +10,6 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
-using Percolator.Application.Session.Ports;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
@@ -20,7 +19,6 @@ using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
-using Percolator.Domain.Identities.ValueObjects;
 using R3;
 
 /// <summary>

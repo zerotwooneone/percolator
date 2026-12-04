@@ -9,8 +9,6 @@ using System.IO;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Options;
 using NUnit.Framework;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Delivery.Ports;
@@ -18,7 +16,6 @@ using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Security.Ports;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Vault;
-using Percolator.PluginSdk;
 
 [TestFixture]
 public class BaselineStage2HostFactoryTests

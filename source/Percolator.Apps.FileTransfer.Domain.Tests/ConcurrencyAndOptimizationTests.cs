@@ -1,5 +1,3 @@
-using FluentAssertions;
-using NUnit.Framework;
 using Percolator.Apps.FileTransfer.Domain.Common;
 using Percolator.Apps.FileTransfer.Domain.Exceptions;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;

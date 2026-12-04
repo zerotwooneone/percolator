@@ -10,7 +10,6 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using DataChannelDotnet;
 using DataChannelDotnet.Events;
-using DataChannelDotnet.Impl;
 using Percolator.Apps.FileTransfer.Features.MultiStreamEngine;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;

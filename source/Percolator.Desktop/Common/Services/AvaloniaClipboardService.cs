@@ -1,6 +1,3 @@
-using System.Linq;
-using System.Threading.Tasks;
-using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 
 namespace Percolator.Desktop.Common.Services;

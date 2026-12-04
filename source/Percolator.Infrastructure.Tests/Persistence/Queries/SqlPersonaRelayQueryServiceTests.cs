@@ -6,7 +6,6 @@ using FluentAssertions;
 using NUnit.Framework;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
-using Percolator.Domain.Identities.Model;
 using Percolator.Infrastructure.Persistence.Entities;
 using Percolator.Infrastructure.Persistence.Queries;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;

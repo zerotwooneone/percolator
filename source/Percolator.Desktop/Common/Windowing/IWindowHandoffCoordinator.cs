@@ -1,8 +1,5 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/CodeBehind.spec.md before modifying this file.
 
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
 using Percolator.Application.Ports;
 using Percolator.Desktop.Features.Startup.Models;
 

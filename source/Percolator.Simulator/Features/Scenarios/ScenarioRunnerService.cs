@@ -11,7 +11,6 @@ using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities;
 using Percolator.Simulator.Features.Logging;
 using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Features.RichChatAndProfiles;

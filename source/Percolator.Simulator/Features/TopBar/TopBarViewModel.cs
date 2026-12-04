@@ -6,7 +6,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Percolator.Simulator.Features.Chaos;
 using Percolator.Simulator.Features.Shell;
 using Percolator.Simulator.Features.State;
 using Percolator.Simulator.Features.State.Models;

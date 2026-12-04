@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using Percolator.Apps.FileTransfer.Domain.Common;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
 using Percolator.Apps.FileTransfer.Domain.SwarmCoordination;
@@ -8,7 +7,6 @@ using Percolator.Apps.FileTransfer.Features.Storage;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Tests.TestDoubles;
 using Percolator.Domain.Common;
-using Percolator.Domain.Identities.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.FileTransfer.Tests.Features.MultiStreamEngine.Tests;

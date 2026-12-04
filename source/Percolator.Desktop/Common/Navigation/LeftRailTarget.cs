@@ -2,7 +2,6 @@
 
 namespace Percolator.Desktop.Common.Navigation;
 
-using System;
 using Percolator.Domain.Identities;
 
 /// <summary>

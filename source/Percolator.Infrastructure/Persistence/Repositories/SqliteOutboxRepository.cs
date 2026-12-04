@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence.Entities;
 public sealed class SqliteOutboxRepository : IOutboxRepository
 {

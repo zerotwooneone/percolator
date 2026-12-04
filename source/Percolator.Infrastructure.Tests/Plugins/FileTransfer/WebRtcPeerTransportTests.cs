@@ -1,7 +1,6 @@
 namespace Percolator.Infrastructure.Tests.Plugins.FileTransfer;
 
 using System;
-using System.IO;
 using System.Net;
 using System.Security.Cryptography;
 using System.Threading;
@@ -13,7 +12,6 @@ using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.MultiStreamEngine;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
-using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Identities;
 using Microsoft.Extensions.Logging.Abstractions;

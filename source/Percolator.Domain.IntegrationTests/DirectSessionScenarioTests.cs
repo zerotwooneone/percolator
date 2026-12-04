@@ -1,5 +1,3 @@
-using FluentAssertions;
-using NUnit.Framework;
 using Percolator.Domain.IntegrationTests.Builders;
 using Percolator.Domain.IntegrationTests.TestDoubles;
 

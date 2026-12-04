@@ -8,7 +8,6 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
-using Percolator.Simulator.Features.Shell;
 using Percolator.Simulator.Features.Topology;
 
 namespace Percolator.Simulator.Features.RelayedChat;

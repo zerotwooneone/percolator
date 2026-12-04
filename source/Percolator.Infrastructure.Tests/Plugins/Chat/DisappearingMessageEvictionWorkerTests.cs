@@ -13,7 +13,6 @@ using NUnit.Framework;
 using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Domain.Channels.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence.Entities;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;

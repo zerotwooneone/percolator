@@ -1,22 +1,12 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/ViewModel.spec.md before modifying this file.
 
-using System;
-using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
-using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
-using NUnit.Framework;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Session;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Shell.ViewModels;
 using Percolator.Desktop.Features.Transports.Services;
-using Percolator.Desktop.Features.Transports.ViewModels;
-using Percolator.Domain.Security.Model;
-using Percolator.Domain.Security.Ports;
-using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Vault;
 using Percolator.PluginSdk;
 

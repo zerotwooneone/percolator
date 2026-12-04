@@ -1,10 +1,4 @@
-using System;
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
-using NUnit.Framework;
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Sessions;
@@ -13,9 +7,7 @@ using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
-using Percolator.Domain.Security.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Application.Tests.Delivery;

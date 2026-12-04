@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Percolator.Application.Ports;
-using Percolator.Application.Routing;
 using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;

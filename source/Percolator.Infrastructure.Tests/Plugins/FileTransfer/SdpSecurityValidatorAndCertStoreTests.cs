@@ -13,15 +13,11 @@ using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.MultiStreamEngine;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
-using Percolator.Domain.Common;
-using Percolator.Domain.Identities;
-using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Common;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Plugins.FileTransfer;
 using Percolator.Infrastructure.Plugins.FileTransfer.WebRtc;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
-using Percolator.Infrastructure.Transport;
 
 [TestFixture]
 public sealed class SdpSecurityValidatorAndCertStoreTests

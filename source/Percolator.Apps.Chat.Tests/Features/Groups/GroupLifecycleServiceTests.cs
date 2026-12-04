@@ -1,15 +1,10 @@
-using FluentAssertions;
-using NUnit.Framework;
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Tests.TestDoubles;
-using Percolator.Application.Ports;
 using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Security.Model;
-using Percolator.Domain.Security.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.Chat.Tests.Features.Groups;

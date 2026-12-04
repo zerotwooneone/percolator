@@ -1,12 +1,10 @@
 namespace Percolator.Infrastructure.Tests.Persistence.Vault;
 
-using System;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 using FluentAssertions;
 using NUnit.Framework;
 using Percolator.Domain.Channels.ValueObjects;
-using Percolator.Domain.Common;
 using Percolator.Domain.Security.Model;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Persistence.Repositories;

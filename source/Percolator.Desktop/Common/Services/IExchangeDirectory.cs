@@ -1,11 +1,7 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/ViewModel.spec.md before modifying this file.
 
-using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Domain.Common;
-using Percolator.Domain.Identities.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Desktop.Common.Services;

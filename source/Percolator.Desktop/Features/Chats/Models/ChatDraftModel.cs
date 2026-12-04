@@ -2,7 +2,6 @@
 
 namespace Percolator.Desktop.Features.Chats.Models;
 
-using System;
 using System.Collections.Generic;
 
 /// <summary>

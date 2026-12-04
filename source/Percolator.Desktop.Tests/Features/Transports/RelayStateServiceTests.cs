@@ -21,7 +21,6 @@ using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
-using Percolator.PluginSdk;
 using R3;
 
 [TestFixture]

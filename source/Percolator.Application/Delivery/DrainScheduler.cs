@@ -5,12 +5,10 @@ using Percolator.Application.Delivery.Events;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Domain.Delivery.Ports;
-using Percolator.Application.Session;
 using Percolator.PluginSdk.Events;
 using Percolator.Application.Session.Events;
 using Percolator.Application.Session.Ports;
 using Percolator.Domain.Common;
-using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Application.Delivery;
 

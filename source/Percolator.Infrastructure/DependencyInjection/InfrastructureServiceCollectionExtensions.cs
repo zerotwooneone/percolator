@@ -33,7 +33,6 @@ using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Messaging;
 
 using Percolator.Apps.Chat.Ingress;
-using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Common;

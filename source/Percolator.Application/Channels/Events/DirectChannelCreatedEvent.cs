@@ -2,7 +2,6 @@ using Percolator.Domain.Channels.Events;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk.Events;
 using Percolator.SourceGenerators;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;

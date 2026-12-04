@@ -5,7 +5,6 @@ using Percolator.Application.Hosting;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Infrastructure.Transport;
 using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Features.Topology;
 using R3;

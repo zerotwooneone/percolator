@@ -3,8 +3,6 @@ namespace Percolator.Infrastructure.Security;
 using System;
 using System.Numerics;
 using System.Security.Cryptography;
-using System.Text;
-using Percolator.Domain.Common;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;

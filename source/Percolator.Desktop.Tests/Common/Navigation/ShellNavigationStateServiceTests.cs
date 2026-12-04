@@ -2,14 +2,12 @@
 
 namespace Percolator.Desktop.Tests.Common.Navigation;
 
-using System;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
-using R3;
 
 [TestFixture]
 public sealed class ShellNavigationStateServiceTests

@@ -1,4 +1,3 @@
-using NUnit.Framework;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security;
 using Percolator.Domain.Tests.TestDoubles;

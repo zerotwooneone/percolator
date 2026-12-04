@@ -1,4 +1,3 @@
-using System;
 using Percolator.Domain.Common;
 
 namespace Percolator.Desktop.Common.Services;

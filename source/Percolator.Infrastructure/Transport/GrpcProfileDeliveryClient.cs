@@ -15,7 +15,6 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
-using Percolator.PluginSdk;
 
 public sealed class GrpcProfileDeliveryClient : IProfileDeliveryClient
 {

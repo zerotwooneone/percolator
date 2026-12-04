@@ -1,13 +1,11 @@
 namespace Percolator.Infrastructure.Tests.Plugins.Chat;
 
-using System;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
 using Percolator.Apps.Chat.Ingress;
 using Percolator.Domain.Channels.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
 

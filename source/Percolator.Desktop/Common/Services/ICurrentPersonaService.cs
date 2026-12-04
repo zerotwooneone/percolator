@@ -1,6 +1,5 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/UiStateService.spec.md before modifying this file.
 
-using System.Collections.Generic;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Domain.Identities;
 using R3;

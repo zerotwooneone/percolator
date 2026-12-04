@@ -9,7 +9,6 @@ using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence.Entities;
 
 /// <summary>Singleton over the pooled context factory — creates/disposes a context per call.</summary>

@@ -1,4 +1,3 @@
-using System;
 using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.PluginSdk.Events;

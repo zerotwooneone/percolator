@@ -2,7 +2,6 @@ namespace Percolator.Infrastructure.Plugins.FileTransfer;
 
 using System;
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Percolator.Apps.FileTransfer.Domain.Common;

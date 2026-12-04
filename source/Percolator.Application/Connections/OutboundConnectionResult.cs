@@ -1,4 +1,3 @@
-using System;
 using Percolator.Application.Invitations;
 using Percolator.Domain.Identities;
 

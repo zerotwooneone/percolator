@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
-using Percolator.Domain.Identities.ValueObjects;
 
 /// <summary>
 /// Message delivery status for outgoing chat bubbles.

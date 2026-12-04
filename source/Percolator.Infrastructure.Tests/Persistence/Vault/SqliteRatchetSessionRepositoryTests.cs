@@ -1,7 +1,6 @@
 namespace Percolator.Infrastructure.Tests.Persistence.Vault;
 
 using System;
-using System.Text;
 using System.Threading.Tasks;
 using FluentAssertions;
 using NUnit.Framework;

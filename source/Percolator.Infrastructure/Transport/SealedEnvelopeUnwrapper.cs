@@ -1,7 +1,6 @@
 namespace Percolator.Infrastructure.Transport;
 
 using System;
-using System.Security.Cryptography;
 using Google.Protobuf;
 using Percolator.Application.Ingress;
 using Percolator.Application.Ports;

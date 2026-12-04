@@ -1,5 +1,3 @@
-using Percolator.Infrastructure.Common;
-
 namespace Percolator.Infrastructure.Tests.Transport.Dispatching;
 
 using System;
@@ -8,7 +6,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using NUnit.Framework;
-using Percolator.Domain.Common;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;

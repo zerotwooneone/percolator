@@ -1,5 +1,4 @@
 using Percolator.Domain.Identities.Model;
-using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Domain.Identities.Ports;
 

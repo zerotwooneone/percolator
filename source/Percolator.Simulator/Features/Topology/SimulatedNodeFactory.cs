@@ -6,7 +6,6 @@ using Percolator.Simulator.Features.Chaos;
 using Percolator.Simulator.Features.Logging;
 using Percolator.Simulator.Features.RelayedChat;
 using Percolator.Simulator.Features.RichChatAndProfiles;
-using Percolator.Simulator.Features.Shell;
 using Percolator.Simulator.Features.Telemetry;
 
 namespace Percolator.Simulator.Features.Topology;

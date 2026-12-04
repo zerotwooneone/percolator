@@ -1,5 +1,3 @@
-using Percolator.Domain.Identities.ValueObjects;
-
 namespace Percolator.Domain.Identities.ValueObjects;
 
 /// <summary>

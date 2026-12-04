@@ -17,8 +17,6 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Model;
-using Percolator.Domain.Security.Ports;
-using Percolator.Domain.Security.ValueObjects;
 
 [TestFixture]
 public sealed class ArchitectureBoundaryTests

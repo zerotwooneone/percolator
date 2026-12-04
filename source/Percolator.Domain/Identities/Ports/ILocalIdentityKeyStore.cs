@@ -1,6 +1,5 @@
 namespace Percolator.Domain.Identities.Ports;
 
-using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Percolator.Domain.Identities;

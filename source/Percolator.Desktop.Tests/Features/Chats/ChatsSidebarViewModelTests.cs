@@ -11,16 +11,13 @@ using Moq;
 using NUnit.Framework;
 using ObservableCollections;
 using Percolator.Desktop.Common.Navigation;
-using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.ViewModels;
-using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
-using R3;
 
 [TestFixture]
 public sealed class ChatsSidebarViewModelTests

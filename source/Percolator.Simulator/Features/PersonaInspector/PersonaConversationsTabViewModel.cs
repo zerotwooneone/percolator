@@ -11,7 +11,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Percolator.Domain.Channels.Model;
 using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Platform;
 using Percolator.Simulator.Features.Shell;

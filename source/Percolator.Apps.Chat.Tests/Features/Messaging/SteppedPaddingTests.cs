@@ -1,5 +1,3 @@
-using FluentAssertions;
-using NUnit.Framework;
 using Percolator.Apps.Chat.Features.Messaging;
 
 namespace Percolator.Apps.Chat.Tests.Features.Messaging;

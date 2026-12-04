@@ -1,5 +1,3 @@
-using System;
-
 namespace Percolator.Desktop.Common.Windowing;
 
 internal class DialogContext : IDialogContext

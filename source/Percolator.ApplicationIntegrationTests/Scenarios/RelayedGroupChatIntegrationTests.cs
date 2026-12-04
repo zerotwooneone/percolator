@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using NUnit.Framework;
 using Percolator.ApplicationIntegrationTests.Harness;
-using Percolator.Domain.Channels.ValueObjects;
 
 [TestFixture]
 public sealed class RelayedGroupChatIntegrationTests

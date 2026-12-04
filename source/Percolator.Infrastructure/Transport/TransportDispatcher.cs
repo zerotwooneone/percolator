@@ -23,7 +23,6 @@ using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
-using Percolator.PluginSdk;
 using Percolator.PluginSdk.Profiles;
 
 public interface ITransportClientInvoker

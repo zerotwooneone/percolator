@@ -1,6 +1,5 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/CodeBehind.spec.md before modifying this file.
 
-using System;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Percolator.Desktop.Features.Startup.ViewModels;

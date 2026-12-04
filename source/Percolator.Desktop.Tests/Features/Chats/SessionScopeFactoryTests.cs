@@ -13,7 +13,6 @@ using NUnit.Framework;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Desktop.Common.Services;
-using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Chats.ViewModels;
 using Percolator.Desktop.Features.Shell.Models;

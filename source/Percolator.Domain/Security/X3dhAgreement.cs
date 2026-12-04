@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using Percolator.Domain.Common;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;

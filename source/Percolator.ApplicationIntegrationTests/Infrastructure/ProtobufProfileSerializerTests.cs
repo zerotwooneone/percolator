@@ -1,6 +1,3 @@
-using FluentAssertions;
-using NUnit.Framework;
-using Percolator.Domain.Common;
 using Percolator.Infrastructure.Serialization;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Profiles;

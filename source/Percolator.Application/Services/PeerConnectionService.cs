@@ -4,8 +4,6 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Percolator.Application.Connections;
-using Percolator.Application.Delivery.Ports;
-using Percolator.Application.Handshake;
 using Percolator.Application.Invitations;
 using Percolator.Application.Ports;
 using Percolator.Domain.Channels.Model;

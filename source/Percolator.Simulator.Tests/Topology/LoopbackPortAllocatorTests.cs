@@ -1,7 +1,3 @@
-using System;
-using System.Collections.Generic;
-using FluentAssertions;
-using NUnit.Framework;
 using Percolator.Application.Ports;
 using Percolator.Infrastructure.Transport;
 

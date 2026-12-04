@@ -9,7 +9,6 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Hosting;
 using Percolator.Application.Ports;
 using Percolator.Domain.Common;
@@ -30,7 +29,6 @@ using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Plugins.BlobStorage;
 using Percolator.Infrastructure.Transport;
 using Percolator.Infrastructure.Transport.Endpoints;
-using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
 
 public sealed class TestRelayServer : IAsyncDisposable

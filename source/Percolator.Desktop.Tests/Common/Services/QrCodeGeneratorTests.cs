@@ -1,8 +1,5 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/ViewModel.spec.md before modifying this file.
 
-using System;
-using FluentAssertions;
-using NUnit.Framework;
 using Percolator.Desktop.Common.Services;
 
 namespace Percolator.Desktop.Tests.Common.Services;

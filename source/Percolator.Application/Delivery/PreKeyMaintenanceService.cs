@@ -7,7 +7,6 @@ using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
-using Percolator.Domain.Security.ValueObjects;
 
 namespace Percolator.Application.Delivery;
 

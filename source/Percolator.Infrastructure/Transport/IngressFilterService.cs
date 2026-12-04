@@ -4,13 +4,11 @@ namespace Percolator.Infrastructure.Transport;
 
 using System;
 using System.Collections.Concurrent;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Percolator.Domain.Common;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
-using Percolator.Domain.Identities.ValueObjects;
 
 public sealed class IngressFilterOptions
 {

@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using FluentAssertions;
-using NUnit.Framework;
 using Percolator.Apps.FileTransfer.Domain.Common;
 using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;

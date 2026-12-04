@@ -7,12 +7,7 @@ using NUnit.Framework;
 using Percolator.Application.Ports;
 using Percolator.ApplicationIntegrationTests.Harness;
 using Percolator.Domain.Channels.Model;
-using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
-using Percolator.Domain.Delivery.Ports;
-using Percolator.Domain.Identities.Model;
-using Percolator.Domain.Identities.Ports;
-using Percolator.Domain.Security.Ports;
 using Percolator.PluginSdk.Profiles;
 using Microsoft.Extensions.DependencyInjection;
 

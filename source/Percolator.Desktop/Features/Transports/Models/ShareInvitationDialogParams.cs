@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;

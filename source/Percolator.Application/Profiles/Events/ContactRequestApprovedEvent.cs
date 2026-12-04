@@ -1,6 +1,5 @@
 using Percolator.Domain.Identities.Events;
 using Percolator.Domain.Identities.Model;
-using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk.Events;
 using Percolator.SourceGenerators;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;

@@ -10,13 +10,10 @@ using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Entities;
 using Percolator.Infrastructure.Protos;
-using Percolator.Infrastructure.Transport;
 using Percolator.Simulator.Features.Nodes;
-using Percolator.Simulator.Features.Shell;
 using Percolator.Simulator.Features.Topology;
 
 namespace Percolator.Simulator.Features.RelayedChat;

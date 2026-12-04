@@ -3,7 +3,6 @@
 namespace Percolator.Desktop.Features.Chats.Services;
 
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,7 +18,6 @@ using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
-using Percolator.Domain.Identities.Model;
 using Percolator.PluginSdk.Events;
 using R3;
 

@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using SkiaSharp;
 
 namespace Percolator.Simulator.Features.Topology;

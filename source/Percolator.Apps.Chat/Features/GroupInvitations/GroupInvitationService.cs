@@ -1,6 +1,3 @@
-using System;
-using System.Threading;
-using System.Threading.Tasks;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
@@ -12,7 +9,7 @@ namespace Percolator.Apps.Chat.Features.GroupInvitations;
 
 /// <summary>
 /// Handles pairwise transport of group invitation messages and inbound invitation persistence.
-/// Accept/decline orchestration lives in <c>IGroupLifecycleService</c> — invitations are
+/// Accept/decline orchestration lives in <c>IGroupLifecycleService</c> ï¿½ invitations are
 /// self-promoted or self-declined through the anonymous group relay, never through this service.
 /// </summary>
 public sealed class GroupInvitationService

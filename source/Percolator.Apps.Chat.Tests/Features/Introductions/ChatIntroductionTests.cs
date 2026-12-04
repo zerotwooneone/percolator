@@ -1,7 +1,6 @@
 namespace Percolator.Apps.Chat.Tests.Features.Introductions;
 
 using System;
-using System.Security.Cryptography;
 using System.Threading.Tasks;
 using FluentAssertions;
 using NUnit.Framework;

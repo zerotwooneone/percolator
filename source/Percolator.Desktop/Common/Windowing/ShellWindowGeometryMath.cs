@@ -1,7 +1,5 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/CodeBehind.spec.md before modifying this file.
 
-using System;
-using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Controls;
 

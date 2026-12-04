@@ -5,7 +5,6 @@ namespace Percolator.Infrastructure.Vault;
 using System.IO;
 using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
-using Microsoft.Extensions.Hosting;
 using Percolator.Domain.Common;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
