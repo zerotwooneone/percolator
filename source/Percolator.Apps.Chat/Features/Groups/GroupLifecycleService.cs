@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Ingress;
@@ -55,6 +56,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IPeerContactRepository _peerContactRepo;
     private readonly IGroupWireCodec _wireCodec;
+    private readonly ILogger<GroupLifecycleService> _logger;
 
     public GroupLifecycleService(
         IChannelRepository channelRepo,
@@ -76,7 +78,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         IEventPublisher eventPublisher,
         ILocalDeviceContext localDeviceContext,
         IPeerContactRepository peerContactRepo,
-        IGroupWireCodec wireCodec)
+        IGroupWireCodec wireCodec,
+        ILogger<GroupLifecycleService> logger)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _invitationRepo = invitationRepo ?? throw new ArgumentNullException(nameof(invitationRepo));
@@ -98,6 +101,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _peerContactRepo = peerContactRepo ?? throw new ArgumentNullException(nameof(peerContactRepo));
         _wireCodec = wireCodec ?? throw new ArgumentNullException(nameof(wireCodec));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public async ValueTask<DomainResult<ChannelId>> CreateGroupAsync(CreateGroupCommand command, CancellationToken ct = default)
@@ -167,6 +171,19 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 continue;
             }
 
+            // The envelope must be correlated with the pairwise direct channel, not the
+            // group channel: the invitee has no group channel in their local repository
+            // yet, so a group-channel correlation id would break ingress/channel-lock
+            // correlation for this RelayedOneToOne envelope in real transport runs.
+            var directChannel = await _channelRepo.GetDirectByPeerAsync(command.CreatorId, invitee, ct).ConfigureAwait(false);
+            if (directChannel is null)
+            {
+                _logger.LogWarning(
+                    "Group invitation for {InviteeId} skipped: no pairwise direct channel exists (group {ChannelId}).",
+                    invitee, channelId);
+                continue;
+            }
+
             var inviteeDevices = await PairwiseSessionEstablishment.ResolveRecipientDevicesAsync(
                 _peerContactRepo, command.CreatorId, invitee, ct).ConfigureAwait(false);
             foreach (var inviteeDevice in inviteeDevices)
@@ -174,6 +191,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 var sessionEnsure = await EnsurePairwiseSessionAsync(command.CreatorId, invitee, inviteeDevice, command.Relay, ct).ConfigureAwait(false);
                 if (sessionEnsure.IsFailure)
                 {
+                    _logger.LogWarning(
+                        "Group invitation for {InviteeId} device {DeviceId} skipped: pairwise session establishment failed with {ErrorCode}.",
+                        invitee, inviteeDevice.Value, sessionEnsure.Error!.Code);
                     continue;
                 }
 
@@ -191,7 +211,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
                 var envelopeBytes = SteppedPadding.CreatePaddedEnvelopeBytes(_serializer, ChatPayloadType.GroupInvitation, dto);
                 var outboundContext = new OutboundPayloadContext(
-                    channelId,
+                    directChannel.Id,
                     command.CreatorId,
                     invitee,
                     inviteeDevice,
@@ -199,7 +219,13 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                     envelopeBytes,
                     DeliveryRoute.RelayedOneToOne);
 
-                await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
+                var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
+                if (sendResult.IsFailure)
+                {
+                    _logger.LogWarning(
+                        "Group invitation for {InviteeId} device {DeviceId} failed to send with {ErrorCode}: {ErrorDescription}",
+                        invitee, inviteeDevice.Value, sendResult.Error!.Code, sendResult.Error.Description);
+                }
             }
         }
 

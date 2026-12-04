@@ -83,7 +83,8 @@ public sealed class GroupLifecycleServiceTests
             _eventPublisher,
             new PrimaryLocalDeviceContext(),
             new InMemoryPeerContactRepository(),
-            _wireCodec);
+            _wireCodec,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupLifecycleService>.Instance);
 
         _creatorId = PublicIdentityId.New();
         _inviteeId = PublicIdentityId.New();
@@ -126,6 +127,11 @@ public sealed class GroupLifecycleServiceTests
     [Test]
     public async Task CreateGroupAsync_SendsInvitationsWithKeyMaterial_AndZeroSkdmDistribution()
     {
+        // Invitations are correlated with the pairwise direct channel; without one the
+        // invitee is skipped with a warning rather than receiving an uncorrelated envelope.
+        var directChannel = ChatTestFactory.CreateDirectChannel(_timeProvider, ownerId: _creatorId, peerId: _inviteeId);
+        await _channelRepo.SaveDirectAsync(directChannel);
+
         var result = await _sut.CreateGroupAsync(
             new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
 

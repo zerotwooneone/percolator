@@ -11,6 +11,7 @@ using Percolator.Application.Services;
 using Percolator.Application.Session;
 using Percolator.Application.Session.Ports;
 using Percolator.Application.Sessions;
+using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.PluginSdk.Profiles;
 
@@ -369,6 +370,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IChatMessageRepository, SqlChatMessageRepository>();
         services.AddSingleton<IChatMessageQueryService, SqlChatMessageQueryService>();
         services.AddSingleton<IConversationListQueryService, SqlConversationListQueryService>();
+        services.AddSingleton<IGroupMemberQueryService, SqlGroupMemberQueryService>();
         services.AddScoped<IGroupInvitationRepository, SqlGroupInvitationRepository>();
         services.AddScoped<IGroupInvitationQueryService, SqlGroupInvitationQueryService>();
         services.AddScoped<IPeerIntroductionConsentRepository, SqlPeerIntroductionConsentRepository>();

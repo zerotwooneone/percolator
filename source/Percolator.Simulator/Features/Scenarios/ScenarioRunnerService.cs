@@ -441,13 +441,58 @@ internal sealed class ScenarioRunnerService
                 await Task.Delay(250, ct).ConfigureAwait(false);
                 break;
 
+            case DeclineGroupInviteStep s:
+                var decliner = GetPersona(ctx, s.PersonaAlias);
+                if (!ctx.GroupChannels.TryGetValue(s.GroupName, out var declineChannelId))
+                {
+                    throw new ScenarioExecutionException($"Group '{s.GroupName}' not found in scenario context.");
+                }
+
+                var declineDeadline = DateTimeOffset.UtcNow.AddSeconds(10);
+                DomainResult declineRes = DomainResult.Failure(new DomainError("TIMEOUT", $"Waiting for group invitation '{s.GroupName}' to arrive over the wire."));
+                while (DateTimeOffset.UtcNow < declineDeadline && !ct.IsCancellationRequested)
+                {
+                    var pendingInvites = await decliner.GetPendingGroupInvitesAsync(ct).ConfigureAwait(false);
+                    var invite = pendingInvites.FirstOrDefault(i =>
+                        i.TargetGroupChannelId == declineChannelId ||
+                        string.Equals(i.GroupName, s.GroupName, StringComparison.OrdinalIgnoreCase));
+                    if (invite != null)
+                    {
+                        declineRes = await decliner.DeclineGroupInviteAsync(invite.InvitationId, ct).ConfigureAwait(false);
+                        break;
+                    }
+                    await Task.Delay(100, ct).ConfigureAwait(false);
+                }
+
+                if (declineRes.IsFailure)
+                {
+                    throw new ScenarioExecutionException($"Decline group invite failed on '{s.PersonaAlias}': {declineRes.Error.Description}");
+                }
+
+                await Task.Delay(250, ct).ConfigureAwait(false);
+                break;
+
+            case RenameGroupStep s:
+                var renameAdmin = GetPersona(ctx, s.AdminAlias);
+                if (!ctx.GroupChannels.TryGetValue(s.GroupName, out var renameChannelId))
+                {
+                    throw new ScenarioExecutionException($"Group '{s.GroupName}' not found in scenario context.");
+                }
+
+                var renameRes = await renameAdmin.RenameGroupAsync(renameChannelId, s.NewGroupName, ct).ConfigureAwait(false);
+                if (!renameRes.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"Rename group failed: {renameRes.Error.Description}");
+                }
+
+                await Task.Delay(350, ct).ConfigureAwait(false);
+                break;
+
             case AcceptFileTransferStep:
             case InjectLateDownloaderStep:
             case PauseFileTransferStep:
             case ResumeFileTransferStep:
             case CancelFileTransferStep:
-            case DeclineGroupInviteStep:
-            case RenameGroupStep:
             case MarkConversationReadStep:
                 // Graceful step handling
                 await Task.Delay(100, ct).ConfigureAwait(false);
@@ -695,8 +740,114 @@ internal sealed class ScenarioRunnerService
                     $"Group message \"{a.ExpectedText}\" delivery verified on '{a.PersonaAlias}'."));
                 break;
 
-            case AssertGroupEpochAssertion:
-            case AssertMemberCannotDecryptAssertion:
+            case AssertGroupEpochAssertion a:
+                if (!ctx.GroupChannels.TryGetValue(a.GroupName, out var epochChannelId))
+                {
+                    throw new ScenarioAssertionException($"Group '{a.GroupName}' not found in scenario context.");
+                }
+
+                var epochDeadline = DateTimeOffset.UtcNow.AddSeconds(12);
+                var epochConverged = false;
+                string epochStatus = "relay ledger not found";
+                var channelHex = epochChannelId.Value.ToString("N");
+
+                while (DateTimeOffset.UtcNow < epochDeadline && !ct.IsCancellationRequested)
+                {
+                    // Relay side: find the exchange hosting this group's ledger and compare epochs.
+                    var relayMatches = false;
+                    foreach (var relayNodeId in ctx.Relays.Values)
+                    {
+                        if (!_topology.TryGetExchangeFacade(relayNodeId, out var relayFacade))
+                        {
+                            continue;
+                        }
+
+                        var ledgers = await relayFacade.GetHostedGroupLedgersAsync(ct).ConfigureAwait(false);
+                        var ledger = ledgers.FirstOrDefault(l =>
+                            string.Equals(l.GroupIdHex, channelHex, StringComparison.OrdinalIgnoreCase));
+                        if (ledger != null)
+                        {
+                            relayMatches = ledger.CurrentEpoch == a.ExpectedEpoch;
+                            epochStatus = $"relay epoch {ledger.CurrentEpoch}, expected {a.ExpectedEpoch}";
+                            break;
+                        }
+                    }
+
+                    // Persona side: every persona that is an ACTIVE member must agree.
+                    var personasMatch = true;
+                    foreach (var personaNodeId in ctx.Personas.Values)
+                    {
+                        if (!_topology.TryGetPersonaFacade(personaNodeId, out var personaFacade))
+                        {
+                            continue;
+                        }
+
+                        var personaEpoch = await personaFacade.GetGroupEpochAsync(epochChannelId, ct).ConfigureAwait(false);
+                        if (personaEpoch.HasValue && personaEpoch.Value != a.ExpectedEpoch)
+                        {
+                            personasMatch = false;
+                            epochStatus += $"; active member at epoch {personaEpoch.Value}";
+                            break;
+                        }
+                    }
+
+                    if (relayMatches && personasMatch)
+                    {
+                        epochConverged = true;
+                        break;
+                    }
+
+                    await Task.Delay(250, ct).ConfigureAwait(false);
+                }
+
+                if (!epochConverged)
+                {
+                    throw new ScenarioAssertionException(
+                        $"Group '{a.GroupName}' epoch did not converge to {a.ExpectedEpoch} within timeout ({epochStatus}).");
+                }
+                break;
+
+            case AssertMemberCannotDecryptAssertion a:
+                var excludedPersona = GetPersona(ctx, a.PersonaAlias);
+                if (!ctx.GroupChannels.TryGetValue(a.GroupName, out var excludedChannelId))
+                {
+                    throw new ScenarioAssertionException($"Group '{a.GroupName}' not found in scenario context.");
+                }
+
+                // Flush the excluded peer's mailbox drain first so a false pass cannot occur
+                // because ciphertext simply has not arrived yet.
+                var linkedExchanges = await excludedPersona.GetLinkedExchangesAsync(ct).ConfigureAwait(false);
+                foreach (var linked in linkedExchanges)
+                {
+                    await excludedPersona.ForceReDrainAsync(linked.Endpoint, ct).ConfigureAwait(false);
+                }
+
+                // Verify zero plaintext from the forbidden window exists in the persona's own
+                // local transcript — polled over a settling window so late-arriving ciphertext
+                // still fails the assertion.
+                var settleDeadline = DateTimeOffset.UtcNow.AddSeconds(4);
+                do
+                {
+                    var transcript = await excludedPersona.GetTranscriptAsync(excludedChannelId, ct).ConfigureAwait(false);
+                    if (transcript.Any(m => m.Text.Contains(a.ExpectedText)))
+                    {
+                        throw new ScenarioAssertionException(
+                            $"Forward secrecy violated: '{a.PersonaAlias}' decrypted \"{a.ExpectedText}\" in '{a.GroupName}' but must not be able to.");
+                    }
+
+                    await Task.Delay(200, ct).ConfigureAwait(false);
+                }
+                while (DateTimeOffset.UtcNow < settleDeadline && !ct.IsCancellationRequested);
+
+                _logSink?.Log(new SimulatorLogEntry(
+                    DateTimeOffset.UtcNow,
+                    LogLevel.Information,
+                    "ScenarioRunner",
+                    null,
+                    "Assertion",
+                    $"Forward secrecy verified: '{a.PersonaAlias}' cannot decrypt \"{a.ExpectedText}\" in '{a.GroupName}'."));
+                break;
+
             case AssertFileTransferCompletedAssertion:
             case AssertFileIntegrityVerifiedAssertion:
             case AssertLogContainsCodeAssertion:

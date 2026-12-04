@@ -48,6 +48,21 @@ public interface IPersonaNodeFacade
     Task<DomainResult> AcceptGroupInviteAsync(ChannelId channelId, string groupName, CancellationToken ct = default);
     Task<DomainResult> SendGroupMessageAsync(ChannelId channelId, string text, CancellationToken ct = default);
     Task<DomainResult> EvictGroupMemberAsync(ChannelId channelId, PublicIdentityId memberToEvict, CancellationToken ct = default);
+    Task<DomainResult> RenameGroupAsync(ChannelId channelId, string newTitle, CancellationToken ct = default);
+
+    /// <summary>
+    /// Returns the persona's own local group ledger epoch when the persona is an ACTIVE
+    /// member of the group, or null when the persona is not an active member (declined,
+    /// evicted, expired, or never joined). Read-only CQRS query against the persona's
+    /// own scoped services — zero cross-persona access.
+    /// </summary>
+    Task<ulong?> GetGroupEpochAsync(ChannelId channelId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Per-member membership state for a group channel via the persona's own scoped
+    /// CQRS read query — never cross-persona, never part of conversation summaries.
+    /// </summary>
+    Task<IReadOnlyList<Percolator.Apps.Chat.Features.Groups.GroupMemberReadModel>> GetGroupMembersAsync(ChannelId channelId, CancellationToken ct = default);
 
     Task<DomainResult> IntroducePeersAsync(ChannelId channelId, PublicIdentityId peerA, PublicIdentityId peerB, CancellationToken ct = default);
     Task<DomainResult> RespondToIntroductionConsentAsync(Guid consentId, bool accept, CancellationToken ct = default);

@@ -228,6 +228,38 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
         if (groupResult.IsSuccess)
         {
             var groupId = groupResult.Value;
+
+            // Bob and Charlie accept their invitations BEFORE any group ciphertext is
+            // broadcast. Acceptance is real self-promotion: fetch relay state, decrypt
+            // the roster, generate credentials, and commit the promotion over gRPC.
+            foreach (var (persona, name) in new[] { (bob, "Bob"), (charlie, "Charlie") })
+            {
+                string? invitationId = null;
+                var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+                while (DateTimeOffset.UtcNow < deadline)
+                {
+                    var pending = await persona.GetPendingGroupInvitesAsync(ct).ConfigureAwait(false);
+                    var invite = pending.FirstOrDefault(i => i.TargetGroupChannelId == groupId);
+                    if (invite != null)
+                    {
+                        invitationId = invite.InvitationId;
+                        break;
+                    }
+                    await Task.Delay(150, ct).ConfigureAwait(false);
+                }
+
+                if (invitationId == null)
+                {
+                    throw new InvalidOperationException($"{name} never received the group invitation within the timeout.");
+                }
+
+                var acceptResult = await persona.AcceptGroupInviteAsync(invitationId, ct).ConfigureAwait(false);
+                if (!acceptResult.IsSuccess)
+                {
+                    throw new InvalidOperationException($"{name} failed to accept the group invitation: {acceptResult.Error.Description}");
+                }
+            }
+
             await Task.Delay(300, ct).ConfigureAwait(false);
 
             // Send message in Epoch 1

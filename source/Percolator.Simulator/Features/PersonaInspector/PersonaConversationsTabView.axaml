@@ -54,9 +54,34 @@
         <Rectangle Grid.Column="1" Fill="{DynamicResource BorderSubtle}" />
 
         <!-- Sub-Column 2: Timeline & Composer -->
-        <Grid Grid.Column="2" RowDefinitions="*,Auto">
+        <Grid Grid.Column="2" RowDefinitions="Auto,*,Auto">
+            <!-- Group Membership Roster (visible for group channels only) -->
+            <Border Grid.Row="0"
+                    IsVisible="{Binding HasGroupMembers}"
+                    Background="{DynamicResource BgSurface}"
+                    BorderBrush="{DynamicResource BorderSubtle}"
+                    BorderThickness="0,0,0,1"
+                    Padding="12,8">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="MEMBERS" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextSecondary}" />
+                    <ItemsControl ItemsSource="{Binding GroupMembers}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:GroupMemberDisplayReadModel">
+                                <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,1">
+                                    <TextBlock Grid.Column="0" Text="{Binding MemberLabel}" FontSize="11" FontFamily="{DynamicResource MonospaceFont}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,8,0" />
+                                    <TextBlock Grid.Column="1" Text="{Binding RoleLabel}" FontSize="10" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
+                                    <Border Grid.Column="2" Background="{DynamicResource BgCanvas}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="4" Padding="4,1" Margin="4,0">
+                                        <TextBlock Text="{Binding StateLabel}" FontSize="9" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" />
+                                    </Border>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
             <!-- Timeline Pane -->
-            <Grid Grid.Row="0">
+            <Grid Grid.Row="1">
                 <!-- Empty State -->
                 <StackPanel IsVisible="{Binding !HasSelectedConversation}"
                             HorizontalAlignment="Center"
@@ -126,7 +151,7 @@
             </Grid>
 
             <!-- Composer Dock -->
-            <Border Grid.Row="1"
+            <Border Grid.Row="2"
                     IsVisible="{Binding HasSelectedConversation}"
                     Background="{DynamicResource BgSurface}"
                     BorderBrush="{DynamicResource BorderSubtle}"

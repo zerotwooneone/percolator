@@ -24,6 +24,7 @@ using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Adapters;
 using Percolator.Infrastructure.Common;
 using Percolator.Infrastructure.Persistence;
@@ -210,6 +211,19 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         var cryptoEngine = new SignalCryptoEngine(new CryptographyOptions());
         var zkEngine = new ZkgroupCryptographyService();
 
+        // The group relay endpoint signs commit/read responses with the relay identity
+        // key. Seed it once per relay database; the relay identity is stable per node.
+        var identityKeyStore = new SqliteLocalIdentityKeyStore(contextFactory);
+        if (await identityKeyStore.GetIdentityPrivateKeyAsync(RelayIdentityId, ct).ConfigureAwait(false) is null)
+        {
+            var (relayPriv, relayPub) = cryptoEngine.GenerateEphemeralKeyPair();
+            using (relayPriv)
+            {
+                await identityKeyStore.SaveIdentityKeysAsync(
+                    RelayIdentityId, relayPriv, IdentityKey.FromSpan(relayPub.Span), ProfileKey.Generate(), ct).ConfigureAwait(false);
+            }
+        }
+
         // 2. Build Kestrel WebApplication with gRPC endpoints
         var builder = WebApplication.CreateBuilder();
 
@@ -261,7 +275,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
             rateLimiter,
             RelayIdentityId);
         var timeProvider = new SystemDateTimeProvider();
-        var groupEndpoint = new AnonymousGroupRelayEndpoint(ledgerRepo, zkEngine, _chaosCapabilityStore, timeProvider, RelayIdentityId);
+        var groupEndpoint = new AnonymousGroupRelayEndpoint(ledgerRepo, zkEngine, _chaosCapabilityStore, identityKeyStore, cryptoEngine, timeProvider, RelayIdentityId);
         var swarmRegistry = new InMemorySwarmTrackerRegistry(timeProvider);
         var stunProvider = new NullUdpStunEndpointProvider();
         var swarmEndpoint = new ExchangeSwarmTrackerEndpoint(swarmRegistry, _policyHolder, stunProvider);

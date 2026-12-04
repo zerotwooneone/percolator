@@ -1,4 +1,7 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/ViewModel.spec.md before modifying this file.
+
+using Percolator.Domain.Channels.ValueObjects;
+
 namespace Percolator.Simulator.Features.PersonaInspector;
 
 using System;
@@ -8,12 +11,22 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Percolator.Domain.Channels.Model;
 using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Platform;
 using Percolator.Simulator.Features.Shell;
 using R3;
 
 public sealed record TtlOption(string Label, TimeSpan? Duration);
+
+/// <summary>
+/// Display projection of a group member's membership state for the inspector.
+/// Domain types stay on the read model; this is a view-only string projection.
+/// </summary>
+public sealed record GroupMemberDisplayReadModel(
+    string MemberLabel,
+    string RoleLabel,
+    string StateLabel);
 
 public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
 {
@@ -26,6 +39,11 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
     private ConversationSummaryReadModel? _selectedConversation;
 
     public ObservableCollection<ChatMessageReadModel> Messages { get; } = new();
+
+    public ObservableCollection<GroupMemberDisplayReadModel> GroupMembers { get; } = new();
+
+    [ObservableProperty]
+    private bool _hasGroupMembers;
 
     [ObservableProperty]
     private string _composeText = string.Empty;
@@ -112,6 +130,42 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
     {
         HasSelectedConversation = value != null;
         _ = LoadTranscriptAsync();
+        _ = LoadGroupMembersAsync();
+    }
+
+    public async Task LoadGroupMembersAsync()
+    {
+        if (SelectedConversation == null || !SelectedConversation.IsGroup)
+        {
+            GroupMembers.Clear();
+            HasGroupMembers = false;
+            return;
+        }
+
+        try
+        {
+            var members = await _facade.GetGroupMembersAsync(SelectedConversation.ChannelId);
+            GroupMembers.Clear();
+            foreach (var member in members)
+            {
+                GroupMembers.Add(new GroupMemberDisplayReadModel(
+                    "#" + member.MemberId.ToString()[..8],
+                    member.Role.ToString(),
+                    member.State switch
+                    {
+                        MembershipState.Active => "Active",
+                        MembershipState.Invited => "Invited",
+                        MembershipState.Declined => "Declined",
+                        MembershipState.Expired => "Expired",
+                        _ => "Unknown"
+                    }));
+            }
+            HasGroupMembers = GroupMembers.Count > 0;
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Failed to load group members: {ex.Message}";
+        }
     }
 
     public async Task LoadTranscriptAsync()

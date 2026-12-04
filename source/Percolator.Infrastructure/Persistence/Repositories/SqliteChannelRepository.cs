@@ -266,7 +266,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
         await _dbContext.SaveChangesAsync(cancellationToken);
     }
 
-    private static ChannelMember MapMemberToDomain(ChatChannelMemberEntity entity)
+    internal static ChannelMember MapMemberToDomain(ChatChannelMemberEntity entity)
     {
         var stateChangedAtUtc = entity.StateChangedAtUtc ?? default;
         MembershipState state = entity.MembershipStatus switch
