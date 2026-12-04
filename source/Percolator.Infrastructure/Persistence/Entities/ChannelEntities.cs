@@ -21,7 +21,10 @@ public sealed class ChatChannelMemberEntity
     public Guid ChannelId { get; set; }
     public Guid MemberIdentityId { get; set; }
     public int Role { get; set; } // 0 = Admin, 1 = Member
-    public DateTimeOffset JoinedAtUtc { get; set; }
+    public int MembershipStatus { get; set; } // 0 = Active, 1 = Invited, 2 = Declined, 3 = Expired
+    public Guid? InvitedByIdentityId { get; set; }
+    public uint? JoinedAtEpoch { get; set; }
+    public DateTimeOffset? StateChangedAtUtc { get; set; }
 }
 
 public sealed class ChatChannelPayloadEntity

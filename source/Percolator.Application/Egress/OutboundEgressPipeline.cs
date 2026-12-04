@@ -167,30 +167,11 @@ public sealed class OutboundEgressPipeline : IPayloadSender
                 "MISSING_RELAY_ENDPOINT", "Group channel has no associated RelayEndpoint."));
         }
 
-        // Transient fan-out (session-flow §8.3): resolve routing tokens for active members
-        // only. Invited/declined/expired members never receive dispatches. Members without a
-        // currently routable mailbox on the group relay are skipped for this dispatch.
-        var targetTokens = new List<BlindedRoutingToken>();
-        foreach (var member in groupChannel.ActiveMembers)
-        {
-            if (member.Id == context.SenderIdentityId)
-            {
-                continue;
-            }
-
-            var memberRoute = await _routingRepo.GetRouteForExchangeAsync(
-                member.Id,
-                groupChannel.RelayEndpoint,
-                _timeProvider.UtcNow,
-                ct).ConfigureAwait(false);
-
-            if (memberRoute != null)
-            {
-                targetTokens.Add(memberRoute.RoutingToken);
-            }
-        }
-
-        var route = Delivery.DeliveryRoute.RelayedGroup(context.ChannelId, groupChannel.RelayEndpoint, targetTokens);
+        // Transient fan-out (session-flow §8.3): routing tokens are NOT resolved here.
+        // Token resolution happens at drain time in the TransportDispatcher against the
+        // current active membership, so the persisted outbox embeds zero routing tokens and
+        // roster changes between enqueue and drain are honored.
+        var route = Delivery.DeliveryRoute.RelayedGroup(context.ChannelId, groupChannel.RelayEndpoint);
 
         // -------------------------------------------------------------
         // Phase 4: Atomic Outbox Persistence Guarantee

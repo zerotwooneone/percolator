@@ -46,11 +46,12 @@ public sealed class SqliteGroupCredentialsRepository : IGroupCredentialsReposito
         }
 
         var authMac = AuthCredentialMacBytes.FromSpan(authMacSpan);
+        var publicParams = ZkGroupPublicParams.FromSpan(entity.GroupPublicParams);
         var blobKey = entity.LocalBlobKey != null && entity.LocalBlobKey.Length > 0
             ? BlobKey.FromSpan(entity.LocalBlobKey)
             : null;
 
-        return new GroupCredentials(channelId, masterKey, authMac, blobKey, currentEpoch);
+        return new GroupCredentials(channelId, masterKey, publicParams, authMac, blobKey, currentEpoch);
     }
 
     public async Task SaveAsync(GroupCredentials credentials, CancellationToken cancellationToken = default)
@@ -62,6 +63,8 @@ public sealed class SqliteGroupCredentialsRepository : IGroupCredentialsReposito
         var authMacBytes = credentials.AuthCredentialMac.Span.ToArray();
         var blobKeyBytes = credentials.LocalBlobKey != null ? credentials.LocalBlobKey.Span.ToArray() : null;
 
+        var publicParamsBytes = credentials.PublicParams.Span.ToArray();
+
         var existing = await _dbContext.VaultGroupCredentials
             .FirstOrDefaultAsync(c => c.ChannelId == channelIdGuid, cancellationToken);
 
@@ -71,6 +74,7 @@ public sealed class SqliteGroupCredentialsRepository : IGroupCredentialsReposito
             {
                 ChannelId = channelIdGuid,
                 MasterKey = masterBytes,
+                GroupPublicParams = publicParamsBytes,
                 AuthCredentialMac = authMacBytes,
                 CurrentEpoch = credentials.CurrentEpoch.Value,
                 LocalBlobKey = blobKeyBytes,
@@ -81,6 +85,7 @@ public sealed class SqliteGroupCredentialsRepository : IGroupCredentialsReposito
         else
         {
             existing.MasterKey = masterBytes;
+            existing.GroupPublicParams = publicParamsBytes;
             existing.AuthCredentialMac = authMacBytes;
             existing.CurrentEpoch = credentials.CurrentEpoch.Value;
             existing.LocalBlobKey = blobKeyBytes;

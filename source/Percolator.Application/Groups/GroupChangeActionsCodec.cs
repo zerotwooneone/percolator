@@ -1,4 +1,5 @@
-using System.Text.Json;
+using Google.Protobuf;
+using Percolator.Application.Groups.Wire;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Security.ValueObjects;
@@ -6,7 +7,7 @@ using Percolator.Domain.Security.ValueObjects;
 namespace Percolator.Application.Groups;
 
 /// <summary>
-/// Client-side serialization of group change actions. The actions document is relay
+/// Client-side protobuf serialization of group change actions. The actions document is relay
 /// bookkeeping only: it carries the mutation kind and base revision so the relay can
 /// validate ordering and counter-sign the change. It must NEVER carry plaintext member
 /// identities, roles, or titles — the blind relay learns nothing about group contents
@@ -23,9 +24,13 @@ public static class GroupChangeActionsCodec
         GroupLedgerMutationKind kind,
         uint baseRevision)
     {
-        var document = new ActionsDocument((int)kind, baseRevision);
+        var actions = new Wire.GroupChangeActions
+        {
+            MutationKind = (int)kind,
+            BaseRevision = baseRevision
+        };
 
-        return GroupChangeActionsBytes.FromSpan(JsonSerializer.SerializeToUtf8Bytes(document));
+        return GroupChangeActionsBytes.FromSpan(actions.ToByteArray());
     }
 
     public static DomainResult<ActionsDocument> Deserialize(GroupChangeActionsBytes actions)
@@ -34,14 +39,9 @@ public static class GroupChangeActionsCodec
 
         try
         {
-            var document = JsonSerializer.Deserialize<ActionsDocument>(actions.Span);
-            if (document is null)
-            {
-                return DomainResult<ActionsDocument>.Failure(
-                    new DomainError("ACTIONS_DECODE_FAILED", "Group change actions deserialized to null."));
-            }
-
-            return DomainResult<ActionsDocument>.Success(document);
+            var wire = Wire.GroupChangeActions.Parser.ParseFrom(actions.Span);
+            return DomainResult<ActionsDocument>.Success(
+                new ActionsDocument(wire.MutationKind, wire.BaseRevision));
         }
         catch (Exception ex)
         {

@@ -13,8 +13,7 @@ public readonly record struct DeliveryRoute(
     DeliveryRouteType Type,
     BlindedRoutingToken TargetToken,
     RelayEndpoint RelayEndpoint,
-    DeliveryToken? TargetDeliveryToken = null,
-    IReadOnlyList<BlindedRoutingToken>? GroupTargetTokens = null)
+    DeliveryToken? TargetDeliveryToken = null)
 {
     public static DeliveryRoute RelayedOneToOne(
         BlindedRoutingToken targetToken,
@@ -23,18 +22,17 @@ public readonly record struct DeliveryRoute(
         new(DeliveryRouteType.RelayedOneToOne, targetToken, relayEndpoint, targetDeliveryToken);
 
     /// <summary>
-    /// Creates a transient group fan-out route carrying the explicit routing tokens of the
-    /// group's active members. The relay enqueues the dispatch into each target mailbox and
-    /// immediately discards the tokens (session-flow §8.3); they are never persisted relay-side.
+    /// Creates a group fan-out route. Carries zero recipient tokens: fan-out targets are
+    /// resolved at drain time from the current active membership (session-flow §8.3), so the
+    /// persisted outbox never embeds routing tokens and roster changes between enqueue and
+    /// drain are honored.
     /// </summary>
     public static DeliveryRoute RelayedGroup(
         ChannelId groupChannelId,
-        RelayEndpoint relayEndpoint,
-        IReadOnlyList<BlindedRoutingToken> targetTokens) =>
+        RelayEndpoint relayEndpoint) =>
         new(
             DeliveryRouteType.RelayedGroup,
             BlindedRoutingToken.FromGuid(groupChannelId.Value),
             relayEndpoint,
-            null,
-            targetTokens);
+            null);
 }

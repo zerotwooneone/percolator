@@ -77,7 +77,7 @@ public sealed class GroupRosterCodecTests
         result.Value.Title.Should().Be("Test Group");
         result.Value.Entries.Should().HaveCount(2);
         result.Value.Entries.Select(e => e.MemberId).Should().BeEquivalentTo(new[] { _adminId, _memberId });
-        result.Value.Entries.Single(e => e.MemberId == _memberId).MembershipStatus.Should().Be("Invited");
+        result.Value.Entries.Single(e => e.MemberId == _memberId).MembershipStatus.Should().Be(Percolator.Application.Groups.Wire.RosterMembershipStatus.Invited);
     }
 
     [Test]

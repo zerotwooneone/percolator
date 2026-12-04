@@ -1,0 +1,186 @@
+namespace Percolator.Infrastructure.Transport;
+
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Google.Protobuf;
+using Grpc.Core;
+using Percolator.Application.Groups;
+using Percolator.Application.Groups.Wire;
+using Percolator.Application.Ports;
+using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
+using Percolator.Infrastructure.Protos;
+
+/// <summary>
+/// gRPC implementation of the anonymous group relay driven port. All operations are
+/// unauthenticated: authorization is carried exclusively by ZK presentations. The client
+/// never transmits plaintext member identities, titles, or routing tables — roster state
+/// travels only inside the opaque encrypted blob (session-flow §6, §7).
+/// </summary>
+public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
+{
+    private readonly IPeerGrpcChannelFactory _channelFactory;
+
+    public GrpcAnonymousGroupRelayClient(IPeerGrpcChannelFactory channelFactory)
+    {
+        _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
+    }
+
+    private AnonymousGroupRelayService.AnonymousGroupRelayServiceClient CreateClient(RelayEndpoint endpoint)
+    {
+        var channel = _channelFactory.GetOrCreateChannel(endpoint.ToUri(), ChannelPoolKind.Unauthenticated);
+        return new AnonymousGroupRelayService.AnonymousGroupRelayServiceClient(channel);
+    }
+
+    public async Task<DomainResult<EpochNumber>> CreateGroupAsync(CreateGroupRelayRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var grpcRequest = new CreateGroupRequest
+        {
+            ConversationId = ByteString.CopyFrom(request.ChannelId.ToByteArray()),
+            EncryptedGenesisBlob = ByteString.CopyFrom(request.InitialStateBlob.Span),
+            ZkPublicParams = ByteString.CopyFrom(request.PublicParams.Span),
+            ZkPresentationProof = ByteString.CopyFrom(request.AuthPresentation.Span)
+        };
+
+        try
+        {
+            var client = CreateClient(request.RelayEndpoint);
+            var response = await client.CreateGroupAsync(grpcRequest, cancellationToken: ct).ConfigureAwait(false);
+            if (!response.Created)
+            {
+                return DomainResult<EpochNumber>.Failure(
+                    new DomainError("GROUP_CREATE_REJECTED", "Relay rejected group creation."));
+            }
+
+            return DomainResult<EpochNumber>.Success(new EpochNumber(response.CurrentEpoch));
+        }
+        catch (RpcException rpcEx)
+        {
+            return DomainResult<EpochNumber>.Failure(MapRpcError(rpcEx));
+        }
+    }
+
+    public async Task<DomainResult<GroupChangeRelayResult>> ApplyGroupChangeAsync(ApplyGroupChangeRelayRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        // The mutation kind is declared inside the change actions document; mapping it onto
+        // the wire enum keeps the relay's proof-class enforcement aligned with what the
+        // presenter actually signed.
+        var actionsResult = GroupChangeActionsCodec.Deserialize(request.ChangeActions);
+        if (actionsResult.IsFailure)
+        {
+            return DomainResult<GroupChangeRelayResult>.Failure(actionsResult.Error);
+        }
+
+        var mutationAction = MapMutationKind((GroupLedgerMutationKind)actionsResult.Value!.MutationKind);
+        if (mutationAction == null)
+        {
+            return DomainResult<GroupChangeRelayResult>.Failure(
+                new DomainError("INVALID_MUTATION_KIND", $"Unknown mutation kind {actionsResult.Value.MutationKind}."));
+        }
+
+        var grpcRequest = new CommitRosterMutationRequest
+        {
+            ConversationId = ByteString.CopyFrom(request.ChannelId.ToByteArray()),
+            BaseEpoch = request.ExpectedRevision.Value,
+            NewRosterBlob = ByteString.CopyFrom(request.NewStateBlob.Span),
+            ZkPresentationProof = ByteString.CopyFrom(request.AuthPresentation.Span),
+            MutationAction = mutationAction.Value,
+            ChangeActions = ByteString.CopyFrom(request.ChangeActions.Span)
+        };
+
+        try
+        {
+            var client = CreateClient(request.RelayEndpoint);
+            var response = await client.CommitRosterMutationAsync(grpcRequest, cancellationToken: ct).ConfigureAwait(false);
+            if (!response.Committed)
+            {
+                return DomainResult<GroupChangeRelayResult>.Failure(
+                    new DomainError("GROUP_CHANGE_REJECTED", "Relay rejected the group change."));
+            }
+
+            // Assemble the server-signed GroupChange envelope fanned out to active members.
+            var signedChange = new GroupChange
+            {
+                Actions = response.ChangeActions,
+                ServerSignature = response.ServerSignature
+            };
+
+            return DomainResult<GroupChangeRelayResult>.Success(new GroupChangeRelayResult(
+                new EpochNumber(response.NewRevision),
+                SignedGroupChangeBytes.FromSpan(signedChange.ToByteArray())));
+        }
+        catch (RpcException rpcEx)
+        {
+            return DomainResult<GroupChangeRelayResult>.Failure(MapRpcError(rpcEx));
+        }
+    }
+
+    public async Task<DomainResult<GroupStateRelaySnapshot>> FetchGroupStateAsync(
+        ChannelId channelId,
+        RelayEndpoint relayEndpoint,
+        ZkPresentationBytes authPresentation,
+        CancellationToken ct)
+    {
+        var grpcRequest = new FetchGroupStateRequest
+        {
+            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
+            ZkPresentationProof = ByteString.CopyFrom(authPresentation.Span)
+        };
+
+        try
+        {
+            var client = CreateClient(relayEndpoint);
+            var response = await client.FetchGroupStateAsync(grpcRequest, cancellationToken: ct).ConfigureAwait(false);
+
+            return DomainResult<GroupStateRelaySnapshot>.Success(new GroupStateRelaySnapshot(
+                new EpochNumber(response.CurrentEpoch),
+                ZkGroupPublicParams.FromSpan(response.ZkPublicParams.Span),
+                EncryptedEntriesBlob.FromSpan(response.EncryptedRosterBlob.Span)));
+        }
+        catch (RpcException rpcEx)
+        {
+            return DomainResult<GroupStateRelaySnapshot>.Failure(MapRpcError(rpcEx));
+        }
+    }
+
+    private static GroupMutationAction? MapMutationKind(GroupLedgerMutationKind kind)
+    {
+        return kind switch
+        {
+            GroupLedgerMutationKind.AddPending => GroupMutationAction.AddPendingMember,
+            GroupLedgerMutationKind.PromotePending => GroupMutationAction.PromotePendingMember,
+            GroupLedgerMutationKind.DeletePending => GroupMutationAction.DeletePendingMember,
+            GroupLedgerMutationKind.DeleteMember => GroupMutationAction.DeleteMember,
+            GroupLedgerMutationKind.ModifyTitle => GroupMutationAction.ModifyTitle,
+            _ => null
+        };
+    }
+
+    private static DomainError MapRpcError(RpcException rpcEx)
+    {
+        if (rpcEx.StatusCode == StatusCode.Aborted && rpcEx.Status.Detail.Contains("EPOCH_CONFLICT"))
+        {
+            return new DomainError("EPOCH_CONFLICT", "Relay epoch has moved on; rebase and retry.");
+        }
+
+        if (rpcEx.StatusCode == StatusCode.PermissionDenied)
+        {
+            return new DomainError("INVALID_ZK_PROOF", rpcEx.Status.Detail);
+        }
+
+        if (rpcEx.StatusCode == StatusCode.NotFound)
+        {
+            return new DomainError("GROUP_NOT_FOUND", rpcEx.Status.Detail);
+        }
+
+        return new DomainError("RELAY_ERROR", rpcEx.Status.Detail ?? rpcEx.Message);
+    }
+}

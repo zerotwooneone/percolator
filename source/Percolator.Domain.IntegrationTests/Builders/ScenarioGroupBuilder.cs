@@ -166,7 +166,8 @@ public sealed class ScenarioGroupBuilder
 
         foreach (var member in _members.Where(m => m != _admin))
         {
-            channel.AddMember(_admin.IdentityId, member.IdentityId, ChannelRole.Member, _timeProvider);
+            channel.InviteMember(_admin.IdentityId, member.IdentityId, ChannelRole.Member, _timeProvider);
+            channel.PromotePendingMember(member.IdentityId, _timeProvider);
         }
 
         // 2. GroupCredentials
@@ -178,19 +179,18 @@ public sealed class ScenarioGroupBuilder
         RandomNumberGenerator.Fill(authMacBytes);
         var authMac = AuthCredentialMacBytes.FromSpan(authMacBytes);
 
-        var credentials = GroupCredentials.CreateGenesis(channelId, masterKey, authMac).Value!;
+        var publicParams = ZkGroupPublicParams.FromBytesOwned(new byte[64]);
+        var credentials = GroupCredentials.CreateGenesis(channelId, masterKey, publicParams, authMac).Value!;
         await repo.SaveAsync(credentials);
 
-        // 3. RelayGroupLedger
-        var tokens = _members.Select(_ => BlindedRoutingToken.New()).ToHashSet();
-        var publicParams = ZkGroupPublicParams.FromBytesOwned(new byte[64]);
+        // 3. RelayGroupLedger — the blind relay persists zero routing tokens; fan-out
+        // targets are supplied transiently per dispatch (session-flow §8.3).
         var genesisBlob = EncryptedEntriesBlob.FromSpan(new byte[128]);
 
         var ledger = RelayGroupLedger.CreateGenesis(
             channelId,
             relay,
             genesisBlob,
-            tokens,
             publicParams,
             _timeProvider).Value!;
 

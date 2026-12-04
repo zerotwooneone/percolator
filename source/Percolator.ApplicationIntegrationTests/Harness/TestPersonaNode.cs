@@ -473,18 +473,6 @@ public sealed class TestPersonaNode : IAsyncDisposable
             ZkPublicParams = ByteString.CopyFrom(new byte[64])
         };
 
-        var myToken = await GetRoutingTokenAsync(relay).ConfigureAwait(false);
-        createReq.InitialRoutingTokens.Add(ByteString.CopyFrom(myToken.ToByteArray()));
-
-        foreach (var member in members)
-        {
-            if (member.IdentityId != IdentityId)
-            {
-                var memberToken = await member.GetRoutingTokenAsync(relay).ConfigureAwait(false);
-                createReq.InitialRoutingTokens.Add(ByteString.CopyFrom(memberToken.ToByteArray()));
-            }
-        }
-
         var createResp = await client.CreateGroupAsync(createReq).ConfigureAwait(false);
         if (!createResp.Created)
         {
@@ -495,24 +483,28 @@ public sealed class TestPersonaNode : IAsyncDisposable
         var cred = GroupCredentials.CreateGenesis(
             channelId,
             GroupMasterKey.FromSpan(new byte[32]),
+            ZkGroupPublicParams.FromSpan(new byte[64]),
             AuthCredentialMacBytes.FromSpan(new byte[64])).Value!;
         await credRepo.SaveAsync(cred).ConfigureAwait(false);
 
         var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
         var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
-        var groupChannel = GroupChannel.CreateGenesis(channelId, IdentityId, groupName, timeProvider, relay.Endpoint).Value!;
-        foreach (var member in members)
+        var inviteeIds = members.Where(m => m.IdentityId != IdentityId).Select(m => m.IdentityId).ToArray();
+        var groupChannel = GroupChannel.CreateGenesis(channelId, IdentityId, groupName, timeProvider, relay.Endpoint, initialInvitees: inviteeIds).Value!;
+        // The harness models members as already-accepted participants: invite then self-promote
+        // so the end state matches the legacy all-active membership these scenarios assume.
+        foreach (var inviteeId in inviteeIds)
         {
-            if (member.IdentityId != IdentityId)
+            var promoteResult = groupChannel.PromotePendingMember(inviteeId, timeProvider);
+            if (promoteResult.IsFailure)
             {
-                groupChannel.AddMember(IdentityId, member.IdentityId, ChannelRole.Member, timeProvider);
+                throw new InvalidOperationException($"Harness member promotion failed: {promoteResult.Error!.Description}");
             }
         }
         await channelRepo.SaveGroupAsync(groupChannel).ConfigureAwait(false);
 
         var keyDist = scope.ServiceProvider.GetRequiredService<IGroupKeyDistributionService>();
-        var otherMemberIds = members.Where(m => m.IdentityId != IdentityId).Select(m => m.IdentityId).ToList();
-        var distResult = await keyDist.DistributeSenderKeyAsync(channelId, IdentityId, DeviceId.Primary, otherMemberIds).ConfigureAwait(false);
+        var distResult = await keyDist.EnsureSenderKeyDistributedAsync(groupChannel, IdentityId).ConfigureAwait(false);
         if (distResult.IsFailure)
         {
             throw new InvalidOperationException($"Distribute sender key failed: {distResult.Error!.Description}");
@@ -528,24 +520,22 @@ public sealed class TestPersonaNode : IAsyncDisposable
         var cred = GroupCredentials.CreateGenesis(
             channelId,
             GroupMasterKey.FromSpan(new byte[32]),
+            ZkGroupPublicParams.FromSpan(new byte[64]),
             AuthCredentialMacBytes.FromSpan(new byte[64])).Value!;
         await credRepo.SaveAsync(cred).ConfigureAwait(false);
 
         var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
         var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
-        var groupChannel = GroupChannel.CreateGenesis(channelId, adminId, groupName, timeProvider, relay.Endpoint).Value!;
-        foreach (var memberId in allMembers)
+        var inviteeIds = allMembers.Where(m => m != adminId).ToArray();
+        var groupChannel = GroupChannel.CreateGenesis(channelId, adminId, groupName, timeProvider, relay.Endpoint, initialInvitees: inviteeIds).Value!;
+        foreach (var inviteeId in inviteeIds)
         {
-            if (memberId != adminId)
-            {
-                groupChannel.AddMember(adminId, memberId, ChannelRole.Member, timeProvider);
-            }
+            groupChannel.PromotePendingMember(inviteeId, timeProvider);
         }
         await channelRepo.SaveGroupAsync(groupChannel).ConfigureAwait(false);
 
         var keyDist = scope.ServiceProvider.GetRequiredService<IGroupKeyDistributionService>();
-        var otherMemberIds = allMembers.Where(m => m != IdentityId).ToList();
-        var distResult = await keyDist.DistributeSenderKeyAsync(channelId, IdentityId, DeviceId.Primary, otherMemberIds).ConfigureAwait(false);
+        var distResult = await keyDist.EnsureSenderKeyDistributedAsync(groupChannel, IdentityId).ConfigureAwait(false);
         if (distResult.IsFailure)
         {
             throw new InvalidOperationException($"Distribute sender key failed: {distResult.Error!.Description}");
@@ -607,7 +597,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
 
         byte[] readChallenge = new byte[32];
         RelayGroupLedger.ComputeReadChallenge(channelId, new EpochNumber(currentEpoch), readChallenge);
-        var readProof = zkEngine.GenerateGroupPresentation(currentEpoch, readChallenge, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty);
+        var readProof = zkEngine.GenerateGroupPresentation(currentEpoch, readChallenge, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty, ZkProofClass.ActiveMember);
 
         var stateResponse = await client.FetchGroupStateAsync(new FetchGroupStateRequest
         {
@@ -615,34 +605,22 @@ public sealed class TestPersonaNode : IAsyncDisposable
             ZkPresentationProof = ByteString.CopyFrom(readProof.Span)
         }).ConfigureAwait(false);
 
-        var remainingTokens = new HashSet<BlindedRoutingToken>();
-        var myToken = await GetRoutingTokenAsync(relay).ConfigureAwait(false);
-        remainingTokens.Add(myToken);
-        foreach (var m in remainingMembers)
-        {
-            if (m.IdentityId != IdentityId && m.IdentityId != memberToEvict.IdentityId)
-            {
-                remainingTokens.Add(await m.GetRoutingTokenAsync(relay).ConfigureAwait(false));
-            }
-        }
-
         Span<byte> challenge = stackalloc byte[32];
         var newBlob = EncryptedEntriesBlob.FromSpan(stateResponse.EncryptedRosterBlob.Span);
-        RelayGroupLedger.ComputeMutationChallenge(newBlob, remainingTokens, challenge);
-        var proof = zkEngine.GenerateGroupPresentation(stateResponse.CurrentEpoch, challenge, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty);
+        RelayGroupLedger.ComputeMutationChallenge(newBlob, GroupLedgerMutationKind.DeleteMember, challenge);
+        var proof = zkEngine.GenerateGroupPresentation(stateResponse.CurrentEpoch, challenge, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty, ZkProofClass.Admin);
 
+        var changeActions = Percolator.Application.Groups.GroupChangeActionsCodec.Serialize(
+            GroupLedgerMutationKind.DeleteMember, stateResponse.CurrentEpoch);
         var mutationReq = new CommitRosterMutationRequest
         {
             ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
             BaseEpoch = stateResponse.CurrentEpoch,
             NewRosterBlob = stateResponse.EncryptedRosterBlob,
-            ZkPresentationProof = ByteString.CopyFrom(proof.Span)
+            ZkPresentationProof = ByteString.CopyFrom(proof.Span),
+            MutationAction = GroupMutationAction.DeleteMember,
+            ChangeActions = ByteString.CopyFrom(changeActions.Span)
         };
-
-        foreach (var token in remainingTokens)
-        {
-            mutationReq.NewRoutingTokens.Add(ByteString.CopyFrom(token.ToByteArray()));
-        }
 
         var response = await client.CommitRosterMutationAsync(mutationReq).ConfigureAwait(false);
         if (!response.Committed)
@@ -652,7 +630,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
 
         if (cred != null)
         {
-            cred.UpdateEpoch(new EpochNumber(response.NewEpoch));
+            cred.UpdateEpoch(new EpochNumber(response.NewRevision));
             await credRepo.SaveAsync(cred).ConfigureAwait(false);
         }
 
@@ -695,10 +673,14 @@ public sealed class TestPersonaNode : IAsyncDisposable
             .Select(m => m.IdentityId)
             .ToList();
 
-        var distResult = await keyDist.DistributeSenderKeyAsync(channelId, IdentityId, DeviceId.Primary, targetMemberIds).ConfigureAwait(false);
-        if (distResult.IsFailure)
+        var updatedChannel = await channelRepo.GetGroupByIdAsync(channelId).ConfigureAwait(false);
+        if (updatedChannel != null)
         {
-            throw new InvalidOperationException($"Distribute rotated sender key failed: {distResult.Error!.Description}");
+            var distResult = await keyDist.EnsureSenderKeyDistributedAsync(updatedChannel, IdentityId).ConfigureAwait(false);
+            if (distResult.IsFailure)
+            {
+                throw new InvalidOperationException($"Distribute rotated sender key failed: {distResult.Error!.Description}");
+            }
         }
     }
 

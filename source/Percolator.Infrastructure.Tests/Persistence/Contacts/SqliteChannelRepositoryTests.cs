@@ -39,10 +39,11 @@ public class SqliteChannelRepositoryTests
         var memberId = Domain.Identities.PublicIdentityId.New();
         var now = DateTimeOffset.UtcNow;
 
+        var activeState = new MembershipState.Active(EpochNumber.Genesis, now);
         var members = new List<ChannelMember>
         {
-            new ChannelMember(adminId, ChannelRole.Admin, now),
-            new ChannelMember(memberId, ChannelRole.Member, now)
+            new ChannelMember(adminId, ChannelRole.Admin, activeState),
+            new ChannelMember(memberId, ChannelRole.Member, activeState)
         };
 
         var group = GroupChannel.Rehydrate(

@@ -264,7 +264,9 @@ public sealed class SqlConversationListQueryServiceTests
             ChannelId = groupChannelId,
             MemberIdentityId = currentUserId.Value,
             Role = 0,
-            JoinedAtUtc = DateTimeOffset.UtcNow
+            MembershipStatus = 0,
+            JoinedAtEpoch = 0,
+            StateChangedAtUtc = DateTimeOffset.UtcNow
         });
 
         await testDb.DbContext.SaveChangesAsync();

@@ -33,24 +33,25 @@ public class SqliteRelayLedgerRepositoryTests
     }
 
     [Test]
-    public async Task SaveAndLoadLedger_PreservesEpochAndActiveRoutingTokens()
+    public async Task SaveAndLoadLedger_PreservesEpochRosterAndPublicParams()
     {
-        // Arrange
+        // Arrange — the blind relay persists zero routing tokens; only the opaque
+        // roster blob, epoch, and public params round-trip (session-flow §8.3).
         var channelId = ChannelId.New();
         var relayId = Domain.Identities.PublicIdentityId.New();
         var epoch = new EpochNumber(1);
-        var rosterBlob = EncryptedEntriesBlob.FromSpan(new byte[64]);
-        var publicParams = ZkGroupPublicParams.FromSpan(new byte[32]);
-
-        var token1 = BlindedRoutingToken.New();
-        var token2 = BlindedRoutingToken.New();
+        var rosterBytes = new byte[64];
+        rosterBytes[0] = 0x42;
+        var rosterBlob = EncryptedEntriesBlob.FromSpan(rosterBytes);
+        var paramBytes = new byte[32];
+        paramBytes[0] = 0x07;
+        var publicParams = ZkGroupPublicParams.FromSpan(paramBytes);
 
         var ledger = RelayGroupLedger.Rehydrate(
             channelId,
             relayId,
             epoch,
             rosterBlob,
-            new[] { token1, token2 },
             publicParams,
             DateTimeOffset.UtcNow);
 
@@ -66,33 +67,29 @@ public class SqliteRelayLedgerRepositoryTests
         loaded!.ChannelId.Should().Be(channelId);
         loaded.RelayIdentityId.Should().Be(relayId);
         loaded.CurrentEpoch.Value.Should().Be(1);
-        loaded.ActiveRoutingTokens.Should().HaveCount(2);
-        loaded.ActiveRoutingTokens.Should().Contain(token1);
-        loaded.ActiveRoutingTokens.Should().Contain(token2);
+        loaded.EncryptedRosterBlob.Span.ToArray().Should().Equal(rosterBytes);
+        loaded.PublicParams.Span.ToArray().Should().Equal(paramBytes);
 
-        // Act - Mutate epoch and tokens, re-save
-        var token3 = BlindedRoutingToken.New();
+        // Act - Mutate epoch and roster, re-save
+        var newRosterBytes = new byte[80];
+        newRosterBytes[0] = 0x99;
         var updatedLedger = RelayGroupLedger.Rehydrate(
             channelId,
             relayId,
             new EpochNumber(2),
-            rosterBlob,
-            new[] { token2, token3 }, // token1 removed, token3 added
+            EncryptedEntriesBlob.FromSpan(newRosterBytes),
             publicParams,
             DateTimeOffset.UtcNow);
 
         await newRepo.SaveAsync(updatedLedger);
 
-        // Assert - Reload and verify token synchronization
+        // Assert - Reload and verify the update round-trips
         using var thirdContext = _testDb.CreateNewContext();
         var thirdRepo = new SqliteRelayLedgerRepository(thirdContext);
         var reloaded = await thirdRepo.GetByChannelIdAsync(channelId);
 
         reloaded.Should().NotBeNull();
         reloaded!.CurrentEpoch.Value.Should().Be(2);
-        reloaded.ActiveRoutingTokens.Should().HaveCount(2);
-        reloaded.ActiveRoutingTokens.Should().NotContain(token1);
-        reloaded.ActiveRoutingTokens.Should().Contain(token2);
-        reloaded.ActiveRoutingTokens.Should().Contain(token3);
+        reloaded.EncryptedRosterBlob.Span.ToArray().Should().Equal(newRosterBytes);
     }
 }

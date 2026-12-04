@@ -7,6 +7,7 @@ using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Ingress;
 using Percolator.Application.Groups;
+using Percolator.Application.Groups.Wire;
 using Percolator.Application.Ports;
 using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.Model;
@@ -244,7 +245,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         {
             // Fetch current relay state with the invitee's membership presentation.
             var epochGuess = new EpochNumber(committedSnapshot?.Revision.Value ?? invitation.Revision);
-            var readPresentation = GenerateReadPresentation(invitation.TargetGroupChannelId, epochGuess, masterKey, authMac);
+            var readPresentation = GenerateReadPresentation(invitation.TargetGroupChannelId, epochGuess, masterKey, authMac, ZkProofClass.PendingMember);
             var fetchResult = await _relayClient.FetchGroupStateAsync(
                 invitation.TargetGroupChannelId, relayEndpoint, readPresentation, ct).ConfigureAwait(false);
             if (fetchResult.IsFailure)
@@ -377,7 +378,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         for (var attempt = 0; attempt < MaxEpochConflictRetries && !committed; attempt++)
         {
             var epochGuess = new EpochNumber(invitation.Revision);
-            var readPresentation = GenerateReadPresentation(invitation.TargetGroupChannelId, epochGuess, masterKey, authMac);
+            var readPresentation = GenerateReadPresentation(invitation.TargetGroupChannelId, epochGuess, masterKey, authMac, ZkProofClass.PendingMember);
             var fetchResult = await _relayClient.FetchGroupStateAsync(
                 invitation.TargetGroupChannelId, relayEndpoint, readPresentation, ct).ConfigureAwait(false);
             if (fetchResult.IsFailure)
@@ -883,11 +884,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         ChannelId channelId,
         EpochNumber epoch,
         GroupMasterKey masterKey,
-        AuthCredentialMacBytes authMac)
+        AuthCredentialMacBytes authMac,
+        ZkProofClass proofClass = ZkProofClass.ActiveMember)
     {
         Span<byte> challenge = stackalloc byte[32];
         RelayGroupLedger.ComputeReadChallenge(channelId, epoch, challenge);
-        return _proofEngine.GenerateGroupPresentation(epoch.Value, challenge, masterKey.Span, authMac.Span);
+        return _proofEngine.GenerateGroupPresentation(epoch.Value, challenge, masterKey.Span, authMac.Span, proofClass);
     }
 
     private ZkPresentationBytes GenerateMutationPresentation(
@@ -899,7 +901,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     {
         Span<byte> challenge = stackalloc byte[32];
         RelayGroupLedger.ComputeMutationChallenge(newBlob, kind, challenge);
-        return _proofEngine.GenerateGroupPresentation(baseEpoch.Value, challenge, masterKey.Span, authMac.Span);
+        return _proofEngine.GenerateGroupPresentation(baseEpoch.Value, challenge, masterKey.Span, authMac.Span, kind.RequiredProofClass());
     }
 
     private static IReadOnlyList<ChannelMember> BuildMembersFromRoster(
@@ -914,9 +916,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             // placeholder. The epoch is informational only — authorization depends on IsActive.
             MembershipState? state = entry.MembershipStatus switch
             {
-                "Active" => new MembershipState.Active(EpochNumber.Genesis, timeProvider.UtcNow),
-                "Invited" => new MembershipState.Invited(
-                    entry.InvitedBy.HasValue ? new PublicIdentityId(entry.InvitedBy.Value) : fallbackInviterId,
+                RosterMembershipStatus.Active => new MembershipState.Active(EpochNumber.Genesis, timeProvider.UtcNow),
+                RosterMembershipStatus.Invited => new MembershipState.Invited(
+                    entry.InvitedBy ?? fallbackInviterId,
                     timeProvider.UtcNow),
                 _ => null
             };
@@ -931,17 +933,26 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     }
 
     /// <summary>
-    /// Detects member-removal mutations in a signed group change. The signed change currently
-    /// carries the actions document verbatim; if SIM-009 wraps it in a signature envelope,
-    /// this is the single place to update. Undecodable input is treated as non-removal —
-    /// worst case a stale sender key survives until the next membership change.
+    /// Detects member-removal mutations in a signed group change. The signed change is the
+    /// serialized <c>GroupChange</c> protobuf envelope (actions + relay server signature);
+    /// the mutation kind is read from the embedded actions document. Undecodable input is
+    /// treated as non-removal — worst case a stale sender key survives until the next
+    /// membership change.
     /// </summary>
     private static bool IsRemovalMutation(SignedGroupChangeBytes signedChange)
     {
-        var actionsResult = GroupChangeActionsCodec.Deserialize(
-            GroupChangeActionsBytes.FromSpan(signedChange.Span));
-        return actionsResult.IsSuccess &&
-               actionsResult.Value!.MutationKind == (int)GroupLedgerMutationKind.DeleteMember;
+        try
+        {
+            var change = GroupChange.Parser.ParseFrom(signedChange.Span);
+            var actionsResult = GroupChangeActionsCodec.Deserialize(
+                GroupChangeActionsBytes.FromSpan(change.Actions.Span));
+            return actionsResult.IsSuccess &&
+                   actionsResult.Value!.MutationKind == (int)GroupLedgerMutationKind.DeleteMember;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private async Task DrainDomainEventsAsync(GroupChannel group, CancellationToken ct)

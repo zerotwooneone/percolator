@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package percolator.application.groups;
+
+option csharp_namespace = "Percolator.Application.Groups.Wire";
+
+// ---------------------------------------------------------------------------
+// Group V2 client-side wire contracts (session-flow §7.5).
+// These documents are NEVER visible to the blind relay in plaintext:
+//  - GroupRosterDocument lives exclusively inside the AES-GCM encrypted roster blob.
+//  - GroupChangeActions is opaque relay bookkeeping echoed inside the signed GroupChange.
+//  - GroupChange is the relay-signed mutation receipt fanned out to active members.
+// ---------------------------------------------------------------------------
+
+enum RosterMembershipStatus {
+  ROSTER_MEMBERSHIP_STATUS_UNKNOWN = 0;
+  ROSTER_MEMBERSHIP_STATUS_ACTIVE = 1;
+  ROSTER_MEMBERSHIP_STATUS_INVITED = 2;
+  ROSTER_MEMBERSHIP_STATUS_DECLINED = 3;
+  ROSTER_MEMBERSHIP_STATUS_EXPIRED = 4;
+}
+
+message GroupRosterEntry {
+  bytes member_id = 1;
+  int32 role = 2;
+  RosterMembershipStatus membership_status = 3;
+  bytes invited_by = 4; // empty unless INVITED
+}
+
+message GroupRosterDocument {
+  string title = 1;
+  repeated GroupRosterEntry entries = 2;
+}
+
+message GroupChangeActions {
+  int32 mutation_kind = 1;
+  uint32 base_revision = 2;
+}
+
+message GroupChange {
+  bytes actions = 1;          // serialized GroupChangeActions
+  bytes server_signature = 2; // relay signature binding actions + channel + revision
+}

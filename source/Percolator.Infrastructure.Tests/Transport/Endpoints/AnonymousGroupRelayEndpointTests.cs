@@ -15,6 +15,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
@@ -55,19 +56,90 @@ public sealed class AnonymousGroupRelayEndpointTests
         }
     }
 
-    private sealed class TestZkProofEngine : IZkProofEngine
+    private sealed class TestZkGroupVerifier : IZkGroupVerifier
     {
         public bool ReturnValid { get; set; } = true;
 
-        public bool VerifyGroupPresentation(uint epoch, ZkPresentationBytes presentation, ReadOnlySpan<byte> transcriptChallenge, ZkGroupPublicParams publicParams)
+        public bool VerifyMutationPresentation(
+            EpochNumber epoch,
+            ZkPresentationBytes presentation,
+            ReadOnlySpan<byte> transcriptChallenge,
+            ZkGroupPublicParams publicParams,
+            EncryptedEntriesBlob currentRosterBlob,
+            GroupLedgerMutationKind mutationKind)
         {
             return ReturnValid;
         }
 
-        public ZkPresentationBytes GenerateGroupPresentation(uint epoch, ReadOnlySpan<byte> transcriptChallenge, ReadOnlySpan<byte> groupMasterSecret32, ReadOnlySpan<byte> authCredentialMac)
+        public bool VerifyMemberPresentation(
+            EpochNumber epoch,
+            ZkPresentationBytes presentation,
+            ReadOnlySpan<byte> transcriptChallenge,
+            ZkGroupPublicParams publicParams)
         {
-            return ZkPresentationBytes.FromSpan(new byte[64]);
+            return ReturnValid;
         }
+    }
+
+    private sealed class FakeIdentityKeyStore : ILocalIdentityKeyStore
+    {
+        public Task<EphemeralPrivateKey?> GetIdentityPrivateKeyAsync(Domain.Identities.PublicIdentityId identityId, CancellationToken ct = default)
+        {
+            var keyBytes = new byte[32];
+            keyBytes[0] = 1;
+            return Task.FromResult<EphemeralPrivateKey?>(EphemeralPrivateKey.FromSpan(keyBytes));
+        }
+
+        public Task<IdentityKey?> GetIdentityPublicKeyAsync(Domain.Identities.PublicIdentityId identityId, CancellationToken ct = default)
+        {
+            return Task.FromResult<IdentityKey?>(null);
+        }
+
+        public Task<ProfileKey?> GetProfileKeyAsync(Domain.Identities.PublicIdentityId identityId, CancellationToken ct = default)
+        {
+            return Task.FromResult<ProfileKey?>(null);
+        }
+
+        public Task SaveIdentityKeysAsync(
+            Domain.Identities.PublicIdentityId identityId,
+            EphemeralPrivateKey privateKey,
+            IdentityKey publicKey,
+            ProfileKey profileKey,
+            CancellationToken ct = default)
+        {
+            return Task.CompletedTask;
+        }
+
+        public Task<ProfileKey> RotateProfileKeyAsync(Domain.Identities.PublicIdentityId identityId, CancellationToken ct = default)
+        {
+            throw new NotImplementedException();
+        }
+
+        public Task DeleteIdentityKeysAsync(Domain.Identities.PublicIdentityId identityId, CancellationToken ct = default)
+        {
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class StubCryptoEngine : ICryptoEngine
+    {
+        public byte[] SignEd25519(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> message)
+        {
+            // Deterministic stand-in signature: tests only assert presence/non-emptiness.
+            var signature = new byte[64];
+            System.Security.Cryptography.SHA256.HashData(message, signature.AsSpan(0, 32));
+            return signature;
+        }
+
+        public (ChainKey NextChainKey, MessageKey DerivedMessageKey) StepRatchet(ChainKey currentChainKey) => throw new NotImplementedException();
+        public (ChainKey NextRootKey, ChainKey DerivedChainKey) KdfRk(ChainKey currentRootKey, SharedSecret dhSecret) => throw new NotImplementedException();
+        public SharedSecret ComputeDiffieHellman(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> publicKey) => throw new NotImplementedException();
+        public (EphemeralPrivateKey PrivateKey, DhPublicKey PublicKey) GenerateEphemeralKeyPair() => throw new NotImplementedException();
+        public SharedSecret DeriveX3dhMasterSecret(ReadOnlySpan<byte> dh1, ReadOnlySpan<byte> dh2, ReadOnlySpan<byte> dh3, ReadOnlySpan<byte> dh4 = default) => throw new NotImplementedException();
+        public byte[] EncryptAesGcm(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> associatedData) => throw new NotImplementedException();
+        public byte[] DecryptAesGcm(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> associatedData) => throw new NotImplementedException();
+        public bool VerifyEd25519Signature(IdentityKey publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) => throw new NotImplementedException();
+        public byte[] HkdfSha256(ReadOnlySpan<byte> ikm, ReadOnlySpan<byte> salt, ReadOnlySpan<byte> info, int outputLength) => throw new NotImplementedException();
     }
 
     private sealed class FixedTimeProvider : IDateTimeProvider
@@ -75,73 +147,95 @@ public sealed class AnonymousGroupRelayEndpointTests
         public DateTimeOffset UtcNow { get; } = DateTimeOffset.UtcNow;
     }
 
+    private static AnonymousGroupRelayEndpoint CreateEndpoint(
+        InMemoryLedgerRepo repo,
+        TestZkGroupVerifier verifier,
+        FakeRelayMailboxCapabilityStore mailboxStore,
+        FixedTimeProvider timeProvider)
+    {
+        return new AnonymousGroupRelayEndpoint(
+            repo,
+            verifier,
+            mailboxStore,
+            new FakeIdentityKeyStore(),
+            new StubCryptoEngine(),
+            timeProvider,
+            Domain.Identities.PublicIdentityId.New());
+    }
+
+    private static async Task<RelayGroupLedger> SeedGenesisAsync(
+        InMemoryLedgerRepo repo,
+        ChannelId channelId,
+        EncryptedEntriesBlob genesisBlob,
+        FixedTimeProvider timeProvider)
+    {
+        var ledger = RelayGroupLedger.CreateGenesis(
+            channelId,
+            Domain.Identities.PublicIdentityId.New(),
+            genesisBlob,
+            ZkGroupPublicParams.FromSpan(new byte[32]),
+            timeProvider).Value!;
+        await repo.SaveAsync(ledger);
+        return ledger;
+    }
+
+    private static CommitRosterMutationRequest BuildMutationRequest(
+        ChannelId channelId,
+        uint baseEpoch,
+        byte[] newBlob,
+        GroupMutationAction action = GroupMutationAction.AddPendingMember)
+    {
+        return new CommitRosterMutationRequest
+        {
+            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
+            BaseEpoch = baseEpoch,
+            NewRosterBlob = ByteString.CopyFrom(newBlob),
+            ZkPresentationProof = ByteString.CopyFrom(new byte[64]),
+            MutationAction = action,
+            ChangeActions = ByteString.CopyFrom(new byte[] { 9, 9, 9 })
+        };
+    }
+
     [Test]
     public async Task CommitRosterMutation_ValidProofAdvancesEpoch_StaleEpochReturnsConflict()
     {
         var repo = new InMemoryLedgerRepo();
-        var zkEngine = new TestZkProofEngine();
+        var verifier = new TestZkGroupVerifier();
         var timeProvider = new FixedTimeProvider();
         var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = new AnonymousGroupRelayEndpoint(repo, zkEngine, mailboxStore, timeProvider, Domain.Identities.PublicIdentityId.New());
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
 
         var channelId = ChannelId.New();
-        var relayId = Domain.Identities.PublicIdentityId.New();
-        var genesisBlob = EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 });
-        var publicParams = ZkGroupPublicParams.FromSpan(new byte[32]);
-        var token1 = BlindedRoutingToken.New();
+        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
 
-        var initialTokens = new HashSet<BlindedRoutingToken> { token1 };
-        var genesis = RelayGroupLedger.CreateGenesis(channelId, relayId, genesisBlob, initialTokens, publicParams, timeProvider).Value!;
-        await repo.SaveAsync(genesis);
-
-        // 1. Positive: Valid proof advances epoch from 0 to 1
-        var newToken = BlindedRoutingToken.New();
-        var mutationRequest = new CommitRosterMutationRequest
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            BaseEpoch = 0,
-            NewRosterBlob = ByteString.CopyFrom(new byte[] { 4, 5, 6 }),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64])
-        };
-        mutationRequest.NewRoutingTokens.Add(ByteString.CopyFrom(newToken.ToByteArray()));
-
-        var mutationResponse = await endpoint.CommitRosterMutation(mutationRequest, new TestServerCallContext());
+        // 1. Positive: Valid proof advances epoch from 0 to 1 and returns a server signature
+        var mutationResponse = await endpoint.CommitRosterMutation(
+            BuildMutationRequest(channelId, 0, new byte[] { 4, 5, 6 }),
+            new TestServerCallContext());
         mutationResponse.Committed.Should().BeTrue();
-        mutationResponse.NewEpoch.Should().Be(1);
+        mutationResponse.NewRevision.Should().Be(1);
+        mutationResponse.ServerSignature.IsEmpty.Should().BeFalse("the relay counter-signs every committed change");
+        mutationResponse.ChangeActions.ToByteArray().Should().Equal(new byte[] { 9, 9, 9 });
 
         var updatedLedger = await repo.GetByChannelIdAsync(channelId);
         updatedLedger!.CurrentEpoch.Value.Should().Be(1);
 
         // 2. Negative: Stale BaseEpoch = 0 (current is now 1) -> EPOCH_CONFLICT
-        var staleRequest = new CommitRosterMutationRequest
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            BaseEpoch = 0, // stale!
-            NewRosterBlob = ByteString.CopyFrom(new byte[] { 7, 8, 9 }),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64])
-        };
-        staleRequest.NewRoutingTokens.Add(ByteString.CopyFrom(newToken.ToByteArray()));
-
         Func<Task> actStale = async () =>
-            await endpoint.CommitRosterMutation(staleRequest, new TestServerCallContext());
+            await endpoint.CommitRosterMutation(
+                BuildMutationRequest(channelId, 0, new byte[] { 7, 8, 9 }),
+                new TestServerCallContext());
 
         var staleEx = await actStale.Should().ThrowAsync<RpcException>();
         staleEx.Which.StatusCode.Should().Be(StatusCode.Aborted);
         staleEx.Which.Status.Detail.Should().Be("EPOCH_CONFLICT");
 
         // 3. Negative: Invalid ZK proof -> INVALID_ZK_PROOF
-        zkEngine.ReturnValid = false;
-        var invalidProofRequest = new CommitRosterMutationRequest
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            BaseEpoch = 1, // current epoch
-            NewRosterBlob = ByteString.CopyFrom(new byte[] { 7, 8, 9 }),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64])
-        };
-        invalidProofRequest.NewRoutingTokens.Add(ByteString.CopyFrom(newToken.ToByteArray()));
-
+        verifier.ReturnValid = false;
         Func<Task> actInvalid = async () =>
-            await endpoint.CommitRosterMutation(invalidProofRequest, new TestServerCallContext());
+            await endpoint.CommitRosterMutation(
+                BuildMutationRequest(channelId, 1, new byte[] { 7, 8, 9 }),
+                new TestServerCallContext());
 
         var invalidEx = await actInvalid.Should().ThrowAsync<RpcException>();
         invalidEx.Which.StatusCode.Should().Be(StatusCode.PermissionDenied);
@@ -149,22 +243,35 @@ public sealed class AnonymousGroupRelayEndpointTests
     }
 
     [Test]
+    public async Task CommitRosterMutation_UnspecifiedMutationAction_ThrowsInvalidArgument()
+    {
+        var repo = new InMemoryLedgerRepo();
+        var verifier = new TestZkGroupVerifier();
+        var timeProvider = new FixedTimeProvider();
+        var mailboxStore = new FakeRelayMailboxCapabilityStore();
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
+
+        var channelId = ChannelId.New();
+        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
+
+        var request = BuildMutationRequest(channelId, 0, new byte[] { 4, 5, 6 }, GroupMutationAction.Unspecified);
+        Func<Task> act = async () => await endpoint.CommitRosterMutation(request, new TestServerCallContext());
+
+        var ex = await act.Should().ThrowAsync<RpcException>();
+        ex.Which.StatusCode.Should().Be(StatusCode.InvalidArgument);
+    }
+
+    [Test]
     public async Task DispatchGroupMessage_ValidProof_AcceptsAndRejectsReplay()
     {
         var repo = new InMemoryLedgerRepo();
-        var zkEngine = new TestZkProofEngine();
+        var verifier = new TestZkGroupVerifier();
         var timeProvider = new FixedTimeProvider();
         var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = new AnonymousGroupRelayEndpoint(repo, zkEngine, mailboxStore, timeProvider, Domain.Identities.PublicIdentityId.New());
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
 
         var channelId = ChannelId.New();
-        var relayId = Domain.Identities.PublicIdentityId.New();
-        var genesisBlob = EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 });
-        var publicParams = ZkGroupPublicParams.FromSpan(new byte[32]);
-        var token1 = BlindedRoutingToken.New();
-
-        var genesis = RelayGroupLedger.CreateGenesis(channelId, relayId, genesisBlob, new HashSet<BlindedRoutingToken> { token1 }, publicParams, timeProvider).Value!;
-        await repo.SaveAsync(genesis);
+        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
 
         var dispatchRequest = new DispatchGroupMessageRequest
         {
@@ -191,18 +298,13 @@ public sealed class AnonymousGroupRelayEndpointTests
     public async Task DispatchGroupMessage_InvalidZkProof_ThrowsPermissionDenied()
     {
         var repo = new InMemoryLedgerRepo();
-        var zkEngine = new TestZkProofEngine { ReturnValid = false };
+        var verifier = new TestZkGroupVerifier { ReturnValid = false };
         var timeProvider = new FixedTimeProvider();
         var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = new AnonymousGroupRelayEndpoint(repo, zkEngine, mailboxStore, timeProvider, Domain.Identities.PublicIdentityId.New());
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
 
         var channelId = ChannelId.New();
-        var relayId = Domain.Identities.PublicIdentityId.New();
-        var genesisBlob = EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 });
-        var publicParams = ZkGroupPublicParams.FromSpan(new byte[32]);
-
-        var genesis = RelayGroupLedger.CreateGenesis(channelId, relayId, genesisBlob, new HashSet<BlindedRoutingToken> { BlindedRoutingToken.New() }, publicParams, timeProvider).Value!;
-        await repo.SaveAsync(genesis);
+        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
 
         var dispatchRequest = new DispatchGroupMessageRequest
         {
@@ -223,18 +325,13 @@ public sealed class AnonymousGroupRelayEndpointTests
     public async Task SubscribeGroupStream_BroadcastsDispatchedMessage()
     {
         var repo = new InMemoryLedgerRepo();
-        var zkEngine = new TestZkProofEngine();
+        var verifier = new TestZkGroupVerifier();
         var timeProvider = new FixedTimeProvider();
         var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = new AnonymousGroupRelayEndpoint(repo, zkEngine, mailboxStore, timeProvider, Domain.Identities.PublicIdentityId.New());
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
 
         var channelId = ChannelId.New();
-        var relayId = Domain.Identities.PublicIdentityId.New();
-        var genesisBlob = EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 });
-        var publicParams = ZkGroupPublicParams.FromSpan(new byte[32]);
-
-        var genesis = RelayGroupLedger.CreateGenesis(channelId, relayId, genesisBlob, new HashSet<BlindedRoutingToken> { BlindedRoutingToken.New() }, publicParams, timeProvider).Value!;
-        await repo.SaveAsync(genesis);
+        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
 
         using var cts = new CancellationTokenSource();
         var streamWriter = new TestServerStreamWriter<GroupStreamServerMessage>();
@@ -276,21 +373,16 @@ public sealed class AnonymousGroupRelayEndpointTests
     public async Task DispatchGroupMessage_WithOfflineMember_EnqueuesToMailboxStoreWhileStreamingToOnlineMember()
     {
         var repo = new InMemoryLedgerRepo();
-        var zkEngine = new TestZkProofEngine();
+        var verifier = new TestZkGroupVerifier();
         var timeProvider = new FixedTimeProvider();
         var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = new AnonymousGroupRelayEndpoint(repo, zkEngine, mailboxStore, timeProvider, Domain.Identities.PublicIdentityId.New());
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
 
         var channelId = ChannelId.New();
-        var relayId = Domain.Identities.PublicIdentityId.New();
-        var genesisBlob = EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 });
-        var publicParams = ZkGroupPublicParams.FromSpan(new byte[32]);
+        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
+
         var tokenOnline = BlindedRoutingToken.New();
         var tokenOffline = BlindedRoutingToken.New();
-
-        var initialTokens = new HashSet<BlindedRoutingToken> { tokenOnline, tokenOffline };
-        var genesis = RelayGroupLedger.CreateGenesis(channelId, relayId, genesisBlob, initialTokens, publicParams, timeProvider).Value!;
-        await repo.SaveAsync(genesis);
 
         using var cts = new CancellationTokenSource();
         var streamWriter = new TestServerStreamWriter<GroupStreamServerMessage>();
@@ -306,7 +398,8 @@ public sealed class AnonymousGroupRelayEndpointTests
         // Start subscription for online member
         var subTask = endpoint.SubscribeGroupStream(subRequest, streamWriter, new TestServerCallContext(cts.Token));
 
-        // Dispatch group message
+        // Dispatch group message — the sender supplies transient fan-out targets per
+        // dispatch (session-flow §8.3); the relay persists zero routing tables.
         var payloadBytes = new byte[] { 101, 102, 103 };
         var dispatchRequest = new DispatchGroupMessageRequest
         {
@@ -316,6 +409,8 @@ public sealed class AnonymousGroupRelayEndpointTests
             ZkPresentationProof = ByteString.CopyFrom(new byte[64]),
             SenderKeyIteration = 42
         };
+        dispatchRequest.TargetRoutingTokens.Add(ByteString.CopyFrom(tokenOnline.ToByteArray()));
+        dispatchRequest.TargetRoutingTokens.Add(ByteString.CopyFrom(tokenOffline.ToByteArray()));
 
         var dispatchResponse = await endpoint.DispatchGroupMessage(dispatchRequest, new TestServerCallContext());
         dispatchResponse.Accepted.Should().BeTrue();
@@ -345,20 +440,19 @@ public sealed class AnonymousGroupRelayEndpointTests
     public async Task CreateGroup_ValidRequest_CreatesGenesisAndSavesLedger()
     {
         var repo = new InMemoryLedgerRepo();
-        var zkEngine = new TestZkProofEngine();
+        var verifier = new TestZkGroupVerifier();
         var timeProvider = new FixedTimeProvider();
         var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = new AnonymousGroupRelayEndpoint(repo, zkEngine, mailboxStore, timeProvider, Domain.Identities.PublicIdentityId.New());
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
 
         var channelId = ChannelId.New();
-        var token1 = BlindedRoutingToken.New();
         var request = new CreateGroupRequest
         {
             ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
             EncryptedGenesisBlob = ByteString.CopyFrom(new byte[128]),
-            ZkPublicParams = ByteString.CopyFrom(new byte[64])
+            ZkPublicParams = ByteString.CopyFrom(new byte[64]),
+            ZkPresentationProof = ByteString.CopyFrom(new byte[64])
         };
-        request.InitialRoutingTokens.Add(ByteString.CopyFrom(token1.ToByteArray()));
 
         var response = await endpoint.CreateGroup(request, new TestServerCallContext());
         response.Created.Should().BeTrue();
@@ -368,17 +462,16 @@ public sealed class AnonymousGroupRelayEndpointTests
         saved.Should().NotBeNull();
         saved!.ChannelId.Should().Be(channelId);
         saved.CurrentEpoch.Value.Should().Be(0);
-        saved.ActiveRoutingTokens.Should().Contain(token1);
     }
 
     [Test]
     public async Task CreateGroup_InvalidParams_ThrowsInvalidArgument()
     {
         var repo = new InMemoryLedgerRepo();
-        var zkEngine = new TestZkProofEngine();
+        var verifier = new TestZkGroupVerifier();
         var timeProvider = new FixedTimeProvider();
         var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = new AnonymousGroupRelayEndpoint(repo, zkEngine, mailboxStore, timeProvider, Domain.Identities.PublicIdentityId.New());
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
 
         var invalidIdReq = new CreateGroupRequest
         {
@@ -406,35 +499,19 @@ public sealed class AnonymousGroupRelayEndpointTests
         };
         var act3 = async () => await endpoint.CreateGroup(shortParamsReq, new TestServerCallContext());
         await act3.Should().ThrowAsync<RpcException>().Where(e => e.StatusCode == StatusCode.InvalidArgument);
-
-        var badTokenReq = new CreateGroupRequest
-        {
-            ConversationId = ByteString.CopyFrom(ChannelId.New().ToByteArray()),
-            EncryptedGenesisBlob = ByteString.CopyFrom(new byte[128]),
-            ZkPublicParams = ByteString.CopyFrom(new byte[64])
-        };
-        badTokenReq.InitialRoutingTokens.Add(ByteString.CopyFrom(new byte[10])); // Invalid 10-byte token
-        var act4 = async () => await endpoint.CreateGroup(badTokenReq, new TestServerCallContext());
-        await act4.Should().ThrowAsync<RpcException>().Where(e => e.StatusCode == StatusCode.InvalidArgument);
     }
 
     [Test]
     public async Task FetchGroupState_ValidZkProof_ReturnsState()
     {
         var repo = new InMemoryLedgerRepo();
-        var zkEngine = new TestZkProofEngine();
+        var verifier = new TestZkGroupVerifier();
         var timeProvider = new FixedTimeProvider();
         var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = new AnonymousGroupRelayEndpoint(repo, zkEngine, mailboxStore, timeProvider, Domain.Identities.PublicIdentityId.New());
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
 
         var channelId = ChannelId.New();
-        var relayId = Domain.Identities.PublicIdentityId.New();
-        var genesisBlob = EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 });
-        var publicParams = ZkGroupPublicParams.FromSpan(new byte[32]);
-        var token = BlindedRoutingToken.New();
-
-        var genesis = RelayGroupLedger.CreateGenesis(channelId, relayId, genesisBlob, new HashSet<BlindedRoutingToken> { token }, publicParams, timeProvider).Value!;
-        await repo.SaveAsync(genesis);
+        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
 
         var request = new FetchGroupStateRequest
         {
@@ -445,24 +522,20 @@ public sealed class AnonymousGroupRelayEndpointTests
         var response = await endpoint.FetchGroupState(request, new TestServerCallContext());
         response.CurrentEpoch.Should().Be(0);
         response.EncryptedRosterBlob.ToByteArray().Should().Equal(new byte[] { 1, 2, 3 });
+        response.ZkPublicParams.Length.Should().Be(32);
     }
 
     [Test]
     public async Task FetchGroupState_InvalidZkProof_ThrowsPermissionDenied()
     {
         var repo = new InMemoryLedgerRepo();
-        var zkEngine = new TestZkProofEngine { ReturnValid = false };
+        var verifier = new TestZkGroupVerifier { ReturnValid = false };
         var timeProvider = new FixedTimeProvider();
         var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = new AnonymousGroupRelayEndpoint(repo, zkEngine, mailboxStore, timeProvider, Domain.Identities.PublicIdentityId.New());
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
 
         var channelId = ChannelId.New();
-        var relayId = Domain.Identities.PublicIdentityId.New();
-        var genesisBlob = EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 });
-        var publicParams = ZkGroupPublicParams.FromSpan(new byte[32]);
-
-        var genesis = RelayGroupLedger.CreateGenesis(channelId, relayId, genesisBlob, new HashSet<BlindedRoutingToken> { BlindedRoutingToken.New() }, publicParams, timeProvider).Value!;
-        await repo.SaveAsync(genesis);
+        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
 
         var shortProofReq = new FetchGroupStateRequest
         {
@@ -485,15 +558,13 @@ public sealed class AnonymousGroupRelayEndpointTests
     public async Task SubscribeGroupStream_InvalidZkProof_ThrowsPermissionDenied()
     {
         var repo = new InMemoryLedgerRepo();
-        var zkEngine = new TestZkProofEngine { ReturnValid = false };
+        var verifier = new TestZkGroupVerifier { ReturnValid = false };
         var timeProvider = new FixedTimeProvider();
         var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = new AnonymousGroupRelayEndpoint(repo, zkEngine, mailboxStore, timeProvider, Domain.Identities.PublicIdentityId.New());
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
 
         var channelId = ChannelId.New();
-        var relayId = Domain.Identities.PublicIdentityId.New();
-        var genesis = RelayGroupLedger.CreateGenesis(channelId, relayId, EncryptedEntriesBlob.FromSpan(new byte[] { 1 }), new HashSet<BlindedRoutingToken> { BlindedRoutingToken.New() }, ZkGroupPublicParams.FromSpan(new byte[32]), timeProvider).Value!;
-        await repo.SaveAsync(genesis);
+        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1 }), timeProvider);
 
         var streamWriter = new TestServerStreamWriter<GroupStreamServerMessage>();
 

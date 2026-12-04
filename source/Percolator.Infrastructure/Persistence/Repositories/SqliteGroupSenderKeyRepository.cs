@@ -120,4 +120,29 @@ public sealed class SqliteGroupSenderKeyRepository : IGroupSenderKeyRepository
             throw;
         }
     }
+
+    public async Task DeleteSenderKeyRatchetAsync(
+        ChannelId channelId,
+        Domain.Identities.PublicIdentityId authorId,
+        DeviceId authorDeviceId,
+        CancellationToken ct = default)
+    {
+        var channelGuid = channelId.Value;
+        var authorGuid = authorId.Value;
+
+        var entities = await _dbContext.VaultGroupSenderKeys
+            .Where(
+                s => s.ChannelId == channelGuid &&
+                     s.AuthorIdentityId == authorGuid &&
+                     s.AuthorDeviceId == authorDeviceId.Value)
+            .ToListAsync(ct);
+
+        if (entities.Count == 0)
+        {
+            return;
+        }
+
+        _dbContext.VaultGroupSenderKeys.RemoveRange(entities);
+        await _dbContext.SaveChangesAsync(ct);
+    }
 }

@@ -68,14 +68,16 @@ public sealed class GroupSessionScenarioTests
                 ledger.CurrentEpoch.Value,
                 challengeHash,
                 credentials.MasterKey.Span,
-                credentials.AuthCredentialMac.Span);
+                credentials.AuthCredentialMac.Span,
+                ZkProofClass.ActiveMember);
 
             // Relay verifies membership before dispatching
             var dispatchResult = ledger.VerifyDispatch(zkProof, wirePayload, _zkProofEngine);
             dispatchResult.IsSuccess.Should().BeTrue("Valid ZK presentation proof must authorize relay dispatch.");
 
-            // Forgery check: Attacker with tampered proof is rejected
-            var forgedProof = ZkPresentationBytes.FromBytesOwned(new byte[68]);
+            // Forgery check: Attacker with tampered proof is rejected (zero master key
+            // material inside the 69-byte scenario format fails verification)
+            var forgedProof = ZkPresentationBytes.FromBytesOwned(new byte[69]);
             var forgedDispatch = ledger.VerifyDispatch(forgedProof, wirePayload, _zkProofEngine);
             forgedDispatch.IsFailure.Should().BeTrue();
             forgedDispatch.Error.Code.Should().Be("INVALID_ZK_PROOF");

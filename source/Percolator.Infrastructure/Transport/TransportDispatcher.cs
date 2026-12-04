@@ -11,6 +11,7 @@ using Grpc.Core;
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
+using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Model;
@@ -95,6 +96,8 @@ public sealed class TransportDispatcher : ITransportDispatcher
     private readonly IRelayDirectory _relayDirectory;
     private readonly IPeerContactRepository _contactRepository;
     private readonly ILocalIdentityKeyStore _identityKeyStore;
+    private readonly IChannelRepository _channelRepository;
+    private readonly IDateTimeProvider _timeProvider;
 
     public TransportDispatcher(
         ITransportClientInvoker invoker,
@@ -104,7 +107,9 @@ public sealed class TransportDispatcher : ITransportDispatcher
         IChannelRelayResolver channelRelayResolver,
         IRelayDirectory relayDirectory,
         IPeerContactRepository contactRepository,
-        ILocalIdentityKeyStore identityKeyStore)
+        ILocalIdentityKeyStore identityKeyStore,
+        IChannelRepository channelRepository,
+        IDateTimeProvider timeProvider)
     {
         _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
         _zkProofEngine = zkProofEngine ?? throw new ArgumentNullException(nameof(zkProofEngine));
@@ -114,6 +119,8 @@ public sealed class TransportDispatcher : ITransportDispatcher
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _contactRepository = contactRepository ?? throw new ArgumentNullException(nameof(contactRepository));
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
+        _channelRepository = channelRepository ?? throw new ArgumentNullException(nameof(channelRepository));
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
 
     public static WireFrameKind DetermineWireFrameKind(ReadOnlyMemory<byte> payload, DeliveryRouteType routeType)
@@ -378,7 +385,8 @@ public sealed class TransportDispatcher : ITransportDispatcher
                         epoch,
                         challengeHash,
                         masterKeyBytes ?? ReadOnlySpan<byte>.Empty,
-                        authMacBytes ?? ReadOnlySpan<byte>.Empty);
+                        authMacBytes ?? ReadOnlySpan<byte>.Empty,
+                        ZkProofClass.ActiveMember);
                     zkProof = proofBytes.Span.ToArray();
 
                     if (masterKeyBytes != null)
@@ -386,6 +394,9 @@ public sealed class TransportDispatcher : ITransportDispatcher
                         CryptographicOperations.ZeroMemory(masterKeyBytes);
                     }
 
+                    // Transient fan-out (session-flow §8.3): resolve routing tokens for the
+                    // CURRENT active membership at drain time. Invited/declined/expired members
+                    // never receive dispatches. The persisted outbox carried zero tokens.
                     var groupRequest = new DispatchGroupMessageRequest
                     {
                         ConversationId = ByteString.CopyFrom(job.ChannelId.ToByteArray()),
@@ -395,6 +406,30 @@ public sealed class TransportDispatcher : ITransportDispatcher
                         Ciphertext = ByteString.CopyFrom(framedPayload.Span),
                         AuthorSignature = ByteString.Empty
                     };
+
+                    var fanOutChannel = await _channelRepository.GetGroupByIdAsync(job.ChannelId, ct).ConfigureAwait(false);
+                    var fanOutRelayEndpoint = fanOutChannel?.RelayEndpoint ?? route.RelayEndpoint;
+                    if (fanOutChannel != null && fanOutRelayEndpoint != null)
+                    {
+                        foreach (var member in fanOutChannel.ActiveMembers)
+                        {
+                            if (member.Id == job.OwnerIdentityId)
+                            {
+                                continue;
+                            }
+
+                            var memberRoute = await _mailboxRoutingRepository.GetRouteForExchangeAsync(
+                                member.Id,
+                                fanOutRelayEndpoint,
+                                _timeProvider.UtcNow,
+                                ct).ConfigureAwait(false);
+
+                            if (memberRoute != null)
+                            {
+                                groupRequest.TargetRoutingTokens.Add(ByteString.CopyFrom(memberRoute.RoutingToken.ToByteArray()));
+                            }
+                        }
+                    }
 
                     var groupResponse = await _invoker.DispatchGroupMessageAsync(relayUri, groupRequest, ct).ConfigureAwait(false);
                     if (!groupResponse.Accepted)

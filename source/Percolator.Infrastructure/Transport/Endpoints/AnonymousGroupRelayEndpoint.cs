@@ -1,24 +1,34 @@
 namespace Percolator.Infrastructure.Transport.Endpoints;
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Linq;
+using System.Security.Cryptography;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
+using Percolator.Application.Groups.Wire;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
 
+/// <summary>
+/// Blind relay endpoint for Signal Groups V2. The relay persists only the opaque encrypted
+/// roster blob, the current revision, and the group public params — zero roster contents,
+/// zero routing tables. Roster mutations are authorized through <see cref="IZkGroupVerifier"/>
+/// proof classes; message fan-out targets are supplied transiently by the sender per dispatch
+/// and discarded immediately after mailbox enqueue (session-flow §6.1, §8.3).
+/// </summary>
 public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.AnonymousGroupRelayServiceBase
 {
     private sealed record GroupSubscriber(
@@ -27,24 +37,30 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         ChannelWriter<GroupStreamServerMessage> Writer);
 
     private readonly IRelayLedgerRepository _ledgerRepository;
-    private readonly IZkProofEngine _zkProofEngine;
+    private readonly IZkGroupVerifier _zkGroupVerifier;
     private readonly IRelayMailboxCapabilityStore _mailboxStore;
+    private readonly ILocalIdentityKeyStore _identityKeyStore;
+    private readonly ICryptoEngine _cryptoEngine;
     private readonly IDateTimeProvider _timeProvider;
     private readonly Domain.Identities.PublicIdentityId _relayIdentityId;
     private readonly ConcurrentDictionary<ChannelId, ConcurrentDictionary<Guid, GroupSubscriber>> _subscribers = new();
 
     public AnonymousGroupRelayEndpoint(
         IRelayLedgerRepository ledgerRepository,
-        IZkProofEngine zkProofEngine,
+        IZkGroupVerifier zkGroupVerifier,
         IRelayMailboxCapabilityStore mailboxStore,
+        ILocalIdentityKeyStore identityKeyStore,
+        ICryptoEngine cryptoEngine,
         IDateTimeProvider timeProvider,
-        Domain.Identities.PublicIdentityId relayIdentityId)
+        Domain.Identities.PublicIdentityId? relayIdentityId = null)
     {
         _ledgerRepository = ledgerRepository ?? throw new ArgumentNullException(nameof(ledgerRepository));
-        _zkProofEngine = zkProofEngine ?? throw new ArgumentNullException(nameof(zkProofEngine));
+        _zkGroupVerifier = zkGroupVerifier ?? throw new ArgumentNullException(nameof(zkGroupVerifier));
         _mailboxStore = mailboxStore ?? throw new ArgumentNullException(nameof(mailboxStore));
+        _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
+        _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-        _relayIdentityId = relayIdentityId;
+        _relayIdentityId = relayIdentityId ?? Domain.Identities.PublicIdentityId.New();
     }
 
     private static ChannelId ParseConversationId(ByteString conversationId)
@@ -71,29 +87,15 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
 
         var channelId = ParseConversationId(request.ConversationId);
         var genesisBlob = EncryptedEntriesBlob.FromSpan(request.EncryptedGenesisBlob.Span);
-
-        var tokens = new HashSet<BlindedRoutingToken>();
-        foreach (var tok in request.InitialRoutingTokens)
-        {
-            if (tok.Length != 16)
-            {
-                throw new RpcException(new Status(StatusCode.InvalidArgument, "All initial routing tokens must be exactly 16 bytes."));
-            }
-            tokens.Add(BlindedRoutingToken.FromBytes(tok.Span));
-        }
-
-        if (tokens.Count == 0)
-        {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, "Group genesis must contain at least one valid routing token."));
-        }
-
         var publicParams = ZkGroupPublicParams.FromSpan(request.ZkPublicParams.Span);
 
+        // Genesis carries no verifiable membership proof — there is no roster yet to
+        // verify against. The creator's admin standing is established by the roster
+        // content itself, which only members can decrypt.
         var createResult = RelayGroupLedger.CreateGenesis(
             channelId,
             _relayIdentityId,
             genesisBlob,
-            tokens,
             publicParams,
             _timeProvider);
 
@@ -132,7 +134,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
 
         var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
-        var verifyResult = ledger.VerifyReadPresentation(proof, _zkProofEngine);
+        var verifyResult = ledger.VerifyReadPresentation(proof, _zkGroupVerifier);
         if (verifyResult.IsFailure)
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, "INVALID_ZK_PROOF"));
@@ -141,7 +143,8 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         return new FetchGroupStateResponse
         {
             CurrentEpoch = ledger.CurrentEpoch.Value,
-            EncryptedRosterBlob = ByteString.CopyFrom(ledger.EncryptedRosterBlob.Span)
+            EncryptedRosterBlob = ByteString.CopyFrom(ledger.EncryptedRosterBlob.Span),
+            ZkPublicParams = ByteString.CopyFrom(ledger.PublicParams.Span)
         };
     }
 
@@ -152,6 +155,17 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Conversation ID must be 16 bytes."));
         }
 
+        var mutationKind = MapMutationAction(request.MutationAction);
+        if (mutationKind == null)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Unknown or unspecified mutation action."));
+        }
+
+        if (request.NewRosterBlob.IsEmpty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "New roster blob cannot be empty."));
+        }
+
         var channelId = ParseConversationId(request.ConversationId);
         var ledger = await _ledgerRepository.GetByChannelIdAsync(channelId, context.CancellationToken);
         if (ledger == null)
@@ -159,20 +173,13 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             throw new RpcException(new Status(StatusCode.NotFound, "Group not found."));
         }
 
-        var newTokens = new HashSet<BlindedRoutingToken>();
-        foreach (var tok in request.NewRoutingTokens)
-        {
-            if (tok.Length == 16)
-            {
-                newTokens.Add(BlindedRoutingToken.FromBytes(tok.Span));
-            }
-        }
-
         var newBlob = EncryptedEntriesBlob.FromSpan(request.NewRosterBlob.Span);
         var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
         var baseEpoch = new EpochNumber(request.BaseEpoch);
 
-        var result = ledger.CommitMutation(baseEpoch, newBlob, newTokens, proof, _zkProofEngine, _timeProvider);
+        // The revision check (baseEpoch == CurrentEpoch) and the mutation commit happen
+        // atomically inside the ledger aggregate before persistence.
+        var result = ledger.CommitMutation(baseEpoch, mutationKind.Value, newBlob, proof, _zkGroupVerifier, _timeProvider);
         if (result.IsFailure)
         {
             if (result.Error!.Code == "EPOCH_CONFLICT")
@@ -197,10 +204,17 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             }
         });
 
+        // Counter-sign the committed change with the relay identity key, binding
+        // channelId || new_revision || change_actions (session-flow §7.5).
+        var changeActions = request.ChangeActions.ToByteArray();
+        var serverSignature = await SignGroupChangeAsync(channelId, ledger.CurrentEpoch, changeActions, context.CancellationToken);
+
         return new CommitRosterMutationResponse
         {
             Committed = true,
-            NewEpoch = ledger.CurrentEpoch.Value
+            NewRevision = ledger.CurrentEpoch.Value,
+            ChangeActions = ByteString.CopyFrom(changeActions),
+            ServerSignature = ByteString.CopyFrom(serverSignature)
         };
     }
 
@@ -224,7 +238,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
 
         var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
-        var verifyResult = ledger.VerifyDispatch(proof, request.Ciphertext.Span, _zkProofEngine);
+        var verifyResult = ledger.VerifyDispatch(proof, request.Ciphertext.Span, _zkGroupVerifier);
         if (verifyResult.IsFailure)
         {
             if (verifyResult.Error!.Code == "DISPATCH_REPLAY_DETECTED")
@@ -234,10 +248,6 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             if (verifyResult.Error.Code == "INVALID_ZK_PROOF")
             {
                 throw new RpcException(new Status(StatusCode.PermissionDenied, verifyResult.Error.Description));
-            }
-            if (verifyResult.Error.Code == "EMPTY_CIPHERTEXT")
-            {
-                throw new RpcException(new Status(StatusCode.InvalidArgument, verifyResult.Error.Description));
             }
             throw new RpcException(new Status(StatusCode.InvalidArgument, verifyResult.Error.Description));
         }
@@ -268,29 +278,36 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             }
         }
 
-        // Group Outbox / Mailbox fan-out for offline members or members without active streams
-        if (ledger.ActiveRoutingTokens.Count > 0)
+        // Transient fan-out: targets are supplied by the sender per dispatch, enqueued into
+        // each target mailbox, and discarded. Nothing is persisted on the ledger — the blind
+        // relay holds zero routing tables (session-flow §8.3, §9.3).
+        foreach (var tokenBytes in request.TargetRoutingTokens)
         {
-            foreach (var token in ledger.ActiveRoutingTokens)
+            if (tokenBytes.Length != 16)
             {
-                if (!activeTokensWithStreams.Contains(token))
-                {
-                    var sealedEnvelope = new SealedEnvelopeProto
-                    {
-                        RecipientRoutingToken = ByteString.CopyFrom(token.ToByteArray()),
-                        DeliveryToken = ByteString.Empty,
-                        EncryptedPackage = request.Ciphertext,
-                        ExpiresAtUtc = Timestamp.FromDateTimeOffset(_timeProvider.UtcNow.AddDays(7))
-                    };
-
-                    var queued = new RelayQueuedEnvelopeRecord(
-                        MailboxQueueId.Parse(Guid.NewGuid().ToString("N")),
-                        sealedEnvelope.ToByteArray(),
-                        _timeProvider.UtcNow);
-
-                    await _mailboxStore.EnqueueEnvelopeAsync(token, queued, context.CancellationToken);
-                }
+                continue;
             }
+
+            var token = BlindedRoutingToken.FromBytes(tokenBytes.Span);
+            if (activeTokensWithStreams.Contains(token))
+            {
+                continue;
+            }
+
+            var sealedEnvelope = new SealedEnvelopeProto
+            {
+                RecipientRoutingToken = ByteString.CopyFrom(token.ToByteArray()),
+                DeliveryToken = ByteString.Empty,
+                EncryptedPackage = request.Ciphertext,
+                ExpiresAtUtc = Timestamp.FromDateTimeOffset(_timeProvider.UtcNow.AddDays(7))
+            };
+
+            var queued = new RelayQueuedEnvelopeRecord(
+                MailboxQueueId.Parse(Guid.NewGuid().ToString("N")),
+                sealedEnvelope.ToByteArray(),
+                _timeProvider.UtcNow);
+
+            await _mailboxStore.EnqueueEnvelopeAsync(token, queued, context.CancellationToken);
         }
 
         return new DispatchGroupMessageResponse { Accepted = true };
@@ -319,7 +336,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
 
         var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
-        var verifyResult = ledger.VerifyReadPresentation(proof, _zkProofEngine);
+        var verifyResult = ledger.VerifyReadPresentation(proof, _zkGroupVerifier);
         if (verifyResult.IsFailure)
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, "INVALID_ZK_PROOF"));
@@ -360,6 +377,47 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
     }
 
+    private static GroupLedgerMutationKind? MapMutationAction(GroupMutationAction action)
+    {
+        return action switch
+        {
+            GroupMutationAction.AddPendingMember => GroupLedgerMutationKind.AddPending,
+            GroupMutationAction.PromotePendingMember => GroupLedgerMutationKind.PromotePending,
+            GroupMutationAction.DeletePendingMember => GroupLedgerMutationKind.DeletePending,
+            GroupMutationAction.DeleteMember => GroupLedgerMutationKind.DeleteMember,
+            GroupMutationAction.ModifyTitle => GroupLedgerMutationKind.ModifyTitle,
+            _ => null
+        };
+    }
+
+    private async Task<byte[]> SignGroupChangeAsync(
+        ChannelId channelId,
+        EpochNumber newRevision,
+        byte[] changeActions,
+        CancellationToken cancellationToken)
+    {
+        var privateKey = await _identityKeyStore.GetIdentityPrivateKeyAsync(_relayIdentityId, cancellationToken);
+        if (privateKey == null)
+        {
+            throw new RpcException(new Status(StatusCode.Internal, "Relay identity signing key is unavailable."));
+        }
+
+        try
+        {
+            // Signable payload: channelId(16) || new_revision(4, little-endian) || change_actions
+            var payload = new byte[20 + changeActions.Length];
+            channelId.TryWriteBytes(payload.AsSpan(0, 16));
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(16, 4), newRevision.Value);
+            changeActions.CopyTo(payload.AsSpan(20));
+
+            return _cryptoEngine.SignEd25519(privateKey.Span, payload);
+        }
+        finally
+        {
+            privateKey.Zeroize();
+        }
+    }
+
     private void BroadcastMessage(ChannelId channelId, GroupStreamServerMessage message)
     {
         if (_subscribers.TryGetValue(channelId, out var subs))
@@ -369,10 +427,5 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
                 sub.Writer.TryWrite(message);
             }
         }
-    }
-
-    private sealed class DefaultDateTimeProvider : IDateTimeProvider
-    {
-        public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
     }
 }

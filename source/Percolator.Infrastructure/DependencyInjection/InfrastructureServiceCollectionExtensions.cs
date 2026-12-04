@@ -149,7 +149,11 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<CryptographyOptions>();
         services.AddSingleton<ICryptoEngine, SignalCryptoEngine>();
-        services.AddSingleton<IZkProofEngine, ZkgroupCryptographyService>();
+        // One crypto service instance backs both the client-side prover port and the
+        // relay-side verifier port so presentation generation/verification stay aligned.
+        services.AddSingleton<ZkgroupCryptographyService>();
+        services.AddSingleton<IZkProofEngine>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
+        services.AddSingleton<IZkGroupVerifier>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
         services.AddSingleton<ISessionWirePacker, ProtobufSessionWirePacker>();
         services.AddSingleton<IPayloadSerializer, ProtobufPayloadSerializer>();
         services.AddSingleton<IProfileMetadataSerializer, ProtobufProfileSerializer>();
@@ -201,6 +205,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IGroupSenderKeyRepository, SqliteGroupSenderKeyRepository>();
         services.AddScoped<IGroupReceiverSessionRepository, SqliteGroupReceiverSessionRepository>();
         services.AddScoped<IGroupCredentialsRepository, SqliteGroupCredentialsRepository>();
+        services.AddScoped<ISenderKeyDistributionRepository, SqliteSenderKeyDistributionRepository>();
         services.AddScoped<IPendingHandshakeRepository, SqlitePendingHandshakeRepository>();
         // Mailbox persist-then-ack spool (DRAIN-05) — ambient scoped context like the
         // other handler-only repositories; resolved inside drain scopes.
@@ -259,6 +264,7 @@ public static class InfrastructureServiceCollectionExtensions
         // ISealedEnvelopeUnwrapper/IInboundIngressPipeline (CTX-02 lifetime audit).
         services.AddSingleton<IRelayMailboxProvisioner, GrpcRelayMailboxProvisioner>();
         services.AddSingleton<IRelayMailboxClient, GrpcRelayMailboxClient>();
+        services.AddSingleton<IAnonymousGroupRelayClient, GrpcAnonymousGroupRelayClient>();
 
         // Transport & ingress scoped services
         services.AddSingleton<IngressFilterOptions>();
@@ -315,6 +321,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IHostedService>(sp => sp.GetRequiredService<UdpStunResponderService>());
         services.AddScoped<ExchangeSwarmTrackerEndpoint>();
         services.AddScoped<ExchangeTransferPipeEndpoint>();
+        services.AddScoped<AnonymousGroupRelayEndpoint>();
 
         // Mailbox/group stream workers
         services.AddSingleton<DrainSchedulerOptions>();
@@ -375,6 +382,9 @@ public static class InfrastructureServiceCollectionExtensions
             sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetRequiredService<TimeProvider>()));
         services.AddHostedService(sp => new AbandonedInvitePruner(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<TimeProvider>()));
+        services.AddHostedService(sp => new GroupInvitationExpiryWorker(
             sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetRequiredService<TimeProvider>()));
 

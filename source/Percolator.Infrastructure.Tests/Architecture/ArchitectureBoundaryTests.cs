@@ -158,13 +158,13 @@ public sealed class ArchitectureBoundaryTests
         actEmptyMembers.Should().Throw<ArgumentException>();
 
         // Members without Admin throws
-        var nonAdminMember = new ChannelMember(creatorId, ChannelRole.Member, now);
+        var nonAdminMember = new ChannelMember(creatorId, ChannelRole.Member, new MembershipState.Active(EpochNumber.Genesis, now));
         Action actNoAdmin = () => GroupChannel.Rehydrate(channelId, "Test Group", EpochNumber.Genesis, now, now, new[] { nonAdminMember });
         actNoAdmin.Should().Throw<ArgumentException>();
 
         // Duplicate member throws
-        var admin1 = new ChannelMember(creatorId, ChannelRole.Admin, now);
-        var admin2 = new ChannelMember(creatorId, ChannelRole.Admin, now);
+        var admin1 = new ChannelMember(creatorId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, now));
+        var admin2 = new ChannelMember(creatorId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, now));
         Action actDupMember = () => GroupChannel.Rehydrate(channelId, "Test Group", EpochNumber.Genesis, now, now, new[] { admin1, admin2 });
         actDupMember.Should().Throw<ArgumentException>();
     }

@@ -41,7 +41,7 @@ public class PercolatorDbContext : DbContext
     public DbSet<LocalRelayAssociationEntity> LocalRelayAssociations => Set<LocalRelayAssociationEntity>();
     public DbSet<RelayProfileSlotEntity> RelayProfileSlots => Set<RelayProfileSlotEntity>();
     public DbSet<RelayLedgerEpochEntity> RelayLedgerEpochs => Set<RelayLedgerEpochEntity>();
-    public DbSet<RelayLedgerRoutingTokenEntity> RelayLedgerRoutingTokens => Set<RelayLedgerRoutingTokenEntity>();
+    public DbSet<VaultSenderKeyDistributionEntity> VaultSenderKeyDistributions => Set<VaultSenderKeyDistributionEntity>();
     public DbSet<PeerProfileEntity> PeerProfiles => Set<PeerProfileEntity>();
     public DbSet<PeerProfileSnapshotEntity> PeerProfileSnapshots => Set<PeerProfileSnapshotEntity>();
     public DbSet<PeerMailboxRoutingEntity> PeerMailboxRouting => Set<PeerMailboxRoutingEntity>();
@@ -327,15 +327,13 @@ public class PercolatorDbContext : DbContext
             entity.HasIndex(e => e.RelayIdentityId)
                 .HasDatabaseName("ix_relay_ledger_relay");
         });
-        // 22. Relay Ledger Routing Tokens
-        modelBuilder.Entity<RelayLedgerRoutingTokenEntity>(entity =>
+        // 22. Vault Sender Key Distributions (SenderKeySharedWith — session-flow §9.2)
+        modelBuilder.Entity<VaultSenderKeyDistributionEntity>(entity =>
         {
-            entity.ToTable("relay_ledger_routing_tokens");
-            entity.HasKey(e => new { e.ChannelId, e.RoutingToken });
-            entity.HasOne<RelayLedgerEpochEntity>()
-                .WithMany()
-                .HasForeignKey(e => e.ChannelId)
-                .OnDelete(DeleteBehavior.Cascade);
+            entity.ToTable("vault_sender_key_distributions");
+            entity.HasKey(e => new { e.ChannelId, e.RecipientIdentityId, e.RecipientDeviceId });
+            entity.HasIndex(e => new { e.ChannelId, e.ChainId })
+                .HasDatabaseName("ix_vault_sender_key_dist_channel_chain");
         });
         // 23. Peer Profiles
         modelBuilder.Entity<PeerProfileEntity>(entity =>
@@ -433,6 +431,8 @@ public class PercolatorDbContext : DbContext
             entity.Property(e => e.InviterId).HasColumnType("BLOB");
             entity.Property(e => e.GroupName).IsRequired();
             entity.Property(e => e.InitialMembersBytes).HasColumnType("BLOB");
+            entity.Property(e => e.GroupMasterKey).HasColumnType("BLOB");
+            entity.Property(e => e.GroupPublicParams).HasColumnType("BLOB");
         });
         // 31. Chat Unknown Group Messages
         modelBuilder.Entity<ChatUnknownGroupMessageEntity>(entity =>

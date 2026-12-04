@@ -83,6 +83,9 @@ public sealed class ChatGroupInvitationEntity
     public int Status { get; set; }
     public ulong? RespondedAtUnixMs { get; set; }
     public byte[]? InitialMembersBytes { get; set; }
+    public byte[]? GroupMasterKey { get; set; }
+    public byte[]? GroupPublicParams { get; set; }
+    public uint Revision { get; set; }
 }
 
 public sealed class ChatUnknownGroupMessageEntity

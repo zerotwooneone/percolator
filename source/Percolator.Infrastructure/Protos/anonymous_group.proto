@@ -4,6 +4,13 @@ package percolator.infrastructure;
 
 option csharp_namespace = "Percolator.Infrastructure.Protos";
 
+// ---------------------------------------------------------------------------
+// Blind relay group service (session-flow §6/§7).
+// The relay stores only the opaque encrypted roster blob, the current revision,
+// and the group public params. Zero plaintext member identities, zero routing
+// tables, zero roster contents ever appear on this service.
+// ---------------------------------------------------------------------------
+
 message GroupStreamClientMessage {
   bytes conversation_id = 1;
   uint32 current_epoch = 2;
@@ -38,23 +45,40 @@ message DispatchGroupMessageRequest {
   uint32 sender_key_iteration = 4;
   bytes ciphertext = 5;
   bytes author_signature = 6;
+  // Transient fan-out targets supplied by the sender per dispatch (session-flow §8.3).
+  // Enqueued into each target mailbox and immediately discarded — never persisted.
+  repeated bytes target_routing_tokens = 7;
 }
 
 message DispatchGroupMessageResponse {
   bool accepted = 1;
 }
 
+enum GroupMutationAction {
+  GROUP_MUTATION_ACTION_UNSPECIFIED = 0;
+  GROUP_MUTATION_ACTION_ADD_PENDING_MEMBER = 1;
+  GROUP_MUTATION_ACTION_PROMOTE_PENDING_MEMBER = 2;
+  GROUP_MUTATION_ACTION_DELETE_PENDING_MEMBER = 3;
+  GROUP_MUTATION_ACTION_DELETE_MEMBER = 4;
+  GROUP_MUTATION_ACTION_MODIFY_TITLE = 5;
+}
+
 message CommitRosterMutationRequest {
   bytes conversation_id = 1;
   uint32 base_epoch = 2;
   bytes new_roster_blob = 3;
-  repeated bytes new_routing_tokens = 4;
   bytes zk_presentation_proof = 5;
+  GroupMutationAction mutation_action = 6;
+  // Opaque serialized GroupChangeActions, echoed back inside the server-signed GroupChange.
+  bytes change_actions = 7;
 }
 
 message CommitRosterMutationResponse {
   bool committed = 1;
-  uint32 new_epoch = 2;
+  uint32 new_revision = 2;
+  bytes change_actions = 3;
+  // Relay Ed25519 signature over (channelId || new_revision || change_actions) — session-flow §7.5.
+  bytes server_signature = 4;
 }
 
 message FetchGroupStateRequest {
@@ -65,13 +89,14 @@ message FetchGroupStateRequest {
 message FetchGroupStateResponse {
   uint32 current_epoch = 1;
   bytes encrypted_roster_blob = 2;
+  bytes zk_public_params = 3;
 }
 
 message CreateGroupRequest {
   bytes conversation_id = 1;
   bytes encrypted_genesis_blob = 2;
-  repeated bytes initial_routing_tokens = 3;
   bytes zk_public_params = 4;
+  bytes zk_presentation_proof = 5;
 }
 
 message CreateGroupResponse {

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
-using System.Text.Json;
+using Google.Protobuf;
+using Percolator.Application.Groups.Wire;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
@@ -13,8 +14,8 @@ namespace Percolator.Application.Groups;
 
 /// <summary>
 /// Client-side codec for the anonymous group roster state blob.
-/// The roster is serialized and encrypted with the group blob key; the relay only ever
-/// stores the opaque ciphertext. All group members share this encoding so any member can
+/// The roster is protobuf-serialized and encrypted with the group blob key; the relay only
+/// ever stores the opaque ciphertext. All group members share this encoding so any member can
 /// decrypt and reconcile local state. Every encryption uses a fresh cryptographically random
 /// 12-byte AES-GCM nonce prepended to the ciphertext: a deterministic nonce (e.g. derived from
 /// the epoch) would repeat whenever two members race mutations against the same base epoch,
@@ -26,19 +27,8 @@ public static class GroupRosterCodec
     public sealed record RosterEntry(
         PublicIdentityId MemberId,
         ChannelRole Role,
-        string MembershipStatus,
-        Guid? InvitedBy = null);
-
-    private sealed record RosterDocument(
-        string Title,
-        WireEntry[] Entries);
-
-    // Primitive wire shape: System.Text.Json cannot round-trip domain value objects reliably.
-    private sealed record WireEntry(
-        Guid MemberId,
-        int Role,
-        string MembershipStatus,
-        Guid? InvitedBy);
+        RosterMembershipStatus MembershipStatus,
+        PublicIdentityId? InvitedBy = null);
 
     /// <summary>
     /// Serializes and encrypts the full roster projection of a <see cref="GroupChannel"/>.
@@ -57,20 +47,23 @@ public static class GroupRosterCodec
         // The relay roster only ever contains Active and Invited (pending) members.
         // Declined members are dropped via DeletePending mutations; expiry is local-only
         // and never appears in the relay projection.
-        var entries = group.Members
-            .Where(m => m.IsActive || m.IsInvited)
-            .Select(m => new RosterEntry(
-                m.Id,
-                m.Role,
-                DescribeStatus(m),
-                m.State is MembershipState.Invited invited ? invited.InvitedBy.Value : null))
-            .ToArray();
+        var document = new GroupRosterDocument { Title = group.Name };
+        foreach (var member in group.Members.Where(m => m.IsActive || m.IsInvited))
+        {
+            var entry = new GroupRosterEntry
+            {
+                MemberId = ByteString.CopyFrom(member.Id.ToByteArray()),
+                Role = (int)member.Role,
+                MembershipStatus = DescribeStatus(member)
+            };
+            if (member.State is MembershipState.Invited invited)
+            {
+                entry.InvitedBy = ByteString.CopyFrom(invited.InvitedBy.ToByteArray());
+            }
+            document.Entries.Add(entry);
+        }
 
-        var wireEntries = entries
-            .Select(e => new WireEntry(e.MemberId.Value, (int)e.Role, e.MembershipStatus, e.InvitedBy))
-            .ToArray();
-        var document = new RosterDocument(group.Name, wireEntries);
-        var plaintext = JsonSerializer.SerializeToUtf8Bytes(document);
+        var plaintext = document.ToByteArray();
 
         Span<byte> aad = stackalloc byte[AadLength];
         WriteAad(group.Id, targetEpoch, aad);
@@ -125,19 +118,14 @@ public static class GroupRosterCodec
                 blob.Span[..NonceLength],
                 blob.Span[NonceLength..],
                 aad);
-            var document = JsonSerializer.Deserialize<RosterDocument>(plaintext);
-            if (document is null || document.Entries is null)
-            {
-                return DomainResult<(string, IReadOnlyList<RosterEntry>)>.Failure(
-                    new DomainError("ROSTER_DECODE_FAILED", "Roster document deserialized to null."));
-            }
+            var document = GroupRosterDocument.Parser.ParseFrom(plaintext);
 
             var entries = document.Entries
                 .Select(e => new RosterEntry(
-                    new PublicIdentityId(e.MemberId),
+                    PublicIdentityId.FromBytes(e.MemberId.Span),
                     (ChannelRole)e.Role,
                     e.MembershipStatus,
-                    e.InvitedBy))
+                    e.InvitedBy.Length == 16 ? PublicIdentityId.FromBytes(e.InvitedBy.Span) : null))
                 .ToArray();
 
             return DomainResult<(string, IReadOnlyList<RosterEntry>)>.Success(
@@ -164,15 +152,15 @@ public static class GroupRosterCodec
         BinaryPrimitives.WriteUInt32LittleEndian(destination[16..20], epoch.Value);
     }
 
-    private static string DescribeStatus(ChannelMember member)
+    private static RosterMembershipStatus DescribeStatus(ChannelMember member)
     {
         return member.State switch
         {
-            MembershipState.Active => "Active",
-            MembershipState.Invited => "Invited",
-            MembershipState.Declined => "Declined",
-            MembershipState.Expired => "Expired",
-            _ => "Unknown"
+            MembershipState.Active => RosterMembershipStatus.Active,
+            MembershipState.Invited => RosterMembershipStatus.Invited,
+            MembershipState.Declined => RosterMembershipStatus.Declined,
+            MembershipState.Expired => RosterMembershipStatus.Expired,
+            _ => RosterMembershipStatus.Unknown
         };
     }
 }

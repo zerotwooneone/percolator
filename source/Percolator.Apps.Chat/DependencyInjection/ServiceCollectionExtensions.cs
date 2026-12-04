@@ -20,6 +20,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IChatService, ChatService>();
         services.AddScoped<ChatMediaService>();
         services.AddScoped<GroupInvitationService>();
+        services.AddScoped<Features.Groups.IGroupLifecycleService, Features.Groups.GroupLifecycleService>();
 
         return services;
     }

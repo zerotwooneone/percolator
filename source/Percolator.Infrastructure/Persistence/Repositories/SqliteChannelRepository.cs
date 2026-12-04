@@ -95,10 +95,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             .Where(m => m.ChannelId == channelIdGuid)
             .ToListAsync(cancellationToken);
 
-        var members = memberEntities.Select(m => new ChannelMember(
-            new Domain.Identities.PublicIdentityId(m.MemberIdentityId),
-            (ChannelRole)m.Role,
-            m.JoinedAtUtc)).ToList();
+        var members = memberEntities.Select(MapMemberToDomain).ToList();
 
         var payloads = await LoadPayloadsAsync(channelIdGuid, cancellationToken);
         var epoch = entity.CurrentEpoch.HasValue ? new EpochNumber(entity.CurrentEpoch.Value) : EpochNumber.Genesis;
@@ -138,10 +135,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 .Where(m => m.ChannelId == entity.Id)
                 .ToListAsync(cancellationToken);
 
-            var members = memberEntities.Select(m => new ChannelMember(
-                new Domain.Identities.PublicIdentityId(m.MemberIdentityId),
-                (ChannelRole)m.Role,
-                m.JoinedAtUtc)).ToList();
+            var members = memberEntities.Select(MapMemberToDomain).ToList();
 
             var epoch = entity.CurrentEpoch.HasValue ? new EpochNumber(entity.CurrentEpoch.Value) : EpochNumber.Genesis;
 
@@ -245,17 +239,17 @@ public sealed class SqliteChannelRepository : IChannelRepository
         {
             if (!existingMemberGuids.TryGetValue(guid, out var existingMember))
             {
-                await _dbContext.ChatChannelMembers.AddAsync(new ChatChannelMemberEntity
+                var newEntity = new ChatChannelMemberEntity
                 {
                     ChannelId = channelIdGuid,
-                    MemberIdentityId = guid,
-                    Role = (int)member.Role,
-                    JoinedAtUtc = member.JoinedAtUtc
-                }, cancellationToken);
+                    MemberIdentityId = guid
+                };
+                MapMemberToEntity(member, newEntity);
+                await _dbContext.ChatChannelMembers.AddAsync(newEntity, cancellationToken);
             }
             else
             {
-                existingMember.Role = (int)member.Role;
+                MapMemberToEntity(member, existingMember);
             }
         }
 
@@ -270,6 +264,62 @@ public sealed class SqliteChannelRepository : IChannelRepository
 
         await SyncPayloadsAsync(channelIdGuid, channel.Payloads, cancellationToken);
         await _dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    private static ChannelMember MapMemberToDomain(ChatChannelMemberEntity entity)
+    {
+        var stateChangedAtUtc = entity.StateChangedAtUtc ?? default;
+        MembershipState state = entity.MembershipStatus switch
+        {
+            0 => new MembershipState.Active(
+                new EpochNumber(entity.JoinedAtEpoch ?? 0),
+                stateChangedAtUtc),
+            1 => new MembershipState.Invited(
+                entity.InvitedByIdentityId.HasValue
+                    ? new Domain.Identities.PublicIdentityId(entity.InvitedByIdentityId.Value)
+                    : throw new InvalidOperationException($"Invited member {entity.MemberIdentityId} in channel {entity.ChannelId} is missing InvitedByIdentityId."),
+                stateChangedAtUtc),
+            2 => new MembershipState.Declined(stateChangedAtUtc),
+            3 => new MembershipState.Expired(stateChangedAtUtc),
+            _ => throw new InvalidOperationException($"Unknown membership status {entity.MembershipStatus} for member {entity.MemberIdentityId}.")
+        };
+
+        return new ChannelMember(
+            new Domain.Identities.PublicIdentityId(entity.MemberIdentityId),
+            (ChannelRole)entity.Role,
+            state);
+    }
+
+    private static void MapMemberToEntity(ChannelMember member, ChatChannelMemberEntity entity)
+    {
+        entity.Role = (int)member.Role;
+        switch (member.State)
+        {
+            case MembershipState.Active active:
+                entity.MembershipStatus = 0;
+                entity.JoinedAtEpoch = active.JoinedAtEpoch.Value;
+                entity.InvitedByIdentityId = null;
+                entity.StateChangedAtUtc = active.JoinedAtUtc;
+                break;
+            case MembershipState.Invited invited:
+                entity.MembershipStatus = 1;
+                entity.JoinedAtEpoch = null;
+                entity.InvitedByIdentityId = invited.InvitedBy.Value;
+                entity.StateChangedAtUtc = invited.InvitedAtUtc;
+                break;
+            case MembershipState.Declined declined:
+                entity.MembershipStatus = 2;
+                entity.JoinedAtEpoch = null;
+                entity.InvitedByIdentityId = null;
+                entity.StateChangedAtUtc = declined.DeclinedAtUtc;
+                break;
+            case MembershipState.Expired expired:
+                entity.MembershipStatus = 3;
+                entity.JoinedAtEpoch = null;
+                entity.InvitedByIdentityId = null;
+                entity.StateChangedAtUtc = expired.ExpiredAtUtc;
+                break;
+        }
     }
 
     private async Task<List<ChannelPayload>> LoadPayloadsAsync(Guid channelIdGuid, CancellationToken cancellationToken)

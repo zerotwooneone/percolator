@@ -286,9 +286,7 @@ public sealed class GroupLifecycleServiceTests
         acceptResult.IsSuccess.Should().BeTrue(acceptResult.Error.Description);
 
         // PromotePending mutation committed to the relay.
-        var committed = _relayClient.CommittedChanges.Last();
-        var actionsDoc = System.Text.Json.JsonDocument.Parse(committed.Actions.Span.ToArray());
-        actionsDoc.RootElement.GetProperty("MutationKind").GetInt32().Should().Be((int)GroupLedgerMutationKind.PromotePending);
+        AssertLastCommittedMutationKind(GroupLedgerMutationKind.PromotePending);
 
         // Invitation marked accepted only after relay commit.
         var updated = await _invitationRepo.GetByIdAsync(invitationId);

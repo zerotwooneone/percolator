@@ -48,7 +48,8 @@ public class SqliteGroupCredentialsRepositoryTests
         RandomNumberGenerator.Fill(blobBytes);
         var blobKey = BlobKey.FromSpan(blobBytes);
 
-        var credentials = new GroupCredentials(channelId, masterKey, authMac, blobKey);
+        var publicParams = ZkGroupPublicParams.FromSpan(new byte[32]);
+        var credentials = new GroupCredentials(channelId, masterKey, publicParams, authMac, blobKey);
 
         // Act - Save credentials
         await _repository.SaveAsync(credentials);
@@ -80,7 +81,7 @@ public class SqliteGroupCredentialsRepositoryTests
         RandomNumberGenerator.Fill(macBytes);
         var authMac = AuthCredentialMacBytes.FromSpan(macBytes);
 
-        var credentials = new GroupCredentials(channelId, masterKey, authMac, null, currentEpoch: new EpochNumber(42));
+        var credentials = new GroupCredentials(channelId, masterKey, ZkGroupPublicParams.FromSpan(new byte[32]), authMac, null, currentEpoch: new EpochNumber(42));
 
         // Act - Save credentials with epoch 42
         await _repository.SaveAsync(credentials);
@@ -116,7 +117,7 @@ public class SqliteGroupCredentialsRepositoryTests
         var channelId = ChannelId.New();
         var masterKey = GroupMasterKey.FromSpan(new byte[32]);
         var authMac = AuthCredentialMacBytes.FromSpan(new byte[32]);
-        var credentials = new GroupCredentials(channelId, masterKey, authMac, currentEpoch: new EpochNumber(10));
+        var credentials = new GroupCredentials(channelId, masterKey, ZkGroupPublicParams.FromSpan(new byte[32]), authMac, currentEpoch: new EpochNumber(10));
 
         // Act
         var result = credentials.UpdateEpoch(new EpochNumber(9));
@@ -140,7 +141,7 @@ public class SqliteGroupCredentialsRepositoryTests
         RandomNumberGenerator.Fill(macBytes);
         var authMac = AuthCredentialMacBytes.FromSpan(macBytes);
 
-        var credentials = new GroupCredentials(channelId, masterKey, authMac, null);
+        var credentials = new GroupCredentials(channelId, masterKey, ZkGroupPublicParams.FromSpan(new byte[32]), authMac, null);
         await _repository.SaveAsync(credentials);
 
         // Act - Delete

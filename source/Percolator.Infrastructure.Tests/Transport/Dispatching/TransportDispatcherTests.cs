@@ -12,6 +12,8 @@ using NUnit.Framework;
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
+using Percolator.Domain.Channels.Model;
+using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
@@ -85,21 +87,41 @@ public sealed class TransportDispatcherTests
             uint epoch,
             ReadOnlySpan<byte> messageChallenge,
             ReadOnlySpan<byte> groupMasterKey,
-            ReadOnlySpan<byte> authCredentialMac)
+            ReadOnlySpan<byte> authCredentialMac,
+            ZkProofClass proofClass)
         {
             byte[] proofBytes = new byte[72];
             proofBytes[0] = 0xAA;
             return ZkPresentationBytes.FromBytesOwned(proofBytes);
         }
+    }
 
-        public bool VerifyGroupPresentation(
-            uint epoch,
-            ZkPresentationBytes presentation,
-            ReadOnlySpan<byte> messageChallenge,
-            ZkGroupPublicParams groupPublicKey)
+    private sealed class MockChannelRepository : IChannelRepository
+    {
+        private readonly ConcurrentDictionary<ChannelId, GroupChannel> _groups = new();
+
+        public void SetGroup(GroupChannel group) => _groups[group.Id] = group;
+
+        public Task<DirectChannel?> GetDirectByIdAsync(ChannelId id, CancellationToken cancellationToken = default) =>
+            Task.FromResult<DirectChannel?>(null);
+
+        public Task<DirectChannel?> GetDirectByPeerAsync(PublicIdentityId ownerId, PublicIdentityId remotePeerId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<DirectChannel?>(null);
+
+        public Task<GroupChannel?> GetGroupByIdAsync(ChannelId id, CancellationToken cancellationToken = default)
         {
-            return true;
+            _groups.TryGetValue(id, out var group);
+            return Task.FromResult(group);
         }
+
+        public Task<IReadOnlyList<GroupChannel>> GetAllGroupsForOwnerAsync(PublicIdentityId ownerId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<GroupChannel>>(Array.Empty<GroupChannel>());
+
+        public Task SaveDirectAsync(DirectChannel channel, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task SaveGroupAsync(GroupChannel channel, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
     }
 
     private sealed class MockGroupCredentialsRepository : IGroupCredentialsRepository
@@ -274,6 +296,9 @@ public sealed class TransportDispatcherTests
         var contactRepo = new MockPeerContactRepository();
         var identityKeyStore = new MockLocalIdentityKeyStore();
 
+        var timeProvider = new FixedTimeProvider();
+        var channelRepo = new MockChannelRepository();
+
         var dispatcher = new TransportDispatcher(
             invoker,
             zkEngine,
@@ -282,9 +307,10 @@ public sealed class TransportDispatcherTests
             relayResolver,
             relayDirectory,
             contactRepo,
-            identityKeyStore);
+            identityKeyStore,
+            channelRepo,
+            timeProvider);
 
-        var timeProvider = new FixedTimeProvider();
         var channelId = ChannelId.New();
         var ownerId = PublicIdentityId.New();
         var recipientId = PublicIdentityId.New();
@@ -318,6 +344,9 @@ public sealed class TransportDispatcherTests
         var contactRepo = new MockPeerContactRepository();
         var identityKeyStore = new MockLocalIdentityKeyStore();
 
+        var timeProvider = new FixedTimeProvider();
+        var channelRepo = new MockChannelRepository();
+
         var dispatcher = new TransportDispatcher(
             invoker,
             zkEngine,
@@ -326,9 +355,10 @@ public sealed class TransportDispatcherTests
             relayResolver,
             relayDirectory,
             contactRepo,
-            identityKeyStore);
+            identityKeyStore,
+            channelRepo,
+            timeProvider);
 
-        var timeProvider = new FixedTimeProvider();
         var channelId = ChannelId.New();
         var ownerId = PublicIdentityId.New();
         var recipientId = PublicIdentityId.New();
@@ -361,6 +391,9 @@ public sealed class TransportDispatcherTests
         var contactRepo = new MockPeerContactRepository();
         var identityKeyStore = new MockLocalIdentityKeyStore();
 
+        var timeProvider = new FixedTimeProvider();
+        var channelRepo = new MockChannelRepository();
+
         var dispatcher = new TransportDispatcher(
             invoker,
             zkEngine,
@@ -369,9 +402,10 @@ public sealed class TransportDispatcherTests
             relayResolver,
             relayDirectory,
             contactRepo,
-            identityKeyStore);
+            identityKeyStore,
+            channelRepo,
+            timeProvider);
 
-        var timeProvider = new FixedTimeProvider();
         var channelId = ChannelId.New();
         var ownerId = PublicIdentityId.New();
         var recipientId = PublicIdentityId.New();

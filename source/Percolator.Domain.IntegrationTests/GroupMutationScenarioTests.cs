@@ -7,6 +7,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.Domain.IntegrationTests.Builders;
 using Percolator.Domain.IntegrationTests.TestDoubles;
 
@@ -58,42 +59,47 @@ public sealed class GroupMutationScenarioTests
             // Promote Bob to co-admin so Bob also has authorization to mutate
             channel.ChangeMemberRole(alice.IdentityId, bob.IdentityId, ChannelRole.Admin, _timeProvider).IsSuccess.Should().BeTrue();
 
-            // Bob maintains a local replica of the GroupChannel
-            var bobChannelResult = GroupChannel.CreateGenesis(channel.Id, alice.IdentityId, "Strategy HQ", _timeProvider);
-            var bobChannel = bobChannelResult.Value!;
-            bobChannel.AddMember(alice.IdentityId, bob.IdentityId, ChannelRole.Admin, _timeProvider).IsSuccess.Should().BeTrue();
+            // Bob maintains a local replica of the GroupChannel, synchronized at the
+            // genesis roster (Alice + Bob as active co-admins) at relay revision 0.
+            var genesisActive = new MembershipState.Active(EpochNumber.Genesis, _timeProvider.UtcNow);
+            var bobChannel = GroupChannel.Rehydrate(
+                channel.Id,
+                "Strategy HQ",
+                EpochNumber.Genesis,
+                _timeProvider.UtcNow,
+                _timeProvider.UtcNow,
+                new List<ChannelMember>
+                {
+                    new(alice.IdentityId, ChannelRole.Admin, genesisActive),
+                    new(bob.IdentityId, ChannelRole.Admin, genesisActive)
+                });
 
             // Both start synchronized at Genesis (Epoch 0)
             ledger.CurrentEpoch.Value.Should().Be(0);
-            channel.CurrentEpoch.Value.Should().Be(2); // Alice channel: Genesis(0) -> AddedBob(1) -> PromotedBob(2)
-
-            // Rebase ledger to Epoch 0 baseline tokens for Alice and Bob
-            var tokenAlice = BlindedRoutingToken.New();
-            var tokenBob = BlindedRoutingToken.New();
-            var initialTokens = new HashSet<BlindedRoutingToken> { tokenAlice, tokenBob };
+            channel.CurrentEpoch.Value.Should().Be(3); // Genesis(0) -> InviteBob(1) -> PromoteBob(2) -> RoleAdmin(3)
 
             // -------------------------------------------------------------------------
             // 2. CONCURRENT MUTATION ATTEMPT:
             //    Alice adds Charlie (Epoch 0 -> Epoch 1)
             //    Bob simultaneously renames the room to "War Room" (Epoch 0 -> Epoch 1)
             // -------------------------------------------------------------------------
-            var tokenCharlie = BlindedRoutingToken.New();
-            var aliceNewTokens = new HashSet<BlindedRoutingToken> { tokenAlice, tokenBob, tokenCharlie };
             var aliceNewBlob = EncryptedEntriesBlob.FromSpan(new byte[160]);
 
-            // Alice generates mutation challenge and proof based on ledger Epoch 0
-            var aliceChallenge = ComputeChallenge(aliceNewBlob, aliceNewTokens);
+            // Alice generates mutation challenge and admin-class proof based on ledger Epoch 0
+            Span<byte> aliceChallenge = stackalloc byte[32];
+            RelayGroupLedger.ComputeMutationChallenge(aliceNewBlob, GroupLedgerMutationKind.AddPending, aliceChallenge);
             var aliceProof = _zkEngine.GenerateGroupPresentation(
                 ledger.CurrentEpoch.Value,
                 aliceChallenge,
                 credentials.MasterKey.Span,
-                credentials.AuthCredentialMac.Span);
+                credentials.AuthCredentialMac.Span,
+                ZkProofClass.Admin);
 
             // Alice submits to Relay Ledger -> Committed! CurrentEpoch becomes 1.
             var aliceCommit = ledger.CommitMutation(
                 EpochNumber.Genesis,
+                GroupLedgerMutationKind.AddPending,
                 aliceNewBlob,
-                aliceNewTokens,
                 aliceProof,
                 _zkEngine,
                 _timeProvider);
@@ -105,21 +111,22 @@ public sealed class GroupMutationScenarioTests
             // 3. BOB'S MUTATION ENCOUNTERS EPOCH_CONFLICT
             // -------------------------------------------------------------------------
             var bobNewBlob = EncryptedEntriesBlob.FromSpan(new byte[140]);
-            var bobTokens = new HashSet<BlindedRoutingToken> { tokenAlice, tokenBob };
-            var bobChallenge = ComputeChallenge(bobNewBlob, bobTokens);
 
             // Bob generates proof based on his outdated knowledge of Epoch 0
+            Span<byte> bobChallenge = stackalloc byte[32];
+            RelayGroupLedger.ComputeMutationChallenge(bobNewBlob, GroupLedgerMutationKind.ModifyTitle, bobChallenge);
             var bobProof = _zkEngine.GenerateGroupPresentation(
                 epoch: 0,
                 bobChallenge,
                 credentials.MasterKey.Span,
-                credentials.AuthCredentialMac.Span);
+                credentials.AuthCredentialMac.Span,
+                ZkProofClass.Admin);
 
             // Bob submits against baseEpoch = 0
             var bobCommit = ledger.CommitMutation(
                 EpochNumber.Genesis,
+                GroupLedgerMutationKind.ModifyTitle,
                 bobNewBlob,
-                bobTokens,
                 bobProof,
                 _zkEngine,
                 _timeProvider);
@@ -132,11 +139,12 @@ public sealed class GroupMutationScenarioTests
             // 4. BOB RESOLVES CONFLICT VIA REBASE AND RETRIES AGAINST EPOCH 1
             // -------------------------------------------------------------------------
             // Bob fetches current members and current epoch (1) from relay ledger event
+            var activeState = new MembershipState.Active(EpochNumber.Genesis, _timeProvider.UtcNow);
             var updatedMembers = new List<ChannelMember>
             {
-                new(alice.IdentityId, ChannelRole.Admin, _timeProvider.UtcNow),
-                new(bob.IdentityId, ChannelRole.Admin, _timeProvider.UtcNow),
-                new(charlie.IdentityId, ChannelRole.Member, _timeProvider.UtcNow)
+                new(alice.IdentityId, ChannelRole.Admin, activeState),
+                new(bob.IdentityId, ChannelRole.Admin, activeState),
+                new(charlie.IdentityId, ChannelRole.Member, activeState)
             };
 
             bobChannel.Rebase(ledger.CurrentEpoch, updatedMembers, _timeProvider);
@@ -144,46 +152,31 @@ public sealed class GroupMutationScenarioTests
             bobChannel.Members.Should().HaveCount(3);
 
             // Bob reapplies his rename operation on top of Epoch 1
-            bobChannel.RenameChannel(bob.IdentityId, "War Room", _timeProvider).IsSuccess.Should().BeTrue();
+            bobChannel.RenameGroup(bob.IdentityId, "War Room", _timeProvider).IsSuccess.Should().BeTrue();
             bobChannel.Name.Should().Be("War Room");
 
             // Bob generates a new proof matching Epoch 1 and the updated 3-member roster
-            var finalTokens = new HashSet<BlindedRoutingToken> { tokenAlice, tokenBob, tokenCharlie };
             var finalBlob = EncryptedEntriesBlob.FromSpan(new byte[180]);
-            var finalChallenge = ComputeChallenge(finalBlob, finalTokens);
+            Span<byte> finalChallenge = stackalloc byte[32];
+            RelayGroupLedger.ComputeMutationChallenge(finalBlob, GroupLedgerMutationKind.ModifyTitle, finalChallenge);
 
             var retryProof = _zkEngine.GenerateGroupPresentation(
                 ledger.CurrentEpoch.Value,
                 finalChallenge,
                 credentials.MasterKey.Span,
-                credentials.AuthCredentialMac.Span);
+                credentials.AuthCredentialMac.Span,
+                ZkProofClass.Admin);
 
             var retryCommit = ledger.CommitMutation(
                 ledger.CurrentEpoch,
+                GroupLedgerMutationKind.ModifyTitle,
                 finalBlob,
-                finalTokens,
                 retryProof,
                 _zkEngine,
                 _timeProvider);
 
             retryCommit.IsSuccess.Should().BeTrue("Rebased mutation against Epoch 1 must succeed.");
             ledger.CurrentEpoch.Value.Should().Be(2);
-            ledger.ActiveRoutingTokens.Should().BeEquivalentTo(finalTokens);
         }
-    }
-
-    private static byte[] ComputeChallenge(EncryptedEntriesBlob blob, IReadOnlySet<BlindedRoutingToken> tokens)
-    {
-        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        sha.AppendData(blob.Span);
-
-        Span<byte> guidBytes = stackalloc byte[16];
-        foreach (var token in tokens.OrderBy(t => t.Value))
-        {
-            token.TryWriteBytes(guidBytes);
-            sha.AppendData(guidBytes);
-        }
-
-        return sha.GetHashAndReset();
     }
 }

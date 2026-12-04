@@ -20,6 +20,7 @@ using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Common;
 using Percolator.Infrastructure.Events;
 using Percolator.Infrastructure.Security;
@@ -112,7 +113,10 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddSingleton<IAuthenticatedMemberRateLimiter, InMemoryAuthenticatedMemberRateLimiter>();
         services.AddSingleton(new CryptographyOptions());
         services.AddSingleton<ICryptoEngine, SignalCryptoEngine>();
-        services.AddSingleton<IZkProofEngine, ZkgroupCryptographyService>();
+        services.AddSingleton<ZkgroupCryptographyService>();
+        services.AddSingleton<IZkProofEngine>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
+        services.AddSingleton<IZkGroupVerifier>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
+        services.AddSingleton<ILocalIdentityKeyStore>(new InMemoryRelayIdentityKeyStore(relayIdentityId));
 
         services.AddSingleton<InMemoryEventBus>();
         services.AddSingleton<IEventBus>(sp => sp.GetRequiredService<InMemoryEventBus>());
@@ -141,8 +145,10 @@ public sealed class TestRelayServer : IAsyncDisposable
             relayIdentityId));
         services.AddScoped(sp => new AnonymousGroupRelayEndpoint(
             sp.GetRequiredService<IRelayLedgerRepository>(),
-            sp.GetRequiredService<IZkProofEngine>(),
+            sp.GetRequiredService<IZkGroupVerifier>(),
             sp.GetRequiredService<IRelayMailboxCapabilityStore>(),
+            sp.GetRequiredService<ILocalIdentityKeyStore>(),
+            sp.GetRequiredService<ICryptoEngine>(),
             sp.GetRequiredService<IDateTimeProvider>(),
             relayIdentityId));
 
@@ -196,6 +202,52 @@ public sealed class TestRelayServer : IAsyncDisposable
         await using var db = await factory.CreateDbContextAsync().ConfigureAwait(false);
         var bytes = token.ToByteArray();
         return await db.RelayOneTimePreKeys.Where(k => k.OwnerRoutingToken == bytes).ToListAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Minimal in-memory identity key store for the test relay. The endpoint only reads the
+    /// relay identity private key to sign group changes; the keypair bytes are arbitrary but
+    /// stable for the lifetime of the server.
+    /// </summary>
+    private sealed class InMemoryRelayIdentityKeyStore : ILocalIdentityKeyStore
+    {
+        private readonly PublicIdentityId _identityId;
+        private readonly EphemeralPrivateKey _privateKey;
+        private readonly IdentityKey _publicKey;
+        private readonly ProfileKey _profileKey;
+
+        public InMemoryRelayIdentityKeyStore(PublicIdentityId identityId)
+        {
+            _identityId = identityId;
+            var privBytes = new byte[32];
+            privBytes[0] = 0x52; // 'R' — stable, arbitrary test key material
+            _privateKey = EphemeralPrivateKey.FromSpan(privBytes);
+            var pubBytes = new byte[32];
+            pubBytes[0] = 0x52;
+            pubBytes[31] = 0x01;
+            _publicKey = IdentityKey.FromSpan(pubBytes);
+            var profileBytes = new byte[32];
+            profileBytes[0] = 0x50;
+            _profileKey = ProfileKey.FromSpan(profileBytes);
+        }
+
+        public Task<EphemeralPrivateKey?> GetIdentityPrivateKeyAsync(PublicIdentityId identityId, CancellationToken ct = default)
+            => Task.FromResult(identityId == _identityId ? EphemeralPrivateKey.FromSpan(_privateKey.Span) : null);
+
+        public Task<IdentityKey?> GetIdentityPublicKeyAsync(PublicIdentityId identityId, CancellationToken ct = default)
+            => Task.FromResult(identityId == _identityId ? _publicKey : null);
+
+        public Task<ProfileKey?> GetProfileKeyAsync(PublicIdentityId identityId, CancellationToken ct = default)
+            => Task.FromResult(identityId == _identityId ? _profileKey : null);
+
+        public Task SaveIdentityKeysAsync(PublicIdentityId identityId, EphemeralPrivateKey privateKey, IdentityKey publicKey, ProfileKey profileKey, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public Task<ProfileKey> RotateProfileKeyAsync(PublicIdentityId identityId, CancellationToken ct = default)
+            => Task.FromResult(_profileKey);
+
+        public Task DeleteIdentityKeysAsync(PublicIdentityId identityId, CancellationToken ct = default)
+            => Task.CompletedTask;
     }
 
     public async ValueTask DisposeAsync()

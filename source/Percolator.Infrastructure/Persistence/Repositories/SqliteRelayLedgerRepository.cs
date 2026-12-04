@@ -57,12 +57,6 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
                 return null;
             }
 
-            var tokens = await dbContext.RelayLedgerRoutingTokens
-                .AsNoTracking()
-                .Where(t => t.ChannelId == channelIdGuid)
-                .Select(t => new BlindedRoutingToken(t.RoutingToken))
-                .ToListAsync(cancellationToken);
-
             var rosterBlob = EncryptedEntriesBlob.FromSpan(entity.EncryptedRosterBlob);
             var publicParams = ZkGroupPublicParams.FromSpan(entity.ZkPublicParams);
 
@@ -71,7 +65,6 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
                 new Domain.Identities.PublicIdentityId(entity.RelayIdentityId),
                 new EpochNumber(entity.CurrentEpoch),
                 rosterBlob,
-                tokens,
                 publicParams,
                 entity.UpdatedAtUtc);
         });
@@ -91,12 +84,6 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
             var result = new List<RelayGroupLedger>(entities.Count);
             foreach (var entity in entities)
             {
-                var tokens = await dbContext.RelayLedgerRoutingTokens
-                    .AsNoTracking()
-                    .Where(t => t.ChannelId == entity.ChannelId)
-                    .Select(t => new BlindedRoutingToken(t.RoutingToken))
-                    .ToListAsync(cancellationToken);
-
                 var rosterBlob = EncryptedEntriesBlob.FromSpan(entity.EncryptedRosterBlob);
                 var publicParams = ZkGroupPublicParams.FromSpan(entity.ZkPublicParams);
 
@@ -105,7 +92,6 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
                     relayIdentityId,
                     new EpochNumber(entity.CurrentEpoch),
                     rosterBlob,
-                    tokens,
                     publicParams,
                     entity.UpdatedAtUtc));
             }
@@ -149,36 +135,6 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
                 existing.EncryptedRosterBlob = rosterBytes;
                 existing.ZkPublicParams = paramsBytes;
                 existing.UpdatedAtUtc = now;
-            }
-
-            // Sync routing tokens
-            var existingTokens = await dbContext.RelayLedgerRoutingTokens
-                .Where(t => t.ChannelId == channelIdGuid)
-                .ToListAsync(cancellationToken);
-
-            var currentTokens = ledger.ActiveRoutingTokens.ToDictionary(t => t.Value);
-            var existingTokenGuids = existingTokens.ToDictionary(t => t.RoutingToken);
-
-            // Add missing
-            foreach (var (guid, token) in currentTokens)
-            {
-                if (!existingTokenGuids.ContainsKey(guid))
-                {
-                    await dbContext.RelayLedgerRoutingTokens.AddAsync(new RelayLedgerRoutingTokenEntity
-                    {
-                        ChannelId = channelIdGuid,
-                        RoutingToken = guid
-                    }, cancellationToken);
-                }
-            }
-
-            // Delete removed
-            foreach (var (guid, toRemove) in existingTokenGuids)
-            {
-                if (!currentTokens.ContainsKey(guid))
-                {
-                    dbContext.RelayLedgerRoutingTokens.Remove(toRemove);
-                }
             }
 
             await dbContext.SaveChangesAsync(cancellationToken);

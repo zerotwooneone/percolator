@@ -57,12 +57,6 @@ public sealed class RelayLedgerEpochEntity
     public DateTimeOffset UpdatedAtUtc { get; set; }
 }
 
-public sealed class RelayLedgerRoutingTokenEntity
-{
-    public Guid ChannelId { get; set; }
-    public Guid RoutingToken { get; set; }
-}
-
 public sealed class RelayRegistrationEntity
 {
     public Guid RelayIdentityId { get; set; }

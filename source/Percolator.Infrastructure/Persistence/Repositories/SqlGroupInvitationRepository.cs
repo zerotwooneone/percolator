@@ -44,7 +44,10 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
             ExpiresAtUnixMs = invitation.ExpiresAtUnixMs,
             Status = (int)invitation.Status,
             RespondedAtUnixMs = invitation.RespondedAtUnixMs,
-            InitialMembersBytes = initialMembersBytes
+            InitialMembersBytes = initialMembersBytes,
+            GroupMasterKey = invitation.GroupMasterKey,
+            GroupPublicParams = invitation.ZkGroupPublicParams,
+            Revision = invitation.Revision
         };
 
         _dbContext.ChatGroupInvitations.Add(entity);
@@ -127,6 +130,9 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
             entity.ExpiresAtUnixMs,
             (GroupInvitationStatus)entity.Status,
             entity.RespondedAtUnixMs,
-            initialMembers: initialMembers);
+            initialMembers: initialMembers,
+            groupMasterKey: entity.GroupMasterKey,
+            zkGroupPublicParams: entity.GroupPublicParams,
+            revision: entity.Revision);
     }
 }

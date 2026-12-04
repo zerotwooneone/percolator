@@ -57,20 +57,19 @@ public sealed class FakeZkGroupCryptoOperations : IZkGroupCryptoOperations
 
 public sealed class FakeZkProofEngine : IZkProofEngine
 {
-    public bool VerifyGroupPresentation(
-        uint epoch,
-        ZkPresentationBytes presentation,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ZkGroupPublicParams publicParams) => true;
+    public ZkProofClass? LastProofClass { get; private set; }
 
     public ZkPresentationBytes GenerateGroupPresentation(
         uint epoch,
         ReadOnlySpan<byte> transcriptChallenge,
         ReadOnlySpan<byte> groupMasterSecret32,
-        ReadOnlySpan<byte> authCredentialMac)
+        ReadOnlySpan<byte> authCredentialMac,
+        ZkProofClass proofClass)
     {
+        LastProofClass = proofClass;
         var bytes = new byte[64];
         transcriptChallenge.CopyTo(bytes.AsSpan(0, 32));
+        bytes[63] = (byte)proofClass;
         return ZkPresentationBytes.FromSpan(bytes);
     }
 }
