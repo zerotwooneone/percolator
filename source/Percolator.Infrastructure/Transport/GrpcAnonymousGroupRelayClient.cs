@@ -5,8 +5,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
-using Percolator.Application.Groups;
-using Percolator.Application.Groups.Wire;
 using Percolator.Application.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
@@ -73,17 +71,22 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
         // The mutation kind is declared inside the change actions document; mapping it onto
         // the wire enum keeps the relay's proof-class enforcement aligned with what the
         // presenter actually signed.
-        var actionsResult = GroupChangeActionsCodec.Deserialize(request.ChangeActions);
-        if (actionsResult.IsFailure)
+        int mutationKind;
+        try
         {
-            return DomainResult<GroupChangeRelayResult>.Failure(actionsResult.Error);
+            mutationKind = Serialization.GroupWire.GroupChangeActions.Parser.ParseFrom(request.ChangeActions.Span).MutationKind;
+        }
+        catch (Exception ex)
+        {
+            return DomainResult<GroupChangeRelayResult>.Failure(
+                new DomainError("ACTIONS_DECODE_FAILED", $"Failed to decode group change actions: {ex.Message}"));
         }
 
-        var mutationAction = MapMutationKind((GroupLedgerMutationKind)actionsResult.Value!.MutationKind);
+        var mutationAction = MapMutationKind((GroupLedgerMutationKind)mutationKind);
         if (mutationAction == null)
         {
             return DomainResult<GroupChangeRelayResult>.Failure(
-                new DomainError("INVALID_MUTATION_KIND", $"Unknown mutation kind {actionsResult.Value.MutationKind}."));
+                new DomainError("INVALID_MUTATION_KIND", $"Unknown mutation kind {mutationKind}."));
         }
 
         var grpcRequest = new CommitRosterMutationRequest
@@ -107,7 +110,7 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
             }
 
             // Assemble the server-signed GroupChange envelope fanned out to active members.
-            var signedChange = new GroupChange
+            var signedChange = new Serialization.GroupWire.GroupChange
             {
                 Actions = response.ChangeActions,
                 ServerSignature = response.ServerSignature

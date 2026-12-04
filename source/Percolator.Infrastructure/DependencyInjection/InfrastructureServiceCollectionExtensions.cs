@@ -155,6 +155,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IZkProofEngine>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
         services.AddSingleton<IZkGroupVerifier>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
         services.AddSingleton<ISessionWirePacker, ProtobufSessionWirePacker>();
+        services.AddSingleton<IGroupWireCodec, ProtobufGroupWireCodec>();
         services.AddSingleton<IPayloadSerializer, ProtobufPayloadSerializer>();
         services.AddSingleton<IProfileMetadataSerializer, ProtobufProfileSerializer>();
         services.AddSingleton<IPeerInvitationCodec, PeerInvitationCodec>();

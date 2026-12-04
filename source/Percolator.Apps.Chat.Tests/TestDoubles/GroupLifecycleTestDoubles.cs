@@ -1,6 +1,8 @@
+using System.Text;
 using Percolator.Application.Ingress;
 using Percolator.Application.Ports;
 using Percolator.Domain.Channels.Model;
+using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -72,6 +74,105 @@ public sealed class FakeZkProofEngine : IZkProofEngine
         bytes[63] = (byte)proofClass;
         return ZkPresentationBytes.FromSpan(bytes);
     }
+}
+
+/// <summary>
+/// Wire-format-agnostic fake for <see cref="IGroupWireCodec"/>. Uses a trivial symmetric
+/// binary encoding (length-prefixed fields, no crypto) so lifecycle tests exercise the
+/// service's port interactions without coupling to the infrastructure protobuf format.
+/// </summary>
+public sealed class FakeGroupWireCodec : IGroupWireCodec
+{
+    public EncryptedEntriesBlob EncryptRoster(GroupChannel group, BlobKey blobKey, EpochNumber targetEpoch)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+        writer.Write(group.Name);
+        var projected = group.Members.Where(m => m.IsActive || m.IsInvited).ToList();
+        writer.Write(projected.Count);
+        foreach (var member in projected)
+        {
+            writer.Write(member.Id.ToByteArray());
+            writer.Write((byte)member.Role);
+            var status = member.State switch
+            {
+                MembershipState.Active => RosterMembershipStatus.Active,
+                MembershipState.Invited => RosterMembershipStatus.Invited,
+                MembershipState.Declined => RosterMembershipStatus.Declined,
+                MembershipState.Expired => RosterMembershipStatus.Expired,
+                _ => RosterMembershipStatus.Unknown
+            };
+            writer.Write((byte)status);
+            if (member.State is MembershipState.Invited invited)
+            {
+                writer.Write(true);
+                writer.Write(invited.InvitedBy.ToByteArray());
+            }
+            else
+            {
+                writer.Write(false);
+            }
+        }
+
+        writer.Flush();
+        return EncryptedEntriesBlob.FromSpan(stream.ToArray());
+    }
+
+    public DomainResult<(string Title, IReadOnlyList<RosterEntry> Entries)> DecryptRoster(
+        EncryptedEntriesBlob blob, BlobKey blobKey, ChannelId channelId, EpochNumber epoch)
+    {
+        try
+        {
+            using var stream = new MemoryStream(blob.ToArray());
+            using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
+            var title = reader.ReadString();
+            var count = reader.ReadInt32();
+            var entries = new List<RosterEntry>();
+            for (var i = 0; i < count; i++)
+            {
+                var memberId = PublicIdentityId.FromBytes(reader.ReadBytes(16));
+                var role = (ChannelRole)reader.ReadByte();
+                var status = (RosterMembershipStatus)reader.ReadByte();
+                PublicIdentityId? invitedBy = reader.ReadBoolean()
+                    ? PublicIdentityId.FromBytes(reader.ReadBytes(16))
+                    : null;
+                entries.Add(new RosterEntry(memberId, role, status, invitedBy));
+            }
+
+            return DomainResult<(string, IReadOnlyList<RosterEntry>)>.Success((title, entries));
+        }
+        catch (Exception ex)
+        {
+            return DomainResult<(string, IReadOnlyList<RosterEntry>)>.Failure(
+                new DomainError("ROSTER_DECODE_FAILED", ex.Message));
+        }
+    }
+
+    public GroupChangeActionsBytes SerializeChangeActions(GroupLedgerMutationKind kind, uint baseRevision)
+    {
+        var bytes = new byte[8];
+        BitConverter.TryWriteBytes(bytes.AsSpan(0, 4), (int)kind);
+        BitConverter.TryWriteBytes(bytes.AsSpan(4, 4), baseRevision);
+        return GroupChangeActionsBytes.FromSpan(bytes);
+    }
+
+    public DomainResult<GroupChangeActionsDocument> DeserializeChangeActions(GroupChangeActionsBytes actions)
+    {
+        if (actions.Length < 8)
+        {
+            return DomainResult<GroupChangeActionsDocument>.Failure(
+                new DomainError("ACTIONS_DECODE_FAILED", "Actions document is too short."));
+        }
+
+        return DomainResult<GroupChangeActionsDocument>.Success(new GroupChangeActionsDocument(
+            BitConverter.ToInt32(actions.Span[..4]),
+            BitConverter.ToUInt32(actions.Span.Slice(4, 4))));
+    }
+
+    // The test relay passes raw actions bytes through as the signed-change payload,
+    // so signed-change deserialization is identical to plain actions deserialization.
+    public DomainResult<GroupChangeActionsDocument> DeserializeSignedChangeActions(SignedGroupChangeBytes signedChange)
+        => DeserializeChangeActions(GroupChangeActionsBytes.FromSpan(signedChange.Span));
 }
 
 public sealed class InMemoryGroupCredentialsRepository : IGroupCredentialsRepository

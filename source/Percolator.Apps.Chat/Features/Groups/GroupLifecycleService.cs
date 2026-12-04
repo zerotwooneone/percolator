@@ -6,8 +6,6 @@ using System.Threading.Tasks;
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Ingress;
-using Percolator.Application.Groups;
-using Percolator.Application.Groups.Wire;
 using Percolator.Application.Ports;
 using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.Model;
@@ -56,6 +54,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private readonly IEventPublisher _eventPublisher;
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IPeerContactRepository _peerContactRepo;
+    private readonly IGroupWireCodec _wireCodec;
 
     public GroupLifecycleService(
         IChannelRepository channelRepo,
@@ -76,7 +75,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         IDateTimeProvider timeProvider,
         IEventPublisher eventPublisher,
         ILocalDeviceContext localDeviceContext,
-        IPeerContactRepository peerContactRepo)
+        IPeerContactRepository peerContactRepo,
+        IGroupWireCodec wireCodec)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _invitationRepo = invitationRepo ?? throw new ArgumentNullException(nameof(invitationRepo));
@@ -97,6 +97,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _peerContactRepo = peerContactRepo ?? throw new ArgumentNullException(nameof(peerContactRepo));
+        _wireCodec = wireCodec ?? throw new ArgumentNullException(nameof(wireCodec));
     }
 
     public async ValueTask<DomainResult<ChannelId>> CreateGroupAsync(CreateGroupCommand command, CancellationToken ct = default)
@@ -138,7 +139,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         // 2. Commit genesis roster to the relay at revision 0.
-        var blob = GroupRosterCodec.EncryptRoster(group, material.BlobKey, EpochNumber.Genesis, _cryptoEngine);
+        var blob = _wireCodec.EncryptRoster(group, material.BlobKey, EpochNumber.Genesis);
         var presentation = GenerateReadPresentation(channelId, EpochNumber.Genesis, material.MasterKey, authMac);
 
         var createResult = await _relayClient.CreateGroupAsync(
@@ -256,8 +257,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             var snapshot = fetchResult.Value!;
             committedSnapshot = snapshot;
 
-            var rosterResult = GroupRosterCodec.DecryptRoster(
-                snapshot.EncryptedStateBlob, blobKey, invitation.TargetGroupChannelId, snapshot.Revision, _cryptoEngine);
+            var rosterResult = _wireCodec.DecryptRoster(
+                snapshot.EncryptedStateBlob, blobKey, invitation.TargetGroupChannelId, snapshot.Revision);
             if (rosterResult.IsFailure)
             {
                 return DomainResult.Failure(rosterResult.Error);
@@ -282,8 +283,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return DomainResult.Failure(promoteResult.Error);
             }
 
-            var newBlob = GroupRosterCodec.EncryptRoster(group, blobKey, group.CurrentEpoch, _cryptoEngine);
-            var actions = GroupChangeActionsCodec.Serialize(
+            var newBlob = _wireCodec.EncryptRoster(group, blobKey, group.CurrentEpoch);
+            var actions = _wireCodec.SerializeChangeActions(
                 GroupLedgerMutationKind.PromotePending, snapshot.Revision.Value);
             var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.PromotePending, snapshot.Revision, masterKey, authMac);
 
@@ -387,8 +388,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             }
 
             var snapshot = fetchResult.Value!;
-            var rosterResult = GroupRosterCodec.DecryptRoster(
-                snapshot.EncryptedStateBlob, blobKey, invitation.TargetGroupChannelId, snapshot.Revision, _cryptoEngine);
+            var rosterResult = _wireCodec.DecryptRoster(
+                snapshot.EncryptedStateBlob, blobKey, invitation.TargetGroupChannelId, snapshot.Revision);
             if (rosterResult.IsFailure)
             {
                 return DomainResult.Failure(rosterResult.Error);
@@ -413,8 +414,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return DomainResult.Failure(declineResult.Error);
             }
 
-            var newBlob = GroupRosterCodec.EncryptRoster(group, blobKey, group.CurrentEpoch, _cryptoEngine);
-            var actions = GroupChangeActionsCodec.Serialize(
+            var newBlob = _wireCodec.EncryptRoster(group, blobKey, group.CurrentEpoch);
+            var actions = _wireCodec.SerializeChangeActions(
                 GroupLedgerMutationKind.DeletePending, snapshot.Revision.Value);
             var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.DeletePending, snapshot.Revision, masterKey, authMac);
 
@@ -505,8 +506,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return removeResult;
             }
 
-            var newBlob = GroupRosterCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch, _cryptoEngine);
-            var actions = GroupChangeActionsCodec.Serialize(
+            var newBlob = _wireCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch);
+            var actions = _wireCodec.SerializeChangeActions(
                 GroupLedgerMutationKind.DeleteMember, baseEpoch.Value);
             var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.DeleteMember, baseEpoch, masterKeyCopy, authMac);
 
@@ -602,8 +603,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return DomainResult.Success();
             }
 
-            var newBlob = GroupRosterCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch, _cryptoEngine);
-            var actions = GroupChangeActionsCodec.Serialize(
+            var newBlob = _wireCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch);
+            var actions = _wireCodec.SerializeChangeActions(
                 GroupLedgerMutationKind.ModifyTitle, baseEpoch.Value);
             var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.ModifyTitle, baseEpoch, masterKeyCopy, authMac);
 
@@ -770,8 +771,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult.Success();
         }
 
-        var rosterResult = GroupRosterCodec.DecryptRoster(
-            snapshot.EncryptedStateBlob, credentials.LocalBlobKey!, channelId, snapshot.Revision, _cryptoEngine);
+        var rosterResult = _wireCodec.DecryptRoster(
+            snapshot.EncryptedStateBlob, credentials.LocalBlobKey!, channelId, snapshot.Revision);
         if (rosterResult.IsFailure)
         {
             return DomainResult.Failure(rosterResult.Error);
@@ -812,8 +813,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult.Success();
         }
 
-        var rosterResult = GroupRosterCodec.DecryptRoster(
-            snapshot.EncryptedStateBlob, credentials.LocalBlobKey!, group.Id, snapshot.Revision, _cryptoEngine);
+        var rosterResult = _wireCodec.DecryptRoster(
+            snapshot.EncryptedStateBlob, credentials.LocalBlobKey!, group.Id, snapshot.Revision);
         if (rosterResult.IsFailure)
         {
             return DomainResult.Failure(rosterResult.Error);
@@ -905,7 +906,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     }
 
     private static IReadOnlyList<ChannelMember> BuildMembersFromRoster(
-        IReadOnlyList<GroupRosterCodec.RosterEntry> entries,
+        IReadOnlyList<RosterEntry> entries,
         PublicIdentityId fallbackInviterId,
         IDateTimeProvider timeProvider)
     {
@@ -939,20 +940,11 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     /// treated as non-removal — worst case a stale sender key survives until the next
     /// membership change.
     /// </summary>
-    private static bool IsRemovalMutation(SignedGroupChangeBytes signedChange)
+    private bool IsRemovalMutation(SignedGroupChangeBytes signedChange)
     {
-        try
-        {
-            var change = GroupChange.Parser.ParseFrom(signedChange.Span);
-            var actionsResult = GroupChangeActionsCodec.Deserialize(
-                GroupChangeActionsBytes.FromSpan(change.Actions.Span));
-            return actionsResult.IsSuccess &&
-                   actionsResult.Value!.MutationKind == (int)GroupLedgerMutationKind.DeleteMember;
-        }
-        catch
-        {
-            return false;
-        }
+        var actionsResult = _wireCodec.DeserializeSignedChangeActions(signedChange);
+        return actionsResult.IsSuccess &&
+               actionsResult.Value!.MutationKind == (int)GroupLedgerMutationKind.DeleteMember;
     }
 
     private async Task DrainDomainEventsAsync(GroupChannel group, CancellationToken ct)

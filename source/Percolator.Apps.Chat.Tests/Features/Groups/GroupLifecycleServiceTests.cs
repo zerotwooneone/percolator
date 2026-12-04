@@ -3,7 +3,7 @@ using NUnit.Framework;
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Tests.TestDoubles;
-using Percolator.Application.Groups;
+using Percolator.Application.Ports;
 using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.Hosting;
@@ -23,6 +23,7 @@ public sealed class GroupLifecycleServiceTests
     private FakeAnonymousGroupRelayClient _relayClient = null!;
     private FakeZkGroupCryptoOperations _zkCrypto = null!;
     private FakeZkProofEngine _proofEngine = null!;
+    private FakeGroupWireCodec _wireCodec = null!;
     private ChatTestCryptoEngine _cryptoEngine = null!;
     private TestPayloadSender _payloadSender = null!;
     private TestPayloadSerializer _serializer = null!;
@@ -49,6 +50,7 @@ public sealed class GroupLifecycleServiceTests
         _relayClient = new FakeAnonymousGroupRelayClient();
         _zkCrypto = new FakeZkGroupCryptoOperations();
         _proofEngine = new FakeZkProofEngine();
+        _wireCodec = new FakeGroupWireCodec();
         _cryptoEngine = new ChatTestCryptoEngine();
         _payloadSender = new TestPayloadSender();
         _serializer = new TestPayloadSerializer();
@@ -80,7 +82,8 @@ public sealed class GroupLifecycleServiceTests
             _timeProvider,
             _eventPublisher,
             new PrimaryLocalDeviceContext(),
-            new InMemoryPeerContactRepository());
+            new InMemoryPeerContactRepository(),
+            _wireCodec);
 
         _creatorId = PublicIdentityId.New();
         _inviteeId = PublicIdentityId.New();
@@ -90,7 +93,7 @@ public sealed class GroupLifecycleServiceTests
     private void AssertLastCommittedMutationKind(GroupLedgerMutationKind expected)
     {
         var committed = _relayClient.CommittedChanges.Last();
-        var actionsResult = GroupChangeActionsCodec.Deserialize(committed.Actions);
+        var actionsResult = _wireCodec.DeserializeChangeActions(committed.Actions);
         actionsResult.IsSuccess.Should().BeTrue("committed actions must decode through the shared codec");
         actionsResult.Value!.MutationKind.Should().Be((int)expected);
     }

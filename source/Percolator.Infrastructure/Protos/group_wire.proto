@@ -1,8 +1,8 @@
 syntax = "proto3";
 
-package percolator.application.groups;
+package percolator.infrastructure.groupwire;
 
-option csharp_namespace = "Percolator.Application.Groups.Wire";
+option csharp_namespace = "Percolator.Infrastructure.Serialization.GroupWire";
 
 // ---------------------------------------------------------------------------
 // Group V2 client-side wire contracts (session-flow §7.5).

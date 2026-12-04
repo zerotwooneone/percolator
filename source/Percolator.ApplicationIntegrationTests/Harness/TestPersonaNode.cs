@@ -610,7 +610,9 @@ public sealed class TestPersonaNode : IAsyncDisposable
         RelayGroupLedger.ComputeMutationChallenge(newBlob, GroupLedgerMutationKind.DeleteMember, challenge);
         var proof = zkEngine.GenerateGroupPresentation(stateResponse.CurrentEpoch, challenge, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty, ZkProofClass.Admin);
 
-        var changeActions = Percolator.Application.Groups.GroupChangeActionsCodec.Serialize(
+        var wireCodec = new Percolator.Infrastructure.Serialization.ProtobufGroupWireCodec(
+            scope.ServiceProvider.GetRequiredService<ICryptoEngine>());
+        var changeActions = wireCodec.SerializeChangeActions(
             GroupLedgerMutationKind.DeleteMember, stateResponse.CurrentEpoch);
         var mutationReq = new CommitRosterMutationRequest
         {
