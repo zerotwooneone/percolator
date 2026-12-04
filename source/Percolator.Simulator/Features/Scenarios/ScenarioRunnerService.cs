@@ -485,6 +485,12 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Rename group failed: {renameRes.Error.Description}");
                 }
 
+                // The group no longer carries its old title: re-key the scenario context so
+                // later steps/assertions resolve it by the new name and stale references to
+                // the old name fail loudly instead of silently targeting the renamed group.
+                ctx.GroupChannels.Remove(s.GroupName);
+                ctx.GroupChannels[s.NewGroupName] = renameChannelId;
+
                 await Task.Delay(350, ct).ConfigureAwait(false);
                 break;
 
