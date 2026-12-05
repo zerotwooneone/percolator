@@ -213,7 +213,7 @@ flowchart TD
          Task InvalidateSenderKeyAsync(ChannelId channelId, PublicIdentityId senderId, DeviceId senderDeviceId, CancellationToken ct = default);
      }
      ```
-   - **`ISenderKeyRecordStore.cs`** (replaces deleted `IGroupSenderKeyRepository.cs` and `IGroupReceiverSessionRepository.cs` — delete both old interfaces and their in-memory test doubles):
+   - **`ISenderKeyRecordStore.cs`** (replaces deleted `IGroupSenderKeyRepository.cs` and `IGroupReceiverSessionRepository.cs` — delete both old interfaces and their in-memory test doubles; intentionally uses `ChannelId` as the `libsignal` `distribution_id`):
      ```csharp
      public interface ISenderKeyRecordStore
      {
@@ -225,7 +225,7 @@ flowchart TD
 2. **Update `IAnonymousGroupRelayClient` (`Percolator.Application/Ports/IAnonymousGroupRelayClient.cs`)**:
    - Add `IReadOnlyList<UuidCiphertextBytes> AdminUuidCiphertexts`, `ActiveUuidCiphertexts`, `PendingUuidCiphertexts` to `CreateGroupRelayRequest` and `ApplyGroupChangeRelayRequest` (computed via `IZkGroupCryptoOperations.EncryptAci`).
 3. **Update `GroupLifecycleService` (`Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs`)**:
-   - Acquire/cache UTC-midnight `AuthCredentialBytes` via `IAuthCredentialStore` + `IRelayAuthCredentialClient` (receiving/verifying via `IZkGroupCryptoOperations` / `IZkProofEngine`).
+   - Acquire/cache UTC-midnight `AuthCredentialBytes` via `IAuthCredentialStore` + `IRelayAuthCredentialClient` (receiving/verifying via `IZkProofEngine.ReceiveAuthCredential`). Require pre-existing relay linkage (fail with `RELAY_NOT_LINKED` if the persona is not linked to the group's relay—do **not** auto-provision mailboxes).
    - Generate real ZK presentations via `IZkProofEngine.PresentAuthCredential(...)`.
    - Compute encrypted-UUID role lists via `IZkGroupCryptoOperations.EncryptAci(...)` on genesis and mutations.
 4. **Wire `ISignalGroupCipher` into `GroupKeyDistributionService`, `OutboundEgressPipeline`, and `InboundIngressPipeline`**:
@@ -269,7 +269,8 @@ flowchart TD
    - **Note on `ChainId` extraction**: `SignalCrypto.GetKeyId` operates on `SenderKeyMessageSafeHandle` (not `SenderKeyDistributionMessageSafeHandle`). In `CreateDistributionMessageAsync`, extract the 31-bit `SenderKeyChainId` from `SenderKeyDistributionMessage` wire bytes (1-byte version prefix + Protobuf field 1 `uint32 id`), and align `redemptionTimeEpochSeconds` to UTC midnight (`(ulong)(utcNowUnixSec / 86400) * 86400`) as required by `libsignal` `zkgroup`.
 3. **Relay `ServerSecretParams` Persistence & Authenticated `IssueAuthCredential` RPC**:
    - Persist Relay's `ServerSecretParamsBytes` in SQLite (generated once per Relay via `SignalCrypto.GenerateServerSecretParams` + `SerializeServerSecretParams`).
-   - Add `rpc IssueAuthCredential(IssueAuthCredentialRequest) returns (IssueAuthCredentialResponse);` unconditionally to `Percolator.Infrastructure/Protos/authenticated_relay.proto` (authenticated via Relay mailbox token), returning `server_public_params` + `auth_credential_response` (`SerializeAuthCredentialWithPniResponse`).
+   - Add `rpc IssueAuthCredential(IssueAuthCredentialRequest) returns (IssueAuthCredentialResponse);` unconditionally to `Percolator.Infrastructure/Protos/authenticated_relay.proto`, returning `server_public_params` + `auth_credential_response` (`SerializeAuthCredentialWithPniResponse`).
+   - **ACI Proof-of-Possession (Zero Mailbox-to-Identity Persistence)**: `GrpcRelayAuthCredentialClient` signs `("Percolator.IssueAuthCredential" || ownerIdentityId || redemptionTimeEpochSeconds)` with the local persona's `IdentityPrivateKey` (from `ILocalIdentityKeyStore`). The Relay verifies that Ed25519 signature against `ownerIdentityId`'s `IdentityKey` (from the Relay's hosted pre-key bundle / registered identity key) before calling `IssueAuthCredentialWithPni`—keeping Relay mailboxes 100% blind.
    - Implement `GrpcRelayAuthCredentialClient : IRelayAuthCredentialClient` and `SqliteAuthCredentialStore : IAuthCredentialStore`.
    - Update `anonymous_group.proto`, `AnonymousGroupRelayEndpoint`, `GrpcAnonymousGroupRelayClient`, `SqliteRelayLedgerRepository`, and **`TransportDispatcher.cs`** (group dispatch path must obtain cached `AuthCredentialBytes` via `IAuthCredentialStore`/`IRelayAuthCredentialClient` and call `IZkProofEngine.PresentAuthCredential(...)`, deleting its old `creds.AuthCredentialMac` lookup) to transmit, persist, and enforce `AdminUuidCiphertexts` / `ActiveUuidCiphertexts` / `PendingUuidCiphertexts`.
 4. **Audit `SignalCryptoEngine.cs` (1:1 PQXDH / Double Ratchet / Ed25519)**:
