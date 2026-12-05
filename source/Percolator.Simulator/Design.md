@@ -556,14 +556,32 @@ Add thin command/query adapters on `IPersonaNodeFacade` / `PersonaNodeFacade.cs`
 
 ---
 
-### Ticket `SIM-012A` - Final End-to-End Fidelity & Hygiene Gate
+### Ticket `SIM-012A` - Final End-to-End Fidelity, Zero-Peeking & Hygiene Gate
 
-- **Scope**: Final mandatory AI self-audit across the entire solution before declaring Group V2 alignment and Simulator fidelity complete.
+- **Scope**: Final mandatory AI self-audit across the entire solution proving **zero memory peeking**, **zero network/protocol bypasses**, zero stubs/no-ops, and 100% green tests before declaring the plan complete.
 - **Dependencies**: `SIM-012`.
-- **Self-Audit Checklist (Must Pass 100%)**:
-  1. **Zero Stubs or No-Ops**: Grep `ScenarioRunnerService.cs` for `Task.Delay(100)`, `// Passed`, and `ChannelId.DeterministicForDirect`—confirm 0 matches.
-  2. **Zero Manual Crypto / DI Hacks**: Grep `Percolator.Simulator` for `new Percolator.Infrastructure.Security.SignalCryptoEngine` and `Lazy<`—confirm 0 matches.
-  3. **Full Solution Build & Test**: Run `dotnet test Percolator.sln` and verify 100% green across all test projects.
-  4. **Repo Hygiene**: Run `git status` and confirm zero 0-byte, `.new`, `.bak`, or orphaned duplicate files.
+- **Self-Audit Checklist (Must Pass 100% — Zero Exceptions)**:
+  1. **Zero Memory Peeking & Zero Cross-Node Container Access** (all commands must return **0 matches**):
+     ```powershell
+     # No WorldState / cross-node lookup anywhere in Simulator C#
+     git grep -n "WorldState\|_worldState" -- "source/Percolator.Simulator/**/*.cs"
+
+     # No DI container or IHost exposed on node facade contracts
+     git grep -n "IServiceProvider\|IHost" -- source/Percolator.Simulator/Features/Nodes/IPersonaNodeFacade.cs source/Percolator.Simulator/Features/Nodes/IExchangeNodeFacade.cs
+
+     # No CreateScope() outside a node's own host/facade (zero container peeking in Scenarios, Presets, or ViewModels)
+     git grep -n "CreateScope(" -- source/Percolator.Simulator/Features/Scenarios/ source/Percolator.Simulator/Features/PersonaInspector/ source/Percolator.Simulator/Features/ExchangeInspector/
+     ```
+  2. **Zero Network / Protocol Bypasses, Stubs, or No-Ops** (all commands must return **0 matches**):
+     ```powershell
+     # No stubbed assertions, silent no-op delays, or out-of-band ChannelId fabrication
+     git grep -n "Task\.Delay(100)\|// Passed\|DeterministicForDirect" -- source/Percolator.Simulator/Features/Scenarios/
+
+     # No manual crypto engine instantiation, direct relay gRPC bypasses, or Lazy<T> DI hacks
+     git grep -n "new .*SignalCryptoEngine\|AnonymousGroupRelayServiceClient\|Lazy<" -- "source/Percolator.Simulator/**/*.cs"
+     ```
+  3. **End-to-End Real-Network Scenarios**: Run headless `--replay` for Scenarios `02`, `03`, `04`, `05`, `06`, and `08` over real localhost TLS 1.3 gRPC—confirm 100% pass with zero errors.
+  4. **Full Solution Build & Test**: Run `dotnet test Percolator.sln` and verify 100% green across all test projects.
+  5. **Repo Hygiene**: Run `git status` and confirm zero 0-byte, `.new`, `.bak`, or orphaned duplicate files.
 
 
