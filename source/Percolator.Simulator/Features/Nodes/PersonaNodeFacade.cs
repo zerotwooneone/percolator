@@ -14,6 +14,7 @@ using Percolator.Application.Invitations;
 using Percolator.Application.Profiles.Events;
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Groups;
+using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Apps.Chat.Features.Reactions;
@@ -150,6 +151,18 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             eventSubscriber.Subscribe<GroupInvitationResponseReceivedApplicationEvent>((evt, ct) =>
             {
                 _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, evt.TargetGroupChannelId, evt.OccurredOnUtc));
+                return ValueTask.CompletedTask;
+            });
+
+            eventSubscriber.Subscribe<IntroductionConsentRequestedApplicationEvent>((evt, ct) =>
+            {
+                _events.OnNext(new PersonaIntroductionConsentRequestedEvent(PublicIdentityId, evt.ChannelId, evt.CandidatePeerId, evt.CandidateDisplayName, evt.OccurredOnUtc));
+                return ValueTask.CompletedTask;
+            });
+
+            eventSubscriber.Subscribe<IntroductionConsentResolvedApplicationEvent>((evt, ct) =>
+            {
+                _events.OnNext(new PersonaIntroductionConsentResolvedEvent(PublicIdentityId, evt.ChannelId, evt.ResponderPeerId, evt.Allowed, evt.OccurredOnUtc));
                 return ValueTask.CompletedTask;
             });
         }
@@ -380,7 +393,8 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                 IsGroup: c.Kind == ConversationChannelKind.Group,
                 UnreadCount: c.UnreadCount,
                 LastMessageSnippet: c.LastMessageSnippet,
-                LastMessageTimeUtc: c.LastActivityTimestampUnixMs > 0 ? DateTimeOffset.FromUnixTimeMilliseconds((long)c.LastActivityTimestampUnixMs) : null)).ToList();
+                LastMessageTimeUtc: c.LastActivityTimestampUnixMs > 0 ? DateTimeOffset.FromUnixTimeMilliseconds((long)c.LastActivityTimestampUnixMs) : null,
+                RemotePeerId: c.RemotePeerId)).ToList();
         }
 
         var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
@@ -416,7 +430,9 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             DateTimeOffset.FromUnixTimeMilliseconds((long)m.TimestampUnixMs),
             IsOutgoing: m.AuthorId == PublicIdentityId,
             CryptoBadgeText: "[Double Ratchet: Active]",
-            Reactions: m.Reactions.GroupBy(r => r).ToDictionary(g => g.Key, g => g.Count()))).ToList();
+            Reactions: m.Reactions.GroupBy(r => r).ToDictionary(g => g.Key, g => g.Count()),
+            IsRead: m.ReadAtUnixMs.HasValue,
+            IsEdited: m.EditedAtUnixMs.HasValue)).ToList();
     }
 
     public async Task<DomainResult> SendDirectMessageAsync(ChannelId channelId, string text, TimeSpan? expireAfter = null, CancellationToken ct = default)
@@ -465,6 +481,51 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             DeliveryRoute.RelayedOneToOne,
             newText);
         return await chatService.EditMessageAsync(command, ct).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult> MarkConversationReadAsync(ChannelId channelId, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var chatQuery = scope.ServiceProvider.GetRequiredService<ISimulatorChatQueryService>();
+        var transcript = await chatQuery.GetTranscriptAsync(channelId, ct).ConfigureAwait(false);
+        if (transcript.Count == 0)
+        {
+            return DomainResult.Success();
+        }
+
+        var latest = transcript[^1];
+
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var directChannel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+
+        PublicIdentityId? recipientIdentityId;
+        DeliveryRoute route;
+        if (directChannel != null)
+        {
+            recipientIdentityId = directChannel.RemotePeerId;
+            route = DeliveryRoute.RelayedOneToOne;
+        }
+        else
+        {
+            var group = await channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+            if (group == null)
+            {
+                return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Channel not found."));
+            }
+
+            recipientIdentityId = null;
+            route = DeliveryRoute.RelayedGroup;
+        }
+
+        var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
+        var command = new MarkAsReadCommand(
+            channelId,
+            PublicIdentityId,
+            new PayloadId(latest.MessageId),
+            recipientIdentityId,
+            DeviceId.Primary,
+            route);
+        return await chatService.MarkAsReadAsync(command, ct).ConfigureAwait(false);
     }
 
     public async Task<DomainResult> AddReactionAsync(ChannelId channelId, Guid messageId, string emoji, CancellationToken ct = default)
@@ -744,12 +805,31 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
 
     public async Task<DomainResult> IntroducePeersAsync(ChannelId channelId, PublicIdentityId peerA, PublicIdentityId peerB, CancellationToken ct = default)
     {
-        return await Task.FromResult(DomainResult.Success());
+        using var scope = _personaHost.Services.CreateScope();
+        var contactRepo = scope.ServiceProvider.GetRequiredService<IPeerContactRepository>();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
+
+        var contact = await contactRepo.GetByPeerIdAsync(PublicIdentityId, peerB, ct).ConfigureAwait(false);
+        var candidateDisplayName = contact?.Nickname.Value ?? peerB.ToString()[..8];
+        var forwardChannelId = (await channelRepo.GetDirectByPeerAsync(PublicIdentityId, peerB, ct).ConfigureAwait(false))?.Id;
+
+        var command = new RequestIntroductionConsentCommand(
+            channelId,
+            PublicIdentityId,
+            peerB,
+            candidateDisplayName,
+            forwardChannelId);
+        var result = await chatService.RequestIntroductionConsentAsync(command, ct).ConfigureAwait(false);
+        return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
     }
 
-    public async Task<DomainResult> RespondToIntroductionConsentAsync(Guid consentId, bool accept, CancellationToken ct = default)
+    public async Task<DomainResult> RespondToIntroductionConsentAsync(IntroductionConsentId consentId, bool accept, CancellationToken ct = default)
     {
-        return await Task.FromResult(DomainResult.Success());
+        using var scope = _personaHost.Services.CreateScope();
+        var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
+        var command = new RespondToIntroductionConsentCommand(consentId, accept);
+        return await chatService.RespondToIntroductionConsentAsync(command, ct).ConfigureAwait(false);
     }
 
     public async Task<DomainResult> RerollProfileAsync(string? newDisplayName = null, CancellationToken ct = default)
@@ -784,7 +864,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         using var scope = _personaHost.Services.CreateScope();
         var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
-        var crypto = new Percolator.Infrastructure.Security.SignalCryptoEngine(new Percolator.Infrastructure.Security.CryptographyOptions());
+        var crypto = scope.ServiceProvider.GetRequiredService<ICryptoEngine>();
 
         var (newSpkPriv, newSpkPub) = crypto.GenerateEphemeralKeyPair();
         var sigBytes = crypto.SignEd25519(_personaHost.IdentityPrivateKey.Span, newSpkPub.Span);
@@ -831,7 +911,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         else
         {
             var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
-            var crypto = new Percolator.Infrastructure.Security.SignalCryptoEngine(new Percolator.Infrastructure.Security.CryptographyOptions());
+            var crypto = scope.ServiceProvider.GetRequiredService<ICryptoEngine>();
             var startId = await preKeyStore.GetNextOneTimePreKeyIdAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
             var keys = new List<OneTimePreKeyMaterial>(25);
             for (uint i = 0; i < 25; i++)

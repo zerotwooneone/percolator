@@ -17,40 +17,11 @@ public sealed class GroupInvitationService
     private static readonly DomainError DuplicateInvitationError = new("DUPLICATE_INVITATION", "Group invitation already exists.");
 
     private readonly IGroupInvitationRepository _invitationRepo;
-    private readonly IPayloadSender _payloadSender;
-    private readonly IPayloadSerializer _serializer;
 
     public GroupInvitationService(
-        IGroupInvitationRepository invitationRepo,
-        IPayloadSender payloadSender,
-        IPayloadSerializer serializer)
+        IGroupInvitationRepository invitationRepo)
     {
         _invitationRepo = invitationRepo ?? throw new ArgumentNullException(nameof(invitationRepo));
-        _payloadSender = payloadSender ?? throw new ArgumentNullException(nameof(payloadSender));
-        _serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));
-    }
-
-    public async ValueTask<DomainResult> SendInvitationAsync(
-        GroupInvitationDto dto,
-        ChannelId directChannelId,
-        PublicIdentityId inviteeId,
-        DeviceId inviteeDeviceId,
-        DeliveryRoute route,
-        CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(dto);
-
-        var envelopeBytes = SteppedPadding.CreatePaddedEnvelopeBytes(_serializer, ChatPayloadType.GroupInvitation, dto);
-        var outboundContext = new OutboundPayloadContext(
-            directChannelId,
-            dto.InviterId,
-            inviteeId,
-            inviteeDeviceId,
-            AppId.Chat,
-            envelopeBytes,
-            route);
-
-        return await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
     }
 
     public async ValueTask<DomainResult> ReceiveInvitationAsync(GroupInvitationDto dto, CancellationToken ct = default)

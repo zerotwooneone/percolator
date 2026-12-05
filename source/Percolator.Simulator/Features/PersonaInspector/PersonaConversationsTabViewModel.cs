@@ -90,6 +90,10 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
                         _ = LoadTranscriptAsync();
                     }
                 }
+                else if (evt is PersonaIntroductionConsentRequestedEvent or PersonaIntroductionConsentResolvedEvent)
+                {
+                    _ = RefreshConversationsAsync();
+                }
             })
             .AddTo(ref Bag);
 

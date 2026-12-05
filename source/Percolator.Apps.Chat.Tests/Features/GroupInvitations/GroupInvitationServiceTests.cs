@@ -12,8 +12,6 @@ namespace Percolator.Apps.Chat.Tests.Features.GroupInvitations;
 public sealed class GroupInvitationServiceTests
 {
     private InMemoryGroupInvitationRepository _invitationRepo = null!;
-    private TestPayloadSender _payloadSender = null!;
-    private TestPayloadSerializer _serializer = null!;
     private GroupInvitationService _sut = null!;
 
     private readonly PublicIdentityId _inviterId = PublicIdentityId.New();
@@ -23,9 +21,7 @@ public sealed class GroupInvitationServiceTests
     public void SetUp()
     {
         _invitationRepo = new InMemoryGroupInvitationRepository();
-        _payloadSender = new TestPayloadSender();
-        _serializer = new TestPayloadSerializer();
-        _sut = new GroupInvitationService(_invitationRepo, _payloadSender, _serializer);
+        _sut = new GroupInvitationService(_invitationRepo);
     }
 
     private GroupInvitationDto BuildDto(byte[]? masterKey = null, byte[]? publicParams = null, uint revision = 7)
@@ -84,51 +80,4 @@ public sealed class GroupInvitationServiceTests
             "the first-seen invitation must not be overwritten by a duplicate delivery");
     }
 
-    [Test]
-    public async Task SendInvitationAsync_RoutesEnvelope_ToInviteeOnDirectChannel()
-    {
-        var dto = BuildDto();
-        var directChannelId = ChannelId.New();
-
-        var result = await _sut.SendInvitationAsync(
-            dto, directChannelId, _inviteeId, DeviceId.Primary, DeliveryRoute.RelayedOneToOne);
-
-        result.IsSuccess.Should().BeTrue();
-        var sent = _payloadSender.SentPayloads.Should().ContainSingle().Subject;
-        sent.ChannelId.Should().Be(directChannelId,
-            "invitations travel over the pairwise 1:1 channel, never the group channel");
-        sent.SenderIdentityId.Should().Be(_inviterId);
-        sent.RecipientIdentityId.Should().Be(_inviteeId);
-        sent.RecipientDeviceId.Should().Be(DeviceId.Primary);
-        sent.AppId.Should().Be(AppId.Chat);
-    }
-
-    [Test]
-    public async Task SendInvitationAsync_TransportFailure_PropagatesAndPersistsNothing()
-    {
-        var dto = BuildDto();
-        _payloadSender.ResultToReturn = DomainResult.Failure(
-            new DomainError("TRANSPORT_DOWN", "relay unreachable"));
-
-        var result = await _sut.SendInvitationAsync(
-            dto, ChannelId.New(), _inviteeId, DeviceId.Primary,
-            DeliveryRoute.RelayedOneToOne);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error!.Code.Should().Be("TRANSPORT_DOWN",
-            "send failures must surface to the caller rather than being swallowed");
-    }
-
-    [Test]
-    public async Task ReceiveInvitationAsync_WithoutExpiry_DoesNotInteractWithSender()
-    {
-        // Receiving is persistence-only; no outbound traffic may be triggered as a
-        // side effect of accepting an inbound invitation into the pending store.
-        var dto = BuildDto();
-
-        var result = await _sut.ReceiveInvitationAsync(dto);
-
-        result.IsSuccess.Should().BeTrue();
-        _payloadSender.SentPayloads.Should().BeEmpty();
-    }
 }

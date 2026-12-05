@@ -24,8 +24,9 @@ using Signal.Interop;
 /// generation; relay-side verification enforces it against the declared mutation kind
 /// (admin mutations require Admin, pending-member self-service requires PendingMember).
 /// </summary>
-public sealed class ZkgroupCryptographyService : IZkProofEngine, IZkGroupVerifier
+public sealed class ZkgroupCryptographyService : IZkProofEngine, IZkGroupVerifier, IZkGroupCryptoOperations
 {
+    private static readonly byte[] AuthCredentialMacInfo = "Percolator.GroupV2.AuthCredentialMac"u8.ToArray();
     private const uint PresentationMagic = 0x5A4B5002; // "ZKP\x02"
     private const int PresentationLength = 137;
     private const int ClassOffset = 40;
@@ -93,6 +94,54 @@ public sealed class ZkgroupCryptographyService : IZkProofEngine, IZkGroupVerifie
         // Any valid membership class may read group state or dispatch messages:
         // active members (incl. admins) for both operations, pending members for reads.
         return VerifyPresentation(epoch.Value, presentation, transcriptChallenge, requiredClass: null);
+    }
+
+    public ZkGroupKeyMaterial GenerateGroupMaterial()
+    {
+        Span<byte> randomness = stackalloc byte[32];
+        RandomNumberGenerator.Fill(randomness);
+
+        using var secretParams = SignalCrypto.GenerateGroupSecretParams(randomness);
+        using var masterKeyHandle = SignalCrypto.GetGroupMasterKey(secretParams);
+        using var publicParamsHandle = SignalCrypto.GetGroupPublicParams(secretParams);
+
+        var masterKey = GroupMasterKey.FromSpan(SignalCrypto.SerializeGroupMasterKey(masterKeyHandle));
+        var publicParams = ZkGroupPublicParams.FromSpan(SignalCrypto.SerializeGroupPublicParams(publicParamsHandle));
+
+        Span<byte> blobKeyBytes = stackalloc byte[32];
+        SignalCrypto.GetBlobKey(secretParams, blobKeyBytes);
+        var blobKey = BlobKey.FromSpan(blobKeyBytes);
+
+        return new ZkGroupKeyMaterial(masterKey, publicParams, blobKey);
+    }
+
+    public ZkGroupPublicParams DerivePublicParams(GroupMasterKey masterKey)
+    {
+        using var masterKeyHandle = SignalCrypto.DeserializeGroupMasterKey(masterKey.Span);
+        using var secretParams = SignalCrypto.DeriveGroupSecretParams(masterKeyHandle);
+        using var publicParamsHandle = SignalCrypto.GetGroupPublicParams(secretParams);
+        return ZkGroupPublicParams.FromSpan(SignalCrypto.SerializeGroupPublicParams(publicParamsHandle));
+    }
+
+    public BlobKey DeriveBlobKey(GroupMasterKey masterKey)
+    {
+        using var masterKeyHandle = SignalCrypto.DeserializeGroupMasterKey(masterKey.Span);
+        using var secretParams = SignalCrypto.DeriveGroupSecretParams(masterKeyHandle);
+        Span<byte> blobKeyBytes = stackalloc byte[32];
+        SignalCrypto.GetBlobKey(secretParams, blobKeyBytes);
+        return BlobKey.FromSpan(blobKeyBytes);
+    }
+
+    public AuthCredentialMacBytes DeriveAuthCredentialMac(GroupMasterKey masterKey, Percolator.Domain.Identities.PublicIdentityId memberIdentityId)
+    {
+        Span<byte> mac = stackalloc byte[64];
+        HKDF.DeriveKey(
+            HashAlgorithmName.SHA256,
+            masterKey.Span,
+            mac,
+            salt: memberIdentityId.ToByteArray(),
+            info: AuthCredentialMacInfo);
+        return AuthCredentialMacBytes.FromSpan(mac);
     }
 
     private static bool VerifyPresentation(

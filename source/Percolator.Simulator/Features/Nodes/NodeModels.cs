@@ -24,7 +24,8 @@ public sealed record ConversationSummaryReadModel(
     bool IsGroup,
     int UnreadCount,
     string? LastMessageSnippet,
-    DateTimeOffset? LastMessageTimeUtc);
+    DateTimeOffset? LastMessageTimeUtc,
+    PublicIdentityId? RemotePeerId = null);
 
 public sealed record ChatMessageReadModel(
     Guid MessageId,
@@ -35,7 +36,9 @@ public sealed record ChatMessageReadModel(
     DateTimeOffset SentAtUtc,
     bool IsOutgoing,
     string CryptoBadgeText,
-    IReadOnlyDictionary<string, int> Reactions);
+    IReadOnlyDictionary<string, int> Reactions,
+    bool IsRead = false,
+    bool IsEdited = false);
 
 public sealed record PersonaCryptoStateReadModel(
     string IdentityKeyHex,
@@ -66,6 +69,8 @@ public sealed record PersonaChannelUpdatedEvent(PublicIdentityId PersonaId, Chan
 public sealed record PersonaGroupInvitationReceivedEvent(PublicIdentityId PersonaId, string InvitationId, ChannelId ChannelId, string GroupName, PublicIdentityId InviterId, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
 public sealed record PersonaProfileUpdatedEvent(PublicIdentityId PersonaId, string DisplayName, byte[] IdenticonPng, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
 public sealed record PersonaCryptoStateChangedEvent(PublicIdentityId PersonaId, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
+public sealed record PersonaIntroductionConsentRequestedEvent(PublicIdentityId PersonaId, ChannelId ChannelId, PublicIdentityId CandidatePeerId, string CandidateDisplayName, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
+public sealed record PersonaIntroductionConsentResolvedEvent(PublicIdentityId PersonaId, ChannelId ChannelId, PublicIdentityId ResponderPeerId, bool Allowed, DateTimeOffset TimestampUtc) : PersonaDomainEvent(PersonaId, TimestampUtc);
 
 public abstract record ExchangeDomainEvent(PublicIdentityId RelayId, DateTimeOffset TimestampUtc);
 public sealed record ExchangeEnvelopeEnqueuedEvent(PublicIdentityId RelayId, string RoutingTokenHex, int EnvelopeSizeBytes, DateTimeOffset TimestampUtc) : ExchangeDomainEvent(RelayId, TimestampUtc);

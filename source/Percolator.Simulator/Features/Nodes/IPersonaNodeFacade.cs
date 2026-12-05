@@ -37,6 +37,7 @@ public interface IPersonaNodeFacade
     Task<IReadOnlyList<ChatMessageReadModel>> GetTranscriptAsync(ChannelId channelId, CancellationToken ct = default);
     Task<DomainResult> SendDirectMessageAsync(ChannelId channelId, string text, TimeSpan? expireAfter = null, CancellationToken ct = default);
     Task<DomainResult> EditMessageAsync(ChannelId channelId, Guid messageId, string newText, CancellationToken ct = default);
+    Task<DomainResult> MarkConversationReadAsync(ChannelId channelId, CancellationToken ct = default);
     Task<DomainResult> AddReactionAsync(ChannelId channelId, Guid messageId, string emoji, CancellationToken ct = default);
     Task<DomainResult> DeleteMessageAsync(ChannelId channelId, Guid messageId, CancellationToken ct = default);
     Task<DomainResult> SendAttachmentAsync(ChannelId channelId, string filePath, CancellationToken ct = default);
@@ -65,7 +66,7 @@ public interface IPersonaNodeFacade
     Task<IReadOnlyList<Percolator.Apps.Chat.Features.Groups.GroupMemberReadModel>> GetGroupMembersAsync(ChannelId channelId, CancellationToken ct = default);
 
     Task<DomainResult> IntroducePeersAsync(ChannelId channelId, PublicIdentityId peerA, PublicIdentityId peerB, CancellationToken ct = default);
-    Task<DomainResult> RespondToIntroductionConsentAsync(Guid consentId, bool accept, CancellationToken ct = default);
+    Task<DomainResult> RespondToIntroductionConsentAsync(Percolator.Domain.Identities.ValueObjects.IntroductionConsentId consentId, bool accept, CancellationToken ct = default);
 
     Task<DomainResult> RerollProfileAsync(string? newDisplayName = null, CancellationToken ct = default);
     Task<PersonaCryptoStateReadModel> GetCryptoStateAsync(CancellationToken ct = default);
