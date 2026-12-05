@@ -19,6 +19,7 @@ using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
 using Percolator.Infrastructure.Protos;
+using Percolator.Infrastructure.Security;
 
 public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.AuthenticatedRelayServiceBase
 {
@@ -29,6 +30,9 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
     private readonly ILocalRelayAssociationRepository _localAssociationRepo;
     private readonly IPendingMailboxRegistrationRepository _pendingRegistrationRepo;
     private readonly IAuthenticatedMemberRateLimiter _rateLimiter;
+    private readonly IRelayServerSecretParamsProvider? _serverSecretParamsProvider;
+    private readonly RelayAciIdentityKeyPinStore? _aciPinStore;
+    private readonly ZkgroupCryptographyService? _zkgroupCrypto;
     private readonly PublicIdentityId _relayIdentityId;
 
     public AuthenticatedRelayEndpoint(
@@ -39,7 +43,10 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         ILocalRelayAssociationRepository localAssociationRepo,
         IPendingMailboxRegistrationRepository pendingRegistrationRepo,
         IAuthenticatedMemberRateLimiter rateLimiter,
-        PublicIdentityId? relayIdentityId = null)
+        PublicIdentityId? relayIdentityId = null,
+        IRelayServerSecretParamsProvider? serverSecretParamsProvider = null,
+        RelayAciIdentityKeyPinStore? aciPinStore = null,
+        ZkgroupCryptographyService? zkgroupCrypto = null)
     {
         _capabilityStore = capabilityStore ?? throw new ArgumentNullException(nameof(capabilityStore));
         _preKeyRepository = preKeyRepository ?? throw new ArgumentNullException(nameof(preKeyRepository));
@@ -49,6 +56,9 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         _pendingRegistrationRepo = pendingRegistrationRepo ?? throw new ArgumentNullException(nameof(pendingRegistrationRepo));
         _rateLimiter = rateLimiter ?? throw new ArgumentNullException(nameof(rateLimiter));
         _relayIdentityId = relayIdentityId ?? PublicIdentityId.New();
+        _serverSecretParamsProvider = serverSecretParamsProvider;
+        _aciPinStore = aciPinStore;
+        _zkgroupCrypto = zkgroupCrypto;
     }
 
     public override async Task<RegisterMailboxResponse> RegisterMailbox(RegisterMailboxRequest request, ServerCallContext context)
@@ -567,6 +577,80 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         }
 
         return new EnqueueMailboxResponseProto { Success = true };
+    }
+
+    public override async Task<IssueAuthCredentialResponse> IssueAuthCredential(IssueAuthCredentialRequest request, ServerCallContext context)
+    {
+        if (_serverSecretParamsProvider == null || _aciPinStore == null || _zkgroupCrypto == null)
+        {
+            throw new RpcException(new Status(StatusCode.Unimplemented, "Credential issuance is not configured on this relay."));
+        }
+
+        if (request.RoutingToken.Length != 16 ||
+            request.DrainToken.Length != 32 ||
+            request.OwnerIdentityId.Length != 16 ||
+            request.IdentityKey.Length != 32 ||
+            request.PopSignature.Length != 64)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "All issuance fields are required and must have exact sizes."));
+        }
+
+        // Redemption times must be UTC-midnight aligned (credential redemption granularity).
+        if (request.RedemptionTimeEpochSeconds % 86400 != 0)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Redemption time must be aligned to UTC midnight."));
+        }
+
+        // Factor 1: valid mailbox drain token proves relay tenancy (anti-spam). The mailbox
+        // is never associated with the claimed identity — tenancy is an independent gate.
+        var routingToken = BlindedRoutingToken.FromBytes(request.RoutingToken.ToByteArray());
+        byte[] drainTokenBytes = request.DrainToken.ToByteArray();
+        try
+        {
+            bool drainValid = await _capabilityStore.VerifyDrainTokenAsync(
+                routingToken,
+                DeliveryToken.FromSpan(drainTokenBytes),
+                context.CancellationToken);
+            if (!drainValid)
+            {
+                throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid drain token capability."));
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(drainTokenBytes);
+        }
+
+        // Factor 2: Ed25519 proof-of-possession over the issuance transcript, verified against
+        // the identity key pinned to the claimed ACI (TOFU-pinning requires the key to be
+        // hosted in a pre-key bundle on this relay; unknown/mismatched ACIs are rejected).
+        var popResult = await _aciPinStore.VerifyProofOfPossessionAsync(
+            request.OwnerIdentityId.ToByteArray(),
+            request.IdentityKey.ToByteArray(),
+            request.PopSignature.ToByteArray(),
+            request.RedemptionTimeEpochSeconds,
+            context.CancellationToken);
+        if (popResult.IsFailure)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, popResult.Error!.Description));
+        }
+
+        var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
+        var aci = new PublicIdentityId(new Guid(request.OwnerIdentityId.ToByteArray(), bigEndian: true));
+
+        var issuance = _zkgroupCrypto.IssueAuthCredential(aci, request.RedemptionTimeEpochSeconds, serverSecretParams);
+        if (issuance.IsFailure)
+        {
+            throw new RpcException(new Status(StatusCode.Internal, issuance.Error!.Description));
+        }
+
+        var serverPublicParams = _zkgroupCrypto.GetServerPublicParams(serverSecretParams);
+
+        return new IssueAuthCredentialResponse
+        {
+            ServerPublicParams = ByteString.CopyFrom(serverPublicParams.Span),
+            AuthCredentialResponse = ByteString.CopyFrom(issuance.Value!.Span)
+        };
     }
 
     private static QueuedSealedEnvelopeProto ToProto(RelayQueuedEnvelopeRecord record) => new()

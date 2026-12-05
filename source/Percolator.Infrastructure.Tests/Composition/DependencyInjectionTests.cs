@@ -93,8 +93,8 @@ public sealed class DependencyInjectionTests
         sp.GetRequiredService<IOutboxRepository>().Should().NotBeNull();
         sp.GetRequiredService<IPeerContactRepository>().Should().NotBeNull();
         sp.GetRequiredService<IRatchetSessionRepository>().Should().NotBeNull();
-        sp.GetRequiredService<IGroupReceiverSessionRepository>().Should().NotBeNull();
-        sp.GetRequiredService<IGroupSenderKeyRepository>().Should().NotBeNull();
+        sp.GetRequiredService<ISenderKeyRecordStore>().Should().NotBeNull();
+        sp.GetRequiredService<IAuthCredentialStore>().Should().NotBeNull();
         sp.GetRequiredService<IPendingHandshakeRepository>().Should().NotBeNull();
         sp.GetRequiredService<IPrivatePreKeyStore>().Should().NotBeNull();
         sp.GetRequiredService<ILocalIdentityKeyStore>().Should().NotBeNull();

@@ -1,6 +1,8 @@
 namespace Percolator.Infrastructure.Tests.Persistence.Relay;
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using FluentAssertions;
 using NUnit.Framework;
@@ -44,6 +46,10 @@ public class SqliteRelayLedgerRepositoryTests
         var paramBytes = new byte[32];
         paramBytes[0] = 0x07;
         var publicParams = ZkGroupPublicParams.FromSpan(paramBytes);
+        var roleSets = new HashSet<UuidCiphertextBytes>
+        {
+            UuidCiphertextBytes.FromSpan(Enumerable.Repeat((byte)0x42, 65).ToArray())
+        };
 
         var ledger = RelayGroupLedger.Rehydrate(
             channelId,
@@ -51,6 +57,9 @@ public class SqliteRelayLedgerRepositoryTests
             epoch,
             rosterBlob,
             publicParams,
+            new HashSet<UuidCiphertextBytes>(roleSets),
+            new HashSet<UuidCiphertextBytes>(roleSets),
+            new HashSet<UuidCiphertextBytes>(),
             DateTimeOffset.UtcNow);
 
         // Act - Save genesis ledger
@@ -77,6 +86,9 @@ public class SqliteRelayLedgerRepositoryTests
             new EpochNumber(2),
             EncryptedEntriesBlob.FromSpan(newRosterBytes),
             publicParams,
+            new HashSet<UuidCiphertextBytes>(roleSets),
+            new HashSet<UuidCiphertextBytes>(roleSets),
+            new HashSet<UuidCiphertextBytes>(),
             DateTimeOffset.UtcNow);
 
         await newRepo.SaveAsync(updatedLedger);
@@ -89,5 +101,8 @@ public class SqliteRelayLedgerRepositoryTests
         reloaded.Should().NotBeNull();
         reloaded!.CurrentEpoch.Value.Should().Be(2);
         reloaded.EncryptedRosterBlob.Span.ToArray().Should().Equal(newRosterBytes);
+        reloaded.AdminUuidCiphertexts.Should().Equal(roleSets);
+        reloaded.ActiveUuidCiphertexts.Should().Equal(roleSets);
+        reloaded.PendingUuidCiphertexts.Should().BeEmpty();
     }
 }

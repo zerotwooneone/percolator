@@ -65,8 +65,7 @@ public class BaselineStage2HostFactoryTests
         scope.ServiceProvider.GetService<ILocalIdentityKeyStore>().Should().NotBeNull();
         scope.ServiceProvider.GetService<IPrivatePreKeyStore>().Should().NotBeNull();
         scope.ServiceProvider.GetService<IRatchetSessionRepository>().Should().NotBeNull();
-        scope.ServiceProvider.GetService<IGroupSenderKeyRepository>().Should().NotBeNull();
-        scope.ServiceProvider.GetService<IGroupReceiverSessionRepository>().Should().NotBeNull();
+        scope.ServiceProvider.GetService<ISenderKeyRecordStore>().Should().NotBeNull();
         scope.ServiceProvider.GetService<IPendingHandshakeRepository>().Should().NotBeNull();
         scope.ServiceProvider.GetService<IGroupCredentialsRepository>().Should().NotBeNull();
         scope.ServiceProvider.GetService<IOutboxRepository>().Should().NotBeNull();

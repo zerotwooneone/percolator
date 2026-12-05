@@ -1,6 +1,7 @@
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
+using Percolator.Application.Sessions;
 using Percolator.PluginSdk.Events;
 using Percolator.PluginSdk.Profiles;
 
@@ -71,8 +72,7 @@ public sealed class BaselineStage2HostFactory
             services.AddScoped<ILocalIdentityKeyStore, SqliteLocalIdentityKeyStore>();
             services.AddScoped<IPrivatePreKeyStore, SqlitePrivatePreKeyStore>();
             services.AddScoped<IRatchetSessionRepository, SqliteRatchetSessionRepository>();
-            services.AddScoped<IGroupSenderKeyRepository, SqliteGroupSenderKeyRepository>();
-            services.AddScoped<IGroupReceiverSessionRepository, SqliteGroupReceiverSessionRepository>();
+            services.AddSingleton<ISenderKeyRecordStore, SqliteSenderKeyRecordStore>();
             services.AddScoped<IGroupCredentialsRepository, SqliteGroupCredentialsRepository>();
             services.AddScoped<IPendingHandshakeRepository, SqlitePendingHandshakeRepository>();
 
@@ -105,6 +105,7 @@ public sealed class BaselineStage2HostFactory
             services.AddSingleton<ICryptoEngine, SignalCryptoEngine>();
             services.AddSingleton<PeerGrpcChannelFactoryOptions>();
             services.AddSingleton<IPeerGrpcChannelFactory, PeerGrpcChannelFactory>();
+            services.AddSingleton<ILocalDeviceContext, PrimaryLocalDeviceContext>();
             services.AddSingleton<Percolator.Domain.Delivery.Hosting.IRelayHostingPolicyProvider, Percolator.Domain.Delivery.Hosting.RelayHostingPolicyHolder>();
             services.AddSingleton<IAuthenticatedMemberRateLimiter, InMemoryAuthenticatedMemberRateLimiter>();
 

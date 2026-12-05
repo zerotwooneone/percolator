@@ -1,93 +1,95 @@
-using System.Security.Cryptography;
-using Percolator.Domain.Channels.ValueObjects;
-using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
-using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Domain.IntegrationTests.TestDoubles;
 
 /// <summary>
-/// Scenario test double backing both the prover and verifier ports. Test wire format
-/// (69 bytes): epoch(4) || masterKey(32) || challengeHash(32) || proofClass(1).
-/// Verification enforces the proof class against the mutation kind exactly like the
-/// production verifier so scenario tests exercise the same authorization matrix.
+/// Scenario test double backing both the prover and verifier ports with a deterministic
+/// pseudo-credential scheme. A presentation embeds the presenter's 16-byte ACI directly;
+/// verification extracts it and maps it to the deterministic encrypted-UUID ciphertext the
+/// real zkgroup pipeline would produce (<see cref="CiphertextFor"/>). This lets scenario tests
+/// exercise the exact role-set authorization matrix of the production ledger without any
+/// real cryptography.
 /// </summary>
 public sealed class ScenarioZkProofEngine : IZkProofEngine, IZkGroupVerifier
 {
-    private const int PresentationLength = 69;
-
     public bool ShouldFailValidation { get; set; } = false;
 
-    public ZkPresentationBytes GenerateGroupPresentation(
-        uint epoch,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ReadOnlySpan<byte> groupMasterSecret32,
-        ReadOnlySpan<byte> authCredentialMac,
-        ZkProofClass proofClass)
+    /// <summary>
+    /// Deterministic scenario analogue of <c>EncryptAci</c>: 49 fixed prefix bytes followed
+    /// by the 16 ACI bytes — 65 bytes total, matching the real zkgroup ciphertext length.
+    /// Equality of ciphertexts is equality of members, exactly like production.
+    /// </summary>
+    public static UuidCiphertextBytes CiphertextFor(PublicIdentityId aci)
     {
-        var proof = new byte[PresentationLength];
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(proof.AsSpan(0, 4), epoch);
-        groupMasterSecret32[..Math.Min(32, groupMasterSecret32.Length)].CopyTo(proof.AsSpan(4, 32));
-        SHA256.HashData(transcriptChallenge, proof.AsSpan(36, 32));
-        proof[68] = (byte)proofClass;
+        var bytes = new byte[65];
+        for (var i = 0; i < 49; i++)
+        {
+            bytes[i] = 0x42;
+        }
 
+        aci.ToByteArray().CopyTo(bytes, 49);
+        return UuidCiphertextBytes.FromBytesOwned(bytes);
+    }
+
+    /// <summary>
+    /// Produces a scenario presentation embedding the presenter's ACI. This is a test-only
+    /// shortcut: production clients go through <c>PresentAuthCredential</c> on a real
+    /// relay-issued credential.
+    /// </summary>
+    public ZkPresentationBytes CreateScenarioPresentation(PublicIdentityId presenter)
+    {
+        var proof = new byte[32];
+        presenter.ToByteArray().CopyTo(proof, 0);
+        // Marker byte so all-zero presentations cannot be smuggled in accidentally.
+        proof[16] = 0xA1;
         return ZkPresentationBytes.FromBytesOwned(proof);
     }
 
-    public bool VerifyMutationPresentation(
-        EpochNumber epoch,
-        ZkPresentationBytes presentation,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ZkGroupPublicParams publicParams,
-        EncryptedEntriesBlob currentRosterBlob,
-        GroupLedgerMutationKind mutationKind)
+    public DomainResult<AuthCredentialBytes> ReceiveAuthCredential(
+        AuthCredentialResponseBytes response,
+        PublicIdentityId aci,
+        ulong redemptionTimeEpochSeconds,
+        ServerPublicParamsBytes serverPublicParams)
     {
-        return VerifyCore(epoch.Value, presentation, transcriptChallenge, mutationKind.RequiredProofClass());
+        // Scenario tests do not exercise the real issuance ceremony; the response bytes are
+        // passed through as the received credential.
+        return DomainResult<AuthCredentialBytes>.Success(
+            AuthCredentialBytes.FromSpan(response.Span));
     }
 
-    public bool VerifyMemberPresentation(
-        EpochNumber epoch,
-        ZkPresentationBytes presentation,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ZkGroupPublicParams publicParams)
+    public ZkPresentationBytes PresentAuthCredential(
+        AuthCredentialBytes credential,
+        ServerPublicParamsBytes serverPublicParams,
+        GroupMasterKey groupMasterKey)
     {
-        return VerifyCore(epoch.Value, presentation, transcriptChallenge, requiredClass: null);
+        return ZkPresentationBytes.FromSpan(credential.Span);
     }
 
-    private bool VerifyCore(
-        uint epoch,
+    public DomainResult<UuidCiphertextBytes> VerifyPresentation(
         ZkPresentationBytes presentation,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ZkProofClass? requiredClass)
+        ServerSecretParamsBytes serverSecretParams,
+        ZkGroupPublicParams groupPublicParams,
+        DateTimeOffset utcNow)
     {
-        if (ShouldFailValidation) return false;
-        if (presentation.Span.Length < PresentationLength) return false;
-
-        uint presentedEpoch = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(presentation.Span[..4]);
-        if (presentedEpoch != epoch) return false;
-
-        var proofClass = presentation.Span[68];
-        if (proofClass is < (byte)ZkProofClass.Admin or > (byte)ZkProofClass.PendingMember) return false;
-        if (requiredClass.HasValue && proofClass != (byte)requiredClass.Value) return false;
-
-        // Verify challenge commitment
-        Span<byte> expectedChallengeHash = stackalloc byte[32];
-        SHA256.HashData(transcriptChallenge, expectedChallengeHash);
-
-        if (!CryptographicOperations.FixedTimeEquals(presentation.Span.Slice(36, 32), expectedChallengeHash))
+        if (ShouldFailValidation)
         {
-            return false;
+            return DomainResult<UuidCiphertextBytes>.Failure(new DomainError(
+                "PRESENTATION_VERIFICATION_FAILED", "Scenario verifier failure flag is set."));
         }
 
-        // Verify non-zero master key material was presented
-        Span<byte> zero32 = stackalloc byte[32];
-        if (CryptographicOperations.FixedTimeEquals(presentation.Span.Slice(4, 32), zero32))
+        var span = presentation.Span;
+        if (span.Length < 17 || span[16] != 0xA1)
         {
-            return false;
+            return DomainResult<UuidCiphertextBytes>.Failure(new DomainError(
+                "PRESENTATION_VERIFICATION_FAILED", "Malformed scenario presentation."));
         }
 
-        return true;
+        var aciBytes = span[..16];
+        var aci = PublicIdentityId.FromBytes(aciBytes);
+        return DomainResult<UuidCiphertextBytes>.Success(CiphertextFor(aci));
     }
 }

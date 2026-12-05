@@ -4,6 +4,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -18,6 +19,7 @@ using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
+using Percolator.Infrastructure.Security;
 
 /// <summary>
 /// Blind relay endpoint for Signal Groups V2. The relay persists only the opaque encrypted
@@ -39,6 +41,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
     private readonly ILocalIdentityKeyStore _identityKeyStore;
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly IRelayServerSecretParamsProvider _serverSecretParamsProvider;
     private readonly Domain.Identities.PublicIdentityId _relayIdentityId;
     private readonly ConcurrentDictionary<ChannelId, ConcurrentDictionary<Guid, GroupSubscriber>> _subscribers = new();
 
@@ -56,6 +59,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         ILocalIdentityKeyStore identityKeyStore,
         ICryptoEngine cryptoEngine,
         IDateTimeProvider timeProvider,
+        IRelayServerSecretParamsProvider serverSecretParamsProvider,
         Domain.Identities.PublicIdentityId? relayIdentityId = null)
     {
         _ledgerRepository = ledgerRepository ?? throw new ArgumentNullException(nameof(ledgerRepository));
@@ -64,6 +68,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _serverSecretParamsProvider = serverSecretParamsProvider ?? throw new ArgumentNullException(nameof(serverSecretParamsProvider));
         _relayIdentityId = relayIdentityId ?? Domain.Identities.PublicIdentityId.New();
     }
 
@@ -93,19 +98,40 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         var genesisBlob = EncryptedEntriesBlob.FromSpan(request.EncryptedGenesisBlob.Span);
         var publicParams = ZkGroupPublicParams.FromSpan(request.ZkPublicParams.Span);
 
-        // Genesis carries no verifiable membership proof — there is no roster yet to
-        // verify against. The creator's admin standing is established by the roster
-        // content itself, which only members can decrypt.
+        if (request.AdminUuidCiphertexts.Count == 0 || request.AdminUuidCiphertexts.Any(c => c.Length != 65))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Genesis admin set must contain 65-byte encrypted UUID ciphertexts."));
+        }
+
+        var adminCiphertexts = request.AdminUuidCiphertexts.Select(c => UuidCiphertextBytes.FromSpan(c.Span)).ToHashSet();
+        var activeCiphertexts = request.ActiveUuidCiphertexts.Select(c => UuidCiphertextBytes.FromSpan(c.Span)).ToHashSet();
+        var pendingCiphertexts = request.PendingUuidCiphertexts.Select(c => UuidCiphertextBytes.FromSpan(c.Span)).ToHashSet();
+
+        var creatorPresentation = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
+        var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
+
+        // Genesis is authorized by the creator's zkgroup presentation: the verified creator
+        // ciphertext must appear in both the admin and active sets, preventing unauthenticated
+        // group-creation spam (zero plaintext identities ever reach the relay).
         var createResult = RelayGroupLedger.CreateGenesis(
             channelId,
             _relayIdentityId,
             genesisBlob,
             publicParams,
+            adminCiphertexts,
+            activeCiphertexts,
+            pendingCiphertexts,
+            creatorPresentation,
+            serverSecretParams,
+            _zkGroupVerifier,
             _timeProvider);
 
         if (createResult.IsFailure)
         {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, createResult.Error!.Description));
+            var statusCode = createResult.Error!.Code is "INVALID_ZK_PROOF" or "CREATOR_NOT_IN_ROLE_SETS"
+                ? StatusCode.PermissionDenied
+                : StatusCode.InvalidArgument;
+            throw new RpcException(new Status(statusCode, createResult.Error!.Description));
         }
 
         var ledger = createResult.Value!;
@@ -138,7 +164,8 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
 
         var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
-        var verifyResult = ledger.VerifyReadPresentation(proof, _zkGroupVerifier);
+        var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
+        var verifyResult = ledger.VerifyReadAccess(proof, serverSecretParams, _zkGroupVerifier, _timeProvider);
         if (verifyResult.IsFailure)
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, "INVALID_ZK_PROOF"));
@@ -189,7 +216,36 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             // are serialized per channel by the mutation lock: a concurrent commit at the same
             // base epoch observes the bumped revision and deterministically fails with
             // EPOCH_CONFLICT instead of silently overwriting the winner's roster.
-            var result = ledger.CommitMutation(baseEpoch, mutationKind.Value, newBlob, proof, _zkGroupVerifier, _timeProvider);
+            var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
+
+            HashSet<UuidCiphertextBytes>? newAdmin = null;
+            HashSet<UuidCiphertextBytes>? newActive = null;
+            HashSet<UuidCiphertextBytes>? newPending = null;
+            if (request.AdminUuidCiphertexts.Count > 0 || request.ActiveUuidCiphertexts.Count > 0 || request.PendingUuidCiphertexts.Count > 0)
+            {
+                if (request.AdminUuidCiphertexts.Any(c => c.Length != 65) ||
+                    request.ActiveUuidCiphertexts.Any(c => c.Length != 65) ||
+                    request.PendingUuidCiphertexts.Any(c => c.Length != 65))
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "Role-set ciphertexts must be exactly 65 bytes."));
+                }
+
+                newAdmin = request.AdminUuidCiphertexts.Select(c => UuidCiphertextBytes.FromSpan(c.Span)).ToHashSet();
+                newActive = request.ActiveUuidCiphertexts.Select(c => UuidCiphertextBytes.FromSpan(c.Span)).ToHashSet();
+                newPending = request.PendingUuidCiphertexts.Select(c => UuidCiphertextBytes.FromSpan(c.Span)).ToHashSet();
+            }
+
+            var result = ledger.CommitMutation(
+                baseEpoch,
+                mutationKind.Value,
+                newBlob,
+                proof,
+                serverSecretParams,
+                _zkGroupVerifier,
+                _timeProvider,
+                newAdmin,
+                newActive,
+                newPending);
             if (result.IsFailure)
             {
                 if (result.Error!.Code == "EPOCH_CONFLICT")
@@ -253,14 +309,11 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
 
         var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
-        var verifyResult = ledger.VerifyDispatch(proof, request.Ciphertext.Span, _zkGroupVerifier);
+        var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
+        var verifyResult = ledger.VerifyDispatchAccess(proof, serverSecretParams, _zkGroupVerifier, _timeProvider);
         if (verifyResult.IsFailure)
         {
-            if (verifyResult.Error!.Code == "DISPATCH_REPLAY_DETECTED")
-            {
-                throw new RpcException(new Status(StatusCode.AlreadyExists, verifyResult.Error.Description));
-            }
-            if (verifyResult.Error.Code == "INVALID_ZK_PROOF")
+            if (verifyResult.Error!.Code is "INVALID_ZK_PROOF" or "UNAUTHORIZED_DISPATCH")
             {
                 throw new RpcException(new Status(StatusCode.PermissionDenied, verifyResult.Error.Description));
             }
@@ -351,7 +404,8 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
 
         var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
-        var verifyResult = ledger.VerifyReadPresentation(proof, _zkGroupVerifier);
+        var streamSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
+        var verifyResult = ledger.VerifyReadAccess(proof, streamSecretParams, _zkGroupVerifier, _timeProvider);
         if (verifyResult.IsFailure)
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, "INVALID_ZK_PROOF"));

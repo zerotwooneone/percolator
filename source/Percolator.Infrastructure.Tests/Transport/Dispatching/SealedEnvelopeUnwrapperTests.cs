@@ -333,7 +333,7 @@ public sealed class SealedEnvelopeUnwrapperTests
         using var recipientKeys = GenerateKeyPair();
         keyStore.SetKey(recipientId, recipientKeys.Priv, recipientKeys.Pub);
 
-        var packedGroup = wirePacker.PackGroupMessage(channelId, iteration: 5, signature: new byte[64], ciphertext: new byte[] { 1, 2, 3, 4 });
+        var packedGroup = wirePacker.PackGroupMessage(channelId, SenderKeyMessageBytes.FromSpan(new byte[] { 9, 8, 7, 1, 2, 3, 4 }));
         var frame = SealedWireFraming.EncodeGroupBroadcast(channelId, authorId, deviceId, authorKeys.Pub, packedGroup);
 
         var unwrapper = new SealedEnvelopeUnwrapper(wirePacker, timeProvider, keyStore);
@@ -346,6 +346,6 @@ public sealed class SealedEnvelopeUnwrapperTests
         groupEnv.ChannelId.Should().Be(channelId);
         groupEnv.AuthorIdentityId.Should().Be(authorId);
         groupEnv.AuthorDeviceId.Should().Be(deviceId);
-        groupEnv.Iteration.Should().Be(5);
+        groupEnv.SenderKeyMessage.Span.ToArray().Should().Equal(new byte[] { 9, 8, 7, 1, 2, 3, 4 });
     }
 }

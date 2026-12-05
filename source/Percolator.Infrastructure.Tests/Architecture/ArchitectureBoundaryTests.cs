@@ -33,8 +33,6 @@ public sealed class ArchitectureBoundaryTests
             typeof(RelayGroupLedger),
             typeof(RelayHostedPreKeyBundle),
             typeof(DirectRatchetSession),
-            typeof(GroupSenderKeyRatchet),
-            typeof(GroupReceiverSession),
             typeof(OutboxJob),
             typeof(TransferSession)
         };
@@ -61,9 +59,7 @@ public sealed class ArchitectureBoundaryTests
     {
         var cryptoAggregateTypes = new[]
         {
-            typeof(DirectRatchetSession),
-            typeof(GroupSenderKeyRatchet),
-            typeof(GroupReceiverSession)
+            typeof(DirectRatchetSession)
         };
 
         foreach (var type in cryptoAggregateTypes)

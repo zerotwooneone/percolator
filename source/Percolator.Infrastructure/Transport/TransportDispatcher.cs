@@ -97,6 +97,8 @@ public sealed class TransportDispatcher : ITransportDispatcher
     private readonly ILocalIdentityKeyStore _identityKeyStore;
     private readonly IChannelRepository _channelRepository;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly IRelayAuthCredentialClient _authCredentialClient;
+    private readonly IAuthCredentialStore _authCredentialStore;
 
     public TransportDispatcher(
         ITransportClientInvoker invoker,
@@ -108,7 +110,9 @@ public sealed class TransportDispatcher : ITransportDispatcher
         IPeerContactRepository contactRepository,
         ILocalIdentityKeyStore identityKeyStore,
         IChannelRepository channelRepository,
-        IDateTimeProvider timeProvider)
+        IDateTimeProvider timeProvider,
+        IRelayAuthCredentialClient authCredentialClient,
+        IAuthCredentialStore authCredentialStore)
     {
         _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
         _zkProofEngine = zkProofEngine ?? throw new ArgumentNullException(nameof(zkProofEngine));
@@ -120,6 +124,8 @@ public sealed class TransportDispatcher : ITransportDispatcher
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _channelRepository = channelRepository ?? throw new ArgumentNullException(nameof(channelRepository));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _authCredentialClient = authCredentialClient ?? throw new ArgumentNullException(nameof(authCredentialClient));
+        _authCredentialStore = authCredentialStore ?? throw new ArgumentNullException(nameof(authCredentialStore));
     }
 
     public static WireFrameKind DetermineWireFrameKind(ReadOnlyMemory<byte> payload, DeliveryRouteType routeType)
@@ -364,33 +370,60 @@ public sealed class TransportDispatcher : ITransportDispatcher
                         return DomainResult.Failure(new DomainError("MISSING_RELAY_ENDPOINT", "Relay endpoint is required for RelayedGroup route."));
                     }
 
-                    byte[]? masterKeyBytes = null;
-                    byte[]? authMacBytes = null;
                     uint epoch = 0;
+                    GroupMasterKey masterKey;
 
                     var creds = await _groupCredentialsRepository.GetAsync(job.ChannelId, ct).ConfigureAwait(false);
-                    if (creds != null)
+                    if (creds == null)
                     {
-                        masterKeyBytes = creds.MasterKey.Span.ToArray();
-                        authMacBytes = creds.AuthCredentialMac.Span.ToArray();
-                        epoch = creds.CurrentEpoch.Value;
+                        return DomainResult.Failure(new DomainError("GROUP_CREDENTIALS_MISSING", "No group credentials exist for this channel."));
+                    }
+
+                    masterKey = creds.MasterKey;
+                    epoch = creds.CurrentEpoch.Value;
+
+                    // Obtain (or reuse the cached) relay-issued auth credential for today's
+                    // UTC-midnight redemption window, then produce a real zkgroup presentation.
+                    var relayEndpoint = RelayEndpoint.FromUri(relayUri);
+
+                    var unixSeconds = (ulong)_timeProvider.UtcNow.ToUnixTimeSeconds();
+                    var redemptionTime = (unixSeconds / 86400) * 86400;
+
+                    var cached = await _authCredentialStore.GetAsync(relayEndpoint, job.OwnerIdentityId, redemptionTime, ct).ConfigureAwait(false);
+                    if (cached == null)
+                    {
+                        var issuance = await _authCredentialClient.IssueAuthCredentialAsync(relayEndpoint, job.OwnerIdentityId, redemptionTime, ct).ConfigureAwait(false);
+                        if (issuance.IsFailure)
+                        {
+                            return DomainResult.Failure(new DomainError("CREDENTIAL_ISSUANCE_FAILED", issuance.Error!.Description));
+                        }
+
+                        var received = _zkProofEngine.ReceiveAuthCredential(
+                            issuance.Value!.Response,
+                            job.OwnerIdentityId,
+                            redemptionTime,
+                            issuance.Value.ServerPublicParams);
+                        if (received.IsFailure)
+                        {
+                            return DomainResult.Failure(new DomainError("CREDENTIAL_RECEIVE_FAILED", received.Error!.Description));
+                        }
+
+                        cached = new CachedAuthCredential(issuance.Value.ServerPublicParams, received.Value!, redemptionTime);
+                        await _authCredentialStore.SaveAsync(relayEndpoint, job.OwnerIdentityId, cached, ct).ConfigureAwait(false);
                     }
 
                     byte[] zkProof;
-                    Span<byte> challengeHash = stackalloc byte[32];
-                    RelayGroupLedger.ComputeDispatchChallenge(framedPayload.Span, challengeHash);
-
-                    var proofBytes = _zkProofEngine.GenerateGroupPresentation(
-                        epoch,
-                        challengeHash,
-                        masterKeyBytes ?? ReadOnlySpan<byte>.Empty,
-                        authMacBytes ?? ReadOnlySpan<byte>.Empty,
-                        ZkProofClass.ActiveMember);
-                    zkProof = proofBytes.Span.ToArray();
-
-                    if (masterKeyBytes != null)
+                    try
                     {
-                        CryptographicOperations.ZeroMemory(masterKeyBytes);
+                        var presentation = _zkProofEngine.PresentAuthCredential(
+                            cached.Credential,
+                            cached.ServerPublicParams,
+                            masterKey);
+                        zkProof = presentation.Span.ToArray();
+                    }
+                    catch (Exception ex)
+                    {
+                        return DomainResult.Failure(new DomainError("PRESENTATION_FAILED", $"Failed to create zkgroup presentation: {ex.Message}"));
                     }
 
                     // Transient fan-out (session-flow §8.3): resolve routing tokens for the

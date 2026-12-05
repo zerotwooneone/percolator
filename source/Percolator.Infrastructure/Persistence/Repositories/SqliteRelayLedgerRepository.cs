@@ -58,6 +58,7 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
 
             var rosterBlob = EncryptedEntriesBlob.FromSpan(entity.EncryptedRosterBlob);
             var publicParams = ZkGroupPublicParams.FromSpan(entity.ZkPublicParams);
+            var roleSets = await LoadRoleSetsAsync(dbContext, channelIdGuid, cancellationToken);
 
             return RelayGroupLedger.Rehydrate(
                 channelId,
@@ -65,8 +66,38 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
                 new EpochNumber(entity.CurrentEpoch),
                 rosterBlob,
                 publicParams,
+                roleSets.Admin,
+                roleSets.Active,
+                roleSets.Pending,
                 entity.UpdatedAtUtc);
         });
+    }
+
+    private static async Task<(HashSet<UuidCiphertextBytes> Admin, HashSet<UuidCiphertextBytes> Active, HashSet<UuidCiphertextBytes> Pending)> LoadRoleSetsAsync(
+        PercolatorDbContext dbContext,
+        Guid channelIdGuid,
+        CancellationToken cancellationToken)
+    {
+        var rows = await dbContext.RelayLedgerRoleCiphertexts
+            .AsNoTracking()
+            .Where(r => r.ChannelId == channelIdGuid)
+            .ToListAsync(cancellationToken);
+
+        var admin = new HashSet<UuidCiphertextBytes>();
+        var active = new HashSet<UuidCiphertextBytes>();
+        var pending = new HashSet<UuidCiphertextBytes>();
+        foreach (var row in rows)
+        {
+            var ciphertext = UuidCiphertextBytes.FromSpan(row.UuidCiphertext);
+            switch (row.RoleKind)
+            {
+                case 1: admin.Add(ciphertext); break;
+                case 2: active.Add(ciphertext); break;
+                default: pending.Add(ciphertext); break;
+            }
+        }
+
+        return (admin, active, pending);
     }
 
     public Task<IReadOnlyList<RelayGroupLedger>> GetAllForRelayAsync(Domain.Identities.PublicIdentityId relayIdentityId, CancellationToken cancellationToken = default)
@@ -85,6 +116,7 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
             {
                 var rosterBlob = EncryptedEntriesBlob.FromSpan(entity.EncryptedRosterBlob);
                 var publicParams = ZkGroupPublicParams.FromSpan(entity.ZkPublicParams);
+                var roleSets = await LoadRoleSetsAsync(dbContext, entity.ChannelId, cancellationToken);
 
                 result.Add(RelayGroupLedger.Rehydrate(
                     new ChannelId(entity.ChannelId),
@@ -92,6 +124,9 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
                     new EpochNumber(entity.CurrentEpoch),
                     rosterBlob,
                     publicParams,
+                    roleSets.Admin,
+                    roleSets.Active,
+                    roleSets.Pending,
                     entity.UpdatedAtUtc));
             }
 
@@ -136,8 +171,39 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
                 existing.UpdatedAtUtc = now;
             }
 
+            await PersistRoleSetsAsync(dbContext, channelIdGuid, ledger, cancellationToken);
             await dbContext.SaveChangesAsync(cancellationToken);
             return true;
         });
+    }
+
+    private static async Task PersistRoleSetsAsync(
+        PercolatorDbContext dbContext,
+        Guid channelIdGuid,
+        RelayGroupLedger ledger,
+        CancellationToken cancellationToken)
+    {
+        var existingRows = await dbContext.RelayLedgerRoleCiphertexts
+            .Where(r => r.ChannelId == channelIdGuid)
+            .ToListAsync(cancellationToken);
+
+        dbContext.RelayLedgerRoleCiphertexts.RemoveRange(existingRows);
+
+        void AddRows(IReadOnlySet<UuidCiphertextBytes> ciphertexts, int roleKind)
+        {
+            foreach (var ciphertext in ciphertexts)
+            {
+                dbContext.RelayLedgerRoleCiphertexts.Add(new RelayLedgerRoleCiphertextEntity
+                {
+                    ChannelId = channelIdGuid,
+                    RoleKind = roleKind,
+                    UuidCiphertext = ciphertext.Span.ToArray()
+                });
+            }
+        }
+
+        AddRows(ledger.AdminUuidCiphertexts, 1);
+        AddRows(ledger.ActiveUuidCiphertexts, 2);
+        AddRows(ledger.PendingUuidCiphertexts, 3);
     }
 }

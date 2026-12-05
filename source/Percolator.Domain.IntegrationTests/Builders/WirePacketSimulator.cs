@@ -45,6 +45,11 @@ public sealed record WirePacket(
     }
 }
 
+/// <summary>
+/// Direct-session wire simulation only. Group Sender Key cryptography is no longer modeled
+/// in domain scenario tests — the native ratchet is an Infrastructure concern (CRYPTO-003)
+/// covered by native round-trip tests against Signal.Interop.
+/// </summary>
 public static class WirePacketSimulator
 {
     public static WirePacket PackDirect(
@@ -146,74 +151,5 @@ public static class WirePacketSimulator
 
             return Encoding.UTF8.GetString(decryptedBytes);
         }
-    }
-
-    public static WirePacket PackGroup(
-        GroupSenderKeyRatchet senderRatchet,
-        string plaintext,
-        ScenarioCryptoEngine engine,
-        byte[]? associatedData = null)
-    {
-        var advance = senderRatchet.Advance(engine);
-        if (advance.IsFailure)
-        {
-            throw new InvalidOperationException($"Sender ratchet advance failed: {advance.Error.Description}");
-        }
-
-        var (iteration, messageKey) = advance.Value;
-        using (messageKey)
-        using (var expanded = messageKey.Expand(iteration))
-        {
-            var textBytes = Encoding.UTF8.GetBytes(plaintext);
-            var sigResult = senderRatchet.SignPayload(textBytes, engine);
-            if (sigResult.IsFailure)
-            {
-                throw new InvalidOperationException($"Signing failed: {sigResult.Error.Description}");
-            }
-
-            var nonce = expanded.Nonce.ToArray();
-
-            var aad = associatedData ?? Encoding.UTF8.GetBytes($"group-{senderRatchet.ChannelId}-{iteration}");
-            var ciphertext = engine.EncryptAesGcm(
-                expanded.CipherKey,
-                nonce,
-                textBytes,
-                aad);
-
-            return new WirePacket(iteration, ciphertext, nonce, EphemeralPublicKey: null, Signature: sigResult.Value, AssociatedData: aad, Plaintext: plaintext);
-        }
-    }
-
-    public static string UnpackGroup(
-        GroupReceiverSession receiverSession,
-        WirePacket packet,
-        ScenarioCryptoEngine engine)
-    {
-        var advance = receiverSession.TryAdvanceToIteration(packet.Counter, engine);
-        if (advance.IsFailure)
-        {
-            throw new InvalidOperationException($"Receiver session advance failed: {advance.Error.Description}");
-        }
-
-        using var messageKey = advance.Value;
-        using var expanded = messageKey.Expand(packet.Counter);
-        var aad = packet.AssociatedData ?? Encoding.UTF8.GetBytes($"group-{receiverSession.ChannelId}-{packet.Counter}");
-
-        var decryptedBytes = engine.DecryptAesGcm(
-            expanded.CipherKey,
-            expanded.Nonce,
-            packet.Ciphertext,
-            aad);
-
-        if (packet.Signature != null)
-        {
-            var sigVerify = receiverSession.VerifyAuthorSignature(decryptedBytes, packet.Signature, engine);
-            if (sigVerify.IsFailure)
-            {
-                throw new InvalidOperationException($"Author signature verification failed: {sigVerify.Error.Description}");
-            }
-        }
-
-        return Encoding.UTF8.GetString(decryptedBytes);
     }
 }

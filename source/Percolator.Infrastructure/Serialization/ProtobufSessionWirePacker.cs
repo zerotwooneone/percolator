@@ -30,14 +30,15 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
         return proto.ToByteArray();
     }
 
-    public ReadOnlyMemory<byte> PackGroupMessage(ChannelId channelId, uint iteration, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> ciphertext)
+    public ReadOnlyMemory<byte> PackGroupMessage(ChannelId channelId, SenderKeyMessageBytes senderKeyMessage)
     {
+        // The native SenderKeyMessage wire format is self-contained: it carries its own
+        // chain ID, iteration, ciphertext, and Ed25519 signature. No outer framing fields
+        // beyond the conversation identifier are needed.
         var proto = new GroupSessionPackageProto
         {
             ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            Iteration = iteration,
-            Ciphertext = ByteString.CopyFrom(ciphertext.Span),
-            AuthorSignature = ByteString.CopyFrom(signature.Span)
+            Ciphertext = ByteString.CopyFrom(senderKeyMessage.Span)
         };
 
         return proto.ToByteArray();
@@ -117,17 +118,13 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
         try
         {
             var proto = GroupSessionPackageProto.Parser.ParseFrom(wireBytes.Span);
-            var ciphertext = proto.Ciphertext.Memory;
-            var signature = proto.AuthorSignature.Memory;
 
             return DomainResult<InboundGroupEnvelope>.Success(new InboundGroupEnvelope(
                 channelId,
                 recipientId,
                 authorId,
                 authorDeviceId,
-                proto.Iteration,
-                ciphertext,
-                signature,
+                SenderKeyMessageBytes.FromSpan(proto.Ciphertext.Span),
                 receivedAtUtc));
         }
         catch (Exception ex)

@@ -79,17 +79,94 @@ public sealed class TransportDispatcherTests
 
     private sealed class MockZkProofEngine : IZkProofEngine
     {
-        public ZkPresentationBytes GenerateGroupPresentation(
-            uint epoch,
-            ReadOnlySpan<byte> messageChallenge,
-            ReadOnlySpan<byte> groupMasterKey,
-            ReadOnlySpan<byte> authCredentialMac,
-            ZkProofClass proofClass)
+        public DomainResult<AuthCredentialBytes> ReceiveAuthCredential(
+            AuthCredentialResponseBytes response,
+            PublicIdentityId aci,
+            ulong redemptionTimeEpochSeconds,
+            ServerPublicParamsBytes serverPublicParams)
+        {
+            return DomainResult<AuthCredentialBytes>.Success(AuthCredentialBytes.FromBytesOwned(new byte[32]));
+        }
+
+        public ZkPresentationBytes PresentAuthCredential(
+            AuthCredentialBytes credential,
+            ServerPublicParamsBytes serverPublicParams,
+            GroupMasterKey groupMasterKey)
         {
             byte[] proofBytes = new byte[72];
             proofBytes[0] = 0xAA;
             return ZkPresentationBytes.FromBytesOwned(proofBytes);
         }
+    }
+
+    private sealed class MockRelayAuthCredentialClient : IRelayAuthCredentialClient
+    {
+        public Task<DomainResult<AuthCredentialIssuanceResult>> IssueAuthCredentialAsync(
+            RelayEndpoint endpoint,
+            PublicIdentityId ownerIdentityId,
+            ulong redemptionTimeEpochSeconds,
+            CancellationToken ct = default)
+        {
+            var result = new AuthCredentialIssuanceResult(
+                ServerPublicParamsBytes.FromBytesOwned(new byte[32]),
+                AuthCredentialResponseBytes.FromBytesOwned(new byte[32]));
+            return Task.FromResult(DomainResult<AuthCredentialIssuanceResult>.Success(result));
+        }
+    }
+
+    private sealed class MockAuthCredentialStore : IAuthCredentialStore
+    {
+        private readonly ConcurrentDictionary<string, CachedAuthCredential> _cache = new();
+
+        public Task<CachedAuthCredential?> GetAsync(
+            RelayEndpoint endpoint,
+            PublicIdentityId ownerIdentityId,
+            ulong redemptionTimeEpochSeconds,
+            CancellationToken ct = default)
+        {
+            _cache.TryGetValue(Key(endpoint, ownerIdentityId, redemptionTimeEpochSeconds), out var cached);
+            return Task.FromResult(cached);
+        }
+
+        public Task SaveAsync(
+            RelayEndpoint endpoint,
+            PublicIdentityId ownerIdentityId,
+            CachedAuthCredential credential,
+            CancellationToken ct = default)
+        {
+            _cache[Key(endpoint, ownerIdentityId, credential.RedemptionTimeEpochSeconds)] = credential;
+            return Task.CompletedTask;
+        }
+
+        private static string Key(RelayEndpoint endpoint, PublicIdentityId ownerIdentityId, ulong redemption) =>
+            $"{endpoint.Value}|{ownerIdentityId.Value}|{redemption}";
+    }
+
+    private static TransportDispatcher CreateDispatcher(
+        MockTransportInvoker invoker,
+        MockZkProofEngine zkEngine,
+        MockGroupCredentialsRepository groupCredsRepo,
+        MockPeerMailboxRoutingRepository mailboxRepo,
+        MockChannelRelayResolver relayResolver,
+        MockRelayDirectory relayDirectory,
+        MockPeerContactRepository contactRepo,
+        MockLocalIdentityKeyStore identityKeyStore,
+        MockChannelRepository channelRepo,
+        FixedTimeProvider timeProvider)
+    {
+        return new TransportDispatcher(
+            invoker,
+            zkEngine,
+            groupCredsRepo,
+            mailboxRepo,
+            relayResolver,
+            relayDirectory,
+            contactRepo,
+            identityKeyStore,
+            channelRepo,
+            timeProvider,
+            new MockRelayAuthCredentialClient(),
+            new MockAuthCredentialStore());
     }
 
     private sealed class MockChannelRepository : IChannelRepository
@@ -295,7 +372,7 @@ public sealed class TransportDispatcherTests
         var timeProvider = new FixedTimeProvider();
         var channelRepo = new MockChannelRepository();
 
-        var dispatcher = new TransportDispatcher(
+        var dispatcher = CreateDispatcher(
             invoker,
             zkEngine,
             groupCredsRepo,
@@ -343,7 +420,7 @@ public sealed class TransportDispatcherTests
         var timeProvider = new FixedTimeProvider();
         var channelRepo = new MockChannelRepository();
 
-        var dispatcher = new TransportDispatcher(
+        var dispatcher = CreateDispatcher(
             invoker,
             zkEngine,
             groupCredsRepo,
@@ -390,7 +467,7 @@ public sealed class TransportDispatcherTests
         var timeProvider = new FixedTimeProvider();
         var channelRepo = new MockChannelRepository();
 
-        var dispatcher = new TransportDispatcher(
+        var dispatcher = CreateDispatcher(
             invoker,
             zkEngine,
             groupCredsRepo,
@@ -406,6 +483,12 @@ public sealed class TransportDispatcherTests
         var ownerId = PublicIdentityId.New();
         var recipientId = PublicIdentityId.New();
         var payload = Encoding.UTF8.GetBytes("EncryptedGroupMessage");
+
+        var groupCreds = GroupCredentials.CreateGenesis(
+            channelId,
+            GroupMasterKey.FromBytesOwned(new byte[32]),
+            ZkGroupPublicParams.FromBytesOwned(new byte[64])).Value!;
+        groupCredsRepo.SaveAsync(groupCreds).GetAwaiter().GetResult();
 
         var relayEndpoint = RelayEndpoint.Create("percolator://group-relay.example.com:443").Value!;
         var groupRoute = DeliveryRoute.RelayedGroup(channelId, relayEndpoint);

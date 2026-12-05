@@ -24,9 +24,9 @@ public class PercolatorDbContext : DbContext
     public DbSet<VaultSignedPreKeyEntity> VaultSignedPreKeys => Set<VaultSignedPreKeyEntity>();
     public DbSet<VaultOneTimePreKeyEntity> VaultOneTimePreKeys => Set<VaultOneTimePreKeyEntity>();
     public DbSet<VaultRatchetSessionEntity> VaultRatchetSessions => Set<VaultRatchetSessionEntity>();
-    public DbSet<VaultGroupSenderKeyEntity> VaultGroupSenderKeys => Set<VaultGroupSenderKeyEntity>();
-    public DbSet<VaultGroupReceiverSessionEntity> VaultGroupReceiverSessions => Set<VaultGroupReceiverSessionEntity>();
+    public DbSet<VaultSenderKeyRecordEntity> VaultSenderKeyRecords => Set<VaultSenderKeyRecordEntity>();
     public DbSet<VaultGroupCredentialsEntity> VaultGroupCredentials => Set<VaultGroupCredentialsEntity>();
+    public DbSet<VaultAuthCredentialEntity> VaultAuthCredentials => Set<VaultAuthCredentialEntity>();
     public DbSet<VaultPendingHandshakeEntity> VaultPendingHandshakes => Set<VaultPendingHandshakeEntity>();
     public DbSet<OpsOutboxJobEntity> OpsOutboxJobs => Set<OpsOutboxJobEntity>();
     public DbSet<OpsPendingIngressEnvelopeEntity> OpsPendingIngressEnvelopes => Set<OpsPendingIngressEnvelopeEntity>();
@@ -41,6 +41,9 @@ public class PercolatorDbContext : DbContext
     public DbSet<LocalRelayAssociationEntity> LocalRelayAssociations => Set<LocalRelayAssociationEntity>();
     public DbSet<RelayProfileSlotEntity> RelayProfileSlots => Set<RelayProfileSlotEntity>();
     public DbSet<RelayLedgerEpochEntity> RelayLedgerEpochs => Set<RelayLedgerEpochEntity>();
+    public DbSet<RelayLedgerRoleCiphertextEntity> RelayLedgerRoleCiphertexts => Set<RelayLedgerRoleCiphertextEntity>();
+    public DbSet<RelayServerSecretParamsEntity> RelayServerSecretParams => Set<RelayServerSecretParamsEntity>();
+    public DbSet<RelayAciIdentityKeyPinEntity> RelayAciIdentityKeyPins => Set<RelayAciIdentityKeyPinEntity>();
     public DbSet<VaultSenderKeyDistributionEntity> VaultSenderKeyDistributions => Set<VaultSenderKeyDistributionEntity>();
     public DbSet<PeerProfileEntity> PeerProfiles => Set<PeerProfileEntity>();
     public DbSet<PeerProfileSnapshotEntity> PeerProfileSnapshots => Set<PeerProfileSnapshotEntity>();
@@ -152,33 +155,30 @@ public class PercolatorDbContext : DbContext
                 .IsUnique()
                 .HasDatabaseName("ix_vault_ratchet_route");
         });
-        // 7. Vault Group Sender Keys
-        modelBuilder.Entity<VaultGroupSenderKeyEntity>(entity =>
+        // 7. Vault Sender Key Records (opaque native libsignal SenderKeyRecord blobs)
+        modelBuilder.Entity<VaultSenderKeyRecordEntity>(entity =>
         {
-            entity.ToTable("vault_group_sender_keys");
-            entity.HasKey(e => new { e.ChannelId, e.AuthorIdentityId, e.AuthorDeviceId });
-            entity.Property(e => e.AuthorSigningPub).HasColumnType("BLOB");
-            entity.Property(e => e.ChainKey).HasColumnType("BLOB");
-            entity.Property(e => e.SigningPriv).HasColumnType("BLOB");
+            entity.ToTable("vault_sender_key_records");
+            entity.HasKey(e => new { e.ChannelId, e.SenderIdentityId, e.SenderDeviceId });
+            entity.Property(e => e.RecordBytes).HasColumnType("BLOB");
         });
-        // 8. Vault Group Receiver Sessions
-        modelBuilder.Entity<VaultGroupReceiverSessionEntity>(entity =>
-        {
-            entity.ToTable("vault_group_receiver_sessions");
-            entity.HasKey(e => new { e.ChannelId, e.AuthorIdentityId, e.AuthorDeviceId });
-            entity.Property(e => e.AuthorSigningPub).HasColumnType("BLOB");
-            entity.Property(e => e.ChainKey).HasColumnType("BLOB");
-            entity.Property(e => e.SkippedKeysBlob).HasColumnType("BLOB");
-        });
-        // 9. Vault Group Credentials
+        // 8. Vault Group Credentials
         modelBuilder.Entity<VaultGroupCredentialsEntity>(entity =>
         {
             entity.ToTable("vault_group_credentials");
             entity.HasKey(e => e.ChannelId);
-            entity.Property(e => e.AuthCredentialMac).HasColumnType("BLOB");
             entity.Property(e => e.MasterKey).HasColumnType("BLOB");
             entity.Property(e => e.LocalBlobKey).HasColumnType("BLOB");
             entity.Property(e => e.CurrentEpoch).HasDefaultValue(0u);
+        });
+        // 9. Vault Auth Credentials (client-side zkgroup credential cache)
+        modelBuilder.Entity<VaultAuthCredentialEntity>(entity =>
+        {
+            entity.ToTable("vault_auth_credentials");
+            entity.HasKey(e => new { e.RelayEndpoint, e.OwnerIdentityId, e.RedemptionTimeEpochSeconds });
+            entity.Property(e => e.RelayEndpoint).HasMaxLength(256);
+            entity.Property(e => e.ServerPublicParams).HasColumnType("BLOB");
+            entity.Property(e => e.Credential).HasColumnType("BLOB");
         });
         // 10. Vault Pending Handshakes
         modelBuilder.Entity<VaultPendingHandshakeEntity>(entity =>
@@ -326,6 +326,32 @@ public class PercolatorDbContext : DbContext
             entity.Property(e => e.ZkPublicParams).HasColumnType("BLOB");
             entity.HasIndex(e => e.RelayIdentityId)
                 .HasDatabaseName("ix_relay_ledger_relay");
+        });
+        // 21a. Relay Ledger Role Ciphertexts (encrypted-UUID role sets)
+        modelBuilder.Entity<RelayLedgerRoleCiphertextEntity>(entity =>
+        {
+            entity.ToTable("relay_ledger_role_ciphertexts");
+            entity.HasKey(e => new { e.ChannelId, e.RoleKind, e.UuidCiphertext });
+            entity.Property(e => e.UuidCiphertext).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
+            entity.HasOne<RelayLedgerEpochEntity>()
+                .WithMany()
+                .HasForeignKey(e => e.ChannelId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+        // 21b. Relay Server Secret Params (zkgroup issuance/verification root)
+        modelBuilder.Entity<RelayServerSecretParamsEntity>(entity =>
+        {
+            entity.ToTable("relay_server_secret_params");
+            entity.HasKey(e => e.RelayIdentityId);
+            entity.Property(e => e.SecretParams).HasColumnType("BLOB");
+        });
+        // 21c. Relay ACI Identity Key Pins (blind TOFU pins, zero mailbox linkage)
+        modelBuilder.Entity<RelayAciIdentityKeyPinEntity>(entity =>
+        {
+            entity.ToTable("relay_aci_identity_key_pins");
+            entity.HasKey(e => e.Aci);
+            entity.Property(e => e.Aci).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
+            entity.Property(e => e.IdentityKey).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
         });
         // 22. Vault Sender Key Distributions (SenderKeySharedWith — session-flow §9.2)
         modelBuilder.Entity<VaultSenderKeyDistributionEntity>(entity =>

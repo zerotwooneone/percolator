@@ -12,6 +12,11 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Domain.IntegrationTests.Builders;
 
+/// <summary>
+/// Scenario group context. Group Sender Key cryptography is no longer modeled in domain
+/// scenario tests — the native ratchet is an Infrastructure concern (CRYPTO-003); this
+/// context models only the channel aggregate and the relay-side ledger.
+/// </summary>
 public sealed class ScenarioGroupContext : IDisposable
 {
     public GroupChannel Channel { get; }
@@ -19,9 +24,6 @@ public sealed class ScenarioGroupContext : IDisposable
     public GroupCredentials Credentials { get; }
     public ScenarioParticipant Admin { get; }
     public IReadOnlyList<ScenarioParticipant> Members { get; }
-
-    private readonly Dictionary<PublicIdentityId, GroupSenderKeyRatchet> _senders = new();
-    private readonly Dictionary<(PublicIdentityId Receiver, PublicIdentityId Author), GroupReceiverSession> _receivers = new();
 
     public ScenarioGroupContext(
         GroupChannel channel,
@@ -37,77 +39,9 @@ public sealed class ScenarioGroupContext : IDisposable
         Members = members;
     }
 
-    public void RegisterSender(ScenarioParticipant participant, GroupSenderKeyRatchet ratchet)
-    {
-        _senders[participant.IdentityId] = ratchet;
-    }
-
-    public void RegisterReceiver(ScenarioParticipant receiver, ScenarioParticipant author, GroupReceiverSession session)
-    {
-        _receivers[(receiver.IdentityId, author.IdentityId)] = session;
-    }
-
-    public GroupSenderKeyRatchet GetSender(ScenarioParticipant participant)
-        => _senders[participant.IdentityId];
-
-    public GroupReceiverSession GetReceiver(ScenarioParticipant receiver, ScenarioParticipant author)
-        => _receivers[(receiver.IdentityId, author.IdentityId)];
-
-    /// <summary>
-    /// Rotates the sender key for the specified author to a new KeyId and provisions updated receivers for active members.
-    /// Used when members are revoked/removed to maintain backward secrecy.
-    /// </summary>
-    public (GroupSenderKeyRatchet NewSender, List<GroupReceiverSession> NewReceivers) RotateSenderKey(
-        ScenarioParticipant author,
-        uint newKeyId,
-        IEnumerable<ScenarioParticipant> activeMembers,
-        GroupMasterKey? freshMasterKey = null)
-    {
-        var masterKey = freshMasterKey ?? GroupMasterKey.FromSpan(RandomNumberGenerator.GetBytes(32));
-        var newInitialChainKey = ChainKey.FromSpan(SHA256.HashData(masterKey.Span));
-
-        var senderRatchet = new GroupSenderKeyRatchet(
-            Channel.Id,
-            author.IdentityId,
-            author.DeviceId,
-            newInitialChainKey,
-            initialIteration: 0,
-            keyId: newKeyId,
-            signingPrivateKey: author.IdentityPrivateKey,
-            authorSigningPublicKey: author.IdentityPublicKey);
-
-        RegisterSender(author, senderRatchet);
-
-        var receivers = new List<GroupReceiverSession>();
-        foreach (var peer in activeMembers.Where(m => m.IdentityId != author.IdentityId))
-        {
-            var receiver = new GroupReceiverSession(
-                Channel.Id,
-                author.IdentityId,
-                author.DeviceId,
-                newInitialChainKey,
-                initialIteration: 0,
-                keyId: newKeyId,
-                authorSigningKey: author.IdentityPublicKey);
-
-            RegisterReceiver(peer, author, receiver);
-            receivers.Add(receiver);
-        }
-
-        return (senderRatchet, receivers);
-    }
-
     public void Dispose()
     {
         Credentials.Dispose();
-        foreach (var sender in _senders.Values)
-        {
-            sender.Dispose();
-        }
-        foreach (var receiver in _receivers.Values)
-        {
-            receiver.Dispose();
-        }
     }
 }
 
@@ -117,14 +51,22 @@ public sealed class ScenarioGroupBuilder
     private readonly ScenarioParticipant _admin;
     private readonly List<ScenarioParticipant> _members = new();
     private readonly ScenarioCryptoEngine _cryptoEngine;
-    private readonly IZkProofEngine _zkEngine;
+    private readonly ScenarioZkProofEngine _zkEngine;
     private readonly IDateTimeProvider _timeProvider;
+
+    /// <summary>
+    /// Canned scenario server secret params. Verification in scenario tests is performed by
+    /// <see cref="ScenarioZkProofEngine"/>, which ignores them — they exist only to satisfy
+    /// the ledger's real signature.
+    /// </summary>
+    public static readonly ServerSecretParamsBytes ScenarioServerSecretParams =
+        ServerSecretParamsBytes.FromSpan(new byte[64]);
 
     public ScenarioGroupBuilder(
         string name,
         ScenarioParticipant admin,
         ScenarioCryptoEngine cryptoEngine,
-        IZkProofEngine zkEngine,
+        ScenarioZkProofEngine zkEngine,
         IDateTimeProvider timeProvider)
     {
         _name = name;
@@ -139,7 +81,7 @@ public sealed class ScenarioGroupBuilder
         string name,
         ScenarioParticipant admin,
         ScenarioCryptoEngine cryptoEngine,
-        IZkProofEngine zkEngine,
+        ScenarioZkProofEngine zkEngine,
         IDateTimeProvider timeProvider)
         => new(name, admin, cryptoEngine, zkEngine, timeProvider);
 
@@ -169,63 +111,39 @@ public sealed class ScenarioGroupBuilder
             channel.PromotePendingMember(member.IdentityId, _timeProvider);
         }
 
-        // 2. GroupCredentials
+        // 2. GroupCredentials — no AuthCredentialMac: relay-issued credentials replaced the
+        // shared MAC secret entirely (CRYPTO-003).
         var masterBytes = new byte[32];
         RandomNumberGenerator.Fill(masterBytes);
         var masterKey = GroupMasterKey.FromSpan(masterBytes);
 
-        var authMacBytes = new byte[32];
-        RandomNumberGenerator.Fill(authMacBytes);
-        var authMac = AuthCredentialMacBytes.FromSpan(authMacBytes);
-
         var publicParams = ZkGroupPublicParams.FromBytesOwned(new byte[64]);
-        var credentials = GroupCredentials.CreateGenesis(channelId, masterKey, publicParams, authMac).Value!;
+        var credentials = GroupCredentials.CreateGenesis(channelId, masterKey, publicParams).Value!;
         await repo.SaveAsync(credentials);
 
-        // 3. RelayGroupLedger — the blind relay persists zero routing tokens; fan-out
-        // targets are supplied transiently per dispatch (session-flow §8.3).
+        // 3. RelayGroupLedger — genesis role sets derived from the scenario participants
+        // through the deterministic scenario ciphertext mapping. The admin is in both the
+        // admin and active sets; regular members start active (the builder promotes them
+        // immediately above, mirroring the channel-side flow).
         var genesisBlob = EncryptedEntriesBlob.FromSpan(new byte[128]);
+
+        var adminSet = new HashSet<UuidCiphertextBytes> { ScenarioZkProofEngine.CiphertextFor(_admin.IdentityId) };
+        var activeSet = new HashSet<UuidCiphertextBytes>(_members.Select(m => ScenarioZkProofEngine.CiphertextFor(m.IdentityId)));
+        var pendingSet = new HashSet<UuidCiphertextBytes>();
 
         var ledger = RelayGroupLedger.CreateGenesis(
             channelId,
             relay,
             genesisBlob,
             publicParams,
+            adminSet,
+            activeSet,
+            pendingSet,
+            _zkEngine.CreateScenarioPresentation(_admin.IdentityId),
+            ScenarioServerSecretParams,
+            _zkEngine,
             _timeProvider).Value!;
 
-        var context = new ScenarioGroupContext(channel, ledger, credentials, _admin, _members);
-
-        // 4. Setup Sender ratchets & Receiver sessions for all members
-        foreach (var author in _members)
-        {
-            var authorInitialChain = ChainKey.FromSpan(SHA256.HashData(credentials.MasterKey.Span));
-            var senderRatchet = new GroupSenderKeyRatchet(
-                channelId,
-                author.IdentityId,
-                author.DeviceId,
-                authorInitialChain,
-                initialIteration: 0,
-                keyId: 1,
-                signingPrivateKey: author.IdentityPrivateKey,
-                authorSigningPublicKey: author.IdentityPublicKey);
-
-            context.RegisterSender(author, senderRatchet);
-
-            foreach (var peer in _members.Where(m => m != author))
-            {
-                var receiverSession = new GroupReceiverSession(
-                    channelId,
-                    author.IdentityId,
-                    author.DeviceId,
-                    authorInitialChain,
-                    initialIteration: 0,
-                    keyId: 1,
-                    authorSigningKey: author.IdentityPublicKey);
-
-                context.RegisterReceiver(peer, author, receiverSession);
-            }
-        }
-
-        return context;
+        return new ScenarioGroupContext(channel, ledger, credentials, _admin, _members);
     }
 }

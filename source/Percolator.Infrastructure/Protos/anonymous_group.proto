@@ -71,6 +71,12 @@ message CommitRosterMutationRequest {
   GroupMutationAction mutation_action = 6;
   // Opaque serialized GroupChangeActions, echoed back inside the server-signed GroupChange.
   bytes change_actions = 7;
+  // Encrypted-UUID role sets (deterministic 65-byte UuidCiphertexts). Required for admin
+  // mutations; ignored for pending-member self-service mutations, which the ledger
+  // computes itself.
+  repeated bytes admin_uuid_ciphertexts = 8;
+  repeated bytes active_uuid_ciphertexts = 9;
+  repeated bytes pending_uuid_ciphertexts = 10;
 }
 
 message CommitRosterMutationResponse {
@@ -97,6 +103,11 @@ message CreateGroupRequest {
   bytes encrypted_genesis_blob = 2;
   bytes zk_public_params = 4;
   bytes zk_presentation_proof = 5;
+  // Genesis encrypted-UUID role sets: the verified creator ciphertext must appear in both
+  // the admin and active sets (authorization is enforced relay-side in zero knowledge).
+  repeated bytes admin_uuid_ciphertexts = 6;
+  repeated bytes active_uuid_ciphertexts = 7;
+  repeated bytes pending_uuid_ciphertexts = 8;
 }
 
 message CreateGroupResponse {

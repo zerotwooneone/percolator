@@ -50,15 +50,14 @@ public sealed class ProtobufSessionWirePackerTests
     }
 
     [Test]
-    public void GroupSessionPackage_PacksIterationAndSignature()
+    public void GroupSessionPackage_RoundtripsSenderKeyMessage()
     {
         var channelId = new ChannelId(Guid.NewGuid());
-        uint iteration = 42;
-        byte[] signature = new byte[64];
-        signature[0] = 0xAA;
-        byte[] ciphertext = [10, 20, 30, 40];
+        // The native SenderKeyMessage wire format is self-contained (chain ID, iteration,
+        // ciphertext, and Ed25519 signature) — no outer framing beyond the conversation ID.
+        var senderKeyMessage = SenderKeyMessageBytes.FromSpan(new byte[] { 10, 20, 30, 40, 50 });
 
-        var packed = _packer.PackGroupMessage(channelId, iteration, signature, ciphertext);
+        var packed = _packer.PackGroupMessage(channelId, senderKeyMessage);
         packed.Length.Should().BeGreaterThan(0);
 
         var recipientId = new Domain.Identities.PublicIdentityId(Guid.NewGuid());
@@ -80,8 +79,6 @@ public sealed class ProtobufSessionWirePackerTests
         envelope.RecipientIdentityId.Should().Be(recipientId);
         envelope.AuthorIdentityId.Should().Be(authorId);
         envelope.AuthorDeviceId.Should().Be(authorDeviceId);
-        envelope.Iteration.Should().Be(iteration);
-        envelope.Signature.ToArray().Should().Equal(signature);
-        envelope.Ciphertext.ToArray().Should().Equal(ciphertext);
+        envelope.SenderKeyMessage.Span.ToArray().Should().Equal(new byte[] { 10, 20, 30, 40, 50 });
     }
 }

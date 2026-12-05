@@ -204,8 +204,9 @@ public static class InfrastructureServiceCollectionExtensions
 
         // Handler-only repositories & CQRS query services — resolved inside scopes.
         services.AddScoped<IRatchetSessionRepository, SqliteRatchetSessionRepository>();
-        services.AddScoped<IGroupSenderKeyRepository, SqliteGroupSenderKeyRepository>();
-        services.AddScoped<IGroupReceiverSessionRepository, SqliteGroupReceiverSessionRepository>();
+        services.AddSingleton<ISenderKeyRecordStore, SqliteSenderKeyRecordStore>();
+        services.AddScoped<IAuthCredentialStore, SqliteAuthCredentialStore>();
+        services.AddSingleton<ISignalGroupCipher, SignalInteropGroupCipher>();
         services.AddScoped<IGroupCredentialsRepository, SqliteGroupCredentialsRepository>();
         services.AddScoped<ISenderKeyDistributionRepository, SqliteSenderKeyDistributionRepository>();
         services.AddScoped<IPendingHandshakeRepository, SqlitePendingHandshakeRepository>();
@@ -267,6 +268,13 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IRelayMailboxProvisioner, GrpcRelayMailboxProvisioner>();
         services.AddSingleton<IRelayMailboxClient, GrpcRelayMailboxClient>();
         services.AddSingleton<IAnonymousGroupRelayClient, GrpcAnonymousGroupRelayClient>();
+        services.AddSingleton<IRelayAuthCredentialClient, GrpcRelayAuthCredentialClient>();
+
+        // Relay-host zkgroup services: server secret params are generated once per relay
+        // identity and persisted in the encrypted vault; ACI pins are blind TOFU bindings.
+        services.AddSingleton<RelayServerSecretParamsProvider>();
+        services.AddSingleton<IRelayServerSecretParamsProvider>(sp => sp.GetRequiredService<RelayServerSecretParamsProvider>());
+        services.AddSingleton<RelayAciIdentityKeyPinStore>();
 
         // Transport & ingress scoped services
         services.AddSingleton<IngressFilterOptions>();

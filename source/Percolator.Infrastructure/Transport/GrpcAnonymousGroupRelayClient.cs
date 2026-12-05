@@ -1,6 +1,7 @@
 namespace Percolator.Infrastructure.Transport;
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -45,6 +46,7 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
             ZkPublicParams = ByteString.CopyFrom(request.PublicParams.Span),
             ZkPresentationProof = ByteString.CopyFrom(request.AuthPresentation.Span)
         };
+        AddRoleSets(request, grpcRequest.AdminUuidCiphertexts, grpcRequest.ActiveUuidCiphertexts, grpcRequest.PendingUuidCiphertexts);
 
         try
         {
@@ -98,6 +100,7 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
             MutationAction = mutationAction.Value,
             ChangeActions = ByteString.CopyFrom(request.ChangeActions.Span)
         };
+        AddRoleSets(request, grpcRequest.AdminUuidCiphertexts, grpcRequest.ActiveUuidCiphertexts, grpcRequest.PendingUuidCiphertexts);
 
         try
         {
@@ -152,6 +155,28 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
         {
             return DomainResult<GroupStateRelaySnapshot>.Failure(MapRpcError(rpcEx));
         }
+    }
+
+    private static void AddRoleSets(
+        CreateGroupRelayRequest request,
+        Google.Protobuf.Collections.RepeatedField<ByteString> admin,
+        Google.Protobuf.Collections.RepeatedField<ByteString> active,
+        Google.Protobuf.Collections.RepeatedField<ByteString> pending)
+    {
+        admin.AddRange(request.AdminUuidCiphertexts.Select(c => ByteString.CopyFrom(c.Span)));
+        active.AddRange(request.ActiveUuidCiphertexts.Select(c => ByteString.CopyFrom(c.Span)));
+        pending.AddRange(request.PendingUuidCiphertexts.Select(c => ByteString.CopyFrom(c.Span)));
+    }
+
+    private static void AddRoleSets(
+        ApplyGroupChangeRelayRequest request,
+        Google.Protobuf.Collections.RepeatedField<ByteString> admin,
+        Google.Protobuf.Collections.RepeatedField<ByteString> active,
+        Google.Protobuf.Collections.RepeatedField<ByteString> pending)
+    {
+        admin.AddRange(request.AdminUuidCiphertexts.Select(c => ByteString.CopyFrom(c.Span)));
+        active.AddRange(request.ActiveUuidCiphertexts.Select(c => ByteString.CopyFrom(c.Span)));
+        pending.AddRange(request.PendingUuidCiphertexts.Select(c => ByteString.CopyFrom(c.Span)));
     }
 
     private static GroupMutationAction? MapMutationKind(GroupLedgerMutationKind kind)

@@ -127,6 +127,27 @@ message SendInitialHandshakeRequestProto {
   SealedEnvelopeProto envelope = 4;
 }
 
+// Drain-token-authenticated zkgroup credential issuance. Authorization requires BOTH:
+//   1. a valid mailbox drain token (relay tenancy / anti-spam), and
+//   2. an Ed25519 proof-of-possession signature over
+//      ("Percolator.IssueAuthCredential" || owner_identity_id || redemption_time_epoch_seconds(be64))
+//      verifying under the identity key pinned to the claimed ACI (TOFU-pinned on first use;
+//      the pinned key must be hosted in a pre-key bundle on this relay).
+// No mailbox-to-identity link is ever persisted.
+message IssueAuthCredentialRequest {
+  bytes routing_token = 1;              // 16-byte BlindedRoutingToken of the caller's own mailbox
+  bytes drain_token = 2;                // 32-byte drain token proving relay tenancy
+  bytes owner_identity_id = 3;          // 16-byte ACI (PublicIdentityId) the credential is minted for
+  uint64 redemption_time_epoch_seconds = 4;  // UTC-midnight-aligned redemption time
+  bytes identity_key = 5;               // 32-byte Ed25519 public key of the owner identity
+  bytes pop_signature = 6;              // 64-byte Ed25519 proof-of-possession signature
+}
+
+message IssueAuthCredentialResponse {
+  bytes server_public_params = 1;       // relay ServerPublicParams — needed to receive/present
+  bytes auth_credential_response = 2;   // serialized AuthCredentialWithPniResponse
+}
+
 service AuthenticatedRelayService {
   rpc ConnectMailboxStream(stream MailboxStreamClientMessage) returns (stream MailboxStreamServerMessage);
   rpc RegisterMailbox(RegisterMailboxRequest) returns (RegisterMailboxResponse);
@@ -134,4 +155,5 @@ service AuthenticatedRelayService {
   rpc GetPreKeyStatus(GetPreKeyStatusRequest) returns (GetPreKeyStatusResponse);
   rpc FetchPreKeyBundle (FetchPreKeyBundleRequestProto) returns (PreKeyBundleProto);
   rpc SendInitialHandshake (SendInitialHandshakeRequestProto) returns (EnqueueMailboxResponseProto);
+  rpc IssueAuthCredential (IssueAuthCredentialRequest) returns (IssueAuthCredentialResponse);
 }

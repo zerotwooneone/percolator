@@ -21,9 +21,7 @@ public sealed class ArchitectureBoundaryTests
         // Arrange
         var cryptographicAggregates = new[]
         {
-            typeof(DirectRatchetSession),
-            typeof(GroupSenderKeyRatchet),
-            typeof(GroupReceiverSession)
+            typeof(DirectRatchetSession)
         };
 
         // Act & Assert

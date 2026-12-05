@@ -38,16 +38,12 @@ public class SqliteGroupCredentialsRepositoryTests
         RandomNumberGenerator.Fill(masterBytes);
         var masterKey = GroupMasterKey.FromSpan(masterBytes);
 
-        byte[] macBytes = new byte[32];
-        RandomNumberGenerator.Fill(macBytes);
-        var authMac = AuthCredentialMacBytes.FromSpan(macBytes);
-
         byte[] blobBytes = new byte[32];
         RandomNumberGenerator.Fill(blobBytes);
         var blobKey = BlobKey.FromSpan(blobBytes);
 
         var publicParams = ZkGroupPublicParams.FromSpan(new byte[32]);
-        var credentials = new GroupCredentials(channelId, masterKey, publicParams, authMac, blobKey);
+        var credentials = new GroupCredentials(channelId, masterKey, publicParams, blobKey);
 
         // Act - Save credentials
         await _repository.SaveAsync(credentials);
@@ -60,7 +56,6 @@ public class SqliteGroupCredentialsRepositoryTests
         loaded.Should().NotBeNull();
         loaded!.Id.Should().Be(channelId);
         loaded.MasterKey.Span.ToArray().Should().Equal(masterBytes);
-        loaded.AuthCredentialMac.Span.ToArray().Should().Equal(macBytes);
         loaded.LocalBlobKey.Should().NotBeNull();
         loaded.LocalBlobKey!.Span.ToArray().Should().Equal(blobBytes);
         loaded.CurrentEpoch.Value.Should().Be(0);
@@ -75,11 +70,7 @@ public class SqliteGroupCredentialsRepositoryTests
         RandomNumberGenerator.Fill(masterBytes);
         var masterKey = GroupMasterKey.FromSpan(masterBytes);
 
-        byte[] macBytes = new byte[32];
-        RandomNumberGenerator.Fill(macBytes);
-        var authMac = AuthCredentialMacBytes.FromSpan(macBytes);
-
-        var credentials = new GroupCredentials(channelId, masterKey, ZkGroupPublicParams.FromSpan(new byte[32]), authMac, null, currentEpoch: new EpochNumber(42));
+        var credentials = new GroupCredentials(channelId, masterKey, ZkGroupPublicParams.FromSpan(new byte[32]), null, currentEpoch: new EpochNumber(42));
 
         // Act - Save credentials with epoch 42
         await _repository.SaveAsync(credentials);
@@ -91,7 +82,6 @@ public class SqliteGroupCredentialsRepositoryTests
 
         loaded1.Should().NotBeNull();
         loaded1!.CurrentEpoch.Value.Should().Be(42);
-        loaded1.AuthCredentialMac.Span.ToArray().Should().Equal(macBytes);
 
         // Act - Update epoch to 43 and resave
         var updateResult = loaded1.UpdateEpoch(new EpochNumber(43));
@@ -105,7 +95,6 @@ public class SqliteGroupCredentialsRepositoryTests
 
         loaded2.Should().NotBeNull();
         loaded2!.CurrentEpoch.Value.Should().Be(43);
-        loaded2.AuthCredentialMac.Span.ToArray().Should().Equal(macBytes);
     }
 
     [Test]
@@ -114,8 +103,7 @@ public class SqliteGroupCredentialsRepositoryTests
         // Arrange
         var channelId = ChannelId.New();
         var masterKey = GroupMasterKey.FromSpan(new byte[32]);
-        var authMac = AuthCredentialMacBytes.FromSpan(new byte[32]);
-        var credentials = new GroupCredentials(channelId, masterKey, ZkGroupPublicParams.FromSpan(new byte[32]), authMac, currentEpoch: new EpochNumber(10));
+        var credentials = new GroupCredentials(channelId, masterKey, ZkGroupPublicParams.FromSpan(new byte[32]), null, currentEpoch: new EpochNumber(10));
 
         // Act
         var result = credentials.UpdateEpoch(new EpochNumber(9));
@@ -135,11 +123,7 @@ public class SqliteGroupCredentialsRepositoryTests
         RandomNumberGenerator.Fill(masterBytes);
         var masterKey = GroupMasterKey.FromSpan(masterBytes);
 
-        byte[] macBytes = new byte[32];
-        RandomNumberGenerator.Fill(macBytes);
-        var authMac = AuthCredentialMacBytes.FromSpan(macBytes);
-
-        var credentials = new GroupCredentials(channelId, masterKey, ZkGroupPublicParams.FromSpan(new byte[32]), authMac, null);
+        var credentials = new GroupCredentials(channelId, masterKey, ZkGroupPublicParams.FromSpan(new byte[32]), null);
         await _repository.SaveAsync(credentials);
 
         // Act - Delete

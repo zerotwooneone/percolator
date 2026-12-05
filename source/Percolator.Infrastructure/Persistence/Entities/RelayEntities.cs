@@ -57,6 +57,42 @@ public sealed class RelayLedgerEpochEntity
     public DateTimeOffset UpdatedAtUtc { get; set; }
 }
 
+/// <summary>
+/// One encrypted-UUID role-set entry for a hosted group ledger. Equality of these
+/// deterministic 65-byte <c>UuidCiphertext</c>s is equality of members — zero plaintext
+/// identities are ever persisted on the blind relay.
+/// </summary>
+public sealed class RelayLedgerRoleCiphertextEntity
+{
+    public Guid ChannelId { get; set; }
+    public int RoleKind { get; set; }              // 1 = Admin, 2 = Active, 3 = Pending
+    public byte[] UuidCiphertext { get; set; } = Array.Empty<byte>();  // 65 bytes
+}
+
+/// <summary>
+/// The relay host's zkgroup <c>ServerSecretParams</c>, generated once per relay identity and
+/// persisted in the encrypted vault. Never leaves the relay.
+/// </summary>
+public sealed class RelayServerSecretParamsEntity
+{
+    public Guid RelayIdentityId { get; set; }
+    public byte[] SecretParams { get; set; } = Array.Empty<byte>();
+    public DateTimeOffset CreatedAtUtc { get; set; }
+}
+
+/// <summary>
+/// Blind trust-on-first-use pin binding an ACI (<c>PublicIdentityId</c>) to the Ed25519
+/// identity key that first proved possession of it during credential issuance. Independent of
+/// mailbox routing tokens — no mailbox-to-identity link is persisted. Subsequent issuance
+/// requests for the same ACI must present a signature verifying under the pinned key.
+/// </summary>
+public sealed class RelayAciIdentityKeyPinEntity
+{
+    public byte[] Aci { get; set; } = Array.Empty<byte>();           // 16 bytes — PK
+    public byte[] IdentityKey { get; set; } = Array.Empty<byte>();   // 32 bytes
+    public DateTimeOffset PinnedAtUtc { get; set; }
+}
+
 public sealed class RelayRegistrationEntity
 {
     public Guid RelayIdentityId { get; set; }

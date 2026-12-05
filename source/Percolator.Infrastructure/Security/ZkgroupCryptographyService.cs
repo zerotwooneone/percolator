@@ -1,100 +1,29 @@
 namespace Percolator.Infrastructure.Security;
 
 using System;
-using System.Buffers.Binary;
 using System.Security.Cryptography;
-using Percolator.Domain.Channels.ValueObjects;
-using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
-using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Signal.Interop;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 /// <summary>
-/// Zero-knowledge group presentation prover (client side) and verifier (relay side).
-/// Presentation wire format v2 (137 bytes):
-///   [0..4)    magic "ZKP\x02"
-///   [4..8)    epoch (big-endian)
-///   [8..40)   SHA-256 of the transcript challenge
-///   [40]      proof class discriminator (1=Admin, 2=ActiveMember, 3=PendingMember)
-///   [41..73)  ephemeral Ed25519 presentation public key
-///   [73..137) Ed25519 signature over (epoch || challengeHash || class)
-/// The class byte is inside the signed transcript, so it cannot be restated after
-/// generation; relay-side verification enforces it against the declared mutation kind
-/// (admin mutations require Admin, pending-member self-service requires PendingMember).
+/// Real Signal Groups V2 (zkgroup) cryptography adapter backed by <c>Signal.Interop</c>
+/// (libsignal). Implements the client-side prover port (<see cref="IZkProofEngine"/>), the
+/// relay-side verifier port (<see cref="IZkGroupVerifier"/>), and the group key-material
+/// operations port (<see cref="IZkGroupCryptoOperations"/>). All native <c>SafeHandle</c>s
+/// are disposed via <c>using</c> on every path. Percolator does not use phone numbers: the
+/// ACI bytes are passed for both <c>aciBytes16</c> and <c>pniBytes16</c> (PNI convention).
 /// </summary>
 public sealed class ZkgroupCryptographyService : IZkProofEngine, IZkGroupVerifier, IZkGroupCryptoOperations
 {
-    private static readonly byte[] AuthCredentialMacInfo = "Percolator.GroupV2.AuthCredentialMac"u8.ToArray();
-    private const uint PresentationMagic = 0x5A4B5002; // "ZKP\x02"
-    private const int PresentationLength = 137;
-    private const int ClassOffset = 40;
-    private const int PublicKeyOffset = 41;
-    private const int SignatureOffset = 73;
-    private const int SignedTranscriptLength = 37; // epoch(4) + challengeHash(32) + class(1)
+    private const ulong SecondsPerDay = 86400;
 
-    public ZkPresentationBytes GenerateGroupPresentation(
-        uint epoch,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ReadOnlySpan<byte> groupMasterSecret32,
-        ReadOnlySpan<byte> authCredentialMac,
-        ZkProofClass proofClass)
-    {
-        byte[] presentation = new byte[PresentationLength];
-        BinaryPrimitives.WriteUInt32BigEndian(presentation.AsSpan(0, 4), PresentationMagic);
-        BinaryPrimitives.WriteUInt32BigEndian(presentation.AsSpan(4, 4), epoch);
-
-        Span<byte> challengeHash = stackalloc byte[32];
-        SHA256.HashData(transcriptChallenge, challengeHash);
-        challengeHash.CopyTo(presentation.AsSpan(8, 32));
-
-        presentation[ClassOffset] = (byte)proofClass;
-
-        Span<byte> privKey = stackalloc byte[32];
-        Span<byte> pubKey = stackalloc byte[32];
-        SignalCrypto.GenerateEd25519KeyPair(privKey, pubKey);
-        pubKey.CopyTo(presentation.AsSpan(PublicKeyOffset, 32));
-
-        Span<byte> proofData = stackalloc byte[SignedTranscriptLength];
-        BinaryPrimitives.WriteUInt32BigEndian(proofData[0..4], epoch);
-        challengeHash.CopyTo(proofData[4..36]);
-        proofData[36] = (byte)proofClass;
-
-        Span<byte> signature = stackalloc byte[64];
-        SignalCrypto.Ed25519Sign(privKey, proofData, signature);
-        signature.CopyTo(presentation.AsSpan(SignatureOffset, 64));
-
-        // Deterministic zeroization of secret scalar and proof material
-        CryptographicOperations.ZeroMemory(privKey);
-        CryptographicOperations.ZeroMemory(proofData);
-        CryptographicOperations.ZeroMemory(signature);
-
-        return ZkPresentationBytes.FromSpan(presentation);
-    }
-
-    public bool VerifyMutationPresentation(
-        EpochNumber epoch,
-        ZkPresentationBytes presentation,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ZkGroupPublicParams publicParams,
-        EncryptedEntriesBlob currentRosterBlob,
-        GroupLedgerMutationKind mutationKind)
-    {
-        var requiredClass = mutationKind.RequiredProofClass();
-        return VerifyPresentation(epoch.Value, presentation, transcriptChallenge, requiredClass);
-    }
-
-    public bool VerifyMemberPresentation(
-        EpochNumber epoch,
-        ZkPresentationBytes presentation,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ZkGroupPublicParams publicParams)
-    {
-        // Any valid membership class may read group state or dispatch messages:
-        // active members (incl. admins) for both operations, pending members for reads.
-        return VerifyPresentation(epoch.Value, presentation, transcriptChallenge, requiredClass: null);
-    }
+    // -----------------------------------------------------------------------
+    // IZkGroupCryptoOperations — key material generation/derivation
+    // -----------------------------------------------------------------------
 
     public ZkGroupKeyMaterial GenerateGroupMaterial()
     {
@@ -132,83 +61,237 @@ public sealed class ZkgroupCryptographyService : IZkProofEngine, IZkGroupVerifie
         return BlobKey.FromSpan(blobKeyBytes);
     }
 
-    public AuthCredentialMacBytes DeriveAuthCredentialMac(GroupMasterKey masterKey, Percolator.Domain.Identities.PublicIdentityId memberIdentityId)
+    public UuidCiphertextBytes EncryptAci(GroupMasterKey masterKey, PublicIdentityId aci)
     {
-        Span<byte> mac = stackalloc byte[64];
-        HKDF.DeriveKey(
-            HashAlgorithmName.SHA256,
-            masterKey.Span,
-            mac,
-            salt: memberIdentityId.ToByteArray(),
-            info: AuthCredentialMacInfo);
-        return AuthCredentialMacBytes.FromSpan(mac);
+        ArgumentNullException.ThrowIfNull(masterKey);
+
+        using var masterKeyHandle = SignalCrypto.DeserializeGroupMasterKey(masterKey.Span);
+        using var secretParams = SignalCrypto.DeriveGroupSecretParams(masterKeyHandle);
+        var ciphertext = SignalCrypto.EncryptAci(secretParams, aci.ToByteArray());
+        return UuidCiphertextBytes.FromSpan(ciphertext);
     }
 
-    private static bool VerifyPresentation(
-        uint epoch,
-        ZkPresentationBytes presentation,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ZkProofClass? requiredClass)
+    public DomainResult<PublicIdentityId> DecryptAci(GroupMasterKey masterKey, UuidCiphertextBytes ciphertext)
     {
-        if (presentation == null || presentation.Length != PresentationLength)
-        {
-            return false;
-        }
-
-        ReadOnlySpan<byte> span = presentation.Span;
-        uint magic = BinaryPrimitives.ReadUInt32BigEndian(span[0..4]);
-        if (magic != PresentationMagic)
-        {
-            return false;
-        }
-
-        uint proofEpoch = BinaryPrimitives.ReadUInt32BigEndian(span[4..8]);
-        if (proofEpoch != epoch)
-        {
-            return false;
-        }
-
-        var proofClassValue = span[ClassOffset];
-        if (proofClassValue is < (byte)ZkProofClass.Admin or > (byte)ZkProofClass.PendingMember)
-        {
-            return false;
-        }
-
-        if (requiredClass.HasValue && proofClassValue != (byte)requiredClass.Value)
-        {
-            return false;
-        }
-
-        ReadOnlySpan<byte> proofChallengeHash = span[8..40];
-        Span<byte> actualChallengeHash = stackalloc byte[32];
-        SHA256.HashData(transcriptChallenge, actualChallengeHash);
-
-        if (!CryptographicOperations.FixedTimeEquals(proofChallengeHash, actualChallengeHash))
-        {
-            return false;
-        }
-
-        ReadOnlySpan<byte> pubEncoded = span[PublicKeyOffset..(PublicKeyOffset + 32)];
-        ReadOnlySpan<byte> signature = span[SignatureOffset..(SignatureOffset + 64)];
-
-        Span<byte> zero32 = stackalloc byte[32];
-        if (CryptographicOperations.FixedTimeEquals(pubEncoded, zero32))
-        {
-            return false;
-        }
-
-        Span<byte> proofData = stackalloc byte[SignedTranscriptLength];
-        BinaryPrimitives.WriteUInt32BigEndian(proofData[0..4], epoch);
-        actualChallengeHash.CopyTo(proofData[4..36]);
-        proofData[36] = proofClassValue;
+        ArgumentNullException.ThrowIfNull(masterKey);
+        ArgumentNullException.ThrowIfNull(ciphertext);
 
         try
         {
-            return SignalCrypto.Ed25519Verify(pubEncoded, proofData, signature);
+            using var masterKeyHandle = SignalCrypto.DeserializeGroupMasterKey(masterKey.Span);
+            using var secretParams = SignalCrypto.DeriveGroupSecretParams(masterKeyHandle);
+            Span<byte> aciBytes = stackalloc byte[16];
+            SignalCrypto.DecryptAci(secretParams, ciphertext.Span, aciBytes);
+            return DomainResult<PublicIdentityId>.Success(PublicIdentityId.FromBytes(aciBytes));
         }
-        catch
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException)
+        {
+            return DomainResult<PublicIdentityId>.Failure(new DomainError(
+                "ACI_DECRYPT_FAILED", $"Failed to decrypt UUID ciphertext: {ex.Message}"));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // IZkProofEngine — client-side credential reception and presentation
+    // -----------------------------------------------------------------------
+
+    public DomainResult<AuthCredentialBytes> ReceiveAuthCredential(
+        AuthCredentialResponseBytes response,
+        PublicIdentityId aci,
+        ulong redemptionTimeEpochSeconds,
+        ServerPublicParamsBytes serverPublicParams)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        ArgumentNullException.ThrowIfNull(serverPublicParams);
+
+        try
+        {
+            var aciBytes = aci.ToByteArray();
+            using var responseHandle = SignalCrypto.DeserializeAuthCredentialWithPniResponse(response.Span);
+            using var serverPublicHandle = SignalCrypto.DeserializeServerPublicParams(serverPublicParams.Span);
+            using var credential = SignalCrypto.ReceiveAuthCredentialWithPni(
+                responseHandle,
+                aciBytes,
+                aciBytes,
+                redemptionTimeEpochSeconds,
+                serverPublicHandle);
+
+            return DomainResult<AuthCredentialBytes>.Success(
+                AuthCredentialBytes.FromSpan(SignalCrypto.SerializeAuthCredentialWithPni(credential)));
+        }
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException)
+        {
+            return DomainResult<AuthCredentialBytes>.Failure(new DomainError(
+                "CREDENTIAL_RECEIVE_FAILED", $"Failed to receive auth credential: {ex.Message}"));
+        }
+    }
+
+    public ZkPresentationBytes PresentAuthCredential(
+        AuthCredentialBytes credential,
+        ServerPublicParamsBytes serverPublicParams,
+        GroupMasterKey groupMasterKey)
+    {
+        ArgumentNullException.ThrowIfNull(credential);
+        ArgumentNullException.ThrowIfNull(serverPublicParams);
+        ArgumentNullException.ThrowIfNull(groupMasterKey);
+
+        using var credentialHandle = SignalCrypto.DeserializeAuthCredentialWithPni(credential.Span);
+        using var serverPublicHandle = SignalCrypto.DeserializeServerPublicParams(serverPublicParams.Span);
+        using var masterKeyHandle = SignalCrypto.DeserializeGroupMasterKey(groupMasterKey.Span);
+        using var secretParams = SignalCrypto.DeriveGroupSecretParams(masterKeyHandle);
+
+        Span<byte> randomness = stackalloc byte[32];
+        RandomNumberGenerator.Fill(randomness);
+
+        using var presentation = SignalCrypto.PresentAuthCredentialWithPni(
+            credentialHandle,
+            serverPublicHandle,
+            secretParams,
+            randomness);
+
+        return ZkPresentationBytes.FromSpan(SignalCrypto.SerializeAuthCredentialWithPniPresentation(presentation));
+    }
+
+    // -----------------------------------------------------------------------
+    // IZkGroupVerifier — relay-side presentation verification
+    // -----------------------------------------------------------------------
+
+    public DomainResult<UuidCiphertextBytes> VerifyPresentation(
+        ZkPresentationBytes presentation,
+        ServerSecretParamsBytes serverSecretParams,
+        ZkGroupPublicParams groupPublicParams,
+        DateTimeOffset utcNow)
+    {
+        ArgumentNullException.ThrowIfNull(presentation);
+        ArgumentNullException.ThrowIfNull(serverSecretParams);
+        ArgumentNullException.ThrowIfNull(groupPublicParams);
+
+        AuthCredentialWithPniPresentationSafeHandle? presentationHandle = null;
+        ServerSecretParamsSafeHandle? serverSecretHandle = null;
+        GroupPublicParamsSafeHandle? groupPublicHandle = null;
+        try
+        {
+            presentationHandle = SignalCrypto.DeserializeAuthCredentialWithPniPresentation(presentation.Span);
+            serverSecretHandle = SignalCrypto.DeserializeServerSecretParams(serverSecretParams.Span);
+            groupPublicHandle = SignalCrypto.DeserializeGroupPublicParams(groupPublicParams.Span);
+        }
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException)
+        {
+            presentationHandle?.Dispose();
+            serverSecretHandle?.Dispose();
+            groupPublicHandle?.Dispose();
+            return DomainResult<UuidCiphertextBytes>.Failure(new DomainError(
+                "PRESENTATION_MALFORMED", $"Failed to deserialize presentation or params: {ex.Message}"));
+        }
+
+        using (presentationHandle)
+        using (serverSecretHandle)
+        using (groupPublicHandle)
+        {
+            // 2-day redemption window: today's UTC midnight first, then yesterday's.
+            var unixSeconds = (ulong)utcNow.ToUnixTimeSeconds();
+            var todayMidnight = (unixSeconds / SecondsPerDay) * SecondsPerDay;
+
+            var verified = TryVerify(presentationHandle, serverSecretHandle, groupPublicHandle, todayMidnight)
+                || TryVerify(presentationHandle, serverSecretHandle, groupPublicHandle, todayMidnight - SecondsPerDay);
+
+            if (!verified)
+            {
+                return DomainResult<UuidCiphertextBytes>.Failure(new DomainError(
+                    "PRESENTATION_VERIFICATION_FAILED", "The zkgroup presentation failed cryptographic verification."));
+            }
+
+            var aciCiphertext = SignalCrypto.GetAciCiphertext(presentationHandle);
+            return DomainResult<UuidCiphertextBytes>.Success(UuidCiphertextBytes.FromSpan(aciCiphertext));
+        }
+    }
+
+    private static bool TryVerify(
+        AuthCredentialWithPniPresentationSafeHandle presentation,
+        ServerSecretParamsSafeHandle serverSecretParams,
+        GroupPublicParamsSafeHandle groupPublicParams,
+        ulong redemptionTimeEpochSeconds)
+    {
+        try
+        {
+            SignalCrypto.VerifyAuthCredentialWithPniPresentation(
+                presentation,
+                serverSecretParams,
+                groupPublicParams,
+                redemptionTimeEpochSeconds);
+            return true;
+        }
+        catch (CryptographicException)
         {
             return false;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Relay server helpers — credential issuance behind the authenticated
+    // IssueAuthCredential RPC. These never leave the relay host process.
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// Generates fresh relay <c>ServerSecretParams</c>, serialized for encrypted persistence.
+    /// Generated exactly once per relay identity.
+    /// </summary>
+    public ServerSecretParamsBytes GenerateServerSecretParams()
+    {
+        Span<byte> randomness = stackalloc byte[32];
+        RandomNumberGenerator.Fill(randomness);
+
+        using var secretParams = SignalCrypto.GenerateServerSecretParams(randomness);
+        return ServerSecretParamsBytes.FromSpan(SignalCrypto.SerializeServerSecretParams(secretParams));
+    }
+
+    /// <summary>
+    /// Derives the relay's public server parameters from persisted secret params.
+    /// Transmitted to clients during credential issuance.
+    /// </summary>
+    public ServerPublicParamsBytes GetServerPublicParams(ServerSecretParamsBytes serverSecretParams)
+    {
+        ArgumentNullException.ThrowIfNull(serverSecretParams);
+
+        using var secretHandle = SignalCrypto.DeserializeServerSecretParams(serverSecretParams.Span);
+        using var publicHandle = SignalCrypto.GetServerPublicParams(secretHandle);
+        return ServerPublicParamsBytes.FromSpan(SignalCrypto.SerializeServerPublicParams(publicHandle));
+    }
+
+    /// <summary>
+    /// Server-side credential issuance: mints an <c>AuthCredentialWithPniResponse</c> for the
+    /// given ACI at the given UTC-midnight redemption time. Percolator passes the ACI bytes
+    /// for both ACI and PNI (PNI convention).
+    /// </summary>
+    public DomainResult<AuthCredentialResponseBytes> IssueAuthCredential(
+        PublicIdentityId aci,
+        ulong redemptionTimeEpochSeconds,
+        ServerSecretParamsBytes serverSecretParams)
+    {
+        ArgumentNullException.ThrowIfNull(serverSecretParams);
+
+        try
+        {
+            var aciBytes = aci.ToByteArray();
+            using var secretHandle = SignalCrypto.DeserializeServerSecretParams(serverSecretParams.Span);
+
+            Span<byte> randomness = stackalloc byte[32];
+            RandomNumberGenerator.Fill(randomness);
+
+            using var response = SignalCrypto.IssueAuthCredentialWithPni(
+                aciBytes,
+                aciBytes,
+                redemptionTimeEpochSeconds,
+                secretHandle,
+                randomness);
+
+            return DomainResult<AuthCredentialResponseBytes>.Success(
+                AuthCredentialResponseBytes.FromSpan(SignalCrypto.SerializeAuthCredentialWithPniResponse(response)));
+        }
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException)
+        {
+            return DomainResult<AuthCredentialResponseBytes>.Failure(new DomainError(
+                "CREDENTIAL_ISSUANCE_FAILED", $"Failed to issue auth credential: {ex.Message}"));
         }
     }
 }
