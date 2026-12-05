@@ -252,6 +252,7 @@ flowchart TD
 - **Scope**: Replace all fake `ZKP\x02` / HKDF placeholders and hand-rolled C# Sender Key crypto with real `Signal.Interop` (`libsignal`) native implementations, add authenticated Relay `IssueAuthCredential` gRPC RPC + SQLite persistence, and audit `SignalCryptoEngine`.
 - **Dependencies**: `CRYPTO-002A`.
 - **Allowed Projects to Modify / Compile Scope**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, `Percolator.Domain.IntegrationTests` **ONLY**. Do **NOT** modify `Percolator.Simulator*` or `Percolator.Desktop*`.
+- **Schema & Compatibility Note**: Pre-release hard break (schema + wire). **No EF migrations, no data migration, and no table-wiping logic**—update EF Core entities and `PercolatorDbContext.OnModelCreating` cleanly (local SQLite DB files are deleted manually before execution).
 
 #### 1. Concrete Infrastructure Implementations
 1. **Rewrite `ZkgroupCryptographyService` (`Percolator.Infrastructure/Security/ZkgroupCryptographyService.cs`)**:
@@ -270,14 +271,14 @@ flowchart TD
 3. **Relay `ServerSecretParams` Persistence & Authenticated `IssueAuthCredential` RPC**:
    - Persist Relay's `ServerSecretParamsBytes` in SQLite (generated once per Relay via `SignalCrypto.GenerateServerSecretParams` + `SerializeServerSecretParams`).
    - Add `rpc IssueAuthCredential(IssueAuthCredentialRequest) returns (IssueAuthCredentialResponse);` unconditionally to `Percolator.Infrastructure/Protos/authenticated_relay.proto`, returning `server_public_params` + `auth_credential_response` (`SerializeAuthCredentialWithPniResponse`).
-   - **ACI Proof-of-Possession (Zero Mailbox-to-Identity Persistence)**: `GrpcRelayAuthCredentialClient` signs `("Percolator.IssueAuthCredential" || ownerIdentityId || redemptionTimeEpochSeconds)` with the local persona's `IdentityPrivateKey` (from `ILocalIdentityKeyStore`). The Relay verifies that Ed25519 signature against `ownerIdentityId`'s `IdentityKey` (from the Relay's hosted pre-key bundle / registered identity key) before calling `IssueAuthCredentialWithPni`—keeping Relay mailboxes 100% blind.
+   - **Tenancy + ACI Proof-of-Possession (Zero Mailbox-to-Identity Persistence)**: Gate `IssueAuthCredential` with **both** (1) a valid mailbox drain token (proves relay tenancy / anti-spam without persisting any mailbox-to-identity link) **and** (2) an Ed25519 signature by `GrpcRelayAuthCredentialClient` over `("Percolator.IssueAuthCredential" || ownerIdentityId || redemptionTimeEpochSeconds)` using `IdentityPrivateKey` (from `ILocalIdentityKeyStore`), verified by the Relay against `ownerIdentityId`'s already-hosted `IdentityKey` (reject unknown ACIs).
    - Implement `GrpcRelayAuthCredentialClient : IRelayAuthCredentialClient` and `SqliteAuthCredentialStore : IAuthCredentialStore`.
    - Update `anonymous_group.proto`, `AnonymousGroupRelayEndpoint`, `GrpcAnonymousGroupRelayClient`, `SqliteRelayLedgerRepository`, and **`TransportDispatcher.cs`** (group dispatch path must obtain cached `AuthCredentialBytes` via `IAuthCredentialStore`/`IRelayAuthCredentialClient` and call `IZkProofEngine.PresentAuthCredential(...)`, deleting its old `creds.AuthCredentialMac` lookup) to transmit, persist, and enforce `AdminUuidCiphertexts` / `ActiveUuidCiphertexts` / `PendingUuidCiphertexts`.
-4. **Audit `SignalCryptoEngine.cs` (1:1 PQXDH / Double Ratchet / Ed25519)**:
-   - Verify Ed25519 uses `SignalCrypto.Ed25519Sign`/`Ed25519Verify`, X25519/AES-256-CBC/HMAC-SHA256/HKDF use standard `System.Security.Cryptography` / NSec / BouncyCastle (zero hallucinated crypto).
+4. **Audit `SignalCryptoEngine.cs` (Document-and-Defer)**:
+   - Audit `SignalCryptoEngine.cs` and document any 1:1 X25519/PQXDH findings in the completion summary—do **not** add NSec/BouncyCastle or implement Kyber/PQXDH inside `CRYPTO-003`.
 5. **DI Registration & Minimal High-Value Tests**:
    - Register `ZkgroupCryptographyService`, `SignalInteropGroupCipher`, `GrpcRelayAuthCredentialClient`, `SqliteAuthCredentialStore` in `InfrastructureServiceCollectionExtensions.cs`.
-   - Test real native `Signal.Interop` round-trips in `ZkgroupCryptographyServiceTests.cs`, `SignalInteropGroupCipherTests.cs`, and `AnonymousGroupRelayEndpointTests.cs`.
+   - Test real native `Signal.Interop` round-trips in `ZkgroupCryptographyServiceTests.cs`, `SignalInteropGroupCipherTests.cs`, and `AnonymousGroupRelayEndpointTests.cs`. Delete obsolete `GroupSessionScenarioTests.cs` in `Percolator.Domain.IntegrationTests` and update `GroupMutationScenarioTests.cs` / `ScenarioZkProofEngine.cs`.
 
 #### 2. Acceptance Criteria
 - [ ] `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, and `Percolator.Domain.IntegrationTests` compile and pass 100%.
