@@ -488,20 +488,20 @@ flowchart TD
 
 - **Scope**: Upgrade simulator ReadModels (`NodeModels.cs`) and `PersonaNodeFacade.cs` to remove all non-file-transfer stubs, manual crypto instantiations, and redundant side-channel dispatches.
 - **Dependencies**: `SIM-011A`.
-- **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests`, and `Percolator.Apps.Chat` (only if deleting orphaned `GroupInvitationService.SendInvitationAsync`). **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Infrastructure`, or `Percolator.Desktop*`.
-- **Mandatory Stop-and-Ask Rule**: If removing a shortcut (e.g., `ShareProfileCapabilityCommand`) exposes a missing capability in core layers, STOP and ask the user before proceeding.
+- **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests`, `Percolator.Apps.Chat` (delete orphaned `GroupInvitationService.SendInvitationAsync`), and `Percolator.Apps.Chat.Tests` (delete its 2 dead-code tests). **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Infrastructure`, or `Percolator.Desktop*`.
+- **Mandatory Stop-and-Ask Rule**: If removing any shortcut exposes a missing capability in core layers, STOP and ask the user before proceeding.
 
 #### 1. Concrete Changes
 1. **ReadModels (`Percolator.Simulator/Features/Nodes/NodeModels.cs` & `PersonaNodeFacade.cs`)**:
    - Add `PublicIdentityId? RemotePeerId = null` to simulator `ConversationSummaryReadModel` and map it directly from `c.RemotePeerId` in `GetConversationsAsync` (`Percolator.Apps.Chat.Features.Messaging.ConversationSummaryReadModel` already exposes `PublicIdentityId? RemotePeerId`).
-   - Add `bool IsRead = false, bool IsEdited = false` to `ChatMessageReadModel` and map them directly from `m.ReadAtUnixMs.HasValue` and `m.EditedAtUnixMs.HasValue` in `GetTranscriptAsync` (`SimulatorChatMessageReadModel` already exposes `ReadAtUnixMs` and `EditedAtUnixMs`). Tombstoned messages are verified by absence or tombstone content in `GetTranscriptAsync` (or add `IsDeleted` to `SimulatorChatMessageReadModel` if stored as a soft-delete flag in `ChatMessageEntity`).
+   - Add `bool IsRead = false, bool IsEdited = false` to `ChatMessageReadModel` and map them directly from `m.ReadAtUnixMs.HasValue` and `m.EditedAtUnixMs.HasValue` in `GetTranscriptAsync` (`SimulatorChatMessageReadModel` already exposes `ReadAtUnixMs` and `EditedAtUnixMs`). Do **not** add `IsDeleted` (`SimulatorChatQueryService.GetTranscriptAsync` already filters `!m.IsTombstone`).
 2. **Read Receipts (`IPersonaNodeFacade.cs` & `PersonaNodeFacade.cs`)**:
    - Add `Task<DomainResult> MarkConversationReadAsync(ChannelId channelId, CancellationToken ct = default)` delegating to `IChatService.MarkAsReadAsync`.
 3. **Peer Introductions (`PersonaNodeFacade.cs` & `PersonaConversationsTabViewModel.cs`)**:
    - Replace dummy `DomainResult.Success()` stubs in `IntroducePeersAsync` (`IChatService.RequestIntroductionConsentAsync`) and `RespondToIntroductionConsentAsync(IntroductionConsentId consentId, bool accept, CancellationToken ct = default)` (`IChatService.RespondToIntroductionConsentAsync`), and wire reactive introduction consent notifications into `PersonaConversationsTabViewModel`.
-4. **Remove Redundant Side-Channel & Orphaned Code (`PersonaNodeFacade.cs`, `GroupInvitationService.cs`)**:
-   - Verify `ContactRequestApprovedPayload` installs `MailboxCapabilityRecord` (`RoutingToken` + `DeliveryToken`) into `IPeerMailboxRoutingRepository` on the requester, and delete the redundant manual `ShareProfileCapabilityCommand` dispatch from `ApproveInboundRequestAsync`.
-   - Delete orphaned `GroupInvitationService.SendInvitationAsync` if unused by any production or test caller.
+4. **Keep Required Profile Capability Dispatch & Delete Orphaned `SendInvitationAsync`**:
+   - **Keep** `ShareProfileCapabilityCommand` in `PersonaNodeFacade.ApproveInboundRequestAsync` (verified: `InboundConnectionWorkflow` does not send a separate mailbox-capability payload on approval; `ChatPayloadHandler.HandleProfileCapabilityAsync` is the real handler that installs the approver's routing capability on the requester).
+   - **Unconditionally delete** `GroupInvitationService.SendInvitationAsync` (`Percolator.Apps.Chat/Features/GroupInvitations/GroupInvitationService.cs:33`) and its 2 dead-code tests in `GroupInvitationServiceTests.cs` (lines 88 & 107)—verified zero production callers.
 5. **Remove Manual Crypto Engine Instantiation (`PersonaNodeFacade.cs`)**:
    - Replace **both** `new Percolator.Infrastructure.Security.SignalCryptoEngine(...)` sites in `PersonaNodeFacade.cs` (lines **787** and **834**) with `scope.ServiceProvider.GetRequiredService<ICryptoEngine>()`.
 
@@ -527,7 +527,7 @@ flowchart TD
    - `AssertHostedOpkCountAssertion`: Throw `ScenarioAssertionException` on `match.OneTimePreKeyCount < a.ExpectedCount` instead of only logging.
    - `AssertMailboxQueueDepthAssertion`: Throw `ScenarioAssertionException` if `totalEnvelopes != a.ExpectedDepth`.
    - `AssertReactionPresentAssertion`: Fix inverted conditional (`if (!reactionFound)` currently logs "verified" and exits cleanly).
-   - `AssertMessageEditedAssertion` & `AssertMessageTombstonedAssertion`: Verify `IsEdited == true` / `IsDeleted == true` (or edited text) and throw `ScenarioAssertionException` when not found.
+   - `AssertMessageEditedAssertion` & `AssertMessageTombstonedAssertion`: For edited, verify a message with `IsEdited == true` and the expected updated text exists in `GetTranscriptAsync`; for tombstoned, verify the original text is absent from `GetTranscriptAsync` (since `SimulatorChatQueryService.GetTranscriptAsync` filters `!m.IsTombstone`). Throw `ScenarioAssertionException` on failure.
    - `AssertProfileSyncedAssertion`: Verify actual profile display names/avatars rather than unconditionally logging success.
 3. **Replace `MarkConversationReadStep` No-Op**:
    - Delegate to `IPersonaNodeFacade.MarkConversationReadAsync`.
