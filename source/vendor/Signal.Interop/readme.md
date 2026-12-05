@@ -90,6 +90,10 @@ Primary entrypoint:
         - Generates server secret parameters from exactly 32 bytes of randomness.
         - Intended use: in-process test loops / private deployments.
 
+    - **`public static byte[] SerializeServerSecretParams(ServerSecretParamsSafeHandle secretParams)`**
+    - **`public static ServerSecretParamsSafeHandle DeserializeServerSecretParams(ReadOnlySpan<byte> bytes)`**
+        - Serializes/deserializes server secret parameters for encrypted relay persistence across restarts.
+
     - **`public static ServerPublicParamsSafeHandle GetServerPublicParams(ServerSecretParamsSafeHandle serverSecretParams)`**
         - Extracts the server public parameters from server secret params.
 
@@ -122,6 +126,22 @@ Primary entrypoint:
         - Reconstructs an AuthCredentialWithPniPresentation from serialized bytes.
         - Throws `ArgumentException` if `presentationBytes.Length == 0`.
         - Throws `CryptographicException` if native deserialization fails.
+
+    - **`public static byte[] SerializeAuthCredentialWithPniResponse(AuthCredentialWithPniResponseSafeHandle response)`**
+    - **`public static AuthCredentialWithPniResponseSafeHandle DeserializeAuthCredentialWithPniResponse(ReadOnlySpan<byte> bytes)`**
+        - Serializes/deserializes the server-issued credential response for gRPC transmission from Relay to Client.
+
+    - **`public static byte[] SerializeAuthCredentialWithPni(AuthCredentialWithPniSafeHandle credential)`**
+    - **`public static AuthCredentialWithPniSafeHandle DeserializeAuthCredentialWithPni(ReadOnlySpan<byte> bytes)`**
+        - Serializes/deserializes the received client credential for encrypted local SQLite persistence.
+
+    - **`public const int UuidCiphertextLength = 65`**
+    - **`public static byte[] GetAciCiphertext(AuthCredentialWithPniPresentationSafeHandle presentation)`**
+        - Extracts the 65-byte deterministic `UuidCiphertext` from a verified presentation for zero-knowledge relay role/membership lookup.
+
+    - **`public static byte[] EncryptAci(GroupSecretParamsSafeHandle secretParams, ReadOnlySpan<byte> aciBytes16)`**
+    - **`public static void DecryptAci(GroupSecretParamsSafeHandle secretParams, ReadOnlySpan<byte> aciCiphertext65, Span<byte> outAciBytes16)`**
+        - Deterministically encrypts/decrypts a 16-byte ACI into/from a 65-byte `UuidCiphertext` under `GroupSecretParams` (matches `GetAciCiphertext`).
 
     - **`public static byte[] SerializeGroupMasterKey(GroupMasterKeySafeHandle masterKey)`**
     - **`public static void SerializeGroupMasterKey(GroupMasterKeySafeHandle masterKey, Span<byte> buffer32)`**
@@ -376,6 +396,9 @@ These functions are exported from the native library and are consumed by the C# 
 - **Server params (Option B)**
     - `int32 signal_zkgroup_server_secret_params_generate(const uint8_t* randomness32, size_t randomness_len, void** out_server_secret_params)`
     - `void signal_zkgroup_server_secret_params_free(void* server_secret_params)`
+    - `int32 signal_zkgroup_server_secret_params_get_serialized_len(const void* server_secret_params, size_t* out_len)`
+    - `int32 signal_zkgroup_server_secret_params_serialize(const void* server_secret_params, uint8_t* out_buffer, size_t buffer_len)`
+    - `int32 signal_zkgroup_server_secret_params_deserialize(const uint8_t* bytes, size_t bytes_len, void** out_server_secret_params)`
     - `int32 signal_zkgroup_server_secret_params_get_public_params(const void* server_secret_params, void** out_server_public_params)`
     - `void signal_zkgroup_server_public_params_free(void* server_public_params)`
     - `int32 signal_zkgroup_server_public_params_get_serialized_len(const void* server_public_params, size_t* out_len)`
@@ -385,11 +408,20 @@ These functions are exported from the native library and are consumed by the C# 
 - **AuthCredentialWithPni (ZKC, Option B)**
     - `int32 signal_zkgroup_auth_credential_with_pni_issue_credential(const uint8_t* aci16, size_t aci_len, const uint8_t* pni16, size_t pni_len, uint64_t redemption_time_epoch_seconds, const void* server_secret_params, const uint8_t* randomness32, size_t randomness_len, void** out_response)`
     - `void signal_zkgroup_auth_credential_with_pni_response_free(void* response)`
+    - `int32 signal_zkgroup_auth_credential_with_pni_response_serialize_len(const void* response, size_t* out_len)`
+    - `int32 signal_zkgroup_auth_credential_with_pni_response_serialize(const void* response, uint8_t* out_buffer, size_t buffer_len)`
+    - `int32 signal_zkgroup_auth_credential_with_pni_response_deserialize(const uint8_t* bytes, size_t bytes_len, void** out_response)`
     - `int32 signal_zkgroup_auth_credential_with_pni_response_receive(const void* response, const uint8_t* aci16, size_t aci_len, const uint8_t* pni16, size_t pni_len, uint64_t redemption_time_epoch_seconds, const void* server_public_params, void** out_credential)`
     - `void signal_zkgroup_auth_credential_with_pni_free(void* credential)`
+    - `int32 signal_zkgroup_auth_credential_with_pni_serialize_len(const void* credential, size_t* out_len)`
+    - `int32 signal_zkgroup_auth_credential_with_pni_serialize(const void* credential, uint8_t* out_buffer, size_t buffer_len)`
+    - `int32 signal_zkgroup_auth_credential_with_pni_deserialize(const uint8_t* bytes, size_t bytes_len, void** out_credential)`
     - `int32 signal_zkgroup_auth_credential_with_pni_present(const void* credential, const void* server_public_params, const void* group_secret_params, const uint8_t* randomness32, size_t randomness_len, void** out_presentation)`
     - `void signal_zkgroup_auth_credential_with_pni_presentation_free(void* presentation)`
     - `int32 signal_zkgroup_auth_credential_with_pni_presentation_verify(const void* presentation, const void* server_secret_params, const void* group_public_params, uint64_t redemption_time_epoch_seconds)`
+    - `int32 signal_zkgroup_auth_credential_with_pni_presentation_get_aci_ciphertext(const void* presentation, uint8_t* out_buffer, size_t buffer_len)`
+    - `int32 signal_zkgroup_group_secret_params_encrypt_aci(const void* secret_params, const uint8_t* aci_bytes, size_t aci_len, uint8_t* out_buffer, size_t buffer_len)`
+    - `int32 signal_zkgroup_group_secret_params_decrypt_aci(const void* secret_params, const uint8_t* ciphertext_bytes, size_t ciphertext_len, uint8_t* out_aci_bytes, size_t out_aci_len)`
 
 - **GroupMasterKey persistence**
     - `int32 signal_zkgroup_group_master_key_serialize(const void* master_key, uint8_t* out_buffer, size_t buffer_len)`
