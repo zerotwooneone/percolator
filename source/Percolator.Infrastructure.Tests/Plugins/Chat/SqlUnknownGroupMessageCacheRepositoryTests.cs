@@ -16,7 +16,7 @@ public sealed class SqlUnknownGroupMessageCacheRepositoryTests
     public async Task CacheEnvelope_Exceeding500Cap_EvictsOldestAndPrunesAt24Hours()
     {
         using var testDb = new SqliteTestDb();
-        var repo = new SqlUnknownGroupMessageCacheRepository(testDb.DbContext);
+        var repo = new SqlUnknownGroupMessageCacheRepository(testDb.ContextFactory);
 
         var channelId = ChannelId.New();
         var authorId = Domain.Identities.PublicIdentityId.New();

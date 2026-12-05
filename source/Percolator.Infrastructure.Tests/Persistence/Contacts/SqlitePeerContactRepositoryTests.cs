@@ -19,7 +19,7 @@ public class SqlitePeerContactRepositoryTests
     public void SetUp()
     {
         _testDb = new SqliteTestDb();
-        _repository = new SqlitePeerContactRepository(_testDb.DbContext);
+        _repository = new SqlitePeerContactRepository(_testDb.ContextFactory);
     }
 
     [TearDown]
@@ -68,9 +68,8 @@ public class SqlitePeerContactRepositoryTests
 
         await _repository.SaveAsync(updatedContact);
 
-        // Assert - Reload in fresh context
-        using var newContext = _testDb.CreateNewContext();
-        var newRepo = new SqlitePeerContactRepository(newContext);
+        // Assert - Reload through factory-created contexts
+        var newRepo = new SqlitePeerContactRepository(_testDb.ContextFactory);
         var reloaded = await newRepo.GetByPeerIdAsync(ownerId, peerId);
 
         reloaded.Should().NotBeNull();

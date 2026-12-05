@@ -18,7 +18,7 @@ public sealed class SqlConversationListQueryServiceTests
     public async Task UnreadBadgeCount_AggregatesPastReadReceipt()
     {
         using var testDb = new SqliteTestDb();
-        var repo = new SqlChatMessageRepository(testDb.DbContext);
+        var repo = new SqlChatMessageRepository(testDb.ContextFactory);
         var convQueryService = new SqlConversationListQueryService(testDb.ContextFactory);
 
         var channelId = ChannelId.New();

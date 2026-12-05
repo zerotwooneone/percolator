@@ -23,8 +23,8 @@ public class SqliteOutboxRepositoryTests
     public void SetUp()
     {
         _testDb = new SqliteTestDb();
-        _repository = new SqliteOutboxRepository(_testDb.DbContext);
-        _queryService = new SqlOutboxQueryService(_testDb.DbContext);
+        _repository = new SqliteOutboxRepository(_testDb.ContextFactory);
+        _queryService = new SqlOutboxQueryService(_testDb.ContextFactory);
     }
 
     [TearDown]

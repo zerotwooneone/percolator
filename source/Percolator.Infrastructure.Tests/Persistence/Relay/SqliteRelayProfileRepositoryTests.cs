@@ -21,7 +21,7 @@ public class SqliteRelayProfileRepositoryTests
     public void SetUp()
     {
         _testDb = new SqliteTestDb();
-        _repository = new SqliteRelayProfileRepository(_testDb.DbContext);
+        _repository = new SqliteRelayProfileRepository(_testDb.ContextFactory);
     }
 
     [TearDown]

@@ -1,6 +1,8 @@
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -13,17 +15,18 @@ using Percolator.Domain.Channels.ValueObjects;
 
 public sealed class SqlOutboxQueryService : IOutboxQueryService
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqlOutboxQueryService(PercolatorDbContext dbContext)
+    public SqlOutboxQueryService(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task<IReadOnlyList<OutboxJobSummaryReadModel>> GetPendingJobsAsync(int limit = 50, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var pendingStatus = (int)OutboxStatus.Pending;
-        var summaries = await _dbContext.OpsOutboxJobs
+        var summaries = await db.OpsOutboxJobs
             .AsNoTracking()
             .Where(j => j.Status == pendingStatus)
             .OrderBy(j => j.NextAttemptAtUtc)
@@ -58,8 +61,9 @@ public sealed class SqlOutboxQueryService : IOutboxQueryService
 
     public async Task<IReadOnlyList<OutboxJobSummaryReadModel>> GetFailedJobsAsync(int limit = 50, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var failedStatus = (int)OutboxStatus.Failed;
-        var summaries = await _dbContext.OpsOutboxJobs
+        var summaries = await db.OpsOutboxJobs
             .AsNoTracking()
             .Where(j => j.Status == failedStatus)
             .OrderByDescending(j => j.CreatedAtUtc)
@@ -94,7 +98,8 @@ public sealed class SqlOutboxQueryService : IOutboxQueryService
 
     public async Task<OutboxJobSummaryReadModel?> GetJobSummaryByIdAsync(Guid jobId, CancellationToken ct = default)
     {
-        var summary = await _dbContext.OpsOutboxJobs
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var summary = await db.OpsOutboxJobs
             .AsNoTracking()
             .Where(j => j.Id == jobId)
             .Select(j => new
@@ -132,8 +137,9 @@ public sealed class SqlOutboxQueryService : IOutboxQueryService
 
     public async Task<IReadOnlyList<OutboxJobSummaryReadModel>> GetJobsForOwnerAsync(Domain.Identities.PublicIdentityId ownerId, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
-        var summaries = await _dbContext.OpsOutboxJobs
+        var summaries = await db.OpsOutboxJobs
             .AsNoTracking()
             .Where(j => j.OwnerIdentityId == ownerGuid)
             .OrderByDescending(j => j.CreatedAtUtc)

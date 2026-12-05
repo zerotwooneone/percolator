@@ -1,3 +1,5 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -6,7 +8,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
@@ -16,36 +17,24 @@ using Percolator.Infrastructure.Persistence.Entities;
 
 public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
 {
-    private readonly IDbContextFactory<PercolatorDbContext>? _contextFactory;
-    private readonly PercolatorDbContext? _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    [ActivatorUtilitiesConstructor]
-    public SqliteRelayLedgerRepository(PercolatorDbContext dbContext)
+    public SqliteRelayLedgerRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
-    public SqliteRelayLedgerRepository(IDbContextFactory<PercolatorDbContext> contextFactory)
+    private async Task<TResult> WithContextAsync<TResult>(CancellationToken cancellationToken, Func<PercolatorDbContext, Task<TResult>> action)
     {
-        _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
-    }
-
-    private async Task<TResult> WithContextAsync<TResult>(Func<PercolatorDbContext, Task<TResult>> action)
-    {
-        if (_contextFactory != null)
-        {
-            await using var context = await _contextFactory.CreateDbContextAsync().ConfigureAwait(false);
-            return await action(context).ConfigureAwait(false);
-        }
-
-        return await action(_dbContext!).ConfigureAwait(false);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await action(db).ConfigureAwait(false);
     }
 
     public Task<RelayGroupLedger?> GetByChannelIdAsync(ChannelId channelId, CancellationToken cancellationToken = default)
     {
         var channelIdGuid = channelId.Value;
 
-        return WithContextAsync(async dbContext =>
+        return WithContextAsync(cancellationToken, async dbContext =>
         {
             var entity = await dbContext.RelayLedgerEpochs
                 .AsNoTracking()
@@ -104,7 +93,7 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
     {
         var relayGuid = relayIdentityId.Value;
 
-        return WithContextAsync<IReadOnlyList<RelayGroupLedger>>(async dbContext =>
+        return WithContextAsync<IReadOnlyList<RelayGroupLedger>>(cancellationToken, async dbContext =>
         {
             var entities = await dbContext.RelayLedgerEpochs
                 .AsNoTracking()
@@ -144,7 +133,7 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
         var paramsBytes = ledger.PublicParams.Span.ToArray();
         var now = DateTimeOffset.UtcNow;
 
-        return WithContextAsync(async dbContext =>
+        return WithContextAsync(cancellationToken, async dbContext =>
         {
             var existing = await dbContext.RelayLedgerEpochs
                 .FirstOrDefaultAsync(l => l.ChannelId == channelIdGuid, cancellationToken);

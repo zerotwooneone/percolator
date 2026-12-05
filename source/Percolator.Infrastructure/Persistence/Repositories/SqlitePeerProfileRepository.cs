@@ -1,5 +1,7 @@
 using Percolator.PluginSdk.Profiles;
 
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -15,18 +17,19 @@ using Percolator.PluginSdk;
 
 public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqlitePeerProfileRepository(PercolatorDbContext dbContext)
+    public SqlitePeerProfileRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task<PeerProfileRecord?> GetByPeerIdAsync(Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var peerGuid = peerId.Value;
 
-        var entity = await _dbContext.PeerProfiles
+        var entity = await db.PeerProfiles
             .AsNoTracking()
             .FirstOrDefaultAsync(p => p.PeerId == peerGuid, ct);
 
@@ -51,11 +54,12 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
     public async Task SaveAsync(PeerProfileRecord record, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(record);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var peerGuid = record.PeerId.Value;
         var avatarJson = record.AvatarReference != null ? JsonSerializer.Serialize(record.AvatarReference) : null;
 
-        var existing = await _dbContext.PeerProfiles
+        var existing = await db.PeerProfiles
             .FirstOrDefaultAsync(p => p.PeerId == peerGuid, ct);
 
         if (existing == null)
@@ -69,7 +73,7 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
                 Revision = record.Revision,
                 UpdatedAtUtc = record.UpdatedAtUtc
             };
-            await _dbContext.PeerProfiles.AddAsync(entity, ct);
+            await db.PeerProfiles.AddAsync(entity, ct);
         }
         else
         {
@@ -80,14 +84,15 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
             existing.UpdatedAtUtc = record.UpdatedAtUtc;
         }
 
-        await _dbContext.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(ct);
     }
 
     public async Task<IReadOnlyList<PeerProfileSourceSnapshot>> GetSourceSnapshotsAsync(Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var peerGuid = peerId.Value;
 
-        var entities = await _dbContext.PeerProfileSnapshots
+        var entities = await db.PeerProfileSnapshots
             .AsNoTracking()
             .Where(s => s.PeerId == peerGuid)
             .OrderByDescending(s => s.LastObservedAtUtc)
@@ -111,12 +116,13 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
     public async Task SaveSourceSnapshotAsync(PeerProfileSourceSnapshot snapshot, int maxSnapshotsPerPeer = 5, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var peerGuid = snapshot.PeerId.Value;
         var locatorBytes = snapshot.BlindedLocator.Span.ToArray();
         var metaJson = SerializeMetadata(snapshot.Metadata);
 
-        var existing = await _dbContext.PeerProfileSnapshots
+        var existing = await db.PeerProfileSnapshots
             .FirstOrDefaultAsync(s => s.PeerId == peerGuid && s.SourceEndpoint == snapshot.SourceEndpoint, ct);
 
         if (existing == null)
@@ -130,7 +136,7 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
                 MetadataJson = metaJson,
                 LastObservedAtUtc = snapshot.LastObservedAtUtc
             };
-            await _dbContext.PeerProfileSnapshots.AddAsync(entity, ct);
+            await db.PeerProfileSnapshots.AddAsync(entity, ct);
         }
         else
         {
@@ -141,7 +147,7 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
         }
 
         // Bounded retention per peer
-        var peerSnapshots = await _dbContext.PeerProfileSnapshots
+        var peerSnapshots = await db.PeerProfileSnapshots
             .Where(s => s.PeerId == peerGuid)
             .OrderByDescending(s => s.LastObservedAtUtc)
             .ToListAsync(ct);
@@ -149,10 +155,10 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
         if (peerSnapshots.Count > maxSnapshotsPerPeer)
         {
             var toRemove = peerSnapshots.Skip(maxSnapshotsPerPeer);
-            _dbContext.PeerProfileSnapshots.RemoveRange(toRemove);
+            db.PeerProfileSnapshots.RemoveRange(toRemove);
         }
 
-        await _dbContext.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(ct);
     }
 
     private static string SerializeMetadata(ProfileMetadata meta)

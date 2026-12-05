@@ -1,3 +1,5 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -12,17 +14,18 @@ using Percolator.Infrastructure.Persistence.Entities;
 
 public sealed class SqliteGroupCredentialsRepository : IGroupCredentialsRepository
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqliteGroupCredentialsRepository(PercolatorDbContext dbContext)
+    public SqliteGroupCredentialsRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task<GroupCredentials?> GetAsync(ChannelId channelId, CancellationToken cancellationToken = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var channelIdGuid = channelId.Value;
-        var entity = await _dbContext.VaultGroupCredentials
+        var entity = await db.VaultGroupCredentials
             .AsNoTracking()
             .FirstOrDefaultAsync(c => c.ChannelId == channelIdGuid, cancellationToken);
 
@@ -44,6 +47,7 @@ public sealed class SqliteGroupCredentialsRepository : IGroupCredentialsReposito
     public async Task SaveAsync(GroupCredentials credentials, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(credentials);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         var channelIdGuid = credentials.Id.Value;
         var masterBytes = credentials.MasterKey.Span.ToArray();
@@ -51,7 +55,7 @@ public sealed class SqliteGroupCredentialsRepository : IGroupCredentialsReposito
 
         var publicParamsBytes = credentials.PublicParams.Span.ToArray();
 
-        var existing = await _dbContext.VaultGroupCredentials
+        var existing = await db.VaultGroupCredentials
             .FirstOrDefaultAsync(c => c.ChannelId == channelIdGuid, cancellationToken);
 
         if (existing == null)
@@ -65,7 +69,7 @@ public sealed class SqliteGroupCredentialsRepository : IGroupCredentialsReposito
                 LocalBlobKey = blobKeyBytes,
                 UpdatedAtUtc = DateTimeOffset.UtcNow
             };
-            await _dbContext.VaultGroupCredentials.AddAsync(entity, cancellationToken);
+            await db.VaultGroupCredentials.AddAsync(entity, cancellationToken);
         }
         else
         {
@@ -76,19 +80,20 @@ public sealed class SqliteGroupCredentialsRepository : IGroupCredentialsReposito
             existing.UpdatedAtUtc = DateTimeOffset.UtcNow;
         }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     public async Task DeleteAsync(ChannelId channelId, CancellationToken cancellationToken = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var channelIdGuid = channelId.Value;
-        var existing = await _dbContext.VaultGroupCredentials
+        var existing = await db.VaultGroupCredentials
             .FirstOrDefaultAsync(c => c.ChannelId == channelIdGuid, cancellationToken);
 
         if (existing != null)
         {
-            _dbContext.VaultGroupCredentials.Remove(existing);
-            await _dbContext.SaveChangesAsync(cancellationToken);
+            db.VaultGroupCredentials.Remove(existing);
+            await db.SaveChangesAsync(cancellationToken);
         }
     }
 }

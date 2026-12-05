@@ -1,3 +1,5 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -15,17 +17,18 @@ using Percolator.Infrastructure.Persistence.Entities;
 
 public sealed class SqliteChannelRepository : IChannelRepository
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqliteChannelRepository(PercolatorDbContext dbContext)
+    public SqliteChannelRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task<DirectChannel?> GetDirectByIdAsync(ChannelId id, CancellationToken cancellationToken = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var channelIdGuid = id.Value;
-        var entity = await _dbContext.ChatChannels
+        var entity = await db.ChatChannels
             .AsNoTracking()
             .FirstOrDefaultAsync(c => c.Id == channelIdGuid && c.Type == 0, cancellationToken);
 
@@ -34,7 +37,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             return null;
         }
 
-        var payloads = await LoadPayloadsAsync(channelIdGuid, cancellationToken);
+        var payloads = await LoadPayloadsAsync(db, channelIdGuid, cancellationToken);
 
         return DirectChannel.Rehydrate(
             id,
@@ -49,10 +52,11 @@ public sealed class SqliteChannelRepository : IChannelRepository
 
     public async Task<DirectChannel?> GetDirectByPeerAsync(Domain.Identities.PublicIdentityId ownerId, Domain.Identities.PublicIdentityId remotePeerId, CancellationToken cancellationToken = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
         var remoteGuid = remotePeerId.Value;
 
-        var entity = await _dbContext.ChatChannels
+        var entity = await db.ChatChannels
             .AsNoTracking()
             .FirstOrDefaultAsync(
                 c => c.Type == 0 &&
@@ -65,7 +69,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             return null;
         }
 
-        var payloads = await LoadPayloadsAsync(entity.Id, cancellationToken);
+        var payloads = await LoadPayloadsAsync(db, entity.Id, cancellationToken);
 
         return DirectChannel.Rehydrate(
             new ChannelId(entity.Id),
@@ -80,8 +84,9 @@ public sealed class SqliteChannelRepository : IChannelRepository
 
     public async Task<GroupChannel?> GetGroupByIdAsync(ChannelId id, CancellationToken cancellationToken = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var channelIdGuid = id.Value;
-        var entity = await _dbContext.ChatChannels
+        var entity = await db.ChatChannels
             .AsNoTracking()
             .FirstOrDefaultAsync(c => c.Id == channelIdGuid && c.Type == 1, cancellationToken);
 
@@ -90,14 +95,14 @@ public sealed class SqliteChannelRepository : IChannelRepository
             return null;
         }
 
-        var memberEntities = await _dbContext.ChatChannelMembers
+        var memberEntities = await db.ChatChannelMembers
             .AsNoTracking()
             .Where(m => m.ChannelId == channelIdGuid)
             .ToListAsync(cancellationToken);
 
         var members = memberEntities.Select(MapMemberToDomain).ToList();
 
-        var payloads = await LoadPayloadsAsync(channelIdGuid, cancellationToken);
+        var payloads = await LoadPayloadsAsync(db, channelIdGuid, cancellationToken);
         var epoch = entity.CurrentEpoch.HasValue ? new EpochNumber(entity.CurrentEpoch.Value) : EpochNumber.Genesis;
 
         return GroupChannel.Rehydrate(
@@ -113,16 +118,17 @@ public sealed class SqliteChannelRepository : IChannelRepository
 
     public async Task<IReadOnlyList<GroupChannel>> GetAllGroupsForOwnerAsync(Domain.Identities.PublicIdentityId ownerId, CancellationToken cancellationToken = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
 
         // Find channel IDs where owner is a member
-        var channelIds = await _dbContext.ChatChannelMembers
+        var channelIds = await db.ChatChannelMembers
             .AsNoTracking()
             .Where(m => m.MemberIdentityId == ownerGuid)
             .Select(m => m.ChannelId)
             .ToListAsync(cancellationToken);
 
-        var entities = await _dbContext.ChatChannels
+        var entities = await db.ChatChannels
             .AsNoTracking()
             .Where(c => c.Type == 1 && channelIds.Contains(c.Id))
             .ToListAsync(cancellationToken);
@@ -130,7 +136,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
         var result = new List<GroupChannel>(entities.Count);
         foreach (var entity in entities)
         {
-            var memberEntities = await _dbContext.ChatChannelMembers
+            var memberEntities = await db.ChatChannelMembers
                 .AsNoTracking()
                 .Where(m => m.ChannelId == entity.Id)
                 .ToListAsync(cancellationToken);
@@ -156,12 +162,13 @@ public sealed class SqliteChannelRepository : IChannelRepository
     public async Task SaveDirectAsync(DirectChannel channel, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(channel);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         var channelIdGuid = channel.Id.Value;
         var ownerGuid = channel.OwnerIdentityId.Value;
         var remoteGuid = channel.RemotePeerId.Value;
 
-        var existing = await _dbContext.ChatChannels
+        var existing = await db.ChatChannels
             .FirstOrDefaultAsync(c => c.Id == channelIdGuid, cancellationToken);
 
         if (existing == null)
@@ -179,7 +186,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 Status = (int)channel.Status,
                 RelayEndpoint = channel.RelayEndpoint?.ToString()
             };
-            await _dbContext.ChatChannels.AddAsync(entity, cancellationToken);
+            await db.ChatChannels.AddAsync(entity, cancellationToken);
         }
         else
         {
@@ -188,17 +195,18 @@ public sealed class SqliteChannelRepository : IChannelRepository
             existing.RelayEndpoint = channel.RelayEndpoint?.ToString();
         }
 
-        await SyncPayloadsAsync(channelIdGuid, channel.Payloads, cancellationToken);
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        await SyncPayloadsAsync(db, channelIdGuid, channel.Payloads, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     public async Task SaveGroupAsync(GroupChannel channel, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(channel);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         var channelIdGuid = channel.Id.Value;
 
-        var existing = await _dbContext.ChatChannels
+        var existing = await db.ChatChannels
             .FirstOrDefaultAsync(c => c.Id == channelIdGuid, cancellationToken);
 
         if (existing == null)
@@ -216,7 +224,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 Status = 0,
                 RelayEndpoint = channel.RelayEndpoint?.ToString()
             };
-            await _dbContext.ChatChannels.AddAsync(entity, cancellationToken);
+            await db.ChatChannels.AddAsync(entity, cancellationToken);
         }
         else
         {
@@ -227,7 +235,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
         }
 
         // Sync members
-        var existingMembers = await _dbContext.ChatChannelMembers
+        var existingMembers = await db.ChatChannelMembers
             .Where(m => m.ChannelId == channelIdGuid)
             .ToListAsync(cancellationToken);
 
@@ -245,7 +253,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
                     MemberIdentityId = guid
                 };
                 MapMemberToEntity(member, newEntity);
-                await _dbContext.ChatChannelMembers.AddAsync(newEntity, cancellationToken);
+                await db.ChatChannelMembers.AddAsync(newEntity, cancellationToken);
             }
             else
             {
@@ -258,12 +266,12 @@ public sealed class SqliteChannelRepository : IChannelRepository
         {
             if (!currentMembers.ContainsKey(guid))
             {
-                _dbContext.ChatChannelMembers.Remove(toRemove);
+                db.ChatChannelMembers.Remove(toRemove);
             }
         }
 
-        await SyncPayloadsAsync(channelIdGuid, channel.Payloads, cancellationToken);
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        await SyncPayloadsAsync(db, channelIdGuid, channel.Payloads, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     internal static ChannelMember MapMemberToDomain(ChatChannelMemberEntity entity)
@@ -322,9 +330,9 @@ public sealed class SqliteChannelRepository : IChannelRepository
         }
     }
 
-    private async Task<List<ChannelPayload>> LoadPayloadsAsync(Guid channelIdGuid, CancellationToken cancellationToken)
+    private static async Task<List<ChannelPayload>> LoadPayloadsAsync(PercolatorDbContext db, Guid channelIdGuid, CancellationToken cancellationToken)
     {
-        var entities = await _dbContext.ChatChannelPayloads
+        var entities = await db.ChatChannelPayloads
             .AsNoTracking()
             .Where(p => p.ChannelId == channelIdGuid)
             .OrderBy(p => p.SentAtUtc)
@@ -339,11 +347,11 @@ public sealed class SqliteChannelRepository : IChannelRepository
             p.SentAtUtc)).ToList();
     }
 
-    private async Task SyncPayloadsAsync(Guid channelIdGuid, IReadOnlyList<ChannelPayload> payloads, CancellationToken cancellationToken)
+    private static async Task SyncPayloadsAsync(PercolatorDbContext db, Guid channelIdGuid, IReadOnlyList<ChannelPayload> payloads, CancellationToken cancellationToken)
     {
         if (payloads.Count == 0) return;
 
-        var existingIds = await _dbContext.ChatChannelPayloads
+        var existingIds = await db.ChatChannelPayloads
             .Where(p => p.ChannelId == channelIdGuid)
             .Select(p => p.Id)
             .ToListAsync(cancellationToken);
@@ -354,7 +362,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
         {
             if (!existingSet.Contains(payload.Id.Value))
             {
-                await _dbContext.ChatChannelPayloads.AddAsync(new ChatChannelPayloadEntity
+                await db.ChatChannelPayloads.AddAsync(new ChatChannelPayloadEntity
                 {
                     Id = payload.Id.Value,
                     ChannelId = channelIdGuid,

@@ -1,3 +1,5 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -15,18 +17,18 @@ using Percolator.Infrastructure.Persistence.Entities;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 /// <summary>
-/// SQLite-backed <see cref="IPendingIngressStore"/> over the ambient scoped
-/// <see cref="PercolatorDbContext"/> (ops table, no encryption-at-rest beyond the
+/// SQLite-backed <see cref="IPendingIngressStore"/> using a short-lived
+/// <see cref="PercolatorDbContext"/> per operation (ops table, no encryption-at-rest beyond the
 /// vault key — rows hold ciphertext only, per DEP-INFRA-VOLATILE-ZEROIZATION).
 /// SequenceNumber is assigned at insert so replay preserves relay receive order.
 /// </summary>
 public sealed class SqlitePendingIngressStore : IPendingIngressStore
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqlitePendingIngressStore(PercolatorDbContext dbContext)
+    public SqlitePendingIngressStore(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task<PendingIngressRecord> UpsertAsync(
@@ -40,11 +42,12 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
         }
 
         ArgumentNullException.ThrowIfNull(envelope);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var ownerGuid = ownerId.Value;
         var queueId = envelope.QueueId.Value;
 
-        var existing = await _dbContext.OpsPendingIngressEnvelopes
+        var existing = await db.OpsPendingIngressEnvelopes
             .AsNoTracking()
             .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.QueueId == queueId, ct)
             .ConfigureAwait(false);
@@ -64,16 +67,16 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
             Attempts = 0,
         };
 
-        _dbContext.OpsPendingIngressEnvelopes.Add(entity);
+        db.OpsPendingIngressEnvelopes.Add(entity);
         try
         {
-            await _dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
         }
         catch (DbUpdateException ex) when (ex.InnerException is SqliteException { SqliteErrorCode: 19 })
         {
             // Lost a concurrent insert on the dedup unique index — the canonical row wins.
-            _dbContext.Entry(entity).State = EntityState.Detached;
-            existing = await _dbContext.OpsPendingIngressEnvelopes
+            db.Entry(entity).State = EntityState.Detached;
+            existing = await db.OpsPendingIngressEnvelopes
                 .AsNoTracking()
                 .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.QueueId == queueId, ct)
                 .ConfigureAwait(false);
@@ -96,8 +99,9 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
             throw new ArgumentException("Owner identity ID must be valid.", nameof(ownerId));
         }
 
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
-        var rows = await _dbContext.OpsPendingIngressEnvelopes
+        var rows = await db.OpsPendingIngressEnvelopes
             .AsNoTracking()
             .Where(e => e.OwnerIdentityId == ownerGuid)
             .OrderBy(e => e.SequenceNumber)
@@ -118,9 +122,10 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
         }
 
         ArgumentNullException.ThrowIfNull(queueId);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var ownerGuid = ownerId.Value;
-        var entity = await _dbContext.OpsPendingIngressEnvelopes
+        var entity = await db.OpsPendingIngressEnvelopes
             .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.QueueId == queueId.Value, ct)
             .ConfigureAwait(false);
         if (entity == null)
@@ -131,12 +136,12 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
         // Zeroize the tracked copy AND the stored row — EF issues DELETE-only on
         // Remove, so without the UPDATE the freed cell keeps the ciphertext.
         CryptographicOperations.ZeroMemory(entity.Ciphertext);
-        await _dbContext.OpsPendingIngressEnvelopes
+        await db.OpsPendingIngressEnvelopes
             .Where(e => e.OwnerIdentityId == ownerGuid && e.QueueId == queueId.Value)
             .ExecuteUpdateAsync(s => s.SetProperty(e => e.Ciphertext, new byte[0]), ct)
             .ConfigureAwait(false);
-        _dbContext.OpsPendingIngressEnvelopes.Remove(entity);
-        await _dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+        db.OpsPendingIngressEnvelopes.Remove(entity);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
     public async Task RecordTransientFailureAsync(
@@ -151,9 +156,10 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
         }
 
         ArgumentNullException.ThrowIfNull(queueId);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var ownerGuid = ownerId.Value;
-        var entity = await _dbContext.OpsPendingIngressEnvelopes
+        var entity = await db.OpsPendingIngressEnvelopes
             .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.QueueId == queueId.Value, ct)
             .ConfigureAwait(false);
         if (entity == null)
@@ -164,7 +170,7 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
         entity.Attempts += 1;
         entity.LastErrorCode = error.Code;
         entity.LastErrorDescription = error.Description;
-        await _dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
     private static PendingIngressRecord ToRecord(OpsPendingIngressEnvelopeEntity entity)

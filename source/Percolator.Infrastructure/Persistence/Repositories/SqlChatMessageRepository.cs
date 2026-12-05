@@ -1,3 +1,5 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -15,16 +17,17 @@ using Percolator.PluginSdk;
 
 public sealed class SqlChatMessageRepository : IChatMessageRepository
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqlChatMessageRepository(PercolatorDbContext dbContext)
+    public SqlChatMessageRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task AddAsync(ChatMessage record, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(record);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var entity = new ChatMessageEntity
         {
@@ -67,13 +70,13 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
             }
         }
 
-        _dbContext.ChatMessages.Add(entity);
+        db.ChatMessages.Add(entity);
 
         if (record.Mentions is { Count: > 0 })
         {
             foreach (var mention in record.Mentions)
             {
-                _dbContext.ChatMessageMentions.Add(new ChatMessageMentionEntity
+                db.ChatMessageMentions.Add(new ChatMessageMentionEntity
                 {
                     Id = Guid.NewGuid(),
                     MessageId = record.Id.Value,
@@ -88,7 +91,7 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
         {
             foreach (var reaction in record.Reactions)
             {
-                _dbContext.ChatReactions.Add(new ChatReactionEntity
+                db.ChatReactions.Add(new ChatReactionEntity
                 {
                     MessageId = record.Id.Value,
                     ReactorId = reaction.ReactorId.ToByteArray(),
@@ -102,7 +105,7 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
         {
             foreach (var attachment in record.Attachments)
             {
-                _dbContext.ChatAttachments.Add(new ChatAttachmentEntity
+                db.ChatAttachments.Add(new ChatAttachmentEntity
                 {
                     Id = Guid.NewGuid(),
                     MessageId = record.Id.Value,
@@ -124,13 +127,14 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
             }
         }
 
-        await _dbContext.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(ct);
     }
 
     public async Task<ChatMessage?> GetByIdAsync(PayloadId id, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var guid = id.Value;
-        var entity = await _dbContext.ChatMessages
+        var entity = await db.ChatMessages
             .AsNoTracking()
             .FirstOrDefaultAsync(m => m.Id == guid, ct);
 
@@ -139,17 +143,17 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
             return null;
         }
 
-        var reactions = await _dbContext.ChatReactions
+        var reactions = await db.ChatReactions
             .AsNoTracking()
             .Where(r => r.MessageId == guid)
             .ToListAsync(ct);
 
-        var mentions = await _dbContext.ChatMessageMentions
+        var mentions = await db.ChatMessageMentions
             .AsNoTracking()
             .Where(m => m.MessageId == guid)
             .ToListAsync(ct);
 
-        var attachments = await _dbContext.ChatAttachments
+        var attachments = await db.ChatAttachments
             .AsNoTracking()
             .Where(a => a.MessageId == guid)
             .ToListAsync(ct);
@@ -159,8 +163,9 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
 
     public async Task<IReadOnlyList<ChatMessage>> GetByChannelIdAsync(ChannelId channelId, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var channelGuid = channelId.Value;
-        var entities = await _dbContext.ChatMessages
+        var entities = await db.ChatMessages
             .AsNoTracking()
             .Where(m => m.ChannelId == channelGuid)
             .OrderBy(m => m.TimestampUnixMs)
@@ -173,17 +178,17 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
 
         var messageIds = entities.Select(e => e.Id).ToList();
 
-        var reactions = await _dbContext.ChatReactions
+        var reactions = await db.ChatReactions
             .AsNoTracking()
             .Where(r => messageIds.Contains(r.MessageId))
             .ToListAsync(ct);
 
-        var mentions = await _dbContext.ChatMessageMentions
+        var mentions = await db.ChatMessageMentions
             .AsNoTracking()
             .Where(m => messageIds.Contains(m.MessageId))
             .ToListAsync(ct);
 
-        var attachments = await _dbContext.ChatAttachments
+        var attachments = await db.ChatAttachments
             .AsNoTracking()
             .Where(a => messageIds.Contains(a.MessageId))
             .ToListAsync(ct);
@@ -212,9 +217,10 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
     public async Task UpdateAsync(ChatMessage record, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(record);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var guid = record.Id.Value;
-        var entity = await _dbContext.ChatMessages
+        var entity = await db.ChatMessages
             .FirstOrDefaultAsync(m => m.Id == guid, ct);
 
         if (entity == null)
@@ -246,29 +252,29 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
             entity.LinkPreviewThumbnailCiphertextSize = null;
             entity.LinkPreviewThumbnailMimeType = null;
 
-            var existingAttachments = await _dbContext.ChatAttachments
+            var existingAttachments = await db.ChatAttachments
                 .Where(a => a.MessageId == guid)
                 .ToListAsync(ct);
-            _dbContext.ChatAttachments.RemoveRange(existingAttachments);
+            db.ChatAttachments.RemoveRange(existingAttachments);
 
-            var existingMentions = await _dbContext.ChatMessageMentions
+            var existingMentions = await db.ChatMessageMentions
                 .Where(m => m.MessageId == guid)
                 .ToListAsync(ct);
-            _dbContext.ChatMessageMentions.RemoveRange(existingMentions);
+            db.ChatMessageMentions.RemoveRange(existingMentions);
         }
         else
         {
             // Replace mentions
-            var existingMentions = await _dbContext.ChatMessageMentions
+            var existingMentions = await db.ChatMessageMentions
                 .Where(m => m.MessageId == guid)
                 .ToListAsync(ct);
-            _dbContext.ChatMessageMentions.RemoveRange(existingMentions);
+            db.ChatMessageMentions.RemoveRange(existingMentions);
 
             if (record.Mentions is { Count: > 0 })
             {
                 foreach (var mention in record.Mentions)
                 {
-                    _dbContext.ChatMessageMentions.Add(new ChatMessageMentionEntity
+                    db.ChatMessageMentions.Add(new ChatMessageMentionEntity
                     {
                         Id = Guid.NewGuid(),
                         MessageId = guid,
@@ -281,16 +287,16 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
         }
 
         // Replace reactions
-        var existingReactions = await _dbContext.ChatReactions
+        var existingReactions = await db.ChatReactions
             .Where(r => r.MessageId == guid)
             .ToListAsync(ct);
-        _dbContext.ChatReactions.RemoveRange(existingReactions);
+        db.ChatReactions.RemoveRange(existingReactions);
 
         if (record.Reactions is { Count: > 0 })
         {
             foreach (var reaction in record.Reactions)
             {
-                _dbContext.ChatReactions.Add(new ChatReactionEntity
+                db.ChatReactions.Add(new ChatReactionEntity
                 {
                     MessageId = guid,
                     ReactorId = reaction.ReactorId.ToByteArray(),
@@ -300,12 +306,13 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
             }
         }
 
-        await _dbContext.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(ct);
     }
 
     public async Task<int> PurgeExpiredMessagesAsync(ulong currentTimestampUnixMs, CancellationToken ct = default)
     {
-        var expired = await _dbContext.ChatMessages
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var expired = await db.ChatMessages
             .Where(m => m.ExpiresAtUnixMs.HasValue && m.ExpiresAtUnixMs.Value <= currentTimestampUnixMs)
             .ToListAsync(ct);
 
@@ -314,8 +321,8 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
             return 0;
         }
 
-        _dbContext.ChatMessages.RemoveRange(expired);
-        await _dbContext.SaveChangesAsync(ct);
+        db.ChatMessages.RemoveRange(expired);
+        await db.SaveChangesAsync(ct);
         return expired.Count;
     }
 

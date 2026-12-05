@@ -1,6 +1,8 @@
 using Percolator.Application.Ingress;
 using Percolator.Application.Ports;
 
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -13,22 +15,23 @@ using Percolator.Infrastructure.Persistence.Entities;
 
 public sealed class SqlitePendingHandshakeRepository : IPendingHandshakeRepository
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqlitePendingHandshakeRepository(PercolatorDbContext dbContext)
+    public SqlitePendingHandshakeRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task SavePendingHandshakeAsync(Domain.Identities.PublicIdentityId recipientId, Domain.Identities.PublicIdentityId senderId, InboundHandshakeEnvelope envelope, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(envelope);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var recipientGuid = recipientId.Value;
         var senderGuid = senderId.Value;
         var payloadBytes = SerializeEnvelope(envelope);
 
-        var existing = await _dbContext.VaultPendingHandshakes
+        var existing = await db.VaultPendingHandshakes
             .FirstOrDefaultAsync(h => h.RecipientIdentityId == recipientGuid && h.SenderIdentityId == senderGuid, ct);
 
         if (existing == null)
@@ -40,7 +43,7 @@ public sealed class SqlitePendingHandshakeRepository : IPendingHandshakeReposito
                 EnvelopePayload = payloadBytes,
                 CreatedAtUtc = envelope.ReceivedAtUtc
             };
-            await _dbContext.VaultPendingHandshakes.AddAsync(entity, ct);
+            await db.VaultPendingHandshakes.AddAsync(entity, ct);
         }
         else
         {
@@ -48,15 +51,16 @@ public sealed class SqlitePendingHandshakeRepository : IPendingHandshakeReposito
             existing.CreatedAtUtc = envelope.ReceivedAtUtc;
         }
 
-        await _dbContext.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(ct);
     }
 
     public async Task<InboundHandshakeEnvelope?> GetPendingHandshakeAsync(Domain.Identities.PublicIdentityId recipientId, Domain.Identities.PublicIdentityId senderId, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var recipientGuid = recipientId.Value;
         var senderGuid = senderId.Value;
 
-        var entity = await _dbContext.VaultPendingHandshakes
+        var entity = await db.VaultPendingHandshakes
             .AsNoTracking()
             .FirstOrDefaultAsync(h => h.RecipientIdentityId == recipientGuid && h.SenderIdentityId == senderGuid, ct);
 
@@ -70,16 +74,17 @@ public sealed class SqlitePendingHandshakeRepository : IPendingHandshakeReposito
 
     public async Task DeletePendingHandshakeAsync(Domain.Identities.PublicIdentityId recipientId, Domain.Identities.PublicIdentityId senderId, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var recipientGuid = recipientId.Value;
         var senderGuid = senderId.Value;
 
-        var existing = await _dbContext.VaultPendingHandshakes
+        var existing = await db.VaultPendingHandshakes
             .FirstOrDefaultAsync(h => h.RecipientIdentityId == recipientGuid && h.SenderIdentityId == senderGuid, ct);
 
         if (existing != null)
         {
-            _dbContext.VaultPendingHandshakes.Remove(existing);
-            await _dbContext.SaveChangesAsync(ct);
+            db.VaultPendingHandshakes.Remove(existing);
+            await db.SaveChangesAsync(ct);
         }
     }
 

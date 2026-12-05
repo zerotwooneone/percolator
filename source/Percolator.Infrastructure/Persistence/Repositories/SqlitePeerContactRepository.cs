@@ -1,3 +1,5 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -13,19 +15,20 @@ using Percolator.Infrastructure.Persistence.Entities;
 
 public sealed class SqlitePeerContactRepository : IPeerContactRepository
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqlitePeerContactRepository(PercolatorDbContext dbContext)
+    public SqlitePeerContactRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task<PeerContact?> GetByPeerIdAsync(Domain.Identities.PublicIdentityId ownerId, Domain.Identities.PublicIdentityId remotePeerId, CancellationToken cancellationToken = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
         var remoteGuid = remotePeerId.Value;
 
-        var entity = await _dbContext.PeerContacts
+        var entity = await db.PeerContacts
             .AsNoTracking()
             .FirstOrDefaultAsync(c => c.OwnerIdentityId == ownerGuid && c.RemotePeerId == remoteGuid, cancellationToken);
 
@@ -34,7 +37,7 @@ public sealed class SqlitePeerContactRepository : IPeerContactRepository
             return null;
         }
 
-        var devices = await _dbContext.PeerContactDevices
+        var devices = await db.PeerContactDevices
             .AsNoTracking()
             .Where(d => d.OwnerIdentityId == ownerGuid && d.RemotePeerId == remoteGuid)
             .Select(d => new DeviceId(d.DeviceId))
@@ -60,14 +63,15 @@ public sealed class SqlitePeerContactRepository : IPeerContactRepository
 
     public async Task<IReadOnlyList<PeerContact>> GetAllForOwnerAsync(Domain.Identities.PublicIdentityId ownerId, CancellationToken cancellationToken = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
 
-        var entities = await _dbContext.PeerContacts
+        var entities = await db.PeerContacts
             .AsNoTracking()
             .Where(c => c.OwnerIdentityId == ownerGuid)
             .ToListAsync(cancellationToken);
 
-        var allDevices = await _dbContext.PeerContactDevices
+        var allDevices = await db.PeerContactDevices
             .AsNoTracking()
             .Where(d => d.OwnerIdentityId == ownerGuid)
             .ToListAsync(cancellationToken);
@@ -104,13 +108,14 @@ public sealed class SqlitePeerContactRepository : IPeerContactRepository
     public async Task SaveAsync(PeerContact contact, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(contact);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         var ownerGuid = contact.OwnerIdentityId.Value;
         var remoteGuid = contact.RemotePeerId.Value;
         var pubKeyBytes = contact.PrimaryPublicKey?.Span.ToArray();
         var now = DateTimeOffset.UtcNow;
 
-        var existing = await _dbContext.PeerContacts
+        var existing = await db.PeerContacts
             .FirstOrDefaultAsync(c => c.OwnerIdentityId == ownerGuid && c.RemotePeerId == remoteGuid, cancellationToken);
 
         if (existing == null)
@@ -127,7 +132,7 @@ public sealed class SqlitePeerContactRepository : IPeerContactRepository
                 LastSeenAtUtc = contact.LastSeenAtUtc,
                 UpdatedAtUtc = now
             };
-            await _dbContext.PeerContacts.AddAsync(entity, cancellationToken);
+            await db.PeerContacts.AddAsync(entity, cancellationToken);
         }
         else
         {
@@ -140,7 +145,7 @@ public sealed class SqlitePeerContactRepository : IPeerContactRepository
         }
 
         // Sync registered devices
-        var existingDevices = await _dbContext.PeerContactDevices
+        var existingDevices = await db.PeerContactDevices
             .Where(d => d.OwnerIdentityId == ownerGuid && d.RemotePeerId == remoteGuid)
             .ToListAsync(cancellationToken);
 
@@ -150,7 +155,7 @@ public sealed class SqlitePeerContactRepository : IPeerContactRepository
         // Add new devices
         foreach (var deviceId in currentDeviceIds.Except(existingDeviceIds))
         {
-            await _dbContext.PeerContactDevices.AddAsync(new PeerContactDeviceEntity
+            await db.PeerContactDevices.AddAsync(new PeerContactDeviceEntity
             {
                 OwnerIdentityId = ownerGuid,
                 RemotePeerId = remoteGuid,
@@ -162,9 +167,9 @@ public sealed class SqlitePeerContactRepository : IPeerContactRepository
         // Remove deleted devices
         foreach (var toRemove in existingDevices.Where(d => !currentDeviceIds.Contains(d.DeviceId)))
         {
-            _dbContext.PeerContactDevices.Remove(toRemove);
+            db.PeerContactDevices.Remove(toRemove);
         }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
     }
 }

@@ -63,7 +63,7 @@ public sealed class DisappearingMessageEvictionWorkerTests
     public async Task ExpiredMessages_PurgesRowsChannelPayloadsAndLocalCachedBlobs()
     {
         using var testDb = new SqliteTestDb();
-        var repo = new SqlChatMessageRepository(testDb.DbContext);
+        var repo = new SqlChatMessageRepository(testDb.ContextFactory);
 
         var startTime = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var timeProvider = new TestTimeProvider(startTime);

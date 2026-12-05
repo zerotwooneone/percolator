@@ -1,3 +1,5 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -16,11 +18,11 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 public sealed class SqliteSenderKeyDistributionRepository : ISenderKeyDistributionRepository
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqliteSenderKeyDistributionRepository(PercolatorDbContext dbContext)
+    public SqliteSenderKeyDistributionRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task<IReadOnlyCollection<SenderKeyDistributionRecord>> GetDistributedRecipientsAsync(
@@ -28,10 +30,11 @@ public sealed class SqliteSenderKeyDistributionRepository : ISenderKeyDistributi
         SenderKeyChainId chainId,
         CancellationToken cancellationToken = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var channelGuid = channelId.Value;
         var chainValue = chainId.Value;
 
-        var entities = await _dbContext.VaultSenderKeyDistributions
+        var entities = await db.VaultSenderKeyDistributions
             .AsNoTracking()
             .Where(d => d.ChannelId == channelGuid && d.ChainId == chainValue)
             .ToListAsync(cancellationToken);
@@ -49,6 +52,7 @@ public sealed class SqliteSenderKeyDistributionRepository : ISenderKeyDistributi
     public async Task MarkDistributedAsync(SenderKeyDistributionRecord record, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(record);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         var channelGuid = record.ChannelId.Value;
         var recipientGuid = record.RecipientIdentityId.Value;
@@ -56,7 +60,7 @@ public sealed class SqliteSenderKeyDistributionRepository : ISenderKeyDistributi
 
         // Upsert: key rotation re-marks the same recipient device under a new chain ID,
         // so an existing row must be updated rather than inserted (prevents PK violations).
-        var existing = await _dbContext.VaultSenderKeyDistributions
+        var existing = await db.VaultSenderKeyDistributions
             .FirstOrDefaultAsync(
                 d => d.ChannelId == channelGuid &&
                      d.RecipientIdentityId == recipientGuid &&
@@ -65,7 +69,7 @@ public sealed class SqliteSenderKeyDistributionRepository : ISenderKeyDistributi
 
         if (existing == null)
         {
-            await _dbContext.VaultSenderKeyDistributions.AddAsync(new VaultSenderKeyDistributionEntity
+            await db.VaultSenderKeyDistributions.AddAsync(new VaultSenderKeyDistributionEntity
             {
                 ChannelId = channelGuid,
                 RecipientIdentityId = recipientGuid,
@@ -80,14 +84,15 @@ public sealed class SqliteSenderKeyDistributionRepository : ISenderKeyDistributi
             existing.DistributedAtUtc = record.DistributedAtUtc;
         }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     public async Task ClearForChannelAsync(ChannelId channelId, CancellationToken cancellationToken = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var channelGuid = channelId.Value;
 
-        var entities = await _dbContext.VaultSenderKeyDistributions
+        var entities = await db.VaultSenderKeyDistributions
             .Where(d => d.ChannelId == channelGuid)
             .ToListAsync(cancellationToken);
 
@@ -96,7 +101,7 @@ public sealed class SqliteSenderKeyDistributionRepository : ISenderKeyDistributi
             return;
         }
 
-        _dbContext.VaultSenderKeyDistributions.RemoveRange(entities);
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        db.VaultSenderKeyDistributions.RemoveRange(entities);
+        await db.SaveChangesAsync(cancellationToken);
     }
 }

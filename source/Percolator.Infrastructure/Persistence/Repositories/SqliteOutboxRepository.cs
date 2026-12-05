@@ -1,6 +1,8 @@
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 using System;
 using System.Collections.Generic;
@@ -14,25 +16,27 @@ using Percolator.Infrastructure.Persistence.Entities;
 public sealed class SqliteOutboxRepository : IOutboxRepository
 {
     private static long _globalSequenceNumber = DateTimeOffset.UtcNow.Ticks;
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
     private readonly Domain.Common.IDateTimeProvider _timeProvider;
 
-    public SqliteOutboxRepository(PercolatorDbContext dbContext, Domain.Common.IDateTimeProvider? timeProvider = null)
+    public SqliteOutboxRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory, Domain.Common.IDateTimeProvider? timeProvider = null)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
         _timeProvider = timeProvider ?? new Common.SystemDateTimeProvider();
     }
     public async Task<OutboxJob?> GetByIdAsync(Guid id, CancellationToken ct = default)
     {
-        var entity = await _dbContext.OpsOutboxJobs
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var entity = await db.OpsOutboxJobs
             .AsNoTracking()
             .FirstOrDefaultAsync(j => j.Id == id, ct);
         return entity != null ? MapEntityToDomain(entity) : null;
     }
     public async Task<IReadOnlyList<OutboxJob>> GetPendingJobsForOwnerAsync(Domain.Identities.PublicIdentityId ownerId, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
-        var entities = await _dbContext.OpsOutboxJobs
+        var entities = await db.OpsOutboxJobs
             .AsNoTracking()
             .Where(j => j.OwnerIdentityId == ownerGuid && (OutboxStatus)j.Status == OutboxStatus.Pending)
             .OrderBy(j => j.NextAttemptAtUtc)
@@ -42,8 +46,9 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
     }
     public async Task<IReadOnlyList<OutboxJob>> GetDuePendingJobsAsync(DateTimeOffset asOfUtc, int limit = 50, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var pendingStatus = (int)OutboxStatus.Pending;
-        var entities = await _dbContext.OpsOutboxJobs
+        var entities = await db.OpsOutboxJobs
             .AsNoTracking()
             .Where(j => j.Status == pendingStatus && j.NextAttemptAtUtc != null && j.NextAttemptAtUtc <= asOfUtc)
             .OrderBy(j => j.NextAttemptAtUtc)
@@ -55,12 +60,13 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
     public async Task<IReadOnlyList<OutboxJob>> ClaimDuePendingJobsAsync(int batchSize, string workerInstanceId, TimeSpan leaseDuration, CancellationToken ct = default)
     {
         if (batchSize <= 0) return Array.Empty<OutboxJob>();
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var now = _timeProvider.UtcNow;
         var pendingStatus = (int)OutboxStatus.Pending;
         var inFlightStatus = (int)OutboxStatus.InFlight;
 
-        await using var tx = await _dbContext.Database.BeginTransactionAsync(ct);
-        var entities = await _dbContext.OpsOutboxJobs
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var entities = await db.OpsOutboxJobs
             .Where(j => (j.Status == pendingStatus && j.NextAttemptAtUtc != null && j.NextAttemptAtUtc <= now)
                      || (j.Status == inFlightStatus && j.NextAttemptAtUtc != null && j.NextAttemptAtUtc <= now))
             .OrderBy(j => j.NextAttemptAtUtc)
@@ -81,7 +87,7 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
             entity.NextAttemptAtUtc = leaseExpiry;
         }
 
-        await _dbContext.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
         return entities.Select(MapEntityToDomain).ToList();
@@ -89,7 +95,8 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
     public async Task SaveAsync(OutboxJob job, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(job);
-        var existing = await _dbContext.OpsOutboxJobs
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var existing = await db.OpsOutboxJobs
             .FirstOrDefaultAsync(j => j.Id == job.Id, ct);
         // When delivered, scrub the plaintext payload from SQLite storage
         var payloadBytes = job.Status == OutboxStatus.Delivered
@@ -122,7 +129,7 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
                 NextAttemptAtUtc = job.NextAttemptAtUtc,
                 CreatedAtUtc = job.CreatedAtUtc
             };
-            await _dbContext.OpsOutboxJobs.AddAsync(entity, ct);
+            await db.OpsOutboxJobs.AddAsync(entity, ct);
         }
         else if (existing != null)
         {
@@ -138,7 +145,7 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
             existing.RetryCount = job.RetryCount;
             existing.NextAttemptAtUtc = job.NextAttemptAtUtc;
         }
-        await _dbContext.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(ct);
     }
     private static OutboxJob MapEntityToDomain(OpsOutboxJobEntity entity)
     {

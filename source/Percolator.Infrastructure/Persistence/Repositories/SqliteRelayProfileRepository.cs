@@ -1,3 +1,5 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -5,7 +7,6 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
@@ -15,36 +16,24 @@ using Percolator.Infrastructure.Persistence.Entities;
 
 public sealed class SqliteRelayProfileRepository : IRelayProfileRepository
 {
-    private readonly IDbContextFactory<PercolatorDbContext>? _contextFactory;
-    private readonly PercolatorDbContext? _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    [ActivatorUtilitiesConstructor]
-    public SqliteRelayProfileRepository(PercolatorDbContext dbContext)
+    public SqliteRelayProfileRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
-    public SqliteRelayProfileRepository(IDbContextFactory<PercolatorDbContext> contextFactory)
+    private async ValueTask<TResult> WithContextAsync<TResult>(CancellationToken ct, Func<PercolatorDbContext, ValueTask<TResult>> action)
     {
-        _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
-    }
-
-    private async ValueTask<TResult> WithContextAsync<TResult>(Func<PercolatorDbContext, ValueTask<TResult>> action)
-    {
-        if (_contextFactory != null)
-        {
-            await using var context = await _contextFactory.CreateDbContextAsync().ConfigureAwait(false);
-            return await action(context).ConfigureAwait(false);
-        }
-
-        return await action(_dbContext!).ConfigureAwait(false);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        return await action(db).ConfigureAwait(false);
     }
 
     public ValueTask<RelayHostedProfileSlot?> GetSlotAsync(BlindedProfileLocator locator, CancellationToken ct = default)
     {
         var locatorBytes = locator.Span.ToArray();
 
-        return WithContextAsync(async dbContext =>
+        return WithContextAsync(ct, async dbContext =>
         {
             var entity = await dbContext.RelayProfileSlots
                 .AsNoTracking()
@@ -71,7 +60,7 @@ public sealed class SqliteRelayProfileRepository : IRelayProfileRepository
 
         var locatorBytes = slot.Id.Span.ToArray();
 
-        return WithContextAsync(async dbContext =>
+        return WithContextAsync(ct, async dbContext =>
         {
             var existing = await dbContext.RelayProfileSlots
                 .FirstOrDefaultAsync(s => s.BlindedLocator == locatorBytes, ct);
@@ -116,7 +105,7 @@ public sealed class SqliteRelayProfileRepository : IRelayProfileRepository
     {
         var locatorBytes = locator.Span.ToArray();
 
-        return WithContextAsync(async dbContext =>
+        return WithContextAsync(ct, async dbContext =>
         {
             var existing = await dbContext.RelayProfileSlots
                 .FirstOrDefaultAsync(s => s.BlindedLocator == locatorBytes, ct);

@@ -20,7 +20,7 @@ public class SqliteGroupCredentialsRepositoryTests
     public void SetUp()
     {
         _testDb = new SqliteTestDb();
-        _repository = new SqliteGroupCredentialsRepository(_testDb.DbContext);
+        _repository = new SqliteGroupCredentialsRepository(_testDb.ContextFactory);
     }
 
     [TearDown]
@@ -48,9 +48,8 @@ public class SqliteGroupCredentialsRepositoryTests
         // Act - Save credentials
         await _repository.SaveAsync(credentials);
 
-        // Assert - Reload in fresh context
-        using var newContext = _testDb.CreateNewContext();
-        var newRepo = new SqliteGroupCredentialsRepository(newContext);
+        // Assert - Reload through factory-created contexts
+        var newRepo = new SqliteGroupCredentialsRepository(_testDb.ContextFactory);
         var loaded = await newRepo.GetAsync(channelId);
 
         loaded.Should().NotBeNull();
@@ -75,9 +74,8 @@ public class SqliteGroupCredentialsRepositoryTests
         // Act - Save credentials with epoch 42
         await _repository.SaveAsync(credentials);
 
-        // Assert - Reload in fresh context
-        using var newContext1 = _testDb.CreateNewContext();
-        var newRepo1 = new SqliteGroupCredentialsRepository(newContext1);
+        // Assert - Reload through factory-created contexts
+        var newRepo1 = new SqliteGroupCredentialsRepository(_testDb.ContextFactory);
         var loaded1 = await newRepo1.GetAsync(channelId);
 
         loaded1.Should().NotBeNull();
@@ -88,9 +86,8 @@ public class SqliteGroupCredentialsRepositoryTests
         updateResult.IsSuccess.Should().BeTrue();
         await newRepo1.SaveAsync(loaded1);
 
-        // Assert - Reload in another context
-        using var newContext2 = _testDb.CreateNewContext();
-        var newRepo2 = new SqliteGroupCredentialsRepository(newContext2);
+        // Assert - Reload through factory-created contexts
+        var newRepo2 = new SqliteGroupCredentialsRepository(_testDb.ContextFactory);
         var loaded2 = await newRepo2.GetAsync(channelId);
 
         loaded2.Should().NotBeNull();
@@ -130,8 +127,7 @@ public class SqliteGroupCredentialsRepositoryTests
         await _repository.DeleteAsync(channelId);
 
         // Assert
-        using var newContext = _testDb.CreateNewContext();
-        var newRepo = new SqliteGroupCredentialsRepository(newContext);
+        var newRepo = new SqliteGroupCredentialsRepository(_testDb.ContextFactory);
         var loaded = await newRepo.GetAsync(channelId);
         loaded.Should().BeNull();
     }

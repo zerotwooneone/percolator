@@ -23,7 +23,7 @@ public class SqliteRelayLedgerRepositoryTests
     public void SetUp()
     {
         _testDb = new SqliteTestDb();
-        _repository = new SqliteRelayLedgerRepository(_testDb.DbContext);
+        _repository = new SqliteRelayLedgerRepository(_testDb.ContextFactory);
     }
 
     [TearDown]
@@ -65,9 +65,8 @@ public class SqliteRelayLedgerRepositoryTests
         // Act - Save genesis ledger
         await _repository.SaveAsync(ledger);
 
-        // Assert - Reload in fresh context
-        using var newContext = _testDb.CreateNewContext();
-        var newRepo = new SqliteRelayLedgerRepository(newContext);
+        // Assert - Reload through factory-created contexts
+        var newRepo = new SqliteRelayLedgerRepository(_testDb.ContextFactory);
         var loaded = await newRepo.GetByChannelIdAsync(channelId);
 
         loaded.Should().NotBeNull();
@@ -94,8 +93,7 @@ public class SqliteRelayLedgerRepositoryTests
         await newRepo.SaveAsync(updatedLedger);
 
         // Assert - Reload and verify the update round-trips
-        using var thirdContext = _testDb.CreateNewContext();
-        var thirdRepo = new SqliteRelayLedgerRepository(thirdContext);
+        var thirdRepo = new SqliteRelayLedgerRepository(_testDb.ContextFactory);
         var reloaded = await thirdRepo.GetByChannelIdAsync(channelId);
 
         reloaded.Should().NotBeNull();

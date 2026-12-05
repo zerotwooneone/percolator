@@ -20,7 +20,7 @@ public class SqlPeerContactQueryServiceTests
     public void SetUp()
     {
         _testDb = new SqliteTestDb();
-        _repository = new SqlitePeerContactRepository(_testDb.DbContext);
+        _repository = new SqlitePeerContactRepository(_testDb.ContextFactory);
         _queryService = new SqlPeerContactQueryService(_testDb.ContextFactory);
     }
 

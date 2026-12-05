@@ -19,7 +19,7 @@ public sealed class SqlChatMessageRepositoryTests
     public async Task SaveAndDeleteMessage_PersistsAttachmentsAndCascadesDeletion()
     {
         using var testDb = new SqliteTestDb();
-        var repo = new SqlChatMessageRepository(testDb.DbContext);
+        var repo = new SqlChatMessageRepository(testDb.ContextFactory);
 
         var msgId = PayloadId.New();
         var channelId = ChannelId.New();
@@ -115,7 +115,7 @@ public sealed class SqlChatMessageRepositoryTests
     public async Task AddAsync_And_UpdateAsync_PersistAndRetrieve_DeliveredAtUnixMs()
     {
         using var testDb = new SqliteTestDb();
-        var repo = new SqlChatMessageRepository(testDb.DbContext);
+        var repo = new SqlChatMessageRepository(testDb.ContextFactory);
 
         var msgId = PayloadId.New();
         var channelId = ChannelId.New();

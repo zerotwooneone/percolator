@@ -20,7 +20,7 @@ public class SqliteRatchetSessionRepositoryTests
     public void SetUp()
     {
         _testDb = new SqliteTestDb();
-        _repository = new SqliteRatchetSessionRepository(_testDb.DbContext);
+        _repository = new SqliteRatchetSessionRepository(_testDb.ContextFactory);
     }
 
     [TearDown]
@@ -70,8 +70,7 @@ public class SqliteRatchetSessionRepositoryTests
         rawBytes.Should().Equal(rootKeyBytes);
 
         // Act - Reload via repository
-        using var newContext = _testDb.CreateNewContext();
-        var newRepo = new SqliteRatchetSessionRepository(newContext);
+        var newRepo = new SqliteRatchetSessionRepository(_testDb.ContextFactory);
         var loaded = await newRepo.GetSessionAsync(ownerId, remoteId, remoteDevice);
 
         // Assert - Reloaded roundtrip matches original session state
@@ -130,8 +129,7 @@ public class SqliteRatchetSessionRepositoryTests
         await act.Should().NotThrowAsync();
 
         // Assert - Only session2 exists for this route
-        using var newContext = _testDb.CreateNewContext();
-        var newRepo = new SqliteRatchetSessionRepository(newContext);
+        var newRepo = new SqliteRatchetSessionRepository(_testDb.ContextFactory);
         var loaded = await newRepo.GetSessionAsync(ownerId, remoteId, remoteDevice);
 
         loaded.Should().NotBeNull();

@@ -21,7 +21,7 @@ public class SqliteChannelRepositoryTests
     public void SetUp()
     {
         _testDb = new SqliteTestDb();
-        _repository = new SqliteChannelRepository(_testDb.DbContext);
+        _repository = new SqliteChannelRepository(_testDb.ContextFactory);
     }
 
     [TearDown]
@@ -57,9 +57,8 @@ public class SqliteChannelRepositoryTests
         // Act - Save group channel
         await _repository.SaveGroupAsync(group);
 
-        // Assert - Reload in fresh context
-        using var newContext = _testDb.CreateNewContext();
-        var newRepo = new SqliteChannelRepository(newContext);
+        // Assert - Reload through factory-created contexts
+        var newRepo = new SqliteChannelRepository(_testDb.ContextFactory);
         var loaded = await newRepo.GetGroupByIdAsync(channelId);
 
         loaded.Should().NotBeNull();
@@ -103,8 +102,7 @@ public class SqliteChannelRepositoryTests
         await _repository.SaveDirectAsync(direct);
 
         // Assert - Reload
-        using var newContext = _testDb.CreateNewContext();
-        var newRepo = new SqliteChannelRepository(newContext);
+        var newRepo = new SqliteChannelRepository(_testDb.ContextFactory);
         var loaded = await newRepo.GetDirectByIdAsync(channelId);
 
         loaded.Should().NotBeNull();

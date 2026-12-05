@@ -1,5 +1,7 @@
 using Percolator.Application.Ports;
 
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -16,11 +18,11 @@ using Percolator.Infrastructure.Persistence.Entities;
 
 public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqliteRatchetSessionRepository(PercolatorDbContext dbContext)
+    public SqliteRatchetSessionRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task<DirectRatchetSession?> GetSessionAsync(
@@ -29,10 +31,11 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
         DeviceId remoteDeviceId,
         CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
         var remoteGuid = remotePeerId.Value;
 
-        var entity = await _dbContext.VaultRatchetSessions
+        var entity = await db.VaultRatchetSessions
             .AsNoTracking()
             .FirstOrDefaultAsync(
                 s => s.OwnerIdentityId == ownerGuid &&
@@ -76,6 +79,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
     public async Task SaveSessionAsync(DirectRatchetSession session, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var ownerGuid = session.OwnerIdentityId.Value;
         var remoteGuid = session.RemotePeerId.Value;
@@ -92,13 +96,13 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
         var remotePubBytes = snapshot.RemoteEphemeralPublicKey != null ? snapshot.RemoteEphemeralPublicKey.Span.ToArray() : null;
         var stateBlob = SerializeSkippedKeys(snapshot.SkippedMessageKeys);
 
-        await using var tx = await _dbContext.Database.BeginTransactionAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
 
-        var existing = await _dbContext.VaultRatchetSessions
+        var existing = await db.VaultRatchetSessions
             .FirstOrDefaultAsync(s => s.SessionId == sessionIdStr, ct);
 
         // Evict any superseded session on this route
-        var superseded = await _dbContext.VaultRatchetSessions
+        var superseded = await db.VaultRatchetSessions
             .Where(s => s.OwnerIdentityId == ownerGuid &&
                         s.OwnerDeviceId == ownerDevVal &&
                         s.RemotePeerId == remoteGuid &&
@@ -108,7 +112,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
 
         if (superseded.Count > 0)
         {
-            _dbContext.VaultRatchetSessions.RemoveRange(superseded);
+            db.VaultRatchetSessions.RemoveRange(superseded);
         }
 
         if (existing == null)
@@ -132,7 +136,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
                 RatchetStateBlob = stateBlob,
                 UpdatedAtUtc = DateTimeOffset.UtcNow
             };
-            await _dbContext.VaultRatchetSessions.AddAsync(entity, ct);
+            await db.VaultRatchetSessions.AddAsync(entity, ct);
         }
         else
         {
@@ -153,7 +157,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
             existing.UpdatedAtUtc = DateTimeOffset.UtcNow;
         }
 
-        await _dbContext.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
     }
 

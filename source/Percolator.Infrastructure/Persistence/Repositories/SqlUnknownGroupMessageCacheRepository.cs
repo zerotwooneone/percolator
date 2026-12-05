@@ -1,3 +1,5 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -13,30 +15,31 @@ using Percolator.Infrastructure.Persistence.Entities;
 public sealed class SqlUnknownGroupMessageCacheRepository : IUnknownGroupMessageCacheRepository
 {
     public const int MaxCacheCapacity = 500;
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqlUnknownGroupMessageCacheRepository(PercolatorDbContext dbContext)
+    public SqlUnknownGroupMessageCacheRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task AddAsync(UnknownGroupMessageRecord record, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(record);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         // Enforce bounded capacity limit (max 500 cached envelopes)
-        int currentCount = await _dbContext.ChatUnknownGroupMessages.CountAsync(ct);
+        int currentCount = await db.ChatUnknownGroupMessages.CountAsync(ct);
         if (currentCount >= MaxCacheCapacity)
         {
             int toEvictCount = currentCount - MaxCacheCapacity + 1;
-            var oldestToEvict = await _dbContext.ChatUnknownGroupMessages
+            var oldestToEvict = await db.ChatUnknownGroupMessages
                 .OrderBy(m => (long)m.ReceivedAtUnixMs)
                 .Take(toEvictCount)
                 .ToListAsync(ct);
 
             if (oldestToEvict.Count > 0)
             {
-                _dbContext.ChatUnknownGroupMessages.RemoveRange(oldestToEvict);
+                db.ChatUnknownGroupMessages.RemoveRange(oldestToEvict);
             }
         }
 
@@ -50,14 +53,15 @@ public sealed class SqlUnknownGroupMessageCacheRepository : IUnknownGroupMessage
             ExpiresAtUnixMs = record.ExpiresAtUnixMs
         };
 
-        _dbContext.ChatUnknownGroupMessages.Add(entity);
-        await _dbContext.SaveChangesAsync(ct);
+        db.ChatUnknownGroupMessages.Add(entity);
+        await db.SaveChangesAsync(ct);
     }
 
     public async Task<IReadOnlyList<UnknownGroupMessageRecord>> GetByChannelIdAsync(ChannelId channelId, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var channelGuid = channelId.Value;
-        var entities = await _dbContext.ChatUnknownGroupMessages
+        var entities = await db.ChatUnknownGroupMessages
             .AsNoTracking()
             .Where(m => m.ChannelId == channelGuid)
             .OrderBy(m => (long)m.ReceivedAtUnixMs)
@@ -68,20 +72,22 @@ public sealed class SqlUnknownGroupMessageCacheRepository : IUnknownGroupMessage
 
     public async Task RemoveAsync(PayloadId id, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var guid = id.Value;
-        var entity = await _dbContext.ChatUnknownGroupMessages
+        var entity = await db.ChatUnknownGroupMessages
             .FirstOrDefaultAsync(m => m.Id == guid, ct);
 
         if (entity != null)
         {
-            _dbContext.ChatUnknownGroupMessages.Remove(entity);
-            await _dbContext.SaveChangesAsync(ct);
+            db.ChatUnknownGroupMessages.Remove(entity);
+            await db.SaveChangesAsync(ct);
         }
     }
 
     public async Task<int> PurgeExpiredAsync(ulong currentTimestampUnixMs, CancellationToken ct = default)
     {
-        var expired = await _dbContext.ChatUnknownGroupMessages
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var expired = await db.ChatUnknownGroupMessages
             .Where(m => (long)m.ExpiresAtUnixMs <= (long)currentTimestampUnixMs)
             .ToListAsync(ct);
 
@@ -90,8 +96,8 @@ public sealed class SqlUnknownGroupMessageCacheRepository : IUnknownGroupMessage
             return 0;
         }
 
-        _dbContext.ChatUnknownGroupMessages.RemoveRange(expired);
-        await _dbContext.SaveChangesAsync(ct);
+        db.ChatUnknownGroupMessages.RemoveRange(expired);
+        await db.SaveChangesAsync(ct);
         return expired.Count;
     }
 

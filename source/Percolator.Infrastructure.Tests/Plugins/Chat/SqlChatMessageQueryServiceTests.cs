@@ -15,7 +15,7 @@ public sealed class SqlChatMessageQueryServiceTests
     public async Task PagedTimeline_ClampsToLimitAndOffset()
     {
         using var testDb = new SqliteTestDb();
-        var repo = new SqlChatMessageRepository(testDb.DbContext);
+        var repo = new SqlChatMessageRepository(testDb.ContextFactory);
         var queryService = new SqlChatMessageQueryService(testDb.ContextFactory);
 
         var channelId = ChannelId.New();

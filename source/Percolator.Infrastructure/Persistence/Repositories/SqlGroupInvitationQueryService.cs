@@ -1,3 +1,5 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -11,16 +13,17 @@ using Percolator.Domain.Channels.ValueObjects;
 
 public sealed class SqlGroupInvitationQueryService : IGroupInvitationQueryService
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqlGroupInvitationQueryService(PercolatorDbContext dbContext)
+    public SqlGroupInvitationQueryService(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task<IReadOnlyList<GroupInvitationSummaryReadModel>> GetPendingInvitationsAsync(CancellationToken ct = default)
     {
-        var entities = await _dbContext.ChatGroupInvitations
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var entities = await db.ChatGroupInvitations
             .AsNoTracking()
             .Where(i => i.Status == (int)GroupInvitationStatus.Pending)
             .ToListAsync(ct);

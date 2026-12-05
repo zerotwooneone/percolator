@@ -1,3 +1,5 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -12,16 +14,17 @@ using Percolator.Infrastructure.Persistence.Entities;
 
 public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public SqlGroupInvitationRepository(PercolatorDbContext dbContext)
+    public SqlGroupInvitationRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
     public async Task AddAsync(PendingGroupInvitation invitation, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(invitation);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         byte[]? initialMembersBytes = null;
         if (invitation.InitialMembers != null && invitation.InitialMembers.Count > 0)
@@ -49,14 +52,15 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
             Revision = invitation.Revision
         };
 
-        _dbContext.ChatGroupInvitations.Add(entity);
-        await _dbContext.SaveChangesAsync(ct);
+        db.ChatGroupInvitations.Add(entity);
+        await db.SaveChangesAsync(ct);
     }
 
     public async Task<PendingGroupInvitation?> GetByIdAsync(InvitationId invitationId, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var idStr = invitationId.Value;
-        var entity = await _dbContext.ChatGroupInvitations
+        var entity = await db.ChatGroupInvitations
             .AsNoTracking()
             .FirstOrDefaultAsync(i => i.Id == idStr, ct);
 
@@ -66,9 +70,10 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
     public async Task UpdateAsync(PendingGroupInvitation invitation, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(invitation);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var idStr = invitation.InvitationId.Value;
-        var entity = await _dbContext.ChatGroupInvitations
+        var entity = await db.ChatGroupInvitations
             .FirstOrDefaultAsync(i => i.Id == idStr, ct);
 
         if (entity == null)
@@ -79,12 +84,13 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
         entity.Status = (int)invitation.Status;
         entity.RespondedAtUnixMs = invitation.RespondedAtUnixMs;
 
-        await _dbContext.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(ct);
     }
 
     public async Task<IReadOnlyList<PendingGroupInvitation>> GetAllPendingAsync(CancellationToken ct = default)
     {
-        var entities = await _dbContext.ChatGroupInvitations
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var entities = await db.ChatGroupInvitations
             .AsNoTracking()
             .Where(i => i.Status == (int)GroupInvitationStatus.Pending)
             .ToListAsync(ct);
@@ -94,7 +100,8 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
 
     public async Task<int> PurgeExpiredAsync(ulong currentTimestampUnixMs, CancellationToken ct = default)
     {
-        var expired = await _dbContext.ChatGroupInvitations
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var expired = await db.ChatGroupInvitations
             .Where(i => i.ExpiresAtUnixMs <= currentTimestampUnixMs || i.Status == (int)GroupInvitationStatus.Expired)
             .ToListAsync(ct);
 
@@ -103,8 +110,8 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
             return 0;
         }
 
-        _dbContext.ChatGroupInvitations.RemoveRange(expired);
-        await _dbContext.SaveChangesAsync(ct);
+        db.ChatGroupInvitations.RemoveRange(expired);
+        await db.SaveChangesAsync(ct);
         return expired.Count;
     }
 

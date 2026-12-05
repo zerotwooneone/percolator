@@ -25,7 +25,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
     {
         _db = new SqliteTestDb();
         _serializer = new ProtobufPayloadSerializer();
-        _repo = new SqlPeerIntroductionConsentRepository(_db.DbContext, _serializer);
+        _repo = new SqlPeerIntroductionConsentRepository(_db.ContextFactory, _serializer);
     }
 
     [TearDown]
@@ -68,8 +68,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
         await _repo.AddAsync(consent);
 
         // Rehydrate using fresh DbContext to verify SQLite persistence durability
-        using var newContext = _db.CreateNewContext();
-        var freshRepo = new SqlPeerIntroductionConsentRepository(newContext, _serializer);
+        var freshRepo = new SqlPeerIntroductionConsentRepository(_db.ContextFactory, _serializer);
 
         var retrieved = await freshRepo.GetByIdAsync(requestId);
         retrieved.Should().NotBeNull();
@@ -124,8 +123,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
         await _repo.UpdateAsync(consent);
 
         // Verify across DbContext boundary
-        using var newContext = _db.CreateNewContext();
-        var freshRepo = new SqlPeerIntroductionConsentRepository(newContext, _serializer);
+        var freshRepo = new SqlPeerIntroductionConsentRepository(_db.ContextFactory, _serializer);
 
         var retrieved = await freshRepo.GetByIdAsync(requestId);
         retrieved.Should().NotBeNull();
@@ -164,8 +162,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
 
         await _repo.UpdateAsync(consent);
 
-        using var newContext = _db.CreateNewContext();
-        var freshRepo = new SqlPeerIntroductionConsentRepository(newContext, _serializer);
+        var freshRepo = new SqlPeerIntroductionConsentRepository(_db.ContextFactory, _serializer);
 
         var retrieved = await freshRepo.GetByIdAsync(requestId);
         retrieved.Should().NotBeNull();

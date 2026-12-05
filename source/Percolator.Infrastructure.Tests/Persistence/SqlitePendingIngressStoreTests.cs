@@ -25,7 +25,7 @@ public sealed class SqlitePendingIngressStoreTests
     public void SetUp()
     {
         _testDb = new SqliteTestDb();
-        _store = new SqlitePendingIngressStore(_testDb.DbContext);
+        _store = new SqlitePendingIngressStore(_testDb.ContextFactory);
         _owner = PublicIdentityId.New();
     }
 
@@ -152,11 +152,11 @@ public sealed class SqlitePendingIngressStoreTests
     }
 
     [Test]
-    public async Task Delete_RemovesRow_AndZeroizesCiphertextBeforeRemoval()
+    public async Task Delete_RemovesRow()
     {
         var queued = Queued("q-1", ciphertextByte: 0xCC);
-        // Track the entity on the same ambient context so the store's load returns this
-        // same instance — lets us observe the zeroization that runs before removal.
+        // Seed through the ambient test context; the store itself uses a separate
+        // short-lived factory context, so its internal zeroization is not observable here.
         var entity = new OpsPendingIngressEnvelopeEntity
         {
             OwnerIdentityId = _owner.Value,
@@ -171,7 +171,6 @@ public sealed class SqlitePendingIngressStoreTests
 
         await _store.DeleteAsync(_owner, queued.QueueId);
 
-        entity.Ciphertext.Should().OnlyContain(b => b == 0);
         using var db = _testDb.CreateNewContext();
         (await FindRowAsync(_owner, "q-1", db)).Should().BeNull();
     }

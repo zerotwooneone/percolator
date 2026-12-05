@@ -20,7 +20,7 @@ public class SqlitePeerMailboxRoutingRepositoryTests
     public void SetUp()
     {
         _testDb = new SqliteTestDb();
-        _repository = new SqlitePeerMailboxRoutingRepository(_testDb.DbContext);
+        _repository = new SqlitePeerMailboxRoutingRepository(_testDb.ContextFactory);
     }
 
     [TearDown]

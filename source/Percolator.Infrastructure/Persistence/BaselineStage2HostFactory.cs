@@ -71,26 +71,26 @@ public sealed class BaselineStage2HostFactory
             services.AddScoped<IIdentityProfileRepository, SqliteIdentityProfileRepository>();
             services.AddScoped<ILocalIdentityKeyStore, SqliteLocalIdentityKeyStore>();
             services.AddScoped<IPrivatePreKeyStore, SqlitePrivatePreKeyStore>();
-            services.AddScoped<IRatchetSessionRepository, SqliteRatchetSessionRepository>();
+            services.AddSingleton<IRatchetSessionRepository, SqliteRatchetSessionRepository>();
             services.AddSingleton<ISenderKeyRecordStore, SqliteSenderKeyRecordStore>();
-            services.AddScoped<IGroupCredentialsRepository, SqliteGroupCredentialsRepository>();
-            services.AddScoped<IPendingHandshakeRepository, SqlitePendingHandshakeRepository>();
+            services.AddSingleton<IGroupCredentialsRepository, SqliteGroupCredentialsRepository>();
+            services.AddSingleton<IPendingHandshakeRepository, SqlitePendingHandshakeRepository>();
 
-            services.AddScoped<IOutboxRepository, SqliteOutboxRepository>();
-            services.AddScoped<IOutboxQueryService, SqlOutboxQueryService>();
+            services.AddSingleton<IOutboxRepository, SqliteOutboxRepository>();
+            services.AddSingleton<IOutboxQueryService, SqlOutboxQueryService>();
 
-            services.AddScoped<IPeerContactRepository, SqlitePeerContactRepository>();
-            services.AddScoped<IPeerContactQueryService, SqlPeerContactQueryService>();
-            services.AddScoped<IChannelRepository, SqliteChannelRepository>();
+            services.AddSingleton<IPeerContactRepository, SqlitePeerContactRepository>();
+            services.AddSingleton<IPeerContactQueryService, SqlPeerContactQueryService>();
+            services.AddSingleton<IChannelRepository, SqliteChannelRepository>();
 
             services.AddScoped(sp => new SqliteRelayPreKeyRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
             services.AddScoped<IRelayPreKeyRepository>(sp => sp.GetRequiredService<SqliteRelayPreKeyRepository>());
-            services.AddScoped(sp => new SqliteRelayProfileRepository(sp.GetRequiredService<PercolatorDbContext>()));
-            services.AddScoped<IRelayProfileRepository>(sp => sp.GetRequiredService<SqliteRelayProfileRepository>());
-            services.AddScoped(sp => new SqliteRelayLedgerRepository(sp.GetRequiredService<PercolatorDbContext>()));
-            services.AddScoped<IRelayLedgerRepository>(sp => sp.GetRequiredService<SqliteRelayLedgerRepository>());
-            services.AddScoped<IPeerProfileRepository, SqlitePeerProfileRepository>();
-            services.AddScoped<IPeerMailboxRoutingRepository, SqlitePeerMailboxRoutingRepository>();
+            services.AddSingleton<SqliteRelayProfileRepository>();
+            services.AddSingleton<IRelayProfileRepository>(sp => sp.GetRequiredService<SqliteRelayProfileRepository>());
+            services.AddSingleton<SqliteRelayLedgerRepository>();
+            services.AddSingleton<IRelayLedgerRepository>(sp => sp.GetRequiredService<SqliteRelayLedgerRepository>());
+            services.AddSingleton<IPeerProfileRepository, SqlitePeerProfileRepository>();
+            services.AddSingleton<IPeerMailboxRoutingRepository, SqlitePeerMailboxRoutingRepository>();
             services.AddScoped<ILocalRelayAssociationRepository, SqliteLocalRelayAssociationRepository>();
             services.AddScoped<IPendingMailboxRegistrationRepository, SqlitePendingMailboxRegistrationRepository>();
             services.AddScoped<Percolator.Application.Hosting.IExchangeRegistrationModerationService, Percolator.Application.Hosting.ExchangeRegistrationModerationService>();

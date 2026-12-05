@@ -1,3 +1,5 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
+
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
@@ -16,18 +18,19 @@ using Percolator.PluginSdk;
 
 public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionConsentRepository
 {
-    private readonly PercolatorDbContext _dbContext;
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
     private readonly IPayloadSerializer _serializer;
 
-    public SqlPeerIntroductionConsentRepository(PercolatorDbContext dbContext, IPayloadSerializer serializer)
+    public SqlPeerIntroductionConsentRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory, IPayloadSerializer serializer)
     {
-        _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
         _serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));
     }
 
     public async Task AddAsync(PeerIntroductionConsent consent, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(consent);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         byte[]? invitationData = null;
         if (consent.Invitation != null)
@@ -54,15 +57,16 @@ public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionCons
             RespondedAtUnixMs = (ulong?)consent.RespondedAtUtc?.ToUnixTimeMilliseconds()
         };
 
-        _dbContext.PeerIntroductionConsents.Add(entity);
-        await _dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+        db.PeerIntroductionConsents.Add(entity);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
     public async Task UpdateAsync(PeerIntroductionConsent consent, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(consent);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        var entity = await _dbContext.PeerIntroductionConsents
+        var entity = await db.PeerIntroductionConsents
             .FirstOrDefaultAsync(e => e.RequestId == consent.RequestId.Value, ct)
             .ConfigureAwait(false);
 
@@ -83,7 +87,7 @@ public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionCons
         entity.DeclineReason = consent.DeclineReason;
         entity.RespondedAtUnixMs = (ulong?)consent.RespondedAtUtc?.ToUnixTimeMilliseconds();
 
-        await _dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
     public async Task<PeerIntroductionConsent?> GetByIdAsync(IntroductionConsentId requestId, CancellationToken ct = default)
@@ -91,7 +95,8 @@ public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionCons
         if (!requestId.IsValid)
             return null;
 
-        var entity = await _dbContext.PeerIntroductionConsents
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var entity = await db.PeerIntroductionConsents
             .AsNoTracking()
             .FirstOrDefaultAsync(e => e.RequestId == requestId.Value, ct)
             .ConfigureAwait(false);
@@ -101,11 +106,12 @@ public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionCons
 
     public async Task<IReadOnlyList<PeerIntroductionConsent>> GetPendingInboundRequestsAsync(PublicIdentityId localIdentityId, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var localBytes = localIdentityId.ToByteArray();
         var pendingStatus = (byte)IntroductionStatus.Pending;
         var inboundDirection = (byte)IntroductionDirection.InboundRequest;
 
-        var entities = await _dbContext.PeerIntroductionConsents
+        var entities = await db.PeerIntroductionConsents
             .AsNoTracking()
             .Where(e => e.LocalIdentityId == localBytes && e.Status == pendingStatus && e.Direction == inboundDirection)
             .OrderByDescending(e => e.CreatedAtUnixMs)
@@ -117,9 +123,10 @@ public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionCons
 
     public async Task<IReadOnlyList<PeerIntroductionConsent>> GetAllAsync(PublicIdentityId localIdentityId, CancellationToken ct = default)
     {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var localBytes = localIdentityId.ToByteArray();
 
-        var entities = await _dbContext.PeerIntroductionConsents
+        var entities = await db.PeerIntroductionConsents
             .AsNoTracking()
             .Where(e => e.LocalIdentityId == localBytes)
             .OrderByDescending(e => e.CreatedAtUnixMs)
