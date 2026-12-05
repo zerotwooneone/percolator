@@ -67,6 +67,9 @@
 
 ## 4. Greenfield Implementation Plan (SIM-001 through SIM-012A)
 
+> [!IMPORTANT] Strict Layer-Scope Guardrail (All Tickets)
+> Modify **ONLY** the projects explicitly listed in a ticket's **Allowed Projects to Modify / Compile Scope**. Do **NOT** edit downstream layers (`Percolator.Desktop*`, `Percolator.Simulator*`, `Percolator.ApplicationIntegrationTests`, `Percolator.Web`) during an inner-layer ticket—downstream compile breakage is expected and owned by later tickets.
+
 ```mermaid
 flowchart TD
     SIM001["SIM-001: Foundation Teardown, R3 Setup, Theme & Platform Abstractions"]
@@ -448,7 +451,7 @@ flowchart TD
 
 - **Scope**: Eliminate naked `string RequestId` / `Guid consentId` primitive obsession in the peer introduction subsystem across `Percolator.Domain`, `Percolator.Apps.Chat`, and `Percolator.Infrastructure` before wiring introductions into `Percolator.Simulator` (`SIM-012`).
 - **Dependencies**: `SIM-010A`.
-- **Compile/Test Scope**: `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.Chat`, `Percolator.Infrastructure`, and their unit test projects must compile and pass 100%.
+- **Allowed Projects to Modify / Compile Scope**: `Percolator.Domain`, `Percolator.Domain.Tests`, `Percolator.Application`, `Percolator.Apps.Chat`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests` (must compile and pass 100%). **Do NOT modify** `Percolator.Desktop*`, `Percolator.Simulator*`, `Percolator.ApplicationIntegrationTests`, or `Percolator.Web` in this ticket.
 
 #### 1. Concrete Inside-Out Changes
 1. **`Percolator.Domain`**:
@@ -481,7 +484,7 @@ flowchart TD
 
 - **Scope**: Delete or replace all remaining non-group memory-peeking, network-bypass, stubbed-assertion, no-op-step, and facade shortcut code in `Percolator.Simulator`, wire real `Percolator.Apps.FileTransfer` and `IChatService` (read receipts + `IntroductionConsentId`), and verify `Percolator.ApplicationIntegrationTests` and the full solution build/test green.
 - **Dependencies**: `SIM-011A`.
-- **Compile/Test Scope**: Final integration gate. **Every project in the solution** — including `Percolator.ApplicationIntegrationTests`, `Percolator.InfrastructureTests`, `Percolator.MessageQueueTests`, `Percolator.ContractsTests`, `Percolator.Desktop*`, and `Percolator.Web` — must compile and `dotnet test Percolator.sln` must pass 100%.
+- **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests`, `Percolator.ApplicationIntegrationTests`, `Percolator.Desktop*` (caller fixes only if broken by `SIM-011`), and `Percolator.Web` (if needed). **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, or `Percolator.Infrastructure` unless you STOP and get user approval per the Mandatory Stop-and-Ask Rule below. Final integration gate: **every project in the solution** must compile and `dotnet test Percolator.sln` must pass 100%.
 - **Mandatory Stop-and-Ask Rule**: Deleting peeking/bypassing code may break existing simulator scenarios or UI flows—this is **expected** when a shortcut was masking a missing or broken capability in `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, or `Percolator.Infrastructure`. **If removing a shortcut exposes a missing piece in the core layers, STOP executing the plan and ask the user how to proceed.** Never re-introduce a simulator workaround or memory-peeking cheat to make a test pass.
 
 #### 1. Remaining Remediations
