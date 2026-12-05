@@ -1,19 +1,33 @@
+using Percolator.Domain.Common;
 using Percolator.Domain.Security.ValueObjects;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Domain.Security.Ports;
 
+/// <summary>
+/// Client-side port for Signal Groups V2 (zkgroup) <c>AuthCredentialWithPni</c> reception
+/// and presentation generation.
+/// </summary>
 public interface IZkProofEngine
 {
     /// <summary>
-    /// Generates a zero-knowledge group presentation binding the epoch, transcript challenge,
-    /// and asserted <paramref name="proofClass"/> into the signature transcript. The class
-    /// cannot be restated after generation; relay-side verification enforces it against the
-    /// declared mutation kind.
+    /// Receives and verifies a server-issued <c>AuthCredentialWithPniResponse</c>, producing the
+    /// client-persisted credential. Percolator does not use phone numbers: implementations pass
+    /// the ACI bytes for both <c>aciBytes16</c> and <c>pniBytes16</c> (PNI convention).
     /// </summary>
-    ZkPresentationBytes GenerateGroupPresentation(
-        uint epoch,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ReadOnlySpan<byte> groupMasterSecret32,
-        ReadOnlySpan<byte> authCredentialMac,
-        ZkProofClass proofClass);
+    DomainResult<AuthCredentialBytes> ReceiveAuthCredential(
+        AuthCredentialResponseBytes response,
+        PublicIdentityId aci,
+        ulong redemptionTimeEpochSeconds,
+        ServerPublicParamsBytes serverPublicParams);
+
+    /// <summary>
+    /// Generates a zero-knowledge <c>AuthCredentialWithPniPresentation</c> proving the presenter
+    /// holds a valid credential for the group. The presentation is not bound to any transcript
+    /// challenge — it proves membership/identity only.
+    /// </summary>
+    ZkPresentationBytes PresentAuthCredential(
+        AuthCredentialBytes credential,
+        ServerPublicParamsBytes serverPublicParams,
+        GroupMasterKey groupMasterKey);
 }

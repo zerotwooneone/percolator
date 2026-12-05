@@ -1,5 +1,3 @@
-using System.Buffers.Binary;
-using System.Security.Cryptography;
 using System.ComponentModel;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
@@ -13,25 +11,26 @@ namespace Percolator.Domain.Delivery.Hosting;
 
 /// <summary>
 /// Blind relay-side ledger for a group channel, aligned with Signal's Private Group System.
-/// The relay persists only the opaque encrypted roster blob, the current epoch, and the group
-/// public parameters. No routing tokens are stored: fan-out targets are provided transiently
-/// by the sender per dispatch (session-flow §8.3). Roster mutations are authorized through
-/// the <see cref="IZkGroupVerifier"/> port against the current encrypted roster.
+/// The relay persists only the opaque encrypted roster blob, the current epoch, the group
+/// public parameters, and the encrypted-UUID role sets (<see cref="UuidCiphertextBytes"/> —
+/// zero plaintext identities). No routing tokens are stored: fan-out targets are provided
+/// transiently by the sender per dispatch (session-flow §8.3). Authorization is enforced by
+/// verifying the presenter's zkgroup <c>AuthCredentialWithPniPresentation</c> through the
+/// <see cref="IZkGroupVerifier"/> port and checking the verified presenter ciphertext against
+/// the encrypted-UUID role sets.
 /// </summary>
 public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
 {
-    public const int MaxTrackedDispatches = 1024;
-
     public override ChannelId Id => ChannelId;
     public ChannelId ChannelId { get; }
     public PublicIdentityId RelayIdentityId { get; }
     public EpochNumber CurrentEpoch { get; private set; }
     public EncryptedEntriesBlob EncryptedRosterBlob { get; private set; }
     public ZkGroupPublicParams PublicParams { get; }
+    public IReadOnlySet<UuidCiphertextBytes> AdminUuidCiphertexts { get; private set; }
+    public IReadOnlySet<UuidCiphertextBytes> ActiveUuidCiphertexts { get; private set; }
+    public IReadOnlySet<UuidCiphertextBytes> PendingUuidCiphertexts { get; private set; }
     public DateTimeOffset LastUpdatedUtc { get; private set; }
-
-    private readonly HashSet<Guid> _recentDispatchDigests = [];
-    private readonly Queue<Guid> _recentDispatchOrder = new();
 
     private RelayGroupLedger(
         ChannelId channelId,
@@ -39,6 +38,9 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         EpochNumber initialEpoch,
         EncryptedEntriesBlob initialBlob,
         ZkGroupPublicParams publicParams,
+        IReadOnlySet<UuidCiphertextBytes> adminUuidCiphertexts,
+        IReadOnlySet<UuidCiphertextBytes> activeUuidCiphertexts,
+        IReadOnlySet<UuidCiphertextBytes> pendingUuidCiphertexts,
         DateTimeOffset createdAtUtc)
     {
         ChannelId = channelId;
@@ -46,6 +48,9 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         CurrentEpoch = initialEpoch;
         EncryptedRosterBlob = initialBlob;
         PublicParams = publicParams;
+        AdminUuidCiphertexts = adminUuidCiphertexts;
+        ActiveUuidCiphertexts = activeUuidCiphertexts;
+        PendingUuidCiphertexts = pendingUuidCiphertexts;
         LastUpdatedUtc = createdAtUtc;
     }
 
@@ -56,28 +61,56 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         EpochNumber epoch,
         EncryptedEntriesBlob rosterBlob,
         ZkGroupPublicParams publicParams,
+        IReadOnlySet<UuidCiphertextBytes> adminUuidCiphertexts,
+        IReadOnlySet<UuidCiphertextBytes> activeUuidCiphertexts,
+        IReadOnlySet<UuidCiphertextBytes> pendingUuidCiphertexts,
         DateTimeOffset lastUpdatedUtc)
     {
         if (!channelId.IsValid) throw new ArgumentException("ChannelId cannot be empty.", nameof(channelId));
         if (!relayIdentityId.IsValid) throw new ArgumentException("RelayIdentityId cannot be empty.", nameof(relayIdentityId));
         ArgumentNullException.ThrowIfNull(rosterBlob);
         ArgumentNullException.ThrowIfNull(publicParams);
+        ArgumentNullException.ThrowIfNull(adminUuidCiphertexts);
+        ArgumentNullException.ThrowIfNull(activeUuidCiphertexts);
+        ArgumentNullException.ThrowIfNull(pendingUuidCiphertexts);
 
         if (rosterBlob.Length == 0)
         {
             throw new ArgumentException("Encrypted roster blob cannot be empty.", nameof(rosterBlob));
         }
 
-        return new RelayGroupLedger(channelId, relayIdentityId, epoch, rosterBlob, publicParams, lastUpdatedUtc);
+        return new RelayGroupLedger(
+            channelId,
+            relayIdentityId,
+            epoch,
+            rosterBlob,
+            publicParams,
+            adminUuidCiphertexts,
+            activeUuidCiphertexts,
+            pendingUuidCiphertexts,
+            lastUpdatedUtc);
     }
 
+    /// <summary>
+    /// Creates the genesis ledger for a new group. The creator's presentation is verified and
+    /// the verified creator ciphertext must appear in both the admin and active sets, preventing
+    /// unauthenticated group-creation spam and guaranteeing the creator is in the initial admin set.
+    /// </summary>
     public static DomainResult<RelayGroupLedger> CreateGenesis(
         ChannelId channelId,
         PublicIdentityId relayIdentityId,
         EncryptedEntriesBlob genesisBlob,
         ZkGroupPublicParams publicParams,
+        IReadOnlySet<UuidCiphertextBytes> adminUuidCiphertexts,
+        IReadOnlySet<UuidCiphertextBytes> activeUuidCiphertexts,
+        IReadOnlySet<UuidCiphertextBytes> pendingUuidCiphertexts,
+        ZkPresentationBytes creatorPresentation,
+        ServerSecretParamsBytes serverSecretParams,
+        IZkGroupVerifier zkVerifier,
         IDateTimeProvider timeProvider)
     {
+        ArgumentNullException.ThrowIfNull(zkVerifier);
+
         if (!channelId.IsValid)
         {
             return DomainResult<RelayGroupLedger>.Failure(new DomainError("INVALID_CHANNEL_ID", "ChannelId cannot be empty."));
@@ -93,30 +126,73 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             return DomainResult<RelayGroupLedger>.Failure(new DomainError("INVALID_PUBLIC_PARAMS", "Group public parameters cannot be empty."));
         }
 
+        if (adminUuidCiphertexts == null || adminUuidCiphertexts.Count == 0)
+        {
+            return DomainResult<RelayGroupLedger>.Failure(new DomainError("EMPTY_ADMIN_SET", "Genesis admin set cannot be empty."));
+        }
+
+        ArgumentNullException.ThrowIfNull(activeUuidCiphertexts);
+        ArgumentNullException.ThrowIfNull(pendingUuidCiphertexts);
+
+        if (creatorPresentation == null)
+        {
+            return DomainResult<RelayGroupLedger>.Failure(new DomainError("INVALID_ZK_PROOF", "Creator ZK presentation cannot be null."));
+        }
+
+        var verification = zkVerifier.VerifyPresentation(creatorPresentation, serverSecretParams, publicParams, timeProvider.UtcNow);
+        if (verification.IsFailure)
+        {
+            return DomainResult<RelayGroupLedger>.Failure(new DomainError("INVALID_ZK_PROOF", "The creator ZK presentation is invalid for group genesis."));
+        }
+
+        var creatorAciCiphertext = verification.Value;
+        if (!adminUuidCiphertexts.Contains(creatorAciCiphertext) || !activeUuidCiphertexts.Contains(creatorAciCiphertext))
+        {
+            return DomainResult<RelayGroupLedger>.Failure(new DomainError(
+                "CREATOR_NOT_IN_ROLE_SETS",
+                "The verified creator ciphertext must appear in both the genesis admin and active sets."));
+        }
+
         var ledger = new RelayGroupLedger(
             channelId,
             relayIdentityId,
             EpochNumber.Genesis,
             genesisBlob,
             publicParams,
+            new HashSet<UuidCiphertextBytes>(adminUuidCiphertexts),
+            new HashSet<UuidCiphertextBytes>(activeUuidCiphertexts),
+            new HashSet<UuidCiphertextBytes>(pendingUuidCiphertexts),
             timeProvider.UtcNow);
 
         return DomainResult<RelayGroupLedger>.Success(ledger);
     }
 
     /// <summary>
-    /// Atomically commits a roster mutation after verifying the presenter's zero-knowledge proof
-    /// against the current encrypted roster. The mutation kind determines the required proof class:
-    /// active-admin proofs for AddPending/DeleteMember/ModifyTitle, pending-member self-proofs
-    /// for PromotePending/DeletePending.
+    /// Atomically commits a roster mutation after verifying the presenter's zkgroup presentation
+    /// and enforcing role authorization against the encrypted-UUID role sets:
+    /// <list type="bullet">
+    /// <item><c>PromotePending</c>: the ledger itself moves the presenter ciphertext from
+    /// <c>PendingUuidCiphertexts</c> to <c>ActiveUuidCiphertexts</c> (caller-supplied role sets are
+    /// ignored so a pending invitee cannot elevate themselves to admin or touch other members).</item>
+    /// <item><c>DeletePending</c>: the ledger itself removes the presenter ciphertext from
+    /// <c>PendingUuidCiphertexts</c> (leaving admin and active untouched).</item>
+    /// <item>Admin mutations (<c>AddPending</c>, <c>DeleteMember</c>, <c>ModifyTitle</c>): require the
+    /// presenter in <c>AdminUuidCiphertexts</c> and accept the admin-supplied replacement role sets,
+    /// enforcing a non-empty admin set.</item>
+    /// </list>
+    /// Mutations are replay-protected by the monotonic <c>baseEpoch == CurrentEpoch</c> check.
     /// </summary>
     public DomainResult CommitMutation(
         EpochNumber baseEpoch,
         GroupLedgerMutationKind mutationKind,
         EncryptedEntriesBlob newRosterBlob,
         ZkPresentationBytes presentation,
+        ServerSecretParamsBytes serverSecretParams,
         IZkGroupVerifier zkVerifier,
-        IDateTimeProvider timeProvider)
+        IDateTimeProvider timeProvider,
+        IReadOnlySet<UuidCiphertextBytes>? newAdminUuidCiphertexts = null,
+        IReadOnlySet<UuidCiphertextBytes>? newActiveUuidCiphertexts = null,
+        IReadOnlySet<UuidCiphertextBytes>? newPendingUuidCiphertexts = null)
     {
         ArgumentNullException.ThrowIfNull(zkVerifier);
 
@@ -132,21 +208,83 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
 
         if (presentation == null)
         {
-            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation proof cannot be null."));
+            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation cannot be null."));
         }
 
-        Span<byte> transcriptChallenge = stackalloc byte[32];
-        ComputeMutationChallenge(newRosterBlob, mutationKind, transcriptChallenge);
-
-        if (!zkVerifier.VerifyMutationPresentation(CurrentEpoch, presentation, transcriptChallenge, PublicParams, EncryptedRosterBlob, mutationKind))
+        var verification = zkVerifier.VerifyPresentation(presentation, serverSecretParams, PublicParams, timeProvider.UtcNow);
+        if (verification.IsFailure)
         {
-            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK membership presentation proof is invalid for this mutation."));
+            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK presentation is invalid for this mutation."));
+        }
+
+        var presenterAciCiphertext = verification.Value;
+
+        IReadOnlySet<UuidCiphertextBytes> nextAdmin;
+        IReadOnlySet<UuidCiphertextBytes> nextActive;
+        IReadOnlySet<UuidCiphertextBytes> nextPending;
+
+        switch (mutationKind)
+        {
+            case GroupLedgerMutationKind.PromotePending:
+                if (!PendingUuidCiphertexts.Contains(presenterAciCiphertext))
+                {
+                    return DomainResult.Failure(new DomainError("UNAUTHORIZED_MUTATION", "Only a pending member of this group may promote themselves."));
+                }
+
+                var promotedActive = new HashSet<UuidCiphertextBytes>(ActiveUuidCiphertexts) { presenterAciCiphertext };
+                var promotedPending = new HashSet<UuidCiphertextBytes>(PendingUuidCiphertexts);
+                promotedPending.Remove(presenterAciCiphertext);
+
+                nextAdmin = AdminUuidCiphertexts;
+                nextActive = promotedActive;
+                nextPending = promotedPending;
+                break;
+
+            case GroupLedgerMutationKind.DeletePending:
+                if (!PendingUuidCiphertexts.Contains(presenterAciCiphertext))
+                {
+                    return DomainResult.Failure(new DomainError("UNAUTHORIZED_MUTATION", "Only a pending member of this group may withdraw themselves."));
+                }
+
+                var withdrawnPending = new HashSet<UuidCiphertextBytes>(PendingUuidCiphertexts);
+                withdrawnPending.Remove(presenterAciCiphertext);
+
+                nextAdmin = AdminUuidCiphertexts;
+                nextActive = ActiveUuidCiphertexts;
+                nextPending = withdrawnPending;
+                break;
+
+            case GroupLedgerMutationKind.AddPending:
+            case GroupLedgerMutationKind.DeleteMember:
+            case GroupLedgerMutationKind.ModifyTitle:
+                if (!AdminUuidCiphertexts.Contains(presenterAciCiphertext))
+                {
+                    return DomainResult.Failure(new DomainError("UNAUTHORIZED_MUTATION", "Only an admin of this group may commit this mutation."));
+                }
+
+                if (newAdminUuidCiphertexts == null || newActiveUuidCiphertexts == null || newPendingUuidCiphertexts == null)
+                {
+                    return DomainResult.Failure(new DomainError("MISSING_ROLE_SETS", "Admin mutations must supply the replacement admin, active, and pending role sets."));
+                }
+
+                if (newAdminUuidCiphertexts.Count == 0)
+                {
+                    return DomainResult.Failure(new DomainError("EMPTY_ADMIN_SET", "The replacement admin set cannot be empty."));
+                }
+
+                nextAdmin = new HashSet<UuidCiphertextBytes>(newAdminUuidCiphertexts);
+                nextActive = new HashSet<UuidCiphertextBytes>(newActiveUuidCiphertexts);
+                nextPending = new HashSet<UuidCiphertextBytes>(newPendingUuidCiphertexts);
+                break;
+
+            default:
+                return DomainResult.Failure(new DomainError("UNKNOWN_MUTATION_KIND", $"Unsupported mutation kind '{mutationKind}'."));
         }
 
         EncryptedRosterBlob = newRosterBlob;
-
-        _recentDispatchDigests.Clear();
-        _recentDispatchOrder.Clear();
+        AdminUuidCiphertexts = nextAdmin;
+        ActiveUuidCiphertexts = nextActive;
+        PendingUuidCiphertexts = nextPending;
 
         CurrentEpoch = CurrentEpoch.Next();
         LastUpdatedUtc = timeProvider.UtcNow;
@@ -156,116 +294,66 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         return DomainResult.Success();
     }
 
-    public DomainResult VerifyDispatch(
-        ZkPresentationBytes proof,
-        ReadOnlySpan<byte> envelopeCiphertext,
-        IZkGroupVerifier zkVerifier)
-    {
-        if (proof == null)
-        {
-            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation proof cannot be null."));
-        }
-
-        if (envelopeCiphertext.IsEmpty)
-        {
-            return DomainResult.Failure(new DomainError("EMPTY_CIPHERTEXT", "Group dispatch ciphertext cannot be empty."));
-        }
-
-        Span<byte> challengeHash = stackalloc byte[32];
-        ComputeDispatchChallenge(envelopeCiphertext, challengeHash);
-
-        var replayDigest = ComputeDispatchReplayDigest(CurrentEpoch.Value, challengeHash, proof.Span);
-        if (_recentDispatchDigests.Contains(replayDigest))
-        {
-            return DomainResult.Failure(new DomainError(
-                "DISPATCH_REPLAY_DETECTED",
-                "Duplicate group dispatch envelope and ZK proof detected."));
-        }
-
-        if (!zkVerifier.VerifyMemberPresentation(CurrentEpoch, proof, challengeHash, PublicParams))
-        {
-            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK membership presentation proof is invalid for group message dispatch."));
-        }
-
-        RecordDispatchDigest(replayDigest);
-        return DomainResult.Success();
-    }
-
-    public DomainResult VerifyReadPresentation(ZkPresentationBytes proof, IZkGroupVerifier zkVerifier)
+    /// <summary>
+    /// Verifies the presenter is authorized to dispatch group messages: the verified presenter
+    /// ciphertext must be in <c>ActiveUuidCiphertexts</c>. Group message replay protection is
+    /// enforced client-side by Sender Key counters, not by this ledger.
+    /// </summary>
+    public DomainResult VerifyDispatchAccess(
+        ZkPresentationBytes presentation,
+        ServerSecretParamsBytes serverSecretParams,
+        IZkGroupVerifier zkVerifier,
+        IDateTimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(zkVerifier);
-        if (proof == null)
+        if (presentation == null)
         {
-            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation proof cannot be null."));
+            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation cannot be null."));
         }
 
-        Span<byte> challenge = stackalloc byte[32];
-        ComputeReadChallenge(ChannelId, CurrentEpoch, challenge);
-        if (!zkVerifier.VerifyMemberPresentation(CurrentEpoch, proof, challenge, PublicParams))
+        var verification = zkVerifier.VerifyPresentation(presentation, serverSecretParams, PublicParams, timeProvider.UtcNow);
+        if (verification.IsFailure)
         {
-            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK membership presentation proof is invalid for group state read."));
+            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK presentation is invalid for group message dispatch."));
+        }
+
+        if (!ActiveUuidCiphertexts.Contains(verification.Value))
+        {
+            return DomainResult.Failure(new DomainError("UNAUTHORIZED_DISPATCH", "Only an active member of this group may dispatch messages."));
         }
 
         return DomainResult.Success();
     }
 
-    public static void ComputeReadChallenge(
-        ChannelId channelId,
-        EpochNumber epoch,
-        Span<byte> destination)
+    /// <summary>
+    /// Verifies the presenter is authorized to read group state: the verified presenter ciphertext
+    /// must be in <c>ActiveUuidCiphertexts</c> or <c>PendingUuidCiphertexts</c> (pending members may
+    /// read so they can decide whether to accept the invitation).
+    /// </summary>
+    public DomainResult VerifyReadAccess(
+        ZkPresentationBytes presentation,
+        ServerSecretParamsBytes serverSecretParams,
+        IZkGroupVerifier zkVerifier,
+        IDateTimeProvider timeProvider)
     {
-        Span<byte> buffer = stackalloc byte[20];
-        channelId.TryWriteBytes(buffer[..16]);
-        BinaryPrimitives.WriteUInt32LittleEndian(buffer[16..20], epoch.Value);
-        SHA256.HashData(buffer, destination);
-    }
-
-    public static void ComputeDispatchChallenge(
-        ReadOnlySpan<byte> envelopeCiphertext,
-        Span<byte> destination)
-    {
-        SHA256.HashData(envelopeCiphertext, destination);
-    }
-
-    public static void ComputeMutationChallenge(
-        EncryptedEntriesBlob newRosterBlob,
-        GroupLedgerMutationKind mutationKind,
-        Span<byte> destination)
-    {
-        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        sha.AppendData(newRosterBlob.Span);
-        sha.AppendData([(byte)mutationKind]);
-        sha.GetHashAndReset(destination);
-    }
-
-    private Guid ComputeDispatchReplayDigest(
-        uint epoch,
-        ReadOnlySpan<byte> challengeHash,
-        ReadOnlySpan<byte> proofBytes)
-    {
-        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Span<byte> header = stackalloc byte[20];
-        ChannelId.TryWriteBytes(header[..16]);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[16..20], epoch);
-        sha.AppendData(header);
-        sha.AppendData(challengeHash);
-        sha.AppendData(proofBytes);
-
-        Span<byte> fullHash = stackalloc byte[32];
-        sha.GetHashAndReset(fullHash);
-        return new Guid(fullHash[..16]);
-    }
-
-    private void RecordDispatchDigest(Guid digest)
-    {
-        while (_recentDispatchDigests.Count >= MaxTrackedDispatches && _recentDispatchOrder.TryDequeue(out var oldest))
+        ArgumentNullException.ThrowIfNull(zkVerifier);
+        if (presentation == null)
         {
-            _recentDispatchDigests.Remove(oldest);
+            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation cannot be null."));
         }
 
-        if (_recentDispatchDigests.Add(digest))
+        var verification = zkVerifier.VerifyPresentation(presentation, serverSecretParams, PublicParams, timeProvider.UtcNow);
+        if (verification.IsFailure)
         {
-            _recentDispatchOrder.Enqueue(digest);
+            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK presentation is invalid for group state read."));
         }
+
+        var presenterAciCiphertext = verification.Value;
+        if (!ActiveUuidCiphertexts.Contains(presenterAciCiphertext) && !PendingUuidCiphertexts.Contains(presenterAciCiphertext))
+        {
+            return DomainResult.Failure(new DomainError("UNAUTHORIZED_READ", "Only an active or pending member of this group may read group state."));
+        }
+
+        return DomainResult.Success();
     }
 }

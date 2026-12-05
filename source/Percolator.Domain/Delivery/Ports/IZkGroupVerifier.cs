@@ -1,30 +1,22 @@
-using Percolator.Domain.Channels.ValueObjects;
-using Percolator.Domain.Delivery.Hosting;
-using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Common;
 using Percolator.Domain.Security.ValueObjects;
 
 namespace Percolator.Domain.Delivery.Ports;
 
 /// <summary>
-/// Relay-side verification port for zero-knowledge group presentations.
-/// Implementations authorize roster mutations against the group's public parameters and
-/// current encrypted roster blob: <c>Active</c> admin operations for
-/// <c>AddPending</c>/<c>DeleteMember</c>/<c>ModifyTitle</c>, and pending-member self-proofs
-/// for <c>PromotePending</c>/<c>DeletePending</c>.
+/// Relay-side verification port for Signal Groups V2 (zkgroup)
+/// <c>AuthCredentialWithPniPresentation</c>s. Implementations verify the presentation against
+/// the Relay's server secret params and the group's public params, trying today's UTC midnight
+/// redemption time first and falling back to yesterday's UTC midnight (2-day window), and
+/// return the verified presenter's deterministic <see cref="UuidCiphertextBytes"/> for
+/// zero-knowledge role/membership lookup. Presentations are not bound to any transcript
+/// challenge — they prove membership/identity only.
 /// </summary>
 public interface IZkGroupVerifier
 {
-    bool VerifyMutationPresentation(
-        EpochNumber epoch,
+    DomainResult<UuidCiphertextBytes> VerifyPresentation(
         ZkPresentationBytes presentation,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ZkGroupPublicParams publicParams,
-        EncryptedEntriesBlob currentRosterBlob,
-        GroupLedgerMutationKind mutationKind);
-
-    bool VerifyMemberPresentation(
-        EpochNumber epoch,
-        ZkPresentationBytes presentation,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ZkGroupPublicParams publicParams);
+        ServerSecretParamsBytes serverSecretParams,
+        ZkGroupPublicParams groupPublicParams,
+        DateTimeOffset utcNow);
 }

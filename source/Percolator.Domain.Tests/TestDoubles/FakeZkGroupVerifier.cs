@@ -1,50 +1,41 @@
-using Percolator.Domain.Channels.ValueObjects;
-using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
-using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 
 namespace Percolator.Domain.Tests.TestDoubles;
 
+/// <summary>
+/// Test double for <see cref="IZkGroupVerifier"/>. Presentations are registered up front against
+/// the presenter ciphertext they should verify to, simulating real zkgroup verification where the
+/// same presenter always yields the same deterministic <see cref="UuidCiphertextBytes"/>.
+/// </summary>
 public sealed class FakeZkGroupVerifier : IZkGroupVerifier
 {
+    private readonly Dictionary<string, UuidCiphertextBytes> _presenters = new();
+
     public bool AlwaysValid { get; set; } = true;
-    public EpochNumber? ExpectedEpoch { get; set; }
-    public byte[]? ExpectedTranscriptChallenge { get; set; }
-    public GroupLedgerMutationKind? LastMutationKind { get; private set; }
-    public EncryptedEntriesBlob? LastRosterBlob { get; private set; }
 
-    public bool VerifyMutationPresentation(
-        EpochNumber epoch,
-        ZkPresentationBytes presentation,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ZkGroupPublicParams publicParams,
-        EncryptedEntriesBlob currentRosterBlob,
-        GroupLedgerMutationKind mutationKind)
+    public void Register(ZkPresentationBytes presentation, UuidCiphertextBytes presenterCiphertext)
     {
-        LastMutationKind = mutationKind;
-        LastRosterBlob = currentRosterBlob;
-        return VerifyCore(epoch, presentation, transcriptChallenge, publicParams);
+        _presenters[Convert.ToHexString(presentation.Span)] = presenterCiphertext;
     }
 
-    public bool VerifyMemberPresentation(
-        EpochNumber epoch,
+    public DomainResult<UuidCiphertextBytes> VerifyPresentation(
         ZkPresentationBytes presentation,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ZkGroupPublicParams publicParams)
+        ServerSecretParamsBytes serverSecretParams,
+        ZkGroupPublicParams groupPublicParams,
+        DateTimeOffset utcNow)
     {
-        return VerifyCore(epoch, presentation, transcriptChallenge, publicParams);
-    }
+        if (!AlwaysValid)
+        {
+            return DomainResult<UuidCiphertextBytes>.Failure(new DomainError("INVALID_ZK_PROOF", "Verification disabled."));
+        }
 
-    private bool VerifyCore(
-        EpochNumber epoch,
-        ZkPresentationBytes presentation,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ZkGroupPublicParams publicParams)
-    {
-        if (!AlwaysValid) return false;
-        if (ExpectedEpoch.HasValue && ExpectedEpoch.Value != epoch) return false;
-        if (ExpectedTranscriptChallenge != null && !transcriptChallenge.SequenceEqual(ExpectedTranscriptChallenge)) return false;
-        return presentation.Length > 0 && publicParams.Length > 0;
+        if (_presenters.TryGetValue(Convert.ToHexString(presentation.Span), out var ciphertext))
+        {
+            return DomainResult<UuidCiphertextBytes>.Success(ciphertext);
+        }
+
+        return DomainResult<UuidCiphertextBytes>.Failure(new DomainError("INVALID_ZK_PROOF", "Unregistered presentation."));
     }
 }

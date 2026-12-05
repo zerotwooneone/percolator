@@ -1,3 +1,4 @@
+using Percolator.Domain.Common;
 using Percolator.Domain.Security.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -12,9 +13,9 @@ public sealed record ZkGroupKeyMaterial(
     BlobKey BlobKey);
 
 /// <summary>
-/// Port for ZK group key generation and derivation operations.
-/// Implementations wrap the concrete zero-knowledge group crypto backend
-/// (Infrastructure / test harness). Application services must never inline raw key derivation.
+/// Port for Signal Groups V2 (zkgroup) key generation, derivation, and deterministic
+/// UUID encryption operations. Implementations wrap the concrete zero-knowledge group crypto
+/// backend (Infrastructure / test harness). Application services must never inline raw key derivation.
 /// </summary>
 public interface IZkGroupCryptoOperations
 {
@@ -36,8 +37,15 @@ public interface IZkGroupCryptoOperations
     BlobKey DeriveBlobKey(GroupMasterKey masterKey);
 
     /// <summary>
-    /// Derives the per-member authentication credential MAC binding the member identity
-    /// to the group master key. Used as input to ZK presentation generation.
+    /// Deterministically encrypts a member's ACI into the 65-byte <see cref="UuidCiphertextBytes"/>
+    /// under the group's secret params. Equality of ciphertexts is equality of members, enabling
+    /// zero-knowledge role/membership enforcement on the blind Relay.
     /// </summary>
-    AuthCredentialMacBytes DeriveAuthCredentialMac(GroupMasterKey masterKey, PublicIdentityId memberIdentityId);
+    UuidCiphertextBytes EncryptAci(GroupMasterKey masterKey, PublicIdentityId aci);
+
+    /// <summary>
+    /// Decrypts a <see cref="UuidCiphertextBytes"/> back into the member's plaintext ACI.
+    /// Client-side only — the blind Relay never decrypts.
+    /// </summary>
+    DomainResult<PublicIdentityId> DecryptAci(GroupMasterKey masterKey, UuidCiphertextBytes ciphertext);
 }

@@ -7,14 +7,13 @@ using Percolator.Domain.Security.ValueObjects;
 
 /// <summary>
 /// Aggregate root representing the client-side cryptographic credentials for a group channel.
-/// Manages the group master key, authentication credential MAC, current epoch, and derived blob key under memory zeroization guarantees.
+/// Manages the group master key, current epoch, and derived blob key under memory zeroization guarantees.
 /// </summary>
 public sealed class GroupCredentials : AggregateRoot<ChannelId>, ISensitiveSecret
 {
     public override ChannelId Id { get; }
     public GroupMasterKey MasterKey { get; private set; }
     public ZkGroupPublicParams PublicParams { get; }
-    public AuthCredentialMacBytes AuthCredentialMac { get; private set; }
     public EpochNumber CurrentEpoch { get; private set; }
     public BlobKey? LocalBlobKey { get; private set; }
     public bool IsZeroized { get; private set; }
@@ -23,14 +22,12 @@ public sealed class GroupCredentials : AggregateRoot<ChannelId>, ISensitiveSecre
         ChannelId channelId,
         GroupMasterKey masterKey,
         ZkGroupPublicParams publicParams,
-        AuthCredentialMacBytes authCredentialMac,
         BlobKey? localBlobKey = null,
         EpochNumber currentEpoch = default)
     {
         Id = channelId;
         MasterKey = masterKey ?? throw new ArgumentNullException(nameof(masterKey));
         PublicParams = publicParams ?? throw new ArgumentNullException(nameof(publicParams));
-        AuthCredentialMac = authCredentialMac ?? throw new ArgumentNullException(nameof(authCredentialMac));
         LocalBlobKey = localBlobKey;
         CurrentEpoch = currentEpoch.Value == 0 ? EpochNumber.Genesis : currentEpoch;
     }
@@ -39,7 +36,6 @@ public sealed class GroupCredentials : AggregateRoot<ChannelId>, ISensitiveSecre
         ChannelId channelId,
         GroupMasterKey masterKey,
         ZkGroupPublicParams publicParams,
-        AuthCredentialMacBytes authCredentialMac,
         BlobKey? localBlobKey = null)
     {
         if (masterKey == null)
@@ -54,13 +50,7 @@ public sealed class GroupCredentials : AggregateRoot<ChannelId>, ISensitiveSecre
                 "INVALID_PUBLIC_PARAMS", "Group public parameters cannot be empty."));
         }
 
-        if (authCredentialMac == null || authCredentialMac.Span.IsEmpty)
-        {
-            return DomainResult<GroupCredentials>.Failure(new DomainError(
-                "INVALID_AUTH_MAC", "Auth credential MAC cannot be empty."));
-        }
-
-        var credentials = new GroupCredentials(channelId, masterKey, publicParams, authCredentialMac, localBlobKey, EpochNumber.Genesis);
+        var credentials = new GroupCredentials(channelId, masterKey, publicParams, localBlobKey, EpochNumber.Genesis);
         return DomainResult<GroupCredentials>.Success(credentials);
     }
 
@@ -75,12 +65,6 @@ public sealed class GroupCredentials : AggregateRoot<ChannelId>, ISensitiveSecre
 
         CurrentEpoch = newEpoch;
         return DomainResult.Success();
-    }
-
-    public void UpdateAuthCredentialMac(AuthCredentialMacBytes newAuthCredentialMac)
-    {
-        ArgumentNullException.ThrowIfNull(newAuthCredentialMac);
-        AuthCredentialMac = newAuthCredentialMac;
     }
 
     public void SetBlobKey(BlobKey blobKey)
