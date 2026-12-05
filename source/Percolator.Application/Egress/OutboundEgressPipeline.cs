@@ -20,9 +20,8 @@ using Percolator.PluginSdk.Profiles;
 public sealed class OutboundEgressPipeline : IPayloadSender
 {
     private readonly IPairwisePayloadSender _pairwiseSender;
-    private readonly IGroupSenderKeyRepository _groupSenderKeyRepo;
+    private readonly ISignalGroupCipher _signalGroupCipher;
     private readonly ISessionWirePacker _sessionWirePacker;
-    private readonly ICryptoEngine _cryptoEngine;
     private readonly IOutboxRepository _outboxRepo;
     private readonly IPeerMailboxRoutingRepository _routingRepo;
     private readonly IChannelRepository _channelRepo;
@@ -34,9 +33,8 @@ public sealed class OutboundEgressPipeline : IPayloadSender
 
     public OutboundEgressPipeline(
         IPairwisePayloadSender pairwiseSender,
-        IGroupSenderKeyRepository groupSenderKeyRepo,
+        ISignalGroupCipher signalGroupCipher,
         ISessionWirePacker sessionWirePacker,
-        ICryptoEngine cryptoEngine,
         IOutboxRepository outboxRepo,
         IPeerMailboxRoutingRepository routingRepo,
         IChannelRepository channelRepo,
@@ -47,9 +45,8 @@ public sealed class OutboundEgressPipeline : IPayloadSender
         ILocalDeviceContext localDeviceContext)
     {
         _pairwiseSender = pairwiseSender ?? throw new ArgumentNullException(nameof(pairwiseSender));
-        _groupSenderKeyRepo = groupSenderKeyRepo ?? throw new ArgumentNullException(nameof(groupSenderKeyRepo));
+        _signalGroupCipher = signalGroupCipher ?? throw new ArgumentNullException(nameof(signalGroupCipher));
         _sessionWirePacker = sessionWirePacker ?? throw new ArgumentNullException(nameof(sessionWirePacker));
-        _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _outboxRepo = outboxRepo ?? throw new ArgumentNullException(nameof(outboxRepo));
         _routingRepo = routingRepo ?? throw new ArgumentNullException(nameof(routingRepo));
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
@@ -82,7 +79,7 @@ public sealed class OutboundEgressPipeline : IPayloadSender
         byte[] padded = PayloadPadding.ApplyPadding(innerPlaintext);
 
         ReadOnlyMemory<byte> packedWireBytes;
-        GroupChannel groupChannel;
+        GroupChannel? groupChannel;
 
         try
         {
@@ -107,43 +104,18 @@ public sealed class OutboundEgressPipeline : IPayloadSender
                     return DomainResult.Failure(distributionResult.Error!);
                 }
 
-                var ratchet = await _groupSenderKeyRepo.GetSenderKeyRatchetAsync(
-                    context.ChannelId, context.SenderIdentityId, _localDeviceContext.LocalDeviceId, ct).ConfigureAwait(false);
-
-                if (ratchet == null)
+                var encryptResult = await _signalGroupCipher.EncryptGroupMessageAsync(
+                    context.ChannelId,
+                    context.SenderIdentityId,
+                    _localDeviceContext.LocalDeviceId,
+                    padded,
+                    ct).ConfigureAwait(false);
+                if (encryptResult.IsFailure)
                 {
-                    return DomainResult.Failure(new DomainError(
-                        "SENDER_KEY_RATCHET_NOT_FOUND", "No active group sender key ratchet exists for channel."));
+                    return DomainResult.Failure(encryptResult.Error!);
                 }
 
-                var advanceResult = ratchet.Advance(_cryptoEngine);
-                if (!advanceResult.IsSuccess)
-                {
-                    return DomainResult.Failure(advanceResult.Error!);
-                }
-
-                var (iteration, msgKey) = advanceResult.Value;
-                byte[] ciphertext;
-                using (msgKey)
-                using (var expanded = msgKey.Expand(iteration))
-                {
-                    ciphertext = _cryptoEngine.EncryptAesGcm(
-                        expanded.CipherKey,
-                        expanded.Nonce,
-                        padded,
-                        ReadOnlySpan<byte>.Empty);
-                }
-
-                var signResult = ratchet.SignPayload(ciphertext, _cryptoEngine);
-                if (!signResult.IsSuccess)
-                {
-                    return DomainResult.Failure(signResult.Error!);
-                }
-
-                var signature = signResult.Value!;
-                await _groupSenderKeyRepo.SaveSenderKeyRatchetAsync(ratchet, ct).ConfigureAwait(false);
-
-                packedWireBytes = _sessionWirePacker.PackGroupMessage(context.ChannelId, iteration, signature, ciphertext);
+                packedWireBytes = _sessionWirePacker.PackGroupMessage(context.ChannelId, encryptResult.Value!);
             }
         }
         finally
@@ -156,17 +128,19 @@ public sealed class OutboundEgressPipeline : IPayloadSender
         // -------------------------------------------------------------
         // Phase 3: Route Resolve — reuses the group aggregate already loaded for distribution.
         // -------------------------------------------------------------
-        if (groupChannel.RelayEndpoint == null)
+        if (groupChannel?.RelayEndpoint == null)
         {
             return DomainResult.Failure(new DomainError(
                 "MISSING_RELAY_ENDPOINT", "Group channel has no associated RelayEndpoint."));
         }
 
+        var relayEndpoint = groupChannel.RelayEndpoint;
+
         // Transient fan-out (session-flow §8.3): routing tokens are NOT resolved here.
         // Token resolution happens at drain time in the TransportDispatcher against the
         // current active membership, so the persisted outbox embeds zero routing tokens and
         // roster changes between enqueue and drain are honored.
-        var route = Delivery.DeliveryRoute.RelayedGroup(context.ChannelId, groupChannel.RelayEndpoint);
+        var route = Delivery.DeliveryRoute.RelayedGroup(context.ChannelId, relayEndpoint);
 
         // -------------------------------------------------------------
         // Phase 4: Atomic Outbox Persistence Guarantee

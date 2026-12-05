@@ -26,7 +26,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
 
     private readonly IIngressFilterService _filterService;
     private readonly IRatchetSessionRepository _sessionRepository;
-    private readonly IGroupReceiverSessionRepository _groupReceiverSessionRepo;
+    private readonly ISignalGroupCipher _signalGroupCipher;
     private readonly IHandshakeService _handshakeService;
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IAppRouter _appRouter;
@@ -40,7 +40,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
     public InboundIngressPipeline(
         IIngressFilterService filterService,
         IRatchetSessionRepository sessionRepository,
-        IGroupReceiverSessionRepository groupReceiverSessionRepo,
+        ISignalGroupCipher signalGroupCipher,
         IHandshakeService handshakeService,
         ICryptoEngine cryptoEngine,
         IAppRouter appRouter,
@@ -53,7 +53,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
     {
         _filterService = filterService ?? throw new ArgumentNullException(nameof(filterService));
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
-        _groupReceiverSessionRepo = groupReceiverSessionRepo ?? throw new ArgumentNullException(nameof(groupReceiverSessionRepo));
+        _signalGroupCipher = signalGroupCipher ?? throw new ArgumentNullException(nameof(signalGroupCipher));
         _handshakeService = handshakeService ?? throw new ArgumentNullException(nameof(handshakeService));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _appRouter = appRouter ?? throw new ArgumentNullException(nameof(appRouter));
@@ -259,10 +259,10 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
     private async ValueTask<DomainResult> ProcessGroupAsync(InboundGroupEnvelope group, CancellationToken ct)
     {
         // Phase 1: Size & Sanity Validation
-        if (group.Ciphertext.Length > MaxPayloadBytes)
+        if (group.SenderKeyMessage.Length > MaxPayloadBytes)
         {
             return DomainResult.Failure(new DomainError(
-                "PAYLOAD_TOO_LARGE", $"Ciphertext size {group.Ciphertext.Length} exceeds maximum {MaxPayloadBytes} bytes."));
+                "PAYLOAD_TOO_LARGE", $"Sender key message size {group.SenderKeyMessage.Length} exceeds maximum {MaxPayloadBytes} bytes."));
         }
 
         // Phase 2: Ingress Filter
@@ -275,49 +275,21 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
 
         byte[] plaintext;
 
-        // Phase 3: Cryptography under channel lock
+        // Phase 3: Native Sender Key cryptography under channel lock
         using (await _channelLockService.AcquireLockAsync(group.ChannelId, ct).ConfigureAwait(false))
         {
-            var receiverSession = await _groupReceiverSessionRepo.GetReceiverSessionAsync(
-                group.ChannelId, group.AuthorIdentityId, group.AuthorDeviceId, ct);
-            if (receiverSession == null)
+            var decryptResult = await _signalGroupCipher.DecryptGroupMessageAsync(
+                group.ChannelId,
+                group.AuthorIdentityId,
+                group.AuthorDeviceId,
+                group.SenderKeyMessage,
+                ct).ConfigureAwait(false);
+            if (decryptResult.IsFailure)
             {
-                return DomainResult.Failure(new DomainError(
-                    "GROUP_SESSION_NOT_FOUND", "No group receiver session exists for author."));
+                return DomainResult.Failure(decryptResult.Error!);
             }
 
-            var keyResult = receiverSession.TryAdvanceToIteration(group.Iteration, _cryptoEngine);
-            if (!keyResult.IsSuccess)
-            {
-                return DomainResult.Failure(new DomainError(
-                    keyResult.Error!.Code,
-                    $"{keyResult.Error!.Description} (TargetIter: {group.Iteration}, ReceivingCounter: {receiverSession.ReceivingCounter})"));
-            }
-
-            using var messageKey = keyResult.Value!;
-
-            var sigVerifyResult = receiverSession.VerifyAuthorSignature(group.Ciphertext.Span, group.Signature.Span, _cryptoEngine);
-            if (!sigVerifyResult.IsSuccess)
-            {
-                return sigVerifyResult;
-            }
-
-            try
-            {
-                using var expanded = messageKey.Expand(group.Iteration);
-                plaintext = _cryptoEngine.DecryptAesGcm(
-                    expanded.CipherKey,
-                    expanded.Nonce,
-                    group.Ciphertext.Span,
-                    ReadOnlySpan<byte>.Empty);
-            }
-            catch (Exception ex)
-            {
-                return DomainResult.Failure(new DomainError(
-                    "DECRYPTION_FAILED", $"Group ciphertext authentication failed: {ex.Message}"));
-            }
-
-            await _groupReceiverSessionRepo.SaveReceiverSessionAsync(receiverSession, ct);
+            plaintext = decryptResult.Value!;
         }
 
         return await DispatchPlaintextAsync(group.ChannelId, group.RecipientIdentityId, group.AuthorIdentityId, group.AuthorDeviceId, plaintext, group.ReceivedAtUtc, ct);

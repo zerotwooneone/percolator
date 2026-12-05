@@ -22,14 +22,9 @@ public sealed class FakeSessionWirePacker : ISessionWirePacker
         return result;
     }
 
-    public ReadOnlyMemory<byte> PackGroupMessage(ChannelId channelId, uint iteration, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> ciphertext)
+    public ReadOnlyMemory<byte> PackGroupMessage(ChannelId channelId, SenderKeyMessageBytes senderKeyMessage)
     {
-        // Iteration (4) + Signature (64) + Ciphertext
-        var result = new byte[4 + signature.Length + ciphertext.Length];
-        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(0, 4), iteration);
-        signature.Span.CopyTo(result.AsSpan(4, signature.Length));
-        ciphertext.Span.CopyTo(result.AsSpan(4 + signature.Length));
-        return result;
+        return senderKeyMessage.Span.ToArray();
     }
 
     public ReadOnlyMemory<byte> PackHandshakeMessage(HandshakeHeader header, ReadOnlyMemory<byte> encryptedPayload)
@@ -97,23 +92,27 @@ public sealed class FakeSessionWirePacker : ISessionWirePacker
         ReadOnlyMemory<byte> wireBytes,
         DateTimeOffset receivedAtUtc)
     {
-        if (wireBytes.Length < 68)
+        if (wireBytes.Length == 0)
         {
-            return DomainResult<InboundGroupEnvelope>.Failure(new DomainError("CORRUPT_WIRE", "Payload too short for iteration and signature"));
+            return DomainResult<InboundGroupEnvelope>.Failure(new DomainError("CORRUPT_WIRE", "Sender key message cannot be empty"));
         }
 
-        uint iteration = BinaryPrimitives.ReadUInt32LittleEndian(wireBytes.Slice(0, 4).Span);
-        var sig = wireBytes.Slice(4, 64);
-        var ciphertext = wireBytes.Slice(68);
+        SenderKeyMessageBytes senderKeyMessage;
+        try
+        {
+            senderKeyMessage = SenderKeyMessageBytes.FromSpan(wireBytes.Span);
+        }
+        catch (ArgumentException ex)
+        {
+            return DomainResult<InboundGroupEnvelope>.Failure(new DomainError("CORRUPT_WIRE", ex.Message));
+        }
 
         return DomainResult<InboundGroupEnvelope>.Success(new InboundGroupEnvelope(
             channelId,
             recipientId,
             authorId,
             authorDeviceId,
-            iteration,
-            ciphertext,
-            sig,
+            senderKeyMessage,
             receivedAtUtc));
     }
 

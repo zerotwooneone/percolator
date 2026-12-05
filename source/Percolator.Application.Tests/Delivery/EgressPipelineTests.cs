@@ -19,7 +19,7 @@ namespace Percolator.Application.Tests.Delivery;
 public sealed class EgressPipelineTests
 {
     private InMemoryRatchetSessionRepository _sessionRepo = null!;
-    private InMemoryGroupSenderKeyRepository _groupSenderKeyRepo = null!;
+    private FakeSignalGroupCipher _groupCipher = null!;
     private FakeSessionWirePacker _sessionWirePacker = null!;
     private ApplicationTestCryptoEngine _cryptoEngine = null!;
     private InMemoryOutboxRepository _outboxRepo = null!;
@@ -41,7 +41,7 @@ public sealed class EgressPipelineTests
     public void SetUp()
     {
         _sessionRepo = new InMemoryRatchetSessionRepository();
-        _groupSenderKeyRepo = new InMemoryGroupSenderKeyRepository();
+        _groupCipher = new FakeSignalGroupCipher();
         _sessionWirePacker = new FakeSessionWirePacker();
         _cryptoEngine = new ApplicationTestCryptoEngine();
         _outboxRepo = new InMemoryOutboxRepository();
@@ -66,9 +66,8 @@ public sealed class EgressPipelineTests
 
         _egressPipeline = new OutboundEgressPipeline(
             pairwiseSender,
-            _groupSenderKeyRepo,
+            _groupCipher,
             _sessionWirePacker,
-            _cryptoEngine,
             _outboxRepo,
             _routingRepo,
             _channelRepo,
@@ -140,17 +139,9 @@ public sealed class EgressPipelineTests
         var groupChannel = GroupChannel.CreateGenesis(_channelId, _aliceId, "Test Group", _timeProvider, relayEndpoint: relayEndpoint).Value!;
         await _channelRepo.SaveGroupAsync(groupChannel);
 
-        using var initialChain = ChainKey.FromSpan(new byte[32]);
-        var (signingPriv, signingPub) = _cryptoEngine.GenerateEphemeralKeyPair();
-        var ratchet = new GroupSenderKeyRatchet(
-            _channelId,
-            _aliceId,
-            DeviceId.Primary,
-            initialChain,
-            signingPrivateKey: signingPriv,
-            authorSigningPublicKey: IdentityKey.FromSpan(signingPub.Span));
-
-        await _groupSenderKeyRepo.SaveSenderKeyRatchetAsync(ratchet);
+        var distributionResult = await _groupCipher.CreateDistributionMessageAsync(
+            _channelId, _aliceId, DeviceId.Primary);
+        distributionResult.IsSuccess.Should().BeTrue();
 
         var context = new OutboundPayloadContext(
             _channelId,
@@ -170,5 +161,7 @@ public sealed class EgressPipelineTests
         var job = _outboxRepo.AllJobs.First();
         job.RecipientIdentityId.Should().BeNull();
         job.Route.Type.Should().Be(DeliveryRouteType.RelayedGroup);
+        job.Payload.Span[0].Should().Be(0x44, "the outbox payload must be the opaque native SenderKeyMessageBytes");
+        _groupCipher.EncryptCallCount.Should().Be(1);
     }
 }

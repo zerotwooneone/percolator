@@ -20,8 +20,7 @@ public sealed class AppHostPipelineTests
 {
     private InMemoryIngressFilterService _filterService = null!;
     private InMemoryRatchetSessionRepository _sessionRepo = null!;
-    private InMemoryGroupReceiverSessionRepository _groupReceiverRepo = null!;
-    private InMemoryGroupSenderKeyRepository _senderKeyRepo = null!;
+    private FakeSignalGroupCipher _groupCipher = null!;
     private InMemoryLocalIdentityKeyStore _identityKeyStore = null!;
     private InMemoryPrivatePreKeyStore _preKeyStore = null!;
     private InMemoryPeerContactRepository _contactRepo = null!;
@@ -51,8 +50,7 @@ public sealed class AppHostPipelineTests
     {
         _filterService = new InMemoryIngressFilterService();
         _sessionRepo = new InMemoryRatchetSessionRepository();
-        _groupReceiverRepo = new InMemoryGroupReceiverSessionRepository();
-        _senderKeyRepo = new InMemoryGroupSenderKeyRepository();
+        _groupCipher = new FakeSignalGroupCipher();
         _identityKeyStore = new InMemoryLocalIdentityKeyStore();
         _preKeyStore = new InMemoryPrivatePreKeyStore();
         _contactRepo = new InMemoryPeerContactRepository();
@@ -85,13 +83,11 @@ public sealed class AppHostPipelineTests
             new FakeRoutingCoordinator());
 
         _groupKeyDistributionService = new GroupKeyDistributionService(
-            _senderKeyRepo,
-            _groupReceiverRepo,
+            _groupCipher,
             new InMemorySenderKeyDistributionRepository(),
             _sessionRepo,
             _channelRepo,
             _payloadSender,
-            _cryptoEngine,
             new FakePreKeyBundleProvider(),
             new FakeHandshakeService(),
             _timeProvider,
@@ -101,7 +97,7 @@ public sealed class AppHostPipelineTests
         _pipeline = new InboundIngressPipeline(
             _filterService,
             _sessionRepo,
-            _groupReceiverRepo,
+            _groupCipher,
             _handshakeService,
             _cryptoEngine,
             _appRouter,
@@ -307,54 +303,36 @@ public sealed class AppHostPipelineTests
     }
 
     [Test]
-    public async Task ProcessInboundAsync_GroupMessage_VerifiesAuthorSignatureAndDispatches()
+    public async Task ProcessInboundAsync_GroupMessage_DecryptsNativeSenderKeyMessageAndDispatches()
     {
         // Arrange
-        using var chainKey = ChainKey.FromSpan(new byte[32]);
-        var (authorPriv, authorPub) = _cryptoEngine.GenerateEphemeralKeyPair();
-        var authorSigningKey = IdentityKey.FromSpan(authorPub.Span);
-
-        var receiverSession = new GroupReceiverSession(
-            _channelId,
-            _aliceId,
-            _aliceDeviceId,
-            chainKey,
-            initialIteration: 0,
-            authorSigningKey: authorSigningKey);
-
-        await _groupReceiverRepo.SaveReceiverSessionAsync(receiverSession);
+        var senderCipher = new FakeSignalGroupCipher();
+        var distributionResult = await senderCipher.CreateDistributionMessageAsync(
+            _channelId, _aliceId, _aliceDeviceId);
+        distributionResult.IsSuccess.Should().BeTrue();
+        var processResult = await _groupCipher.ProcessDistributionMessageAsync(
+            _channelId, _aliceId, _aliceDeviceId, distributionResult.Value!.Message);
+        processResult.IsSuccess.Should().BeTrue();
 
         var chatHandler = new FakeAppPayloadHandler(AppId.Chat);
         _appRouter.RegisterHandler(chatHandler);
-
-        // Encrypt inner group payload with message key derived at iteration 0
-        using var authorChain = ChainKey.FromSpan(new byte[32]);
-        var (nextChain, messageKey) = _cryptoEngine.StepRatchet(authorChain);
-        nextChain.Dispose();
 
         byte[] appContent = "Group Chat Payload"u8.ToArray();
         byte[] inner = new byte[1 + appContent.Length];
         inner[0] = AppId.Chat.Value;
         Buffer.BlockCopy(appContent, 0, inner, 1, appContent.Length);
 
-        byte[] ciphertext;
-        using (messageKey)
-        using (var expanded = messageKey.Expand(0))
-        {
-            ciphertext = _cryptoEngine.EncryptAesGcm(expanded.CipherKey, expanded.Nonce, inner, ReadOnlySpan<byte>.Empty);
-        }
-
-        byte[] signature = _cryptoEngine.SignEd25519(authorPriv.Span, ciphertext);
+        var encryptResult = await senderCipher.EncryptGroupMessageAsync(
+            _channelId, _aliceId, _aliceDeviceId, inner);
+        encryptResult.IsSuccess.Should().BeTrue();
 
         var envelope = new InboundGroupEnvelope(
             _channelId,
             _bobId,
             _aliceId,
             _aliceDeviceId,
-            Iteration: 0,
-            Ciphertext: ciphertext,
-            Signature: signature,
-            ReceivedAtUtc: DateTimeOffset.UtcNow);
+            encryptResult.Value!,
+            DateTimeOffset.UtcNow);
 
         // Act
         var result = await _pipeline.ProcessInboundAsync(envelope);
@@ -363,10 +341,11 @@ public sealed class AppHostPipelineTests
         result.IsSuccess.Should().BeTrue();
         chatHandler.HandledContexts.Should().HaveCount(1);
         chatHandler.CopiedPayloads[0].Should().BeEquivalentTo(appContent);
+        _groupCipher.DecryptCallCount.Should().Be(1);
     }
 
     [Test]
-    public async Task ProcessInboundAsync_SystemControlSenderKeyDistribution_InstallsGroupReceiverSession()
+    public async Task ProcessInboundAsync_SystemControlSenderKeyDistribution_ProcessesNativeDistributionMessage()
     {
         // Arrange: Alice and Bob have an established pairwise direct session
         var (_, bobSession) = CreateSessionPair();
@@ -388,19 +367,7 @@ public sealed class AppHostPipelineTests
         group.PromotePendingMember(_aliceId, _timeProvider).IsSuccess.Should().BeTrue();
         await _channelRepo.SaveGroupAsync(group);
 
-        // Alice prepares a group sender key distribution payload
-        byte[] distPayload = new byte[GroupKeyDistributionService.DistributionPayloadLength];
-        distPayload[0] = 0x01; // MessageTypeSenderKeyDistribution
-        _channelId.TryWriteBytes(distPayload.AsSpan(1, 16));
-        BinaryPrimitives.WriteUInt32BigEndian(distPayload.AsSpan(17, 4), 1); // KeyId = 1
-        BinaryPrimitives.WriteUInt32BigEndian(distPayload.AsSpan(21, 4), 0); // Iteration = 0
-
-        byte[] chainBytes = new byte[32];
-        chainBytes[0] = 0x77;
-        chainBytes.CopyTo(distPayload.AsSpan(25, 32));
-
-        var (authorPriv, authorPub) = _cryptoEngine.GenerateEphemeralKeyPair();
-        authorPub.Span.CopyTo(distPayload.AsSpan(57, 32));
+        var distPayload = _groupCipher.CreateDistributionPayloadForTest(_channelId);
 
         // Package as direct envelope targeting AppId.SystemControl
         var envelope = CreateDirectEnvelope(aliceSessionForSending, AppId.SystemControl, distPayload);
@@ -408,14 +375,8 @@ public sealed class AppHostPipelineTests
         // Act: Bob receives the direct envelope
         var result = await _pipeline.ProcessInboundAsync(envelope);
 
-        // Assert: Process succeeds
+        // Assert: Process succeeds and the opaque native distribution message reaches the cipher port
         result.IsSuccess.Should().BeTrue();
-
-        // Group receiver session was successfully saved in repository for Alice on _channelId!
-        var installedSession = await _groupReceiverRepo.GetReceiverSessionAsync(_channelId, _aliceId, _aliceDeviceId);
-        installedSession.Should().NotBeNull();
-        installedSession!.ChannelId.Should().Be(_channelId);
-        installedSession.AuthorId.Should().Be(_aliceId);
-        installedSession.AuthorSigningKey!.Span.ToArray().Should().BeEquivalentTo(authorPub.Span.ToArray());
+        _groupCipher.ProcessDistributionCallCount.Should().Be(1);
     }
 }

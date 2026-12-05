@@ -16,7 +16,10 @@ public sealed class FakeAnonymousGroupRelayClient : IAnonymousGroupRelayClient
         EpochNumber BaseRevision,
         EncryptedEntriesBlob NewBlob,
         GroupChangeActionsBytes Actions,
-        EpochNumber ResultingRevision);
+        EpochNumber ResultingRevision,
+        IReadOnlyList<UuidCiphertextBytes> AdminUuidCiphertexts,
+        IReadOnlyList<UuidCiphertextBytes> ActiveUuidCiphertexts,
+        IReadOnlyList<UuidCiphertextBytes> PendingUuidCiphertexts);
 
     private readonly Dictionary<ChannelId, (EpochNumber Revision, EncryptedEntriesBlob Blob)> _groups = [];
 
@@ -78,7 +81,14 @@ public sealed class FakeAnonymousGroupRelayClient : IAnonymousGroupRelayClient
 
         var newRevision = new EpochNumber(state.Revision.Value + 1);
         _groups[request.ChannelId] = (newRevision, request.NewStateBlob);
-        CommittedChanges.Add(new CommittedChange(request.ExpectedRevision, request.NewStateBlob, request.ChangeActions, newRevision));
+        CommittedChanges.Add(new CommittedChange(
+            request.ExpectedRevision,
+            request.NewStateBlob,
+            request.ChangeActions,
+            newRevision,
+            request.AdminUuidCiphertexts,
+            request.ActiveUuidCiphertexts,
+            request.PendingUuidCiphertexts));
 
         var signedChange = SignedGroupChangeBytes.FromSpan(request.ChangeActions.Span.ToArray());
         return Task.FromResult(DomainResult<GroupChangeRelayResult>.Success(

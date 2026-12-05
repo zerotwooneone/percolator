@@ -10,7 +10,7 @@ namespace Percolator.Application.Ports;
 public interface ISessionWirePacker
 {
     ReadOnlyMemory<byte> PackDirectRatchetMessage(RatchetHeader header, ReadOnlyMemory<byte> ciphertext);
-    ReadOnlyMemory<byte> PackGroupMessage(ChannelId channelId, uint iteration, ReadOnlyMemory<byte> signature, ReadOnlyMemory<byte> ciphertext);
+    ReadOnlyMemory<byte> PackGroupMessage(ChannelId channelId, SenderKeyMessageBytes senderKeyMessage);
     ReadOnlyMemory<byte> PackHandshakeMessage(HandshakeHeader header, ReadOnlyMemory<byte> encryptedPayload);
 
     DomainResult<InboundDirectEnvelope> UnpackDirectRatchetMessage(ChannelId channelId, PublicIdentityId recipientId, PublicIdentityId senderId, DeviceId senderDeviceId, ReadOnlyMemory<byte> wireBytes, DateTimeOffset receivedAtUtc);

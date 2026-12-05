@@ -7,9 +7,9 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 namespace Percolator.Application.Ports;
 
 /// <summary>
-/// Coordinates lazy distribution of an author's GroupSenderKey to active group members via
-/// pairwise 1:1 Double Ratchet channels, and processes inbound sender key distribution messages
-/// to instantiate GroupReceiverSessions.
+/// Coordinates lazy distribution of an author's native libsignal Sender Key to active group members via
+/// pairwise 1:1 Double Ratchet channels, and processes inbound sender-key distribution messages
+/// through the native group cipher port.
 /// </summary>
 public interface IGroupKeyDistributionService
 {
@@ -25,7 +25,7 @@ public interface IGroupKeyDistributionService
         CancellationToken ct = default);
 
     /// <summary>
-    /// Deletes the local sender-key ratchet for the channel and clears distribution records,
+    /// Deletes the local native sender-key state for the channel and clears distribution records,
     /// forcing lazy rotation on the next outbound group message. Invoked after member removal.
     /// </summary>
     ValueTask<DomainResult> InvalidateSenderKeyAsync(
@@ -35,8 +35,8 @@ public interface IGroupKeyDistributionService
 
     /// <summary>
     /// Processes an inbound SKDM. Consent-gated: both the local recipient and the SKDM author
-    /// must be active members of the target group, otherwise the message is rejected and no
-    /// receiver session is persisted.
+    /// must be active members of the target group, otherwise the message is rejected and the native
+    /// distribution message is not processed.
     /// </summary>
     ValueTask<DomainResult> ProcessInboundDistributionAsync(
         InboundPayloadContext context,

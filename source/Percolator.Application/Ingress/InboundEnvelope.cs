@@ -27,9 +27,7 @@ public sealed record InboundGroupEnvelope(
     PublicIdentityId RecipientIdentityId,
     PublicIdentityId AuthorIdentityId,
     DeviceId AuthorDeviceId,
-    uint Iteration,
-    ReadOnlyMemory<byte> Ciphertext,
-    ReadOnlyMemory<byte> Signature,
+    SenderKeyMessageBytes SenderKeyMessage,
     DateTimeOffset ReceivedAtUtc)
     : InboundEnvelope(ChannelId, RecipientIdentityId, AuthorIdentityId, AuthorDeviceId, ReceivedAtUtc);
 

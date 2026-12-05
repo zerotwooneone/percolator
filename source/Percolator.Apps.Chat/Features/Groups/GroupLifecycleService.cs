@@ -9,6 +9,7 @@ using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
@@ -51,6 +52,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IPeerContactRepository _peerContactRepo;
     private readonly IGroupWireCodec _wireCodec;
+    private readonly IAuthCredentialStore _authCredentialStore;
+    private readonly IRelayAuthCredentialClient _authCredentialClient;
+    private readonly IRelayDirectory _relayDirectory;
     private readonly ILogger<GroupLifecycleService> _logger;
 
     public GroupLifecycleService(
@@ -74,6 +78,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         ILocalDeviceContext localDeviceContext,
         IPeerContactRepository peerContactRepo,
         IGroupWireCodec wireCodec,
+        IAuthCredentialStore authCredentialStore,
+        IRelayAuthCredentialClient authCredentialClient,
+        IRelayDirectory relayDirectory,
         ILogger<GroupLifecycleService> logger)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
@@ -96,6 +103,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _peerContactRepo = peerContactRepo ?? throw new ArgumentNullException(nameof(peerContactRepo));
         _wireCodec = wireCodec ?? throw new ArgumentNullException(nameof(wireCodec));
+        _authCredentialStore = authCredentialStore ?? throw new ArgumentNullException(nameof(authCredentialStore));
+        _authCredentialClient = authCredentialClient ?? throw new ArgumentNullException(nameof(authCredentialClient));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -109,7 +119,6 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         // 1. Key material generation/derivation via the ZKGroup crypto port.
         var material = _zkGroupCrypto.GenerateGroupMaterial();
-        var authMac = _zkGroupCrypto.DeriveAuthCredentialMac(material.MasterKey, command.CreatorId);
 
         var channelId = ChannelId.New();
         var genesisResult = GroupChannel.CreateGenesis(
@@ -130,7 +139,6 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             channelId,
             material.MasterKey,
             material.PublicParams,
-            authMac,
             material.BlobKey);
         if (credentialsResult.IsFailure)
         {
@@ -139,10 +147,24 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         // 2. Commit genesis roster to the relay at revision 0.
         var blob = _wireCodec.EncryptRoster(group, material.BlobKey, EpochNumber.Genesis);
-        var presentation = GenerateReadPresentation(channelId, EpochNumber.Genesis, material.MasterKey, authMac);
+        var presentationResult = await CreatePresentationAsync(
+            command.Relay, command.CreatorId, material.MasterKey, ct).ConfigureAwait(false);
+        if (presentationResult.IsFailure)
+        {
+            return DomainResult<ChannelId>.Failure(presentationResult.Error);
+        }
 
+        var roleSets = BuildRoleCiphertextSets(group, material.MasterKey);
         var createResult = await _relayClient.CreateGroupAsync(
-            new CreateGroupRelayRequest(channelId, command.Relay, material.PublicParams, presentation, blob),
+            new CreateGroupRelayRequest(
+                channelId,
+                command.Relay,
+                material.PublicParams,
+                presentationResult.Value!,
+                blob,
+                roleSets.Admin,
+                roleSets.Active,
+                roleSets.Pending),
             ct).ConfigureAwait(false);
         if (createResult.IsFailure)
         {
@@ -255,9 +277,16 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         using var masterKey = GroupMasterKey.FromSpan(invitation.GroupMasterKey);
-        var authMac = _zkGroupCrypto.DeriveAuthCredentialMac(masterKey, command.AccepterId);
         using var blobKey = _zkGroupCrypto.DeriveBlobKey(masterKey);
         var relayEndpoint = RelayEndpoint.Parse(invitation.RelayEndpoint);
+        var presentationResult = await CreatePresentationAsync(
+            relayEndpoint, command.AccepterId, masterKey, ct).ConfigureAwait(false);
+        if (presentationResult.IsFailure)
+        {
+            return DomainResult.Failure(presentationResult.Error);
+        }
+
+        var presentation = presentationResult.Value!;
 
         SignedGroupChangeBytes? signedChange = null;
         GroupChannel? committedGroup = null;
@@ -266,10 +295,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         for (var attempt = 0; attempt < MaxEpochConflictRetries; attempt++)
         {
             // Fetch current relay state with the invitee's membership presentation.
-            var epochGuess = new EpochNumber(committedSnapshot?.Revision.Value ?? invitation.Revision);
-            var readPresentation = GenerateReadPresentation(invitation.TargetGroupChannelId, epochGuess, masterKey, authMac, ZkProofClass.PendingMember);
             var fetchResult = await _relayClient.FetchGroupStateAsync(
-                invitation.TargetGroupChannelId, relayEndpoint, readPresentation, ct).ConfigureAwait(false);
+                invitation.TargetGroupChannelId, relayEndpoint, presentation, ct).ConfigureAwait(false);
             if (fetchResult.IsFailure)
             {
                 return DomainResult.Failure(fetchResult.Error);
@@ -307,16 +334,19 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             var newBlob = _wireCodec.EncryptRoster(group, blobKey, group.CurrentEpoch);
             var actions = _wireCodec.SerializeChangeActions(
                 GroupLedgerMutationKind.PromotePending, snapshot.Revision);
-            var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.PromotePending, snapshot.Revision, masterKey, authMac);
+            var roleSets = BuildRoleCiphertextSets(group, masterKey);
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
                 new ApplyGroupChangeRelayRequest(
                     invitation.TargetGroupChannelId,
                     relayEndpoint,
                     snapshot.Revision,
-                    mutationPresentation,
+                    presentation,
                     newBlob,
-                    actions),
+                    actions,
+                    roleSets.Admin,
+                    roleSets.Active,
+                    roleSets.Pending),
                 ct).ConfigureAwait(false);
 
             if (applyResult.IsFailure)
@@ -353,7 +383,6 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             invitation.TargetGroupChannelId,
             GroupMasterKey.FromSpan(invitation.GroupMasterKey),
             ZkGroupPublicParams.FromSpan(invitation.ZkGroupPublicParams),
-            authMac,
             _zkGroupCrypto.DeriveBlobKey(GroupMasterKey.FromSpan(invitation.GroupMasterKey)),
             committedGroup.CurrentEpoch);
         await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
@@ -392,17 +421,22 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         using var masterKey = GroupMasterKey.FromSpan(invitation.GroupMasterKey);
-        var authMac = _zkGroupCrypto.DeriveAuthCredentialMac(masterKey, command.DeclinerId);
         using var blobKey = _zkGroupCrypto.DeriveBlobKey(masterKey);
         var relayEndpoint = RelayEndpoint.Parse(invitation.RelayEndpoint);
+        var presentationResult = await CreatePresentationAsync(
+            relayEndpoint, command.DeclinerId, masterKey, ct).ConfigureAwait(false);
+        if (presentationResult.IsFailure)
+        {
+            return DomainResult.Failure(presentationResult.Error);
+        }
+
+        var presentation = presentationResult.Value!;
 
         var committed = false;
         for (var attempt = 0; attempt < MaxEpochConflictRetries && !committed; attempt++)
         {
-            var epochGuess = new EpochNumber(invitation.Revision);
-            var readPresentation = GenerateReadPresentation(invitation.TargetGroupChannelId, epochGuess, masterKey, authMac, ZkProofClass.PendingMember);
             var fetchResult = await _relayClient.FetchGroupStateAsync(
-                invitation.TargetGroupChannelId, relayEndpoint, readPresentation, ct).ConfigureAwait(false);
+                invitation.TargetGroupChannelId, relayEndpoint, presentation, ct).ConfigureAwait(false);
             if (fetchResult.IsFailure)
             {
                 return DomainResult.Failure(fetchResult.Error);
@@ -438,16 +472,19 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             var newBlob = _wireCodec.EncryptRoster(group, blobKey, group.CurrentEpoch);
             var actions = _wireCodec.SerializeChangeActions(
                 GroupLedgerMutationKind.DeletePending, snapshot.Revision);
-            var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.DeletePending, snapshot.Revision, masterKey, authMac);
+            var roleSets = BuildRoleCiphertextSets(group, masterKey);
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
                 new ApplyGroupChangeRelayRequest(
                     invitation.TargetGroupChannelId,
                     relayEndpoint,
                     snapshot.Revision,
-                    mutationPresentation,
+                    presentation,
                     newBlob,
-                    actions),
+                    actions,
+                    roleSets.Admin,
+                    roleSets.Active,
+                    roleSets.Pending),
                 ct).ConfigureAwait(false);
 
             if (applyResult.IsFailure)
@@ -496,7 +533,6 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
         }
 
-        var authMac = credentials.AuthCredentialMac;
         using var masterKeyCopy = GroupMasterKey.FromSpan(credentials.MasterKey.Span);
 
         GroupChannel? committedGroup = null;
@@ -518,6 +554,13 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
             }
 
+            var presentationResult = await CreatePresentationAsync(
+                group.RelayEndpoint, command.ActorId, masterKeyCopy, ct).ConfigureAwait(false);
+            if (presentationResult.IsFailure)
+            {
+                return DomainResult.Failure(presentationResult.Error);
+            }
+
             // Validate (and tentatively apply) removal through the domain aggregate —
             // includes the last-admin guard. Local persistence happens only after relay commit.
             var baseEpoch = group.CurrentEpoch;
@@ -530,16 +573,19 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             var newBlob = _wireCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch);
             var actions = _wireCodec.SerializeChangeActions(
                 GroupLedgerMutationKind.DeleteMember, baseEpoch);
-            var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.DeleteMember, baseEpoch, masterKeyCopy, authMac);
+            var roleSets = BuildRoleCiphertextSets(group, masterKeyCopy);
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
                 new ApplyGroupChangeRelayRequest(
                     command.ChannelId,
                     group.RelayEndpoint,
                     baseEpoch,
-                    mutationPresentation,
+                    presentationResult.Value!,
                     newBlob,
-                    actions),
+                    actions,
+                    roleSets.Admin,
+                    roleSets.Active,
+                    roleSets.Pending),
                 ct).ConfigureAwait(false);
 
             if (applyResult.IsFailure)
@@ -547,7 +593,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 if (applyResult.Error.Code == "EPOCH_CONFLICT" && attempt < MaxEpochConflictRetries - 1)
                 {
                     // Discard the dirty instance; reconcile the committed aggregate against relay truth.
-                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(command.ChannelId, credentials, masterKeyCopy, authMac, ct).ConfigureAwait(false);
+                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(command.ChannelId, credentials, presentationResult.Value!, ct).ConfigureAwait(false);
                     if (reconcileResult.IsFailure)
                     {
                         return reconcileResult;
@@ -589,7 +635,6 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
         }
 
-        var authMac = credentials.AuthCredentialMac;
         using var masterKeyCopy = GroupMasterKey.FromSpan(credentials.MasterKey.Span);
 
         GroupChannel? committedGroup = null;
@@ -611,6 +656,13 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
             }
 
+            var presentationResult = await CreatePresentationAsync(
+                group.RelayEndpoint, command.ActorId, masterKeyCopy, ct).ConfigureAwait(false);
+            if (presentationResult.IsFailure)
+            {
+                return DomainResult.Failure(presentationResult.Error);
+            }
+
             var baseEpoch = group.CurrentEpoch;
             var renameResult = group.RenameGroup(command.ActorId, command.NewTitle, _timeProvider);
             if (renameResult.IsFailure)
@@ -627,16 +679,19 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             var newBlob = _wireCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch);
             var actions = _wireCodec.SerializeChangeActions(
                 GroupLedgerMutationKind.ModifyTitle, baseEpoch);
-            var mutationPresentation = GenerateMutationPresentation(newBlob, GroupLedgerMutationKind.ModifyTitle, baseEpoch, masterKeyCopy, authMac);
+            var roleSets = BuildRoleCiphertextSets(group, masterKeyCopy);
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
                 new ApplyGroupChangeRelayRequest(
                     command.ChannelId,
                     group.RelayEndpoint,
                     baseEpoch,
-                    mutationPresentation,
+                    presentationResult.Value!,
                     newBlob,
-                    actions),
+                    actions,
+                    roleSets.Admin,
+                    roleSets.Active,
+                    roleSets.Pending),
                 ct).ConfigureAwait(false);
 
             if (applyResult.IsFailure)
@@ -644,7 +699,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 if (applyResult.Error.Code == "EPOCH_CONFLICT" && attempt < MaxEpochConflictRetries - 1)
                 {
                     // Discard the dirty instance; reconcile the committed aggregate against relay truth.
-                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(command.ChannelId, credentials, masterKeyCopy, authMac, ct).ConfigureAwait(false);
+                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(command.ChannelId, credentials, presentationResult.Value!, ct).ConfigureAwait(false);
                     if (reconcileResult.IsFailure)
                     {
                         return reconcileResult;
@@ -690,10 +745,15 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
         }
 
-        var authMac = credentials.AuthCredentialMac;
         using var masterKeyCopy = GroupMasterKey.FromSpan(credentials.MasterKey.Span);
+        var presentationResult = await CreatePresentationAsync(
+            group.RelayEndpoint, command.LocalMemberId, masterKeyCopy, ct).ConfigureAwait(false);
+        if (presentationResult.IsFailure)
+        {
+            return DomainResult.Failure(presentationResult.Error);
+        }
 
-        var reconcileResult = await ReconcileFromRelayAsync(group, credentials, masterKeyCopy, authMac, ct).ConfigureAwait(false);
+        var reconcileResult = await ReconcileFromRelayAsync(group, credentials, presentationResult.Value!, ct).ConfigureAwait(false);
         if (reconcileResult.IsFailure)
         {
             return reconcileResult;
@@ -766,8 +826,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private async Task<DomainResult> ReconcileCommittedStateFromRelayAsync(
         ChannelId channelId,
         GroupCredentials credentials,
-        GroupMasterKey masterKey,
-        AuthCredentialMacBytes authMac,
+        ZkPresentationBytes readPresentation,
         CancellationToken ct)
     {
         var committedGroup = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
@@ -776,7 +835,6 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
         }
 
-        var readPresentation = GenerateReadPresentation(channelId, committedGroup.CurrentEpoch, masterKey, authMac);
         var fetchResult = await _relayClient.FetchGroupStateAsync(
             channelId, committedGroup.RelayEndpoint, readPresentation, ct).ConfigureAwait(false);
         if (fetchResult.IsFailure)
@@ -816,11 +874,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private async Task<DomainResult> ReconcileFromRelayAsync(
         GroupChannel group,
         GroupCredentials credentials,
-        GroupMasterKey masterKey,
-        AuthCredentialMacBytes authMac,
+        ZkPresentationBytes readPresentation,
         CancellationToken ct)
     {
-        var readPresentation = GenerateReadPresentation(group.Id, group.CurrentEpoch, masterKey, authMac);
         var fetchResult = await _relayClient.FetchGroupStateAsync(
             group.Id, group.RelayEndpoint!, readPresentation, ct).ConfigureAwait(false);
         if (fetchResult.IsFailure)
@@ -902,29 +958,97 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             ownerId, _localDeviceContext.LocalDeviceId, remotePeerId, remoteDeviceId, relayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeService, ct);
     }
 
-    private ZkPresentationBytes GenerateReadPresentation(
-        ChannelId channelId,
-        EpochNumber epoch,
+    private async Task<DomainResult<ZkPresentationBytes>> CreatePresentationAsync(
+        RelayEndpoint endpoint,
+        PublicIdentityId ownerIdentityId,
         GroupMasterKey masterKey,
-        AuthCredentialMacBytes authMac,
-        ZkProofClass proofClass = ZkProofClass.ActiveMember)
+        CancellationToken ct)
     {
-        Span<byte> challenge = stackalloc byte[32];
-        RelayGroupLedger.ComputeReadChallenge(channelId, epoch, challenge);
-        return _proofEngine.GenerateGroupPresentation(epoch.Value, challenge, masterKey.Span, authMac.Span, proofClass);
+        var credentialResult = await AcquireAuthCredentialAsync(endpoint, ownerIdentityId, ct).ConfigureAwait(false);
+        if (credentialResult.IsFailure)
+        {
+            return DomainResult<ZkPresentationBytes>.Failure(credentialResult.Error);
+        }
+
+        var credential = credentialResult.Value!;
+        return DomainResult<ZkPresentationBytes>.Success(_proofEngine.PresentAuthCredential(
+            credential.Credential,
+            credential.ServerPublicParams,
+            masterKey));
     }
 
-    private ZkPresentationBytes GenerateMutationPresentation(
-        EncryptedEntriesBlob newBlob,
-        GroupLedgerMutationKind kind,
-        EpochNumber baseEpoch,
-        GroupMasterKey masterKey,
-        AuthCredentialMacBytes authMac)
+    private async Task<DomainResult<CachedAuthCredential>> AcquireAuthCredentialAsync(
+        RelayEndpoint endpoint,
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct)
     {
-        Span<byte> challenge = stackalloc byte[32];
-        RelayGroupLedger.ComputeMutationChallenge(newBlob, kind, challenge);
-        return _proofEngine.GenerateGroupPresentation(baseEpoch.Value, challenge, masterKey.Span, authMac.Span, kind.RequiredProofClass());
+        var relayEntries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+        var isLinked = relayEntries.Any(entry =>
+            entry.Endpoint == endpoint &&
+            entry.EnabledOwnerIdentityIds.Contains(ownerIdentityId));
+        if (!isLinked)
+        {
+            return DomainResult<CachedAuthCredential>.Failure(new DomainError(
+                "RELAY_NOT_LINKED",
+                $"Identity {ownerIdentityId} is not linked to relay endpoint {endpoint.Value}."));
+        }
+
+        var unixSeconds = _timeProvider.UtcNow.ToUnixTimeSeconds();
+        var redemptionTime = (ulong)(unixSeconds / 86400) * 86400;
+
+        var cached = await _authCredentialStore.GetAsync(endpoint, ownerIdentityId, redemptionTime, ct).ConfigureAwait(false);
+        if (cached is not null)
+        {
+            return DomainResult<CachedAuthCredential>.Success(cached);
+        }
+
+        var issuanceResult = await _authCredentialClient.IssueAuthCredentialAsync(
+            endpoint, ownerIdentityId, redemptionTime, ct).ConfigureAwait(false);
+        if (issuanceResult.IsFailure)
+        {
+            return DomainResult<CachedAuthCredential>.Failure(issuanceResult.Error);
+        }
+
+        var issuance = issuanceResult.Value!;
+        var receiveResult = _proofEngine.ReceiveAuthCredential(
+            issuance.Response,
+            ownerIdentityId,
+            redemptionTime,
+            issuance.ServerPublicParams);
+        if (receiveResult.IsFailure)
+        {
+            return DomainResult<CachedAuthCredential>.Failure(receiveResult.Error);
+        }
+
+        var credential = new CachedAuthCredential(
+            issuance.ServerPublicParams,
+            receiveResult.Value!,
+            redemptionTime);
+        await _authCredentialStore.SaveAsync(endpoint, ownerIdentityId, credential, ct).ConfigureAwait(false);
+        return DomainResult<CachedAuthCredential>.Success(credential);
     }
+
+    private RoleCiphertextSets BuildRoleCiphertextSets(GroupChannel group, GroupMasterKey masterKey)
+    {
+        return new RoleCiphertextSets(
+            group.Members
+                .Where(member => member.IsActive && member.Role == ChannelRole.Admin)
+                .Select(member => _zkGroupCrypto.EncryptAci(masterKey, member.Id))
+                .ToArray(),
+            group.Members
+                .Where(member => member.IsActive)
+                .Select(member => _zkGroupCrypto.EncryptAci(masterKey, member.Id))
+                .ToArray(),
+            group.Members
+                .Where(member => member.IsInvited)
+                .Select(member => _zkGroupCrypto.EncryptAci(masterKey, member.Id))
+                .ToArray());
+    }
+
+    private sealed record RoleCiphertextSets(
+        IReadOnlyList<UuidCiphertextBytes> Admin,
+        IReadOnlyList<UuidCiphertextBytes> Active,
+        IReadOnlyList<UuidCiphertextBytes> Pending);
 
     private static IReadOnlyList<ChannelMember> BuildMembersFromRoster(
         IReadOnlyList<RosterEntry> entries,

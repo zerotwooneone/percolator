@@ -30,6 +30,9 @@ public sealed class GroupLifecycleServiceTests
     private InMemoryUnknownGroupCache _unknownGroupCache = null!;
     private FakeDateTimeProvider _timeProvider = null!;
     private RecordingEventPublisher _eventPublisher = null!;
+    private InMemoryAuthCredentialStore _authCredentialStore = null!;
+    private FakeRelayAuthCredentialClient _authCredentialClient = null!;
+    private FakeRelayDirectory _relayDirectory = null!;
     private GroupLifecycleService _sut = null!;
 
     private PublicIdentityId _creatorId;
@@ -57,6 +60,9 @@ public sealed class GroupLifecycleServiceTests
         _unknownGroupCache = new InMemoryUnknownGroupCache();
         _timeProvider = new FakeDateTimeProvider(new DateTimeOffset(2026, 10, 10, 12, 0, 0, TimeSpan.Zero));
         _eventPublisher = new RecordingEventPublisher();
+        _authCredentialStore = new InMemoryAuthCredentialStore();
+        _authCredentialClient = new FakeRelayAuthCredentialClient();
+        _relayDirectory = new FakeRelayDirectory();
 
         _sut = new GroupLifecycleService(
             _channelRepo,
@@ -79,11 +85,16 @@ public sealed class GroupLifecycleServiceTests
             new PrimaryLocalDeviceContext(),
             new InMemoryPeerContactRepository(),
             _wireCodec,
+            _authCredentialStore,
+            _authCredentialClient,
+            _relayDirectory,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupLifecycleService>.Instance);
 
         _creatorId = PublicIdentityId.New();
         _inviteeId = PublicIdentityId.New();
         _relayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com");
+        _relayDirectory.SeedLink(_relayEndpoint, _creatorId);
+        _relayDirectory.SeedLink(_relayEndpoint, _inviteeId);
     }
 
     private void AssertLastCommittedMutationKind(GroupLedgerMutationKind expected)
@@ -137,6 +148,66 @@ public sealed class GroupLifecycleServiceTests
 
         // Zero SKDMs are distributed at creation — distribution is lazy per first message.
         _keyDistribution.EnsureCallCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task CreateGroupAsync_AcquiresCredentialAtUtcMidnight_AndSubmitsEncryptedRoleSets()
+    {
+        var result = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+
+        var expectedRedemption = (ulong)new DateTimeOffset(2026, 10, 10, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+        _authCredentialClient.LastRedemptionTimeEpochSeconds.Should().Be(expectedRedemption);
+        _authCredentialClient.IssueCallCount.Should().Be(1);
+        _authCredentialStore.SaveCount.Should().Be(1);
+        _proofEngine.ReceiveCount.Should().Be(1);
+        _proofEngine.PresentCount.Should().Be(1);
+
+        var request = _relayClient.CreateRequests.Should().ContainSingle().Subject;
+        request.AuthPresentation.Length.Should().Be(96);
+        request.AdminUuidCiphertexts.Should().HaveCount(1);
+        request.ActiveUuidCiphertexts.Should().HaveCount(1);
+        request.PendingUuidCiphertexts.Should().HaveCount(1);
+        request.AdminUuidCiphertexts.Concat(request.ActiveUuidCiphertexts).Concat(request.PendingUuidCiphertexts)
+            .Should().OnlyContain(ciphertext => ciphertext.Length == 65);
+
+        var material = _zkCrypto.GenerateGroupMaterial();
+        _zkCrypto.DecryptAci(material.MasterKey, request.AdminUuidCiphertexts[0]).Value.Should().Be(_creatorId);
+        _zkCrypto.DecryptAci(material.MasterKey, request.ActiveUuidCiphertexts[0]).Value.Should().Be(_creatorId);
+        _zkCrypto.DecryptAci(material.MasterKey, request.PendingUuidCiphertexts[0]).Value.Should().Be(_inviteeId);
+    }
+
+    [Test]
+    public async Task CreateGroupAsync_SecondGroupSameRelayAndUtcDay_ReusesCachedCredential()
+    {
+        (await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "First", _relayEndpoint, Array.Empty<PublicIdentityId>()))).IsSuccess.Should().BeTrue();
+        (await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Second", _relayEndpoint, Array.Empty<PublicIdentityId>()))).IsSuccess.Should().BeTrue();
+
+        _authCredentialClient.IssueCallCount.Should().Be(1, "the second presentation must use the cached same-day credential");
+        _authCredentialStore.SaveCount.Should().Be(1);
+        _authCredentialStore.GetCount.Should().Be(2);
+        _proofEngine.ReceiveCount.Should().Be(1);
+        _proofEngine.PresentCount.Should().Be(2);
+    }
+
+    [Test]
+    public async Task CreateGroupAsync_CreatorRelayNotLinked_FailsBeforeCredentialOrRelayUse()
+    {
+        _relayDirectory.RemoveLink(_relayEndpoint, _creatorId);
+
+        var result = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("RELAY_NOT_LINKED");
+        _relayClient.CreateRequests.Should().BeEmpty();
+        _authCredentialClient.IssueCallCount.Should().Be(0);
+        _authCredentialStore.GetCount.Should().Be(0);
+        _credentialsRepo.All.Should().BeEmpty();
     }
 
     [Test]
@@ -211,6 +282,25 @@ public sealed class GroupLifecycleServiceTests
     }
 
     [Test]
+    public async Task EvictGroupMemberAsync_SubmitsPostEvictionEncryptedRoleSets()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+
+        var evictResult = await _sut.EvictGroupMemberAsync(
+            new EvictGroupMemberCommand(channelId, _creatorId, _inviteeId));
+
+        evictResult.IsSuccess.Should().BeTrue(evictResult.Error.Description);
+        var committed = _relayClient.CommittedChanges.Last();
+        committed.AdminUuidCiphertexts.Should().HaveCount(1);
+        committed.ActiveUuidCiphertexts.Should().HaveCount(1);
+        committed.PendingUuidCiphertexts.Should().BeEmpty();
+
+        var material = _zkCrypto.GenerateGroupMaterial();
+        _zkCrypto.DecryptAci(material.MasterKey, committed.AdminUuidCiphertexts[0]).Value.Should().Be(_creatorId);
+        _zkCrypto.DecryptAci(material.MasterKey, committed.ActiveUuidCiphertexts[0]).Value.Should().Be(_creatorId);
+    }
+
+    [Test]
     public async Task EvictGroupMemberAsync_RelayFailure_LeavesMembershipUnchanged()
     {
         var channelId = await CreateGroupWithAcceptedMemberAsync();
@@ -228,7 +318,7 @@ public sealed class GroupLifecycleServiceTests
     public async Task EvictGroupMemberAsync_LastAdminGuard_BlocksEvictionBeforeRelayCall()
     {
         var createResult = await _sut.CreateGroupAsync(
-            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, null));
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
         var channelId = createResult.Value!;
 
         var applyCallsBefore = _relayClient.ApplyCallCount;
@@ -300,6 +390,41 @@ public sealed class GroupLifecycleServiceTests
         var group = await _channelRepo.GetGroupByIdAsync(channelId);
         group.Should().NotBeNull();
         group!.ActiveMembers.Select(m => m.Id).Should().Contain(_inviteeId);
+    }
+
+    [Test]
+    public async Task AcceptGroupInvitationAsync_InviteeRelayNotLinked_FailsBeforeRelayReadOrMutation()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+        createResult.IsSuccess.Should().BeTrue();
+        var channelId = createResult.Value!;
+
+        var material = _zkCrypto.GenerateGroupMaterial();
+        var invitationId = InvitationId.New();
+        var invitation = new PendingGroupInvitation(
+            invitationId,
+            channelId,
+            "Team Alpha",
+            _creatorId,
+            _relayEndpoint.Value,
+            (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 3600_000,
+            groupMasterKey: material.MasterKey.Span.ToArray(),
+            zkGroupPublicParams: material.PublicParams.Span.ToArray(),
+            revision: 0);
+        await _invitationRepo.AddAsync(invitation);
+
+        _relayDirectory.RemoveLink(_relayEndpoint, _inviteeId);
+
+        var acceptResult = await _sut.AcceptGroupInvitationAsync(
+            new AcceptGroupInvitationCommand(invitationId, _inviteeId));
+
+        acceptResult.IsFailure.Should().BeTrue();
+        acceptResult.Error!.Code.Should().Be("RELAY_NOT_LINKED");
+        _relayClient.FetchCallCount.Should().Be(0, "linkage must be enforced before reading relay state");
+        _relayClient.ApplyCallCount.Should().Be(0, "linkage must be enforced before mutating relay state");
+        var unchanged = await _invitationRepo.GetByIdAsync(invitationId);
+        unchanged!.Status.Should().Be(GroupInvitationStatus.Pending);
     }
 
     [Test]

@@ -10,7 +10,10 @@ public sealed record CreateGroupRelayRequest(
     RelayEndpoint RelayEndpoint,
     ZkGroupPublicParams PublicParams,
     ZkPresentationBytes AuthPresentation,
-    EncryptedEntriesBlob InitialStateBlob);
+    EncryptedEntriesBlob InitialStateBlob,
+    IReadOnlyList<UuidCiphertextBytes> AdminUuidCiphertexts,
+    IReadOnlyList<UuidCiphertextBytes> ActiveUuidCiphertexts,
+    IReadOnlyList<UuidCiphertextBytes> PendingUuidCiphertexts);
 
 public sealed record ApplyGroupChangeRelayRequest(
     ChannelId ChannelId,
@@ -18,7 +21,10 @@ public sealed record ApplyGroupChangeRelayRequest(
     EpochNumber ExpectedRevision,
     ZkPresentationBytes AuthPresentation,
     EncryptedEntriesBlob NewStateBlob,
-    GroupChangeActionsBytes ChangeActions);
+    GroupChangeActionsBytes ChangeActions,
+    IReadOnlyList<UuidCiphertextBytes> AdminUuidCiphertexts,
+    IReadOnlyList<UuidCiphertextBytes> ActiveUuidCiphertexts,
+    IReadOnlyList<UuidCiphertextBytes> PendingUuidCiphertexts);
 
 public sealed record GroupChangeRelayResult(
     EpochNumber NewRevision,

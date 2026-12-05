@@ -3,6 +3,8 @@ using Percolator.Application.Ingress;
 using Percolator.Application.Ports;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Delivery.Model;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -48,30 +50,63 @@ public sealed class FakeZkGroupCryptoOperations : IZkGroupCryptoOperations
         return BlobKey.FromSpan(bytes);
     }
 
-    public AuthCredentialMacBytes DeriveAuthCredentialMac(GroupMasterKey masterKey, PublicIdentityId memberIdentityId)
+    public UuidCiphertextBytes EncryptAci(GroupMasterKey masterKey, PublicIdentityId aci)
     {
-        var bytes = new byte[32];
-        masterKey.Span.CopyTo(bytes.AsSpan(0, 32));
-        bytes[0] ^= memberIdentityId.Value.ToByteArray()[0];
-        return AuthCredentialMacBytes.FromSpan(bytes);
+        var bytes = new byte[65];
+        bytes[0] = 0x01;
+        aci.TryWriteBytes(bytes.AsSpan(1, 16));
+        masterKey.Span.Slice(0, 16).CopyTo(bytes.AsSpan(17, 16));
+        return UuidCiphertextBytes.FromSpan(bytes);
+    }
+
+    public DomainResult<PublicIdentityId> DecryptAci(GroupMasterKey masterKey, UuidCiphertextBytes ciphertext)
+    {
+        if (ciphertext.Length != 65 || ciphertext.Span[0] != 0x01)
+        {
+            return DomainResult<PublicIdentityId>.Failure(new DomainError(
+                "UUID_CIPHERTEXT_INVALID", "The fake UUID ciphertext is malformed."));
+        }
+
+        return DomainResult<PublicIdentityId>.Success(
+            PublicIdentityId.FromBytes(ciphertext.Span.Slice(1, 16).ToArray()));
     }
 }
 
 public sealed class FakeZkProofEngine : IZkProofEngine
 {
-    public ZkProofClass? LastProofClass { get; private set; }
+    public int ReceiveCount { get; private set; }
+    public int PresentCount { get; private set; }
+    public DomainError? ReceiveErrorToReturn { get; set; }
 
-    public ZkPresentationBytes GenerateGroupPresentation(
-        uint epoch,
-        ReadOnlySpan<byte> transcriptChallenge,
-        ReadOnlySpan<byte> groupMasterSecret32,
-        ReadOnlySpan<byte> authCredentialMac,
-        ZkProofClass proofClass)
+    public DomainResult<AuthCredentialBytes> ReceiveAuthCredential(
+        AuthCredentialResponseBytes response,
+        PublicIdentityId aci,
+        ulong redemptionTimeEpochSeconds,
+        ServerPublicParamsBytes serverPublicParams)
     {
-        LastProofClass = proofClass;
+        ReceiveCount++;
+        if (ReceiveErrorToReturn.HasValue)
+        {
+            return DomainResult<AuthCredentialBytes>.Failure(ReceiveErrorToReturn.Value);
+        }
+
         var bytes = new byte[64];
-        transcriptChallenge.CopyTo(bytes.AsSpan(0, 32));
-        bytes[63] = (byte)proofClass;
+        response.Span[..Math.Min(response.Length, 32)].CopyTo(bytes);
+        aci.Value.ToByteArray().CopyTo(bytes.AsSpan(32, 16));
+        BitConverter.TryWriteBytes(bytes.AsSpan(48, 8), redemptionTimeEpochSeconds);
+        return DomainResult<AuthCredentialBytes>.Success(AuthCredentialBytes.FromSpan(bytes));
+    }
+
+    public ZkPresentationBytes PresentAuthCredential(
+        AuthCredentialBytes credential,
+        ServerPublicParamsBytes serverPublicParams,
+        GroupMasterKey groupMasterKey)
+    {
+        PresentCount++;
+        var bytes = new byte[96];
+        credential.Span[..Math.Min(credential.Length, 32)].CopyTo(bytes);
+        serverPublicParams.Span[..Math.Min(serverPublicParams.Length, 32)].CopyTo(bytes.AsSpan(32));
+        groupMasterKey.Span.CopyTo(bytes.AsSpan(64, 32));
         return ZkPresentationBytes.FromSpan(bytes);
     }
 }
@@ -173,6 +208,169 @@ public sealed class FakeGroupWireCodec : IGroupWireCodec
     // so signed-change deserialization is identical to plain actions deserialization.
     public DomainResult<GroupChangeActionsDocument> DeserializeSignedChangeActions(SignedGroupChangeBytes signedChange)
         => DeserializeChangeActions(GroupChangeActionsBytes.FromSpan(signedChange.Span));
+}
+
+public sealed class InMemoryAuthCredentialStore : IAuthCredentialStore
+{
+    private readonly Dictionary<(RelayEndpoint, PublicIdentityId, ulong), CachedAuthCredential> _credentials = [];
+
+    public int GetCount { get; private set; }
+    public int SaveCount { get; private set; }
+
+    public Task<CachedAuthCredential?> GetAsync(
+        RelayEndpoint endpoint,
+        PublicIdentityId ownerIdentityId,
+        ulong redemptionTimeEpochSeconds,
+        CancellationToken ct = default)
+    {
+        GetCount++;
+        _credentials.TryGetValue((endpoint, ownerIdentityId, redemptionTimeEpochSeconds), out var credential);
+        return Task.FromResult(credential);
+    }
+
+    public Task SaveAsync(
+        RelayEndpoint endpoint,
+        PublicIdentityId ownerIdentityId,
+        CachedAuthCredential credential,
+        CancellationToken ct = default)
+    {
+        SaveCount++;
+        _credentials[(endpoint, ownerIdentityId, credential.RedemptionTimeEpochSeconds)] = credential;
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class FakeRelayAuthCredentialClient : IRelayAuthCredentialClient
+{
+    public int IssueCallCount { get; private set; }
+    public ulong? LastRedemptionTimeEpochSeconds { get; private set; }
+    public DomainError? ErrorToReturn { get; set; }
+
+    public Task<DomainResult<AuthCredentialIssuanceResult>> IssueAuthCredentialAsync(
+        RelayEndpoint endpoint,
+        PublicIdentityId ownerIdentityId,
+        ulong redemptionTimeEpochSeconds,
+        CancellationToken ct = default)
+    {
+        IssueCallCount++;
+        LastRedemptionTimeEpochSeconds = redemptionTimeEpochSeconds;
+        if (ErrorToReturn.HasValue)
+        {
+            return Task.FromResult(DomainResult<AuthCredentialIssuanceResult>.Failure(ErrorToReturn.Value));
+        }
+
+        var serverParams = new byte[64];
+        serverParams[0] = 0x51;
+        var response = new byte[64];
+        response[0] = 0x52;
+        ownerIdentityId.Value.ToByteArray().CopyTo(response.AsSpan(1, 16));
+        BitConverter.TryWriteBytes(response.AsSpan(17, 8), redemptionTimeEpochSeconds);
+
+        return Task.FromResult(DomainResult<AuthCredentialIssuanceResult>.Success(
+            new AuthCredentialIssuanceResult(
+                ServerPublicParamsBytes.FromSpan(serverParams),
+                AuthCredentialResponseBytes.FromSpan(response))));
+    }
+}
+
+public sealed class FakeRelayDirectory : IRelayDirectory
+{
+    private readonly Dictionary<RelayEndpoint, PublicIdentityId> _relayIdentities = [];
+    private readonly Dictionary<RelayEndpoint, List<PublicIdentityId>> _links = [];
+
+    public void SeedLink(RelayEndpoint endpoint, PublicIdentityId ownerIdentityId)
+    {
+        if (!_relayIdentities.ContainsKey(endpoint))
+        {
+            _relayIdentities[endpoint] = PublicIdentityId.New();
+        }
+
+        if (!_links.TryGetValue(endpoint, out var owners))
+        {
+            owners = [];
+            _links[endpoint] = owners;
+        }
+
+        if (!owners.Contains(ownerIdentityId))
+        {
+            owners.Add(ownerIdentityId);
+        }
+    }
+
+    public void RemoveLink(RelayEndpoint endpoint, PublicIdentityId ownerIdentityId)
+    {
+        if (_links.TryGetValue(endpoint, out var owners))
+        {
+            owners.Remove(ownerIdentityId);
+        }
+    }
+
+    public Task<IReadOnlyList<RelayDirectoryEntry>> ListAsync(CancellationToken ct = default)
+    {
+        var entries = _links
+            .Select(pair => new RelayDirectoryEntry(
+                _relayIdentities[pair.Key],
+                pair.Key.Value,
+                pair.Key,
+                IsLocalRelayHost: false,
+                pair.Value.ToList(),
+                pair.Value.ToList()))
+            .ToList();
+        return Task.FromResult<IReadOnlyList<RelayDirectoryEntry>>(entries);
+    }
+
+    public Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(
+        PublicIdentityId relayIdentityId,
+        string displayName,
+        RelayEndpoint endpoint,
+        IEnumerable<PublicIdentityId> initialLinkedOwnerIds,
+        CancellationToken ct = default)
+        => throw new NotSupportedException();
+
+    public Task<DomainResult<RelayDirectoryEntry>> RegisterRemoteRelayAsync(
+        PublicIdentityId relayIdentityId,
+        RelayEndpoint endpoint,
+        CertificatePin? pinnedCertificate = null,
+        CancellationToken ct = default)
+        => throw new NotSupportedException();
+
+    public Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId ownerIdentityId,
+        BlindedRoutingToken? routingToken = null,
+        DeliveryToken? drainToken = null,
+        CancellationToken ct = default)
+        => throw new NotSupportedException();
+
+    public Task<DomainResult> UnlinkIdentityAsync(
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct = default)
+        => throw new NotSupportedException();
+
+    public Task<DomainResult> SetMailboxBindingStatusAsync(
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId ownerIdentityId,
+        RelayLinkStatus status,
+        CancellationToken ct = default)
+        => throw new NotSupportedException();
+
+    public Task<DomainResult<MailboxTokenTriad>> GetMailboxTokensAsync(
+        PublicIdentityId ownerIdentityId,
+        PublicIdentityId relayIdentityId,
+        CancellationToken ct = default)
+        => throw new NotSupportedException();
+
+    public Task<DomainResult> EnsureMailboxProvisionedAsync(
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct = default)
+        => throw new NotSupportedException();
+
+    public Task<DomainResult> ProvisionLinkedMailboxesAsync(
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct = default)
+        => throw new NotSupportedException();
 }
 
 public sealed class InMemoryGroupCredentialsRepository : IGroupCredentialsRepository
