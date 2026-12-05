@@ -77,7 +77,8 @@ flowchart TD
     C2["CRYPTO-002: Real libsignal Group V2 & Sender Keys — Application & Apps.Chat"]
     C2A["CRYPTO-002A: Application & Apps.Chat Crypto Self-Audit Gate"]
     C3["CRYPTO-003: Real libsignal Signal.Interop Wiring — Infrastructure"]
-    C3A["CRYPTO-003A: Infrastructure Real-Crypto Self-Audit Gate"]
+    C3A["CRYPTO-003A: Replace Hand-Rolled BigInteger X25519 in SignalCryptoEngine"]
+    C3B["CRYPTO-003B: Infrastructure Real-Crypto Self-Audit Gate"]
     C4["CRYPTO-004: Simulator Host Wiring for Real Signal.Interop Crypto"]
     C4A["CRYPTO-004A: Real-Crypto End-to-End Verification Gate"]
     S12["SIM-012: Simulator Facade, ReadModels & Core Cleanup"]
@@ -85,7 +86,7 @@ flowchart TD
     S14["SIM-014: Swarm File Transfer Wiring (08) & Full-Solution Gate"]
     S14A["SIM-014A: Final End-to-End Fidelity, Zero-Peeking & Hygiene Gate"]
 
-    C1 --> C1A --> C2 --> C2A --> C3 --> C3A --> C4 --> C4A --> S12 --> S13 --> S14 --> S14A
+    C1 --> C1A --> C2 --> C2A --> C3 --> C3A --> C3B --> C4 --> C4A --> S12 --> S13 --> S14 --> S14A
 ```
 
 ---
@@ -285,12 +286,31 @@ flowchart TD
 
 ---
 
-### Ticket `CRYPTO-003A` - Infrastructure Real-Crypto Self-Audit Gate
+### Ticket `CRYPTO-003A` - Replace Hand-Rolled `BigInteger` X25519 in `SignalCryptoEngine`
 
-- **Scope**: Mandatory AI self-audit before `CRYPTO-004`.
-- **Dependencies**: `CRYPTO-003`.
+- **Scope**: Delete the non-constant-time `BigInteger` Montgomery ladder (`Curve25519Core`) from `Percolator.Infrastructure/Security/SignalCryptoEngine.cs` and delegate `GenerateEphemeralKeyPair` and `ComputeDiffieHellman` to `Signal.Interop`'s native constant-time `SignalCrypto.GenerateX25519KeyPair` and `SignalCrypto.X25519CalculateAgreement`.
+- **Dependencies**: `CRYPTO-003` (and updated vendored `source/vendor/Signal.Interop` with X25519 exports — already copied).
+- **Allowed Projects to Modify / Compile Scope**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests` **ONLY**. Do **NOT** modify `Percolator.Domain*`, `Percolator.Application*`, `Percolator.Apps.*`, `Percolator.Simulator*`, or `Percolator.Desktop*`.
+
+#### 1. Concrete Changes
+1. **`Percolator.Infrastructure/Security/SignalCryptoEngine.cs`**:
+   - Delete `internal static class Curve25519Core` and `using System.Numerics;`.
+   - In `GenerateEphemeralKeyPair()`: call `SignalCrypto.GenerateX25519KeyPair(privBytes, pubBytes)` (zeroizing `privBytes` after `EphemeralPrivateKey.FromSpan`).
+   - In `ComputeDiffieHellman(privateKey, publicKey)`: call `SignalCrypto.X25519CalculateAgreement(privateKey, publicKey, secret)` (zeroizing `secret` after `SharedSecret.FromSpan`).
+2. **Verify**: Run `dotnet test source/Percolator.Infrastructure.Tests/Percolator.Infrastructure.Tests.csproj` and `dotnet test source/Percolator.Domain.IntegrationTests/Percolator.Domain.IntegrationTests.csproj` — 100% pass.
+
+#### 2. Acceptance Criteria
+- [ ] `Curve25519Core` and `BigInteger` are completely deleted from `SignalCryptoEngine.cs`.
+- [ ] `Percolator.Infrastructure.Tests` and `Percolator.Domain.IntegrationTests` pass 100%.
+
+---
+
+### Ticket `CRYPTO-003B` - Infrastructure Real-Crypto Self-Audit Gate
+
+- **Scope**: Mandatory AI self-audit covering both `CRYPTO-003` and `CRYPTO-003A` before starting `CRYPTO-004`.
+- **Dependencies**: `CRYPTO-003A`.
 - **Self-Audit Checklist**:
-  1. `git grep -n "PresentationMagic\|ZKP\\\\x02\|AuthCredentialMacInfo\|DeriveAuthCredentialMac" -- source/Percolator.Infrastructure/` returns **0 matches**.
+  1. `git grep -n "PresentationMagic\|ZKP\\\\x02\|AuthCredentialMacInfo\|DeriveAuthCredentialMac\|Curve25519Core\|BigInteger" -- source/Percolator.Infrastructure/Security/` returns **0 matches**.
   2. Confirm `SignalInteropGroupCipher` pins `GCHandle` delegates and frees them in `Dispose()` (no GC access violations).
   3. Confirm zero edits to `Percolator.Simulator*` or `Percolator.Desktop*`, and `git status` has zero 0-byte or stray files.
 
@@ -299,7 +319,7 @@ flowchart TD
 ### Ticket `CRYPTO-004` - Simulator Host Wiring for Real `Signal.Interop` Crypto
 
 - **Scope**: Wire the real `Signal.Interop` Relay and Persona crypto services into `SimulatedRelayHost` and `SimulatedPersonaHost`, and verify Scenario `06-group-chat-and-epochs.json` passes end-to-end over real localhost TLS 1.3 gRPC.
-- **Dependencies**: `CRYPTO-003A`.
+- **Dependencies**: `CRYPTO-003B`.
 - **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**.
 
 #### 1. Concrete Changes
