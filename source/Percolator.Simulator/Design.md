@@ -80,6 +80,8 @@ flowchart TD
     C3["CRYPTO-003: Real libsignal Signal.Interop Wiring — Infrastructure"]
     C3A["CRYPTO-003A: Replace Hand-Rolled BigInteger X25519 in SignalCryptoEngine"]
     C3B["CRYPTO-003B: Infrastructure Real-Crypto Self-Audit Gate"]
+    I1["INFRA-001: Standardize All 19 SQLite Repos to IDbContextFactory (repository.spec.md)"]
+    I1A["INFRA-001A: Repository Spec & Deadlock Self-Audit Gate"]
     C4["CRYPTO-004: Simulator Host Wiring for Real Signal.Interop Crypto"]
     C4A["CRYPTO-004A: Real-Crypto End-to-End Verification Gate"]
     S12["SIM-012: Simulator Facade, ReadModels & Core Cleanup"]
@@ -87,7 +89,7 @@ flowchart TD
     S14["SIM-014: Swarm File Transfer Wiring (08) & Full-Solution Gate"]
     S14A["SIM-014A: Final End-to-End Fidelity, Zero-Peeking & Hygiene Gate"]
 
-    C1 --> C1A --> C2 --> C2A --> C3 --> C3A --> C3B --> C4 --> C4A --> S12 --> S13 --> S14 --> S14A
+    C1 --> C1A --> C2 --> C2A --> C3 --> C3A --> C3B --> I1 --> I1A --> C4 --> C4A --> S12 --> S13 --> S14 --> S14A
 ```
 
 ---
@@ -325,10 +327,78 @@ flowchart TD
 
 ---
 
+### Ticket `INFRA-001` - Standardize All 19 SQLite Repositories to `IDbContextFactory` (`repository.spec.md`)
+
+- **Scope**: Eliminate SQLite deadlocks and captive/concurrent `DbContext` access across `Percolator.Infrastructure` by migrating all 19 remaining `PercolatorDbContext`-injecting repositories/query services (including the 2 dual-constructor relay repos) to `IDbContextFactory<PercolatorDbContext>` per `Percolator.Infrastructure/spec/repository.spec.md` (`[REPO-001]`, `[REPO-003]`, `[REPO-009]`), registering them as `Singleton` in DI, and verifying WAL + `busy_timeout`.
+- **Dependencies**: `CRYPTO-003B`.
+- **Allowed Projects to Modify / Compile Scope**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests` **ONLY**. Do **NOT** modify `Percolator.Domain*`, `Percolator.Application*`, `Percolator.Apps.*`, `Percolator.Simulator*`, `Percolator.ApplicationIntegrationTests`, or `Percolator.Desktop*`.
+
+#### 1. All 19 Repositories / Query Services to Migrate (`Percolator.Infrastructure/Persistence/Repositories/`)
+Replace `PercolatorDbContext _dbContext` / `PercolatorDbContext? _dbContext` (and remove `[ActivatorUtilitiesConstructor]` raw-context constructors) with `IDbContextFactory<PercolatorDbContext> _dbContextFactory`, open `await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);` per method, use `.AsNoTracking()` on read queries, and add the `repository.spec.md` governance header:
+1. `SqlChatMessageRepository.cs`
+2. `SqlGroupInvitationQueryService.cs`
+3. `SqlGroupInvitationRepository.cs`
+4. `SqlOutboxQueryService.cs`
+5. `SqlPeerIntroductionConsentRepository.cs`
+6. `SqlUnknownGroupMessageCacheRepository.cs`
+7. `SqliteAuthCredentialStore.cs`
+8. `SqliteChannelRepository.cs`
+9. `SqliteGroupCredentialsRepository.cs`
+10. `SqliteOutboxRepository.cs`
+11. `SqlitePeerContactRepository.cs`
+12. `SqlitePeerMailboxRoutingRepository.cs`
+13. `SqlitePeerProfileRepository.cs`
+14. `SqlitePendingHandshakeRepository.cs`
+15. `SqlitePendingIngressStore.cs`
+16. `SqliteRatchetSessionRepository.cs`
+17. `SqliteSenderKeyDistributionRepository.cs`
+18. `SqliteRelayProfileRepository.cs` (remove raw `PercolatorDbContext?` constructor/field)
+19. `SqliteRelayLedgerRepository.cs` (remove raw `PercolatorDbContext?` constructor/field)
+
+#### 2. DI Registration & SQLite Concurrency (`Percolator.Infrastructure/`)
+- **`InfrastructureServiceCollectionExtensions.cs`**: Change all 19 registrations from `AddScoped` to **`AddSingleton`** (per `[REPO-001]`).
+- **SQLite Concurrency**: Verify SQLite connection setup configures `PRAGMA journal_mode=WAL;` and `PRAGMA busy_timeout=5000;` so concurrent short-lived writers wait cleanly instead of failing with `SQLITE_BUSY`.
+
+#### 3. Unit Tests to Update (`Percolator.Infrastructure.Tests/` — 17 Files)
+Update constructor calls in these 17 test files to pass `IDbContextFactory<PercolatorDbContext>` instead of a raw `PercolatorDbContext` (do **not** add new boilerplate tests):
+1. `Persistence/Contacts/SqlPeerContactQueryServiceTests.cs`
+2. `Persistence/Contacts/SqliteChannelRepositoryTests.cs`
+3. `Persistence/Contacts/SqlitePeerContactRepositoryTests.cs`
+4. `Persistence/Outbox/SqlOutboxQueryServiceTests.cs`
+5. `Persistence/Outbox/SqliteOutboxRepositoryTests.cs`
+6. `Persistence/Relay/SqlitePeerMailboxRoutingRepositoryTests.cs`
+7. `Persistence/Relay/SqliteRelayLedgerRepositoryTests.cs`
+8. `Persistence/Relay/SqliteRelayProfileRepositoryTests.cs`
+9. `Persistence/Repositories/SqlitePeerIntroductionConsentRepositoryTests.cs`
+10. `Persistence/SqlitePendingIngressStoreTests.cs`
+11. `Persistence/Vault/SqliteGroupCredentialsRepositoryTests.cs`
+12. `Persistence/Vault/SqliteRatchetSessionRepositoryTests.cs`
+13. `Plugins/Chat/DisappearingMessageEvictionWorkerTests.cs`
+14. `Plugins/Chat/SqlChatMessageQueryServiceTests.cs`
+15. `Plugins/Chat/SqlChatMessageRepositoryTests.cs`
+16. `Plugins/Chat/SqlConversationListQueryServiceTests.cs`
+17. `Plugins/Chat/SqlUnknownGroupMessageCacheRepositoryTests.cs`
+
+#### 4. Acceptance Criteria
+- [ ] `Percolator.Infrastructure` and `Percolator.Infrastructure.Tests` compile and pass 100%.
+
+---
+
+### Ticket `INFRA-001A` - Repository Spec & Deadlock Self-Audit Gate
+
+- **Scope**: Mandatory AI self-audit before `CRYPTO-004`.
+- **Dependencies**: `INFRA-001`.
+- **Self-Audit Checklist**:
+  1. `git grep -n "private readonly PercolatorDbContext" -- source/Percolator.Infrastructure/Persistence/Repositories/` returns **0 matches** (catches both nullable and non-nullable fields).
+  2. Confirm all 19 migrated repositories are registered as `AddSingleton` in `InfrastructureServiceCollectionExtensions.cs`.
+  3. Confirm zero edits outside `Percolator.Infrastructure*` and `git status` has zero 0-byte or stray files.
+
+---
+
 ### Ticket `CRYPTO-004` - Simulator Host Wiring for Real `Signal.Interop` Crypto
 
 - **Scope**: Wire the real `Signal.Interop` Relay and Persona crypto services into `SimulatedRelayHost` and `SimulatedPersonaHost`, and verify Scenario `06-group-chat-and-epochs.json` passes end-to-end over real localhost TLS 1.3 gRPC.
-- **Dependencies**: `CRYPTO-003B`.
+- **Dependencies**: `INFRA-001A`.
 - **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**.
 
 #### 1. Concrete Changes
