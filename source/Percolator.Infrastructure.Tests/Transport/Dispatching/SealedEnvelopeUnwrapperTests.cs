@@ -1,3 +1,5 @@
+using Signal.Interop;
+
 namespace Percolator.Infrastructure.Tests.Transport.Dispatching;
 
 using System;
@@ -84,10 +86,9 @@ public sealed class SealedEnvelopeUnwrapperTests
     private static KeyPair GenerateKeyPair()
     {
         Span<byte> privBytes = stackalloc byte[32];
-        RandomNumberGenerator.Fill(privBytes);
-        var priv = EphemeralPrivateKey.FromSpan(privBytes);
         Span<byte> pubBytes = stackalloc byte[32];
-        SignalCryptoEngine.Curve25519Core.X25519BasePoint(pubBytes, priv.Span);
+        SignalCrypto.GenerateX25519KeyPair(privBytes, pubBytes);
+        var priv = EphemeralPrivateKey.FromSpan(privBytes);
         var pub = IdentityKey.FromSpan(pubBytes);
         return new KeyPair(priv, pub);
     }

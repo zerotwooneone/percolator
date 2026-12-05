@@ -1,7 +1,6 @@
 namespace Percolator.Infrastructure.Security;
 
 using System;
-using System.Numerics;
 using System.Security.Cryptography;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
@@ -59,13 +58,13 @@ public sealed class SignalCryptoEngine : ICryptoEngine
 
     public SharedSecret ComputeDiffieHellman(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> publicKey)
     {
-        if (privateKey.Length != 32 || publicKey.Length != 32)
+        if (privateKey.Length != SignalCrypto.X25519KeyLength || publicKey.Length != SignalCrypto.X25519KeyLength)
         {
             throw new ArgumentException("Keys must be 32 bytes for X25519 Diffie-Hellman.");
         }
 
-        Span<byte> secret = stackalloc byte[32];
-        Curve25519Core.X25519(secret, privateKey, publicKey);
+        Span<byte> secret = stackalloc byte[SignalCrypto.X25519KeyLength];
+        SignalCrypto.X25519CalculateAgreement(privateKey, publicKey, secret);
         var result = SharedSecret.FromSpan(secret);
         CryptographicOperations.ZeroMemory(secret);
         return result;
@@ -73,11 +72,10 @@ public sealed class SignalCryptoEngine : ICryptoEngine
 
     public (EphemeralPrivateKey PrivateKey, DhPublicKey PublicKey) GenerateEphemeralKeyPair()
     {
-        Span<byte> privBytes = stackalloc byte[32];
-        Span<byte> pubBytes = stackalloc byte[32];
-        RandomNumberGenerator.Fill(privBytes);
+        Span<byte> privBytes = stackalloc byte[SignalCrypto.X25519KeyLength];
+        Span<byte> pubBytes = stackalloc byte[SignalCrypto.X25519KeyLength];
 
-        Curve25519Core.X25519BasePoint(pubBytes, privBytes);
+        SignalCrypto.GenerateX25519KeyPair(privBytes, pubBytes);
 
         var priv = EphemeralPrivateKey.FromSpan(privBytes);
         var pub = DhPublicKey.FromSpan(pubBytes);
@@ -180,101 +178,5 @@ public sealed class SignalCryptoEngine : ICryptoEngine
         byte[] output = new byte[outputLength];
         HKDF.DeriveKey(HashAlgorithmName.SHA256, ikm, output, salt, info);
         return output;
-    }
-
-    internal static class Curve25519Core
-    {
-        private static readonly BigInteger P = BigInteger.Pow(2, 255) - 19;
-        private static readonly BigInteger A24 = 121665;
-
-        private static BigInteger Mod(BigInteger a, BigInteger m)
-        {
-            BigInteger r = a % m;
-            return r < 0 ? r + m : r;
-        }
-
-        public static void X25519BasePoint(Span<byte> result, ReadOnlySpan<byte> scalar)
-        {
-            Span<byte> basePoint = stackalloc byte[32];
-            basePoint[0] = 9;
-            X25519(result, scalar, basePoint);
-        }
-
-        public static void X25519(Span<byte> result, ReadOnlySpan<byte> scalar, ReadOnlySpan<byte> uCoordinate)
-        {
-            Span<byte> clamped = stackalloc byte[32];
-            scalar.CopyTo(clamped);
-            clamped[0] &= 248;
-            clamped[31] &= 127;
-            clamped[31] |= 64;
-
-            Span<byte> uBytes = stackalloc byte[32];
-            uCoordinate.CopyTo(uBytes);
-            uBytes[31] &= 127;
-
-            BigInteger k = ToUnsignedBigInteger(clamped);
-            BigInteger u = Mod(ToUnsignedBigInteger(uBytes), P);
-
-            BigInteger x1 = u;
-            BigInteger x2 = 1;
-            BigInteger z2 = 0;
-            BigInteger x3 = u;
-            BigInteger z3 = 1;
-            int swap = 0;
-
-            for (int t = 254; t >= 0; t--)
-            {
-                int kt = (int)((k >> t) & 1);
-                swap ^= kt;
-                if (swap == 1)
-                {
-                    (x2, x3) = (x3, x2);
-                    (z2, z3) = (z3, z2);
-                }
-                swap = kt;
-
-                BigInteger a = Mod(x2 + z2, P);
-                BigInteger aa = Mod(a * a, P);
-                BigInteger b = Mod(x2 - z2, P);
-                BigInteger bb = Mod(b * b, P);
-                BigInteger e = Mod(aa - bb, P);
-                BigInteger c = Mod(x3 + z3, P);
-                BigInteger d = Mod(x3 - z3, P);
-                BigInteger da = Mod(d * a, P);
-                BigInteger cb = Mod(c * b, P);
-
-                x3 = BigInteger.ModPow(Mod(da + cb, P), 2, P);
-                z3 = Mod(x1 * BigInteger.ModPow(Mod(da - cb, P), 2, P), P);
-                x2 = Mod(aa * bb, P);
-                z2 = Mod(e * Mod(aa + A24 * e, P), P);
-            }
-
-            if (swap == 1)
-            {
-                (x2, x3) = (x3, x2);
-                (z2, z3) = (z3, z2);
-            }
-
-            BigInteger invZ2 = BigInteger.ModPow(z2, P - 2, P);
-            BigInteger res = Mod(x2 * invZ2, P);
-
-            To32BytesLittleEndian(res, result);
-            CryptographicOperations.ZeroMemory(clamped);
-        }
-
-        internal static BigInteger ToUnsignedBigInteger(ReadOnlySpan<byte> span)
-        {
-            byte[] buf = new byte[span.Length + 1];
-            span.CopyTo(buf);
-            return new BigInteger(buf);
-        }
-
-        internal static void To32BytesLittleEndian(BigInteger value, Span<byte> destination)
-        {
-            destination.Clear();
-            byte[] bytes = value.ToByteArray();
-            int copyLen = Math.Min(32, bytes.Length);
-            bytes.AsSpan(0, copyLen).CopyTo(destination);
-        }
     }
 }

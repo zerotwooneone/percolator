@@ -7,6 +7,7 @@ using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Security;
+using Signal.Interop;
 
 public enum WireFrameKind : byte
 {
@@ -65,11 +66,10 @@ public static class SealedWireFraming
         ArgumentNullException.ThrowIfNull(senderPublicKey);
         ArgumentNullException.ThrowIfNull(recipientPublicKey);
 
-        // 1. Generate fresh ephemeral Curve25519 key pair
+        // 1. Generate fresh ephemeral Curve25519 key pair (native constant-time)
         Span<byte> ephPriv = stackalloc byte[32];
         Span<byte> ephPub = stackalloc byte[32];
-        RandomNumberGenerator.Fill(ephPriv);
-        SignalCryptoEngine.Curve25519Core.X25519BasePoint(ephPub, ephPriv);
+        SignalCrypto.GenerateX25519KeyPair(ephPriv, ephPub);
 
         Span<byte> ss1 = stackalloc byte[32];
         Span<byte> ss2 = stackalloc byte[32];
@@ -80,7 +80,7 @@ public static class SealedWireFraming
         try
         {
             // 2. ss_1 = ECDH(sk_eph, pk_R)
-            SignalCryptoEngine.Curve25519Core.X25519(ss1, ephPriv, recipientPublicKey.Span);
+            SignalCrypto.X25519CalculateAgreement(ephPriv, recipientPublicKey.Span, ss1);
 
             // HKDF-SHA256("UnidentifiedDelivery" || pk_R || pk_eph)
             int infoLen = UnidentifiedDeliveryInfoPrefix.Length + recipientPublicKey.Length + ephPub.Length;
@@ -122,7 +122,7 @@ public static class SealedWireFraming
             }
 
             // 4. ss_2 = ECDH(sk_S, pk_R)
-            SignalCryptoEngine.Curve25519Core.X25519(ss2, senderPrivateKey, recipientPublicKey.Span);
+            SignalCrypto.X25519CalculateAgreement(senderPrivateKey, recipientPublicKey.Span, ss2);
 
             // Advance HKDF-SHA256 with k_chain || c_1 -> k_2
             HKDF.DeriveKey(
@@ -247,7 +247,7 @@ public static class SealedWireFraming
         try
         {
             // 1. ss_1 = ECDH(sk_R, pk_eph)
-            SignalCryptoEngine.Curve25519Core.X25519(ss1, recipientPrivateKey, ephPub);
+            SignalCrypto.X25519CalculateAgreement(recipientPrivateKey, ephPub, ss1);
 
             int infoLen = UnidentifiedDeliveryInfoPrefix.Length + recipientPublicKey.Length + ephPub.Length;
             Span<byte> hkdfInfo1 = stackalloc byte[infoLen];
@@ -280,7 +280,7 @@ public static class SealedWireFraming
             var senderIdentityKey = IdentityKey.FromSpan(senderPubBytes);
 
             // 3. ss_2 = ECDH(sk_R, pk_S)
-            SignalCryptoEngine.Curve25519Core.X25519(ss2, recipientPrivateKey, senderPubBytes);
+            SignalCrypto.X25519CalculateAgreement(recipientPrivateKey, senderPubBytes, ss2);
 
             HKDF.DeriveKey(
                 HashAlgorithmName.SHA256,
