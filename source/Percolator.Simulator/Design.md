@@ -135,20 +135,23 @@ flowchart TD
      ```
    - **PNI Convention (Zero Ambiguity)**: Percolator does not use phone numbers; pass `aci.ToByteArray()` for both `aciBytes16` and `pniBytes16` consistently in both Relay `IssueAuthCredentialWithPni` and Client `ReceiveAuthCredentialWithPni`.
 6. **Update `IZkGroupVerifier` (`Percolator.Domain/Delivery/Ports/IZkGroupVerifier.cs`)**:
-   - Verify real `AuthCredentialWithPniPresentation` and return the verified presenter's `UuidCiphertextBytes`:
+   - Verify real `AuthCredentialWithPniPresentation` (no transcript-challenge binding; tries today's UTC midnight `(utcNowSec / 86400) * 86400` and falls back to yesterday's UTC midnight `todayMidnight - 86400`) and return the verified presenter's `UuidCiphertextBytes`:
      ```csharp
      DomainResult<UuidCiphertextBytes> VerifyPresentation(
          ZkPresentationBytes presentation,
          ServerSecretParamsBytes serverSecretParams,
          ZkGroupPublicParams groupPublicParams,
-         ulong redemptionTimeEpochSeconds);
+         DateTimeOffset utcNow);
      ```
 7. **Update `RelayGroupLedger` (`Percolator.Domain/Delivery/Hosting/RelayGroupLedger.cs`)**:
-   - Update `CreateGenesis` and `Rehydrate` to store encrypted-UUID role sets (`AdminUuidCiphertexts`, `ActiveUuidCiphertexts`, `PendingUuidCiphertexts` — all `IReadOnlySet<UuidCiphertextBytes>`, zero plaintext identities) alongside `EncryptedRosterBlob` and `PublicParams`.
-   - `CommitMutation` calls `zkVerifier.VerifyPresentation(...)` → gets verified `presenterAciCiphertext`:
-     - `AddPending`, `DeleteMember`, `ModifyTitle` → require `AdminUuidCiphertexts.Contains(presenterAciCiphertext)`.
-     - `PromotePending`, `DeletePending` → require `PendingUuidCiphertexts.Contains(presenterAciCiphertext)`.
-     - Atomically replaces `EncryptedRosterBlob` and the updated encrypted-UUID role sets, and increments `CurrentEpoch`.
+   - Drop transcript-challenge computation and proof-digest replay tracking (mutations are replay-protected by monotonic `ExpectedRevision == CurrentEpoch`; group messages by Sender Key counters).
+   - Store encrypted-UUID role sets (`AdminUuidCiphertexts`, `ActiveUuidCiphertexts`, `PendingUuidCiphertexts` — all `IReadOnlySet<UuidCiphertextBytes>`, zero plaintext identities) alongside `EncryptedRosterBlob` and `PublicParams`.
+   - **`CreateGenesis`**: Verify `creatorPresentation` via `zkVerifier.VerifyPresentation(..., timeProvider.UtcNow)` and enforce `adminUuidCiphertexts.Contains(creatorAciCiphertext)` and `activeUuidCiphertexts.Contains(creatorAciCiphertext)`.
+   - **`CommitMutation`**: Call `zkVerifier.VerifyPresentation(..., timeProvider.UtcNow)` → verified `presenterAciCiphertext`:
+     - **`PromotePending`**: Require `PendingUuidCiphertexts.Contains(presenterAciCiphertext)`; the **ledger itself** moves `presenterAciCiphertext` from `PendingUuidCiphertexts` → `ActiveUuidCiphertexts` (leaving `AdminUuidCiphertexts` and all other entries untouched so a pending invitee cannot elevate themselves to `Admin`).
+     - **`DeletePending`**: Require `PendingUuidCiphertexts.Contains(presenterAciCiphertext)`; the **ledger itself** removes `presenterAciCiphertext` from `PendingUuidCiphertexts` (leaving `Admin` and `Active` untouched).
+     - **Admin mutations (`AddPending`, `DeleteMember`, `ModifyTitle`)**: Require `AdminUuidCiphertexts.Contains(presenterAciCiphertext)`; accept admin-supplied `Admin`/`Active`/`Pending` `UuidCiphertextBytes` sets enforcing `newAdminUuidCiphertexts.Count >= 1`.
+     - Atomically replace `EncryptedRosterBlob` and role sets, and increment `CurrentEpoch`.
    - `VerifyReadAccess` / `VerifyDispatchAccess` verifies `presenterAciCiphertext` is in `ActiveUuidCiphertexts` (or `PendingUuidCiphertexts` for read).
 8. **Minimal, High-Value Tests (`Percolator.Domain.Tests`)**:
    - Update `RelayGroupLedgerTests.cs` to verify `Admin` vs `PendingMember` vs unauthorized `UuidCiphertextBytes` authorization. Do **not** add boilerplate `[ByteArray]` tests.
