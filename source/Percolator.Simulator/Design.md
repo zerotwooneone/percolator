@@ -421,12 +421,13 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
 
 ### Ticket `CRYPTO-004A` - Real-Crypto End-to-End Verification Gate
 
+- **Status**: Complete.
 - **Scope**: Mandatory AI self-audit before starting `SIM-012`.
 - **Dependencies**: `CRYPTO-004`.
 - **Self-Audit Checklist**:
-  1. Confirm Scenarios `02`, `03`, `06` pass headless `--replay` over real localhost TLS 1.3 gRPC with real `Signal.Interop` crypto. Scenario `06` is already verified passing after the CRYPTO-004 fixes; Scenarios `02` and `03` still require verification in this gate.
-  2. Confirm zero `FakeZkGroupCryptoOperations` or placeholder crypto in any non-test project (`git grep -n "FakeZk" -- source/Percolator.Simulator/ source/Percolator.Infrastructure/` returns 0 matches).
-  3. Confirm `git status` has zero 0-byte or stray files.
+  1. Confirm Scenarios `02`, `03`, `06` pass headless `--replay` over real localhost TLS 1.3 gRPC with real `Signal.Interop` crypto. **Passed**: Scenario `02` completed 9 steps and 5 assertions; Scenario `03` completed 10 steps and 3 assertions; Scenario `06` completed 21 steps and 8 assertions.
+  2. Confirm zero `FakeZkGroupCryptoOperations` or placeholder crypto in any non-test project. **Passed**: `FakeZk` and placeholder/stub crypto searches in `Percolator.Simulator` and `Percolator.Infrastructure` production C# returned zero matches.
+  3. Confirm `git status` has zero 0-byte or stray files. **Passed**: tracked zero-byte audit returned 0; `git status --porcelain` shows only expected modified CRYPTO-004 files and no untracked/stray files.
 
 ---
 
