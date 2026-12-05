@@ -293,8 +293,16 @@ flowchart TD
 - **Allowed Projects to Modify / Compile Scope**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests` **ONLY**. Do **NOT** modify `Percolator.Domain*`, `Percolator.Application*`, `Percolator.Apps.*`, `Percolator.Simulator*`, or `Percolator.Desktop*`.
 
 #### 1. Concrete Changes
+> **Interop Hint**: Read `source/vendor/Signal.Interop/readme.md` for all `Signal.Interop` C# API signatures and buffer sizes—do **not** use reflection or guess signatures.
+
 1. **`Percolator.Infrastructure/Security/SignalCryptoEngine.cs`**:
    - Delete `internal static class Curve25519Core` and `using System.Numerics;`.
+   - Use these exact `Signal.Interop.SignalCrypto` signatures:
+     ```csharp
+     SignalCrypto.X25519KeyLength // 32
+     SignalCrypto.GenerateX25519KeyPair(Span<byte> outPrivateKey32, Span<byte> outPublicKey32)
+     SignalCrypto.X25519CalculateAgreement(ReadOnlySpan<byte> privateKey32, ReadOnlySpan<byte> publicKey32, Span<byte> outSharedSecret32)
+     ```
    - In `GenerateEphemeralKeyPair()`: call `SignalCrypto.GenerateX25519KeyPair(privBytes, pubBytes)` (zeroizing `privBytes` after `EphemeralPrivateKey.FromSpan`).
    - In `ComputeDiffieHellman(privateKey, publicKey)`: call `SignalCrypto.X25519CalculateAgreement(privateKey, publicKey, secret)` (zeroizing `secret` after `SharedSecret.FromSpan`).
 2. **Verify**: Run `dotnet test source/Percolator.Infrastructure.Tests/Percolator.Infrastructure.Tests.csproj` and `dotnet test source/Percolator.Domain.IntegrationTests/Percolator.Domain.IntegrationTests.csproj` — 100% pass.
@@ -323,6 +331,8 @@ flowchart TD
 - **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**.
 
 #### 1. Concrete Changes
+> **Interop Hint**: If referencing any `Signal.Interop` API directly, read `source/vendor/Signal.Interop/readme.md` for exact method signatures instead of using reflection.
+
 1. **`SimulatedRelayHost.cs`**: Seed/persist `ServerSecretParamsBytes` once per Relay SQLite DB, pass `ServerSecretParamsBytes` + `ZkgroupCryptographyService` to `AnonymousGroupRelayEndpoint` and the authenticated `IssueAuthCredential` endpoint.
 2. **`SimulatedPersonaHost.cs`**: Ensure `IZkGroupCryptoOperations`, `IZkProofEngine`, `IRelayAuthCredentialClient`, `IAuthCredentialStore`, and `ISignalGroupCipher` are wired via `InfrastructureServiceCollectionExtensions`.
 3. **Verify**: Run headless `--replay source/Percolator.Simulator/Scenarios/06-group-chat-and-epochs.json` over real localhost TLS 1.3 gRPC.
