@@ -246,6 +246,18 @@ Primary entrypoint:
     - **`public const int Ed25519PrivateKeyLength = 32`**
     - **`public const int Ed25519PublicKeyLength = 32`**
     - **`public const int Ed25519SignatureLength = 64`**
+    - **`public const int X25519KeyLength = 32`**
+    - **`public static void GenerateX25519KeyPair(Span<byte> outPrivateKey32, Span<byte> outPublicKey32)`**
+    - **`public static void X25519CalculateAgreement(ReadOnlySpan<byte> privateKey32, ReadOnlySpan<byte> publicKey32, Span<byte> outSharedSecret32)`**
+        - Constant-time Curve25519 Diffie-Hellman backed by `libsignal_core::curve` (`x25519-dalek`).
+    - **`public const int MlKem1024SecretKeyLength = 3169`**
+    - **`public const int MlKem1024PublicKeyLength = 1569`**
+    - **`public const int MlKem1024CiphertextLength = 1569`**
+    - **`public const int MlKem1024SharedSecretLength = 32`**
+    - **`public static void MlKem1024GenerateKeyPair(Span<byte> outSecretKey3169, Span<byte> outPublicKey1569)`**
+    - **`public static void MlKem1024Encapsulate(ReadOnlySpan<byte> publicKey1569, Span<byte> outCiphertext1568, Span<byte> outSharedSecret32)`**
+    - **`public static void MlKem1024Decapsulate(ReadOnlySpan<byte> secretKey3169, ReadOnlySpan<byte> ciphertext1568, Span<byte> outSharedSecret32)`**
+        - Post-quantum ML-KEM-1024 (Kyber-1024) for PQXDH backed by `libsignal_protocol::kem`.
 
 SafeHandle types (opaque native ownership):
 
