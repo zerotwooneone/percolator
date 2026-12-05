@@ -245,19 +245,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             services.AddScoped<ISimulatorRatchetQueryService, SimulatorRatchetQueryService>();
             // 5. Cross-Host Virtual Transport & Ingress Hooks
             services.AddScoped<AppRouter>();
-            services.AddScoped<IAppRouter>(sp =>
-            {
-                var inner = sp.GetRequiredService<AppRouter>();
-                foreach (var handler in sp.GetServices<IAppPayloadHandler>())
-                {
-                    inner.RegisterHandler(handler);
-                }
-                foreach (var filter in sp.GetServices<IAppIngressFilter>())
-                {
-                    inner.RegisterFilter(filter);
-                }
-                return inner;
-            });
+            services.AddScoped<IAppRouter>(sp => new DeferredAppRouter(sp, sp.GetRequiredService<AppRouter>()));
             services.AddScoped<IHandshakeService, HandshakeService>();
             services.AddScoped<IInboundConnectionWorkflow, InboundConnectionWorkflow>();
             services.AddScoped<TransportDispatcher>();
@@ -726,6 +714,64 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             Id,
             "HostLifecycle",
             "Persona host stopped."));
+    }
+
+    private sealed class DeferredAppRouter : IAppRouter
+    {
+        private readonly IServiceProvider _services;
+        private readonly AppRouter _inner;
+        private readonly object _initializationGate = new();
+        private bool _initialized;
+
+        public DeferredAppRouter(IServiceProvider services, AppRouter inner)
+        {
+            _services = services ?? throw new ArgumentNullException(nameof(services));
+            _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        }
+
+        public void RegisterHandler(IAppPayloadHandler handler) => _inner.RegisterHandler(handler);
+
+        public DomainResult<IAppPayloadHandler> Resolve(AppId appId)
+        {
+            EnsureInitialized();
+            return _inner.Resolve(appId);
+        }
+
+        public void RegisterFilter(IAppIngressFilter filter) => _inner.RegisterFilter(filter);
+
+        public IAppIngressFilter? ResolveFilter(AppId appId)
+        {
+            EnsureInitialized();
+            return _inner.ResolveFilter(appId);
+        }
+
+        private void EnsureInitialized()
+        {
+            if (_initialized)
+            {
+                return;
+            }
+
+            lock (_initializationGate)
+            {
+                if (_initialized)
+                {
+                    return;
+                }
+
+                foreach (var handler in _services.GetServices<IAppPayloadHandler>())
+                {
+                    _inner.RegisterHandler(handler);
+                }
+
+                foreach (var filter in _services.GetServices<IAppIngressFilter>())
+                {
+                    _inner.RegisterFilter(filter);
+                }
+
+                _initialized = true;
+            }
+        }
     }
 
     public async ValueTask DisposeAsync()

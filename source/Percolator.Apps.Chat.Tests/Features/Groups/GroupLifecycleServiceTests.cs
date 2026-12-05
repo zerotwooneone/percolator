@@ -272,6 +272,12 @@ public sealed class GroupLifecycleServiceTests
         // Local member removal persisted only after relay commit.
         var updated = await _channelRepo.GetGroupByIdAsync(channelId);
         updated!.Members.Select(m => m.Id).Should().NotContain(_inviteeId);
+        updated.CurrentEpoch.Value.Should().Be(2, "genesis 0, invitee promotion 1, eviction 2");
+
+        // The mutation actor's credentials converge to the committed relay epoch.
+        var credentials = await _credentialsRepo.GetAsync(channelId);
+        credentials.Should().NotBeNull();
+        credentials!.CurrentEpoch.Should().Be(updated.CurrentEpoch);
 
         // Sender-key invalidation triggered for lazy rotation.
         _keyDistribution.InvalidateCallCount.Should().Be(1);
@@ -345,6 +351,12 @@ public sealed class GroupLifecycleServiceTests
 
         var updated = await _channelRepo.GetGroupByIdAsync(channelId);
         updated!.Name.Should().Be("New Name");
+        updated.CurrentEpoch.Value.Should().Be(1, "rename is the first post-genesis relay mutation");
+
+        // The mutation actor's credentials converge to the committed relay epoch.
+        var credentials = await _credentialsRepo.GetAsync(channelId);
+        credentials.Should().NotBeNull();
+        credentials!.CurrentEpoch.Should().Be(updated.CurrentEpoch);
 
         AssertLastCommittedMutationKind(GroupLedgerMutationKind.ModifyTitle);
     }

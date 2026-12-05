@@ -203,6 +203,12 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         var ledgerRepo = new SqliteRelayLedgerRepository(contextFactory);
         var cryptoEngine = new SignalCryptoEngine(new CryptographyOptions());
         var zkEngine = new ZkgroupCryptographyService();
+        var serverSecretParamsProvider = new RelayServerSecretParamsProvider(contextFactory, zkEngine);
+        var aciPinStore = new RelayAciIdentityKeyPinStore(contextFactory);
+
+        // Seed the relay's zkgroup server parameters once per relay database so group
+        // verification and credential issuance always use the same persisted parameters.
+        await serverSecretParamsProvider.GetOrCreateAsync(RelayIdentityId, ct).ConfigureAwait(false);
 
         // The group relay endpoint signs commit/read responses with the relay identity
         // key. Seed it once per relay database; the relay identity is stable per node.
@@ -266,9 +272,12 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
             localAssociationRepo,
             pendingRegistrationRepo,
             rateLimiter,
-            RelayIdentityId);
+            RelayIdentityId,
+            serverSecretParamsProvider,
+            aciPinStore,
+            zkEngine);
         var timeProvider = new SystemDateTimeProvider();
-        var groupEndpoint = new AnonymousGroupRelayEndpoint(ledgerRepo, zkEngine, _chaosCapabilityStore, identityKeyStore, cryptoEngine, timeProvider, RelayIdentityId);
+        var groupEndpoint = new AnonymousGroupRelayEndpoint(ledgerRepo, zkEngine, _chaosCapabilityStore, identityKeyStore, cryptoEngine, timeProvider, serverSecretParamsProvider, RelayIdentityId);
         var swarmRegistry = new InMemorySwarmTrackerRegistry(timeProvider);
         var stunProvider = new NullUdpStunEndpointProvider();
         var swarmEndpoint = new ExchangeSwarmTrackerEndpoint(swarmRegistry, _policyHolder, stunProvider);

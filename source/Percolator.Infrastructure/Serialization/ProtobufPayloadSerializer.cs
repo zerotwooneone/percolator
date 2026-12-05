@@ -1,6 +1,7 @@
 using System.Buffers;
 using Google.Protobuf;
 using Percolator.Apps.Chat.Features.GroupInvitations;
+using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Media;
 
@@ -67,6 +68,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
                 Type t when t == typeof(SystemNoticeDto) => FromNoticeProto(SystemNoticeProto.Parser.ParseFrom(data.Span)),
                 Type t when t == typeof(GroupInvitationDto) => FromInviteProto(GroupInvitationProto.Parser.ParseFrom(data.Span)),
                 Type t when t == typeof(GroupInvitationResponseDto) => FromInviteResponseProto(GroupInvitationResponseProto.Parser.ParseFrom(data.Span)),
+                Type t when t == typeof(GroupChangeDto) => FromGroupChangeNotificationProto(GroupChangeNotificationProto.Parser.ParseFrom(data.Span)),
                 Type t when t == typeof(ProfileCapabilityDto) => FromProfileCapabilityProto(ProfileCapabilityProto.Parser.ParseFrom(data.Span)),
                 Type t when t == typeof(IntroductionConsentRequestDto) => FromIntroductionConsentRequestProto(PeerIntroductionConsentRequestProto.Parser.ParseFrom(data.Span)),
                 Type t when t == typeof(IntroductionConsentResponseDto) => FromIntroductionConsentResponseProto(PeerIntroductionConsentResponseProto.Parser.ParseFrom(data.Span)),
@@ -107,6 +109,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             SystemNoticeDto notice => ToNoticeProto(notice),
             GroupInvitationDto invite => ToInviteProto(invite),
             GroupInvitationResponseDto inviteResp => ToInviteResponseProto(inviteResp),
+            GroupChangeDto groupChange => ToGroupChangeNotificationProto(groupChange),
             ProfileCapabilityDto profCap => ToProfileCapabilityProto(profCap),
             IntroductionConsentRequestDto introReq => ToIntroductionConsentRequestProto(introReq),
             IntroductionConsentResponseDto introResp => ToIntroductionConsentResponseProto(introResp),
@@ -774,6 +777,18 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             }
         }
 
+        if (dto.GroupMasterKey != null)
+        {
+            proto.GroupMasterKey = ByteString.CopyFrom(dto.GroupMasterKey);
+        }
+
+        if (dto.ZkGroupPublicParams != null)
+        {
+            proto.GroupPublicParams = ByteString.CopyFrom(dto.ZkGroupPublicParams);
+        }
+
+        proto.Revision = dto.Revision;
+
         return proto;
     }
 
@@ -792,8 +807,23 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             Domain.Identities.PublicIdentityId.FromBytes(proto.InviterId.Span),
             proto.HasRelayEndpoint ? proto.RelayEndpoint : null,
             proto.ExpiresAtUnixMs,
-            members);
+            members,
+            proto.GroupMasterKey.IsEmpty ? null : proto.GroupMasterKey.ToByteArray(),
+            proto.GroupPublicParams.IsEmpty ? null : proto.GroupPublicParams.ToByteArray(),
+            proto.Revision);
     }
+
+    private static GroupChangeNotificationProto ToGroupChangeNotificationProto(GroupChangeDto dto) =>
+        new()
+        {
+            ChannelId = ByteString.CopyFrom(dto.ChannelId.ToByteArray()),
+            SignedGroupChange = ByteString.CopyFrom(dto.SignedGroupChange)
+        };
+
+    private static GroupChangeDto FromGroupChangeNotificationProto(GroupChangeNotificationProto proto) =>
+        new(
+            ChannelId.FromBytes(proto.ChannelId.Span),
+            proto.SignedGroupChange.ToByteArray());
 
     private static GroupInvitationResponseProto ToInviteResponseProto(GroupInvitationResponseDto dto) =>
         new()

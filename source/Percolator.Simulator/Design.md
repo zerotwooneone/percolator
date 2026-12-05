@@ -399,17 +399,23 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
 
 - **Scope**: Wire the real `Signal.Interop` Relay and Persona crypto services into `SimulatedRelayHost` and `SimulatedPersonaHost`, and verify Scenario `06-group-chat-and-epochs.json` passes end-to-end over real localhost TLS 1.3 gRPC.
 - **Dependencies**: `INFRA-001A`.
-- **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**.
+- **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**, plus the user-approved narrow serializer fix limited to `Percolator.Infrastructure/Protos/chat.proto`, `Percolator.Infrastructure/Serialization/ProtobufPayloadSerializer.cs`, and `Percolator.Infrastructure.Tests/Plugins/Chat/ProtobufChatSerializerTests.cs`, plus the user-approved pairwise-lock fix limited to `Percolator.Application/Egress/PairwisePayloadSender.cs` and focused regression coverage in `Percolator.Application.Tests`, plus the user-approved mutation-actor credential epoch fix limited to `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` and `Percolator.Apps.Chat.Tests/Features/Groups/GroupLifecycleServiceTests.cs`.
 
 #### 1. Concrete Changes
 > **No Direct `Signal.Interop` Calls Needed**: `CRYPTO-004` does **not** call `Signal.Interop` directly—only wire the already-implemented `Percolator.Infrastructure` classes (`RelayServerSecretParamsProvider`, `RelayAciIdentityKeyPinStore`, `ZkgroupCryptographyService`, `SignalInteropGroupCipher`, `GrpcRelayAuthCredentialClient`, `SqliteAuthCredentialStore`). Do **not** inspect `Signal.Interop.dll`.
 
 1. **`SimulatedRelayHost.cs`**: Wire `RelayServerSecretParamsProvider`, `RelayAciIdentityKeyPinStore`, and `ZkgroupCryptographyService` into `AnonymousGroupRelayEndpoint` and `AuthenticatedRelayEndpoint` (which exposes `IssueAuthCredential`).
 2. **`SimulatedPersonaHost.cs`**: Ensure `IZkGroupCryptoOperations`, `IZkProofEngine`, `IRelayAuthCredentialClient`, `IAuthCredentialStore`, `ISenderKeyRecordStore`, and `ISignalGroupCipher` are wired via `InfrastructureServiceCollectionExtensions`.
-3. **Verify**: Run headless `--replay source/Percolator.Simulator/Scenarios/06-group-chat-and-epochs.json` over real localhost TLS 1.3 gRPC.
+3. **Group Invitation Self-Promotion Wire Fields**: Add `group_master_key = 8`, `group_public_params = 9`, and `revision = 10` to `GroupInvitationProto` and round-trip `GroupMasterKey`, `ZkGroupPublicParams`, and `Revision` in `ProtobufPayloadSerializer`; cover this in `ProtobufChatSerializerTests`. This was discovered because Scenario `06` invitations otherwise arrive without self-promotion key material.
+4. **Group Change Fan-Out Wire Registration**: Scenario `06` next exposed that `GroupChangeDto` was not registered in `ProtobufPayloadSerializer`; with user approval, add `GroupChangeNotificationProto` (`channel_id = 1`, `signed_group_change = 2`) to `chat.proto`, register/round-trip `GroupChangeDto` in `ProtobufPayloadSerializer`, and cover it in `ProtobufChatSerializerTests`.
+5. **First Group Message Keyed-Lock Deadlock**: Scenario `06` now reaches the first group message and freezes because `OutboundEgressPipeline` holds the group channel lock while lazy sender-key distribution sends pairwise SKDMs through `PairwisePayloadSender`, which attempts to acquire the same non-reentrant keyed channel lock. With user approval, fix `PairwisePayloadSender` to lock the pairwise ratchet session using `ChannelId.DeterministicForDirect(context.SenderIdentityId, context.RecipientIdentityId.Value)` instead of the transport correlation channel, and add focused regression coverage in `Percolator.Application.Tests`.
+6. **Scenario Epoch Assertion Correction**: Update Scenario `06` `ExpectedEpoch` from stale pre-Group-V2 `1` to `3`: genesis `0`, Bob promotion `1`, Charlie promotion `2`, Charlie eviction `3`. If Bob remains at epoch `2` after this correction, diagnose whether Alice's epoch-3 eviction `GroupChangeDto` was not received/applied over the 1:1 fan-out path.
+7. **Epoch-3 Convergence Assertion Semantics**: After correcting `ExpectedEpoch` to `3`, Scenario `06` reports relay epoch `3` with Charlie still at epoch `2`. This is expected for the evicted member: eviction fan-out goes only to remaining active members, and the relay rejects Charlie's later fetches after removing Charlie's encrypted UUID. Track successful `(groupName, memberAlias)` evictions in `ScenarioContext` during `EvictGroupMemberStep` and skip those evicted personas in `AssertGroupEpochAssertion`; only non-evicted active members can converge to post-eviction epochs. Keep the assertion diagnostic alias output added during triage.
+8. **Mutation-Actor Credential Epoch Root Cause**: With evicted Charlie correctly excluded, Scenario `06` identifies Alice as the active member still at epoch `2`. This is a core `GroupLifecycleService` defect: after Alice commits the epoch-3 eviction, the service persists the epoch-3 `GroupChannel` but never advances/persists her `GroupCredentials.CurrentEpoch`. With user approval, advance and persist actor credentials after successful relay commit in `EvictGroupMemberAsync` and `RenameGroupAsync`, with focused coverage in `GroupLifecycleServiceTests`.
+9. **Verify**: Run headless `--replay source/Percolator.Simulator/Scenarios/06-group-chat-and-epochs.json` over real localhost TLS 1.3 gRPC.
 
 #### 2. Acceptance Criteria
-- [ ] `Percolator.Simulator` compiles cleanly and Scenario `06` passes 100% with real `Signal.Interop` `AuthCredentialWithPni` + `UuidCiphertext` + `GroupCipher` crypto.
+- [x] `Percolator.Simulator` compiles cleanly and Scenario `06` passes 100% with real `Signal.Interop` `AuthCredentialWithPni` + `UuidCiphertext` + `GroupCipher` crypto. Verified headless `--replay Scenarios/06-group-chat-and-epochs.json`: 21 steps and 8 assertions passed over localhost TLS gRPC.
 
 ---
 
@@ -418,7 +424,7 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
 - **Scope**: Mandatory AI self-audit before starting `SIM-012`.
 - **Dependencies**: `CRYPTO-004`.
 - **Self-Audit Checklist**:
-  1. Confirm Scenarios `02`, `03`, `06` pass headless `--replay` over real localhost TLS 1.3 gRPC with real `Signal.Interop` crypto.
+  1. Confirm Scenarios `02`, `03`, `06` pass headless `--replay` over real localhost TLS 1.3 gRPC with real `Signal.Interop` crypto. Scenario `06` is already verified passing after the CRYPTO-004 fixes; Scenarios `02` and `03` still require verification in this gate.
   2. Confirm zero `FakeZkGroupCryptoOperations` or placeholder crypto in any non-test project (`git grep -n "FakeZk" -- source/Percolator.Simulator/ source/Percolator.Infrastructure/` returns 0 matches).
   3. Confirm `git status` has zero 0-byte or stray files.
 

@@ -617,6 +617,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         // Only after relay commit succeeds: persist, invalidate sender-key state, fan out.
         await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
+        credentials.UpdateEpoch(committedGroup.CurrentEpoch);
+        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
         await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
 
         await _keyDistributionService.InvalidateSenderKeyAsync(command.ChannelId, command.ActorId, ct).ConfigureAwait(false);
@@ -722,6 +724,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
+        credentials.UpdateEpoch(committedGroup.CurrentEpoch);
+        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
         await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
         await FanOutGroupChangeAsync(committedGroup, command.ActorId, signedChange, ct).ConfigureAwait(false);
 

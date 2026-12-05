@@ -1,5 +1,6 @@
 using Percolator.Application.Delivery;
 using Percolator.Application.Egress;
+using Percolator.Application.Services;
 using Percolator.Application.Sessions;
 using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Channels.Model;
@@ -129,6 +130,51 @@ public sealed class EgressPipelineTests
         job.OwnerIdentityId.Should().Be(_aliceId);
         job.RecipientIdentityId.Should().Be(_bobId);
         job.Status.Should().Be(OutboxStatus.Pending);
+    }
+
+    [Test]
+    public async Task SendPairwisePayloadAsync_GroupScopedPayload_DoesNotUseTransportChannelLock()
+    {
+        // Arrange: hold the transport correlation channel lock, reproducing the lazy SKDM
+        // fan-out nested inside the group broadcast sender-key lock. Pairwise ratchet crypto
+        // must use the pairwise session lock instead of reacquiring this group channel lock.
+        var keyedLockService = new KeyedSemaphoreLockService();
+        using var transportChannelLock = await keyedLockService.AcquireLockAsync(_channelId);
+        var pairwiseSender = new PairwisePayloadSender(
+            _sessionRepo,
+            _sessionWirePacker,
+            _cryptoEngine,
+            _outboxRepo,
+            _routingRepo,
+            _channelRepo,
+            _timeProvider,
+            keyedLockService,
+            _eventPublisher);
+
+        await SetupActiveRatchetSessionAsync();
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
+        var groupChannel = GroupChannel.CreateGenesis(_channelId, _aliceId, "Test Group", _timeProvider, relayEndpoint: relayEndpoint).Value!;
+        await _channelRepo.SaveGroupAsync(groupChannel);
+        await _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(_bobId, BlindedRoutingToken.New(), DeliveryToken.GenerateRandom(), relayEndpoint, _timeProvider.UtcNow));
+
+        var context = new OutboundPayloadContext(
+            _channelId,
+            _aliceId,
+            _bobId,
+            _bobDeviceId,
+            AppId.SystemControl,
+            "SKDM"u8.ToArray(),
+            PluginRoute.RelayedOneToOne);
+
+        // Act
+        var sendTask = pairwiseSender.SendPairwisePayloadAsync(context).AsTask();
+        var completedTask = await Task.WhenAny(sendTask, Task.Delay(TimeSpan.FromSeconds(1)));
+
+        // Assert
+        completedTask.Should().BeSameAs(sendTask, "the pairwise sender must not wait on the already-held group channel lock");
+        var result = await sendTask;
+        result.IsSuccess.Should().BeTrue();
+        _outboxRepo.AllJobs.Should().HaveCount(1);
     }
 
     [Test]

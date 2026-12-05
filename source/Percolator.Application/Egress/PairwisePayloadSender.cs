@@ -5,6 +5,7 @@ using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Application.Security;
 using Percolator.Domain.Channels.Ports;
+using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Security.Ports;
@@ -73,7 +74,10 @@ public sealed class PairwisePayloadSender : IPairwisePayloadSender
         try
         {
             // Phase 2: Crypto Ratchet Step & AD Construction (Scoped Lock)
-            using (await _channelLockService.AcquireLockAsync(context.ChannelId, ct).ConfigureAwait(false))
+            var pairwiseLockId = ChannelId.DeterministicForDirect(
+                context.SenderIdentityId,
+                context.RecipientIdentityId.Value);
+            using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
             {
                 var targetId = context.RecipientIdentityId.Value;
                 var session = await _sessionRepo.GetSessionAsync(

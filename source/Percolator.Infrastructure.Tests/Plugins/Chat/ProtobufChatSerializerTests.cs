@@ -5,6 +5,8 @@ namespace Percolator.Infrastructure.Tests.Plugins.Chat;
 using System;
 using FluentAssertions;
 using NUnit.Framework;
+using Percolator.Apps.Chat.Features.GroupInvitations;
+using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Domain.Channels.ValueObjects;
@@ -218,6 +220,61 @@ public sealed class ProtobufChatSerializerTests
         deserialized.Value.Allowed.Should().BeFalse();
         deserialized.Value.DeclineReason.Should().Be("Not accepting introductions at this time.");
         deserialized.Value.Invitation.Should().BeNull();
+    }
+
+    [Test]
+    public void GroupInvitationDto_RoundTrip_PreservesSelfPromotionFields()
+    {
+        byte[] masterKey = new byte[32];
+        byte[] publicParams = new byte[128];
+        for (int i = 0; i < masterKey.Length; i++) masterKey[i] = (byte)(i + 1);
+        for (int i = 0; i < publicParams.Length; i++) publicParams[i] = (byte)(255 - i);
+
+        var dto = new GroupInvitationDto(
+            InvitationId.New(),
+            ChannelId.New(),
+            "Alpha Team",
+            Domain.Identities.PublicIdentityId.New(),
+            "percolator://127.0.0.1:5100",
+            1710000000000UL,
+            Members: null,
+            GroupMasterKey: masterKey,
+            ZkGroupPublicParams: publicParams,
+            Revision: 42);
+
+        var serialized = _serializer.Serialize(dto);
+        var wireProto = Percolator.Infrastructure2.Protos.GroupInvitationProto.Parser.ParseFrom(serialized.Span);
+        wireProto.GroupMasterKey.ToByteArray().Should().Equal(masterKey);
+        wireProto.GroupPublicParams.ToByteArray().Should().Equal(publicParams);
+        wireProto.Revision.Should().Be(42);
+
+        var deserialized = _serializer.Deserialize<GroupInvitationDto>(serialized);
+
+        deserialized.IsSuccess.Should().BeTrue();
+        deserialized.Value.Should().NotBeNull();
+        deserialized.Value!.GroupMasterKey.Should().Equal(masterKey);
+        deserialized.Value.ZkGroupPublicParams.Should().Equal(publicParams);
+        deserialized.Value.Revision.Should().Be(42);
+    }
+
+    [Test]
+    public void GroupChangeDto_RoundTrip_PreservesChannelAndSignedChangeBytes()
+    {
+        var channelId = ChannelId.New();
+        byte[] signedChange = { 0x0A, 0x03, 0x08, 0x01, 0x12, 0x05, 0x08, 0x2A, 0x10, 0x01 };
+        var dto = new GroupChangeDto(channelId, signedChange);
+
+        var serialized = _serializer.Serialize(dto);
+        var wireProto = Percolator.Infrastructure2.Protos.GroupChangeNotificationProto.Parser.ParseFrom(serialized.Span);
+        wireProto.ChannelId.ToByteArray().Should().Equal(channelId.ToByteArray());
+        wireProto.SignedGroupChange.ToByteArray().Should().Equal(signedChange);
+
+        var deserialized = _serializer.Deserialize<GroupChangeDto>(serialized);
+
+        deserialized.IsSuccess.Should().BeTrue();
+        deserialized.Value.Should().NotBeNull();
+        deserialized.Value!.ChannelId.Should().Be(channelId);
+        deserialized.Value.SignedGroupChange.Should().Equal(signedChange);
     }
 
     [Test]

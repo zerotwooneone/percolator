@@ -23,6 +23,7 @@ internal sealed class ScenarioContext
     public Dictionary<string, SimulatedNodeId> Personas { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, SimulatedNodeId> Relays { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ChannelId> GroupChannels { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<(string GroupName, string MemberAlias)> EvictedGroupMembers { get; } = new();
     public Dictionary<string, string> TransferFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -395,6 +396,7 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Evict member failed: {evictRes.Error.Description}");
                 }
 
+                ctx.EvictedGroupMembers.Add((s.GroupName, s.EvictedMemberAlias));
                 await Task.Delay(400, ct).ConfigureAwait(false);
                 break;
 
@@ -780,8 +782,13 @@ internal sealed class ScenarioRunnerService
 
                     // Persona side: every persona that is an ACTIVE member must agree.
                     var personasMatch = true;
-                    foreach (var personaNodeId in ctx.Personas.Values)
+                    foreach (var (personaAlias, personaNodeId) in ctx.Personas)
                     {
+                        if (ctx.EvictedGroupMembers.Contains((a.GroupName, personaAlias)))
+                        {
+                            continue;
+                        }
+
                         if (!_topology.TryGetPersonaFacade(personaNodeId, out var personaFacade))
                         {
                             continue;
@@ -791,7 +798,7 @@ internal sealed class ScenarioRunnerService
                         if (personaEpoch.HasValue && personaEpoch.Value != a.ExpectedEpoch)
                         {
                             personasMatch = false;
-                            epochStatus += $"; active member at epoch {personaEpoch.Value}";
+                            epochStatus += $"; active member '{personaAlias}' at epoch {personaEpoch.Value}";
                             break;
                         }
                     }
