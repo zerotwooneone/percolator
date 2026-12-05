@@ -69,6 +69,7 @@
 
 > [!IMPORTANT] Strict Layer-Scope Guardrail (All Tickets)
 > Modify **ONLY** the projects explicitly listed in a ticket's **Allowed Projects to Modify / Compile Scope**. Only layers at or below the current step must compile and pass tests. Do **NOT** edit downstream layers during an inner-layer ticket—downstream compile breakage is expected and owned by later tickets.
+> **Zero DLL Reflection Rule**: NEVER write a script, console app, or reflection snippet to inspect `Signal.Interop.dll`. Its complete C# API is documented in `source/vendor/Signal.Interop/readme.md`—read that file if you need a signature.
 
 ```mermaid
 flowchart TD
@@ -331,10 +332,10 @@ flowchart TD
 - **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**.
 
 #### 1. Concrete Changes
-> **Interop Hint**: If referencing any `Signal.Interop` API directly, read `source/vendor/Signal.Interop/readme.md` for exact method signatures instead of using reflection.
+> **No Direct `Signal.Interop` Calls Needed**: `CRYPTO-004` does **not** call `Signal.Interop` directly—only wire the already-implemented `Percolator.Infrastructure` classes (`RelayServerSecretParamsProvider`, `RelayAciIdentityKeyPinStore`, `ZkgroupCryptographyService`, `SignalInteropGroupCipher`, `GrpcRelayAuthCredentialClient`, `SqliteAuthCredentialStore`). Do **not** inspect `Signal.Interop.dll`.
 
-1. **`SimulatedRelayHost.cs`**: Seed/persist `ServerSecretParamsBytes` once per Relay SQLite DB, pass `ServerSecretParamsBytes` + `ZkgroupCryptographyService` to `AnonymousGroupRelayEndpoint` and the authenticated `IssueAuthCredential` endpoint.
-2. **`SimulatedPersonaHost.cs`**: Ensure `IZkGroupCryptoOperations`, `IZkProofEngine`, `IRelayAuthCredentialClient`, `IAuthCredentialStore`, and `ISignalGroupCipher` are wired via `InfrastructureServiceCollectionExtensions`.
+1. **`SimulatedRelayHost.cs`**: Wire `RelayServerSecretParamsProvider`, `RelayAciIdentityKeyPinStore`, and `ZkgroupCryptographyService` into `AnonymousGroupRelayEndpoint` and `AuthenticatedRelayEndpoint` (which exposes `IssueAuthCredential`).
+2. **`SimulatedPersonaHost.cs`**: Ensure `IZkGroupCryptoOperations`, `IZkProofEngine`, `IRelayAuthCredentialClient`, `IAuthCredentialStore`, `ISenderKeyRecordStore`, and `ISignalGroupCipher` are wired via `InfrastructureServiceCollectionExtensions`.
 3. **Verify**: Run headless `--replay source/Percolator.Simulator/Scenarios/06-group-chat-and-epochs.json` over real localhost TLS 1.3 gRPC.
 
 #### 2. Acceptance Criteria
