@@ -192,13 +192,13 @@ flowchart TD
              CancellationToken ct = default);
      }
      ```
-   - **`IAuthCredentialStore.cs`**:
+   - **`IAuthCredentialStore.cs`** (keyed by `RelayEndpoint` to match `IRelayAuthCredentialClient` and `GroupChannel.RelayEndpoint`):
      ```csharp
      public sealed record CachedAuthCredential(ServerPublicParamsBytes ServerPublicParams, AuthCredentialBytes Credential, ulong RedemptionTimeEpochSeconds);
      public interface IAuthCredentialStore
      {
-         Task<CachedAuthCredential?> GetAsync(PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, ulong redemptionTimeEpochSeconds, CancellationToken ct = default);
-         Task SaveAsync(PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, CachedAuthCredential credential, CancellationToken ct = default);
+         Task<CachedAuthCredential?> GetAsync(RelayEndpoint endpoint, PublicIdentityId ownerIdentityId, ulong redemptionTimeEpochSeconds, CancellationToken ct = default);
+         Task SaveAsync(RelayEndpoint endpoint, PublicIdentityId ownerIdentityId, CachedAuthCredential credential, CancellationToken ct = default);
      }
      ```
    - **`ISignalGroupCipher.cs`** (wraps `Signal.Interop`'s native `libsignal` `GroupCipher` / `SenderKey` engine; zero naked `byte[]`):
@@ -229,7 +229,8 @@ flowchart TD
    - Generate real ZK presentations via `IZkProofEngine.PresentAuthCredential(...)`.
    - Compute encrypted-UUID role lists via `IZkGroupCryptoOperations.EncryptAci(...)` on genesis and mutations.
 4. **Wire `ISignalGroupCipher` into `GroupKeyDistributionService`, `OutboundEgressPipeline`, and `InboundIngressPipeline`**:
-   - Replace hand-rolled C# `GroupSenderSession` / `GroupReceiverSession` encryption/decryption calls with `ISignalGroupCipher` while preserving lazy SKDM distribution (`ISenderKeyDistributionRepository`) and consent-gated inbound SKDM checks.
+   - Replace hand-rolled C# `GroupSenderKeyRatchet` / `GroupReceiverSession` encryption/decryption calls with `ISignalGroupCipher` while preserving lazy SKDM distribution (`ISenderKeyDistributionRepository`) and consent-gated inbound SKDM checks.
+   - Because `ISignalGroupCipher.EncryptGroupMessageAsync` produces a complete, signed native `libsignal` `SenderKeyMessageBytes`, `OutboundEgressPipeline` packs `SenderKeyMessageBytes` as an opaque group payload (no manual ratchet-header/signature packing) and `InboundIngressPipeline` passes it directly to `ISignalGroupCipher.DecryptGroupMessageAsync`.
 
 #### 2. Acceptance Criteria
 - [ ] `Percolator.Application`, `Percolator.Application.Tests`, `Percolator.Apps.Chat`, and `Percolator.Apps.Chat.Tests` compile and pass 100%.
@@ -270,7 +271,7 @@ flowchart TD
    - Persist Relay's `ServerSecretParamsBytes` in SQLite (generated once per Relay via `SignalCrypto.GenerateServerSecretParams` + `SerializeServerSecretParams`).
    - Add `rpc IssueAuthCredential(IssueAuthCredentialRequest) returns (IssueAuthCredentialResponse);` unconditionally to `Percolator.Infrastructure/Protos/authenticated_relay.proto` (authenticated via Relay mailbox token), returning `server_public_params` + `auth_credential_response` (`SerializeAuthCredentialWithPniResponse`).
    - Implement `GrpcRelayAuthCredentialClient : IRelayAuthCredentialClient` and `SqliteAuthCredentialStore : IAuthCredentialStore`.
-   - Update `anonymous_group.proto`, `AnonymousGroupRelayEndpoint`, `GrpcAnonymousGroupRelayClient`, and `SqliteRelayLedgerRepository` to transmit, persist, and enforce `AdminUuidCiphertexts` / `ActiveUuidCiphertexts` / `PendingUuidCiphertexts`.
+   - Update `anonymous_group.proto`, `AnonymousGroupRelayEndpoint`, `GrpcAnonymousGroupRelayClient`, `SqliteRelayLedgerRepository`, and **`TransportDispatcher.cs`** (group dispatch path must obtain cached `AuthCredentialBytes` via `IAuthCredentialStore`/`IRelayAuthCredentialClient` and call `IZkProofEngine.PresentAuthCredential(...)`, deleting its old `creds.AuthCredentialMac` lookup) to transmit, persist, and enforce `AdminUuidCiphertexts` / `ActiveUuidCiphertexts` / `PendingUuidCiphertexts`.
 4. **Audit `SignalCryptoEngine.cs` (1:1 PQXDH / Double Ratchet / Ed25519)**:
    - Verify Ed25519 uses `SignalCrypto.Ed25519Sign`/`Ed25519Verify`, X25519/AES-256-CBC/HMAC-SHA256/HKDF use standard `System.Security.Cryptography` / NSec / BouncyCastle (zero hallucinated crypto).
 5. **DI Registration & Minimal High-Value Tests**:
