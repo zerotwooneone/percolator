@@ -65,7 +65,7 @@
 
 ---
 
-## 4. Implementation Plan (`CRYPTO-001` through `SIM-014A`)
+## 4. Implementation Plan (`CRYPTO-001` through `SIM-015A`)
 
 > [!IMPORTANT] Strict Layer-Scope Guardrail (All Tickets)
 > Modify **ONLY** the projects explicitly listed in a ticket's **Allowed Projects to Modify / Compile Scope**. Only layers at or below the current step must compile and pass tests. Do **NOT** edit downstream layers during an inner-layer ticket—downstream compile breakage is expected and owned by later tickets.
@@ -84,12 +84,13 @@ flowchart TD
     I1A["INFRA-001A: Repository Spec & Deadlock Self-Audit Gate"]
     C4["CRYPTO-004: Simulator Host Wiring for Real Signal.Interop Crypto"]
     C4A["CRYPTO-004A: Real-Crypto End-to-End Verification Gate"]
-    S12["SIM-012: Simulator Facade, ReadModels & Core Cleanup"]
+    S12["SIM-012: Simulator Facade, ReadModels & Core Cleanup (Done)"]
     S13["SIM-013: Scenario Harness Real Assertions & Strict 1:1 Routing"]
-    S14["SIM-014: Swarm File Transfer Wiring (08) & Full-Solution Gate"]
-    S14A["SIM-014A: Final End-to-End Fidelity, Zero-Peeking & Hygiene Gate"]
+    S14["SIM-014: Swarm File Transfer Wiring & Scenario 08"]
+    S15["SIM-015: Downstream Harness Repair & Full-Solution Gate"]
+    S15A["SIM-015A: Final End-to-End Fidelity, Zero-Peeking & Hygiene Gate"]
 
-    C1 --> C1A --> C2 --> C2A --> C3 --> C3A --> C3B --> I1 --> I1A --> C4 --> C4A --> S12 --> S13 --> S14 --> S14A
+    C1 --> C1A --> C2 --> C2A --> C3 --> C3A --> C3B --> I1 --> I1A --> C4 --> C4A --> S12 --> S13 --> S14 --> S15 --> S15A
 ```
 
 ---
@@ -433,98 +434,105 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
 
 ### Ticket `SIM-012` - Simulator Facade, ReadModels & Core Cleanup
 
-- **Scope**: Upgrade simulator ReadModels (`NodeModels.cs`) and `PersonaNodeFacade.cs` to remove all non-file-transfer stubs, manual crypto instantiations, and redundant side-channel dispatches.
-- **Dependencies**: `CRYPTO-004A`.
-- **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests`, `Percolator.Apps.Chat` (delete orphaned `GroupInvitationService.SendInvitationAsync`), and `Percolator.Apps.Chat.Tests` (delete its 2 dead-code tests). **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Infrastructure`, or `Percolator.Desktop*`.
-- **Mandatory Stop-and-Ask Rule**: If removing any shortcut exposes a missing capability in core layers, STOP and ask the user before proceeding.
-
-#### 1. Concrete Changes
-1. **ReadModels (`Percolator.Simulator/Features/Nodes/NodeModels.cs` & `PersonaNodeFacade.cs`)**:
-   - Add `PublicIdentityId? RemotePeerId = null` to simulator `ConversationSummaryReadModel` and map it directly from `c.RemotePeerId` in `GetConversationsAsync` (`Percolator.Apps.Chat.Features.Messaging.ConversationSummaryReadModel` already exposes `PublicIdentityId? RemotePeerId`).
-   - Add `bool IsRead = false, bool IsEdited = false` to `ChatMessageReadModel` and map them directly from `m.ReadAtUnixMs.HasValue` and `m.EditedAtUnixMs.HasValue` in `GetTranscriptAsync` (`SimulatorChatMessageReadModel` already exposes `ReadAtUnixMs` and `EditedAtUnixMs`). Do **not** add `IsDeleted` (`SimulatorChatQueryService.GetTranscriptAsync` already filters `!m.IsTombstone`).
-2. **Read Receipts (`IPersonaNodeFacade.cs` & `PersonaNodeFacade.cs`)**:
-   - Add `Task<DomainResult> MarkConversationReadAsync(ChannelId channelId, CancellationToken ct = default)` delegating to `IChatService.MarkAsReadAsync`.
-3. **Peer Introductions (`PersonaNodeFacade.cs` & `PersonaConversationsTabViewModel.cs`)**:
-   - Replace dummy `DomainResult.Success()` stubs in `IntroducePeersAsync` (`IChatService.RequestIntroductionConsentAsync`) and `RespondToIntroductionConsentAsync(IntroductionConsentId consentId, bool accept, CancellationToken ct = default)` (`IChatService.RespondToIntroductionConsentAsync`), and wire reactive introduction consent notifications into `PersonaConversationsTabViewModel`.
-4. **Keep Required Profile Capability Dispatch & Delete Orphaned `SendInvitationAsync`**:
-   - **Keep** `ShareProfileCapabilityCommand` in `PersonaNodeFacade.ApproveInboundRequestAsync` (verified: `InboundConnectionWorkflow` does not send a separate mailbox-capability payload on approval; `ChatPayloadHandler.HandleProfileCapabilityAsync` is the real handler that installs the approver's routing capability on the requester).
-   - **Unconditionally delete** `GroupInvitationService.SendInvitationAsync` (`Percolator.Apps.Chat/Features/GroupInvitations/GroupInvitationService.cs:33`) and its 2 dead-code tests in `GroupInvitationServiceTests.cs` (lines 88 & 107)—verified zero production callers.
-5. **Remove Manual Crypto Engine Instantiation (`PersonaNodeFacade.cs`)**:
-   - Replace **both** `new Percolator.Infrastructure.Security.SignalCryptoEngine(...)` sites in `PersonaNodeFacade.cs` (lines **787** and **834**) with `scope.ServiceProvider.GetRequiredService<ICryptoEngine>()`.
-
-#### 2. Acceptance Criteria
-- [ ] `Percolator.Simulator` builds cleanly; zero `new SignalCryptoEngine` or dummy `DomainResult.Success()` introduction stubs remain.
-- [ ] **Minimal, High-Value Tests Only**: Do **not** write mock-heavy unit tests for `PersonaNodeFacade` or ViewModels—verify via headless Scenarios `02`, `03`, `04`, `05`, `06`.
+- **Status**: Complete (already implemented in the current repository tree; proceed directly to `SIM-013`).
+- **Verified Present**:
+  - `NodeModels.cs` & `PersonaNodeFacade.cs`: `ConversationSummaryReadModel.RemotePeerId`, `ChatMessageReadModel.IsRead`, `ChatMessageReadModel.IsEdited`, and `MarkConversationReadAsync` are wired.
+  - `PersonaNodeFacade.cs` & `PersonaConversationsTabViewModel.cs`: `IntroducePeersAsync` and `RespondToIntroductionConsentAsync` delegate to `IChatService` and handle reactive introduction consent events.
+  - `GroupInvitationService.SendInvitationAsync` and manual `new SignalCryptoEngine(...)` calls in `PersonaNodeFacade.cs` are deleted (`0` matches).
 
 ---
 
 ### Ticket `SIM-013` - Scenario Harness Real Assertions & Strict 1:1 Routing
 
-- **Scope**: Eliminate all non-file-transfer stubbed assertions (`// Passed`), no-op steps (`MarkConversationReadStep`), and the blind `ResolveDirectChannelIdAsync` / `ChannelId.DeterministicForDirect` cheat in `ScenarioRunnerService.cs`.
-- **Dependencies**: `SIM-012`.
-- **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests`. **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, `Percolator.Infrastructure`, or `Percolator.Desktop*`.
+- **Scope**: Eliminate all non-file-transfer stubbed assertions (`// Passed` and log-only assertions), the `MarkConversationReadStep` no-op, and the blind `ResolveDirectChannelIdAsync` / `ChannelId.DeterministicForDirect` cheat in `ScenarioRunnerService.cs`.
+- **Dependencies**: `SIM-012` (Complete).
+- **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**. **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, `Percolator.Infrastructure`, or `Percolator.Desktop*`.
+- **Mandatory Stop-and-Ask Rule**: Enabling real assertions for Scenarios `02`–`06` may expose genuine upstream bugs (just as `CRYPTO-004` exposed Group V2 bugs). If an assertion fails due to a real defect in `Percolator.Application`, `Percolator.Apps.Chat`, or `Percolator.Infrastructure`, or if a negative-test scenario intentionally triggers `LogLevel.Error`, **STOP and ask the user**—do **not** weaken the assertion or add a simulator workaround.
 
-#### 1. Concrete Changes (`ScenarioRunnerService.cs`)
-1. **Scenario-Scoped Hybrid Log & Telemetry Capture**:
+#### 1. Concrete Changes (`IPersonaNodeFacade.cs`, `PersonaNodeFacade.cs`, `ScenarioRunnerService.cs`)
+1. **Peer Profile Query on Facade (`IPersonaNodeFacade.cs` & `PersonaNodeFacade.cs`)**:
+   - Add `Task<string?> GetPeerProfileDisplayNameAsync(PublicIdentityId peerId, CancellationToken ct = default)` delegating to `IPeerProfileQueryService.GetProfileAsync(peerId, ct)` inside the persona's own DI scope (returns `profile?.DisplayName`). This allows `AssertProfileSyncedAssertion` to verify synced profile display names without breaking contact nickname immutability or peeking into another node's DI container.
+2. **Scenario-Scoped Hybrid Log & Telemetry Capture (`ScenarioRunnerService.cs`)**:
    - At scenario start, subscribe `ScenarioContext` to `_logSink.LogStream` and `IProtocolTelemetryStateService.EventRecorded` (disposed on scenario completion) into thread-safe `ConcurrentQueue` buffers so assertions inspect only the current run's events.
-2. **Replace All Non-File-Transfer Stubbed Assertions** (poll up to 10–12s via facades only; throw `ScenarioAssertionException` on failure):
-   - `AssertMessageReadAssertion`: Poll `GetTranscriptAsync` on the sender until the target message has `IsRead == true`.
+3. **Replace All Non-File-Transfer Stubbed & Log-Only Assertions** (**Poll up to 10–12s at 200ms intervals** via facades only for every async convergence assertion; throw `ScenarioAssertionException` on failure):
+   - `AssertMessageReadAssertion(PersonaAlias, MessageText)`: Poll `GetTranscriptAsync` on `PersonaAlias` (the sender checking for the read receipt) until the matching outgoing message has `IsRead == true`.
    - `AssertZeroErrorsAssertion` (**Hybrid**): Assert zero `IsError == true` entries in the run's captured `ProtocolTelemetryEvent`s **and** zero `LogLevel >= LogLevel.Error` entries in the run's captured `SimulatorLogEntry` list.
-   - `AssertLogContainsCodeAssertion` (**Hybrid**): Assert the expected code appears in either the run's captured `SimulatorLogEntry` list **or** `ProtocolTelemetryEvent`s (`StatusText` / `RpcOrEventName`).
-   - `AssertHostedOpkCountAssertion`: Throw `ScenarioAssertionException` on `match.OneTimePreKeyCount < a.ExpectedCount` instead of only logging.
-   - `AssertMailboxQueueDepthAssertion`: Throw `ScenarioAssertionException` if `totalEnvelopes != a.ExpectedDepth`.
-   - `AssertReactionPresentAssertion`: Fix inverted conditional (`if (!reactionFound)` currently logs "verified" and exits cleanly).
-   - `AssertMessageEditedAssertion` & `AssertMessageTombstonedAssertion`: For edited, verify a message with `IsEdited == true` and the expected updated text exists in `GetTranscriptAsync`; for tombstoned, verify the original text is absent from `GetTranscriptAsync` (since `SimulatorChatQueryService.GetTranscriptAsync` filters `!m.IsTombstone`). Throw `ScenarioAssertionException` on failure.
-   - `AssertProfileSyncedAssertion`: Verify actual profile display names/avatars rather than unconditionally logging success.
-3. **Replace `MarkConversationReadStep` No-Op**:
-   - Delegate to `IPersonaNodeFacade.MarkConversationReadAsync`.
-4. **Fix Blind 1:1 Channel Resolution (`ResolveDirectChannelIdAsync`)**:
+   - `AssertLogContainsCodeAssertion` (**Hybrid**): Poll/check that `ExpectedCode` appears in either the run's captured `SimulatorLogEntry` list **or** `ProtocolTelemetryEvent`s (`StatusText` / `RpcOrEventName`).
+   - `AssertHostedOpkCountAssertion`: Poll `GetHostedPreKeySummariesAsync` and throw `ScenarioAssertionException` if `match == null || match.OneTimePreKeyCount < a.ExpectedCount`.
+   - `AssertMailboxQueueDepthAssertion`: Poll `GetMailboxQueuesAsync` until `totalEnvelopes == a.ExpectedDepth`; throw `ScenarioAssertionException` on timeout.
+   - `AssertMessageExpiredAssertion`: Poll `GetTranscriptAsync` on `PersonaAlias` until no message matching `ExpectedText` remains; throw `ScenarioAssertionException` if it is still present at deadline.
+   - `AssertReactionPresentAssertion`: Poll `GetTranscriptAsync` on `PersonaAlias` until a message matching `MessageText` has `Reactions.ContainsKey(a.ExpectedEmoji)`; fix the inverted conditional and throw `ScenarioAssertionException` on failure.
+   - `AssertMessageEditedAssertion`: Poll `GetTranscriptAsync` on `PersonaAlias` until a message with `IsEdited == true` and `Text == a.ExpectedNewText` exists; throw `ScenarioAssertionException` on failure.
+   - `AssertMessageTombstonedAssertion`: Poll `GetTranscriptAsync` on `PersonaAlias` until no message with `OriginalMessageText` remains (since `SimulatorChatQueryService.GetTranscriptAsync` filters `!m.IsTombstone`); throw `ScenarioAssertionException` on failure.
+   - `AssertProfileSyncedAssertion`: Poll `obsPersona.GetPeerProfileDisplayNameAsync(targetPersona.PublicIdentityId, ct)` until it equals `a.ExpectedDisplayName`; throw `ScenarioAssertionException` on failure.
+4. **Replace `MarkConversationReadStep` No-Op**:
+   - Resolve the direct channel between `OwnerAlias` and `PeerAlias` via `ResolveDirectChannelIdAsync` and delegate to `IPersonaNodeFacade.MarkConversationReadAsync`.
+5. **Fix Blind 1:1 Channel Resolution (`ResolveDirectChannelIdAsync`)**:
    - Filter strictly by `c.RemotePeerId == recipient.PublicIdentityId` instead of `convs.FirstOrDefault(c => !c.IsGroup)`.
    - Delete the out-of-band `ChannelId.DeterministicForDirect(...)` fallback and throw `ScenarioExecutionException` if no direct channel exists between the specified pair.
 
 #### 2. Acceptance Criteria
-- [ ] Zero `DeterministicForDirect`, zero non-file-transfer `// Passed` stubs, and zero `MarkConversationReadStep` no-ops remain in `ScenarioRunnerService.cs`.
-- [ ] Scenarios `02`, `03`, `04`, `05`, and `06` pass real, non-stubbed assertions over real localhost TLS 1.3 gRPC.
+- [ ] Zero `DeterministicForDirect`, zero non-file-transfer `// Passed` or log-only assertion stubs, and zero `MarkConversationReadStep` no-ops remain in `ScenarioRunnerService.cs`.
+- [ ] Headless `--replay` for Scenarios `02`, `03`, `04`, `05`, and `06` pass all real assertions over real localhost TLS 1.3 gRPC.
+- [ ] **Minimal, High-Value Tests Only**: Do **not** write mock-heavy unit tests for `PersonaNodeFacade` or `ScenarioRunnerService`.
 
 ---
 
-### Ticket `SIM-014` - Swarm File Transfer Wiring (`08-swarm-file-transfer.json`) & Full-Solution Gate
+### Ticket `SIM-014` - Swarm File Transfer Wiring & Scenario `08`
 
-- **Scope**: Wire `Percolator.Apps.FileTransfer` (`IFileTransferActionHandler` & `IFileTransferQueryService`) onto `IPersonaNodeFacade`, implement all file-transfer steps and SHA-256 integrity assertions in `ScenarioRunnerService.cs`, fix `08-swarm-file-transfer.json` sequencing, and pass `dotnet test Percolator.sln` 100%.
+- **Scope**: Wire `Percolator.Apps.FileTransfer` (`IFileTransferActionHandler` & `IFileTransferQueryService`) onto `IPersonaNodeFacade`, implement all file-transfer steps and SHA-256 integrity assertions in `ScenarioRunnerService.cs`, fix `08-swarm-file-transfer.json` sequencing, and verify Scenario `08` passes over real localhost TLS 1.3 gRPC.
 - **Dependencies**: `SIM-013`.
-- **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests`, `Percolator.ApplicationIntegrationTests`, `Percolator.Desktop*` (only if broken), and `Percolator.Web` (only if broken). **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, or `Percolator.Infrastructure` without stopping to ask.
+- **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**. **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, `Percolator.Infrastructure`, `Percolator.ApplicationIntegrationTests`, or `Percolator.Desktop*` without stopping to ask.
+- **Mandatory Stop-and-Ask Rule**: If Scenario `08` exposes a real bug in `Percolator.Apps.FileTransfer` or `Percolator.Infrastructure`, **STOP and ask the user** for narrow scope approval—do **not** hack around it in the simulator.
 
 #### 1. Concrete Changes
 1. **File Transfer Facade Adapters (`IPersonaNodeFacade.cs` & `PersonaNodeFacade.cs`)**:
-   - `services.AddFileTransferApp()` is **already registered** in `SimulatedPersonaHost.cs:211` and `IFileTransferActionHandler` is already resolved in `PersonaNodeFacade.cs:542`. Delegate strictly to the persona's own `IFileTransferActionHandler` and `IFileTransferQueryService`:
-     - `AcceptFileTransferAsync(TransferSessionId sessionId, RootDirectoryPath destinationFolder, CancellationToken ct = default)`
-     - `PauseFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default)`
-     - `ResumeFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default)`
-     - `CancelFileTransferAsync(TransferSessionId sessionId, TransferTerminationReason reason, CancellationToken ct = default)`
-     - `GetFileTransfersAsync(CancellationToken ct = default)` → `Task<IReadOnlyList<TransferSessionReadModel>>`
+   - `services.AddFileTransferApp()` is already registered in `SimulatedPersonaHost.cs` and `IFileTransferActionHandler` is already resolved in `PersonaNodeFacade.cs:603`. Note that `IFileTransferActionHandler` and `IFileTransferQueryService` return `ValueTask<...>`. Delegate strictly to the persona's own scoped services:
+     - `AcceptFileTransferAsync(TransferSessionId sessionId, RootDirectoryPath destinationFolder, CancellationToken ct = default)` → `IFileTransferActionHandler.AcceptTransferAsync(sessionId, destinationFolder, ct: ct)`
+     - `PauseFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default)` → `IFileTransferActionHandler.PauseTransferAsync(sessionId, ct)`
+     - `ResumeFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default)` → `IFileTransferActionHandler.ResumeTransferAsync(sessionId, ct)`
+     - `CancelFileTransferAsync(TransferSessionId sessionId, TransferTerminationReason reason, CancellationToken ct = default)` → `IFileTransferActionHandler.CancelTransferAsync(sessionId, reason, ct)`
+     - `GetFileTransfersAsync(CancellationToken ct = default)` → `Task<IReadOnlyList<TransferSessionReadModel>>` delegating to `IFileTransferQueryService.GetAllTransfersAsync(ct)`
 2. **File Transfer Steps & Assertions (`ScenarioRunnerService.cs` & `08-swarm-file-transfer.json`)**:
+   - **Zero Cross-Node Session-ID Peeking**: Recipients (`Bob`, `Charlie`) MUST discover their inbound `TransferSessionId` by polling their own `GetFileTransfersAsync()` until an inbound offer appears—do **not** copy Alice's `TransferSessionId` through `ScenarioContext`.
    - `InitiateFileTransferStep`: Compute and store the source bundle's SHA-256 hash in `ScenarioContext`.
-   - `AcceptFileTransferStep`: Create a persona-scoped temp destination directory, record it in `ScenarioContext`, and invoke `AcceptFileTransferAsync`.
-   - `InjectLateDownloaderStep`: Wait until the active downloader's progress hits `progressThreshold` (`0.5`), then invoke `AcceptFileTransferAsync` on the late joiner (recording its destination directory in `ScenarioContext`).
-   - `PauseFileTransferStep`, `ResumeFileTransferStep`, `CancelFileTransferStep`: Delegate to `Pause`/`Resume`/`CancelFileTransferAsync`.
-   - `AssertFileTransferCompletedAssertion`: Poll `GetFileTransfersAsync` until the target session reaches `Completed` and verify output files exist on disk in the recipient's destination directory recorded in `ScenarioContext`.
+   - `AcceptFileTransferStep`: Poll the recipient's `GetFileTransfersAsync()` for the inbound offer, create a persona-scoped temp destination directory, record it in `ScenarioContext`, and invoke `AcceptFileTransferAsync`.
+   - `InjectLateDownloaderStep`: Poll the active downloader's `GetFileTransfersAsync()` until progress hits `progressThreshold` (`0.5`), then poll the late joiner's `GetFileTransfersAsync()` for its inbound offer and invoke `AcceptFileTransferAsync` (recording its destination directory in `ScenarioContext`).
+   - `PauseFileTransferStep`, `ResumeFileTransferStep`, `CancelFileTransferStep`: Resolve the persona's active transfer via `GetFileTransfersAsync()` and delegate to `Pause`/`Resume`/`CancelFileTransferAsync`.
+   - `AssertFileTransferCompletedAssertion`: Poll `GetFileTransfersAsync()` (200ms intervals) until the target session reaches `Completed` and verify output files exist on disk in the recipient's destination directory recorded in `ScenarioContext`.
    - `AssertFileIntegrityVerifiedAssertion`: Compute SHA-256 of the downloaded bundle files on disk and assert exact match against the source bundle SHA-256 recorded in `ScenarioContext`.
    - Update `08-swarm-file-transfer.json` so `Charlie` handshakes with `Alice` before transfer start, `InitiateFileTransfer` lists `"recipientAliases": ["Bob", "Charlie"]` (so Charlie receives the offer), and `AcceptFileTransfer` for `Bob` runs *before* `InjectLateDownloader` for `Charlie`.
-3. **Full-Solution Integration Gate**:
-   - Update any affected tests in `Percolator.ApplicationIntegrationTests` and run `dotnet test Percolator.sln`.
 
 #### 2. Acceptance Criteria
-- [ ] Zero `Task.Delay(100)` no-op steps or `// Passed` assertion stubs remain in `ScenarioRunnerService.cs`.
-- [ ] Scenario `08` passes real, non-stubbed completion and SHA-256 integrity assertions over real localhost TLS 1.3 gRPC.
+- [ ] Zero `// Graceful step handling` or `// Passed` stubs remain in `ScenarioRunnerService.cs`.
+- [ ] Headless `--replay source/Percolator.Simulator/Scenarios/08-swarm-file-transfer.json` passes real completion and SHA-256 integrity assertions over real localhost TLS 1.3 gRPC.
 - [ ] **Minimal, High-Value Tests Only**: Do **not** write mock-heavy unit tests for `PersonaNodeFacade` or `ScenarioRunnerService`.
-- [ ] `dotnet test Percolator.sln` passes 100%.
 
 ---
 
-### Ticket `SIM-014A` - Final End-to-End Fidelity, Zero-Peeking & Hygiene Gate
+### Ticket `SIM-015` - Downstream Harness Repair & Full-Solution Gate
+
+- **Scope**: Update downstream integration-test and UI harnesses broken by `CRYPTO-001`–`INFRA-001` so the entire `Percolator.sln` builds and passes `dotnet test Percolator.sln` 100%.
+- **Dependencies**: `SIM-014`.
+- **Allowed Projects to Modify / Compile Scope**: `Percolator.ApplicationIntegrationTests`, `Percolator.Desktop` (only if broken), `Percolator.Desktop.Tests` (only if broken), and `Percolator.Web` (only if broken). **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, `Percolator.Infrastructure`, or `Percolator.Simulator` without stopping to ask.
+
+#### 1. Known Downstream Breakages to Fix
+1. **`Percolator.ApplicationIntegrationTests/Harness/TestRelayServer.cs`**:
+   - Migrate `SqliteRelayProfileRepository` (line 106) and `SqliteRelayLedgerRepository` (line 107) registrations from raw `PercolatorDbContext` constructors to `IDbContextFactory<PercolatorDbContext>` (matching `INFRA-001`).
+   - Wire `RelayServerSecretParamsProvider`, `RelayAciIdentityKeyPinStore`, and `ZkgroupCryptographyService` into `AuthenticatedRelayEndpoint` (line 135) and `AnonymousGroupRelayEndpoint` (line 144) (matching `SimulatedRelayHost.cs` in `CRYPTO-004`).
+2. **`Percolator.ApplicationIntegrationTests/Harness/TestPersonaNode.cs`**:
+   - Remove deleted `AuthCredentialMacBytes` (lines 481, 518) and `GroupSenderKeyRatchet` (line 653) usages; align with real `CRYPTO-001`–`CRYPTO-003` ports (`ISignalGroupCipher`, `IAuthCredentialStore`, `IRelayAuthCredentialClient`).
+3. **Any remaining compile errors** in `Percolator.ApplicationIntegrationTests`, `Percolator.Desktop*`, or `Percolator.Web`, followed by `dotnet test source/Percolator.sln`.
+
+#### 2. Acceptance Criteria
+- [ ] `dotnet test source/Percolator.sln` builds cleanly and passes 100% across all test projects.
+
+---
+
+### Ticket `SIM-015A` - Final End-to-End Fidelity, Zero-Peeking & Hygiene Gate
 
 - **Scope**: Final mandatory AI self-audit across the entire solution proving **zero memory peeking**, **zero network/protocol bypasses**, zero stubs/no-ops, and 100% green tests before declaring the plan complete.
-- **Dependencies**: `SIM-014`.
+- **Dependencies**: `SIM-015`.
 - **Self-Audit Checklist (Must Pass 100% — Zero Exceptions)**:
   1. **Zero Memory Peeking & Zero Cross-Node Container Access** (all commands must return **0 matches**):
      ```powershell
@@ -539,21 +547,21 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
      ```
   2. **Zero Network / Protocol Bypasses, Stubs, or No-Ops** (all commands must return **0 matches**):
      ```powershell
-     # No stubbed assertions, silent no-op delays, or out-of-band ChannelId fabrication
-     git grep -n "Task\.Delay(100)\|// Passed\|DeterministicForDirect" -- source/Percolator.Simulator/Features/Scenarios/
+     # No stubbed assertions, silent no-op steps, or out-of-band ChannelId fabrication
+     git grep -n "// Graceful step handling\|// Passed\|DeterministicForDirect" -- source/Percolator.Simulator/Features/Scenarios/
 
      # No manual crypto engine instantiation, direct relay gRPC bypasses, or Lazy<T> DI hacks
      git grep -n "new .*SignalCryptoEngine\|AnonymousGroupRelayServiceClient\|Lazy<" -- "source/Percolator.Simulator/**/*.cs"
      ```
   3. **End-to-End Real-Network Scenarios**: Run headless `--replay` for Scenarios `02`, `03`, `04`, `05`, `06`, and `08` over real localhost TLS 1.3 gRPC—confirm 100% pass with zero errors.
-  4. **Full Solution Build & Test**: Run `dotnet test Percolator.sln` and verify 100% green across all test projects.
+  4. **Full Solution Build & Test**: Run `dotnet test source/Percolator.sln` and verify 100% green across all test projects.
   5. **Repo Hygiene**: Run `git status` and confirm zero 0-byte, `.new`, `.bak`, or orphaned duplicate files.
 
 ---
 
-## 5. Future Epic: PQXDH (ML-KEM-1024) Post-Quantum Handshake (`PQXDH-001` through `PQXDH-004A`)
+## 5. Future Epic: PQXDH (ML-KEM-1024) Post-Quantum Handshake (`PQXDH-001` through `PQXDH-005A`)
 
-> **Prerequisite**: Complete `SIM-014A` first so PQXDH is built on top of a 100% green solution and real-network Simulator regression suite.
+> **Prerequisite**: Complete `SIM-015A` first so PQXDH is built on top of a 100% green solution and real-network Simulator regression suite.
 > **Interop Hint**: Native `libsignal` ML-KEM-1024 (Kyber-1024) is **already compiled, tested, and vendored** in `source/vendor/Signal.Interop/`. Read `source/vendor/Signal.Interop/readme.md` for exact signatures—do **not** use reflection:
 > ```csharp
 > SignalCrypto.MlKem1024SecretKeyLength    // 3169 (0x08 prefix + 3168 bytes)
