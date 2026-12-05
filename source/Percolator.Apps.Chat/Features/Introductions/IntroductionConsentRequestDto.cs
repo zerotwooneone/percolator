@@ -1,9 +1,10 @@
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Apps.Chat.Features.Introductions;
 
 public sealed record IntroductionConsentRequestDto(
-    string RequestId,
+    IntroductionConsentId RequestId,
     PublicIdentityId CandidatePeerId,
     string CandidateDisplayName,
     string? Note,

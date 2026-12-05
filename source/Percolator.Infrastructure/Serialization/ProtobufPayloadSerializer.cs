@@ -915,7 +915,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
     private static PeerIntroductionConsentRequestProto ToIntroductionConsentRequestProto(IntroductionConsentRequestDto dto) =>
         new()
         {
-            RequestId = dto.RequestId,
+            RequestId = dto.RequestId.Value.ToString("N"),
             CandidatePeerId = ByteString.CopyFrom(dto.CandidatePeerId.ToByteArray()),
             CandidateDisplayName = dto.CandidateDisplayName,
             Note = dto.Note ?? string.Empty,
@@ -924,7 +924,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
 
     private static IntroductionConsentRequestDto FromIntroductionConsentRequestProto(PeerIntroductionConsentRequestProto proto) =>
         new(
-            proto.RequestId,
+            IntroductionConsentId.Parse(proto.RequestId, null),
             Domain.Identities.PublicIdentityId.FromBytes(proto.CandidatePeerId.Span),
             proto.CandidateDisplayName,
             string.IsNullOrEmpty(proto.Note) ? null : proto.Note,
@@ -934,7 +934,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
     {
         var proto = new PeerIntroductionConsentResponseProto
         {
-            RequestId = dto.RequestId,
+            RequestId = dto.RequestId.Value.ToString("N"),
             Allowed = dto.Allowed,
             DeclineReason = dto.DeclineReason ?? string.Empty,
             RespondedAtUnixMs = dto.RespondedAtUnixMs
@@ -950,7 +950,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
 
     private static IntroductionConsentResponseDto FromIntroductionConsentResponseProto(PeerIntroductionConsentResponseProto proto) =>
         new(
-            proto.RequestId,
+            IntroductionConsentId.Parse(proto.RequestId, null),
             proto.Allowed,
             proto.Invitation != null ? FromPeerInvitationProto(proto.Invitation) : null,
             string.IsNullOrEmpty(proto.DeclineReason) ? null : proto.DeclineReason,
@@ -959,7 +959,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
     private static PeerIntroductionCardProto ToPeerIntroductionCardProto(PeerIntroductionCardDto dto) =>
         new()
         {
-            RequestId = dto.RequestId,
+            RequestId = dto.RequestId.Value.ToString("N"),
             IntroducedPeerId = ByteString.CopyFrom(dto.IntroducedPeerId.ToByteArray()),
             IntroducedDisplayName = dto.IntroducedDisplayName,
             Invitation = ToPeerInvitationProto(dto.Invitation),
@@ -969,7 +969,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
 
     private static PeerIntroductionCardDto FromPeerIntroductionCardProto(PeerIntroductionCardProto proto) =>
         new(
-            proto.RequestId,
+            IntroductionConsentId.Parse(proto.RequestId, null),
             Domain.Identities.PublicIdentityId.FromBytes(proto.IntroducedPeerId.Span),
             proto.IntroducedDisplayName,
             FromPeerInvitationProto(proto.Invitation),

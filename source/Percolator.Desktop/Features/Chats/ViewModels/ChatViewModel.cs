@@ -110,7 +110,7 @@ public sealed partial class ChatViewModel : ViewModelBase
     private string _pendingIntroductionText = string.Empty;
 
     [ObservableProperty]
-    private string? _pendingIntroductionRequestId;
+    private IntroductionConsentId? _pendingIntroductionRequestId;
 
     public INotifyCollectionChangedSynchronizedViewList<ChatMessageViewModel> Messages { get; }
     public INotifyCollectionChangedSynchronizedViewList<FileTransferItemViewModel> Transfers { get; }
@@ -787,9 +787,9 @@ public sealed partial class ChatViewModel : ViewModelBase
     [RelayCommand]
     public async Task AllowPendingIntroductionAsync()
     {
-        if (string.IsNullOrEmpty(PendingIntroductionRequestId)) return;
+        if (PendingIntroductionRequestId is not { IsValid: true } allowRequestId) return;
 
-        var cmd = new RespondToIntroductionConsentCommand(PendingIntroductionRequestId, Allowed: true);
+        var cmd = new RespondToIntroductionConsentCommand(allowRequestId, Allowed: true);
         var result = await _chatService.RespondToIntroductionConsentAsync(cmd).ConfigureAwait(true);
         if (result.IsSuccess)
         {
@@ -802,9 +802,9 @@ public sealed partial class ChatViewModel : ViewModelBase
     [RelayCommand]
     public async Task DeclinePendingIntroductionAsync()
     {
-        if (string.IsNullOrEmpty(PendingIntroductionRequestId)) return;
+        if (PendingIntroductionRequestId is not { IsValid: true } declineRequestId) return;
 
-        var cmd = new RespondToIntroductionConsentCommand(PendingIntroductionRequestId, Allowed: false, DeclineReason: "Declined by user.");
+        var cmd = new RespondToIntroductionConsentCommand(declineRequestId, Allowed: false, DeclineReason: "Declined by user.");
         var result = await _chatService.RespondToIntroductionConsentAsync(cmd).ConfigureAwait(true);
         if (result.IsSuccess)
         {

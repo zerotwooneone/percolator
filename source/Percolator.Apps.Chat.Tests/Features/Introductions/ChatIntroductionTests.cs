@@ -110,8 +110,8 @@ public sealed class ChatIntroductionTests
         var result = await _chatService.RequestIntroductionConsentAsync(cmd);
 
         result.IsSuccess.Should().BeTrue();
-        string requestId = result.Value;
-        requestId.Should().NotBeNullOrWhiteSpace();
+        IntroductionConsentId requestId = result.Value;
+        requestId.IsValid.Should().BeTrue();
 
         // Verify staged in repository
         var staged = await _introConsentRepo.GetByIdAsync(requestId);
@@ -169,7 +169,7 @@ public sealed class ChatIntroductionTests
             ChannelId.New(), bob, alice, _timeProvider, relayEndpoint: _relayEndpoint).Value!;
         await _channelRepo.SaveDirectAsync(channel);
 
-        var requestId = Guid.NewGuid().ToString("N");
+        var requestId = IntroductionConsentId.New();
         var reqDto = new IntroductionConsentRequestDto(
             requestId,
             charlie,
@@ -219,7 +219,7 @@ public sealed class ChatIntroductionTests
             ChannelId.New(), bob, alice, _timeProvider, relayEndpoint: _relayEndpoint).Value!;
         await _channelRepo.SaveDirectAsync(channel);
 
-        var requestId = Guid.NewGuid().ToString("N");
+        var requestId = IntroductionConsentId.New();
         var consent = new PeerIntroductionConsent(
             requestId,
             channel.Id,
@@ -270,7 +270,7 @@ public sealed class ChatIntroductionTests
             ChannelId.New(), alice, charlie, _timeProvider, relayEndpoint: _relayEndpoint).Value!;
         await _channelRepo.SaveDirectAsync(channelWithCharlie);
 
-        var requestId = Guid.NewGuid().ToString("N");
+        var requestId = IntroductionConsentId.New();
         var outboundConsent = new PeerIntroductionConsent(
             requestId,
             channelWithBob.Id,
@@ -346,8 +346,9 @@ public sealed class ChatIntroductionTests
             _relayEndpoint,
             BlindedRoutingToken.New()).Value!;
 
+        var requestId = IntroductionConsentId.New();
         var cardDto = new PeerIntroductionCardDto(
-            "intro-card-1",
+            requestId,
             bob,
             "Bob",
             PeerInvitationWireDto.FromDomain(bobInvitation),
@@ -368,7 +369,7 @@ public sealed class ChatIntroductionTests
 
         result.IsSuccess.Should().BeTrue();
 
-        var stagedCard = await _introConsentRepo.GetByIdAsync("intro-card-1");
+        var stagedCard = await _introConsentRepo.GetByIdAsync(requestId);
         stagedCard.Should().NotBeNull();
         stagedCard!.Direction.Should().Be(IntroductionDirection.InboundCard);
         stagedCard.Status.Should().Be(IntroductionStatus.Pending);
@@ -390,8 +391,9 @@ public sealed class ChatIntroductionTests
             _relayEndpoint,
             BlindedRoutingToken.New()).Value!;
 
+        var requestId = IntroductionConsentId.New();
         var cardConsent = new PeerIntroductionConsent(
-            "card-to-accept",
+            requestId,
             ChannelId.New(),
             charlie,
             PublicIdentityId.New(),
@@ -404,7 +406,7 @@ public sealed class ChatIntroductionTests
             invitation: bobInvitation);
         await _introConsentRepo.AddAsync(cardConsent);
 
-        var cmd = new AcceptPeerIntroductionCardCommand("card-to-accept", charlie);
+        var cmd = new AcceptPeerIntroductionCardCommand(requestId, charlie);
         var result = await _chatService.AcceptPeerIntroductionCardAsync(cmd);
 
         result.IsSuccess.Should().BeTrue();
@@ -412,7 +414,7 @@ public sealed class ChatIntroductionTests
         _peerConnectionService.LastReceivedInvitation.Should().NotBeNull();
         _peerConnectionService.LastReceivedInvitation!.InviterIdentityId.Should().Be(bob);
 
-        var updated = await _introConsentRepo.GetByIdAsync("card-to-accept");
+        var updated = await _introConsentRepo.GetByIdAsync(requestId);
         updated!.Status.Should().Be(IntroductionStatus.Connected);
     }
 
@@ -443,8 +445,9 @@ public sealed class ChatIntroductionTests
             _relayEndpoint,
             BlindedRoutingToken.New()).Value!;
 
+        var requestId = IntroductionConsentId.New();
         var cardConsent = new PeerIntroductionConsent(
-            "card-tampered-key",
+            requestId,
             ChannelId.New(),
             charlie,
             PublicIdentityId.New(),
@@ -457,7 +460,7 @@ public sealed class ChatIntroductionTests
             invitation: bobInvitation);
         await _introConsentRepo.AddAsync(cardConsent);
 
-        var cmd = new AcceptPeerIntroductionCardCommand("card-tampered-key", charlie);
+        var cmd = new AcceptPeerIntroductionCardCommand(requestId, charlie);
         var result = await _chatService.AcceptPeerIntroductionCardAsync(cmd);
 
         result.IsFailure.Should().BeTrue();

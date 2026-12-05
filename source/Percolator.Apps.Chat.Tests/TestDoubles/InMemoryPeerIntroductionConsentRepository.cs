@@ -1,12 +1,13 @@
 using System.Collections.Concurrent;
 using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Apps.Chat.Tests.TestDoubles;
 
 public sealed class InMemoryPeerIntroductionConsentRepository : IPeerIntroductionConsentRepository
 {
-    private readonly ConcurrentDictionary<string, PeerIntroductionConsent> _storage = new();
+    private readonly ConcurrentDictionary<IntroductionConsentId, PeerIntroductionConsent> _storage = new();
 
     public IReadOnlyCollection<PeerIntroductionConsent> All => _storage.Values.ToList();
 
@@ -22,7 +23,7 @@ public sealed class InMemoryPeerIntroductionConsentRepository : IPeerIntroductio
         return Task.CompletedTask;
     }
 
-    public Task<PeerIntroductionConsent?> GetByIdAsync(string requestId, CancellationToken ct = default)
+    public Task<PeerIntroductionConsent?> GetByIdAsync(IntroductionConsentId requestId, CancellationToken ct = default)
     {
         _storage.TryGetValue(requestId, out var consent);
         return Task.FromResult(consent);

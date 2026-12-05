@@ -3,6 +3,7 @@ using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Apps.Chat.Features.Messaging;
 
@@ -15,7 +16,7 @@ public interface IChatService
     ValueTask<DomainResult> RemoveReactionAsync(RemoveReactionCommand command, CancellationToken ct = default);
     ValueTask<DomainResult> MarkAsReadAsync(MarkAsReadCommand command, CancellationToken ct = default);
     ValueTask<DomainResult> ShareProfileCapabilityAsync(ShareProfileCapabilityCommand command, CancellationToken ct = default);
-    ValueTask<DomainResult<string>> RequestIntroductionConsentAsync(RequestIntroductionConsentCommand command, CancellationToken ct = default);
+    ValueTask<DomainResult<IntroductionConsentId>> RequestIntroductionConsentAsync(RequestIntroductionConsentCommand command, CancellationToken ct = default);
     ValueTask<DomainResult> RespondToIntroductionConsentAsync(RespondToIntroductionConsentCommand command, CancellationToken ct = default);
     ValueTask<DomainResult> ForwardIntroductionCardAsync(ForwardIntroductionCardCommand command, CancellationToken ct = default);
     ValueTask<DomainResult> AcceptPeerIntroductionCardAsync(AcceptPeerIntroductionCardCommand command, CancellationToken ct = default);

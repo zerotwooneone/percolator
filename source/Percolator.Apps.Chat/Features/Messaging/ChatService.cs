@@ -480,7 +480,7 @@ public sealed class ChatService : IChatService
         return await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
     }
 
-    public async ValueTask<DomainResult<string>> RequestIntroductionConsentAsync(
+    public async ValueTask<DomainResult<IntroductionConsentId>> RequestIntroductionConsentAsync(
         RequestIntroductionConsentCommand command,
         CancellationToken ct = default)
     {
@@ -489,12 +489,12 @@ public sealed class ChatService : IChatService
         var channel = await _channelRepo.GetDirectByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
         if (channel is null)
         {
-            return DomainResult<string>.Failure(new DomainError("CHANNEL_NOT_FOUND", $"Direct channel '{command.ChannelId.Value}' could not be found."));
+            return DomainResult<IntroductionConsentId>.Failure(new DomainError("CHANNEL_NOT_FOUND", $"Direct channel '{command.ChannelId.Value}' could not be found."));
         }
 
         if (command.CandidatePeerId == channel.OwnerIdentityId || command.CandidatePeerId == channel.RemotePeerId)
         {
-            return DomainResult<string>.Failure(new DomainError(
+            return DomainResult<IntroductionConsentId>.Failure(new DomainError(
                 "INVALID_CANDIDATE",
                 "Cannot introduce a peer to themselves or an existing channel participant."));
         }
@@ -508,16 +508,16 @@ public sealed class ChatService : IChatService
         var remoteContact = await _contactRepo.GetByPeerIdAsync(command.RequesterId, remotePeerId, ct).ConfigureAwait(false);
         if (remoteContact?.TrustLevel == PeerTrustLevel.Blocked)
         {
-            return DomainResult<string>.Failure(new DomainError("CONTACT_BLOCKED", $"Target contact '{remotePeerId}' is blocked."));
+            return DomainResult<IntroductionConsentId>.Failure(new DomainError("CONTACT_BLOCKED", $"Target contact '{remotePeerId}' is blocked."));
         }
 
         var candidateContact = await _contactRepo.GetByPeerIdAsync(command.RequesterId, command.CandidatePeerId, ct).ConfigureAwait(false);
         if (candidateContact?.TrustLevel == PeerTrustLevel.Blocked)
         {
-            return DomainResult<string>.Failure(new DomainError("CANDIDATE_BLOCKED", $"Candidate contact '{command.CandidatePeerId}' is blocked."));
+            return DomainResult<IntroductionConsentId>.Failure(new DomainError("CANDIDATE_BLOCKED", $"Candidate contact '{command.CandidatePeerId}' is blocked."));
         }
 
-        var requestId = Guid.NewGuid().ToString("N");
+        var requestId = IntroductionConsentId.New();
         ulong nowMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
 
         var dto = new IntroductionConsentRequestDto(
@@ -555,10 +555,10 @@ public sealed class ChatService : IChatService
         var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
         if (sendResult.IsFailure)
         {
-            return DomainResult<string>.Failure(sendResult.Error);
+            return DomainResult<IntroductionConsentId>.Failure(sendResult.Error);
         }
 
-        return DomainResult<string>.Success(requestId);
+        return DomainResult<IntroductionConsentId>.Success(requestId);
     }
 
     public async ValueTask<DomainResult> RespondToIntroductionConsentAsync(

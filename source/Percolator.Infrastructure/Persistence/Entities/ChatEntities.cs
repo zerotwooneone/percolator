@@ -100,7 +100,7 @@ public sealed class ChatUnknownGroupMessageEntity
 
 public sealed class PeerIntroductionConsentEntity
 {
-    public string RequestId { get; set; } = string.Empty;
+    public Guid RequestId { get; set; }
     public Guid ChannelId { get; set; }
     public byte[] LocalIdentityId { get; set; } = Array.Empty<byte>();
     public byte[] RemotePeerId { get; set; } = Array.Empty<byte>();

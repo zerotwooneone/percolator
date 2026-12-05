@@ -2,6 +2,7 @@ namespace Percolator.Apps.Chat.Features.Introductions;
 
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 
 public sealed record RequestIntroductionConsentCommand(
     ChannelId ChannelId,
@@ -12,16 +13,16 @@ public sealed record RequestIntroductionConsentCommand(
     string? Note = null);
 
 public sealed record RespondToIntroductionConsentCommand(
-    string RequestId,
+    IntroductionConsentId RequestId,
     bool Allowed,
     string? DeclineReason = null);
 
 public sealed record ForwardIntroductionCardCommand(
-    string RequestId,
+    IntroductionConsentId RequestId,
     ChannelId ForwardChannelId,
     string? Note = null);
 
 public sealed record AcceptPeerIntroductionCardCommand(
-    string RequestId,
+    IntroductionConsentId RequestId,
     PublicIdentityId LocalIdentityId);
 

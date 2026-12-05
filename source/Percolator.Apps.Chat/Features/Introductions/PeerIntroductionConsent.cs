@@ -7,7 +7,7 @@ namespace Percolator.Apps.Chat.Features.Introductions;
 
 public sealed class PeerIntroductionConsent
 {
-    public string RequestId { get; }
+    public IntroductionConsentId RequestId { get; }
     public ChannelId ChannelId { get; }
     public PublicIdentityId LocalIdentityId { get; }
     public PublicIdentityId RemotePeerId { get; }
@@ -23,7 +23,7 @@ public sealed class PeerIntroductionConsent
     public DateTimeOffset? RespondedAtUtc { get; private set; }
 
     public PeerIntroductionConsent(
-        string requestId,
+        IntroductionConsentId requestId,
         ChannelId channelId,
         PublicIdentityId localIdentityId,
         PublicIdentityId remotePeerId,
@@ -38,8 +38,7 @@ public sealed class PeerIntroductionConsent
         string? declineReason = null,
         DateTimeOffset? respondedAtUtc = null)
     {
-        if (string.IsNullOrWhiteSpace(requestId))
-            throw new ArgumentException("RequestId cannot be empty.", nameof(requestId));
+        requestId.EnsureValid(nameof(requestId));
         if (!channelId.IsValid)
             throw new ArgumentException("ChannelId cannot be empty.", nameof(channelId));
         if (!localIdentityId.IsValid)

@@ -1,7 +1,9 @@
+using Percolator.Domain.Identities.ValueObjects;
+
 namespace Percolator.Apps.Chat.Features.Introductions;
 
 public sealed record IntroductionConsentResponseDto(
-    string RequestId,
+    IntroductionConsentId RequestId,
     bool Allowed,
     PeerInvitationWireDto? Invitation,
     string? DeclineReason,

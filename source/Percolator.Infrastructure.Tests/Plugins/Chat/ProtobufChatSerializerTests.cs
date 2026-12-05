@@ -129,7 +129,7 @@ public sealed class ProtobufChatSerializerTests
     [Test]
     public void IntroductionConsentRequestDto_RoundTrip_PreservesAllFields()
     {
-        var requestId = Guid.NewGuid().ToString("N");
+        var requestId = IntroductionConsentId.New();
         var candidateId = Domain.Identities.PublicIdentityId.New();
         var dto = new Percolator.Apps.Chat.Features.Introductions.IntroductionConsentRequestDto(
             requestId,
@@ -139,6 +139,9 @@ public sealed class ProtobufChatSerializerTests
             1710000000000UL);
 
         var serialized = _serializer.Serialize(dto);
+        var wireProto = Percolator.Infrastructure2.Protos.PeerIntroductionConsentRequestProto.Parser.ParseFrom(serialized.Span);
+        wireProto.RequestId.Should().Be(requestId.Value.ToString("N"));
+
         var deserialized = _serializer.Deserialize<Percolator.Apps.Chat.Features.Introductions.IntroductionConsentRequestDto>(serialized);
 
         deserialized.IsSuccess.Should().BeTrue();
@@ -153,7 +156,7 @@ public sealed class ProtobufChatSerializerTests
     [Test]
     public void IntroductionConsentResponseDto_AllowedWithInvitation_RoundTrip_PreservesAllFields()
     {
-        var requestId = Guid.NewGuid().ToString("N");
+        var requestId = IntroductionConsentId.New();
         var inviterId = Domain.Identities.PublicIdentityId.New();
         var identityKey = IdentityKey.FromBytes(new byte[32]);
         var relayEndpoint = Domain.Delivery.ValueObjects.RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
@@ -174,6 +177,9 @@ public sealed class ProtobufChatSerializerTests
             RespondedAtUnixMs: 1710000005000UL);
 
         var serialized = _serializer.Serialize(responseDto);
+        var wireProto = Percolator.Infrastructure2.Protos.PeerIntroductionConsentResponseProto.Parser.ParseFrom(serialized.Span);
+        wireProto.RequestId.Should().Be(requestId.Value.ToString("N"));
+
         var deserialized = _serializer.Deserialize<Percolator.Apps.Chat.Features.Introductions.IntroductionConsentResponseDto>(serialized);
 
         deserialized.IsSuccess.Should().BeTrue();
@@ -192,7 +198,7 @@ public sealed class ProtobufChatSerializerTests
     [Test]
     public void IntroductionConsentResponseDto_Declined_RoundTrip_PreservesAllFields()
     {
-        var requestId = Guid.NewGuid().ToString("N");
+        var requestId = IntroductionConsentId.New();
         var responseDto = new Percolator.Apps.Chat.Features.Introductions.IntroductionConsentResponseDto(
             requestId,
             Allowed: false,
@@ -201,6 +207,9 @@ public sealed class ProtobufChatSerializerTests
             RespondedAtUnixMs: 1710000006000UL);
 
         var serialized = _serializer.Serialize(responseDto);
+        var wireProto = Percolator.Infrastructure2.Protos.PeerIntroductionConsentResponseProto.Parser.ParseFrom(serialized.Span);
+        wireProto.RequestId.Should().Be(requestId.Value.ToString("N"));
+
         var deserialized = _serializer.Deserialize<Percolator.Apps.Chat.Features.Introductions.IntroductionConsentResponseDto>(serialized);
 
         deserialized.IsSuccess.Should().BeTrue();
@@ -214,7 +223,7 @@ public sealed class ProtobufChatSerializerTests
     [Test]
     public void PeerIntroductionCardDto_RoundTrip_And_PaddedEnvelope_Succeeds()
     {
-        var requestId = Guid.NewGuid().ToString("N");
+        var requestId = IntroductionConsentId.New();
         var introducedPeerId = Domain.Identities.PublicIdentityId.New();
         var identityKey = IdentityKey.FromBytes(new byte[32]);
         var relayEndpoint = Domain.Delivery.ValueObjects.RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
@@ -237,6 +246,9 @@ public sealed class ProtobufChatSerializerTests
 
         // 1. Direct roundtrip
         var serialized = _serializer.Serialize(cardDto);
+        var wireProto = Percolator.Infrastructure2.Protos.PeerIntroductionCardProto.Parser.ParseFrom(serialized.Span);
+        wireProto.RequestId.Should().Be(requestId.Value.ToString("N"));
+
         var deserialized = _serializer.Deserialize<Percolator.Apps.Chat.Features.Introductions.PeerIntroductionCardDto>(serialized);
 
         deserialized.IsSuccess.Should().BeTrue();

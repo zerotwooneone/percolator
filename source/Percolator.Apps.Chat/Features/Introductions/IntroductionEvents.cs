@@ -6,7 +6,7 @@ using Percolator.PluginSdk.Events;
 namespace Percolator.Apps.Chat.Features.Introductions;
 
 public sealed record IntroductionConsentRequestedApplicationEvent(
-    string RequestId,
+    IntroductionConsentId RequestId,
     ChannelId ChannelId,
     PublicIdentityId RequesterPeerId,
     PublicIdentityId CandidatePeerId,
@@ -18,7 +18,7 @@ public sealed record IntroductionConsentRequestedApplicationEvent(
 }
 
 public sealed record IntroductionConsentResolvedApplicationEvent(
-    string RequestId,
+    IntroductionConsentId RequestId,
     ChannelId ChannelId,
     PublicIdentityId ResponderPeerId,
     bool Allowed,
@@ -30,7 +30,7 @@ public sealed record IntroductionConsentResolvedApplicationEvent(
 }
 
 public sealed record PeerIntroductionCardReceivedApplicationEvent(
-    string RequestId,
+    IntroductionConsentId RequestId,
     ChannelId ChannelId,
     PublicIdentityId IntroducerPeerId,
     PublicIdentityId IntroducedPeerId,

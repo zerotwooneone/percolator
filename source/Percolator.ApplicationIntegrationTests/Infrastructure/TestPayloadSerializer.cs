@@ -7,6 +7,7 @@ using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Serialization;
 using Percolator.PluginSdk;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -30,6 +31,7 @@ public sealed class TestPayloadSerializer : IPayloadSerializer
         options.Converters.Add(new InvitationIdJsonConverter());
         options.Converters.Add(new BlobIdJsonConverter());
         options.Converters.Add(new GuidIdJsonConverter<BlindedRoutingToken>());
+        options.Converters.Add(new GuidIdJsonConverter<IntroductionConsentId>());
         options.Converters.Add(new DeliveryTokenJsonConverter());
         return options;
     }

@@ -25,6 +25,7 @@ public sealed class TestPayloadSerializer : IPayloadSerializer
         options.Converters.Add(new GuidIdJsonConverter<ChannelId>());
         options.Converters.Add(new GuidIdJsonConverter<PayloadId>());
         options.Converters.Add(new GuidIdJsonConverter<BlindedRoutingToken>());
+        options.Converters.Add(new GuidIdJsonConverter<IntroductionConsentId>());
         options.Converters.Add(new InvitationIdJsonConverter());
         options.Converters.Add(new IdentityKeyJsonConverter());
         options.Converters.Add(new RelayEndpointJsonConverter());

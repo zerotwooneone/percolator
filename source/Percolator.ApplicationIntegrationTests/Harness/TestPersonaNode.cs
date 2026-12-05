@@ -815,7 +815,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
         return await tcs.Task.ConfigureAwait(false);
     }
 
-    public async Task<string> RequestIntroductionConsentAsync(
+    public async Task<IntroductionConsentId> RequestIntroductionConsentAsync(
         ChannelId channelId,
         PublicIdentityId candidatePeerId,
         string candidateDisplayName,
@@ -879,7 +879,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
     }
 
     public async Task RespondToIntroductionConsentAsync(
-        string requestId,
+        IntroductionConsentId requestId,
         bool allow,
         string? declineReason = null)
     {
@@ -895,7 +895,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
 
     public async Task<IntroductionConsentResolvedApplicationEvent> WaitForIntroductionConsentResponseAsync(
         TimeSpan timeout,
-        string? requestId = null)
+        IntroductionConsentId? requestId = null)
     {
         var tcs = new TaskCompletionSource<IntroductionConsentResolvedApplicationEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cts = new CancellationTokenSource(timeout);
@@ -915,7 +915,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
         {
             using var scope = Services.CreateScope();
             var repo = scope.ServiceProvider.GetRequiredService<IPeerIntroductionConsentRepository>();
-            var existing = await repo.GetByIdAsync(requestId).ConfigureAwait(false);
+            var existing = await repo.GetByIdAsync(requestId.Value).ConfigureAwait(false);
             if (existing != null && existing.Status != IntroductionStatus.Pending)
             {
                 return new IntroductionConsentResolvedApplicationEvent(
@@ -975,7 +975,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
     }
 
     public async Task ForwardIntroductionCardAsync(
-        string requestId,
+        IntroductionConsentId requestId,
         ChannelId forwardChannelId,
         string? note = null)
     {
@@ -989,7 +989,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
         }
     }
 
-    public async Task AcceptPeerIntroductionCardAsync(string requestId)
+    public async Task AcceptPeerIntroductionCardAsync(IntroductionConsentId requestId)
     {
         using var scope = Services.CreateScope();
         var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();

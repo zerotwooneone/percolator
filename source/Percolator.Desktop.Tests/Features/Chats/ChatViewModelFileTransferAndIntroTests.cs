@@ -26,6 +26,7 @@ using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using R3;
 
 [TestFixture]
@@ -361,7 +362,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         vm.IntroNoteText = "Hey Bob, meet Charlie!";
 
         _chatServiceMock.Setup(c => c.RequestIntroductionConsentAsync(It.IsAny<RequestIntroductionConsentCommand>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<string>.Success("req-999"));
+            .ReturnsAsync(DomainResult<IntroductionConsentId>.Success(IntroductionConsentId.New()));
 
         // Act
         await vm.RequestIntroductionConsentCommand.ExecuteAsync(null);
@@ -384,8 +385,9 @@ public sealed class ChatViewModelFileTransferAndIntroTests
     public async Task InboundIntroduction_AllowAndDecline_DispatchesResponses()
     {
         var candidateId = PublicIdentityId.New();
+        var requestId = IntroductionConsentId.New();
         var consent = new PeerIntroductionConsent(
-            requestId: "req-inbound-1",
+            requestId: requestId,
             channelId: _channelId,
             localIdentityId: _myPersonaId,
             remotePeerId: _remotePeerId,
@@ -407,14 +409,14 @@ public sealed class ChatViewModelFileTransferAndIntroTests
 
         vm.HasPendingIntroduction.Should().BeTrue();
         vm.PendingIntroductionText.Should().Contain("Dave");
-        vm.PendingIntroductionRequestId.Should().Be("req-inbound-1");
+        vm.PendingIntroductionRequestId.Should().Be(requestId);
 
         // Act: Allow
         await vm.AllowPendingIntroductionCommand.ExecuteAsync(null);
 
         // Assert: response sent
         _chatServiceMock.Verify(c => c.RespondToIntroductionConsentAsync(
-            It.Is<RespondToIntroductionConsentCommand>(r => r.RequestId == "req-inbound-1" && r.Allowed == true),
+            It.Is<RespondToIntroductionConsentCommand>(r => r.RequestId == requestId && r.Allowed == true),
             It.IsAny<CancellationToken>()), Times.Once);
 
         vm.HasPendingIntroduction.Should().BeFalse();

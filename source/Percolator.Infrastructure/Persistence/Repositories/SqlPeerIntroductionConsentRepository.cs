@@ -38,7 +38,7 @@ public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionCons
 
         var entity = new PeerIntroductionConsentEntity
         {
-            RequestId = consent.RequestId,
+            RequestId = consent.RequestId.Value,
             ChannelId = consent.ChannelId.Value,
             LocalIdentityId = consent.LocalIdentityId.ToByteArray(),
             RemotePeerId = consent.RemotePeerId.ToByteArray(),
@@ -63,7 +63,7 @@ public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionCons
         ArgumentNullException.ThrowIfNull(consent);
 
         var entity = await _dbContext.PeerIntroductionConsents
-            .FirstOrDefaultAsync(e => e.RequestId == consent.RequestId, ct)
+            .FirstOrDefaultAsync(e => e.RequestId == consent.RequestId.Value, ct)
             .ConfigureAwait(false);
 
         if (entity is null)
@@ -86,14 +86,14 @@ public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionCons
         await _dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
-    public async Task<PeerIntroductionConsent?> GetByIdAsync(string requestId, CancellationToken ct = default)
+    public async Task<PeerIntroductionConsent?> GetByIdAsync(IntroductionConsentId requestId, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(requestId))
+        if (!requestId.IsValid)
             return null;
 
         var entity = await _dbContext.PeerIntroductionConsents
             .AsNoTracking()
-            .FirstOrDefaultAsync(e => e.RequestId == requestId, ct)
+            .FirstOrDefaultAsync(e => e.RequestId == requestId.Value, ct)
             .ConfigureAwait(false);
 
         return entity is null ? null : MapToDomain(entity);
@@ -155,7 +155,7 @@ public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionCons
             : null;
 
         return new PeerIntroductionConsent(
-            entity.RequestId,
+            new IntroductionConsentId(entity.RequestId),
             new ChannelId(entity.ChannelId),
             PublicIdentityId.FromBytes(entity.LocalIdentityId),
             PublicIdentityId.FromBytes(entity.RemotePeerId),

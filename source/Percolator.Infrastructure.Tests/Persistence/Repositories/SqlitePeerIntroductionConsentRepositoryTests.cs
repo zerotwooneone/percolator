@@ -37,7 +37,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
     [Test]
     public async Task AddAsync_And_GetByIdAsync_RehydratesCompleteConsentRecordWithInvitation()
     {
-        var requestId = Guid.NewGuid().ToString("N");
+        var requestId = IntroductionConsentId.New();
         var channelId = ChannelId.New();
         var localId = PublicIdentityId.New();
         var remoteId = PublicIdentityId.New();
@@ -91,7 +91,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
     [Test]
     public async Task UpdateAsync_StateTransition_Allowed_PersistsToSqlite()
     {
-        var requestId = Guid.NewGuid().ToString("N");
+        var requestId = IntroductionConsentId.New();
         var channelId = ChannelId.New();
         var localId = PublicIdentityId.New();
         var remoteId = PublicIdentityId.New();
@@ -138,7 +138,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
     [Test]
     public async Task UpdateAsync_StateTransition_Declined_PersistsToSqlite()
     {
-        var requestId = Guid.NewGuid().ToString("N");
+        var requestId = IntroductionConsentId.New();
         var channelId = ChannelId.New();
         var localId = PublicIdentityId.New();
         var remoteId = PublicIdentityId.New();
@@ -184,22 +184,22 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
 
         // 1. Pending Inbound for localId1 -> Match
         var consent1 = new PeerIntroductionConsent(
-            "req-1", ChannelId.New(), localId1, remoteId, candidateId, "Charlie", null,
+            IntroductionConsentId.New(), ChannelId.New(), localId1, remoteId, candidateId, "Charlie", null,
             IntroductionDirection.InboundRequest, IntroductionStatus.Pending, DateTimeOffset.UtcNow.AddMinutes(-3));
 
         // 2. Allowed Inbound for localId1 -> No match (not pending)
         var consent2 = new PeerIntroductionConsent(
-            "req-2", ChannelId.New(), localId1, remoteId, candidateId, "Charlie", null,
+            IntroductionConsentId.New(), ChannelId.New(), localId1, remoteId, candidateId, "Charlie", null,
             IntroductionDirection.InboundRequest, IntroductionStatus.Allowed, DateTimeOffset.UtcNow.AddMinutes(-2));
 
         // 3. Pending Outbound for localId1 -> No match (outbound)
         var consent3 = new PeerIntroductionConsent(
-            "req-3", ChannelId.New(), localId1, remoteId, candidateId, "Charlie", null,
+            IntroductionConsentId.New(), ChannelId.New(), localId1, remoteId, candidateId, "Charlie", null,
             IntroductionDirection.OutboundRequest, IntroductionStatus.Pending, DateTimeOffset.UtcNow.AddMinutes(-1));
 
         // 4. Pending Inbound for localId2 -> No match (different owner)
         var consent4 = new PeerIntroductionConsent(
-            "req-4", ChannelId.New(), localId2, remoteId, candidateId, "Charlie", null,
+            IntroductionConsentId.New(), ChannelId.New(), localId2, remoteId, candidateId, "Charlie", null,
             IntroductionDirection.InboundRequest, IntroductionStatus.Pending, DateTimeOffset.UtcNow);
 
         await _repo.AddAsync(consent1);
@@ -208,7 +208,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
         await _repo.AddAsync(consent4);
 
         var results = await _repo.GetPendingInboundRequestsAsync(localId1);
-        results.Should().ContainSingle(c => c.RequestId == "req-1");
+        results.Should().ContainSingle(c => c.RequestId == consent1.RequestId);
     }
 
     [Test]
@@ -220,15 +220,15 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
         var candidateId = PublicIdentityId.New();
 
         var consent1 = new PeerIntroductionConsent(
-            "req-early", ChannelId.New(), localId, remoteId, candidateId, "Alice", null,
+            IntroductionConsentId.New(), ChannelId.New(), localId, remoteId, candidateId, "Alice", null,
             IntroductionDirection.InboundRequest, IntroductionStatus.Pending, DateTimeOffset.UtcNow.AddHours(-2));
 
         var consent2 = new PeerIntroductionConsent(
-            "req-late", ChannelId.New(), localId, remoteId, candidateId, "Bob", null,
+            IntroductionConsentId.New(), ChannelId.New(), localId, remoteId, candidateId, "Bob", null,
             IntroductionDirection.OutboundRequest, IntroductionStatus.Allowed, DateTimeOffset.UtcNow.AddHours(-1));
 
         var consentOther = new PeerIntroductionConsent(
-            "req-other", ChannelId.New(), otherId, remoteId, candidateId, "Charlie", null,
+            IntroductionConsentId.New(), ChannelId.New(), otherId, remoteId, candidateId, "Charlie", null,
             IntroductionDirection.InboundRequest, IntroductionStatus.Pending, DateTimeOffset.UtcNow);
 
         await _repo.AddAsync(consent1);
@@ -237,7 +237,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
 
         var results = await _repo.GetAllAsync(localId);
         results.Should().HaveCount(2);
-        results[0].RequestId.Should().Be("req-late");
-        results[1].RequestId.Should().Be("req-early");
+        results[0].RequestId.Should().Be(consent2.RequestId);
+        results[1].RequestId.Should().Be(consent1.RequestId);
     }
 }
