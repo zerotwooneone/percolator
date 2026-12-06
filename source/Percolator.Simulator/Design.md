@@ -669,7 +669,7 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
      # No manual crypto engine instantiation, direct relay gRPC bypasses, or Lazy<T> DI hacks
      git grep -n "new .*SignalCryptoEngine\|AnonymousGroupRelayServiceClient\|Lazy<" -- "source/Percolator.Simulator/**/*.cs"
      ```
-  3. **End-to-End Real-Network Scenarios**: Run headless `--replay` for Scenarios `02`, `03`, `04`, `05`, `06`, and `08` over real localhost TLS 1.3 gRPC—confirm 100% pass with zero errors.
+  3. **End-to-End Real-Network Scenarios**: Run headless `--replay` for Scenarios `02`, `03`, `04`, `05`, `06`, and `08` over real localhost TLS 1.3 gRPC—confirm 100% pass with zero errors. **Note (Windows)**: Pass `--framework net10.0-windows10.0.19041.0` when invoking `dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj --framework net10.0-windows10.0.19041.0 -- --replay <scenario>` because `Percolator.Simulator` multi-targets and we are testing on Windows.
   4. **Full Solution Build & Test**: Run `dotnet test source/Percolator.sln` and verify 100% green across all test projects.
   5. **Repo Hygiene**: Run `git status` and confirm zero 0-byte, `.new`, `.bak`, or orphaned duplicate files.
 
@@ -718,6 +718,6 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
 
 - **`PQXDH-005` & `PQXDH-005A` (`Percolator.Simulator*` & Full-Solution Gate)**:
   - Surface `PQSPK` / `PQOPK` pool counts in `PersonaCryptoStateReadModel` / `PersonaCryptoTabView`.
-  - Run all headless scenarios (`02`, `03`, `04`, `05`, `06`, `08`) over real localhost TLS 1.3 gRPC + `dotnet test Percolator.sln` 100% green.
+  - Run all headless scenarios (`02`, `03`, `04`, `05`, `06`, `08`) over real localhost TLS 1.3 gRPC (passing `--framework net10.0-windows10.0.19041.0` on Windows) + `dotnet test Percolator.sln` 100% green.
 
 
