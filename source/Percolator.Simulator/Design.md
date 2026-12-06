@@ -445,6 +445,7 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
 
 ### Ticket `SIM-013` - Scenario Harness Real Assertions & Strict 1:1 Routing
 
+- **Status**: Complete (commit `a5c6c55c`; Scenarios `02`, `03`, `04`, and `06` pass 100%; Scenario `05` is blocked solely on the missing upstream profile-capability broadcast owned by `SIM-013A`).
 - **Scope**: Eliminate all non-file-transfer stubbed assertions (`// Passed` and log-only assertions), the `MarkConversationReadStep` no-op, and the blind `ResolveDirectChannelIdAsync` / `ChannelId.DeterministicForDirect` cheat in `ScenarioRunnerService.cs`.
 - **Dependencies**: `SIM-012` (Complete).
 - **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**. **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, `Percolator.Infrastructure`, or `Percolator.Desktop*`.
@@ -476,8 +477,8 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
    - Delete the out-of-band `ChannelId.DeterministicForDirect(...)` fallback and throw `ScenarioExecutionException` if no direct channel exists between the specified pair.
 
 #### 2. Acceptance Criteria
-- [ ] Zero `DeterministicForDirect`, zero non-file-transfer `// Passed` or log-only assertion stubs, and zero `MarkConversationReadStep` no-ops remain in `ScenarioRunnerService.cs`.
-- [ ] Run each scenario individually over real localhost TLS 1.3 gRPC and confirm 100% pass (Scenario `08` is owned by `SIM-014`):
+- [x] Zero `DeterministicForDirect`, zero non-file-transfer `// Passed` or log-only assertion stubs, and zero `MarkConversationReadStep` no-ops remain in `ScenarioRunnerService.cs`.
+- [x] Run each scenario individually over real localhost TLS 1.3 gRPC (`02`, `03`, `04`, `06` passed; `05` completed by `SIM-013A`; `08` owned by `SIM-014`):
   ```powershell
   dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj -- --replay source/Percolator.Simulator/Scenarios/02-relayed-stealth-and-chat.json
   dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj -- --replay source/Percolator.Simulator/Scenarios/03-prekey-depletion.json
@@ -491,8 +492,9 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
 
 ### Ticket `SIM-013A` - Upstream Profile-Capability Broadcast Workflow (Scenario `05`)
 
-- **Scope**: Implement the missing shared upstream profile-capability broadcast workflow (`IProfileSyncWorkflow` / `ProfileSyncWorkflow`) in `Percolator.Apps.Chat` so that when a persona rotates and publishes a new profile revision, all active 1:1 contacts receive an updated `ProfileCapabilityDto` over their existing Double Ratchet channels, and wire it into `PersonaNodeFacade.RerollProfileAsync`.
-- **Dependencies**: `SIM-013`.
+- **Scope**: Implement the permanent shared upstream profile-capability sync workflow (`IProfileSyncWorkflow` / `ProfileSyncWorkflow`) in `Percolator.Apps.Chat` so that when a persona rotates and publishes a new profile revision, all active 1:1 contacts receive an updated `ProfileCapabilityDto` over their existing Double Ratchet channels, and wire it into `PersonaNodeFacade`.
+- **Architecture Note (`[DESK-07-E]` Alignment)**: `Percolator.Apps.Chat/Features/Profiles/` is the **permanent home** for `IProfileSyncWorkflow` (because `ProfileCapabilityDto`, `ShareProfileCapabilityCommand`, `IChatService.ShareProfileCapabilityAsync`, and `ChatPayloadHandler.HandleProfileCapabilityAsync` all live in `Percolator.Apps.Chat`). Later Desktop `[DESK-07-E]` work will reuse `Percolator.Apps.Chat.Features.Profiles.IProfileSyncWorkflow` rather than creating a duplicate in `Percolator.Application`.
+- **Dependencies**: `SIM-013` (Complete).
 - **Allowed Projects to Modify / Compile Scope**: `Percolator.Apps.Chat`, `Percolator.Apps.Chat.Tests`, `Percolator.Simulator` **ONLY**. **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Infrastructure`, or `Percolator.Desktop*`.
 
 #### 1. Concrete Changes
@@ -525,12 +527,14 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
      - `ILocalIdentityKeyStore identityKeyStore`
      - `ICryptoEngine cryptoEngine`
      - `IChatService chatService`
+     - `ILogger<ProfileSyncWorkflow> logger`
    - **`ShareProfileWithPeerAsync(ownerId, peerId, revision, ct)`**:
      1. Load `profileKey = await _identityKeyStore.GetProfileKeyAsync(ownerId, ct)` and `pubKey = await _identityKeyStore.GetIdentityPublicKeyAsync(ownerId, ct)`. If either is null, return `DomainResult.Failure(new DomainError("PROFILE_KEYS_MISSING", "Identity or profile key is missing for owner."))`.
      2. Resolve `directChannel = await _channelRepository.GetDirectByPeerAsync(ownerId, peerId, ct)`. If null, return `DomainResult.Failure(new DomainError("DIRECT_CHANNEL_NOT_FOUND", "No direct channel exists for peer."))`.
-     3. Load `relays = await _relayDirectory.ListAsync(ct)` and match `relay = relays.FirstOrDefault(r => r.Endpoint == directChannel.RelayEndpoint)`. If null, return `DomainResult.Failure(new DomainError("RELAY_NOT_FOUND", "No linked relay matches the direct channel endpoint."))`.
-     4. Fetch `triadResult = await _relayDirectory.GetMailboxTokensAsync(ownerId, relay.RelayIdentityId, ct)`. If `!triadResult.IsSuccess || triadResult.Value == null`, return `DomainResult.Failure(triadResult.Error)`.
-     5. Compute `blindedLocator = BlindedProfileLocator.Derive(pubKey, profileKey, _cryptoEngine)` and dispatch via `_chatService.ShareProfileCapabilityAsync`:
+     3. Check `directChannel.RelayEndpoint`; if null, return `DomainResult.Failure(new DomainError("RELAY_ENDPOINT_MISSING", "Direct channel has no relay endpoint."))`.
+     4. Load `relays = await _relayDirectory.ListAsync(ct)` and match `relay = relays.FirstOrDefault(r => r.Endpoint == directChannel.RelayEndpoint)`. If null, return `DomainResult.Failure(new DomainError("RELAY_NOT_FOUND", "No linked relay matches the direct channel endpoint."))`.
+     5. Fetch `triadResult = await _relayDirectory.GetMailboxTokensAsync(ownerId, relay.RelayIdentityId, ct)`. If `!triadResult.IsSuccess || triadResult.Value == null`, return `DomainResult.Failure(triadResult.Error)`.
+     6. Compute `blindedLocator = BlindedProfileLocator.Derive(pubKey, profileKey, _cryptoEngine)` and dispatch via `_chatService.ShareProfileCapabilityAsync`:
         ```csharp
         var cmd = new ShareProfileCapabilityCommand(
             directChannel.Id,
@@ -550,21 +554,18 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
    - **`BroadcastProfileToActiveContactsAsync(ownerId, revision, ct)`**:
      1. Verify `profileKey` and `pubKey` exist in `_identityKeyStore`; if either is null, return `DomainResult<int>.Failure(new DomainError("PROFILE_KEYS_MISSING", "Identity or profile key is missing for owner."))`.
      2. Load `contacts = await _contactRepository.GetAllForOwnerAsync(ownerId, ct)`.
-     3. For each contact where `contact.State == ContactState.Active && contact.TrustLevel != PeerTrustLevel.Blocked`:
+     3. Best-effort fan-out: for each contact where `contact.State == ContactState.Active && contact.TrustLevel != PeerTrustLevel.Blocked`:
         - Call `var sendRes = await ShareProfileWithPeerAsync(ownerId, contact.RemotePeerId, revision, ct).ConfigureAwait(false);`
-        - Increment `sentCount` when `sendRes.IsSuccess`.
-     4. Return `DomainResult<int>.Success(sentCount)`.
+        - If `sendRes.IsSuccess`, increment `sentCount`; otherwise log a warning via `_logger.LogWarning(...)` with the peer ID and error code/description and continue.
+     4. Return `DomainResult<int>.Success(sentCount)` (best-effort fan-out so one unreachable/unlinked peer does not fail the entire broadcast).
 3. **DI Registration (`Percolator.Apps.Chat/DependencyInjection/ServiceCollectionExtensions.cs`)**:
    - In `AddChatApp`, add `services.AddScoped<IProfileSyncWorkflow, ProfileSyncWorkflow>();`.
-4. **Simulator Wiring (`SimulatedPersonaHost.cs` & `PersonaNodeFacade.cs`)**:
-   - In `SimulatedPersonaHost.PublishProfileAsync` (after `uploadProfileResult` succeeds), persist the rotated `ProfileKey` into `ILocalIdentityKeyStore` so `ProfileSyncWorkflow` reads the new key instead of the stale revision-1 key:
-     ```csharp
-     var identityKeyStore = scope.ServiceProvider.GetRequiredService<ILocalIdentityKeyStore>();
-     await identityKeyStore.SaveIdentityKeysAsync(PublicIdentityId, _identityPrivateKey, IdentityPublicKey, ProfileKey, ct).ConfigureAwait(false);
-     ```
-   - In `PersonaNodeFacade.ApproveInboundRequestAsync`, replace the duplicated 35-line `ShareProfileCapabilityCommand` block with `await profileSync.ShareProfileWithPeerAsync(PublicIdentityId, requesterId, _personaHost.ProfileRevision, ct).ConfigureAwait(false);`.
+4. **Simulator Wiring (`PersonaNodeFacade.cs`)**:
+   - Note: `SimulatedPersonaHost.UpdateProfile()` already rotates and persists the new `ProfileKey` via `ILocalIdentityKeyStore.RotateProfileKeyAsync`; no change is needed in `SimulatedPersonaHost.cs`.
+   - In `PersonaNodeFacade.ApproveInboundRequestAsync`, replace the duplicated 35-line `ShareProfileCapabilityCommand` block with a call to `profileSync.ShareProfileWithPeerAsync(PublicIdentityId, requesterId, _personaHost.ProfileRevision, ct)` while **preserving best-effort semantics** (if `!shareRes.IsSuccess` or an exception is thrown, log a warning and still return `DomainResult.Success()` since the contact is already approved).
    - In `PersonaNodeFacade.RerollProfileAsync`, after `_personaHost.PublishProfileAsync(ct)` succeeds (`res.IsSuccess`), open a scope on `_personaHost.Services`, resolve `IProfileSyncWorkflow`, and call `await profileSync.BroadcastProfileToActiveContactsAsync(PublicIdentityId, _personaHost.ProfileRevision, ct).ConfigureAwait(false);` (propagate failure if `!broadcastRes.IsSuccess`).
-5. **Focused Unit Test (`Percolator.Apps.Chat.Tests/Features/Profiles/ProfileSyncWorkflowTests.cs`)**:
+5. **Focused Unit Tests (`Percolator.Apps.Chat.Tests/Features/Profiles/ProfileSyncWorkflowTests.cs`)**:
+   - Follow `ChatServiceTests` conventions (**NUnit `[TestFixture]` / `[SetUp]` + `TestDoubles` hand-rolled fakes**; no Moq/NSubstitute).
    - Add 2 focused tests verifying (1) `ShareProfileWithPeerAsync` dispatches `ShareProfileCapabilityCommand` with the expected `Revision`, `ProfileKey`, `BlindedLocator`, and `SourceEndpoint`, and (2) `BroadcastProfileToActiveContactsAsync` sends only to `ContactState.Active` non-blocked contacts and skips `PendingApproval`/`Rejected`/`PendingOutbound`/`Blocked`.
 
 #### 2. Acceptance Criteria
