@@ -86,11 +86,12 @@ flowchart TD
     C4A["CRYPTO-004A: Real-Crypto End-to-End Verification Gate"]
     S12["SIM-012: Simulator Facade, ReadModels & Core Cleanup (Done)"]
     S13["SIM-013: Scenario Harness Real Assertions & Strict 1:1 Routing"]
+    S13A["SIM-013A: Upstream Profile-Capability Broadcast Workflow (Scenario 05)"]
     S14["SIM-014: Swarm File Transfer Wiring & Scenario 08"]
     S15["SIM-015: Downstream Harness Repair & Full-Solution Gate"]
     S15A["SIM-015A: Final End-to-End Fidelity, Zero-Peeking & Hygiene Gate"]
 
-    C1 --> C1A --> C2 --> C2A --> C3 --> C3A --> C3B --> I1 --> I1A --> C4 --> C4A --> S12 --> S13 --> S14 --> S15 --> S15A
+    C1 --> C1A --> C2 --> C2A --> C3 --> C3A --> C3B --> I1 --> I1A --> C4 --> C4A --> S12 --> S13 --> S13A --> S14 --> S15 --> S15A
 ```
 
 ---
@@ -488,10 +489,97 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
 
 ---
 
+### Ticket `SIM-013A` - Upstream Profile-Capability Broadcast Workflow (Scenario `05`)
+
+- **Scope**: Implement the missing shared upstream profile-capability broadcast workflow (`IProfileSyncWorkflow` / `ProfileSyncWorkflow`) in `Percolator.Apps.Chat` so that when a persona rotates and publishes a new profile revision, all active 1:1 contacts receive an updated `ProfileCapabilityDto` over their existing Double Ratchet channels, and wire it into `PersonaNodeFacade.RerollProfileAsync`.
+- **Dependencies**: `SIM-013`.
+- **Allowed Projects to Modify / Compile Scope**: `Percolator.Apps.Chat`, `Percolator.Apps.Chat.Tests`, `Percolator.Simulator` **ONLY**. **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Infrastructure`, or `Percolator.Desktop*`.
+
+#### 1. Concrete Changes
+1. **New Interface (`Percolator.Apps.Chat/Features/Profiles/IProfileSyncWorkflow.cs`)**:
+   ```csharp
+   using Percolator.Domain.Common;
+   using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
+
+   namespace Percolator.Apps.Chat.Features.Profiles;
+
+   public interface IProfileSyncWorkflow
+   {
+       ValueTask<DomainResult> ShareProfileWithPeerAsync(
+           PublicIdentityId ownerId,
+           PublicIdentityId peerId,
+           uint revision,
+           CancellationToken ct = default);
+
+       ValueTask<DomainResult<int>> BroadcastProfileToActiveContactsAsync(
+           PublicIdentityId ownerId,
+           uint revision,
+           CancellationToken ct = default);
+   }
+   ```
+2. **New Implementation (`Percolator.Apps.Chat/Features/Profiles/ProfileSyncWorkflow.cs`)**:
+   - Constructor dependencies (all already registered in DI; zero breaking changes to `ChatService`):
+     - `IPeerContactRepository contactRepository`
+     - `IChannelRepository channelRepository`
+     - `IRelayDirectory relayDirectory`
+     - `ILocalIdentityKeyStore identityKeyStore`
+     - `ICryptoEngine cryptoEngine`
+     - `IChatService chatService`
+   - **`ShareProfileWithPeerAsync(ownerId, peerId, revision, ct)`**:
+     1. Load `profileKey = await _identityKeyStore.GetProfileKeyAsync(ownerId, ct)` and `pubKey = await _identityKeyStore.GetIdentityPublicKeyAsync(ownerId, ct)`. If either is null, return `DomainResult.Failure(new DomainError("PROFILE_KEYS_MISSING", "Identity or profile key is missing for owner."))`.
+     2. Resolve `directChannel = await _channelRepository.GetDirectByPeerAsync(ownerId, peerId, ct)`. If null, return `DomainResult.Failure(new DomainError("DIRECT_CHANNEL_NOT_FOUND", "No direct channel exists for peer."))`.
+     3. Load `relays = await _relayDirectory.ListAsync(ct)` and match `relay = relays.FirstOrDefault(r => r.Endpoint == directChannel.RelayEndpoint)`. If null, return `DomainResult.Failure(new DomainError("RELAY_NOT_FOUND", "No linked relay matches the direct channel endpoint."))`.
+     4. Fetch `triadResult = await _relayDirectory.GetMailboxTokensAsync(ownerId, relay.RelayIdentityId, ct)`. If `!triadResult.IsSuccess || triadResult.Value == null`, return `DomainResult.Failure(triadResult.Error)`.
+     5. Compute `blindedLocator = BlindedProfileLocator.Derive(pubKey, profileKey, _cryptoEngine)` and dispatch via `_chatService.ShareProfileCapabilityAsync`:
+        ```csharp
+        var cmd = new ShareProfileCapabilityCommand(
+            directChannel.Id,
+            ownerId,
+            peerId,
+            DeviceId.Primary,
+            profileKey,
+            blindedLocator,
+            triadResult.Value.RoutingToken,
+            revision,
+            DeliveryRoute.RelayedOneToOne,
+            AuthorPublicKey: pubKey,
+            SourceEndpoint: directChannel.RelayEndpoint.Value,
+            SourceType: ProfileSourceType.Relay);
+        return await _chatService.ShareProfileCapabilityAsync(cmd, ct).ConfigureAwait(false);
+        ```
+   - **`BroadcastProfileToActiveContactsAsync(ownerId, revision, ct)`**:
+     1. Verify `profileKey` and `pubKey` exist in `_identityKeyStore`; if either is null, return `DomainResult<int>.Failure(new DomainError("PROFILE_KEYS_MISSING", "Identity or profile key is missing for owner."))`.
+     2. Load `contacts = await _contactRepository.GetAllForOwnerAsync(ownerId, ct)`.
+     3. For each contact where `contact.State == ContactState.Active && contact.TrustLevel != PeerTrustLevel.Blocked`:
+        - Call `var sendRes = await ShareProfileWithPeerAsync(ownerId, contact.RemotePeerId, revision, ct).ConfigureAwait(false);`
+        - Increment `sentCount` when `sendRes.IsSuccess`.
+     4. Return `DomainResult<int>.Success(sentCount)`.
+3. **DI Registration (`Percolator.Apps.Chat/DependencyInjection/ServiceCollectionExtensions.cs`)**:
+   - In `AddChatApp`, add `services.AddScoped<IProfileSyncWorkflow, ProfileSyncWorkflow>();`.
+4. **Simulator Wiring (`SimulatedPersonaHost.cs` & `PersonaNodeFacade.cs`)**:
+   - In `SimulatedPersonaHost.PublishProfileAsync` (after `uploadProfileResult` succeeds), persist the rotated `ProfileKey` into `ILocalIdentityKeyStore` so `ProfileSyncWorkflow` reads the new key instead of the stale revision-1 key:
+     ```csharp
+     var identityKeyStore = scope.ServiceProvider.GetRequiredService<ILocalIdentityKeyStore>();
+     await identityKeyStore.SaveIdentityKeysAsync(PublicIdentityId, _identityPrivateKey, IdentityPublicKey, ProfileKey, ct).ConfigureAwait(false);
+     ```
+   - In `PersonaNodeFacade.ApproveInboundRequestAsync`, replace the duplicated 35-line `ShareProfileCapabilityCommand` block with `await profileSync.ShareProfileWithPeerAsync(PublicIdentityId, requesterId, _personaHost.ProfileRevision, ct).ConfigureAwait(false);`.
+   - In `PersonaNodeFacade.RerollProfileAsync`, after `_personaHost.PublishProfileAsync(ct)` succeeds (`res.IsSuccess`), open a scope on `_personaHost.Services`, resolve `IProfileSyncWorkflow`, and call `await profileSync.BroadcastProfileToActiveContactsAsync(PublicIdentityId, _personaHost.ProfileRevision, ct).ConfigureAwait(false);` (propagate failure if `!broadcastRes.IsSuccess`).
+5. **Focused Unit Test (`Percolator.Apps.Chat.Tests/Features/Profiles/ProfileSyncWorkflowTests.cs`)**:
+   - Add 2 focused tests verifying (1) `ShareProfileWithPeerAsync` dispatches `ShareProfileCapabilityCommand` with the expected `Revision`, `ProfileKey`, `BlindedLocator`, and `SourceEndpoint`, and (2) `BroadcastProfileToActiveContactsAsync` sends only to `ContactState.Active` non-blocked contacts and skips `PendingApproval`/`Rejected`/`PendingOutbound`/`Blocked`.
+
+#### 2. Acceptance Criteria
+- [ ] `dotnet test source/Percolator.Apps.Chat.Tests/Percolator.Apps.Chat.Tests.csproj` passes 100%.
+- [ ] Headless `--replay` for Scenario `05` passes 100% over real localhost TLS 1.3 gRPC:
+  ```powershell
+  dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj -- --replay source/Percolator.Simulator/Scenarios/05-advanced-chat-and-profiles.json
+  ```
+
+---
+
 ### Ticket `SIM-014` - Swarm File Transfer Wiring & Scenario `08`
 
 - **Scope**: Wire `Percolator.Apps.FileTransfer` (`IFileTransferActionHandler` & `IFileTransferQueryService`) onto `IPersonaNodeFacade`, implement all file-transfer steps and SHA-256 integrity assertions in `ScenarioRunnerService.cs`, fix `08-swarm-file-transfer.json` sequencing, and verify Scenario `08` passes over real localhost TLS 1.3 gRPC.
-- **Dependencies**: `SIM-013`.
+- **Dependencies**: `SIM-013A`.
 - **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**. **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, `Percolator.Infrastructure`, `Percolator.ApplicationIntegrationTests`, or `Percolator.Desktop*` without stopping to ask.
 - **Mandatory Stop-and-Ask Rule**: If Scenario `08` exposes a real bug in `Percolator.Apps.FileTransfer` or `Percolator.Infrastructure`, **STOP and ask the user** for narrow scope approval—do **not** hack around it in the simulator.
 
