@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Media;
 
 namespace Percolator.Desktop;
 
@@ -19,6 +20,15 @@ internal static class Program
             .WithDeveloperTools()
 #endif
             .WithInterFont()
+            .With(new FontManagerOptions
+            {
+                FontFallbacks =
+                [
+                    new FontFallback { FontFamily = new FontFamily("Segoe UI Emoji") },
+                    new FontFallback { FontFamily = new FontFamily("Apple Color Emoji") },
+                    new FontFallback { FontFamily = new FontFamily("Noto Color Emoji") }
+                ]
+            })
             .LogToTrace()
             .UseR3();
 }
