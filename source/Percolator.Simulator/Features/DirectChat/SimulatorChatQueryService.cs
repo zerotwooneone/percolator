@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
 using Percolator.Infrastructure.Persistence;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -13,10 +14,12 @@ namespace Percolator.Simulator.Features.DirectChat;
 internal sealed class SimulatorChatQueryService : ISimulatorChatQueryService
 {
     private readonly PercolatorDbContext _dbContext;
+    private readonly IDateTimeProvider _timeProvider;
 
-    public SimulatorChatQueryService(PercolatorDbContext dbContext)
+    public SimulatorChatQueryService(PercolatorDbContext dbContext, IDateTimeProvider timeProvider)
     {
         _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
 
     public async Task<IReadOnlyList<SimulatorChatMessageReadModel>> GetTranscriptAsync(
@@ -24,10 +27,13 @@ internal sealed class SimulatorChatQueryService : ISimulatorChatQueryService
         CancellationToken ct = default)
     {
         var channelGuid = channelId.Value;
+        var currentTimestampMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
 
         var messages = await _dbContext.ChatMessages
             .AsNoTracking()
-            .Where(m => m.ChannelId == channelGuid && !m.IsTombstone)
+            .Where(m => m.ChannelId == channelGuid &&
+                        !m.IsTombstone &&
+                        (m.ExpiresAtUnixMs == null || (long)m.ExpiresAtUnixMs > (long)currentTimestampMs))
             .OrderBy(m => m.TimestampUnixMs)
             .Select(m => new
             {

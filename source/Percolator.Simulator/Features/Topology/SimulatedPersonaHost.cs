@@ -243,6 +243,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             // 4b. Simulator-only read-model query services (isolated from core application/domain layers)
             services.AddScoped<ISimulatorChatQueryService, SimulatorChatQueryService>();
             services.AddScoped<ISimulatorRatchetQueryService, SimulatorRatchetQueryService>();
+            services.AddScoped<IPeerProfileQueryService, PeerProfileQueryService>();
             // 5. Cross-Host Virtual Transport & Ingress Hooks
             services.AddScoped<AppRouter>();
             services.AddScoped<IAppRouter>(sp => new DeferredAppRouter(sp, sp.GetRequiredService<AppRouter>()));

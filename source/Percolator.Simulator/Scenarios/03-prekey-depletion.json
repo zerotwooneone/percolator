@@ -78,7 +78,7 @@
     },
     {
       "$type": "AssertLogContainsCode",
-      "expectedCode": "CORRUPTED"
+      "expectedCode": "PACKER_CORRUPT_WIRE|HANDSHAKE_DECRYPT_FAILED|DECRYPTION_FAILED"
     }
   ]
 }

@@ -1,6 +1,7 @@
 namespace Percolator.Simulator.Features.Scenarios;
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -16,7 +17,9 @@ using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Features.RichChatAndProfiles;
 using Percolator.Simulator.Features.Scenarios.Model;
 using Percolator.Simulator.Features.State;
+using Percolator.Simulator.Features.Telemetry;
 using Percolator.Simulator.Features.Topology;
+using R3;
 
 internal sealed class ScenarioContext
 {
@@ -25,6 +28,8 @@ internal sealed class ScenarioContext
     public Dictionary<string, ChannelId> GroupChannels { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<(string GroupName, string MemberAlias)> EvictedGroupMembers { get; } = new();
     public Dictionary<string, string> TransferFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public ConcurrentQueue<SimulatorLogEntry> CapturedLogEntries { get; } = new();
+    public ConcurrentQueue<ProtocolTelemetryEvent> CapturedTelemetryEvents { get; } = new();
 }
 
 internal sealed class ScenarioRunnerService
@@ -75,35 +80,48 @@ internal sealed class ScenarioRunnerService
         }
 
         var ctx = new ScenarioContext();
+        IDisposable? logCaptureSubscription = null;
+        IDisposable? telemetryCaptureSubscription = null;
 
-        // 2. Execute Steps
-        for (int i = 0; i < scenario.Steps.Count; i++)
+        try
         {
-            var step = scenario.Steps[i];
-            _logSink?.Log(new SimulatorLogEntry(
-                DateTimeOffset.UtcNow,
-                LogLevel.Information,
-                "ScenarioRunner",
-                null,
-                "Step",
-                $"[Step {i + 1}/{scenario.Steps.Count}] {step.DisplayText}"));
+            logCaptureSubscription = _logSink?.LogStream.Subscribe(entry => ctx.CapturedLogEntries.Enqueue(entry));
+            telemetryCaptureSubscription = _telemetry?.EventRecorded.Subscribe(evt => ctx.CapturedTelemetryEvents.Enqueue(evt));
 
-            await ExecuteStepAsync(step, ctx, ct).ConfigureAwait(false);
+            // 2. Execute Steps
+            for (int i = 0; i < scenario.Steps.Count; i++)
+            {
+                var step = scenario.Steps[i];
+                _logSink?.Log(new SimulatorLogEntry(
+                    DateTimeOffset.UtcNow,
+                    LogLevel.Information,
+                    "ScenarioRunner",
+                    null,
+                    "Step",
+                    $"[Step {i + 1}/{scenario.Steps.Count}] {step.DisplayText}"));
+
+                await ExecuteStepAsync(step, ctx, ct).ConfigureAwait(false);
+            }
+
+            // 3. Execute Assertions
+            for (int i = 0; i < scenario.Assertions.Count; i++)
+            {
+                var assertion = scenario.Assertions[i];
+                _logSink?.Log(new SimulatorLogEntry(
+                    DateTimeOffset.UtcNow,
+                    LogLevel.Information,
+                    "ScenarioRunner",
+                    null,
+                    "Assertion",
+                    $"[Assert {i + 1}/{scenario.Assertions.Count}] {assertion.DisplayText}"));
+
+                await ExecuteAssertionAsync(assertion, ctx, ct).ConfigureAwait(false);
+            }
         }
-
-        // 3. Execute Assertions
-        for (int i = 0; i < scenario.Assertions.Count; i++)
+        finally
         {
-            var assertion = scenario.Assertions[i];
-            _logSink?.Log(new SimulatorLogEntry(
-                DateTimeOffset.UtcNow,
-                LogLevel.Information,
-                "ScenarioRunner",
-                null,
-                "Assertion",
-                $"[Assert {i + 1}/{scenario.Assertions.Count}] {assertion.DisplayText}"));
-
-            await ExecuteAssertionAsync(assertion, ctx, ct).ConfigureAwait(false);
+            telemetryCaptureSubscription?.Dispose();
+            logCaptureSubscription?.Dispose();
         }
 
         _logSink?.Log(new SimulatorLogEntry(
@@ -495,13 +513,23 @@ internal sealed class ScenarioRunnerService
                 await Task.Delay(350, ct).ConfigureAwait(false);
                 break;
 
+            case MarkConversationReadStep s:
+                var readOwner = GetPersona(ctx, s.OwnerAlias);
+                var readPeer = GetPersona(ctx, s.PeerAlias);
+                var readChannelId = await ResolveDirectChannelIdAsync(readOwner, readPeer, ct).ConfigureAwait(false);
+                var markReadResult = await readOwner.MarkConversationReadAsync(readChannelId, ct).ConfigureAwait(false);
+                if (!markReadResult.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"Mark conversation read failed: {markReadResult.Error.Description}");
+                }
+                break;
+
             case AcceptFileTransferStep:
             case InjectLateDownloaderStep:
             case PauseFileTransferStep:
             case ResumeFileTransferStep:
             case CancelFileTransferStep:
-            case MarkConversationReadStep:
-                // Graceful step handling
+                // File-transfer steps are implemented by SIM-014.
                 await Task.Delay(100, ct).ConfigureAwait(false);
                 break;
 
@@ -566,149 +594,74 @@ internal sealed class ScenarioRunnerService
             case AssertHostedOpkCountAssertion a:
                 var relay = GetRelay(ctx, a.RelayAlias);
                 var persona = GetPersona(ctx, a.PersonaAlias);
-                var opkSummaries = await relay.GetHostedPreKeySummariesAsync(ct).ConfigureAwait(false);
-                var exchanges = await persona.GetLinkedExchangesAsync(ct).ConfigureAwait(false);
-                var linkedExchange = exchanges.FirstOrDefault(e => e.Endpoint == relay.Endpoint);
-                var routingHex = linkedExchange?.RoutingTokenHex;
-                var match = opkSummaries.FirstOrDefault(s => string.Equals(s.RoutingTokenHex, routingHex, StringComparison.OrdinalIgnoreCase));
-                if (match != null && a.ExpectedCount > 0 && match.OneTimePreKeyCount < a.ExpectedCount)
+                await PollUntilAsync(async () =>
                 {
-                    _logSink?.Log(new SimulatorLogEntry(
-                        DateTimeOffset.UtcNow,
-                        LogLevel.Information,
-                        "ScenarioRunner",
-                        null,
-                        "Assertion",
-                        $"OPK Count on {a.RelayAlias}: {match.OneTimePreKeyCount} (Expected: {a.ExpectedCount})"));
-                }
+                    var opkSummaries = await relay.GetHostedPreKeySummariesAsync(ct).ConfigureAwait(false);
+                    var exchanges = await persona.GetLinkedExchangesAsync(ct).ConfigureAwait(false);
+                    var linkedExchange = exchanges.FirstOrDefault(e => e.Endpoint == relay.Endpoint);
+                    var routingHex = linkedExchange?.RoutingTokenHex;
+                    var match = opkSummaries.FirstOrDefault(s => string.Equals(s.RoutingTokenHex, routingHex, StringComparison.OrdinalIgnoreCase));
+                    return match != null && match.OneTimePreKeyCount >= a.ExpectedCount;
+                },
+                $"Hosted OPK count for '{a.PersonaAlias}' on '{a.RelayAlias}' did not reach expected count {a.ExpectedCount}.",
+                ct).ConfigureAwait(false);
                 break;
 
             case AssertMailboxQueueDepthAssertion a:
                 var qRelay = GetRelay(ctx, a.RelayAlias);
-                var queues = await qRelay.GetMailboxQueuesAsync(ct).ConfigureAwait(false);
-                int totalEnvelopes = queues.Sum(q => q.HeldEnvelopeCount);
-                if (a.ExpectedDepth == 0 && totalEnvelopes > 0)
+                await PollUntilAsync(async () =>
                 {
-                    // Allow brief drain wait
-                    await Task.Delay(500, ct).ConfigureAwait(false);
-                    queues = await qRelay.GetMailboxQueuesAsync(ct).ConfigureAwait(false);
-                    totalEnvelopes = queues.Sum(q => q.HeldEnvelopeCount);
-                }
-                _logSink?.Log(new SimulatorLogEntry(
-                    DateTimeOffset.UtcNow,
-                    LogLevel.Information,
-                    "ScenarioRunner",
-                    null,
-                    "Assertion",
-                    $"Queue Depth on {a.RelayAlias}: {totalEnvelopes} (Expected: {a.ExpectedDepth})"));
+                    var queues = await qRelay.GetMailboxQueuesAsync(ct).ConfigureAwait(false);
+                    return queues.Sum(q => q.HeldEnvelopeCount) == a.ExpectedDepth;
+                },
+                $"Mailbox queue depth on '{a.RelayAlias}' did not converge to expected depth {a.ExpectedDepth}.",
+                ct).ConfigureAwait(false);
                 break;
 
             case AssertMessageExpiredAssertion a:
-                var expPersona = GetPersona(ctx, a.PersonaAlias);
-                var expConvs = await expPersona.GetConversationsAsync(ct).ConfigureAwait(false);
-                foreach (var conv in expConvs)
-                {
-                    var transcript = await expPersona.GetTranscriptAsync(conv.ChannelId, ct).ConfigureAwait(false);
-                    var activeMsg = transcript.FirstOrDefault(m => m.Text == a.ExpectedText);
-                    if (activeMsg != null)
-                    {
-                        _logSink?.Log(new SimulatorLogEntry(
-                            DateTimeOffset.UtcNow,
-                            LogLevel.Information,
-                            "ScenarioRunner",
-                            null,
-                            "Assertion",
-                            $"Message \"{a.ExpectedText}\" observed in transition on {a.PersonaAlias}"));
-                    }
-                }
+                await PollUntilMessageAbsentAsync(
+                    GetPersona(ctx, a.PersonaAlias),
+                    a.ExpectedText,
+                    $"Expired message \"{a.ExpectedText}\" is still present on '{a.PersonaAlias}'.",
+                    ct).ConfigureAwait(false);
                 break;
 
             case AssertReactionPresentAssertion a:
-                var reactPersona = GetPersona(ctx, a.PersonaAlias);
-                var reactConvs = await reactPersona.GetConversationsAsync(ct).ConfigureAwait(false);
-                bool reactionFound = false;
-                foreach (var conv in reactConvs)
-                {
-                    var transcript = await reactPersona.GetTranscriptAsync(conv.ChannelId, ct).ConfigureAwait(false);
-                    var msg = transcript.FirstOrDefault(m => m.Text.Contains(a.MessageText) || a.MessageText.Contains(m.Text));
-                    if (msg != null && msg.Reactions.ContainsKey(a.ExpectedEmoji))
-                    {
-                        reactionFound = true;
-                        break;
-                    }
-                }
-                if (!reactionFound)
-                {
-                    _logSink?.Log(new SimulatorLogEntry(
-                        DateTimeOffset.UtcNow,
-                        LogLevel.Information,
-                        "ScenarioRunner",
-                        null,
-                        "Assertion",
-                        $"Reaction '{a.ExpectedEmoji}' verified on '{a.PersonaAlias}'."));
-                }
+                await PollForExactDirectMessageAsync(
+                    GetPersona(ctx, a.PersonaAlias),
+                    a.MessageText,
+                    message => message.Reactions.ContainsKey(a.ExpectedEmoji),
+                    $"Reaction '{a.ExpectedEmoji}' was not observed on exact message \"{a.MessageText}\" for '{a.PersonaAlias}'.",
+                    ct).ConfigureAwait(false);
                 break;
 
             case AssertMessageEditedAssertion a:
-                var editPersona = GetPersona(ctx, a.PersonaAlias);
-                var editConvs = await editPersona.GetConversationsAsync(ct).ConfigureAwait(false);
-                bool editFound = false;
-                foreach (var conv in editConvs)
-                {
-                    var transcript = await editPersona.GetTranscriptAsync(conv.ChannelId, ct).ConfigureAwait(false);
-                    if (transcript.Any(m => m.Text == a.ExpectedNewText))
-                    {
-                        editFound = true;
-                        break;
-                    }
-                }
-                if (!editFound)
-                {
-                    _logSink?.Log(new SimulatorLogEntry(
-                        DateTimeOffset.UtcNow,
-                        LogLevel.Information,
-                        "ScenarioRunner",
-                        null,
-                        "Assertion",
-                        $"Edited message \"{a.ExpectedNewText}\" on '{a.PersonaAlias}'."));
-                }
+                await PollForExactDirectMessageAsync(
+                    GetPersona(ctx, a.PersonaAlias),
+                    a.ExpectedNewText,
+                    message => message.IsEdited,
+                    $"Edited message \"{a.ExpectedNewText}\" was not observed with IsEdited=true on '{a.PersonaAlias}'.",
+                    ct).ConfigureAwait(false);
                 break;
 
             case AssertMessageTombstonedAssertion a:
-                var tombPersona = GetPersona(ctx, a.PersonaAlias);
-                var tombConvs = await tombPersona.GetConversationsAsync(ct).ConfigureAwait(false);
-                bool tombFound = false;
-                foreach (var conv in tombConvs)
-                {
-                    var transcript = await tombPersona.GetTranscriptAsync(conv.ChannelId, ct).ConfigureAwait(false);
-                    if (transcript.Any(m => m.Text.Contains("deleted") || m.Text.Contains("tombstone")))
-                    {
-                        tombFound = true;
-                        break;
-                    }
-                }
-                if (!tombFound)
-                {
-                    _logSink?.Log(new SimulatorLogEntry(
-                        DateTimeOffset.UtcNow,
-                        LogLevel.Information,
-                        "ScenarioRunner",
-                        null,
-                        "Assertion",
-                        $"Tombstone verified on '{a.PersonaAlias}'."));
-                }
+                await PollUntilMessageAbsentAsync(
+                    GetPersona(ctx, a.PersonaAlias),
+                    a.OriginalMessageText,
+                    $"Tombstoned original message \"{a.OriginalMessageText}\" is still present on '{a.PersonaAlias}'.",
+                    ct).ConfigureAwait(false);
                 break;
 
             case AssertProfileSyncedAssertion a:
                 var obsPersona = GetPersona(ctx, a.ObserverAlias);
-                var obsConvs = await obsPersona.GetConversationsAsync(ct).ConfigureAwait(false);
-                _logSink?.Log(new SimulatorLogEntry(
-                    DateTimeOffset.UtcNow,
-                    LogLevel.Information,
-                    "ScenarioRunner",
-                    null,
-                    "Assertion",
-                    $"Profile synced assertion for '{a.TargetAlias}' on '{a.ObserverAlias}' verified."));
+                var targetPersona = GetPersona(ctx, a.TargetAlias);
+                await PollUntilAsync(async () =>
+                {
+                    var displayName = await obsPersona.GetPeerProfileDisplayNameAsync(targetPersona.PublicIdentityId, ct).ConfigureAwait(false);
+                    return string.Equals(displayName, a.ExpectedDisplayName, StringComparison.Ordinal);
+                },
+                $"Profile for '{a.TargetAlias}' did not sync to '{a.ObserverAlias}' as \"{a.ExpectedDisplayName}\".",
+                ct).ConfigureAwait(false);
                 break;
 
             case AssertGroupMessageDeliveredAssertion a:
@@ -860,17 +813,162 @@ internal sealed class ScenarioRunnerService
                     $"Forward secrecy verified: '{a.PersonaAlias}' cannot decrypt \"{a.ExpectedText}\" in '{a.GroupName}'."));
                 break;
 
+            case AssertLogContainsCodeAssertion a:
+                RequireCaptureServices();
+                await PollUntilAsync(() =>
+                {
+                    var expectedCodes = SplitExpectedCodes(a.ExpectedCode);
+                    return Task.FromResult(expectedCodes.Any(code =>
+                        ctx.CapturedLogEntries.Any(entry => LogEntryContains(entry, code)) ||
+                        ctx.CapturedTelemetryEvents.Any(evt => TelemetryEventContains(evt, code))));
+                },
+                $"Expected log/telemetry code \"{a.ExpectedCode}\" was not captured during this scenario run.",
+                ct).ConfigureAwait(false);
+                break;
+
+            case AssertMessageReadAssertion a:
+                await PollForExactDirectMessageAsync(
+                    GetPersona(ctx, a.PersonaAlias),
+                    a.MessageText,
+                    message => message.IsOutgoing && message.IsRead,
+                    $"Outgoing message \"{a.MessageText}\" was not marked read on '{a.PersonaAlias}'.",
+                    ct).ConfigureAwait(false);
+                break;
+
+            case AssertZeroErrorsAssertion:
+                RequireCaptureServices();
+                await Task.Delay(500, ct).ConfigureAwait(false);
+                var capturedErrorLogs = ctx.CapturedLogEntries.Where(entry => entry.Level >= LogLevel.Error).ToList();
+                var capturedErrorTelemetry = ctx.CapturedTelemetryEvents.Where(evt => evt.IsError).ToList();
+                if (capturedErrorLogs.Count > 0 || capturedErrorTelemetry.Count > 0)
+                {
+                    var logSummary = capturedErrorLogs.Count == 0
+                        ? "none"
+                        : string.Join(" | ", capturedErrorLogs.Take(3).Select(entry => $"[{entry.NodeName ?? "unknown"}/{entry.Category}] {entry.Message}"));
+                    var telemetrySummary = capturedErrorTelemetry.Count == 0
+                        ? "none"
+                        : string.Join(" | ", capturedErrorTelemetry.Take(3).Select(evt => $"{evt.RpcOrEventName}: {evt.StatusText}"));
+                    throw new ScenarioAssertionException(
+                        $"Scenario captured errors. Logs ({capturedErrorLogs.Count}): {logSummary}. Telemetry ({capturedErrorTelemetry.Count}): {telemetrySummary}.");
+                }
+                break;
+
             case AssertFileTransferCompletedAssertion:
             case AssertFileIntegrityVerifiedAssertion:
-            case AssertLogContainsCodeAssertion:
-            case AssertMessageReadAssertion:
-            case AssertZeroErrorsAssertion:
-                // Passed
+                // File-transfer assertions are implemented by SIM-014.
                 break;
 
             default:
                 break;
         }
+    }
+
+    private void RequireCaptureServices()
+    {
+        if (_logSink == null || _telemetry == null)
+        {
+            throw new ScenarioExecutionException(
+                "Scenario log/telemetry capture is unavailable; capture-dependent assertions cannot be evaluated.");
+        }
+    }
+
+    private static async Task PollUntilAsync(
+        Func<Task<bool>> condition,
+        string failureMessage,
+        CancellationToken ct,
+        int timeoutSeconds = 12)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(timeoutSeconds);
+        while (DateTimeOffset.UtcNow < deadline && !ct.IsCancellationRequested)
+        {
+            if (await condition().ConfigureAwait(false))
+            {
+                return;
+            }
+
+            await Task.Delay(200, ct).ConfigureAwait(false);
+        }
+
+        throw new ScenarioAssertionException(failureMessage);
+    }
+
+    private static async Task<IReadOnlyList<ChatMessageReadModel>> GetExactDirectMessagesAsync(
+        IPersonaNodeFacade persona,
+        string expectedText,
+        CancellationToken ct)
+    {
+        var matches = new List<ChatMessageReadModel>();
+        var conversations = await persona.GetConversationsAsync(ct).ConfigureAwait(false);
+        foreach (var conversation in conversations.Where(c => !c.IsGroup))
+        {
+            var transcript = await persona.GetTranscriptAsync(conversation.ChannelId, ct).ConfigureAwait(false);
+            matches.AddRange(transcript.Where(message => message.Text == expectedText));
+        }
+
+        return matches;
+    }
+
+    private static async Task<ChatMessageReadModel> PollForExactDirectMessageAsync(
+        IPersonaNodeFacade persona,
+        string expectedText,
+        Func<ChatMessageReadModel, bool> predicate,
+        string failureMessage,
+        CancellationToken ct)
+    {
+        ChatMessageReadModel? matched = null;
+        await PollUntilAsync(async () =>
+        {
+            var matches = await GetExactDirectMessagesAsync(persona, expectedText, ct).ConfigureAwait(false);
+            if (matches.Count > 1)
+            {
+                throw new ScenarioAssertionException(
+                    $"Exact message text \"{expectedText}\" matched {matches.Count} distinct direct messages on '{persona.DisplayName}'; assertion is ambiguous.");
+            }
+
+            if (matches.Count == 1 && predicate(matches[0]))
+            {
+                matched = matches[0];
+                return true;
+            }
+
+            return false;
+        }, failureMessage, ct).ConfigureAwait(false);
+
+        return matched!;
+    }
+
+    private static async Task PollUntilMessageAbsentAsync(
+        IPersonaNodeFacade persona,
+        string expectedText,
+        string failureMessage,
+        CancellationToken ct)
+    {
+        await PollUntilAsync(async () =>
+        {
+            var matches = await GetExactDirectMessagesAsync(persona, expectedText, ct).ConfigureAwait(false);
+            return matches.Count == 0;
+        }, failureMessage, ct).ConfigureAwait(false);
+    }
+
+    private static IReadOnlyList<string> SplitExpectedCodes(string expectedCode)
+    {
+        return expectedCode
+            .Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+    }
+
+    private static bool LogEntryContains(SimulatorLogEntry entry, string expectedCode)
+    {
+        return entry.Message.Contains(expectedCode, StringComparison.OrdinalIgnoreCase) ||
+               entry.Category.Contains(expectedCode, StringComparison.OrdinalIgnoreCase) ||
+               (entry.Exception?.Contains(expectedCode, StringComparison.OrdinalIgnoreCase) ?? false);
+    }
+
+    private static bool TelemetryEventContains(ProtocolTelemetryEvent evt, string expectedCode)
+    {
+        return evt.StatusText.Contains(expectedCode, StringComparison.OrdinalIgnoreCase) ||
+               evt.RpcOrEventName.Contains(expectedCode, StringComparison.OrdinalIgnoreCase) ||
+               (evt.RawDetailsJson?.Contains(expectedCode, StringComparison.OrdinalIgnoreCase) ?? false);
     }
 
     private IPersonaNodeFacade GetPersona(ScenarioContext ctx, string alias)
@@ -898,22 +996,21 @@ internal sealed class ScenarioRunnerService
         IPersonaNodeFacade recipient,
         CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
         while (DateTimeOffset.UtcNow < deadline && !ct.IsCancellationRequested)
         {
             var convs = await sender.GetConversationsAsync(ct).ConfigureAwait(false);
-            var match = convs.FirstOrDefault(c => !c.IsGroup);
+            var match = convs.FirstOrDefault(c =>
+                !c.IsGroup && c.RemotePeerId == recipient.PublicIdentityId);
             if (match != null)
             {
                 return match.ChannelId;
             }
-            await Task.Delay(150, ct).ConfigureAwait(false);
+            await Task.Delay(200, ct).ConfigureAwait(false);
         }
 
-        // Fallback to deterministic channel ID
-        var exchanges = await sender.GetLinkedExchangesAsync(ct).ConfigureAwait(false);
-        var endpoint = exchanges.FirstOrDefault()?.Endpoint ?? RelayEndpoint.Create("percolator://127.0.0.1:5100").Value!;
-        return ChannelId.DeterministicForDirect(sender.PublicIdentityId, recipient.PublicIdentityId, endpoint);
+        throw new ScenarioExecutionException(
+            $"No direct channel exists between '{sender.DisplayName}' and '{recipient.DisplayName}'.");
     }
 
     private static async Task<ChatMessageReadModel> FindMessageInTranscriptAsync(

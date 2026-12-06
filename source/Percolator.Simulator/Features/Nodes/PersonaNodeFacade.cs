@@ -11,6 +11,7 @@ using Percolator.Application.Connections;
 using Percolator.Application.Delivery.Events;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Invitations;
+using Percolator.Application.Ports;
 using Percolator.Application.Profiles.Events;
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Groups;
@@ -839,6 +840,14 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var res = await _personaHost.PublishProfileAsync(ct).ConfigureAwait(false);
         _events.OnNext(new PersonaProfileUpdatedEvent(PublicIdentityId, targetName, IdenticonPng, DateTimeOffset.UtcNow));
         return res;
+    }
+
+    public async Task<string?> GetPeerProfileDisplayNameAsync(PublicIdentityId peerId, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var profileQuery = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
+        var profile = await profileQuery.GetProfileAsync(peerId, ct).ConfigureAwait(false);
+        return profile?.DisplayName;
     }
 
     public async Task<PersonaCryptoStateReadModel> GetCryptoStateAsync(CancellationToken ct = default)

@@ -49,6 +49,11 @@
       "text": "Persistent message from Alice"
     },
     {
+      "$type": "MarkConversationRead",
+      "ownerAlias": "Bob",
+      "peerAlias": "Alice"
+    },
+    {
       "$type": "SendDisappearingMessage",
       "senderAlias": "Alice",
       "recipientAlias": "Bob",
@@ -91,6 +96,11 @@
       "$type": "AssertMessageDelivered",
       "recipientAlias": "Bob",
       "expectedText": "Updated message from Alice"
+    },
+    {
+      "$type": "AssertMessageRead",
+      "personaAlias": "Alice",
+      "messageText": "Updated message from Alice"
     },
     {
       "$type": "AssertReactionPresent",

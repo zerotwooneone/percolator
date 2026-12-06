@@ -69,6 +69,7 @@ public interface IPersonaNodeFacade
     Task<DomainResult> RespondToIntroductionConsentAsync(Percolator.Domain.Identities.ValueObjects.IntroductionConsentId consentId, bool accept, CancellationToken ct = default);
 
     Task<DomainResult> RerollProfileAsync(string? newDisplayName = null, CancellationToken ct = default);
+    Task<string?> GetPeerProfileDisplayNameAsync(PublicIdentityId peerId, CancellationToken ct = default);
     Task<PersonaCryptoStateReadModel> GetCryptoStateAsync(CancellationToken ct = default);
     Task<DomainResult> RotateSignedPreKeyAsync(CancellationToken ct = default);
     Task<DomainResult> ReplenishOneTimePreKeysAsync(CancellationToken ct = default);
