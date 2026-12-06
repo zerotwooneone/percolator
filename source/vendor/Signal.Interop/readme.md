@@ -143,6 +143,23 @@ Primary entrypoint:
     - **`public static void DecryptAci(GroupSecretParamsSafeHandle secretParams, ReadOnlySpan<byte> aciCiphertext65, Span<byte> outAciBytes16)`**
         - Deterministically encrypts/decrypts a 16-byte ACI into/from a 65-byte `UuidCiphertext` under `GroupSecretParams` (matches `GetAciCiphertext`).
 
+    - **`public static ulong GroupSendEndorsementDefaultExpiration(ulong currentTimeEpochSeconds)`**
+        - Returns the default UTC-day-aligned expiration timestamp for newly issued `GroupSendEndorsementsResponse`s.
+    - **`public static byte[] IssueGroupSendEndorsements(ServerSecretParamsSafeHandle serverSecretParams, ReadOnlySpan<byte> memberUuidCiphertextsConcat65, ulong expirationEpochSeconds, ReadOnlySpan<byte> randomness32)`**
+        - Server-side issuance: issues a serialized `GroupSendEndorsementsResponse` for all `N` group members (`N * 65` concatenated `UuidCiphertext` bytes).
+    - **`public static ulong GetGroupSendEndorsementsResponseExpiration(ReadOnlySpan<byte> responseBytes)`**
+        - Extracts the expiration epoch seconds from a serialized `GroupSendEndorsementsResponse`.
+    - **`public static byte[][] ReceiveGroupSendEndorsements(ReadOnlySpan<byte> responseBytes, ReadOnlySpan<byte> memberAciBytesConcat16, ulong nowEpochSeconds, GroupSecretParamsSafeHandle groupSecretParams, ServerPublicParamsSafeHandle serverPublicParams)`**
+        - Client-side verification & extraction: verifies the server response against `N * 16` concatenated member ACI bytes (including self) and returns `N` serialized `GroupSendEndorsement`s in the same order.
+    - **`public static byte[] CombineGroupSendEndorsements(IReadOnlyList<byte[]> endorsements)`**
+        - Combines multiple individual `GroupSendEndorsement`s into one multi-recipient endorsement (order-independent set operation).
+    - **`public static byte[] RemoveGroupSendEndorsement(ReadOnlySpan<byte> combinedEndorsementBytes, ReadOnlySpan<byte> endorsementToRemoveBytes)`**
+        - Removes a member's endorsement from a combined endorsement.
+    - **`public static byte[] CreateGroupSendFullToken(ReadOnlySpan<byte> endorsementBytes, GroupSecretParamsSafeHandle groupSecretParams, ulong expirationEpochSeconds)`**
+        - Converts an individual or combined `GroupSendEndorsement` into a serialized `GroupSendFullToken` ready to present on `SendMultiRecipientMessage` or `FetchPreKeyBundleAnonymous`.
+    - **`public static bool VerifyGroupSendFullToken(ReadOnlySpan<byte> fullTokenBytes, ReadOnlySpan<byte> recipientAciBytesConcat16, ulong nowEpochSeconds, ServerSecretParamsSafeHandle serverSecretParams)`**
+        - Server-side verification: verifies a serialized `GroupSendFullToken` against the exact recipient ACI set (`N * 16` bytes), current timestamp, and `ServerSecretParams` (zero group ID or group public params required).
+
     - **`public static byte[] SerializeGroupMasterKey(GroupMasterKeySafeHandle masterKey)`**
     - **`public static void SerializeGroupMasterKey(GroupMasterKeySafeHandle masterKey, Span<byte> buffer32)`**
         - Serializes a master key into exactly 32 bytes.
@@ -434,6 +451,17 @@ These functions are exported from the native library and are consumed by the C# 
     - `int32 signal_zkgroup_auth_credential_with_pni_presentation_get_aci_ciphertext(const void* presentation, uint8_t* out_buffer, size_t buffer_len)`
     - `int32 signal_zkgroup_group_secret_params_encrypt_aci(const void* secret_params, const uint8_t* aci_bytes, size_t aci_len, uint8_t* out_buffer, size_t buffer_len)`
     - `int32 signal_zkgroup_group_secret_params_decrypt_aci(const void* secret_params, const uint8_t* ciphertext_bytes, size_t ciphertext_len, uint8_t* out_aci_bytes, size_t out_aci_len)`
+
+- **GroupSendEndorsement (Groups V2 / Multi-Recipient Message Auth)**
+    - `void signal_zkgroup_free_bytes(uint8_t* ptr, size_t len)`
+    - `int32 signal_zkgroup_group_send_endorsement_default_expiration(uint64_t current_time_epoch_seconds, uint64_t* out_expiration_epoch_seconds)`
+    - `int32 signal_zkgroup_group_send_endorsements_issue(const void* server_secret_params, const uint8_t* member_uuid_ciphertexts_concat, size_t member_count, uint64_t expiration_epoch_seconds, const uint8_t* randomness32, size_t randomness_len, uint8_t** out_response_bytes, size_t* out_response_len)`
+    - `int32 signal_zkgroup_group_send_endorsements_response_get_expiration(const uint8_t* response_bytes, size_t response_len, uint64_t* out_expiration_epoch_seconds)`
+    - `int32 signal_zkgroup_group_send_endorsements_receive(const uint8_t* response_bytes, size_t response_len, const uint8_t* member_acis_concat16, size_t member_count, uint64_t now_epoch_seconds, const void* group_secret_params, const void* server_public_params, uint8_t** out_endorsements_concat, size_t* out_total_len, size_t* out_endorsement_len)`
+    - `int32 signal_zkgroup_group_send_endorsement_combine(const uint8_t* endorsements_concat, size_t endorsement_len, size_t count, uint8_t** out_combined_bytes, size_t* out_combined_len)`
+    - `int32 signal_zkgroup_group_send_endorsement_remove(const uint8_t* combined_bytes, size_t combined_len, const uint8_t* to_remove_bytes, size_t to_remove_len, uint8_t** out_result_bytes, size_t* out_result_len)`
+    - `int32 signal_zkgroup_group_send_endorsement_to_full_token(const uint8_t* endorsement_bytes, size_t endorsement_len, const void* group_secret_params, uint64_t expiration_epoch_seconds, uint8_t** out_token_bytes, size_t* out_token_len)`
+    - `int32 signal_zkgroup_group_send_full_token_verify(const uint8_t* full_token_bytes, size_t full_token_len, const uint8_t* recipient_acis_concat16, size_t recipient_count, uint64_t now_epoch_seconds, const void* server_secret_params)`
 
 - **GroupMasterKey persistence**
     - `int32 signal_zkgroup_group_master_key_serialize(const void* master_key, uint8_t* out_buffer, size_t buffer_len)`
