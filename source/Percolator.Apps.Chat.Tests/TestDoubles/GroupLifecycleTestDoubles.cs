@@ -277,12 +277,13 @@ public sealed class FakeRelayDirectory : IRelayDirectory
 {
     private readonly Dictionary<RelayEndpoint, PublicIdentityId> _relayIdentities = [];
     private readonly Dictionary<RelayEndpoint, List<PublicIdentityId>> _links = [];
+    private readonly Dictionary<(PublicIdentityId Owner, PublicIdentityId Relay), MailboxTokenTriad> _tokens = [];
 
-    public void SeedLink(RelayEndpoint endpoint, PublicIdentityId ownerIdentityId)
+    public void SeedLink(RelayEndpoint endpoint, PublicIdentityId ownerIdentityId, PublicIdentityId? relayIdentityId = null)
     {
         if (!_relayIdentities.ContainsKey(endpoint))
         {
-            _relayIdentities[endpoint] = PublicIdentityId.New();
+            _relayIdentities[endpoint] = relayIdentityId ?? PublicIdentityId.New();
         }
 
         if (!_links.TryGetValue(endpoint, out var owners))
@@ -303,6 +304,11 @@ public sealed class FakeRelayDirectory : IRelayDirectory
         {
             owners.Remove(ownerIdentityId);
         }
+    }
+
+    public void SeedTokens(PublicIdentityId ownerIdentityId, PublicIdentityId relayIdentityId, MailboxTokenTriad triad)
+    {
+        _tokens[(ownerIdentityId, relayIdentityId)] = triad;
     }
 
     public Task<IReadOnlyList<RelayDirectoryEntry>> ListAsync(CancellationToken ct = default)
@@ -359,7 +365,15 @@ public sealed class FakeRelayDirectory : IRelayDirectory
         PublicIdentityId ownerIdentityId,
         PublicIdentityId relayIdentityId,
         CancellationToken ct = default)
-        => throw new NotSupportedException();
+    {
+        if (_tokens.TryGetValue((ownerIdentityId, relayIdentityId), out var triad))
+        {
+            return Task.FromResult(DomainResult<MailboxTokenTriad>.Success(triad));
+        }
+
+        return Task.FromResult(DomainResult<MailboxTokenTriad>.Failure(
+            new DomainError("MAILBOX_BINDING_NOT_FOUND", "No mailbox binding exists for owner on relay.")));
+    }
 
     public Task<DomainResult> EnsureMailboxProvisionedAsync(
         PublicIdentityId relayIdentityId,

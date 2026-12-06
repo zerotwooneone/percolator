@@ -569,11 +569,17 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
    - Add 2 focused tests verifying (1) `ShareProfileWithPeerAsync` dispatches `ShareProfileCapabilityCommand` with the expected `Revision`, `ProfileKey`, `BlindedLocator`, and `SourceEndpoint`, and (2) `BroadcastProfileToActiveContactsAsync` sends only to `ContactState.Active` non-blocked contacts and skips `PendingApproval`/`Rejected`/`PendingOutbound`/`Blocked`.
 
 #### 2. Acceptance Criteria
-- [ ] `dotnet test source/Percolator.Apps.Chat.Tests/Percolator.Apps.Chat.Tests.csproj` passes 100%.
-- [ ] Headless `--replay` for Scenario `05` passes 100% over real localhost TLS 1.3 gRPC:
+- [x] `dotnet test source/Percolator.Apps.Chat.Tests/Percolator.Apps.Chat.Tests.csproj` passes 100%.
+- [x] Headless `--replay` for Scenario `05` passes 100% over real localhost TLS 1.3 gRPC:
   ```powershell
   dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj -- --replay source/Percolator.Simulator/Scenarios/05-advanced-chat-and-profiles.json
   ```
+
+#### 3. Implementation Outcome / Deviations (Complete)
+- **Pre-existing simulator bug fixed in scope**: `SimulatedPersonaHost.PublishProfileAsync` relied on the legacy `HomeRelay` property, but `AssignHomeRelayAsync` has no callers in the directory-based linking flow, so every publish silently failed `NO_RELAY`. It now resolves the upload target and mailbox-provisioning relay from `IRelayDirectory` linked entries (the same source of truth the drain scheduler uses). `HomeRelay` remains unused legacy state.
+- **Pre-existing Apps.Chat bug fixed in scope**: `ChatPayloadHandler.HandleProfileCapabilityAsync` only accepted `http`/`https` source endpoints when resolving the profile-fetch URI, so `percolator://` relay endpoints always produced a null fetch URI and the fetch silently no-oped (`ENDPOINT_REQUIRED` swallowed as non-fatal). The `percolator` scheme is now accepted; the gRPC channel factory already handles it.
+- **`RerollProfileStep` now fails hard**: `ScenarioRunnerService` previously discarded the `RerollProfileAsync` result, hiding all publish/broadcast failures. It now throws `ScenarioExecutionException` on failure (consistent with `CreateGroupStep`). Later tickets relying on soft-failure of reroll steps must be aware.
+- **Test doubles extended**: shared `FakeRelayDirectory` (TestDoubles) gained `SeedTokens` + a real `GetMailboxTokensAsync` implementation, and `SeedLink` accepts an optional explicit relay identity id. New `InMemoryLocalIdentityKeyStore` and `RecordingChatService` doubles added in `ProfileSyncTestDoubles.cs`.
 
 ---
 

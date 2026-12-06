@@ -311,48 +311,15 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
 
         // Relay protocol flow: Send inviter's Profile Capability to requester
         // so the requester acquires the inviter's authentic DeliveryToken on this Exchange.
+        // Best-effort: the contact is already approved, so a share failure must not fail the approval.
         try
         {
-            var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
-            var directChannel = await channelRepo.GetDirectByPeerAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
-            if (directChannel?.RelayEndpoint != null)
+            var profileSync = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
+            var shareRes = await profileSync.ShareProfileWithPeerAsync(PublicIdentityId, requesterId, _personaHost.ProfileRevision, ct).ConfigureAwait(false);
+            if (!shareRes.IsSuccess)
             {
-                var relayDir = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
-                var relayList = await relayDir.ListAsync(ct).ConfigureAwait(false);
-                var matchingRelay = relayList.FirstOrDefault(r => r.Endpoint == directChannel.RelayEndpoint);
-                if (matchingRelay != null)
-                {
-                    var triadResult = await relayDir.GetMailboxTokensAsync(PublicIdentityId, matchingRelay.RelayIdentityId, ct).ConfigureAwait(false);
-                    if (triadResult.IsSuccess && triadResult.Value != null)
-                    {
-                        var idKeyStore = scope.ServiceProvider.GetRequiredService<ILocalIdentityKeyStore>();
-                        var cryptoEngine = scope.ServiceProvider.GetRequiredService<ICryptoEngine>();
-                        var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
-
-                        var profileKey = await idKeyStore.GetProfileKeyAsync(PublicIdentityId, ct).ConfigureAwait(false);
-                        var pubKey = await idKeyStore.GetIdentityPublicKeyAsync(PublicIdentityId, ct).ConfigureAwait(false);
-
-                        if (profileKey != null && pubKey != null)
-                        {
-                            var blindedLocator = BlindedProfileLocator.Derive(pubKey, profileKey, cryptoEngine);
-                            var cmd = new ShareProfileCapabilityCommand(
-                                directChannel.Id,
-                                PublicIdentityId,
-                                requesterId,
-                                DeviceId.Primary,
-                                profileKey,
-                                blindedLocator,
-                                triadResult.Value.RoutingToken,
-                                1u,
-                                DeliveryRoute.RelayedOneToOne,
-                                AuthorPublicKey: pubKey,
-                                SourceEndpoint: directChannel.RelayEndpoint.Value,
-                                SourceType: ProfileSourceType.Relay);
-
-                            await chatService.ShareProfileCapabilityAsync(cmd, ct).ConfigureAwait(false);
-                        }
-                    }
-                }
+                var logger = scope.ServiceProvider.GetService<ILogger<PersonaNodeFacade>>();
+                logger?.LogWarning("Failed to dispatch ProfileCapability reply: {ErrorCode} - {ErrorDescription}", shareRes.Error.Code, shareRes.Error.Description);
             }
         }
         catch (Exception ex)
@@ -838,6 +805,17 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var targetName = newDisplayName ?? DisplayName;
         _personaHost.UpdateProfile(targetName, IdenticonPng);
         var res = await _personaHost.PublishProfileAsync(ct).ConfigureAwait(false);
+        if (res.IsSuccess)
+        {
+            using var scope = _personaHost.Services.CreateScope();
+            var profileSync = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
+            var broadcastRes = await profileSync.BroadcastProfileToActiveContactsAsync(PublicIdentityId, _personaHost.ProfileRevision, ct).ConfigureAwait(false);
+            if (!broadcastRes.IsSuccess)
+            {
+                return DomainResult.Failure(broadcastRes.Error);
+            }
+        }
+
         _events.OnNext(new PersonaProfileUpdatedEvent(PublicIdentityId, targetName, IdenticonPng, DateTimeOffset.UtcNow));
         return res;
     }

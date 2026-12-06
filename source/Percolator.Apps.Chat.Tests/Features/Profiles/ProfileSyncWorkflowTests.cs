@@ -1,0 +1,144 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Percolator.Apps.Chat.Features.Profiles;
+using Percolator.Apps.Chat.Tests.TestDoubles;
+using Percolator.Domain.Channels.Model;
+using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Delivery.Model;
+using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.Model;
+using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
+
+namespace Percolator.Apps.Chat.Tests.Features.Profiles;
+
+[TestFixture]
+public class ProfileSyncWorkflowTests
+{
+    private InMemoryPeerContactRepository _contactRepo = null!;
+    private InMemoryChannelRepository _channelRepo = null!;
+    private FakeRelayDirectory _relayDirectory = null!;
+    private InMemoryLocalIdentityKeyStore _keyStore = null!;
+    private ChatTestCryptoEngine _cryptoEngine = null!;
+    private RecordingChatService _chatService = null!;
+    private FakeDateTimeProvider _timeProvider = null!;
+    private ProfileSyncWorkflow _sut = null!;
+
+    private static readonly RelayEndpoint Endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5300);
+
+    [SetUp]
+    public void SetUp()
+    {
+        _contactRepo = new InMemoryPeerContactRepository();
+        _channelRepo = new InMemoryChannelRepository();
+        _relayDirectory = new FakeRelayDirectory();
+        _keyStore = new InMemoryLocalIdentityKeyStore();
+        _cryptoEngine = new ChatTestCryptoEngine();
+        _chatService = new RecordingChatService();
+        _timeProvider = new FakeDateTimeProvider(new DateTimeOffset(2026, 10, 10, 12, 0, 0, TimeSpan.Zero));
+
+        _sut = new ProfileSyncWorkflow(
+            _contactRepo,
+            _channelRepo,
+            _relayDirectory,
+            _keyStore,
+            _cryptoEngine,
+            _chatService,
+            NullLogger<ProfileSyncWorkflow>.Instance);
+    }
+
+    private async Task<(EphemeralPrivateKey Priv, IdentityKey Pub, ProfileKey Profile)> SeedOwnerKeysAsync(PublicIdentityId ownerId)
+    {
+        var (priv, pubRaw) = _cryptoEngine.GenerateEphemeralKeyPair();
+        var pub = IdentityKey.FromSpan(pubRaw.Span);
+        var profileKey = ProfileKey.Generate();
+        await _keyStore.SaveIdentityKeysAsync(ownerId, priv, pub, profileKey);
+        return (priv, pub, profileKey);
+    }
+
+    private async Task SeedRouteAsync(PublicIdentityId ownerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId)
+    {
+        var channel = DirectChannel.Create(
+            ChannelId.New(), ownerId, peerId, _timeProvider, relayEndpoint: Endpoint).Value!;
+        await _channelRepo.SaveDirectAsync(channel);
+    }
+
+    private void SeedRelay(PublicIdentityId ownerId, PublicIdentityId relayIdentityId)
+    {
+        _relayDirectory.SeedLink(Endpoint, ownerId, relayIdentityId);
+
+        _relayDirectory.SeedTokens(ownerId, relayIdentityId, new MailboxTokenTriad(
+            BlindedRoutingToken.New(),
+            DeliveryToken.GenerateRandom(),
+            DeliveryToken.GenerateRandom()));
+    }
+
+    [Test]
+    public async Task ShareProfileWithPeerAsync_DispatchesCommand_WithExpectedRevisionProfileKeyLocatorAndSourceEndpoint()
+    {
+        var ownerId = PublicIdentityId.New();
+        var peerId = PublicIdentityId.New();
+        var relayIdentityId = PublicIdentityId.New();
+        var (_, pubKey, profileKey) = await SeedOwnerKeysAsync(ownerId);
+        await SeedRouteAsync(ownerId, peerId, relayIdentityId);
+        SeedRelay(ownerId, relayIdentityId);
+        const uint revision = 7u;
+
+        var result = await _sut.ShareProfileWithPeerAsync(ownerId, peerId, revision);
+
+        result.IsSuccess.Should().BeTrue();
+        _chatService.ShareProfileCommands.Should().HaveCount(1);
+        var cmd = _chatService.ShareProfileCommands[0];
+        cmd.Revision.Should().Be(revision);
+        cmd.ProfileKey.Span.SequenceEqual(profileKey.Span).Should().BeTrue();
+        var expectedLocator = BlindedProfileLocator.Derive(pubKey, profileKey, _cryptoEngine);
+        cmd.BlindedLocator.Span.SequenceEqual(expectedLocator.Span).Should().BeTrue();
+        cmd.SourceEndpoint.Should().Be(Endpoint.Value);
+    }
+
+    [Test]
+    public async Task BroadcastProfileToActiveContactsAsync_SendsOnlyToActiveNonBlockedContacts()
+    {
+        var ownerId = PublicIdentityId.New();
+        var relayIdentityId = PublicIdentityId.New();
+        await SeedOwnerKeysAsync(ownerId);
+        SeedRelay(ownerId, relayIdentityId);
+
+        var activePeer = PublicIdentityId.New();
+        var pendingApprovalPeer = PublicIdentityId.New();
+        var rejectedPeer = PublicIdentityId.New();
+        var pendingOutboundPeer = PublicIdentityId.New();
+        var blockedPeer = PublicIdentityId.New();
+
+        // Every peer gets a direct channel + relay tokens, so an incorrect send attempt
+        // would dispatch a command and fail this test.
+        foreach (var peer in new[] { activePeer, pendingApprovalPeer, rejectedPeer, pendingOutboundPeer, blockedPeer })
+        {
+            await SeedRouteAsync(ownerId, peer, relayIdentityId);
+        }
+
+        await _contactRepo.SaveAsync(new PeerContact(
+            ownerId, activePeer, ContactNickname.Create("Active", activePeer), PeerTrustLevel.Tofu, _timeProvider.UtcNow,
+            state: ContactState.Active));
+        await _contactRepo.SaveAsync(new PeerContact(
+            ownerId, pendingApprovalPeer, ContactNickname.Create("PendingIn", pendingApprovalPeer), PeerTrustLevel.Untrusted, _timeProvider.UtcNow,
+            state: ContactState.PendingApproval));
+        await _contactRepo.SaveAsync(new PeerContact(
+            ownerId, rejectedPeer, ContactNickname.Create("Rejected", rejectedPeer), PeerTrustLevel.Untrusted, _timeProvider.UtcNow,
+            state: ContactState.Rejected));
+        await _contactRepo.SaveAsync(new PeerContact(
+            ownerId, pendingOutboundPeer, ContactNickname.Create("PendingOut", pendingOutboundPeer), PeerTrustLevel.Tofu, _timeProvider.UtcNow,
+            state: ContactState.PendingOutbound));
+        await _contactRepo.SaveAsync(new PeerContact(
+            ownerId, blockedPeer, ContactNickname.Create("Blocked", blockedPeer), PeerTrustLevel.Blocked, _timeProvider.UtcNow,
+            state: ContactState.Active));
+
+        var result = await _sut.BroadcastProfileToActiveContactsAsync(ownerId, 3u);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Should().Be(1);
+        _chatService.ShareProfileCommands.Should().HaveCount(1);
+        _chatService.ShareProfileCommands[0].RecipientIdentityId.Should().Be(activePeer);
+    }
+}

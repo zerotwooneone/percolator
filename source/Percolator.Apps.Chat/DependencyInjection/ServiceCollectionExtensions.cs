@@ -18,6 +18,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IAppPayloadHandler, ChatPayloadHandler>();
         services.AddScoped<IInitialHandshakePayloadProvider, ChatInitialPayloadProvider>();
         services.AddScoped<IChatService, ChatService>();
+        services.AddScoped<IProfileSyncWorkflow, ProfileSyncWorkflow>();
         services.AddScoped<ChatMediaService>();
         services.AddScoped<GroupInvitationService>();
         services.AddScoped<Features.Groups.IGroupLifecycleService, Features.Groups.GroupLifecycleService>();

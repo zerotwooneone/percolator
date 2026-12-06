@@ -365,12 +365,18 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             }
             var avatarPkg = encAvatarResult.Value;
             var avatarBlobId = BlobId.FromSha256(avatarPkg.CiphertextSha256);
-            // Determine target upload endpoint
-            var targetRelayUri = HomeRelay?.BoundEndpoint;
-            if (targetRelayUri == null)
+            // Determine target upload endpoint from the relay directory — the same source of
+            // truth the drain scheduler uses. (Legacy HomeRelay is never assigned in the
+            // directory-based linking flow, so it cannot be relied on here.)
+            var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
+            var relayEntries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
+            var linkedRelay = relayEntries.FirstOrDefault(e => e.LinkedOwnerIdentityIds.Contains(PublicIdentityId));
+            if (linkedRelay == null)
             {
                 return DomainResult.Failure(new DomainError("NO_RELAY", "No relay available for blob upload."));
             }
+
+            var targetRelayUri = linkedRelay.Endpoint.ToUri();
             // 2. Upload avatar blind blob via IRelayBlobClient (UploadBlindBlob over gRPC)
             var uploadBlobResult = await blobClient.UploadBlobAsync(
                 targetRelayUri,
@@ -423,17 +429,13 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             {
                 return DomainResult.Failure(uploadProfileResult.Error!);
             }
-            if (HomeRelay != null)
+            var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
+            var mailboxTokens = new MailboxTokenTriad(MailboxRoutingToken, MailboxDeliveryToken, MailboxDrainToken);
+            var provisionResult = await provisioner.ProvisionMailboxAsync(
+                PublicIdentityId, linkedRelay.RelayIdentityId, linkedRelay.Endpoint, mailboxTokens, ct).ConfigureAwait(false);
+            if (provisionResult.IsFailure)
             {
-                var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
-                var relayEndpoint = RelayEndpoint.FromHostAndPort(HomeRelay.BoundEndpoint.Host, HomeRelay.BoundPort);
-                var mailboxTokens = new MailboxTokenTriad(MailboxRoutingToken, MailboxDeliveryToken, MailboxDrainToken);
-                var provisionResult = await provisioner.ProvisionMailboxAsync(
-                    PublicIdentityId, HomeRelay.RelayIdentityId, relayEndpoint, mailboxTokens, ct).ConfigureAwait(false);
-                if (provisionResult.IsFailure)
-                {
-                    return DomainResult.Failure(provisionResult.Error);
-                }
+                return DomainResult.Failure(provisionResult.Error);
             }
             // Also save locally in IRelayProfileRepository for direct P2P queries
             var localProfileRepo = scope.ServiceProvider.GetRequiredService<IRelayProfileRepository>();

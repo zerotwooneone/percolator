@@ -224,7 +224,8 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         {
             if (Uri.TryCreate(dto.SourceEndpoint, UriKind.Absolute, out var parsedUri) &&
                 (parsedUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-                 parsedUri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)))
+                 parsedUri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+                 parsedUri.Scheme.Equals("percolator", StringComparison.OrdinalIgnoreCase)))
             {
                 fetchEndpointUri = parsedUri;
             }

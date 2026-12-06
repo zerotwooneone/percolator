@@ -351,7 +351,12 @@ internal sealed class ScenarioRunnerService
 
             case RerollProfileStep s:
                 var rerollPersona = GetPersona(ctx, s.PersonaAlias);
-                await rerollPersona.RerollProfileAsync(s.NewDisplayName, ct).ConfigureAwait(false);
+                var rerollRes = await rerollPersona.RerollProfileAsync(s.NewDisplayName, ct).ConfigureAwait(false);
+                if (!rerollRes.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"Reroll profile failed: {rerollRes.Error.Code} - {rerollRes.Error.Description}");
+                }
+
                 await Task.Delay(350, ct).ConfigureAwait(false);
                 break;
 
