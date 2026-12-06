@@ -585,6 +585,7 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
 
 ### Ticket `SIM-014` - Swarm File Transfer Wiring & Scenario `08`
 
+- **Status**: Complete (commit `d63e562b`; Scenario `08` passes over real localhost TLS 1.3 gRPC signaling + real `FileTransfer` transport with zero peeking/stubs).
 - **Scope**: Wire `Percolator.Apps.FileTransfer` (`IFileTransferActionHandler` & `IFileTransferQueryService`) onto `IPersonaNodeFacade`, implement all file-transfer steps and per-file SHA-256 integrity assertions in `ScenarioRunnerService.cs`, update `08-swarm-file-transfer.json` to use a Group V2 channel (`"SwarmGroup"`), and verify Scenario `08` passes over real localhost TLS 1.3 gRPC signaling + real `FileTransfer` data transport (WebRTC or relay `TransferPipe` are both acceptable for `SIM-014`).
 - **Dependencies**: `SIM-013A`.
 - **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**. **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, `Percolator.Infrastructure`, `Percolator.ApplicationIntegrationTests`, or `Percolator.Desktop*` without stopping to ask.
@@ -617,31 +618,55 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
    - Establish pairwise handshakes (`Alice`–`Bob`, `Alice`–`Charlie`, `Bob`–`Charlie`), `CreateGroup` (`"SwarmGroup"` with `["Bob", "Charlie"]`), `AcceptGroupInvite` for both `Bob` and `Charlie`, `InitiateFileTransfer` with `"groupName": "SwarmGroup"`, `AcceptFileTransfer` for `Bob`, and `InjectLateDownloader` for `Charlie` with `"activeDownloaderAlias": "Bob"` and `"progressThreshold": 0.5`.
 
 #### 2. Acceptance Criteria
-- [ ] Zero `// Graceful step handling` or `// Passed` stubs remain in `ScenarioRunnerService.cs`.
-- [ ] Headless `--replay` for Scenario `08` passes all completion, per-file SHA-256 integrity, and zero-error assertions over real localhost TLS 1.3 gRPC signaling + real `FileTransfer` transport:
+- [x] Zero `// Graceful step handling` or `// Passed` stubs remain in `ScenarioRunnerService.cs`.
+- [x] Headless `--replay` for Scenario `08` passes all completion, per-file SHA-256 integrity, and zero-error assertions over real localhost TLS 1.3 gRPC signaling + real `FileTransfer` transport:
   ```powershell
-  dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj -- --replay source/Percolator.Simulator/Scenarios/08-swarm-file-transfer.json
+  dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj --framework net10.0-windows10.0.19041.0 -- --replay source/Percolator.Simulator/Scenarios/08-swarm-file-transfer.json
   ```
-- [ ] **Minimal, High-Value Tests Only**: Do **not** write mock-heavy unit tests for `PersonaNodeFacade` or `ScenarioRunnerService`.
+- [x] **Minimal, High-Value Tests Only**: Do **not** write mock-heavy unit tests for `PersonaNodeFacade` or `ScenarioRunnerService`.
 
 ---
 
 ### Ticket `SIM-015` - Downstream Harness Repair & Full-Solution Gate
 
-- **Scope**: Update downstream integration-test and UI harnesses broken by `CRYPTO-001`–`INFRA-001` so the entire `Percolator.sln` builds and passes `dotnet test Percolator.sln` 100%.
-- **Dependencies**: `SIM-014`.
-- **Allowed Projects to Modify / Compile Scope**: `Percolator.ApplicationIntegrationTests`, `Percolator.Desktop` (only if broken), `Percolator.Desktop.Tests` (only if broken), and `Percolator.Web` (only if broken). **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, `Percolator.Infrastructure`, or `Percolator.Simulator` without stopping to ask.
+- **Scope**: Modernize `Percolator.ApplicationIntegrationTests` (`TestRelayServer.cs`, `TestPersonaNode.cs`, and affected group/file-transfer integration tests) to use the real `CRYPTO-001`–`INFRA-001` production APIs (`IGroupLifecycleService`, `IDbContextFactory<PercolatorDbContext>`, real `Signal.Interop` `IssueAuthCredential`), preserving **all** existing integration test coverage, so `dotnet test source/Percolator.sln --no-restore` passes with zero failures.
+- **Dependencies**: `SIM-014` (Complete).
+- **Coverage Policy**: Application integration tests remain first-class automated regression coverage even where Simulator scenarios overlap; **preserve and modernize all existing tests**—do **not** retire or delete duplicated scenarios in `SIM-015`.
+- **Allowed Projects to Modify / Compile Scope**: `Percolator.ApplicationIntegrationTests` **ONLY** (verified baseline: `Percolator.Desktop`, `Percolator.Desktop.Tests`, `Percolator.Simulator`, and `Percolator.Simulator.Tests` already compile and pass; `Percolator.Web` is not in `Percolator.sln`). Touch `Percolator.Desktop*` only if the full-solution gate subsequently proves them broken; otherwise leave them untouched. **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, `Percolator.Infrastructure`, or `Percolator.Simulator` without stopping to ask.
+- **Mandatory Stop-and-Ask Rule**: If harness repair exposes a real runtime defect in `Domain`, `Application`, `Apps.*`, `Infrastructure`, or `Simulator`, do **not** patch around it in the test harness—STOP with the minimal failing test, exception, and implicated upstream API, and request narrow scope expansion.
 
-#### 1. Known Downstream Breakages to Fix
-1. **`Percolator.ApplicationIntegrationTests/Harness/TestRelayServer.cs`**:
-   - Migrate `SqliteRelayProfileRepository` (line 106) and `SqliteRelayLedgerRepository` (line 107) registrations from raw `PercolatorDbContext` constructors to `IDbContextFactory<PercolatorDbContext>` (matching `INFRA-001`).
-   - Wire `RelayServerSecretParamsProvider`, `RelayAciIdentityKeyPinStore`, and `ZkgroupCryptographyService` into `AuthenticatedRelayEndpoint` (line 135) and `AnonymousGroupRelayEndpoint` (line 144) (matching `SimulatedRelayHost.cs` in `CRYPTO-004`).
-2. **`Percolator.ApplicationIntegrationTests/Harness/TestPersonaNode.cs`**:
-   - Remove deleted `AuthCredentialMacBytes` (lines 481, 518) and `GroupSenderKeyRatchet` (line 653) usages; align with real `CRYPTO-001`–`CRYPTO-003` ports (`ISignalGroupCipher`, `IAuthCredentialStore`, `IRelayAuthCredentialClient`).
-3. **Any remaining compile errors** in `Percolator.ApplicationIntegrationTests`, `Percolator.Desktop*`, or `Percolator.Web`, followed by `dotnet test source/Percolator.sln`.
+#### 1. Verified Baseline Compile-Error Inventory (14 Errors)
+Before implementation, rerun `dotnet build source/Percolator.ApplicationIntegrationTests/Percolator.ApplicationIntegrationTests.csproj --no-restore` and update this section if the inventory differs:
+- **`TestRelayServer.cs`**:
+  - Lines 106–107: `SqliteRelayProfileRepository` / `SqliteRelayLedgerRepository` passed `PercolatorDbContext` instead of `IDbContextFactory<PercolatorDbContext>`.
+  - Line 151: `AnonymousGroupRelayEndpoint` missing `IRelayServerSecretParamsProvider` before `relayIdentityId`.
+- **`TestPersonaNode.cs`**:
+  - Lines 481, 518: deleted `AuthCredentialMacBytes`.
+  - Line 546: deleted `IGroupReceiverSessionRepository`.
+  - Lines 593–605: deleted `RelayGroupLedger.ComputeReadChallenge`, `ComputeMutationChallenge`, `ZkProofClass`, `IZkProofEngine.GenerateGroupPresentation`.
+  - Lines 643, 653: deleted `IGroupSenderKeyRepository` and `GroupSenderKeyRatchet`.
 
-#### 2. Acceptance Criteria
-- [ ] `dotnet test source/Percolator.sln` builds cleanly and passes 100% across all test projects.
+#### 2. Concrete Changes (`Percolator.ApplicationIntegrationTests`)
+1. **`Harness/TestRelayServer.cs`** (mirror `SimulatedRelayHost.cs`):
+   - Pass `IDbContextFactory<PercolatorDbContext>` into both `SqliteRelayProfileRepository` and `SqliteRelayLedgerRepository`.
+   - Register/construct `ZkgroupCryptographyService`, `RelayServerSecretParamsProvider`, and `RelayAciIdentityKeyPinStore`.
+   - Seed relay server secret params via `IRelayServerSecretParamsProvider.GetOrCreateAsync(relayIdentityId)` during startup.
+   - Pass `serverSecretParamsProvider`, `aciPinStore`, and `zkEngine` into `AuthenticatedRelayEndpoint` (so real `IssueAuthCredential` RPC works at runtime), and pass `serverSecretParamsProvider` into `AnonymousGroupRelayEndpoint` before `relayIdentityId`.
+   - Keep existing `InMemoryRelayIdentityKeyStore` as-is (no SQLite identity store rewrite needed).
+2. **`Harness/TestPersonaNode.cs`** (delegate to production `IGroupLifecycleService`—zero protocol bypasses):
+   - Rewrite group helpers as orchestration wrappers over `IGroupLifecycleService` (already registered via `AddChatApp()`). Do **not** directly call `IAnonymousGroupRelayClient`, fabricate `GroupCredentials`, forge all-active membership, or manually rotate sender-key ratchets:
+     - `CreateGroupAsync` (may retain current test-facing signature to minimize call-site churn): delegate to `IGroupLifecycleService.CreateGroupAsync(new CreateGroupCommand(creatorId, title, relayEndpoint, inviteeIds))`.
+     - Replace `JoinGroupAsync` with `AcceptGroupInvitationAsync(ChannelId channelId, TimeSpan timeout)`: poll the invitee's own `IGroupInvitationRepository` for the pending invitation targeting `channelId`, then call `IGroupLifecycleService.AcceptGroupInvitationAsync(new AcceptGroupInvitationCommand(invitationId, accepterId))`.
+     - Add `WaitForGroupMembershipAsync` polling the node's own `IChannelRepository` until the expected active-member set / epoch converges through normal drain and inbound `GroupChangeDto` processing.
+     - Rewrite `EvictGroupMemberAsync` to delegate directly to `IGroupLifecycleService.EvictGroupMemberAsync(new EvictGroupMemberCommand(channelId, actorId, targetMemberId))`.
+   - **Credential-Issuance Runtime Invariant**: Personas must have linked the relay (`LinkRelayAsync`) and published pre-key bundles before group creation so `RelayAciIdentityKeyPinStore` can validate first-use proof-of-possession during `IssueAuthCredential`.
+3. **Retire `WaitForGroupReceiverSessionAsync` & Update Call Sites**:
+   - Delete `WaitForGroupReceiverSessionAsync` and all call sites—do **not** replace it with native `libsignal` sender-key ID introspection.
+   - Initial sender-key distribution and post-eviction rotation are intentionally lazy (triggered by the first outbound group payload). Assert behavioral outcomes instead (remaining member receives/decrypts message or system notice; evicted member cannot decrypt post-eviction content; file-transfer consent/session succeeds).
+   - Specifically in `GroupV2_EvictCharlie_EpochRotation_ImmediatelyRevokesCertAndRejectsRequests`, delete the `minKeyId: 2` wait (`SendMemberLeftSystemNoticeAsync` is itself a group broadcast and triggers lazy rotated-key distribution).
+
+#### 3. Acceptance Criteria
+- [ ] From the repository root, `dotnet test source/Percolator.sln --no-restore --verbosity minimal` exits with code `0` and **zero failed tests** (pre-existing platform-conditioned skips such as `PeerGrpcTofuRoundTripTests` on Windows are acceptable; `SIM-015` must not introduce new skips or delete coverage).
 
 ---
 
