@@ -585,32 +585,43 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
 
 ### Ticket `SIM-014` - Swarm File Transfer Wiring & Scenario `08`
 
-- **Scope**: Wire `Percolator.Apps.FileTransfer` (`IFileTransferActionHandler` & `IFileTransferQueryService`) onto `IPersonaNodeFacade`, implement all file-transfer steps and SHA-256 integrity assertions in `ScenarioRunnerService.cs`, fix `08-swarm-file-transfer.json` sequencing, and verify Scenario `08` passes over real localhost TLS 1.3 gRPC.
+- **Scope**: Wire `Percolator.Apps.FileTransfer` (`IFileTransferActionHandler` & `IFileTransferQueryService`) onto `IPersonaNodeFacade`, implement all file-transfer steps and per-file SHA-256 integrity assertions in `ScenarioRunnerService.cs`, update `08-swarm-file-transfer.json` to use a Group V2 channel (`"SwarmGroup"`), and verify Scenario `08` passes over real localhost TLS 1.3 gRPC signaling + real `FileTransfer` data transport (WebRTC or relay `TransferPipe` are both acceptable for `SIM-014`).
 - **Dependencies**: `SIM-013A`.
 - **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**. **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, `Percolator.Infrastructure`, `Percolator.ApplicationIntegrationTests`, or `Percolator.Desktop*` without stopping to ask.
 - **Mandatory Stop-and-Ask Rule**: If Scenario `08` exposes a real bug in `Percolator.Apps.FileTransfer` or `Percolator.Infrastructure`, **STOP and ask the user** for narrow scope approval—do **not** hack around it in the simulator.
 
 #### 1. Concrete Changes
 1. **File Transfer Facade Adapters (`IPersonaNodeFacade.cs` & `PersonaNodeFacade.cs`)**:
-   - `services.AddFileTransferApp()` is already registered in `SimulatedPersonaHost.cs` and `IFileTransferActionHandler` is already resolved in `PersonaNodeFacade.cs:603`. Note that `IFileTransferActionHandler` and `IFileTransferQueryService` return `ValueTask<...>`. Delegate strictly to the persona's own scoped services:
+   - `services.AddFileTransferApp()` is already registered in `SimulatedPersonaHost.cs` and `IFileTransferActionHandler` is already resolved in `PersonaNodeFacade.cs`. Note that `IFileTransferActionHandler` and `IFileTransferQueryService` return `ValueTask<...>`. Delegate strictly to the persona's own scoped services:
+     - `SetFileTransferIngressEnabledAsync(bool enabled, CancellationToken ct = default)` → enables/disables `_personaHost`'s file-transfer ingress filter (`SimulatedPersonaHost._allowFileTransfers` defaults `false`, which silently drops inbound offers unless enabled on every participating persona).
+     - `SetDownloadRateLimitAsync(long? maxBytesPerSecond, CancellationToken ct = default)` → configures the persona's `ITransferRateLimiter` (used for deterministic mid-transfer late-joiner triggering).
+     - `InitiateFileTransferAsync(ChannelId channelId, RootDirectoryPath sourceRoot, IReadOnlyList<SanitizedRelativePath> relativePaths, RootBundleName? customBundleName = null, CancellationToken ct = default)` → `Task<DomainResult<TransferSessionId>>` delegating to `IFileTransferActionHandler.InitiateTransferAsync` (resolving recipients from the group/direct channel inside the persona's own scope).
      - `AcceptFileTransferAsync(TransferSessionId sessionId, RootDirectoryPath destinationFolder, CancellationToken ct = default)` → `IFileTransferActionHandler.AcceptTransferAsync(sessionId, destinationFolder, ct: ct)`
      - `PauseFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default)` → `IFileTransferActionHandler.PauseTransferAsync(sessionId, ct)`
      - `ResumeFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default)` → `IFileTransferActionHandler.ResumeTransferAsync(sessionId, ct)`
      - `CancelFileTransferAsync(TransferSessionId sessionId, TransferTerminationReason reason, CancellationToken ct = default)` → `IFileTransferActionHandler.CancelTransferAsync(sessionId, reason, ct)`
      - `GetFileTransfersAsync(CancellationToken ct = default)` → `Task<IReadOnlyList<TransferSessionReadModel>>` delegating to `IFileTransferQueryService.GetAllTransfersAsync(ct)`
-2. **File Transfer Steps & Assertions (`ScenarioRunnerService.cs` & `08-swarm-file-transfer.json`)**:
-   - **Zero Cross-Node Session-ID Peeking**: Recipients (`Bob`, `Charlie`) MUST discover their inbound `TransferSessionId` by polling their own `GetFileTransfersAsync()` until an inbound offer appears—do **not** copy Alice's `TransferSessionId` through `ScenarioContext`.
-   - `InitiateFileTransferStep`: Compute and store the source bundle's SHA-256 hash in `ScenarioContext`.
-   - `AcceptFileTransferStep`: Poll the recipient's `GetFileTransfersAsync()` for the inbound offer, create a persona-scoped temp destination directory, record it in `ScenarioContext`, and invoke `AcceptFileTransferAsync`.
-   - `InjectLateDownloaderStep`: Poll the active downloader's `GetFileTransfersAsync()` until progress hits `progressThreshold` (`0.5`), then poll the late joiner's `GetFileTransfersAsync()` for its inbound offer and invoke `AcceptFileTransferAsync` (recording its destination directory in `ScenarioContext`).
-   - `PauseFileTransferStep`, `ResumeFileTransferStep`, `CancelFileTransferStep`: Resolve the persona's active transfer via `GetFileTransfersAsync()` and delegate to `Pause`/`Resume`/`CancelFileTransferAsync`.
-   - `AssertFileTransferCompletedAssertion`: Poll `GetFileTransfersAsync()` (200ms intervals) until the target session reaches `Completed` and verify output files exist on disk in the recipient's destination directory recorded in `ScenarioContext`.
-   - `AssertFileIntegrityVerifiedAssertion`: Compute SHA-256 of the downloaded bundle files on disk and assert exact match against the source bundle SHA-256 recorded in `ScenarioContext`.
-   - Update `08-swarm-file-transfer.json` so `Charlie` handshakes with `Alice` before transfer start, `InitiateFileTransfer` lists `"recipientAliases": ["Bob", "Charlie"]` (so Charlie receives the offer), and `AcceptFileTransfer` for `Bob` runs *before* `InjectLateDownloader` for `Charlie`.
+2. **Scenario Models (`ScenarioStepDefinition.cs`)**:
+   - Add optional `string? GroupName = null` to `InitiateFileTransferStep` (when set, resolve the channel from `ctx.GroupChannels[GroupName]` instead of a 1:1 direct channel).
+   - Add `string ActiveDownloaderAlias` to `InjectLateDownloaderStep` (removes implicit temporal coupling when polling the active downloader's progress).
+3. **File Transfer Steps & Assertions (`ScenarioRunnerService.cs`)**:
+   - **Zero Cross-Node Session-ID Peeking**: Recipients (`Bob`, `Charlie`) MUST discover their inbound `TransferSessionId` by polling their own `GetFileTransfersAsync()` until an offer matches: `Role == TransferRole.Recipient`, `Status == TransferStatus.PendingConsent`, matching expected initiator `PublicIdentityId`, and matching expected group channel / bundle name. Fail with `ScenarioExecutionException` if zero or multiple offers match at timeout (**15s** offer-arrival timeout, 200ms poll).
+   - **Deterministic 2-File Fixture & Temp Layout**: Create a scenario-scoped temp root (`Path.Combine(Path.GetTempPath(), "percolator-sim-scenarios", Guid.NewGuid().ToString("N"))`, cleaned up in `finally`) with `source/` containing two deterministic seeded files totaling 2 MiB (`docs/report.bin` = 512 KiB, `media/clip.bin` = 1,536 KiB), and per-recipient destination subdirectories (`dest/{recipientAlias}/`). Record per-file expected SHA-256 hashes (`Dictionary<string, string>` keyed by relative path) in `ScenarioContext`.
+   - `InitiateFileTransferStep`: Enable file-transfer ingress on all scenario personas before initiation, generate the deterministic 2-file fixture, record per-file SHA-256 hashes in `ScenarioContext`, and invoke `InitiateFileTransferAsync` on `"SwarmGroup"` (or direct channel if `GroupName` is null).
+   - `AcceptFileTransferStep`: Poll recipient's `GetFileTransfersAsync()` for the matching pending offer (15s timeout), optionally apply a deterministic download rate cap (`196,608` bytes/sec) when a late downloader is scheduled, record the recipient's `dest/{alias}` directory in `ScenarioContext`, and invoke `AcceptFileTransferAsync`.
+   - `InjectLateDownloaderStep`: Poll `ActiveDownloaderAlias`'s `GetFileTransfersAsync()` (30s timeout, 200ms poll) until `TotalBytes > 0 && (double)DownloadedBytes / TotalBytes >= ProgressThreshold` (`0.5`), then poll `LateJoinerAlias`'s `GetFileTransfersAsync()` for its matching pending offer, record its `dest/{alias}` directory, and invoke `AcceptFileTransferAsync` (and lift any temporary download cap on `ActiveDownloaderAlias` afterward if desired).
+   - `PauseFileTransferStep`, `ResumeFileTransferStep`, `CancelFileTransferStep`: Select the persona's single active (non-terminal) transfer via `GetFileTransfersAsync()` (throw `ScenarioExecutionException` if 0 or >1 match) and delegate to `Pause`/`Resume`/`CancelFileTransferAsync` (mapping cancel to `TransferTerminationReason.UserCancelled`). Scenario `08` does not need to cancel the transfer that must complete.
+   - `AssertFileTransferCompletedAssertion`: Poll `GetFileTransfersAsync()` (**45s** timeout, 200ms poll) until the recipient's transfer satisfies: `Status is TransferStatus.Seeding or TransferStatus.Completed`, `CompletedChunks == TotalChunks`, `TotalChunks > 0`, `DownloadedBytes == TotalBytes`, all expected relative output files exist in `dest/{alias}`, and zero `*.percolator-part` files remain. (Do **not** check `CompletedAtUtc`, which is not set on entering `Seeding`.)
+   - `AssertFileIntegrityVerifiedAssertion`: Compute SHA-256 of each downloaded file in `dest/{alias}` and assert exact match against every per-file SHA-256 recorded in `ScenarioContext`.
+4. **Update `08-swarm-file-transfer.json`**:
+   - Establish pairwise handshakes (`Alice`–`Bob`, `Alice`–`Charlie`, `Bob`–`Charlie`), `CreateGroup` (`"SwarmGroup"` with `["Bob", "Charlie"]`), `AcceptGroupInvite` for both `Bob` and `Charlie`, `InitiateFileTransfer` with `"groupName": "SwarmGroup"`, `AcceptFileTransfer` for `Bob`, and `InjectLateDownloader` for `Charlie` with `"activeDownloaderAlias": "Bob"` and `"progressThreshold": 0.5`.
 
 #### 2. Acceptance Criteria
 - [ ] Zero `// Graceful step handling` or `// Passed` stubs remain in `ScenarioRunnerService.cs`.
-- [ ] Headless `--replay source/Percolator.Simulator/Scenarios/08-swarm-file-transfer.json` passes real completion and SHA-256 integrity assertions over real localhost TLS 1.3 gRPC.
+- [ ] Headless `--replay` for Scenario `08` passes all completion, per-file SHA-256 integrity, and zero-error assertions over real localhost TLS 1.3 gRPC signaling + real `FileTransfer` transport:
+  ```powershell
+  dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj -- --replay source/Percolator.Simulator/Scenarios/08-swarm-file-transfer.json
+  ```
 - [ ] **Minimal, High-Value Tests Only**: Do **not** write mock-heavy unit tests for `PersonaNodeFacade` or `ScenarioRunnerService`.
 
 ---
