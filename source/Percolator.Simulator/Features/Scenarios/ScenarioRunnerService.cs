@@ -5,9 +5,14 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
+using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
+using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
+using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
@@ -27,7 +32,14 @@ internal sealed class ScenarioContext
     public Dictionary<string, SimulatedNodeId> Relays { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ChannelId> GroupChannels { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<(string GroupName, string MemberAlias)> EvictedGroupMembers { get; } = new();
-    public Dictionary<string, string> TransferFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public string? TransferTempRoot { get; set; }
+    public string? TransferSourceRoot { get; set; }
+    public string? TransferInitiatorAlias { get; set; }
+    public ChannelId? TransferChannelId { get; set; }
+    public string? TransferBundleName { get; set; }
+    public Dictionary<string, string> TransferFileHashes { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> TransferDestinationFolders { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> DownloadRateLimitedAliases { get; } = new(StringComparer.OrdinalIgnoreCase);
     public ConcurrentQueue<SimulatorLogEntry> CapturedLogEntries { get; } = new();
     public ConcurrentQueue<ProtocolTelemetryEvent> CapturedTelemetryEvents { get; } = new();
 }
@@ -80,6 +92,11 @@ internal sealed class ScenarioRunnerService
         }
 
         var ctx = new ScenarioContext();
+        foreach (var lateJoinerStep in scenario.Steps.OfType<InjectLateDownloaderStep>())
+        {
+            ctx.DownloadRateLimitedAliases.Add(lateJoinerStep.ActiveDownloaderAlias);
+        }
+
         IDisposable? logCaptureSubscription = null;
         IDisposable? telemetryCaptureSubscription = null;
 
@@ -122,6 +139,7 @@ internal sealed class ScenarioRunnerService
         {
             telemetryCaptureSubscription?.Dispose();
             logCaptureSubscription?.Dispose();
+            CleanupTransferTempRoot(ctx);
         }
 
         _logSink?.Log(new SimulatorLogEntry(
@@ -425,24 +443,52 @@ internal sealed class ScenarioRunnerService
 
             case InitiateFileTransferStep s:
                 var ftSender = GetPersona(ctx, s.InitiatorAlias);
-                var ftRecipient = GetPersona(ctx, s.RecipientAliases[0]);
-                var ftChannelId = await ResolveDirectChannelIdAsync(ftSender, ftRecipient, ct).ConfigureAwait(false);
 
-                var tempFile = Path.Combine(Path.GetTempPath(), $"transfer_{Guid.NewGuid():N}.bin");
-                var size = s.PresetSize.Contains("2") ? 2 * 1024 * 1024 : 1024 * 1024;
-                var bytes = new byte[size];
-                Random.Shared.NextBytes(bytes);
-                await File.WriteAllBytesAsync(tempFile, bytes, ct).ConfigureAwait(false);
-
-                ctx.TransferFiles[s.InitiatorAlias] = tempFile;
-
-                var ftRes = await ftSender.SendAttachmentAsync(ftChannelId, tempFile, ct).ConfigureAwait(false);
-                if (!ftRes.IsSuccess)
+                foreach (var personaAlias in ctx.Personas.Keys)
                 {
-                    throw new ScenarioExecutionException($"File transfer initiation failed: {ftRes.Error.Description}");
+                    await GetPersona(ctx, personaAlias).SetFileTransferIngressEnabledAsync(true, ct).ConfigureAwait(false);
                 }
 
-                await Task.Delay(400, ct).ConfigureAwait(false);
+                ChannelId ftChannelId;
+                if (!string.IsNullOrWhiteSpace(s.GroupName))
+                {
+                    if (!ctx.GroupChannels.TryGetValue(s.GroupName, out ftChannelId))
+                    {
+                        throw new ScenarioExecutionException($"Group '{s.GroupName}' not found in scenario context.");
+                    }
+                }
+                else
+                {
+                    var ftRecipient = GetPersona(ctx, s.RecipientAliases[0]);
+                    ftChannelId = await ResolveDirectChannelIdAsync(ftSender, ftRecipient, ct).ConfigureAwait(false);
+                }
+
+                await EnsureTransferFixtureAsync(ctx, ct).ConfigureAwait(false);
+                foreach (var recipientAlias in s.RecipientAliases)
+                {
+                    GetOrCreateTransferDestination(ctx, recipientAlias);
+                }
+
+                const string bundleName = "SwarmTransferBundle";
+                var relativePaths = ctx.TransferFileHashes.Keys
+                    .OrderBy(path => path, StringComparer.Ordinal)
+                    .Select(SanitizedRelativePath.Parse)
+                    .ToList();
+
+                var ftRes = await ftSender.InitiateFileTransferAsync(
+                    ftChannelId,
+                    RootDirectoryPath.Parse(ctx.TransferSourceRoot!),
+                    relativePaths,
+                    RootBundleName.Parse(bundleName),
+                    ct).ConfigureAwait(false);
+                if (!ftRes.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"File transfer initiation failed: {ftRes.Error.Code} - {ftRes.Error.Description}");
+                }
+
+                ctx.TransferInitiatorAlias = s.InitiatorAlias;
+                ctx.TransferChannelId = ftChannelId;
+                ctx.TransferBundleName = bundleName;
                 break;
 
             case AcceptGroupInviteStep s:
@@ -529,13 +575,92 @@ internal sealed class ScenarioRunnerService
                 }
                 break;
 
-            case AcceptFileTransferStep:
-            case InjectLateDownloaderStep:
-            case PauseFileTransferStep:
-            case ResumeFileTransferStep:
-            case CancelFileTransferStep:
-                // File-transfer steps are implemented by SIM-014.
-                await Task.Delay(100, ct).ConfigureAwait(false);
+            case AcceptFileTransferStep s:
+                var acceptingRecipient = GetPersona(ctx, s.RecipientAlias);
+                var pendingOffer = await WaitForMatchingPendingOfferAsync(acceptingRecipient, ctx, s.RecipientAlias, ct).ConfigureAwait(false);
+
+                if (ctx.DownloadRateLimitedAliases.Contains(s.RecipientAlias))
+                {
+                    await acceptingRecipient.SetDownloadRateLimitAsync(196_608, ct).ConfigureAwait(false);
+                }
+
+                var acceptDestination = RootDirectoryPath.Parse(GetOrCreateTransferDestination(ctx, s.RecipientAlias));
+                var acceptResult = await acceptingRecipient.AcceptFileTransferAsync(pendingOffer.SessionId, acceptDestination, ct).ConfigureAwait(false);
+                if (!acceptResult.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"Accept file transfer failed on '{s.RecipientAlias}': {acceptResult.Error.Code} - {acceptResult.Error.Description}");
+                }
+                break;
+
+            case InjectLateDownloaderStep s:
+                var activeDownloader = GetPersona(ctx, s.ActiveDownloaderAlias);
+                await PollUntilAsync(async () =>
+                {
+                    var matches = GetScenarioTransferMatches(await activeDownloader.GetFileTransfersAsync(ct).ConfigureAwait(false), ctx);
+                    if (matches.Count > 1)
+                    {
+                        throw new ScenarioExecutionException($"Active downloader '{s.ActiveDownloaderAlias}' has {matches.Count} matching file-transfer sessions; progress threshold is ambiguous.");
+                    }
+
+                    if (matches.Count == 0)
+                    {
+                        return false;
+                    }
+
+                    var transfer = matches[0];
+                    return transfer.TotalBytes.Bytes > 0 &&
+                           (double)transfer.DownloadedBytes.Bytes / transfer.TotalBytes.Bytes >= s.ProgressThreshold;
+                },
+                $"Active downloader '{s.ActiveDownloaderAlias}' did not reach file-transfer progress threshold {s.ProgressThreshold:P0}.",
+                ct,
+                timeoutSeconds: 30).ConfigureAwait(false);
+
+                var lateJoiner = GetPersona(ctx, s.LateJoinerAlias);
+                var lateOffer = await WaitForMatchingPendingOfferAsync(lateJoiner, ctx, s.LateJoinerAlias, ct).ConfigureAwait(false);
+                var lateDestination = RootDirectoryPath.Parse(GetOrCreateTransferDestination(ctx, s.LateJoinerAlias));
+                var lateAcceptResult = await lateJoiner.AcceptFileTransferAsync(lateOffer.SessionId, lateDestination, ct).ConfigureAwait(false);
+                if (!lateAcceptResult.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"Late downloader '{s.LateJoinerAlias}' failed to accept file transfer: {lateAcceptResult.Error.Code} - {lateAcceptResult.Error.Description}");
+                }
+
+                if (ctx.DownloadRateLimitedAliases.Remove(s.ActiveDownloaderAlias))
+                {
+                    await activeDownloader.SetDownloadRateLimitAsync(null, ct).ConfigureAwait(false);
+                }
+                break;
+
+            case PauseFileTransferStep s:
+                var pausePersona = GetPersona(ctx, s.PersonaAlias);
+                var pauseTarget = await GetSingleActiveTransferAsync(pausePersona, s.PersonaAlias, ct).ConfigureAwait(false);
+                var pauseResult = await pausePersona.PauseFileTransferAsync(pauseTarget.SessionId, ct).ConfigureAwait(false);
+                if (!pauseResult.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"Pause file transfer failed on '{s.PersonaAlias}': {pauseResult.Error.Code} - {pauseResult.Error.Description}");
+                }
+                break;
+
+            case ResumeFileTransferStep s:
+                var resumePersona = GetPersona(ctx, s.PersonaAlias);
+                var resumeTarget = await GetSingleActiveTransferAsync(resumePersona, s.PersonaAlias, ct).ConfigureAwait(false);
+                var resumeResult = await resumePersona.ResumeFileTransferAsync(resumeTarget.SessionId, ct).ConfigureAwait(false);
+                if (!resumeResult.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"Resume file transfer failed on '{s.PersonaAlias}': {resumeResult.Error.Code} - {resumeResult.Error.Description}");
+                }
+                break;
+
+            case CancelFileTransferStep s:
+                var cancelPersona = GetPersona(ctx, s.PersonaAlias);
+                var cancelTarget = await GetSingleActiveTransferAsync(cancelPersona, s.PersonaAlias, ct).ConfigureAwait(false);
+                var cancelResult = await cancelPersona.CancelFileTransferAsync(
+                    cancelTarget.SessionId,
+                    TransferTerminationReason.FromText("UserCancelled"),
+                    ct).ConfigureAwait(false);
+                if (!cancelResult.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"Cancel file transfer failed on '{s.PersonaAlias}': {cancelResult.Error.Code} - {cancelResult.Error.Description}");
+                }
                 break;
 
             default:
@@ -858,13 +983,235 @@ internal sealed class ScenarioRunnerService
                 }
                 break;
 
-            case AssertFileTransferCompletedAssertion:
-            case AssertFileIntegrityVerifiedAssertion:
-                // File-transfer assertions are implemented by SIM-014.
+            case AssertFileTransferProgressAssertion a:
+                var progressPersona = GetPersona(ctx, a.PersonaAlias);
+                await PollUntilAsync(async () =>
+                {
+                    var matches = GetScenarioTransferMatches(await progressPersona.GetFileTransfersAsync(ct).ConfigureAwait(false), ctx);
+                    if (matches.Count > 1)
+                    {
+                        throw new ScenarioAssertionException($"File-transfer progress assertion on '{a.PersonaAlias}' matched {matches.Count} sessions; assertion is ambiguous.");
+                    }
+
+                    if (matches.Count == 0)
+                    {
+                        return false;
+                    }
+
+                    var transfer = matches[0];
+                    return transfer.TotalBytes.Bytes > 0 &&
+                           (double)transfer.DownloadedBytes.Bytes / transfer.TotalBytes.Bytes >= a.MinProgressRatio;
+                },
+                $"File-transfer progress on '{a.PersonaAlias}' did not reach {a.MinProgressRatio:P0}.",
+                ct,
+                timeoutSeconds: 30).ConfigureAwait(false);
+                break;
+
+            case AssertFileTransferCompletedAssertion a:
+                var completedPersona = GetPersona(ctx, a.PersonaAlias);
+                var completedDestination = GetTransferDestination(ctx, a.PersonaAlias);
+                await PollUntilAsync(async () =>
+                {
+                    var matches = GetScenarioTransferMatches(await completedPersona.GetFileTransfersAsync(ct).ConfigureAwait(false), ctx);
+                    if (matches.Count > 1)
+                    {
+                        throw new ScenarioAssertionException($"File-transfer completion assertion on '{a.PersonaAlias}' matched {matches.Count} sessions; assertion is ambiguous.");
+                    }
+
+                    if (matches.Count == 0)
+                    {
+                        return false;
+                    }
+
+                    var transfer = matches[0];
+                    return transfer.Status is TransferSessionState.Seeding or TransferSessionState.Completed &&
+                           transfer.TotalChunks.Count > 0 &&
+                           transfer.CompletedChunks.Count == transfer.TotalChunks.Count &&
+                           transfer.DownloadedBytes.Bytes == transfer.TotalBytes.Bytes &&
+                           AllExpectedTransferFilesExist(ctx, completedDestination) &&
+                           !Directory.EnumerateFiles(completedDestination, "*.percolator-part", SearchOption.AllDirectories).Any();
+                },
+                $"File transfer on '{a.PersonaAlias}' did not reach Seeding/Completed with all chunks, bytes, finalized files, and zero partial files.",
+                ct,
+                timeoutSeconds: 45).ConfigureAwait(false);
+                break;
+
+            case AssertFileIntegrityVerifiedAssertion a:
+                var integrityDestination = GetTransferDestination(ctx, a.PersonaAlias);
+                foreach (var (relativePath, expectedHash) in ctx.TransferFileHashes.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                {
+                    var outputPath = ResolveTransferOutputPath(integrityDestination, relativePath);
+                    if (!File.Exists(outputPath))
+                    {
+                        throw new ScenarioAssertionException($"Integrity verification failed on '{a.PersonaAlias}': expected output file '{relativePath}' does not exist.");
+                    }
+
+                    var fileBytes = await File.ReadAllBytesAsync(outputPath, ct).ConfigureAwait(false);
+                    var actualHash = Convert.ToHexString(SHA256.HashData(fileBytes));
+                    if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new ScenarioAssertionException($"Integrity verification failed on '{a.PersonaAlias}' for '{relativePath}': expected SHA-256 {expectedHash}, actual {actualHash}.");
+                    }
+                }
                 break;
 
             default:
                 break;
+        }
+    }
+
+    private async Task<TransferSessionReadModel> WaitForMatchingPendingOfferAsync(
+        IPersonaNodeFacade recipient,
+        ScenarioContext ctx,
+        string recipientAlias,
+        CancellationToken ct)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+        var lastMatchCount = 0;
+
+        while (DateTimeOffset.UtcNow < deadline && !ct.IsCancellationRequested)
+        {
+            var transfers = await recipient.GetFileTransfersAsync(ct).ConfigureAwait(false);
+            var matches = GetScenarioTransferMatches(transfers, ctx)
+                .Where(transfer => transfer.Status == TransferSessionState.PendingConsent)
+                .ToList();
+            lastMatchCount = matches.Count;
+
+            if (matches.Count == 1)
+            {
+                return matches[0];
+            }
+
+            await Task.Delay(200, ct).ConfigureAwait(false);
+        }
+
+        throw new ScenarioExecutionException(
+            lastMatchCount == 0
+                ? $"No matching pending file-transfer offer arrived on '{recipientAlias}' within 15 seconds."
+                : $"'{recipientAlias}' has {lastMatchCount} matching pending file-transfer offers; offer selection is ambiguous.");
+    }
+
+    private List<TransferSessionReadModel> GetScenarioTransferMatches(
+        IReadOnlyList<TransferSessionReadModel> transfers,
+        ScenarioContext ctx)
+    {
+        if (ctx.TransferInitiatorAlias == null || ctx.TransferChannelId == null || ctx.TransferBundleName == null)
+        {
+            throw new ScenarioExecutionException("No file-transfer session metadata has been recorded in the scenario context.");
+        }
+
+        var initiator = GetPersona(ctx, ctx.TransferInitiatorAlias);
+        var expectedChannelId = ctx.TransferChannelId.Value;
+
+        return transfers.Where(transfer =>
+                transfer.Role == TransferRole.Recipient &&
+                transfer.InitiatorId == initiator.PublicIdentityId &&
+                transfer.ChannelId.HasValue &&
+                transfer.ChannelId.Value == expectedChannelId &&
+                string.Equals(transfer.RootName.Value, ctx.TransferBundleName, StringComparison.Ordinal))
+            .ToList();
+    }
+
+    private static async Task<TransferSessionReadModel> GetSingleActiveTransferAsync(
+        IPersonaNodeFacade persona,
+        string personaAlias,
+        CancellationToken ct)
+    {
+        var transfers = await persona.GetFileTransfersAsync(ct).ConfigureAwait(false);
+        var activeTransfers = transfers.Where(transfer =>
+                transfer.Status is not TransferSessionState.Completed and
+                not TransferSessionState.Cancelled and
+                not TransferSessionState.Failed)
+            .ToList();
+
+        return activeTransfers.Count switch
+        {
+            1 => activeTransfers[0],
+            0 => throw new ScenarioExecutionException($"Persona '{personaAlias}' has no active non-terminal file-transfer session."),
+            _ => throw new ScenarioExecutionException($"Persona '{personaAlias}' has {activeTransfers.Count} active non-terminal file-transfer sessions; selection is ambiguous.")
+        };
+    }
+
+    private static async Task EnsureTransferFixtureAsync(ScenarioContext ctx, CancellationToken ct)
+    {
+        if (ctx.TransferTempRoot != null && ctx.TransferSourceRoot != null)
+        {
+            return;
+        }
+
+        var tempRoot = Path.Combine(
+            Path.GetTempPath(),
+            "percolator-sim-scenarios",
+            Guid.NewGuid().ToString("N"));
+        var sourceRoot = Path.Combine(tempRoot, "source");
+        Directory.CreateDirectory(sourceRoot);
+
+        ctx.TransferFileHashes.Clear();
+        await WriteDeterministicFixtureFileAsync(sourceRoot, "docs/report.bin", 512 * 1024, seed: 101, ct).ConfigureAwait(false);
+        await WriteDeterministicFixtureFileAsync(sourceRoot, "media/clip.bin", 1536 * 1024, seed: 202, ct).ConfigureAwait(false);
+
+        ctx.TransferTempRoot = tempRoot;
+        ctx.TransferSourceRoot = sourceRoot;
+
+        async Task WriteDeterministicFixtureFileAsync(
+            string root,
+            string relativePath,
+            int sizeBytes,
+            int seed,
+            CancellationToken cancellationToken)
+        {
+            var outputPath = ResolveTransferOutputPath(root, relativePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+
+            var bytes = new byte[sizeBytes];
+            new Random(seed).NextBytes(bytes);
+            await File.WriteAllBytesAsync(outputPath, bytes, cancellationToken).ConfigureAwait(false);
+
+            await using var stream = new FileStream(outputPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+            var hash = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
+            ctx.TransferFileHashes[relativePath] = Convert.ToHexString(hash);
+        }
+    }
+
+    private static string GetOrCreateTransferDestination(ScenarioContext ctx, string personaAlias)
+    {
+        if (ctx.TransferTempRoot == null)
+        {
+            throw new ScenarioExecutionException("The deterministic file-transfer fixture has not been initialized.");
+        }
+
+        var destination = Path.Combine(ctx.TransferTempRoot, "dest", personaAlias);
+        Directory.CreateDirectory(destination);
+        ctx.TransferDestinationFolders[personaAlias] = destination;
+        return destination;
+    }
+
+    private static string GetTransferDestination(ScenarioContext ctx, string personaAlias)
+    {
+        if (!ctx.TransferDestinationFolders.TryGetValue(personaAlias, out var destination))
+        {
+            throw new ScenarioAssertionException($"No file-transfer destination directory was recorded for '{personaAlias}'.");
+        }
+
+        return destination;
+    }
+
+    private static string ResolveTransferOutputPath(string root, string relativePath)
+    {
+        return Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar));
+    }
+
+    private static bool AllExpectedTransferFilesExist(ScenarioContext ctx, string destinationRoot)
+    {
+        return ctx.TransferFileHashes.Keys.All(relativePath =>
+            File.Exists(ResolveTransferOutputPath(destinationRoot, relativePath)));
+    }
+
+    private static void CleanupTransferTempRoot(ScenarioContext ctx)
+    {
+        if (ctx.TransferTempRoot != null && Directory.Exists(ctx.TransferTempRoot))
+        {
+            Directory.Delete(ctx.TransferTempRoot, recursive: true);
         }
     }
 

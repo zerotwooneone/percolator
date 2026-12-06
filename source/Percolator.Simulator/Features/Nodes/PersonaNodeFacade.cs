@@ -20,6 +20,7 @@ using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
+using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.IngressControl;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
@@ -584,6 +585,108 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             ct: ct).ConfigureAwait(false);
 
         return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
+    }
+
+    public Task SetFileTransferIngressEnabledAsync(bool enabled, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        _personaHost.AllowFileTransfers = enabled;
+        return Task.CompletedTask;
+    }
+
+    public async Task SetDownloadRateLimitAsync(long? maxBytesPerSecond, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var rateLimiter = scope.ServiceProvider.GetRequiredService<ITransferRateLimiter>();
+        var downloadCap = maxBytesPerSecond.HasValue
+            ? BandwidthLimit.Capped(TransferBandwidth.FromBytesPerSecond(maxBytesPerSecond.Value))
+            : BandwidthLimit.Unlimited;
+
+        await rateLimiter.SetGlobalSpeedCapsAsync(downloadCap, BandwidthLimit.Unlimited, ct).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult<TransferSessionId>> InitiateFileTransferAsync(
+        ChannelId channelId,
+        RootDirectoryPath sourceRoot,
+        IReadOnlyList<SanitizedRelativePath> relativePaths,
+        RootBundleName? customBundleName = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sourceRoot);
+        ArgumentNullException.ThrowIfNull(relativePaths);
+
+        using var scope = _personaHost.Services.CreateScope();
+        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+        var directChannel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+
+        IReadOnlyList<PublicIdentityId> recipients;
+        bool isGroupTransfer;
+        if (directChannel != null)
+        {
+            recipients = new[] { directChannel.RemotePeerId };
+            isGroupTransfer = false;
+        }
+        else
+        {
+            var groupChannel = await channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+            if (groupChannel == null)
+            {
+                return DomainResult<TransferSessionId>.Failure(new DomainError("CHANNEL_NOT_FOUND", "Transfer channel was not found in the persona's own channel repository."));
+            }
+
+            recipients = groupChannel.Members
+                .Where(m => m.Id != PublicIdentityId)
+                .Select(m => m.Id)
+                .ToList();
+            isGroupTransfer = true;
+        }
+
+        var ftHandler = scope.ServiceProvider.GetRequiredService<IFileTransferActionHandler>();
+        return await ftHandler.InitiateTransferAsync(
+            channelId,
+            PublicIdentityId,
+            recipients,
+            sourceRoot,
+            relativePaths,
+            DirectWanPolicy.DisabledByDefault,
+            customBundleName,
+            isGroupTransfer: isGroupTransfer,
+            ct: ct).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult> AcceptFileTransferAsync(TransferSessionId sessionId, RootDirectoryPath destinationFolder, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var ftHandler = scope.ServiceProvider.GetRequiredService<IFileTransferActionHandler>();
+        return await ftHandler.AcceptTransferAsync(sessionId, destinationFolder, ct: ct).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult> PauseFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var ftHandler = scope.ServiceProvider.GetRequiredService<IFileTransferActionHandler>();
+        return await ftHandler.PauseTransferAsync(sessionId, ct).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult> ResumeFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var ftHandler = scope.ServiceProvider.GetRequiredService<IFileTransferActionHandler>();
+        return await ftHandler.ResumeTransferAsync(sessionId, ct).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult> CancelFileTransferAsync(TransferSessionId sessionId, TransferTerminationReason reason, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var ftHandler = scope.ServiceProvider.GetRequiredService<IFileTransferActionHandler>();
+        return await ftHandler.CancelTransferAsync(sessionId, reason, ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<TransferSessionReadModel>> GetFileTransfersAsync(CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var queryService = scope.ServiceProvider.GetRequiredService<IFileTransferQueryService>();
+        return await queryService.GetAllTransfersAsync(ct).ConfigureAwait(false);
     }
 
     public async Task<DomainResult<ChannelId>> CreateGroupAsync(string title, RelayEndpoint relay, IReadOnlyList<PublicIdentityId> members, CancellationToken ct = default)

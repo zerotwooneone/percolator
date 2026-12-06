@@ -1,15 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "name": "08 Swarm File Transfer and Late Downloader",
-  "description": "End-to-end regression scenario verifying 2 MB synthetic Merkle preset generation, multi-stream loopback TCP slice transport, 50% threshold late downloader injection (Charlie joining Alice & Bob), and full SHA-256 binary disk integrity verification.",
+  "description": "End-to-end regression scenario verifying deterministic 2 MiB two-file fixture transfer over a Group V2 channel (SwarmGroup), real FileTransfer data transport, 50% threshold late downloader injection (Charlie joining Alice & Bob), and full per-file SHA-256 disk integrity verification over real localhost TLS 1.3 gRPC signaling.",
   "steps": [
     {
       "$type": "SpawnPersonas",
-      "aliases": [
-        "Alice",
-        "Bob",
-        "Charlie"
-      ]
+      "aliases": [ "Alice", "Bob", "Charlie" ]
     },
     {
       "$type": "SpawnRelay",
@@ -18,20 +14,12 @@
     {
       "$type": "RegisterMailboxes",
       "relayAlias": "Relay-1",
-      "personaAliases": [
-        "Alice",
-        "Bob",
-        "Charlie"
-      ]
+      "personaAliases": [ "Alice", "Bob", "Charlie" ]
     },
     {
       "$type": "PublishPreKeys",
       "relayAlias": "Relay-1",
-      "personaAliases": [
-        "Alice",
-        "Bob",
-        "Charlie"
-      ],
+      "personaAliases": [ "Alice", "Bob", "Charlie" ],
       "oneTimeKeyCount": 25
     },
     {
@@ -46,21 +34,60 @@
       "senderAlias": "Alice"
     },
     {
-      "$type": "InitiateFileTransfer",
+      "$type": "InitiateRelayedHandshake",
       "initiatorAlias": "Alice",
-      "recipientAliases": [
-        "Bob"
-      ],
-      "presetSize": "2 MB"
+      "targetAlias": "Charlie",
+      "relayAlias": "Relay-1"
     },
     {
-      "$type": "InjectLateDownloader",
-      "lateJoinerAlias": "Charlie",
-      "progressThreshold": 0.5
+      "$type": "ApprovePendingHandshake",
+      "ownerAlias": "Charlie",
+      "senderAlias": "Alice"
+    },
+    {
+      "$type": "InitiateRelayedHandshake",
+      "initiatorAlias": "Bob",
+      "targetAlias": "Charlie",
+      "relayAlias": "Relay-1"
+    },
+    {
+      "$type": "ApprovePendingHandshake",
+      "ownerAlias": "Charlie",
+      "senderAlias": "Bob"
+    },
+    {
+      "$type": "CreateGroup",
+      "adminAlias": "Alice",
+      "relayAlias": "Relay-1",
+      "groupName": "SwarmGroup",
+      "memberAliases": [ "Bob", "Charlie" ]
+    },
+    {
+      "$type": "AcceptGroupInvite",
+      "personaAlias": "Bob",
+      "groupName": "SwarmGroup"
+    },
+    {
+      "$type": "AcceptGroupInvite",
+      "personaAlias": "Charlie",
+      "groupName": "SwarmGroup"
+    },
+    {
+      "$type": "InitiateFileTransfer",
+      "initiatorAlias": "Alice",
+      "recipientAliases": [ "Bob", "Charlie" ],
+      "presetSize": "2 MB",
+      "groupName": "SwarmGroup"
     },
     {
       "$type": "AcceptFileTransfer",
       "recipientAlias": "Bob"
+    },
+    {
+      "$type": "InjectLateDownloader",
+      "lateJoinerAlias": "Charlie",
+      "activeDownloaderAlias": "Bob",
+      "progressThreshold": 0.5
     }
   ],
   "assertions": [

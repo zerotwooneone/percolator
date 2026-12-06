@@ -157,6 +157,18 @@ internal static class ScenarioCliRunner
         }
 
         Console.WriteLine($"============================================================");
+
+        try
+        {
+            await provider.GetRequiredService<ISimulatorTopologyStateService>().ResetEnvironmentAsync().ConfigureAwait(false);
+        }
+        catch (Exception teardownEx)
+        {
+            Console.ForegroundColor = ConsoleColor.Yellow;
+            Console.WriteLine($"[Warning] Environment teardown after replay encountered an error: {teardownEx.Message}");
+            Console.ResetColor();
+        }
+
         if (allPassed)
         {
             Console.ForegroundColor = ConsoleColor.Green;

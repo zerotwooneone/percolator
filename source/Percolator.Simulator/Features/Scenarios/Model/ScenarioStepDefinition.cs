@@ -200,9 +200,15 @@ public sealed record RenameGroupStep(string AdminAlias, string GroupName, string
 // Swarm File Transfer, Piece Heatmap & Late Downloader Steps
 // -----------------------------------------------------------------------------
 
-public sealed record InitiateFileTransferStep(string InitiatorAlias, IReadOnlyList<string> RecipientAliases, string PresetSize = "2 MB") : ScenarioStepDefinition
+public sealed record InitiateFileTransferStep(
+    string InitiatorAlias,
+    IReadOnlyList<string> RecipientAliases,
+    string PresetSize = "2 MB",
+    string? GroupName = null) : ScenarioStepDefinition
 {
-    public override string DisplayText => $"Initiate File Transfer: '{InitiatorAlias}' ➔ [{string.Join(", ", RecipientAliases)}] ({PresetSize})";
+    public override string DisplayText => GroupName == null
+        ? $"Initiate File Transfer: '{InitiatorAlias}' ➔ [{string.Join(", ", RecipientAliases)}] ({PresetSize})"
+        : $"Initiate File Transfer: '{InitiatorAlias}' ➔ [{string.Join(", ", RecipientAliases)}] in '{GroupName}' ({PresetSize})";
 }
 
 public sealed record AcceptFileTransferStep(string RecipientAlias) : ScenarioStepDefinition
@@ -210,9 +216,9 @@ public sealed record AcceptFileTransferStep(string RecipientAlias) : ScenarioSte
     public override string DisplayText => $"Accept File Transfer: '{RecipientAlias}'";
 }
 
-public sealed record InjectLateDownloaderStep(string LateJoinerAlias, double ProgressThreshold = 0.5) : ScenarioStepDefinition
+public sealed record InjectLateDownloaderStep(string LateJoinerAlias, string ActiveDownloaderAlias, double ProgressThreshold = 0.5) : ScenarioStepDefinition
 {
-    public override string DisplayText => $"Inject Late Downloader: '{LateJoinerAlias}' at {ProgressThreshold:P0} threshold";
+    public override string DisplayText => $"Inject Late Downloader: '{LateJoinerAlias}' after '{ActiveDownloaderAlias}' reaches {ProgressThreshold:P0}";
 }
 
 public sealed record PauseFileTransferStep(string PersonaAlias) : ScenarioStepDefinition

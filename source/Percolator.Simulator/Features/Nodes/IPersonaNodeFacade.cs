@@ -2,6 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
+using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
+using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
+using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -41,6 +45,20 @@ public interface IPersonaNodeFacade
     Task<DomainResult> AddReactionAsync(ChannelId channelId, Guid messageId, string emoji, CancellationToken ct = default);
     Task<DomainResult> DeleteMessageAsync(ChannelId channelId, Guid messageId, CancellationToken ct = default);
     Task<DomainResult> SendAttachmentAsync(ChannelId channelId, string filePath, CancellationToken ct = default);
+
+    Task SetFileTransferIngressEnabledAsync(bool enabled, CancellationToken ct = default);
+    Task SetDownloadRateLimitAsync(long? maxBytesPerSecond, CancellationToken ct = default);
+    Task<DomainResult<TransferSessionId>> InitiateFileTransferAsync(
+        ChannelId channelId,
+        RootDirectoryPath sourceRoot,
+        IReadOnlyList<SanitizedRelativePath> relativePaths,
+        RootBundleName? customBundleName = null,
+        CancellationToken ct = default);
+    Task<DomainResult> AcceptFileTransferAsync(TransferSessionId sessionId, RootDirectoryPath destinationFolder, CancellationToken ct = default);
+    Task<DomainResult> PauseFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default);
+    Task<DomainResult> ResumeFileTransferAsync(TransferSessionId sessionId, CancellationToken ct = default);
+    Task<DomainResult> CancelFileTransferAsync(TransferSessionId sessionId, TransferTerminationReason reason, CancellationToken ct = default);
+    Task<IReadOnlyList<TransferSessionReadModel>> GetFileTransfersAsync(CancellationToken ct = default);
 
     Task<DomainResult<ChannelId>> CreateGroupAsync(string title, RelayEndpoint relay, IReadOnlyList<PublicIdentityId> members, CancellationToken ct = default);
     Task<IReadOnlyList<PendingGroupInviteReadModel>> GetPendingGroupInvitesAsync(CancellationToken ct = default);
