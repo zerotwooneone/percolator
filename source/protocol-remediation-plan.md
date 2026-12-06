@@ -5,7 +5,7 @@
 
 ```mermaid
 flowchart TD
-    Q0["PROTO-000: QMS RiskRegister & session-flow.md"]
+    Q0["PROTO-000: QMS RiskRegister Update"]
     D1["PROTO-DOM-01: Domain ACI/DeviceId Mailboxes & PreKeys"]
     D2["PROTO-DOM-02: Domain VOs (MismatchedDevices, SenderCert, GSE, Tokens, Receipts, Timers)"]
     D3["PROTO-DOM-03A: Domain Gate"]
@@ -30,19 +30,17 @@ flowchart TD
 
 ---
 
-## Layer 0: QMS & Protocol Specification
+## Layer 0: QMS Risk Register
 
-### Ticket `PROTO-000` — QMS Risk Register & `session-flow.md` Update
+### Ticket `PROTO-000` — QMS Risk Register Update
 
-- **Allowed Projects/Files to Modify**: `source/RiskRegister.md`, `source/session-flow.md` **ONLY**. Do **not** modify any C# project.
+- **Allowed Projects/Files to Modify**: `source/RiskRegister.md` **ONLY** (`source/session-flow.md` is already updated). Do **not** modify any C# project.
 - **Must Compile & Pass Testing**: N/A (documentation-only ticket); QMS validation script MUST pass.
 - **Stop-and-Ask Rule**: If `validate-qms-compliance.ps1` reports a schema/ID conflict, STOP and ask the user.
 - **Concrete Changes**:
   1. **`source/RiskRegister.md`** (follow `source/spec/risk-register-spec.md` and existing `HAZ-*` format):
      - Add **`HAZ-CROSS-RELAY-IDENTITY-CORRELATION`**: Reusing the same `PublicIdentityId` (ACI) across multiple Sovereign Relays allows colluding relay operators to correlate accounts. Risk controls: users may create distinct isolated identities (one `PublicIdentityId` per relay) whenever cross-relay unlinkability is desired; UI/onboarding warns before linking an existing identity to another relay; intra-relay privacy is enforced via Sealed Sender `Version1` + `SenderCertificate`, Groups V2 `UuidCiphertext` + `GroupSendEndorsement`, Sealed MRM, and `BlindedProfileLocator`.
      - Add **`HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`**: Peer-supplied `source_endpoint`, `relay_endpoint_uri`, or `pipe_endpoint_uri` values can leak recipient IP addresses (even in `RelayOnly` mode) or trigger SSRF. Risk controls: unconditional SSRF blocklist (loopback, link-local `169.254.0.0/16`, non-`https`/`percolator` schemes, private RFC1918 unless dev/LAN mode); auto-fetch restricted strictly to `channel.RelayEndpoint` or relays already linked in the local `IRelayDirectory`; unknown external hosts require explicit user consent before connecting.
-  2. **`source/session-flow.md`**:
-     - Update relay tenancy, per-device `(PublicIdentityId, DeviceId)` mailboxes, `MismatchedDevices`, `SenderCertificate`, Sealed MRM group delivery with `GroupSendEndorsement` / `GroupSendFullToken` (replacing `VersionGroupBroadcast` / `GroupStream` / `DispatchGroupMessage`), channel-level disappearing timers, authenticated upload forms, and TTL tracker/pipe credentials.
 - **Acceptance Criteria**:
   - [ ] `source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1` passes cleanly.
 

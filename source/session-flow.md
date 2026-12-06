@@ -44,9 +44,9 @@ The protocol is organized into four cleanly separated layers:
 ### 1.1 Account & Identity Identifiers
 * **ACI (Account Service Identifier)**: A cryptographically random UUID assigned to a user. Primary identifier for all 1:1 chats, group memberships, and profile keys.
 * **PNI (Phone Number Identity)**: Optional secondary UUID linked to a phone number ($E.164$) for discovery without prematurely exposing ACI.
-* **DeviceId**: 32-bit unsigned integer identifying a registered device (`1` = primary device; `2+` = linked companion devices).
+* **DeviceId**: Unsigned integer (`uint32` on wire, constrained to `1–127` by `libsignal`) identifying a registered device (`1` = primary device; `2–127` = linked companion devices).
 * **RegistrationId**: Random 14-bit integer generated on install to detect reinstalls and trigger session resets.
-* **`PublicIdentityId` / `RoutingToken` (Percolator Mapping)**: `PublicIdentityId` maps to Signal's **ACI**. `RoutingToken` is an opaque 16-byte blinded mailbox identifier presented to a Relay.
+* **`PublicIdentityId` (Percolator Mapping)**: `PublicIdentityId` maps directly to Signal's **ACI** (16-byte UUID). Authenticated relay mailboxes and hosted pre-keys are keyed by `(PublicIdentityId, DeviceId)`. Users who want cross-relay unlinkability may create distinct isolated identities per Sovereign Relay.
 
 ### 1.2 Cryptographic Key Types
 * **Identity Key ($IK$)**: Long-term Curve25519 key pair, also used for signing via XEdDSA / XEd25519.
@@ -95,7 +95,7 @@ message PreKeyUpload {
 
 message PqPreKeyUpload {
   uint32 key_id = 1;
-  bytes public_key = 2; // 1568-byte ML-KEM-1024 public key
+  bytes public_key = 2; // 1569-byte ML-KEM-1024 public key (0x08 prefix + 1568 bytes)
   bytes signature = 3;  // 64-byte XEdDSA signature by IK
 }
 
@@ -158,7 +158,7 @@ message PublishKeysRequest {
 1. **Bundle Retrieval (`GET /v2/keys/{bob_uuid}/{device_id}`)**: Server returns $IK_B$, $SPK_B$ + $\text{sig}_{SPK}$, optional single-use $OPK_B$, $PQPK_B$ ($PQOPK_B$ or last-resort $PQSPK_B$) + $\text{sig}_{PQPK}$, and their key IDs (`signedPreKeyId`, `oneTimePreKeyId`, `pqPreKeyId`).
 2. **Signature Verification (Abort on Failure)**:
    $$\text{Verify}(IK_B, SPK_B, \text{sig}_{SPK}) == \text{True}, \quad \text{Verify}(IK_B, \text{EncodeKEM}(PQPK_B), \text{sig}_{PQPK}) == \text{True}$$
-3. **KEM Encapsulation**: $(CT, SS) = \text{PQKEM-ENC}(PQPK_B)$ where $SS$ is 32 bytes and $CT$ is 1,568 bytes (ML-KEM-1024).
+3. **KEM Encapsulation**: $(CT, SS) = \text{PQKEM-ENC}(PQPK_B)$ where $SS$ is 32 bytes and $CT$ is 1,569 bytes (`0x08` prefix + 1,568-byte ML-KEM-1024 ciphertext).
 4. **Diffie-Hellman Roles**:
    * $\text{DH}_1 = \text{X25519}(ik_A, SPK_B)$ — mutual identity authentication.
    * $\text{DH}_2 = \text{X25519}(ek_A, IK_B)$ — ephemeral authorization against Bob's identity.
@@ -182,7 +182,7 @@ message PreKeySignalMessage {
   bytes identity_key = 5;         // Alice's IK_A (32 bytes)
   bytes message = 6;              // Inner SignalMessage (Double Ratchet)
   uint32 pq_pre_key_id = 7;       // Bob's ML-KEM pre-key ID
-  bytes pq_kem_ciphertext = 8;    // 1568-byte ML-KEM-1024 CT
+  bytes pq_kem_ciphertext = 8;    // 1569-byte ML-KEM-1024 CT (0x08 prefix + 1568 bytes)
 }
 ```
 
@@ -317,9 +317,15 @@ Both versions wrap `UnidentifiedSenderMessageContent` (`type`, `sender_certifica
 * **Sealed Sender v1 (Version `0x11` — 1:1 & SKDMs)**:
   * Single-recipient KEM derived from an ephemeral Curve25519 key pair and the recipient's Identity Key: `{ ephemeral_public, encrypted_static, encrypted_message }`.
   * Used for 1:1 `SignalMessage`, `PreKeySignalMessage`, `GroupInvitationMessage`, and `SenderKeyDistributionMessage`.
-* **Sealed Sender v2 (Version `0x22`/`0x23` — Group V2 Fan-Out)**:
-  * Multi-recipient KEM: Alice encrypts `UnidentifiedSenderMessageContent` **once** with a random symmetric message key, then packs per-recipient `(encrypted_message_key, auth_tag)` pairs alongside `ephemeral_public` and the shared `ciphertext`.
-  * The Relay validates each recipient's UAK, slices out `C || AT || E.pub || ciphertext` for each recipient's mailbox, and **immediately discards the recipient list**.
+* **Sealed Sender v2 (Multi-Recipient Message / MRM — Group V2 Fan-Out)**:
+  * Multi-recipient KEM: Alice encrypts `UnidentifiedSenderMessageContent` **once** with a random symmetric message key, then packs per-recipient `(target_aci, target_device_id, sealed_header)` pairs alongside `ephemeral_public` and the shared `SenderKeyMessage` ciphertext—with **zero `conversation_id` or `epoch` on the wire**.
+  * Authorized by a single **`GroupSendFullToken`** (derived from `GroupSendEndorsementsResponse` issued by the group server on `CreateGroup` / `CommitRosterMutation` / `FetchGroupState`). The Relay verifies the `GroupSendFullToken` against the exact recipient ACI list, enqueues per-recipient slices into each target device's normal mailbox stream (no separate `GroupStream` subscription), and **immediately discards the recipient list**.
+
+### 5.4 Multi-Device Fan-Out, Self-Healing & Anti-DoS Tenancy
+* **Multi-Device Fan-Out & `MismatchedDevices`**: 1:1 and MRM sends target all registered `DeviceId`s (`1–127`) of each recipient. If a recipient added, removed, or replaced a device, the Relay returns `MismatchedDevices` (`missing`, `extra`, `stale`); the sender updates its device list, fetches missing pre-keys anonymously via `FetchPreKeyBundleAnonymous` (authorized by UAK or `GroupSendFullToken`), and retries.
+* **Self-Healing Decryption Error Receipts (`PLAINTEXT_CONTENT`)**: If a Double Ratchet or Sender Key session desynchronizes, the recipient sends a lightweight `PLAINTEXT_CONTENT` decryption-error receipt so the sender automatically re-handshakes or re-distributes its SKDM without user intervention.
+* **Relay Tenancy & Anti-DoS Tokens**: Blind endpoints (`UploadProfile`, `UploadBlindBlob`, `SwarmTracker`, `TransferPipe`) require short-lived, relay-issued capability tokens (`GetUploadForm` / `GetTransferRelayCredential`) obtained over `AuthenticatedRelayService`, preventing unauthenticated storage/bandwidth DoS without linking uploaded content or swarms to `ChannelId`.
+* **Channel-Level Disappearing Timers**: Disappearing-message TTLs are synchronized at the conversation / Group V2 state level (`ExpirationTimerUpdate` for 1:1; encrypted group state for Group V2) rather than per-message sender opt-in.
 
 ---
 
@@ -425,18 +431,18 @@ message SenderKeyDistributionMessage {
 ## 8. Group V2: End-to-End Messaging (Sender Keys & Sealed Sender v2)
 
 ### 8.1 On-Demand Pairwise Sessions (No Pre-Existing Contacts Required)
-Group members do **not** need pre-existing 1:1 contacts with every other member. When Alice needs to send an SKDM to an active group member Charlie with whom she has no 1:1 session, she fetches Charlie's hosted pre-key bundle and establishes a PQXDH session on-demand. Sharing an active group provides Charlie's `ProfileKey` → `UAK`, authorizing Sealed Sender delivery without a separate contact-approval ceremony.
+Group members do **not** need pre-existing 1:1 contacts with every other member. When Alice needs to send an SKDM to an active group member Charlie with whom she has no 1:1 session, she fetches Charlie's hosted pre-key bundle anonymously (`FetchPreKeyBundleAnonymous` authorized by her single-member `GroupSendFullToken`) and establishes a PQXDH session on-demand.
 
 ### 8.2 Lazy Sender Key Creation & Distribution
 When Alice sends a group message:
-1. **Ensure Local Sender Key**: If none exists (first send, or cleared after a member removal), generate a random 31-bit `chain_id`, 32-byte `chain_key` (`iteration = 0`), and XEdDSA/Ed25519 signing keypair.
+1. **Ensure Local Sender Key**: If none exists (first send, or cleared after a member removal), native `libsignal` `GroupCipher` generates a fresh `SenderKeyRecord` (31-bit `chain_id`, 32-byte `chain_key`, XEdDSA/Ed25519 signing keypair).
 2. **Diff Missing Active Recipients**: Diff `GroupChannel.ActiveMembers` (never `pendingMembers`) against `SenderKeySharedWith` for `chain_id`.
 3. **Send SKDM to Missing Active Members Only**: Export `SenderKeyDistributionMessage` at the **current `iteration`** (preventing pre-join decryption), send via 1:1 Sealed Sender v1 (establishing PQXDH on-demand if needed), and record `(recipient, device, chain_id)` in `SenderKeySharedWith`.
 
 ### 8.3 Encryption & Transient Multi-Recipient Fan-Out
-1. **Single Symmetric Encrypt**: Advance `SenderKeyRatchet` (`iteration` → `iteration + 1`), encrypt plaintext once with AES-256-CBC, and sign the ciphertext with the Sender Key signing private key (`SenderKeyMessage`).
-2. **Sealed Sender v2**: Wrap `SenderKeyMessage` + `SenderCertificate` into `UnidentifiedSenderMessageContent`, encrypt once, and pack per-recipient key-wraps for each `Active` member's mailbox.
-3. **Transient Relay Fan-Out**: Submit over an unauthenticated connection. The Relay validates each recipient's UAK, enqueues per-recipient slices, and immediately discards the recipient list.
+1. **Single Symmetric Encrypt**: Advance native `libsignal` `GroupCipher`, encrypt plaintext once, and sign the ciphertext (`SenderKeyMessage`).
+2. **Sealed Sender v2 (MRM)**: Combine cached `GroupSendEndorsement`s for the exact recipient ACI set into a single `GroupSendFullToken`, wrap `SenderKeyMessage` + `SenderCertificate` into `UnidentifiedSenderMessageContent`, and pack per-recipient sealed headers with **zero `conversation_id` or `epoch`**.
+3. **Transient Relay Fan-Out**: Submit `SendMultiRecipientMessage` over an unauthenticated connection. The Relay verifies `GroupSendFullToken` against the recipient ACI set, enqueues per-recipient slices into each device's mailbox, and immediately discards the recipient list.
 
 ### 8.4 Receiver Processing & Ordering-Race Recovery
 1. **Outer Unwrap**: Decrypt Sealed Sender v2 envelope and verify `SenderCertificate` → authenticated `(AuthorPublicIdentityId, AuthorDeviceId)`.
@@ -468,7 +474,7 @@ CREATE TABLE SignedPreKeys (
 
 CREATE TABLE PqSignedPreKeys (
     pq_pre_key_id INTEGER PRIMARY KEY,
-    public_key BLOB NOT NULL,   -- 1568 bytes (ML-KEM-1024)
+    public_key BLOB NOT NULL,   -- 1569 bytes (0x08 prefix + 1568-byte ML-KEM-1024)
     private_key BLOB NOT NULL,  -- Encrypted at rest
     signature BLOB NOT NULL,
     is_last_resort BOOLEAN NOT NULL DEFAULT 0,
@@ -516,9 +522,9 @@ CREATE TABLE SkippedMessageKeys (
 | **`GroupConversations`** | `Id` (PK), `Epoch` (Revision), `Name` (decrypted title). |
 | **`GroupCredentials`** | `ConversationId` (PK), `GroupMasterKey` (32-byte state root secret; **not** for Sender Keys), `GroupPublicParams`. |
 | **`GroupMembers`** | `ConversationId`, `PublicIdentityId`, `Status` (`0=Active`, `1=Invited`, `2=Declined`, `3=Expired`), `Role` (`0=Default`, `1=Admin`), `AddedByIdentityId`, `JoinedAtEpoch`, `ProfileKey` (nullable while `Invited`). |
-| **`SenderKeyRatchets`** | `(ConversationId, AuthorPublicIdentityId, AuthorDeviceId)` (PK), `ChainId`, `Iteration`, `ChainKey`, `SignaturePublicKey`, `SignaturePrivateKey` (self only). |
+| **`SenderKeyRecords`** | `(DistributionId, SenderPublicIdentityId, SenderDeviceId)` (PK), `RecordBytes` — opaque serialized native `libsignal` `SenderKeyRecord` (includes chain state and skipped message keys). |
 | **`SenderKeySharedWith`** | `(ConversationId, RecipientIdentityId, RecipientDeviceId)` (PK), `ChainId` — tracks which active recipients have our current SKDM. |
-| **`GroupSkippedMessageKeys`** | `(ConversationId, AuthorPublicIdentityId, AuthorDeviceId, ChainId, MessageIndex)` (PK), `MessageKey` (encrypted at rest, TTL-evicted) — out-of-order Sender Key decryption. |
+| **`GroupSendEndorsements`** | `(ConversationId, MemberPublicIdentityId)` (PK), `EndorsementBytes`, `ExpirationEpochSeconds` — cached per-member `GroupSendEndorsement`s for Sealed MRM and anonymous pre-key fetch. |
 | **`UnknownMessageCache`** | `Id` (PK), `ConversationId`, `AuthorPublicIdentityId`, `ChainId`, `Ciphertext`, `ReceivedAtUtc` — bounded FIFO for ordering races only. |
 
 ### 9.3 Relay Server Table
