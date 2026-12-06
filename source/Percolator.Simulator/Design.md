@@ -449,21 +449,24 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
 - **Allowed Projects to Modify / Compile Scope**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**. **Do NOT modify** `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.*`, `Percolator.Infrastructure`, or `Percolator.Desktop*`.
 - **Mandatory Stop-and-Ask Rule**: Enabling real assertions for Scenarios `02`–`06` may expose genuine upstream bugs (just as `CRYPTO-004` exposed Group V2 bugs). If an assertion fails due to a real defect in `Percolator.Application`, `Percolator.Apps.Chat`, or `Percolator.Infrastructure`, or if a negative-test scenario intentionally triggers `LogLevel.Error`, **STOP and ask the user**—do **not** weaken the assertion or add a simulator workaround.
 
-#### 1. Concrete Changes (`IPersonaNodeFacade.cs`, `PersonaNodeFacade.cs`, `ScenarioRunnerService.cs`)
-1. **Peer Profile Query on Facade (`IPersonaNodeFacade.cs` & `PersonaNodeFacade.cs`)**:
+#### 1. Concrete Changes (`SimulatedPersonaHost.cs`, `IPersonaNodeFacade.cs`, `PersonaNodeFacade.cs`, `ScenarioRunnerService.cs`, Scenarios `03`/`04`)
+1. **Peer Profile Query on Facade (`SimulatedPersonaHost.cs`, `IPersonaNodeFacade.cs`, `PersonaNodeFacade.cs`)**:
+   - Register `services.AddScoped<IPeerProfileQueryService, PeerProfileQueryService>();` in `SimulatedPersonaHost.cs` (using `Percolator.Application.Ports` / `Percolator.Application.Profiles`).
    - Add `Task<string?> GetPeerProfileDisplayNameAsync(PublicIdentityId peerId, CancellationToken ct = default)` delegating to `IPeerProfileQueryService.GetProfileAsync(peerId, ct)` inside the persona's own DI scope (returns `profile?.DisplayName`). This allows `AssertProfileSyncedAssertion` to verify synced profile display names without breaking contact nickname immutability or peeking into another node's DI container.
 2. **Scenario-Scoped Hybrid Log & Telemetry Capture (`ScenarioRunnerService.cs`)**:
-   - At scenario start, subscribe `ScenarioContext` to `_logSink.LogStream` and `IProtocolTelemetryStateService.EventRecorded` (disposed on scenario completion) into thread-safe `ConcurrentQueue` buffers so assertions inspect only the current run's events.
+   - Exact lifecycle: (1) reset topology/network/virtual clock, (2) create `ScenarioContext`, (3) subscribe to `_logSink.LogStream` and `IProtocolTelemetryStateService.EventRecorded` into thread-safe `ConcurrentQueue` buffers, (4) execute steps/assertions, (5) dispose both subscriptions in `finally`.
+   - If `_logSink` or `_telemetry` is null when executing a capture-dependent assertion, fail fast with `ScenarioExecutionException` (never silently pass).
 3. **Replace All Non-File-Transfer Stubbed & Log-Only Assertions** (**Poll up to 10–12s at 200ms intervals** via facades only for every async convergence assertion; throw `ScenarioAssertionException` on failure):
-   - `AssertMessageReadAssertion(PersonaAlias, MessageText)`: Poll `GetTranscriptAsync` on `PersonaAlias` (the sender checking for the read receipt) until the matching outgoing message has `IsRead == true`.
-   - `AssertZeroErrorsAssertion` (**Hybrid**): Assert zero `IsError == true` entries in the run's captured `ProtocolTelemetryEvent`s **and** zero `LogLevel >= LogLevel.Error` entries in the run's captured `SimulatorLogEntry` list.
-   - `AssertLogContainsCodeAssertion` (**Hybrid**): Poll/check that `ExpectedCode` appears in either the run's captured `SimulatorLogEntry` list **or** `ProtocolTelemetryEvent`s (`StatusText` / `RpcOrEventName`).
-   - `AssertHostedOpkCountAssertion`: Poll `GetHostedPreKeySummariesAsync` and throw `ScenarioAssertionException` if `match == null || match.OneTimePreKeyCount < a.ExpectedCount`.
+   - **Channel Selection & Text Matching Rule**: For message assertions that take `(PersonaAlias, text)` (`AssertMessageRead`, `AssertMessageExpired`, `AssertReactionPresent`, `AssertMessageEdited`, `AssertMessageTombstoned`), scan all non-group conversations on `PersonaAlias` using **exact text equality** (no substring fallback). For presence assertions (`Read`, `Reaction`, `Edited`), fail if zero or multiple distinct messages match.
+   - `AssertMessageReadAssertion(PersonaAlias, MessageText)`: Poll `GetTranscriptAsync` on `PersonaAlias` (the sender checking for the remote read receipt) until the matching outgoing message has `IsRead == true`. Add a `MarkConversationRead` (`owner=Bob`, `peer=Alice`) + `AssertMessageRead` (`persona=Alice`) pair to `04-rich-chat-and-virtual-clock.json` so read receipts are actively exercised.
+   - `AssertZeroErrorsAssertion` (**Hybrid**): Wait a **500ms quiescence window** while continuing capture, then assert zero `IsError == true` entries in captured `ProtocolTelemetryEvent`s **and** zero `entry.Level >= LogLevel.Error` entries in captured `SimulatorLogEntry` items.
+   - `AssertLogContainsCodeAssertion` (**Hybrid**): Search across `SimulatorLogEntry` (`Message`, `Category`, `Exception`) and `ProtocolTelemetryEvent` (`StatusText`, `RpcOrEventName`, `RawDetailsJson`). For Scenario `03-prekey-depletion.json`, replace literal `"CORRUPTED"` with recipient-side tamper-detection matching any of the real upstream codes (`PACKER_CORRUPT_WIRE`, `HANDSHAKE_DECRYPT_FAILED`, `DECRYPTION_FAILED`)—do **not** emit a synthetic relay `"CORRUPTED"` log; if Bob only logs a raw exception without one of those codes, stop and report the exact log line.
+   - `AssertHostedOpkCountAssertion`: Preserve canonical-pool semantics (`100` target pool size in `PreKeyMaintenanceService`; treat `PublishPreKeysStep.OneTimeKeyCount` as legacy/ignored). Poll `GetHostedPreKeySummariesAsync` and throw `ScenarioAssertionException` if `match == null || match.OneTimePreKeyCount < a.ExpectedCount`.
    - `AssertMailboxQueueDepthAssertion`: Poll `GetMailboxQueuesAsync` until `totalEnvelopes == a.ExpectedDepth`; throw `ScenarioAssertionException` on timeout.
-   - `AssertMessageExpiredAssertion`: Poll `GetTranscriptAsync` on `PersonaAlias` until no message matching `ExpectedText` remains; throw `ScenarioAssertionException` if it is still present at deadline.
-   - `AssertReactionPresentAssertion`: Poll `GetTranscriptAsync` on `PersonaAlias` until a message matching `MessageText` has `Reactions.ContainsKey(a.ExpectedEmoji)`; fix the inverted conditional and throw `ScenarioAssertionException` on failure.
-   - `AssertMessageEditedAssertion`: Poll `GetTranscriptAsync` on `PersonaAlias` until a message with `IsEdited == true` and `Text == a.ExpectedNewText` exists; throw `ScenarioAssertionException` on failure.
-   - `AssertMessageTombstonedAssertion`: Poll `GetTranscriptAsync` on `PersonaAlias` until no message with `OriginalMessageText` remains (since `SimulatorChatQueryService.GetTranscriptAsync` filters `!m.IsTombstone`); throw `ScenarioAssertionException` on failure.
+   - `AssertMessageExpiredAssertion`: Poll `GetTranscriptAsync` across non-group conversations on `PersonaAlias` until no message with exact `Text == a.ExpectedText` remains; throw `ScenarioAssertionException` if still present at deadline.
+   - `AssertReactionPresentAssertion`: Poll `GetTranscriptAsync` across non-group conversations on `PersonaAlias` until the exact-matching message has `Reactions.ContainsKey(a.ExpectedEmoji)`; fix the inverted conditional and throw `ScenarioAssertionException` on failure.
+   - `AssertMessageEditedAssertion`: Poll `GetTranscriptAsync` across non-group conversations on `PersonaAlias` until a message with `IsEdited == true` and exact `Text == a.ExpectedNewText` exists; throw `ScenarioAssertionException` on failure.
+   - `AssertMessageTombstonedAssertion`: Poll `GetTranscriptAsync` across non-group conversations on `PersonaAlias` until no message with exact `Text == a.OriginalMessageText` remains (since `SimulatorChatQueryService.GetTranscriptAsync` filters `!m.IsTombstone`); throw `ScenarioAssertionException` on failure.
    - `AssertProfileSyncedAssertion`: Poll `obsPersona.GetPeerProfileDisplayNameAsync(targetPersona.PublicIdentityId, ct)` until it equals `a.ExpectedDisplayName`; throw `ScenarioAssertionException` on failure.
 4. **Replace `MarkConversationReadStep` No-Op**:
    - Resolve the direct channel between `OwnerAlias` and `PeerAlias` via `ResolveDirectChannelIdAsync` and delegate to `IPersonaNodeFacade.MarkConversationReadAsync`.
@@ -473,7 +476,14 @@ Update constructor calls in these 17 test files to pass `IDbContextFactory<Perco
 
 #### 2. Acceptance Criteria
 - [ ] Zero `DeterministicForDirect`, zero non-file-transfer `// Passed` or log-only assertion stubs, and zero `MarkConversationReadStep` no-ops remain in `ScenarioRunnerService.cs`.
-- [ ] Headless `--replay` for Scenarios `02`, `03`, `04`, `05`, and `06` pass all real assertions over real localhost TLS 1.3 gRPC.
+- [ ] Run each scenario individually over real localhost TLS 1.3 gRPC and confirm 100% pass (Scenario `08` is owned by `SIM-014`):
+  ```powershell
+  dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj -- --replay source/Percolator.Simulator/Scenarios/02-relayed-stealth-and-chat.json
+  dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj -- --replay source/Percolator.Simulator/Scenarios/03-prekey-depletion.json
+  dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj -- --replay source/Percolator.Simulator/Scenarios/04-rich-chat-and-virtual-clock.json
+  dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj -- --replay source/Percolator.Simulator/Scenarios/05-advanced-chat-and-profiles.json
+  dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj -- --replay source/Percolator.Simulator/Scenarios/06-group-chat-and-epochs.json
+  ```
 - [ ] **Minimal, High-Value Tests Only**: Do **not** write mock-heavy unit tests for `PersonaNodeFacade` or `ScenarioRunnerService`.
 
 ---
