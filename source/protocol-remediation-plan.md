@@ -1,6 +1,6 @@
 # Percolator Protocol Security & Signal-Parity Remediation Plan (`PROTO-000` through `PROTO-DESK-01`)
 
-**Prerequisite**: Complete `SIM-015A` (`source/Percolator.Simulator/Design.md`) first so this epic starts from a 100% green solution. (`PQXDH-001`–`PQXDH-005A` remains tracked separately in `Design.md` Section 5.)  
+**Prerequisite**: Start from a 100% green solution (`dotnet test source/Percolator.sln --no-restore` exits `0`).  
 **Architectural Direction**: **Option A (Signal-like Account-ACI)** — `(PublicIdentityId, DeviceId)` on authenticated relay RPCs, Sealed Sender `Version1` + relay-signed `SenderCertificate`, Sealed Multi-Recipient Group Messages (`SendMultiRecipientMessage` authorized by real `libsignal` **`GroupSendEndorsement` / `GroupSendFullToken`** via `Signal.Interop`), authenticated upload/tracker/pipe tenancy tokens, channel-level disappearing timers, self-healing decryption-error receipts, and multi-device `MismatchedDevices` reconciliation.
 
 ```mermaid
