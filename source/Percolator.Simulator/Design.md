@@ -56,10 +56,10 @@
 
 ---
 
-## 5. Future Epic: PQXDH (ML-KEM-1024) Post-Quantum Handshake (`PQXDH-001` through `PQXDH-005A`)
+## 5. Future Epic: PQXDH (ML-KEM-1024) Post-Quantum Handshake (`PQXDH-001` through `PQXDH-004A`)
 
-> **Prerequisite**: Complete `SIM-015A` first so PQXDH is built on top of a 100% green solution and real-network Simulator regression suite.
-> **Interop Hint**: Native `libsignal` ML-KEM-1024 (Kyber-1024) is **already compiled, tested, and vendored** in `source/vendor/Signal.Interop/`. Read `source/vendor/Signal.Interop/readme.md` for exact signatures—do **not** use reflection and always use the `SignalCrypto.MlKem1024*Length` constants (never hardcode `1568`):
+> **Prerequisite**: Complete `SIM-015A` first so PQXDH is built on top of a 100% green solution and real-network Simulator regression suite. Target the current codebase as-is (`HandshakeService` and `BlindedRoutingToken`-keyed `RelayHostedPreKeyBundle`).
+> **Interop Ground Truth**: Native `libsignal` ML-KEM-1024 (Kyber-1024) is **already compiled, Release-built, tested (41/41 passing), and vendored** in `source/vendor/Signal.Interop/`. Read `source/vendor/Signal.Interop/readme.md` for signatures—do **not** use reflection. **Confirmed native ciphertext size is `1569` bytes (`0x08` prefix + 1,568 bytes)**; `outCiphertext1568` in `SignalCrypto.cs` is a stale parameter name only—always use the `SignalCrypto.MlKem1024*Length` constants:
 > ```csharp
 > SignalCrypto.MlKem1024SecretKeyLength    // 3169 (0x08 prefix + 3168 bytes)
 > SignalCrypto.MlKem1024PublicKeyLength    // 1569 (0x08 prefix + 1568 bytes)
@@ -70,10 +70,11 @@
 > SignalCrypto.MlKem1024Decapsulate(ReadOnlySpan<byte> secretKey3169, ReadOnlySpan<byte> ciphertext1569, Span<byte> outSharedSecret32)
 > ```
 > **Signal PQXDH Spec (`libsignal` + `Signal-Server` `keys.proto` + `session-flow.md` §3.1) & Hard-Break Rules**:
-> - **Hard break (no classical X3DH fallback, no EF migrations)**: PQXDH is mandatory; delete classical `DeriveX3dhMasterSecret` in favor of `DerivePqxdhMasterSecret` so zero non-PQ handshake path remains.
-> - **PQ signature**: `sig_PQPK = Ed25519Sign(identityPrivateKey, pqPreKeyPublic.Span)` directly over the 1569-byte `PqPreKeyPublicBytes` (which already carries `libsignal`'s `0x08` Kyber-1024 prefix).
-> - **Key derivation**: `F = 0xFF × 32`, `IKM = F || DH1 || DH2 || DH3 || [DH4] || SS`, `SK = HKDF-SHA512(salt = 0^64, IKM, info = "PQXDH_CURVE25519_SHA-512_CRYSTALS-KYBER-1024", len = 32)`, `AD = IK_A || IK_B || PQPK_B` (1,633 bytes).
-> - **Last-resort `PQSPK` vs. `PQOPK`**: `PQOPK`s (pool size `100`, matching `Signal-Server` `SetOneTimeKemSignedPreKeys`) are atomically deleted on dispense (Relay) and on decapsulate (Responder); last-resort `PQSPK` (`SetKemLastResortPreKey`) is dispensed without deletion when `PQOPK`s are exhausted and retained by the Responder until rotated.
+> - **Hard break (no classical X3DH fallback, no EF migrations)**: PQXDH is mandatory; delete classical `DeriveX3dhMasterSecret` in favor of `DerivePqxdhMasterSecret` so zero non-PQ handshake path remains. Keep existing class/record names (`X3dhAgreement`, `X3dhInitiatorResult`)—do **not** rename them.
+> - **PQ signature (`EncodeKEM(x) == x`)**: `PqPreKeyPublicBytes` already includes `libsignal`'s `0x08` prefix (1,569 bytes total). Sign/verify `sig_PQPK = Ed25519Sign(identityPrivateKey, pqPreKeyPublic.Span)` directly over the 1,569-byte buffer—do **not** double-prefix.
+> - **Key derivation & AD**: `F = 0xFF × 32`, `IKM = F || DH1 || DH2 || DH3 || [DH4] || SS`, `SK = HKDF-SHA512(salt = 0^64, IKM, info = "PQXDH_CURVE25519_SHA-512_CRYSTALS-KYBER-1024", len = 32)`. `AD = IK_A (32) || IK_B (32) || PQPK_B (1569)` = **1,633 bytes**, applied **ONLY** to the initial 0-RTT handshake AEAD message (subsequent Double Ratchet messages keep their existing AD).
+> - **ML-KEM implicit rejection**: `libsignal` ML-KEM-1024 decapsulation uses implicit rejection—decapsulating with a wrong key does **not** throw; it produces a pseudorandom `SS` that causes the subsequent 0-RTT AEAD decryption to fail with `HANDSHAKE_DECRYPT_FAILED`. Do not invent a separate decapsulation-failure error path.
+> - **Last-resort `PQSPK` vs. `PQOPK`**: `PQOPK` pool size is `100`, low watermark `35`, with newest-wins eviction on the relay (mirroring ECC `OPK`s). `PQOPK`s are atomically deleted on dispense (Relay) and on decapsulate (Responder). Last-resort `PQSPK` is dispensed without deletion when `PQOPK`s are exhausted and uses multi-generation retention (`PrunePqSignedPreKeysAsync(..., minRetainedCount = 3)`, never deleting the current generation, mirroring ECC `SPK`).
 
 ---
 
@@ -82,21 +83,70 @@
 - **Dependencies**: `SIM-015A`.
 - **Allowed Projects to Modify**: `Percolator.Domain`, `Percolator.Domain.Tests` **ONLY**. Do **not** edit `Application`, `Apps.*`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*` (downstream compile breakage is expected and owned by later tickets).
 - **Must Compile & Pass Testing**: `Percolator.Domain` and `Percolator.Domain.Tests` **ONLY** (`dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore`).
-- **Zero Primitive Obsession & Stop-and-Ask**: Zero naked `byte[]`, `Guid`, or raw `uint` PQ key IDs on Domain ports/records. If an unforeseen Domain conflict arises, STOP and ask the user.
+- **Zero Primitive Obsession & Stop-and-Ask**: Zero naked `byte[]`, `Guid`, or raw `uint` PQ key IDs on Domain ports/records. Keep `X3dhAgreement` and `X3dhInitiatorResult` names unchanged.
 - **Concrete Changes**:
   1. **New Value Objects (`Percolator.Domain/Security/ValueObjects/` & `Percolator.Domain/Identities/ValueObjects/`)**:
      - `PqPreKeyId` (`readonly record struct PqPreKeyId(uint Value)`, matching `SignedPreKeyId`).
      - `[ByteArray]` value objects: `PqPreKeyPublicBytes` (1,569 bytes), `PqPreKeyPrivateBytes` (3,169 bytes, `ISensitiveSecret` with `Zeroize()`), `PqKemCiphertextBytes` (1,569 bytes), `PqSharedSecretBytes` (32 bytes, `ISensitiveSecret` with `Zeroize()`).
   2. **Update `ICryptoEngine` (`Percolator.Domain/Security/Ports/ICryptoEngine.cs`)**:
-     - Delete `DeriveX3dhMasterSecret` and replace with `DerivePqxdhMasterSecret(ReadOnlySpan<byte> dh1, ReadOnlySpan<byte> dh2, ReadOnlySpan<byte> dh3, ReadOnlySpan<byte> dh4OrEmpty, ReadOnlySpan<byte> pqSharedSecret)` (using `F = 0xFF × 32` + `HKDF-SHA512`).
+     - Delete `DeriveX3dhMasterSecret` and replace with `SharedSecret DerivePqxdhMasterSecret(ReadOnlySpan<byte> dh1, ReadOnlySpan<byte> dh2, ReadOnlySpan<byte> dh3, ReadOnlySpan<byte> dh4OrEmpty, ReadOnlySpan<byte> pqSharedSecret)`.
      - Add `(PqPreKeyPrivateBytes PrivateKey, PqPreKeyPublicBytes PublicKey) GeneratePqPreKeyPair()`, `(PqKemCiphertextBytes Ciphertext, PqSharedSecretBytes SharedSecret) PqKemEncapsulate(PqPreKeyPublicBytes publicKey)`, and `PqSharedSecretBytes PqKemDecapsulate(PqPreKeyPrivateBytes privateKey, PqKemCiphertextBytes ciphertext)`.
-  3. **Update `PreKeyBundle`, `HandshakeHeader`, `X3dhAgreement`, `IPrivatePreKeyStore`, & `RelayHostedPreKeyBundle`**:
-     - `PreKeyBundle` (`Percolator.Domain/Identities/ValueObjects/PreKeyBundle.cs`): Add `PqPreKeyId PqPreKeyId`, `PqPreKeyPublicBytes PqPreKeyPublic`, and `DeviceLinkProof PqPreKeySignature` (matching `SignedPreKeySignature`).
-     - `HandshakeHeader` (`Percolator.Domain/Security/ValueObjects/HandshakeHeader.cs`): Add `PqPreKeyId PqPreKeyId` and `PqKemCiphertextBytes PqKemCiphertext`.
-     - `X3dhInitiatorResult` & `X3dhAgreement` (`Percolator.Domain/Security/X3dhAgreement.cs`): Add `PqPreKeyId PqPreKeyIdUsed` and `PqKemCiphertextBytes PqKemCiphertext` to `X3dhInitiatorResult`; in `Initiate`, verify `Ed25519(IK_B, PQPK_B, sig_PQPK)`, call `PqKemEncapsulate`, compute `DerivePqxdhMasterSecret`, and zeroize `SS`; in `Receive`, accept `PqPreKeyPrivateBytes` + `PqKemCiphertextBytes`, call `PqKemDecapsulate`, compute `DerivePqxdhMasterSecret`, and zeroize `SS`.
-     - `IPrivatePreKeyStore` (`Percolator.Domain/Identities/Ports/IPrivatePreKeyStore.cs`): Add `StoredPqPreKey(PqPreKeyId KeyId, PqPreKeyPrivateBytes PrivateKey, PqPreKeyPublicBytes PublicKey, DeviceLinkProof Signature, bool IsLastResort, DateTimeOffset CreatedAtUtc)` (returning **both** private and public halves so the responder can reconstruct `AD = IK_A || IK_B || PQPK_B`) and `PqPreKeyMaterial(PqPreKeyId KeyId, PqPreKeyPrivateBytes PrivateKey, PqPreKeyPublicBytes PublicKey, DeviceLinkProof Signature)`. Add `StorePqSignedPreKeyAsync`, `GetPqSignedPreKeyAsync`, `TryConsumePqOneTimePreKeyAsync`, `StorePqOneTimePreKeysAsync`, `CountAvailablePqOneTimePreKeysAsync`, and `GetNextPqPreKeyIdAsync`.
-     - `RelayHostedPreKeyBundle` (`Percolator.Domain/Delivery/Hosting/RelayHostedPreKeyBundle.cs`): Store last-resort `PqLastResortPreKey` (`PqPreKeyId`, `PqPreKeyPublicBytes`, `DeviceLinkProof`) + pool of `HostedPqOneTimePreKey`s; dispense 1 `PQOPK` (atomically deleting it) or fall back to `PQSPK` (without deleting it).
-  4. **Unit Tests**: Update `Percolator.Domain.Tests` (including `X3dhAgreementTests` and `RelayHostedPreKeyBundleTests` for `PQOPK` consumption + `PQSPK` fallback).
+  3. **Exact Positional Record & Method Signatures**:
+     - `PreKeyBundle` (`Percolator.Domain/Identities/ValueObjects/PreKeyBundle.cs`):
+       ```csharp
+       public sealed record PreKeyBundle(
+           DeviceId DeviceId,
+           IdentityKey IdentityKey,
+           DhPublicKey SignedPreKey,
+           DeviceLinkProof SignedPreKeySignature,
+           SignedPreKeyId SignedPreKeyId,
+           PqPreKeyId PqPreKeyId,
+           PqPreKeyPublicBytes PqPreKeyPublic,
+           DeviceLinkProof PqPreKeySignature,
+           DhPublicKey? OneTimePreKey = null,
+           uint OneTimePreKeyId = 0);
+       ```
+     - `HandshakeHeader` (`Percolator.Domain/Security/ValueObjects/HandshakeHeader.cs`):
+       ```csharp
+       public sealed record HandshakeHeader(
+           IdentityKey SenderIdentityKey,
+           DhPublicKey SenderEphemeralKey,
+           uint SignedPreKeyId,
+           uint? OneTimePreKeyId,
+           PqPreKeyId PqPreKeyId,
+           PqKemCiphertextBytes PqKemCiphertext);
+       ```
+     - `X3dhInitiatorResult` & `X3dhAgreement` (`Percolator.Domain/Security/X3dhAgreement.cs`):
+       ```csharp
+       public sealed record X3dhInitiatorResult(
+           SharedSecret MasterSecret,
+           DhPublicKey EphemeralPublicKey,
+           IdentityKey InitiatorIdentityKey,
+           uint? OneTimePreKeyIdUsed,
+           PqPreKeyId PqPreKeyIdUsed,
+           PqKemCiphertextBytes PqKemCiphertext,
+           EphemeralPrivateKey? EphemeralPrivateKey = null);
+
+       public static DomainResult<X3dhInitiatorResult> Initiate(
+           ReadOnlySpan<byte> initiatorIdentityPrivateKey,
+           IdentityKey initiatorIdentityPublicKey,
+           PreKeyBundle remoteBundle,
+           ICryptoEngine cryptoEngine);
+
+       public static DomainResult<SharedSecret> Receive(
+           ReadOnlySpan<byte> receiverIdentityPrivateKey,
+           ReadOnlySpan<byte> receiverSignedPreKeyPrivateKey,
+           ReadOnlySpan<byte> receiverOneTimePreKeyPrivateKeyOrEmpty,
+           PqPreKeyPrivateBytes receiverPqPreKeyPrivateKey,
+           IdentityKey initiatorIdentityKey,
+           DhPublicKey initiatorEphemeralKey,
+           PqKemCiphertextBytes pqKemCiphertext,
+           ICryptoEngine cryptoEngine);
+       ```
+       In `Initiate`, verify `Ed25519(IK_B, remoteBundle.PqPreKeyPublic.Span, remoteBundle.PqPreKeySignature.Span)` (failing with `INVALID_PQ_PREKEY_SIGNATURE`), call `PqKemEncapsulate`, compute `DerivePqxdhMasterSecret`, and zeroize `SS`. In `Receive`, call `PqKemDecapsulate`, compute `DerivePqxdhMasterSecret`, and zeroize `SS`.
+     - `IPrivatePreKeyStore` (`Percolator.Domain/Identities/Ports/IPrivatePreKeyStore.cs`): Add `StoredPqPreKey(PqPreKeyId KeyId, PqPreKeyPrivateBytes PrivateKey, PqPreKeyPublicBytes PublicKey, DeviceLinkProof Signature, bool IsLastResort, DateTimeOffset CreatedAtUtc)` (returning **both** private and public halves so the responder can reconstruct `AD = IK_A || IK_B || PQPK_B`) and `PqPreKeyMaterial(PqPreKeyId KeyId, PqPreKeyPrivateBytes PrivateKey, PqPreKeyPublicBytes PublicKey, DeviceLinkProof Signature)`. Add `StorePqSignedPreKeyAsync`, `GetPqSignedPreKeyAsync(ownerId, deviceId, PqPreKeyId? keyId = null)`, `PrunePqSignedPreKeysAsync(ownerId, deviceId, DateTimeOffset olderThanUtc, int minRetainedCount = 3)`, `TryConsumePqOneTimePreKeyAsync(ownerId, deviceId, PqPreKeyId keyId)`, `StorePqOneTimePreKeysAsync`, `CountAvailablePqOneTimePreKeysAsync`, and `GetNextPqPreKeyIdAsync`.
+     - `RelayHostedPreKeyBundle` (`Percolator.Domain/Delivery/Hosting/RelayHostedPreKeyBundle.cs`): Store last-resort `PqLastResortPreKey` + pool of `HostedPqOneTimePreKey`s; **verify Ed25519 signatures on `PQSPK` and every `PQOPK` at publish/replenish time** (consistent with existing `SPK` verification); apply newest-wins eviction on `PQOPK` replenishment (pool `100`); dispense 1 `PQOPK` (atomically deleting it) or fall back to `PQSPK` (without deleting it).
+  4. **Unit Tests**: Update `Percolator.Domain.Tests` (including `X3dhAgreementTests` and `RelayHostedPreKeyBundleTests` for `PQOPK` consumption, `PQSPK` fallback, and invalid `PQPK` signature rejection).
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0` with `0` failures.
 
@@ -120,11 +170,11 @@
 - **Allowed Projects to Modify**: `Percolator.Application`, `Percolator.Application.Tests`, `Percolator.Apps.Chat`, `Percolator.Apps.Chat.Tests` **ONLY**. Do **not** edit `Domain`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*`.
 - **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.Application`, `Percolator.Application.Tests`, `Percolator.Apps.Chat`, and `Percolator.Apps.Chat.Tests` (this layer and all layers below it).
 - **Concrete Changes**:
-  1. **`PreKeyMaintenanceService`**: Generate, sign (`Ed25519` over 1,569-byte `PqPreKeyPublicBytes`), store, publish, and replenish 1 last-resort `PQSPK` (rotated on the same cadence as `SPK`) + pool of `100` single-use `PQOPK`s (matching `Signal-Server` `SetOneTimeKemSignedPreKeys`).
-  2. **`InboundHandshakeEnvelope` (`Percolator.Application/Ingress/InboundEnvelope.cs`)**: Add `PqPreKeyId PqPreKeyId` and `PqKemCiphertextBytes PqKemCiphertext`.
+  1. **`PreKeyMaintenanceService`**: Generate, sign (`Ed25519` over 1,569-byte `PqPreKeyPublicBytes`), store, publish, and replenish 1 last-resort `PQSPK` (rotated + pruned with `minRetainedCount = 3` on the same cadence as `SPK`) + pool of `100` single-use `PQOPK`s (low watermark `35`, mirroring ECC `OPK`).
+  2. **`InboundHandshakeEnvelope` (`Percolator.Application/Ingress/InboundEnvelope.cs`)**: Add non-nullable `PqPreKeyId PqPreKeyId` and `PqKemCiphertextBytes PqKemCiphertext`.
   3. **`HandshakeService` (`Percolator.Application/Handshake/HandshakeService.cs`)**:
-     - Initiator: Verify `sig_PQPK`, run `X3dhAgreement.Initiate` (ML-KEM-1024 encapsulate), construct `AD = IK_A || IK_B || PQPK_B` (1,633 bytes) for 0-RTT AEAD encryption, and pack `PqPreKeyId` + `PqKemCiphertext` into `HandshakeHeader`.
-     - Responder: Look up PQ key via `TryConsumePqOneTimePreKeyAsync(ownerId, deviceId, pqPreKeyId)` first; if null, fall back to `GetPqSignedPreKeyAsync(ownerId, deviceId, pqPreKeyId)` (last-resort `PQSPK`, **not** deleted). Reconstruct `AD = IK_A || IK_B || storedPqKey.PublicKey` (1,633 bytes), run `X3dhAgreement.Receive`, and zeroize `SS` + private key bytes.
+     - **Initiator encrypt (~L159–164)**: Switch associated data from `ReadOnlySpan<byte>.Empty` to `AD = initiatorIdentityPub (32) || remoteBundle.IdentityKey (32) || remoteBundle.PqPreKeyPublic (1569)` (1,633 bytes). Pack `PqPreKeyId` + `PqKemCiphertext` into `HandshakeHeader`.
+     - **Responder decrypt (~L415–419)**: Look up PQ key via `TryConsumePqOneTimePreKeyAsync(ownerId, deviceId, envelope.PqPreKeyId)` first; if null, fall back to `GetPqSignedPreKeyAsync(ownerId, deviceId, envelope.PqPreKeyId)` (last-resort `PQSPK`, **not** deleted). Switch associated data from `ReadOnlySpan<byte>.Empty` to `AD = envelope.SenderIdentityKey (32) || localIdentityPub (32) || storedPqKey.PublicKey (1569)` (1,633 bytes). Run `X3dhAgreement.Receive` and zeroize `SS` + private key bytes. (Wrong PQ key triggers ML-KEM implicit rejection → `HANDSHAKE_DECRYPT_FAILED`.)
   4. **Unit Tests** (`NUnit` + `TestDoubles` fakes): Update `Percolator.Application.Tests` and `Percolator.Apps.Chat.Tests`; add focused tests for `PQOPK` single-use consumption, `PQSPK` last-resort reuse, and `AD` tamper rejection.
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
@@ -139,36 +189,31 @@
 - **Allowed Projects to Modify**: `Percolator.Application*`, `Percolator.Apps.Chat*` **ONLY** (bug fixes only).
 - **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.Application*`, and `Percolator.Apps.Chat*`.
 - **Self-Audit Checklist**:
-  1. All 3 test projects (`Domain.Tests`, `Application.Tests`, `Apps.Chat.Tests`) exit `0` with `0` failures.
+  1. `git grep -n "ReadOnlySpan<byte>\.Empty" -- source/Percolator.Application/Handshake/HandshakeService.cs` returns **0 matches** (confirms empty AD is gone from both encrypt and decrypt).
+  2. All 3 test projects (`Domain.Tests`, `Application.Tests`, `Apps.Chat.Tests`) exit `0` with `0` failures.
 
 ---
 
-### Ticket `PQXDH-003` — ML-KEM-1024 Crypto Engine & Session Wire Framing (`Percolator.Infrastructure`)
+### Ticket `PQXDH-003` — ML-KEM-1024 Crypto Engine, Wire Framing, Relay RPCs & SQLite Persistence (`Percolator.Infrastructure`)
 
 - **Dependencies**: `PQXDH-002A`.
-- **Allowed Projects to Modify**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests` **ONLY**. Do **not** edit `Domain`, `Application`, `Apps.*`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*`.
-- **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.Application*`, `Percolator.Apps.*`, and `Percolator.Infrastructure` crypto/session unit tests (`Percolator.Infrastructure` full build completes in `PQXDH-004`).
-- **Zero DLL Reflection Rule**: Read `source/vendor/Signal.Interop/readme.md`; use `SignalCrypto.MlKem1024*Length` constants (`3169` / `1569` / `1569` / `32`).
-- **Concrete Changes**:
-  1. **`SignalCryptoEngine.cs`**: Implement `GeneratePqPreKeyPair`, `PqKemEncapsulate`, `PqKemDecapsulate` delegating directly to `SignalCrypto.MlKem1024*` (zero custom PQ math, zeroizing secret buffers) and `DerivePqxdhMasterSecret` using `F = 0xFF × 32` + `HKDF.DeriveKey(HashAlgorithmName.SHA512, ...)` with info `"PQXDH_CURVE25519_SHA-512_CRYSTALS-KYBER-1024"`.
-  2. **`session.proto` & `ProtobufSessionWirePacker.cs`**: Add `uint32 pq_prekey_id = 6;` and `bytes pq_kem_ciphertext = 7;` to `HandshakeInvitationPackageProto` and round-trip them in `ProtobufSessionWirePacker`.
-  3. **Unit Tests**: Add real native ML-KEM-1024 + PQXDH handshake round-trip tests in `Percolator.Infrastructure.Tests`.
-- **Acceptance Criteria**:
-  - [ ] `SignalCryptoEngine` and `ProtobufSessionWirePacker` PQXDH round-trip tests pass in `Percolator.Infrastructure.Tests`.
-
----
-
-### Ticket `PQXDH-004` — PQXDH Relay Wire & SQLite Persistence (`Percolator.Infrastructure` & `Percolator.Domain.IntegrationTests`)
-
-- **Dependencies**: `PQXDH-003`.
 - **Allowed Projects to Modify**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, `Percolator.Domain.IntegrationTests` **ONLY**. Do **not** edit `Domain`, `Application`, `Apps.*`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*`.
 - **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.Application*`, `Percolator.Apps.*`, `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, and `Percolator.Domain.IntegrationTests` (this layer and all layers below it).
-- **Pre-Release Hard Break**: Update EF Core entities and `PercolatorDbContext.OnModelCreating` cleanly using `IDbContextFactory<PercolatorDbContext>` — **zero EF migrations**.
+- **Zero DLL Reflection & Hard-Break Rules**: Use `SignalCrypto.MlKem1024*Length` constants (`3169` / `1569` / `1569` / `32`). Update EF Core entities, `PercolatorDbContext.OnModelCreating`, and `SqlitePendingHandshakeRepository` cleanly using `IDbContextFactory<PercolatorDbContext>` — **zero EF migrations**.
 - **Concrete Changes**:
-  1. **`authenticated_relay.proto`**: Add `PqPreKeyProto` (`uint32 key_id = 1; bytes public_key = 2; bytes signature = 3;`); add `pq_last_resort_prekey` + `repeated PqPreKeyProto pq_one_time_prekeys` to `PublishPreKeyBundleRequest`; add `uint32 pq_one_time_prekey_count` to `GetPreKeyStatusResponse`; add `uint32 pq_prekey_id`, `bytes pq_prekey`, and `bytes pq_prekey_signature` to `PreKeyBundleProto`.
-  2. **`AuthenticatedRelayEndpoint.cs` & `GrpcRelayPreKeyClient.cs`**: Publish, count, and dispense `PQOPK` (atomic delete) with fallback to `PQSPK` (retained).
-  3. **`SqlitePrivatePreKeyStore.cs` & `SqliteRelayPreKeyRepository.cs`**: Persist `PqSignedPreKeys` / `PqOneTimePreKeys` via `IDbContextFactory<PercolatorDbContext>` (returning both private and public halves on responder lookup).
-  4. **Tests**: Update `Percolator.Infrastructure.Tests` and `Percolator.Domain.IntegrationTests` to pass 100%.
+  1. **`SignalCryptoEngine.cs`**: Implement `GeneratePqPreKeyPair`, `PqKemEncapsulate`, `PqKemDecapsulate` delegating directly to `SignalCrypto.MlKem1024*` (zeroizing secret buffers) and `DerivePqxdhMasterSecret` using `F = 0xFF × 32` + `HKDF.DeriveKey(HashAlgorithmName.SHA512, ...)` with info `"PQXDH_CURVE25519_SHA-512_CRYSTALS-KYBER-1024"`.
+  2. **`session.proto` & `ProtobufSessionWirePacker.cs`**:
+     - Add `uint32 pq_prekey_id = 6;` and `bytes pq_kem_ciphertext = 7;` to `HandshakeInvitationPackageProto` *(note: Percolator's custom `HandshakeInvitationPackageProto` uses field numbers 6/7, intentionally differing from Signal's `PreKeySignalMessage` 7/8 shown in `session-flow.md` §3.2)*.
+     - In `ProtobufSessionWirePacker.UnpackHandshakeMessage`, reject missing `pq_prekey_id == 0` or `pq_kem_ciphertext.Length != 1569` with `new DomainError("PACKER_INVALID_PQ_PAYLOAD", ...)`.
+  3. **`authenticated_relay.proto` (Exact Field Numbers)**:
+     - Add `message PqPreKeyProto { uint32 key_id = 1; bytes public_key = 2; bytes signature = 3; }`.
+     - `PublishPreKeyBundleRequest`: add `PqPreKeyProto pq_last_resort_prekey = 9;` and `repeated PqPreKeyProto pq_one_time_prekeys = 10;`.
+     - `GetPreKeyStatusResponse`: add `uint32 pq_one_time_prekey_count = 4;`.
+     - `PreKeyBundleProto`: add `uint32 pq_prekey_id = 7;`, `bytes pq_prekey = 8;`, and `bytes pq_prekey_signature = 9;`.
+  4. **Relay Endpoints, Clients & SQLite Persistence**:
+     - Update `AuthenticatedRelayEndpoint.cs` and `GrpcRelayPreKeyClient.cs` to publish, count, and dispense `PQOPK` (atomic delete) with fallback to `PQSPK` (retained).
+     - Update `SqlitePrivatePreKeyStore.cs`, `SqliteRelayPreKeyRepository.cs`, and `SqlitePendingHandshakeRepository.cs` (persist `PqPreKeyId` + `PqKemCiphertext` on pending handshakes; return both private and public PQ halves on responder lookup).
+  5. **Tests**: Update `Percolator.Infrastructure.Tests` and `Percolator.Domain.IntegrationTests`; add real native ML-KEM-1024 + PQXDH handshake round-trip tests and `PACKER_INVALID_PQ_PAYLOAD` rejection test.
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
   - [ ] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
@@ -178,20 +223,20 @@
 
 ---
 
-### Ticket `PQXDH-004A` — Infrastructure PQXDH Self-Audit Gate
+### Ticket `PQXDH-003A` — Infrastructure PQXDH Self-Audit Gate
 
-- **Dependencies**: `PQXDH-004`.
+- **Dependencies**: `PQXDH-003`.
 - **Allowed Projects to Modify**: `Percolator.Infrastructure*`, `Percolator.Domain.IntegrationTests` **ONLY** (bug fixes only).
 - **Must Compile & Pass Testing**: All Domain, Application, Apps.*, Infrastructure, and Domain.IntegrationTests projects.
 - **Self-Audit Checklist**:
   1. `git grep -n "DeriveX3dhMasterSecret" -- source/Percolator.Infrastructure/` returns **0 matches**.
-  2. All 5 test projects from `PQXDH-004` exit `0` with `0` failures.
+  2. All 5 test projects from `PQXDH-003` exit `0` with `0` failures.
 
 ---
 
-### Ticket `PQXDH-005` — Simulator, Integration Tests & Full-Solution PQXDH Gate
+### Ticket `PQXDH-004` — Simulator, Integration Tests & Full-Solution PQXDH Gate
 
-- **Dependencies**: `PQXDH-004A`.
+- **Dependencies**: `PQXDH-003A`.
 - **Allowed Projects to Modify**: `Percolator.ApplicationIntegrationTests`, `Percolator.Simulator`, `Percolator.Simulator.Tests`, `Percolator.Desktop*` (only if broken). Do **not** edit `Domain`, `Application`, `Apps.*`, or `Infrastructure` without stopping to ask.
 - **Must Compile & Pass Testing**: **Entire solution** (`source/Percolator.sln`) + all 6 Simulator headless scenarios.
 - **Concrete Changes**:
@@ -205,9 +250,9 @@
 
 ---
 
-### Ticket `PQXDH-005A` — Final PQXDH Verification & Hygiene Gate
+### Ticket `PQXDH-004A` — Final PQXDH Verification & Hygiene Gate
 
-- **Dependencies**: `PQXDH-005`.
+- **Dependencies**: `PQXDH-004`.
 - **Allowed Projects to Modify**: None (audit gate only; fix only if gate fails).
 - **Must Compile & Pass Testing**: Entire solution (`source/Percolator.sln`) + all 6 Simulator scenarios.
 - **Self-Audit Checklist**:
