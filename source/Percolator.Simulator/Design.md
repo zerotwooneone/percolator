@@ -668,6 +668,16 @@ Before implementation, rerun `dotnet build source/Percolator.ApplicationIntegrat
 #### 3. Acceptance Criteria
 - [ ] From the repository root, `dotnet test source/Percolator.sln --no-restore --verbosity minimal` exits with code `0` and **zero failed tests** (pre-existing platform-conditioned skips such as `PeerGrpcTofuRoundTripTests` on Windows are acceptable; `SIM-015` must not introduce new skips or delete coverage).
 
+#### 4. Implementation Outcome & Approved Deviations
+- **Harness migration** completed as specified: `TestRelayServer` uses `IDbContextFactory<PercolatorDbContext>` and real relay security services; `TestPersonaNode` group helpers delegate to production `IGroupLifecycleService`; `WaitForGroupReceiverSessionAsync` and call sites retired. A `DeferredAppRouter` wrapper in the harness was required to break the eager activation-time DI cycle (`IAppRouter` → payload handlers → payload sending → group-key distribution → `IHandshakeService` → `IAppRouter`); this is harness-only wiring, not a production bypass.
+- **Deviation — file-transfer finalization race (test-only fix)**: `TransferSession.RecordPreVerifiedChunk` transitions to `Seeding` inside the in-memory commit, but `DiskChunkAssembler` moves `.percolator-part` files to final paths *after* the commit, so observers can see `Seeding` while finalization is in flight. Post-`Seeding` assertions in `FileTransferEndToEndIntegrationTests` were changed to poll for final-path existence + SHA-256 match instead of immediate hashing. No production change: the timing is inherent to the commit/finalize ordering and harmless in production.
+- **Deviation — approved upstream scope expansion (responder channel defect)**: `MultiExchange_Option3A_ChannelAndRatchetIsolation_And_SameRelayReplies` exposed a real defect in `Percolator.Application`: for an already-trusted contact handshaking over a second relay, nothing created the responder's per-exchange `DirectChannel` (creation was coupled to the one-time contact-approval flow). Fixed per user-approved expansion:
+  - `Ingress/InboundEnvelope.cs`: optional trailing `RelayEndpoint? RelayEndpoint = null` on `InboundHandshakeEnvelope`.
+  - `Delivery/MailboxDrainService.cs`: populates `RelayEndpoint` from the trusted local `MailboxDrainTarget.Endpoint` (never a peer-supplied field).
+  - `Handshake/HandshakeService.cs`: `ProcessActiveInvitationAsync` derives the relay-scoped `ChannelId`, creates/activates the responder `DirectChannel` after X3DH succeeds (preserving SIM-008's anti-forgery invariant), and passes the scoped ID to the 0-RTT `InboundPayloadContext`.
+  - `Percolator.Application.Tests`: regression test `ReceiveInvitationAsync_TrustedContactWithRelayEndpoint_CreatesRelayScopedActiveChannel`; construction sites updated for the new `IChannelRepository` constructor parameter.
+- **Group-eviction revocation events (SIM-014 follow-through)**: `GroupLifecycleService` publishes `GroupMemberRemovedApplicationEvent` on both the actor-side eviction path (after relay commit) and the convergence path (before/after active-member diff in `ReconcileFromRelayAsync`), with focused unit coverage in `GroupLifecycleServiceTests`.
+
 ---
 
 ### Ticket `SIM-015A` - Final End-to-End Fidelity, Zero-Peeking & Hygiene Gate
