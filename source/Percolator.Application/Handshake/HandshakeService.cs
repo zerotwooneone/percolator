@@ -8,6 +8,8 @@ using Percolator.Application.Profiles;
 using Percolator.Application.Routing;
 using Percolator.Application.Security;
 using Percolator.PluginSdk.Events;
+using Percolator.Domain.Channels.Model;
+using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -40,6 +42,7 @@ public sealed class HandshakeService : IHandshakeService
     private readonly IEventPublisher _eventPublisher;
     private readonly ISessionWirePacker _wirePacker;
     private readonly IRoutingCoordinator _routingCoordinator;
+    private readonly IChannelRepository _channelRepo;
 
     public HandshakeService(
         ILocalIdentityKeyStore identityKeyStore,
@@ -55,7 +58,8 @@ public sealed class HandshakeService : IHandshakeService
         IAppRouter appRouter,
         IEventPublisher eventPublisher,
         ISessionWirePacker wirePacker,
-        IRoutingCoordinator routingCoordinator)
+        IRoutingCoordinator routingCoordinator,
+        IChannelRepository channelRepo)
     {
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _preKeyStore = preKeyStore ?? throw new ArgumentNullException(nameof(preKeyStore));
@@ -71,6 +75,7 @@ public sealed class HandshakeService : IHandshakeService
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _wirePacker = wirePacker ?? throw new ArgumentNullException(nameof(wirePacker));
         _routingCoordinator = routingCoordinator ?? throw new ArgumentNullException(nameof(routingCoordinator));
+        _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
     }
 
     public async ValueTask<DomainResult<DirectRatchetSession>> InitiateHandshakeAsync(
@@ -334,6 +339,66 @@ public sealed class HandshakeService : IHandshakeService
 
         var session = sessionResult.Value!;
 
+        // Responder-side per-exchange channel resolution. X3DH has succeeded at this point,
+        // so the sender is cryptographically authenticated; creating/activating the direct
+        // channel here does not reintroduce the ingress fabrication removed by SIM-008.
+        // RelayEndpoint provenance comes from the node's own trusted drain target, never
+        // from a peer-supplied field.
+        var channelId = envelope.RelayEndpoint != null
+            ? ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope.RelayEndpoint)
+            : ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId);
+
+        if (envelope.RelayEndpoint != null)
+        {
+            var channel = await _channelRepo.GetDirectByIdAsync(channelId, ct);
+            var isNew = channel == null;
+            if (isNew)
+            {
+                var channelResult = DirectChannel.Create(
+                    channelId,
+                    envelope.RecipientIdentityId,
+                    envelope.SenderIdentityId,
+                    _timeProvider,
+                    DirectChannelStatus.Active,
+                    envelope.RelayEndpoint);
+                if (!channelResult.IsSuccess)
+                {
+                    return DomainResult.Failure(channelResult.Error!);
+                }
+
+                channel = channelResult.Value!;
+            }
+            else if (channel!.Status != DirectChannelStatus.Active)
+            {
+                var activateResult = channel.Activate(_timeProvider, envelope.RelayEndpoint);
+                if (!activateResult.IsSuccess)
+                {
+                    return DomainResult.Failure(activateResult.Error!);
+                }
+            }
+
+            if (isNew || channel.Status == DirectChannelStatus.Active)
+            {
+                await _channelRepo.SaveDirectAsync(channel, ct);
+
+                try
+                {
+                    foreach (var domainEvt in channel.DomainEvents)
+                    {
+                        var appEvt = domainEvt.ToApplicationEvent();
+                        if (appEvt != null)
+                        {
+                            await _eventPublisher.PublishAsync(appEvt, ct);
+                        }
+                    }
+                }
+                finally
+                {
+                    channel.ClearDomainEvents();
+                }
+            }
+        }
+
         if (envelope.EncryptedPayload.Length > 0)
         {
             var stepResult = session.StepReceivingChain(_cryptoEngine, 0);
@@ -384,7 +449,6 @@ public sealed class HandshakeService : IHandshakeService
                         var handlerResult = _appRouter.Resolve(appId);
                         if (handlerResult.IsSuccess)
                         {
-                            var channelId = ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId);
                             var appContext = new InboundPayloadContext(
                                 channelId,
                                 envelope.RecipientIdentityId,

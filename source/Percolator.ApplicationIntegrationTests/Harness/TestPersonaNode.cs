@@ -3,10 +3,8 @@ namespace Percolator.ApplicationIntegrationTests.Harness;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
-using Google.Protobuf;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,12 +14,15 @@ using Percolator.Application.Channels.Events;
 using Percolator.Application.Connections;
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
+using Percolator.Application.Ingress;
 using Percolator.Application.Invitations;
 using Percolator.Application.Ports;
 using Percolator.Application.Profiles.Events;
 using Percolator.Application.Session.Events;
 using Percolator.Application.Session.Ports;
 using Percolator.Apps.Chat.DependencyInjection;
+using Percolator.Apps.Chat.Features.GroupInvitations;
+using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Features.Profiles;
@@ -45,7 +46,6 @@ using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.DependencyInjection;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Repositories;
-using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Transport;
 using Percolator.Infrastructure.Transport.Workers;
 using Percolator.Infrastructure.Vault;
@@ -141,6 +141,11 @@ public sealed class TestPersonaNode : IAsyncDisposable
         services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>().CreateDbContext());
 
         services.AddTransportInfrastructure();
+
+        // Break the construction-time DI cycle: IHandshakeService -> IAppRouter (factory enumerates
+        // IAppPayloadHandler) -> ChatPayloadHandler -> IPayloadSender/IGroupLifecycleService -> IHandshakeService.
+        // The Simulator uses the same deferred-enumeration pattern; handlers/filters are materialized on first Resolve.
+        services.AddScoped<IAppRouter>(sp => new DeferredAppRouter(sp, sp.GetRequiredService<AppRouter>()));
 
         // Fast poll for deterministic outbox testing
         services.AddSingleton(new OutboxDispatchHostOptions
@@ -310,13 +315,15 @@ public sealed class TestPersonaNode : IAsyncDisposable
             throw new InvalidOperationException($"Create invitation failed: {invResult.Error.Code} {invResult.Error.Description}");
         }
         var codec = Services.GetRequiredService<IPeerInvitationCodec>();
-        return codec.Encode(PeerInvitationPayload.FromDomain(invResult.Value!));
+        var encoded = codec.Encode(PeerInvitationPayload.FromDomain(invResult.Value!));
+        return encoded;
     }
 
     public async Task<ChannelId> ConnectWithInvitationAsync(string invitationUri)
     {
-        var workflow = Services.GetRequiredService<IOutboundConnectionWorkflow>();
-        var codec = Services.GetRequiredService<IPeerInvitationCodec>();
+        using var scope = Services.CreateScope();
+        var workflow = scope.ServiceProvider.GetRequiredService<IOutboundConnectionWorkflow>();
+        var codec = scope.ServiceProvider.GetRequiredService<IPeerInvitationCodec>();
         var decoded = codec.Decode(invitationUri);
         if (!decoded.IsSuccess)
         {
@@ -455,104 +462,95 @@ public sealed class TestPersonaNode : IAsyncDisposable
     public async Task<ChannelId> CreateGroupAsync(TestRelayServer relay, string groupName, IReadOnlyList<TestPersonaNode> members)
     {
         using var scope = Services.CreateScope();
-        var channelFactory = scope.ServiceProvider.GetRequiredService<IPeerGrpcChannelFactory>();
-        var grpcChannel = channelFactory.GetOrCreateChannel(relay.Endpoint.ToUri());
-        var client = new AnonymousGroupRelayService.AnonymousGroupRelayServiceClient(grpcChannel);
+        var lifecycleService = scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>();
+        var inviteeIds = members
+            .Where(member => member.IdentityId != IdentityId)
+            .Select(member => member.IdentityId)
+            .ToArray();
 
-        var channelId = ChannelId.New();
-        var createReq = new CreateGroupRequest
+        var result = await lifecycleService.CreateGroupAsync(
+            new CreateGroupCommand(IdentityId, groupName, relay.Endpoint, inviteeIds)).ConfigureAwait(false);
+        if (result.IsFailure)
         {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            EncryptedGenesisBlob = ByteString.CopyFrom(new byte[128]),
-            ZkPublicParams = ByteString.CopyFrom(new byte[64])
-        };
-
-        var createResp = await client.CreateGroupAsync(createReq).ConfigureAwait(false);
-        if (!createResp.Created)
-        {
-            throw new InvalidOperationException($"Relay rejected group creation for {channelId}");
+            throw new InvalidOperationException($"Create group failed: {result.Error!.Code} {result.Error.Description}");
         }
 
-        var credRepo = scope.ServiceProvider.GetRequiredService<IGroupCredentialsRepository>();
-        var cred = GroupCredentials.CreateGenesis(
-            channelId,
-            GroupMasterKey.FromSpan(new byte[32]),
-            ZkGroupPublicParams.FromSpan(new byte[64]),
-            AuthCredentialMacBytes.FromSpan(new byte[64])).Value!;
-        await credRepo.SaveAsync(cred).ConfigureAwait(false);
-
-        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
-        var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
-        var inviteeIds = members.Where(m => m.IdentityId != IdentityId).Select(m => m.IdentityId).ToArray();
-        var groupChannel = GroupChannel.CreateGenesis(channelId, IdentityId, groupName, timeProvider, relay.Endpoint, initialInvitees: inviteeIds).Value!;
-        // The harness models members as already-accepted participants: invite then self-promote
-        // so the end state matches the legacy all-active membership these scenarios assume.
-        foreach (var inviteeId in inviteeIds)
-        {
-            var promoteResult = groupChannel.PromotePendingMember(inviteeId, timeProvider);
-            if (promoteResult.IsFailure)
-            {
-                throw new InvalidOperationException($"Harness member promotion failed: {promoteResult.Error!.Description}");
-            }
-        }
-        await channelRepo.SaveGroupAsync(groupChannel).ConfigureAwait(false);
-
-        var keyDist = scope.ServiceProvider.GetRequiredService<IGroupKeyDistributionService>();
-        var distResult = await keyDist.EnsureSenderKeyDistributedAsync(groupChannel, IdentityId).ConfigureAwait(false);
-        if (distResult.IsFailure)
-        {
-            throw new InvalidOperationException($"Distribute sender key failed: {distResult.Error!.Description}");
-        }
-
-        return channelId;
+        return result.Value!;
     }
 
-    public async Task JoinGroupAsync(TestRelayServer relay, ChannelId channelId, string groupName, PublicIdentityId adminId, IReadOnlyList<PublicIdentityId> allMembers)
-    {
-        using var scope = Services.CreateScope();
-        var credRepo = scope.ServiceProvider.GetRequiredService<IGroupCredentialsRepository>();
-        var cred = GroupCredentials.CreateGenesis(
-            channelId,
-            GroupMasterKey.FromSpan(new byte[32]),
-            ZkGroupPublicParams.FromSpan(new byte[64]),
-            AuthCredentialMacBytes.FromSpan(new byte[64])).Value!;
-        await credRepo.SaveAsync(cred).ConfigureAwait(false);
-
-        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
-        var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
-        var inviteeIds = allMembers.Where(m => m != adminId).ToArray();
-        var groupChannel = GroupChannel.CreateGenesis(channelId, adminId, groupName, timeProvider, relay.Endpoint, initialInvitees: inviteeIds).Value!;
-        foreach (var inviteeId in inviteeIds)
-        {
-            groupChannel.PromotePendingMember(inviteeId, timeProvider);
-        }
-        await channelRepo.SaveGroupAsync(groupChannel).ConfigureAwait(false);
-
-        var keyDist = scope.ServiceProvider.GetRequiredService<IGroupKeyDistributionService>();
-        var distResult = await keyDist.EnsureSenderKeyDistributedAsync(groupChannel, IdentityId).ConfigureAwait(false);
-        if (distResult.IsFailure)
-        {
-            throw new InvalidOperationException($"Distribute sender key failed: {distResult.Error!.Description}");
-        }
-    }
-
-    public async Task WaitForGroupReceiverSessionAsync(ChannelId channelId, PublicIdentityId authorId, TimeSpan timeout, uint minKeyId = 1)
+    public async Task AcceptGroupInvitationAsync(ChannelId channelId, TimeSpan timeout)
     {
         using var cts = new CancellationTokenSource(timeout);
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
         while (!cts.IsCancellationRequested)
         {
             using var scope = Services.CreateScope();
-            var repo = scope.ServiceProvider.GetRequiredService<IGroupReceiverSessionRepository>();
-            var session = await repo.GetReceiverSessionAsync(channelId, authorId, DeviceId.Primary).ConfigureAwait(false);
-            if (session != null && session.KeyId >= minKeyId) return;
+            var invitationRepo = scope.ServiceProvider.GetRequiredService<IGroupInvitationRepository>();
+            var pendingInvitations = await invitationRepo.GetAllPendingAsync().ConfigureAwait(false);
+            var invitation = pendingInvitations.FirstOrDefault(i => i.TargetGroupChannelId == channelId);
+            if (invitation != null)
+            {
+                var lifecycleService = scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>();
+                var acceptResult = await lifecycleService.AcceptGroupInvitationAsync(
+                    new AcceptGroupInvitationCommand(invitation.InvitationId, IdentityId)).ConfigureAwait(false);
+                if (acceptResult.IsFailure)
+                {
+                    throw new InvalidOperationException(
+                        $"Accept group invitation failed for {DisplayName}: {acceptResult.Error!.Code} {acceptResult.Error.Description}");
+                }
+
+                return;
+            }
+
             try
             {
                 if (!await timer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false)) break;
             }
             catch (OperationCanceledException) { break; }
         }
-        throw new TimeoutException($"Timed out waiting for group receiver session (keyId >= {minKeyId}) for author {authorId.Value}");
+
+        throw new TimeoutException($"Timed out waiting for a pending group invitation for channel {channelId.Value} on {DisplayName}.");
+    }
+
+    public async Task<EpochNumber> WaitForGroupMembershipAsync(
+        ChannelId channelId,
+        IReadOnlyCollection<PublicIdentityId> expectedActiveMemberIds,
+        TimeSpan timeout,
+        EpochNumber? minimumEpoch = null)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        var expectedIds = expectedActiveMemberIds.ToHashSet();
+        string lastObserved = "group not present";
+
+        while (!cts.IsCancellationRequested)
+        {
+            using var scope = Services.CreateScope();
+            var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
+            var group = await channelRepo.GetGroupByIdAsync(channelId).ConfigureAwait(false);
+            if (group != null)
+            {
+                var activeIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
+                lastObserved = $"epoch {group.CurrentEpoch.Value}, active members [{string.Join(", ", activeIds.Select(id => id.Value))}]";
+                var membershipConverged = activeIds.SetEquals(expectedIds);
+                var epochConverged = !minimumEpoch.HasValue || group.CurrentEpoch.Value >= minimumEpoch.Value.Value;
+                if (membershipConverged && epochConverged)
+                {
+                    return group.CurrentEpoch;
+                }
+            }
+
+            try
+            {
+                if (!await timer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false)) break;
+            }
+            catch (OperationCanceledException) { break; }
+        }
+
+        var expectedDescription = string.Join(", ", expectedIds.Select(id => id.Value));
+        var epochDescription = minimumEpoch.HasValue ? $" and epoch >= {minimumEpoch.Value.Value}" : string.Empty;
+        throw new TimeoutException(
+            $"Timed out waiting for group {channelId.Value} on {DisplayName} to converge to active members [{expectedDescription}]{epochDescription}. Last observed: {lastObserved}.");
     }
 
     public async Task WaitForOutboxRetryAsync(TimeSpan timeout, int minRetryCount = 1)
@@ -577,106 +575,15 @@ public sealed class TestPersonaNode : IAsyncDisposable
         throw new TimeoutException($"Timed out waiting for outbox retry count >= {minRetryCount}");
     }
 
-    public async Task EvictGroupMemberAsync(TestRelayServer relay, ChannelId channelId, TestPersonaNode memberToEvict, IReadOnlyList<TestPersonaNode> remainingMembers)
+    public async Task EvictGroupMemberAsync(ChannelId channelId, TestPersonaNode memberToEvict)
     {
         using var scope = Services.CreateScope();
-        var channelFactory = scope.ServiceProvider.GetRequiredService<IPeerGrpcChannelFactory>();
-        var grpcChannel = channelFactory.GetOrCreateChannel(relay.Endpoint.ToUri());
-        var client = new AnonymousGroupRelayService.AnonymousGroupRelayServiceClient(grpcChannel);
-
-        var zkEngine = scope.ServiceProvider.GetRequiredService<IZkProofEngine>();
-        var credRepo = scope.ServiceProvider.GetRequiredService<IGroupCredentialsRepository>();
-        var cred = await credRepo.GetAsync(channelId).ConfigureAwait(false);
-        uint currentEpoch = cred?.CurrentEpoch.Value ?? 0;
-
-        byte[] readChallenge = new byte[32];
-        RelayGroupLedger.ComputeReadChallenge(channelId, new EpochNumber(currentEpoch), readChallenge);
-        var readProof = zkEngine.GenerateGroupPresentation(currentEpoch, readChallenge, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty, ZkProofClass.ActiveMember);
-
-        var stateResponse = await client.FetchGroupStateAsync(new FetchGroupStateRequest
+        var lifecycleService = scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>();
+        var result = await lifecycleService.EvictGroupMemberAsync(
+            new EvictGroupMemberCommand(channelId, IdentityId, memberToEvict.IdentityId)).ConfigureAwait(false);
+        if (result.IsFailure)
         {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            ZkPresentationProof = ByteString.CopyFrom(readProof.Span)
-        }).ConfigureAwait(false);
-
-        Span<byte> challenge = stackalloc byte[32];
-        var newBlob = EncryptedEntriesBlob.FromSpan(stateResponse.EncryptedRosterBlob.Span);
-        RelayGroupLedger.ComputeMutationChallenge(newBlob, GroupLedgerMutationKind.DeleteMember, challenge);
-        var proof = zkEngine.GenerateGroupPresentation(stateResponse.CurrentEpoch, challenge, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty, ZkProofClass.Admin);
-
-        var wireCodec = new Percolator.Infrastructure.Serialization.ProtobufGroupWireCodec(
-            scope.ServiceProvider.GetRequiredService<ICryptoEngine>());
-        var changeActions = wireCodec.SerializeChangeActions(
-            GroupLedgerMutationKind.DeleteMember, new EpochNumber(stateResponse.CurrentEpoch));
-        var mutationReq = new CommitRosterMutationRequest
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            BaseEpoch = stateResponse.CurrentEpoch,
-            NewRosterBlob = stateResponse.EncryptedRosterBlob,
-            ZkPresentationProof = ByteString.CopyFrom(proof.Span),
-            MutationAction = GroupMutationAction.DeleteMember,
-            ChangeActions = ByteString.CopyFrom(changeActions.Span)
-        };
-
-        var response = await client.CommitRosterMutationAsync(mutationReq).ConfigureAwait(false);
-        if (!response.Committed)
-        {
-            throw new InvalidOperationException($"Commit roster mutation rejected by relay for {channelId}");
-        }
-
-        if (cred != null)
-        {
-            cred.UpdateEpoch(new EpochNumber(response.NewRevision));
-            await credRepo.SaveAsync(cred).ConfigureAwait(false);
-        }
-
-        var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
-        var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
-        var groupChannel = await channelRepo.GetGroupByIdAsync(channelId).ConfigureAwait(false);
-        if (groupChannel != null)
-        {
-            groupChannel.RemoveMember(IdentityId, memberToEvict.IdentityId, timeProvider);
-            await channelRepo.SaveGroupAsync(groupChannel).ConfigureAwait(false);
-        }
-
-        // Rotate Alice's sender key
-        var senderKeyRepo = scope.ServiceProvider.GetRequiredService<IGroupSenderKeyRepository>();
-        var oldRatchet = await senderKeyRepo.GetSenderKeyRatchetAsync(channelId, IdentityId, DeviceId.Primary).ConfigureAwait(false);
-        uint nextKeyId = oldRatchet != null ? oldRatchet.KeyId + 1 : 1;
-
-        var crypto = scope.ServiceProvider.GetRequiredService<ICryptoEngine>();
-        var (newSigningPriv, newSigningPub) = crypto.GenerateEphemeralKeyPair();
-        var chainBytes = new byte[32];
-        RandomNumberGenerator.Fill(chainBytes);
-        using var newChain = ChainKey.FromSpan(chainBytes);
-
-        var newRatchet = new GroupSenderKeyRatchet(
-            channelId,
-            IdentityId,
-            DeviceId.Primary,
-            newChain,
-            initialIteration: 0,
-            keyId: nextKeyId,
-            signingPrivateKey: newSigningPriv,
-            authorSigningPublicKey: IdentityKey.FromSpan(newSigningPub.Span));
-
-        await senderKeyRepo.SaveSenderKeyRatchetAsync(newRatchet).ConfigureAwait(false);
-
-        // Distribute rotated key ONLY to remaining members (excluding evicted member)
-        var keyDist = scope.ServiceProvider.GetRequiredService<IGroupKeyDistributionService>();
-        var targetMemberIds = remainingMembers
-            .Where(m => m.IdentityId != IdentityId && m.IdentityId != memberToEvict.IdentityId)
-            .Select(m => m.IdentityId)
-            .ToList();
-
-        var updatedChannel = await channelRepo.GetGroupByIdAsync(channelId).ConfigureAwait(false);
-        if (updatedChannel != null)
-        {
-            var distResult = await keyDist.EnsureSenderKeyDistributedAsync(updatedChannel, IdentityId).ConfigureAwait(false);
-            if (distResult.IsFailure)
-            {
-                throw new InvalidOperationException($"Distribute rotated sender key failed: {distResult.Error!.Description}");
-            }
+            throw new InvalidOperationException($"Evict group member failed: {result.Error!.Code} {result.Error.Description}");
         }
     }
 
@@ -1105,6 +1012,64 @@ public sealed class TestPersonaNode : IAsyncDisposable
         public Task<IReadOnlyList<ChatMessage>> GetByChannelIdAsync(ChannelId channelId, CancellationToken ct = default) => _inner.GetByChannelIdAsync(channelId, ct);
         public Task UpdateAsync(ChatMessage record, CancellationToken ct = default) => _inner.UpdateAsync(record, ct);
         public Task<int> PurgeExpiredMessagesAsync(ulong currentTimestampUnixMs, CancellationToken ct = default) => _inner.PurgeExpiredMessagesAsync(currentTimestampUnixMs, ct);
+    }
+
+    private sealed class DeferredAppRouter : IAppRouter
+    {
+        private readonly IServiceProvider _services;
+        private readonly AppRouter _inner;
+        private readonly object _initializationGate = new();
+        private bool _initialized;
+
+        public DeferredAppRouter(IServiceProvider services, AppRouter inner)
+        {
+            _services = services ?? throw new ArgumentNullException(nameof(services));
+            _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        }
+
+        public void RegisterHandler(IAppPayloadHandler handler) => _inner.RegisterHandler(handler);
+
+        public DomainResult<IAppPayloadHandler> Resolve(AppId appId)
+        {
+            EnsureInitialized();
+            return _inner.Resolve(appId);
+        }
+
+        public void RegisterFilter(IAppIngressFilter filter) => _inner.RegisterFilter(filter);
+
+        public IAppIngressFilter? ResolveFilter(AppId appId)
+        {
+            EnsureInitialized();
+            return _inner.ResolveFilter(appId);
+        }
+
+        private void EnsureInitialized()
+        {
+            if (_initialized)
+            {
+                return;
+            }
+
+            lock (_initializationGate)
+            {
+                if (_initialized)
+                {
+                    return;
+                }
+
+                foreach (var handler in _services.GetServices<IAppPayloadHandler>())
+                {
+                    _inner.RegisterHandler(handler);
+                }
+
+                foreach (var filter in _services.GetServices<IAppIngressFilter>())
+                {
+                    _inner.RegisterFilter(filter);
+                }
+
+                _initialized = true;
+            }
+        }
     }
 
     private sealed class DirectIceBlockingTransportDecorator : ITransferPeerTransport

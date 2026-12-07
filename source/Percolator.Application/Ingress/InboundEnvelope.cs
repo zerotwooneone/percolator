@@ -1,4 +1,5 @@
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -40,5 +41,6 @@ public sealed record InboundHandshakeEnvelope(
     uint SignedPreKeyId,
     uint? OneTimePreKeyId,
     ReadOnlyMemory<byte> EncryptedPayload,
-    DateTimeOffset ReceivedAtUtc)
+    DateTimeOffset ReceivedAtUtc,
+    RelayEndpoint? RelayEndpoint = null)
     : InboundEnvelope(new ChannelId(), RecipientIdentityId, SenderIdentityId, SenderDeviceId, ReceivedAtUtc);

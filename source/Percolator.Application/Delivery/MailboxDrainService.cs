@@ -140,6 +140,14 @@ public sealed class MailboxDrainService
         }
 
         var inbound = unwrap.Value;
+        if (inbound is InboundHandshakeEnvelope handshake)
+        {
+            // Thread relay provenance from the trusted local drain target so handshake
+            // processing can derive the per-exchange responder channel. The endpoint is
+            // the node's own linked relay, not an untrusted peer-supplied field.
+            inbound = handshake with { RelayEndpoint = target.Endpoint };
+        }
+
         if (inbound.SenderIdentityId == ownerId)
         {
             await _pendingStore.DeleteAsync(ownerId, queueId, ct).ConfigureAwait(false);

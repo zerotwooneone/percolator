@@ -5,6 +5,8 @@ using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
+using Percolator.PluginSdk.Events;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.Chat.Tests.Features.Groups;
@@ -535,6 +537,103 @@ public sealed class GroupLifecycleServiceTests
 
         var cached = await _unknownGroupCache.GetByChannelIdAsync(channelId);
         cached.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task EvictGroupMemberAsync_RelayCommitSucceeds_PublishesGroupMemberRemovedApplicationEvent()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+        _eventPublisher.PublishedEvents.Clear();
+
+        var evictResult = await _sut.EvictGroupMemberAsync(
+            new EvictGroupMemberCommand(channelId, _creatorId, _inviteeId));
+
+        evictResult.IsSuccess.Should().BeTrue(evictResult.Error.Description);
+
+        // The evicting admin never reconciles their own mutation, so the application event
+        // must be published actor-side for local verticals (e.g. file-transfer revocation).
+        var evt = _eventPublisher.PublishedEvents
+            .OfType<GroupMemberRemovedApplicationEvent>()
+            .Should().ContainSingle().Subject;
+        evt.ChannelId.Should().Be(channelId);
+        evt.MemberId.Should().Be(_inviteeId);
+        evt.NewEpoch.Value.Should().Be(2, "genesis 0, invitee promotion 1, eviction 2");
+    }
+
+    [Test]
+    public async Task EvictGroupMemberAsync_RelayFailure_DoesNotPublishGroupMemberRemovedApplicationEvent()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+        _eventPublisher.PublishedEvents.Clear();
+        _relayClient.ApplyErrorToReturn = new Percolator.Domain.Common.DomainError("INVALID_PROOF", "proof rejected");
+
+        var evictResult = await _sut.EvictGroupMemberAsync(
+            new EvictGroupMemberCommand(channelId, _creatorId, _inviteeId));
+
+        evictResult.IsFailure.Should().BeTrue();
+        _eventPublisher.PublishedEvents
+            .OfType<GroupMemberRemovedApplicationEvent>()
+            .Should().BeEmpty("a mutation that never committed on the relay must not notify verticals");
+    }
+
+    [Test]
+    public async Task ApplyInboundGroupChangeAsync_RebaseDropsActiveMember_PublishesGroupMemberRemovedApplicationEvent()
+    {
+        // Arrange: local state has creator + invitee active at epoch 1 (post-acceptance).
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+        _eventPublisher.PublishedEvents.Clear();
+
+        // Simulate an eviction committed elsewhere: the relay now serves a revision-2
+        // roster without the invitee while local state still shows them active.
+        var localGroup = await _channelRepo.GetGroupByIdAsync(channelId);
+        localGroup!.RemoveMember(_creatorId, _inviteeId, _timeProvider).IsSuccess.Should().BeTrue();
+        var credentials = await _credentialsRepo.GetAsync(channelId);
+        var evictedRosterBlob = _wireCodec.EncryptRoster(localGroup, credentials!.LocalBlobKey!, new EpochNumber(2));
+        _relayClient.SeedGroup(channelId, new EpochNumber(2), evictedRosterBlob);
+
+        var actions = _wireCodec.SerializeChangeActions(GroupLedgerMutationKind.DeleteMember, new EpochNumber(1));
+        var signedChange = SignedGroupChangeBytes.FromSpan(actions.Span);
+
+        // Act: the inbound group change triggers reconciliation against relay truth.
+        var result = await _sut.ApplyInboundGroupChangeAsync(
+            new ApplyInboundGroupChangeCommand(channelId, _creatorId, signedChange));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+
+        var evt = _eventPublisher.PublishedEvents
+            .OfType<GroupMemberRemovedApplicationEvent>()
+            .Should().ContainSingle().Subject;
+        evt.ChannelId.Should().Be(channelId);
+        evt.MemberId.Should().Be(_inviteeId);
+        evt.NewEpoch.Value.Should().Be(2);
+
+        var updated = await _channelRepo.GetGroupByIdAsync(channelId);
+        updated!.ActiveMembers.Select(m => m.Id).Should().NotContain(_inviteeId);
+    }
+
+    [Test]
+    public async Task ApplyInboundGroupChangeAsync_RebaseKeepsAllActiveMembers_DoesNotPublishGroupMemberRemovedApplicationEvent()
+    {
+        // Arrange: relay serves a higher revision with an unchanged active roster
+        // (e.g. a title rename committed elsewhere) — nobody was removed.
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+        _eventPublisher.PublishedEvents.Clear();
+
+        var localGroup = await _channelRepo.GetGroupByIdAsync(channelId);
+        var credentials = await _credentialsRepo.GetAsync(channelId);
+        var unchangedRosterBlob = _wireCodec.EncryptRoster(localGroup!, credentials!.LocalBlobKey!, new EpochNumber(2));
+        _relayClient.SeedGroup(channelId, new EpochNumber(2), unchangedRosterBlob);
+
+        var actions = _wireCodec.SerializeChangeActions(GroupLedgerMutationKind.ModifyTitle, new EpochNumber(1));
+        var signedChange = SignedGroupChangeBytes.FromSpan(actions.Span);
+
+        var result = await _sut.ApplyInboundGroupChangeAsync(
+            new ApplyInboundGroupChangeCommand(channelId, _creatorId, signedChange));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        _eventPublisher.PublishedEvents
+            .OfType<GroupMemberRemovedApplicationEvent>()
+            .Should().BeEmpty("a rebase that removes nobody must not notify verticals");
     }
 
     [Test]

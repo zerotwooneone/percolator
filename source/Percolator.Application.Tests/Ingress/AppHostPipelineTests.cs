@@ -80,7 +80,8 @@ public sealed class AppHostPipelineTests
             _appRouter,
             _eventPublisher,
             new FakeSessionWirePacker(),
-            new FakeRoutingCoordinator());
+            new FakeRoutingCoordinator(),
+            _channelRepo);
 
         _groupKeyDistributionService = new GroupKeyDistributionService(
             _groupCipher,

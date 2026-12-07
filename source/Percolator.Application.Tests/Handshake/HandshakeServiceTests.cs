@@ -3,6 +3,8 @@ using Percolator.Application.Ingress;
 using Percolator.Application.Profiles;
 using Percolator.Application.Routing;
 using Percolator.Application.Tests.TestDoubles;
+using Percolator.Domain.Channels.Model;
+using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
@@ -33,6 +35,7 @@ public sealed class HandshakeServiceTests
     private FakeSessionWirePacker _wirePacker = null!;
     private InMemoryPeerMailboxRoutingRepository _routingRepo = null!;
     private RoutingCoordinator _routingCoordinator = null!;
+    private InMemoryChannelRepository _channelRepo = null!;
     private HandshakeService _handshakeService = null!;
 
     private PublicIdentityId _aliceId;
@@ -62,6 +65,7 @@ public sealed class HandshakeServiceTests
         _wirePacker = new FakeSessionWirePacker();
         _routingRepo = new InMemoryPeerMailboxRoutingRepository();
         _routingCoordinator = new RoutingCoordinator(_routingRepo, _timeProvider);
+        _channelRepo = new InMemoryChannelRepository();
 
         _handshakeService = new HandshakeService(
             _identityKeyStore,
@@ -77,7 +81,8 @@ public sealed class HandshakeServiceTests
             _appRouter,
             _eventPublisher,
             _wirePacker,
-            _routingCoordinator);
+            _routingCoordinator,
+            _channelRepo);
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;
@@ -308,6 +313,83 @@ public sealed class HandshakeServiceTests
 
         chatHandler.HandledContexts.Should().HaveCount(1);
         chatHandler.CopiedPayloads[0].Should().BeEquivalentTo(payloadData);
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_TrustedContactWithRelayEndpoint_CreatesRelayScopedActiveChannel()
+    {
+        // Arrange: Alice is already a trusted contact of Bob (e.g. paired over a first relay).
+        // A second handshake arrives carrying relay provenance for a different exchange, as
+        // threaded by MailboxDrainService from the drain target.
+        var contact = new PeerContact(
+            _bobId,
+            _aliceId,
+            ContactNickname.Create("Alice", _aliceId),
+            PeerTrustLevel.Verified,
+            _timeProvider.UtcNow,
+            _aliceIdentityKey);
+        await _contactRepo.SaveAsync(contact);
+
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv);
+        await _preKeyStore.StoreSignedPreKeyAsync(_bobId, DeviceId.Primary, bobSpkPriv, bobBundle.SignedPreKey, bobBundle.SignedPreKeySignature);
+        await _preKeyStore.StoreOneTimePreKeysAsync(_bobId, DeviceId.Primary, [new OneTimePreKeyMaterial(42, bobOpkPriv, bobBundle.OneTimePreKey!)]);
+
+        var chatHandler = new FakeAppPayloadHandler(AppId.Chat);
+        _appRouter.RegisterHandler(chatHandler);
+
+        var x3dhInitResult = X3dhAgreement.Initiate(_alicePrivKey, _aliceIdentityKey, bobBundle, _cryptoEngine).Value!;
+
+        var aliceSession = DirectRatchetSession.CreateFromX3dhInitiator(
+            _aliceId,
+            _aliceDeviceId,
+            _bobId,
+            _bobDeviceId,
+            x3dhInitResult,
+            bobBundle.SignedPreKey,
+            _cryptoEngine).Value!;
+
+        var (counter, messageKey, _) = aliceSession.StepSendingChain(_cryptoEngine).Value;
+        byte[] payloadData = "second-relay hello"u8.ToArray();
+        byte[] inner = new byte[1 + payloadData.Length];
+        inner[0] = AppId.Chat.Value;
+        Buffer.BlockCopy(payloadData, 0, inner, 1, payloadData.Length);
+
+        byte[] initialCiphertext;
+        using (messageKey)
+        using (var expanded = messageKey.Expand(counter))
+        {
+            initialCiphertext = _cryptoEngine.EncryptAesGcm(expanded.CipherKey, expanded.Nonce, inner, ReadOnlySpan<byte>.Empty);
+        }
+
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay2.example.test:9443").Value!;
+        var expectedChannelId = ChannelId.DeterministicForDirect(_bobId, _aliceId, relayEndpoint);
+
+        var envelope = new InboundHandshakeEnvelope(
+            RecipientIdentityId: _bobId,
+            SenderIdentityId: _aliceId,
+            SenderDeviceId: _aliceDeviceId,
+            SenderIdentityKey: _aliceIdentityKey,
+            SenderEphemeralKey: x3dhInitResult.EphemeralPublicKey,
+            SignedPreKeyId: 1,
+            OneTimePreKeyId: 42,
+            EncryptedPayload: initialCiphertext,
+            ReceivedAtUtc: DateTimeOffset.UtcNow,
+            RelayEndpoint: relayEndpoint);
+
+        // Act
+        var result = await _handshakeService.ReceiveInvitationAsync(envelope);
+
+        // Assert: the responder's per-exchange direct channel exists, is Active, carries the
+        // relay endpoint, and the 0-RTT payload dispatch used the relay-scoped channel ID.
+        result.IsSuccess.Should().BeTrue();
+
+        var channel = await _channelRepo.GetDirectByIdAsync(expectedChannelId);
+        channel.Should().NotBeNull("the completed X3DH handshake is cryptographic proof of the peer and must create the per-exchange responder channel");
+        channel!.Status.Should().Be(DirectChannelStatus.Active);
+        channel.RelayEndpoint.Should().Be(relayEndpoint);
+
+        chatHandler.HandledContexts.Should().HaveCount(1);
+        chatHandler.HandledContexts[0].ChannelId.Should().Be(expectedChannelId);
     }
 
     [Test]

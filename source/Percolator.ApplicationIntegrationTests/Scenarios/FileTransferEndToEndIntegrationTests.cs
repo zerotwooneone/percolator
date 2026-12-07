@@ -139,9 +139,11 @@ public sealed class FileTransferEndToEndIntegrationTests
         TransferSession bobCompleted = await WaitForRuntimeStateAsync(bob, sessionId, TransferSessionState.Seeding, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         bobCompleted.IsDownloadComplete.Should().BeTrue();
 
-        // Verify byte-for-byte SHA-256 match on both files
-        ComputeFileSha256(Path.Combine(bobDestDir, "docs", "report.bin")).Should().Equal(reportHash);
-        ComputeFileSha256(Path.Combine(bobDestDir, "media", "clip.bin")).Should().Equal(clipHash);
+        // Verify byte-for-byte SHA-256 match on both files (waited: finalization lags the Seeding flip)
+        await WaitForFileHashesAsync(
+            TimeSpan.FromSeconds(10),
+            (Path.Combine(bobDestDir, "docs", "report.bin"), reportHash),
+            (Path.Combine(bobDestDir, "media", "clip.bin"), clipHash)).ConfigureAwait(false);
 
         // Verify live status and 100% verified chunks in SQLite via IFileTransferQueryService
         using (var scope = bob.Services.CreateScope())
@@ -242,8 +244,10 @@ public sealed class FileTransferEndToEndIntegrationTests
         }
 
         await WaitForRuntimeStateAsync(bob, sessionId, TransferSessionState.Seeding, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-        ComputeFileSha256(Path.Combine(bobDestDir, "bundle", "partA.bin")).Should().Equal(partAHash);
-        ComputeFileSha256(Path.Combine(bobDestDir, "bundle", "partB.bin")).Should().Equal(partBHash);
+        await WaitForFileHashesAsync(
+            TimeSpan.FromSeconds(10),
+            (Path.Combine(bobDestDir, "bundle", "partA.bin"), partAHash),
+            (Path.Combine(bobDestDir, "bundle", "partB.bin"), partBHash)).ConfigureAwait(false);
 
         // Capture Bob's persisted session cert fingerprint so we verify Charlie pinned Bob's cert
         CertSha256Fingerprint bobCertFp;
@@ -277,8 +281,10 @@ public sealed class FileTransferEndToEndIntegrationTests
         charlieRuntime.GetPinnedPeerCertificate(sessionId, bob.IdentityId).Should().Be(bobCertFp);
 
         // Verify Alice == Bob == Charlie byte-for-byte SHA-256
-        ComputeFileSha256(Path.Combine(charlieDestDir, "bundle", "partA.bin")).Should().Equal(partAHash);
-        ComputeFileSha256(Path.Combine(charlieDestDir, "bundle", "partB.bin")).Should().Equal(partBHash);
+        await WaitForFileHashesAsync(
+            TimeSpan.FromSeconds(10),
+            (Path.Combine(charlieDestDir, "bundle", "partA.bin"), partAHash),
+            (Path.Combine(charlieDestDir, "bundle", "partB.bin"), partBHash)).ConfigureAwait(false);
         AssertZeroDiskFiles(relay.BlobStorageDirectory);
     }
 
@@ -343,12 +349,16 @@ public sealed class FileTransferEndToEndIntegrationTests
             TimeSpan.FromSeconds(25),
             "Bob should pin Charlie's cert and hold an active peer channel before eviction").ConfigureAwait(false);
 
-        // Alice evicts Charlie (Epoch E -> E+1) and emits real SystemNoticeType.MemberLeft over rotated Group V2 SenderKey
-        await alice.EvictGroupMemberAsync(relay, groupChannelId, charlie, [alice, bob]).ConfigureAwait(false);
-        await bob.WaitForGroupReceiverSessionAsync(groupChannelId, alice.IdentityId, TimeSpan.FromSeconds(10), minKeyId: 2).ConfigureAwait(false);
+        // Alice evicts Charlie (Epoch E -> E+1). The member-left notice is a real group broadcast
+        // and therefore initiates lazy rotated-key distribution without sender-key synchronization.
+        await alice.EvictGroupMemberAsync(groupChannelId, charlie).ConfigureAwait(false);
         await alice.SendMemberLeftSystemNoticeAsync(groupChannelId, charlie.IdentityId).ConfigureAwait(false);
 
-        // Bob's ChatPayloadHandler publishes GroupMemberRemovedApplicationEvent -> TransferSessionRuntime immediately revokes Charlie
+        var remainingMemberIds = new[] { alice.IdentityId, bob.IdentityId };
+        await alice.WaitForGroupMembershipAsync(groupChannelId, remainingMemberIds, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        await bob.WaitForGroupMembershipAsync(groupChannelId, remainingMemberIds, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+
+        // Bob's relay-signed group-change convergence publishes GroupMemberRemovedApplicationEvent -> TransferSessionRuntime immediately revokes Charlie
         await WaitForConditionAsync(
             () => bobRuntime.GetPinnedPeerCertificate(sessionId, charlie.IdentityId) == null &&
                   !bobRuntime.GetConnectedPeers(sessionId).Contains(charlie.IdentityId),
@@ -438,7 +448,9 @@ public sealed class FileTransferEndToEndIntegrationTests
         // Direct ICE is blocked on Alice -> Alice automatically falls back to TransferPipe via Double Ratchet PipeRendezvous
         TransferSession bobCompleted = await WaitForRuntimeStateAsync(bob, sessionId, TransferSessionState.Seeding, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         bobCompleted.IsDownloadComplete.Should().BeTrue();
-        ComputeFileSha256(Path.Combine(bobDestDir, "fallback", "payload.bin")).Should().Equal(expectedHash);
+        await WaitForFileHashesAsync(
+            TimeSpan.FromSeconds(10),
+            (Path.Combine(bobDestDir, "fallback", "payload.bin"), expectedHash)).ConfigureAwait(false);
 
         // Zero bytes written to Exchange disk!
         AssertZeroDiskFiles(pipeRelay.BlobStorageDirectory);
@@ -675,7 +687,9 @@ public sealed class FileTransferEndToEndIntegrationTests
 
         TransferSession bobFinal = await WaitForRuntimeStateAsync(bobUnlocked, sessionId, TransferSessionState.Seeding, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
         bobFinal.IsDownloadComplete.Should().BeTrue();
-        ComputeFileSha256(Path.Combine(bobDestDir, fileRel)).Should().Equal(expectedHash);
+        await WaitForFileHashesAsync(
+            TimeSpan.FromSeconds(10),
+            (Path.Combine(bobDestDir, fileRel), expectedHash)).ConfigureAwait(false);
 
         long aliceUploadedDeltaOnResume = aliceRuntime.GetActiveSession(sessionId)!.UploadedBytes.Bytes - aliceUploadedBeforeResume;
         aliceUploadedDeltaOnResume.Should().BeLessThan(fileSizeBytes, "already-verified chunks must not be re-transmitted on resume");
@@ -923,16 +937,12 @@ public sealed class FileTransferEndToEndIntegrationTests
         var allMemberIds = allPersonas.Select(p => p.IdentityId).ToList();
 
         ChannelId groupChannelId = await alice.CreateGroupAsync(relay, groupName, allPersonas).ConfigureAwait(false);
-        await bob.WaitForGroupReceiverSessionAsync(groupChannelId, alice.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-        await charlie.WaitForGroupReceiverSessionAsync(groupChannelId, alice.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        await bob.AcceptGroupInvitationAsync(groupChannelId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        await charlie.AcceptGroupInvitationAsync(groupChannelId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
 
-        await bob.JoinGroupAsync(relay, groupChannelId, groupName, alice.IdentityId, allMemberIds).ConfigureAwait(false);
-        await charlie.JoinGroupAsync(relay, groupChannelId, groupName, alice.IdentityId, allMemberIds).ConfigureAwait(false);
-
-        await alice.WaitForGroupReceiverSessionAsync(groupChannelId, bob.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-        await alice.WaitForGroupReceiverSessionAsync(groupChannelId, charlie.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-        await bob.WaitForGroupReceiverSessionAsync(groupChannelId, charlie.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-        await charlie.WaitForGroupReceiverSessionAsync(groupChannelId, bob.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        await alice.WaitForGroupMembershipAsync(groupChannelId, allMemberIds, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        await bob.WaitForGroupMembershipAsync(groupChannelId, allMemberIds, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        await charlie.WaitForGroupMembershipAsync(groupChannelId, allMemberIds, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
 
         return (alice, bob, charlie, groupChannelId);
     }
@@ -1043,16 +1053,72 @@ public sealed class FileTransferEndToEndIntegrationTests
             WaitForRuntimeStateAsync(bob, sessionId2, TransferSessionState.Seeding, TimeSpan.FromSeconds(60)),
             WaitForRuntimeStateAsync(bob, sessionId3, TransferSessionState.Seeding, TimeSpan.FromSeconds(60)));
 
-        // Verify SHA-256 integrity on all transferred files
-        ComputeFileSha256(Path.Combine(bobDir1, "data1.bin")).Should().Equal(hash1);
-        ComputeFileSha256(Path.Combine(bobDir2, "sub", "data2a.bin")).Should().Equal(hash2a);
-        ComputeFileSha256(Path.Combine(bobDir2, "sub", "data2b.bin")).Should().Equal(hash2b);
+        // Verify SHA-256 integrity on all transferred files. The runtime state flips to
+        // Seeding inside the in-memory chunk commit, but FinalizeFileAsync (the part-file
+        // move to the final name) runs after the commit — so finalization of the completed
+        // files can still be in flight when Seeding is first observed. Wait for on-disk
+        // integrity instead of asserting instantly.
+        await WaitForConditionAsync(
+            () => AllTransferredFilesIntegrityMatch(bobDir1, hash1, bobDir2, hash2a, hash2b, bobDir3, bundle3Files),
+            TimeSpan.FromSeconds(15),
+            "all transferred files to be finalized on disk with matching SHA-256").ConfigureAwait(false);
+    }
 
-        foreach (var (relPath, expectedHash) in bundle3Files)
+    private static bool AllTransferredFilesIntegrityMatch(
+        string bobDir1,
+        byte[] hash1,
+        string bobDir2,
+        byte[] hash2a,
+        byte[] hash2b,
+        string bobDir3,
+        List<(string RelPath, byte[] Hash)> bundle3Files)
+    {
+        try
         {
-            string fullDst = Path.Combine(bobDir3, relPath.Replace('/', Path.DirectorySeparatorChar));
-            ComputeFileSha256(fullDst).Should().Equal(expectedHash);
+            if (!FileHashMatches(Path.Combine(bobDir1, "data1.bin"), hash1)) return false;
+            if (!FileHashMatches(Path.Combine(bobDir2, "sub", "data2a.bin"), hash2a)) return false;
+            if (!FileHashMatches(Path.Combine(bobDir2, "sub", "data2b.bin"), hash2b)) return false;
+
+            foreach (var (relPath, expectedHash) in bundle3Files)
+            {
+                string fullDst = Path.Combine(bobDir3, relPath.Replace('/', Path.DirectorySeparatorChar));
+                if (!FileHashMatches(fullDst, expectedHash)) return false;
+            }
+
+            return true;
         }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task WaitForFileHashesAsync(
+        TimeSpan timeout,
+        params (string FullPath, byte[] ExpectedHash)[] expectations)
+    {
+        // The runtime state flips to Seeding inside the in-memory chunk commit, but
+        // FinalizeFileAsync (the part-file move to the final name) runs after the commit,
+        // so finalization can still be in flight when Seeding is first observed.
+        await WaitForConditionAsync(
+            () => expectations.All(e => FileHashMatches(e.FullPath, e.ExpectedHash)),
+            timeout,
+            "transferred files to be finalized on disk with matching SHA-256").ConfigureAwait(false);
+    }
+
+    private static bool FileHashMatches(string fullPath, byte[] expectedHash)
+    {
+        if (!File.Exists(fullPath))
+        {
+            return false;
+        }
+
+        using var fs = File.OpenRead(fullPath);
+        return SHA256.HashData(fs).SequenceEqual(expectedHash);
     }
 
     private string CreateSubDir(string name)

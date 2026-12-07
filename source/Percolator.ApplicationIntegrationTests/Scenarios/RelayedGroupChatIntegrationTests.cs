@@ -45,26 +45,20 @@ public sealed class RelayedGroupChatIntegrationTests
         await _topology.PairPersonasAsync(carol, alice, relay).ConfigureAwait(false);
         await _topology.PairPersonasAsync(carol, bob, relay).ConfigureAwait(false);
 
-        // 4. Alice creates Group V2, generates Sender Key, distributes keys to Bob and Carol via pairwise RelayedOneToOne
+        // 4. Alice creates Group V2 and sends production invitations to Bob and Carol
         var allPersonas = new List<TestPersonaNode> { alice, bob, carol };
         var allMemberIds = allPersonas.Select(p => p.IdentityId).ToList();
 
         var channelId = await alice.CreateGroupAsync(relay, "Dev Team", allPersonas).ConfigureAwait(false);
 
-        // Wait for Bob and Carol to receive Alice's Sender Key distribution over pairwise RelayedOneToOne
-        await bob.WaitForGroupReceiverSessionAsync(channelId, alice.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-        await carol.WaitForGroupReceiverSessionAsync(channelId, alice.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        // 5. Bob and Carol accept their invitations through the production group lifecycle
+        await bob.AcceptGroupInvitationAsync(channelId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        await carol.AcceptGroupInvitationAsync(channelId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
 
-        // 5. Bob and Carol join, generate Sender Keys, distribute via RelayedOneToOne
-        await bob.JoinGroupAsync(relay, channelId, "Dev Team", alice.IdentityId, allMemberIds).ConfigureAwait(false);
-        await carol.JoinGroupAsync(relay, channelId, "Dev Team", alice.IdentityId, allMemberIds).ConfigureAwait(false);
-
-        // Wait for all pairwise Sender Key distributions to settle
-        await alice.WaitForGroupReceiverSessionAsync(channelId, bob.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-        await alice.WaitForGroupReceiverSessionAsync(channelId, carol.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-
-        await bob.WaitForGroupReceiverSessionAsync(channelId, carol.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-        await carol.WaitForGroupReceiverSessionAsync(channelId, bob.IdentityId, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        // Wait for relay-signed membership convergence on every node before exercising group messaging
+        await alice.WaitForGroupMembershipAsync(channelId, allMemberIds, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        await bob.WaitForGroupMembershipAsync(channelId, allMemberIds, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        await carol.WaitForGroupMembershipAsync(channelId, allMemberIds, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
 
         // 6. Symmetric Group Messaging:
         // Alice sends group message -> Bob and Carol both decrypt with Alice's Sender Key
@@ -98,13 +92,14 @@ public sealed class RelayedGroupChatIntegrationTests
         bobRecv2.Plaintext.Should().Be("Carol joining the discussion.");
 
         // 7. Epoch Rotation Gate:
-        // Alice removes Carol; Alice rotates group epoch and distributes new Sender Key to Bob only
-        await alice.EvictGroupMemberAsync(relay, channelId, carol, [alice, bob]).ConfigureAwait(false);
+        // Alice removes Carol; relay-signed convergence updates Bob while Carol is excluded from subsequent fan-out
+        await alice.EvictGroupMemberAsync(channelId, carol).ConfigureAwait(false);
 
-        // Wait deterministically for Alice's rotated key distribution to reach Bob
-        await bob.WaitForGroupReceiverSessionAsync(channelId, alice.IdentityId, TimeSpan.FromSeconds(10), minKeyId: 2).ConfigureAwait(false);
+        var remainingMemberIds = new[] { alice.IdentityId, bob.IdentityId };
+        await alice.WaitForGroupMembershipAsync(channelId, remainingMemberIds, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        await bob.WaitForGroupMembershipAsync(channelId, remainingMemberIds, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
 
-        // Alice sends message -> Bob decrypts successfully; Carol receives envelope but cannot decrypt (ratchet rejection)
+        // Alice sends message -> Bob decrypts successfully after lazy rotated-key distribution; Carol must not decrypt it
         await alice.SendChatAsync(channelId, "Post-eviction message for Bob only.").ConfigureAwait(false);
 
         var bobRecv3 = await bob.WaitForMessageAsync(channelId, "Post-eviction message for Bob only.", TimeSpan.FromSeconds(10)).ConfigureAwait(false);

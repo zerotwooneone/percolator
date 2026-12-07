@@ -621,6 +621,15 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
         await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
 
+        // Actor-side removal notification: the evicting admin never reconciles their own
+        // mutation through ReconcileFromRelayAsync, so the application event must be
+        // published here for local verticals (e.g. file-transfer cert revocation).
+        await _eventPublisher.PublishAsync(new GroupMemberRemovedApplicationEvent(
+            command.ChannelId,
+            command.TargetMemberId,
+            committedGroup.CurrentEpoch,
+            _timeProvider.UtcNow), ct).ConfigureAwait(false);
+
         await _keyDistributionService.InvalidateSenderKeyAsync(command.ChannelId, command.ActorId, ct).ConfigureAwait(false);
         await FanOutGroupChangeAsync(committedGroup, command.ActorId, signedChange, ct).ConfigureAwait(false);
 
@@ -894,6 +903,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult.Success();
         }
 
+        // Capture pre-rebase active membership so removed members can be detected after.
+        var preRebaseActiveMemberIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
+
         var rosterResult = _wireCodec.DecryptRoster(
             snapshot.EncryptedStateBlob, credentials.LocalBlobKey!, group.Id, snapshot.Revision);
         if (rosterResult.IsFailure)
@@ -907,6 +919,18 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         if (rebaseResult.IsFailure)
         {
             return rebaseResult;
+        }
+
+        // Notify verticals about members who were active before the rebase but are no
+        // longer active after — e.g. file transfer must revoke their pinned credentials.
+        var postRebaseActiveMemberIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
+        foreach (var removedMemberId in preRebaseActiveMemberIds.Where(id => !postRebaseActiveMemberIds.Contains(id)))
+        {
+            await _eventPublisher.PublishAsync(new GroupMemberRemovedApplicationEvent(
+                group.Id,
+                removedMemberId,
+                snapshot.Revision,
+                _timeProvider.UtcNow), ct).ConfigureAwait(false);
         }
 
         credentials.UpdateEpoch(snapshot.Revision);

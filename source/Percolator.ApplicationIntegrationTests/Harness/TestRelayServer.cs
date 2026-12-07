@@ -82,7 +82,6 @@ public sealed class TestRelayServer : IAsyncDisposable
         {
             await initDb.Database.EnsureCreatedAsync().ConfigureAwait(false);
         }
-
         var policyHolder = new RelayHostingPolicyHolder(initialPolicy ?? RelayHostingPolicy.Default);
         var blobDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -103,8 +102,8 @@ public sealed class TestRelayServer : IAsyncDisposable
 
         services.AddSingleton<IRelayMailboxCapabilityStore, SqliteRelayMailboxCapabilityStore>();
         services.AddScoped<IRelayPreKeyRepository>(sp => new SqliteRelayPreKeyRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
-        services.AddScoped<IRelayProfileRepository>(sp => new SqliteRelayProfileRepository(sp.GetRequiredService<PercolatorDbContext>()));
-        services.AddScoped<IRelayLedgerRepository>(sp => new SqliteRelayLedgerRepository(sp.GetRequiredService<PercolatorDbContext>()));
+        services.AddScoped<IRelayProfileRepository>(sp => new SqliteRelayProfileRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
+        services.AddScoped<IRelayLedgerRepository>(sp => new SqliteRelayLedgerRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
         services.AddScoped<ILocalRelayAssociationRepository, SqliteLocalRelayAssociationRepository>();
         services.AddScoped<IPendingMailboxRegistrationRepository, SqlitePendingMailboxRegistrationRepository>();
         services.AddSingleton(rateLimiterOptions ?? new AuthenticatedMemberRateLimiterOptions());
@@ -114,6 +113,8 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddSingleton<ZkgroupCryptographyService>();
         services.AddSingleton<IZkProofEngine>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
         services.AddSingleton<IZkGroupVerifier>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
+        services.AddSingleton<IRelayServerSecretParamsProvider, RelayServerSecretParamsProvider>();
+        services.AddSingleton<RelayAciIdentityKeyPinStore>();
         services.AddSingleton<ILocalIdentityKeyStore>(new InMemoryRelayIdentityKeyStore(relayIdentityId));
 
         services.AddSingleton<InMemoryEventBus>();
@@ -140,7 +141,10 @@ public sealed class TestRelayServer : IAsyncDisposable
             sp.GetRequiredService<ILocalRelayAssociationRepository>(),
             sp.GetRequiredService<IPendingMailboxRegistrationRepository>(),
             sp.GetRequiredService<IAuthenticatedMemberRateLimiter>(),
-            relayIdentityId));
+            relayIdentityId,
+            sp.GetRequiredService<IRelayServerSecretParamsProvider>(),
+            sp.GetRequiredService<RelayAciIdentityKeyPinStore>(),
+            sp.GetRequiredService<ZkgroupCryptographyService>()));
         services.AddScoped(sp => new AnonymousGroupRelayEndpoint(
             sp.GetRequiredService<IRelayLedgerRepository>(),
             sp.GetRequiredService<IZkGroupVerifier>(),
@@ -148,9 +152,13 @@ public sealed class TestRelayServer : IAsyncDisposable
             sp.GetRequiredService<ILocalIdentityKeyStore>(),
             sp.GetRequiredService<ICryptoEngine>(),
             sp.GetRequiredService<IDateTimeProvider>(),
+            sp.GetRequiredService<IRelayServerSecretParamsProvider>(),
             relayIdentityId));
 
         var serviceProvider = services.BuildServiceProvider();
+        await serviceProvider.GetRequiredService<IRelayServerSecretParamsProvider>()
+            .GetOrCreateAsync(relayIdentityId)
+            .ConfigureAwait(false);
         var certProvider = serviceProvider.GetRequiredService<ITransportCertificateProvider>();
         var stunService = serviceProvider.GetRequiredService<UdpStunResponderService>();
         await stunService.StartAsync(CancellationToken.None).ConfigureAwait(false);
