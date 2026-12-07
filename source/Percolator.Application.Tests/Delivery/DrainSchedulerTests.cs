@@ -401,7 +401,7 @@ public sealed class DrainSchedulerTests
     public async Task FirstConnect_BundleNotFound_PublishesPreKeyBundle()
     {
         _provisioner.StatusOverride = DomainResult<RelayPreKeyStatus>.Success(
-            new RelayPreKeyStatus(false, 0, SignedPreKeyId.None));
+            new RelayPreKeyStatus(false, 0, SignedPreKeyId.None, 0));
 
         _active.Add(OwnerA);
         _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
@@ -637,7 +637,7 @@ public sealed class DrainSchedulerTests
 
         public Task<DomainResult> PublishPreKeyBundleAsync(
             PublicIdentityId ownerIdentityId, DeviceId deviceId, RelayEndpoint endpoint,
-            MailboxTokenTriad tokens, uint newOneTimePreKeyCount, CancellationToken ct = default)
+            MailboxTokenTriad tokens, uint newOneTimePreKeyCount, uint newPqOneTimePreKeyCount, CancellationToken ct = default)
         {
             lock (_gate) { _publications.Add((ownerIdentityId, deviceId, newOneTimePreKeyCount)); }
             return Task.FromResult(DomainResult.Success());
@@ -648,7 +648,7 @@ public sealed class DrainSchedulerTests
         {
             lock (_gate) { _statusCalls++; }
             return Task.FromResult(StatusOverride
-                ?? DomainResult<RelayPreKeyStatus>.Success(new RelayPreKeyStatus(true, 50, new SignedPreKeyId(1))));
+                ?? DomainResult<RelayPreKeyStatus>.Success(new RelayPreKeyStatus(true, 50, new SignedPreKeyId(1), 50)));
         }
     }
 
@@ -769,7 +769,7 @@ public sealed class DrainSchedulerTests
                 recipientId, PublicIdentityId.New(), DeviceId.Primary,
                 IdentityKey.FromSpan(new byte[32]),
                 DhPublicKey.FromSpan(new byte[32]),
-                1, null, new byte[] { 1 }, DateTimeOffset.UtcNow));
+                1, null, PqPreKeyId.First, PqTestKeys.DummyCiphertext(), new byte[] { 1 }, DateTimeOffset.UtcNow));
 
         public DomainResult<InboundEnvelope> UnwrapDirect(ReadOnlyMemory<byte> payloadBytes, PublicIdentityId recipientId) =>
             throw new NotSupportedException();

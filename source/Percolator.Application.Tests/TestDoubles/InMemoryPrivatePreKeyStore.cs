@@ -10,6 +10,10 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
     private readonly Dictionary<(PublicIdentityId, DeviceId, uint), StoredSignedPreKey> _signedPreKeys = [];
     private readonly Dictionary<(PublicIdentityId, DeviceId), uint> _currentSignedPreKeyIds = [];
     private readonly Dictionary<(PublicIdentityId, DeviceId, uint), OneTimePreKeyMaterial> _oneTimePreKeys = [];
+    private readonly Dictionary<(PublicIdentityId, DeviceId, uint), StoredPqPreKey> _pqSignedPreKeys = [];
+    private readonly Dictionary<(PublicIdentityId, DeviceId), uint> _currentPqSignedPreKeyIds = [];
+    private readonly Dictionary<(PublicIdentityId, DeviceId, uint), StoredPqPreKey> _pqOneTimePreKeys = [];
+    private readonly Dictionary<(PublicIdentityId, DeviceId), uint> _nextPqKeyIds = [];
 
     public Task<EphemeralPrivateKey?> GetSignedPreKeyPrivateAsync(
         PublicIdentityId ownerId,
@@ -153,5 +157,167 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
             .Max();
 
         return Task.FromResult((maxId ?? 0u) + 1u);
+    }
+
+    public Task<PqPreKeyId> StorePqSignedPreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyPrivateBytes privateKey,
+        PqPreKeyPublicBytes publicKey,
+        DeviceLinkProof signature,
+        CancellationToken cancellationToken = default)
+    {
+        var nextKeyId = NextPqKeyId(ownerId, deviceId);
+        // Clone the private half — callers Dispose() their copy after storing.
+        _pqSignedPreKeys[(ownerId, deviceId, nextKeyId)] = new StoredPqPreKey(
+            new PqPreKeyId(nextKeyId),
+            PqPreKeyPrivateBytes.FromBytesOwned(privateKey.ToArray()),
+            publicKey,
+            signature,
+            IsLastResort: true,
+            DateTimeOffset.UtcNow);
+        _currentPqSignedPreKeyIds[(ownerId, deviceId)] = nextKeyId;
+        return Task.FromResult(new PqPreKeyId(nextKeyId));
+    }
+
+    public Task<StoredPqPreKey?> GetPqSignedPreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId? keyId = null,
+        CancellationToken cancellationToken = default)
+    {
+        uint id;
+        if (keyId.HasValue)
+        {
+            id = keyId.Value.Value;
+        }
+        else if (!_currentPqSignedPreKeyIds.TryGetValue((ownerId, deviceId), out id))
+        {
+            return Task.FromResult<StoredPqPreKey?>(null);
+        }
+
+        if (!_pqSignedPreKeys.TryGetValue((ownerId, deviceId, id), out var stored))
+        {
+            return Task.FromResult<StoredPqPreKey?>(null);
+        }
+
+        // Shared generation — return an owned clone; callers Dispose() after use
+        // and must not zeroize the retained generation.
+        return Task.FromResult<StoredPqPreKey?>(stored with
+        {
+            PrivateKey = PqPreKeyPrivateBytes.FromBytesOwned(stored.PrivateKey.ToArray())
+        });
+    }
+
+    public Task<int> PrunePqSignedPreKeysAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        DateTimeOffset olderThanUtc,
+        int minRetainedCount = 3,
+        CancellationToken cancellationToken = default)
+    {
+        _currentPqSignedPreKeyIds.TryGetValue((ownerId, deviceId), out var currentKeyId);
+
+        var generations = _pqSignedPreKeys
+            .Where(kv => kv.Key.Item1 == ownerId && kv.Key.Item2 == deviceId)
+            .Select(kv => (KeyId: kv.Key.Item3, Record: kv.Value))
+            .OrderByDescending(g => g.KeyId)
+            .ToList();
+
+        var candidates = generations
+            .Where(g => g.KeyId != currentKeyId && g.Record.CreatedAtUtc < olderThanUtc)
+            .ToList();
+        var retained = generations.Count - candidates.Count;
+        var toDelete = candidates
+            .OrderBy(g => g.KeyId)
+            .Take(Math.Max(0, candidates.Count - Math.Max(0, minRetainedCount - retained)))
+            .ToList();
+
+        foreach (var g in toDelete)
+        {
+            _pqSignedPreKeys.Remove((ownerId, deviceId, g.KeyId));
+        }
+        return Task.FromResult(toDelete.Count);
+    }
+
+    public Task<StoredPqPreKey?> TryConsumePqOneTimePreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId keyId,
+        CancellationToken cancellationToken = default)
+    {
+        if (_pqOneTimePreKeys.Remove((ownerId, deviceId, keyId.Value), out var stored))
+        {
+            // Consumed keys transfer ownership — no clone needed.
+            return Task.FromResult<StoredPqPreKey?>(stored);
+        }
+
+        return Task.FromResult<StoredPqPreKey?>(null);
+    }
+
+    public Task StorePqOneTimePreKeysAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        IEnumerable<PqPreKeyMaterial> keys,
+        CancellationToken cancellationToken = default)
+    {
+        foreach (var material in keys)
+        {
+            // Clone the private half — publishers Dispose() generated materials
+            // after storing, which would otherwise zero the stored key.
+            _pqOneTimePreKeys[(ownerId, deviceId, material.KeyId.Value)] = new StoredPqPreKey(
+                material.KeyId,
+                PqPreKeyPrivateBytes.FromBytesOwned(material.PrivateKey.ToArray()),
+                material.PublicKey,
+                material.Signature,
+                IsLastResort: false,
+                DateTimeOffset.UtcNow);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task<int> CountAvailablePqOneTimePreKeysAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        CancellationToken cancellationToken = default)
+    {
+        var count = _pqOneTimePreKeys.Keys.Count(k => k.Item1 == ownerId && k.Item2 == deviceId);
+        return Task.FromResult(count);
+    }
+
+    public Task<PqPreKeyId> GetNextPqPreKeyIdAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        CancellationToken cancellationToken = default)
+    {
+        // Peek without consuming — the ECC provisioner pattern allocates a contiguous
+        // batch starting at this value, so the counter only advances on Store.
+        return Task.FromResult(new PqPreKeyId(PeekNextPqKeyId(ownerId, deviceId)));
+    }
+
+    private uint NextPqKeyId(PublicIdentityId ownerId, DeviceId deviceId)
+    {
+        var id = PeekNextPqKeyId(ownerId, deviceId);
+        _nextPqKeyIds[(ownerId, deviceId)] = id + 1u;
+        return id;
+    }
+
+    private uint PeekNextPqKeyId(PublicIdentityId ownerId, DeviceId deviceId)
+    {
+        if (_nextPqKeyIds.TryGetValue((ownerId, deviceId), out var next))
+        {
+            return next;
+        }
+
+        var maxSigned = _pqSignedPreKeys.Keys
+            .Where(k => k.Item1 == ownerId && k.Item2 == deviceId)
+            .Select(k => (uint?)k.Item3)
+            .Max() ?? 0u;
+        var maxOneTime = _pqOneTimePreKeys.Keys
+            .Where(k => k.Item1 == ownerId && k.Item2 == deviceId)
+            .Select(k => (uint?)k.Item3)
+            .Max() ?? 0u;
+        return Math.Max(maxSigned, maxOneTime) + 1u;
     }
 }

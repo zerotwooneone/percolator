@@ -386,7 +386,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
             }
 
             var publishResult = await _provisioner
-                .PublishPreKeyBundleAsync(ownerIdentityId, _localDeviceContext.LocalDeviceId, registration.Endpoint, tokens, 100u, ct: ct)
+                .PublishPreKeyBundleAsync(ownerIdentityId, _localDeviceContext.LocalDeviceId, registration.Endpoint, tokens, 100u, 100u, ct: ct)
                 .ConfigureAwait(false);
             if (publishResult.IsFailure)
             {

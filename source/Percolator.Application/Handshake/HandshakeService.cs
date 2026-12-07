@@ -160,7 +160,7 @@ public sealed class HandshakeService : IHandshakeService
                         expanded.CipherKey,
                         expanded.Nonce,
                         padded,
-                        ReadOnlySpan<byte>.Empty);
+                        BuildAssociatedData(ownerPublicKey, remoteBundle.IdentityKey, remoteBundle.PqPreKeyPublic));
                 }
             }
             finally
@@ -180,7 +180,9 @@ public sealed class HandshakeService : IHandshakeService
             ownerPublicKey,
             initiatorResult.EphemeralPublicKey,
             signedPreKeyId,
-            oneTimePreKeyId);
+            oneTimePreKeyId,
+            remoteBundle.PqPreKeyId,
+            initiatorResult.PqKemCiphertext);
 
         var packed = _wirePacker.PackHandshakeMessage(header, encryptedInitialPayload ?? ReadOnlyMemory<byte>.Empty);
         var handshakePackage = packed.ToArray();
@@ -298,24 +300,55 @@ public sealed class HandshakeService : IHandshakeService
                 envelope.RecipientIdentityId, DeviceId.Primary, envelope.OneTimePreKeyId.Value, ct);
         }
 
+        // PQOPK-first lookup: atomically consume the one-time key; fall back to the
+        // last-resort PQSPK (retained, never deleted) when the id matches no one-time key.
+        var storedPqKey = await _preKeyStore.TryConsumePqOneTimePreKeyAsync(
+            envelope.RecipientIdentityId, DeviceId.Primary, envelope.PqPreKeyId, ct);
+        storedPqKey ??= await _preKeyStore.GetPqSignedPreKeyAsync(
+            envelope.RecipientIdentityId, DeviceId.Primary, envelope.PqPreKeyId, ct);
+
+        if (storedPqKey == null)
+        {
+            signedPreKeyPriv.Dispose();
+            oneTimeKeyPriv?.Dispose();
+            return DomainResult.Failure(new DomainError("PQ_PREKEY_MISSING", "PQ pre-key private key is missing."));
+        }
+
         using var receiverIdentityPriv = await _identityKeyStore.GetIdentityPrivateKeyAsync(envelope.RecipientIdentityId, ct);
         if (receiverIdentityPriv == null)
         {
+            signedPreKeyPriv.Dispose();
+            oneTimeKeyPriv?.Dispose();
+            storedPqKey.PrivateKey.Dispose();
             return DomainResult.Failure(new DomainError("IDENTITY_KEY_MISSING", "Receiver identity private key is missing."));
         }
 
-        var opkSpan = oneTimeKeyPriv != null ? oneTimeKeyPriv.Span : ReadOnlySpan<byte>.Empty;
+        var receiverIdentityPub = await _identityKeyStore.GetIdentityPublicKeyAsync(envelope.RecipientIdentityId, ct);
+        if (receiverIdentityPub == null)
+        {
+            signedPreKeyPriv.Dispose();
+            oneTimeKeyPriv?.Dispose();
+            storedPqKey.PrivateKey.Dispose();
+            return DomainResult.Failure(new DomainError("IDENTITY_KEY_MISSING", "Receiver identity public key is missing."));
+        }
+
+        ReadOnlySpan<byte> opkSpan = oneTimeKeyPriv != null ? oneTimeKeyPriv.Span : default;
 
         var masterSecretResult = X3dhAgreement.Receive(
             receiverIdentityPriv.Span,
             signedPreKeyPriv.Span,
             opkSpan,
+            storedPqKey.PrivateKey,
             envelope.SenderIdentityKey,
             envelope.SenderEphemeralKey,
+            envelope.PqKemCiphertext,
             _cryptoEngine);
 
         signedPreKeyPriv.Dispose();
         oneTimeKeyPriv?.Dispose();
+        // Owned clone per the IPrivatePreKeyStore contract — zeroizing here does not
+        // destroy a retained PQSPK generation.
+        storedPqKey.PrivateKey.Dispose();
 
         if (!masterSecretResult.IsSuccess)
         {
@@ -416,7 +449,7 @@ public sealed class HandshakeService : IHandshakeService
                     expanded.CipherKey,
                     expanded.Nonce,
                     envelope.EncryptedPayload.Span,
-                    ReadOnlySpan<byte>.Empty);
+                    BuildAssociatedData(envelope.SenderIdentityKey, receiverIdentityPub, storedPqKey.PublicKey));
             }
             catch (Exception ex)
             {
@@ -476,5 +509,24 @@ public sealed class HandshakeService : IHandshakeService
 
         await _sessionRepo.SaveSessionAsync(session, ct);
         return DomainResult.Success();
+    }
+
+    /// <summary>
+    /// PQXDH associated data for the initial 0-RTT handshake AEAD message only:
+    /// <c>AD = IK_A (32) || IK_B (32) || PQPK_B (1569)</c> — 1,633 bytes. Public key material,
+    /// so no zeroization is required. <paramref name="initiatorIdentityKey"/> is the initiator's
+    /// identity key on both sides; <paramref name="responderPqPreKeyPublic"/> is the exact key the
+    /// initiator encapsulated against (the consumed PQOPK or last-resort PQSPK public half).
+    /// </summary>
+    private static byte[] BuildAssociatedData(
+        IdentityKey initiatorIdentityKey,
+        IdentityKey responderIdentityKey,
+        PqPreKeyPublicBytes responderPqPreKeyPublic)
+    {
+        var ad = new byte[1633];
+        initiatorIdentityKey.Span.CopyTo(ad.AsSpan(0, 32));
+        responderIdentityKey.Span.CopyTo(ad.AsSpan(32, 32));
+        responderPqPreKeyPublic.Span.CopyTo(ad.AsSpan(64, 1569));
+        return ad;
     }
 }

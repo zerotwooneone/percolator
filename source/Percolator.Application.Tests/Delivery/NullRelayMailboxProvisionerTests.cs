@@ -30,7 +30,7 @@ public sealed class NullRelayMailboxProvisionerTests
     [Test]
     public async Task PublishPreKeyBundleAsync_ReturnsProvisionerUnavailableError()
     {
-        var result = await _provisioner.PublishPreKeyBundleAsync(_owner, DeviceId.Primary, _endpoint, _tokens, 100u);
+        var result = await _provisioner.PublishPreKeyBundleAsync(_owner, DeviceId.Primary, _endpoint, _tokens, 100u, 100u);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("PROVISIONER_UNAVAILABLE");

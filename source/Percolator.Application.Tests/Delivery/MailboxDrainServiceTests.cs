@@ -71,6 +71,8 @@ public sealed class MailboxDrainServiceTests
             SenderEphemeralKey: DhPublicKey.FromSpan(new byte[32]),
             SignedPreKeyId: 1,
             OneTimePreKeyId: opkId,
+            PqPreKeyId: PqPreKeyId.First,
+            PqKemCiphertext: PqTestKeys.DummyCiphertext(),
             EncryptedPayload: new byte[] { 9, 9 },
             ReceivedAtUtc: _timeProvider.UtcNow);
 

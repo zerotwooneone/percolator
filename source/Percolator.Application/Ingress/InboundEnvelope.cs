@@ -40,6 +40,8 @@ public sealed record InboundHandshakeEnvelope(
     DhPublicKey SenderEphemeralKey,
     uint SignedPreKeyId,
     uint? OneTimePreKeyId,
+    PqPreKeyId PqPreKeyId,
+    PqKemCiphertextBytes PqKemCiphertext,
     ReadOnlyMemory<byte> EncryptedPayload,
     DateTimeOffset ReceivedAtUtc,
     RelayEndpoint? RelayEndpoint = null)

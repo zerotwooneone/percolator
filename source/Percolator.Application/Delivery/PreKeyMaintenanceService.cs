@@ -102,6 +102,10 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
                 .GetSignedPreKeyAsync(target.OwnerIdentityId, _localDeviceContext.LocalDeviceId, ct)
                 .ConfigureAwait(false);
 
+            using var identityPriv = await _identityKeyStore
+                .GetIdentityPrivateKeyAsync(target.OwnerIdentityId, ct)
+                .ConfigureAwait(false);
+
             SignedPreKeyId currentKeyId;
             if (currentSpk != null && now - currentSpk.CreatedAtUtc < SignedPreKeyRotationAge)
             {
@@ -109,9 +113,6 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
             }
             else
             {
-                using var identityPriv = await _identityKeyStore
-                    .GetIdentityPrivateKeyAsync(target.OwnerIdentityId, ct)
-                    .ConfigureAwait(false);
                 if (identityPriv == null)
                 {
                     _logger.LogWarning(
@@ -136,6 +137,48 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
 
                 await _preKeyStore
                     .PruneSignedPreKeysAsync(
+                        target.OwnerIdentityId,
+                        _localDeviceContext.LocalDeviceId,
+                        now - SignedPreKeyRetentionAge,
+                        MinRetainedSignedPreKeys,
+                        ct)
+                    .ConfigureAwait(false);
+            }
+
+            // 1b. Rotate the local PQ last-resort signed prekey (PQSPK) on the same
+            //     cadence as the ECC SPK: same rotation age, same retention age, same
+            //     minimum retained generations. The signature covers the exact
+            //     1,569-byte public key representation (prefix included — never re-prepended).
+            var currentPqSpk = await _preKeyStore
+                .GetPqSignedPreKeyAsync(target.OwnerIdentityId, _localDeviceContext.LocalDeviceId, cancellationToken: ct)
+                .ConfigureAwait(false);
+
+            if (currentPqSpk == null || now - currentPqSpk.CreatedAtUtc >= SignedPreKeyRotationAge)
+            {
+                if (identityPriv == null)
+                {
+                    _logger.LogWarning(
+                        "PQ pre-key maintenance skipped for {Owner}: identity private key unavailable.",
+                        target.OwnerIdentityId.Value);
+                    return;
+                }
+
+                var (pqPriv, pqPub) = _cryptoEngine.GeneratePqPreKeyPair();
+                try
+                {
+                    var pqSignature = DeviceLinkProof.FromSpan(
+                        _cryptoEngine.SignEd25519(identityPriv.Span, pqPub.Span));
+                    await _preKeyStore
+                        .StorePqSignedPreKeyAsync(target.OwnerIdentityId, _localDeviceContext.LocalDeviceId, pqPriv, pqPub, pqSignature, ct)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    pqPriv.Dispose();
+                }
+
+                await _preKeyStore
+                    .PrunePqSignedPreKeysAsync(
                         target.OwnerIdentityId,
                         _localDeviceContext.LocalDeviceId,
                         now - SignedPreKeyRetentionAge,
@@ -172,15 +215,29 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
 
             var status = statusResult.Value!;
 
-            // 3. Publish when the hosted bundle is missing, OPKs ran low, or the
-            //    relay still advertises a superseded signed-prekey generation.
+            // 3. Publish when the hosted bundle is missing, OPKs (ECC or PQ) ran low,
+            //    or the relay still advertises a superseded signed-prekey generation.
+            //    PQSPK rotation rides the SPK staleness check since both rotate on the
+            //    same cadence.
             if (!status.Found ||
                 status.OneTimePreKeyCount <= LowWatermark ||
+                status.PqOneTimePreKeyCount <= LowWatermark ||
                 status.SignedPreKeyId != currentKeyId)
             {
                 var toGenerate = status.OneTimePreKeyCount <= LowWatermark
                     ? TargetPoolSize - status.OneTimePreKeyCount
                     : 0u;
+                var pqToGenerate = status.PqOneTimePreKeyCount <= LowWatermark
+                    ? TargetPoolSize - status.PqOneTimePreKeyCount
+                    : 0u;
+
+                // A missing bundle seeds both pools from empty regardless of what the
+                // (absent) status advertised.
+                if (!status.Found)
+                {
+                    toGenerate = TargetPoolSize;
+                    pqToGenerate = TargetPoolSize;
+                }
 
                 var published = await _provisioner
                     .PublishPreKeyBundleAsync(
@@ -189,6 +246,7 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
                         target.Endpoint,
                         tokensResult.Value!,
                         toGenerate,
+                        pqToGenerate,
                         ct)
                     .ConfigureAwait(false);
                 if (published.IsFailure)

@@ -79,7 +79,10 @@ public sealed class OutboundConnectionWorkflowTests
             _peerIdentityKey,
             DhPublicKey.FromSpan(RandomNumberGenerator.GetBytes(32)),
             DeviceLinkProof.FromSpan(RandomNumberGenerator.GetBytes(64)),
-            SignedPreKeyId.First);
+            SignedPreKeyId.First,
+            PqPreKeyId.First,
+            PqTestKeys.DummyPublicKey(),
+            PqTestKeys.DummySignature());
 
         _bundleProvider.BundleToReturn = _dummyBundle;
 
@@ -197,7 +200,10 @@ public sealed class OutboundConnectionWorkflowTests
             mismatchKey,
             DhPublicKey.FromSpan(RandomNumberGenerator.GetBytes(32)),
             DeviceLinkProof.FromSpan(RandomNumberGenerator.GetBytes(64)),
-            SignedPreKeyId.First);
+            SignedPreKeyId.First,
+            PqPreKeyId.First,
+            PqTestKeys.DummyPublicKey(),
+            PqTestKeys.DummySignature());
 
         var result = await _sut.ConnectAsync(_ownerId, _validPayload, TimeSpan.FromSeconds(3));
 

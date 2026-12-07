@@ -25,6 +25,7 @@ public interface IRelayMailboxProvisioner
         RelayEndpoint endpoint,
         MailboxTokenTriad tokens,
         uint newOneTimePreKeyCount,
+        uint newPqOneTimePreKeyCount,
         CancellationToken ct = default);
 
     Task<DomainResult<RelayPreKeyStatus>> GetPreKeyStatusAsync(

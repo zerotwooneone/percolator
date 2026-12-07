@@ -10,4 +10,5 @@ namespace Percolator.Application.Delivery.Ports;
 public sealed record RelayPreKeyStatus(
     bool Found,
     uint OneTimePreKeyCount,
-    SignedPreKeyId SignedPreKeyId);
+    SignedPreKeyId SignedPreKeyId,
+    uint PqOneTimePreKeyCount);

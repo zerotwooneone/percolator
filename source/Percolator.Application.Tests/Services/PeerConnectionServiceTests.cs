@@ -223,7 +223,10 @@ public sealed class PeerConnectionServiceTests
             IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32)),
             DhPublicKey.FromSpan(RandomNumberGenerator.GetBytes(32)),
             DeviceLinkProof.FromSpan(RandomNumberGenerator.GetBytes(64)),
-            SignedPreKeyId.First);
+            SignedPreKeyId.First,
+            PqPreKeyId.First,
+            PqTestKeys.DummyPublicKey(),
+            PqTestKeys.DummySignature());
 
         _bundleProvider.BundleToReturn = _dummyBundle;
 

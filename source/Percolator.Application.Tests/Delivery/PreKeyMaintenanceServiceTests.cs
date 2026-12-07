@@ -91,32 +91,80 @@ public sealed class PreKeyMaintenanceServiceTests
     public async Task EvaluateAsync_BundleNotFound_PublishesFullPool()
     {
         _provisioner.StatusOverride = DomainResult<RelayPreKeyStatus>.Success(
-            new RelayPreKeyStatus(false, 0, SignedPreKeyId.None));
+            new RelayPreKeyStatus(false, 0, SignedPreKeyId.None, 0));
 
         await _service.EvaluateAsync(_target, forced: true);
 
         _provisioner.Publications.Should().HaveCount(1);
         _provisioner.Publications[0].OpkCount.Should().Be(PreKeyMaintenanceService.TargetPoolSize);
+        _provisioner.Publications[0].PqOpkCount.Should().Be(PreKeyMaintenanceService.TargetPoolSize);
     }
 
     [Test]
     public async Task EvaluateAsync_LowOneTimePreKeyCount_TopsUpToTarget()
     {
         _provisioner.StatusOverride = DomainResult<RelayPreKeyStatus>.Success(
-            new RelayPreKeyStatus(true, 30u, SignedPreKeyId.First));
+            new RelayPreKeyStatus(true, 30u, SignedPreKeyId.First, 60u));
 
         await _service.EvaluateAsync(_target, forced: true);
 
         _provisioner.Publications.Should().HaveCount(1);
         _provisioner.Publications[0].OpkCount
             .Should().Be(PreKeyMaintenanceService.TargetPoolSize - 30);
+        _provisioner.Publications[0].PqOpkCount.Should().Be(0u);
+    }
+
+    [Test]
+    public async Task EvaluateAsync_LowPqOneTimePreKeyCount_TopsUpToTarget()
+    {
+        _provisioner.StatusOverride = DomainResult<RelayPreKeyStatus>.Success(
+            new RelayPreKeyStatus(true, 60u, SignedPreKeyId.First, 30u));
+
+        await _service.EvaluateAsync(_target, forced: true);
+
+        _provisioner.Publications.Should().HaveCount(1);
+        _provisioner.Publications[0].PqOpkCount
+            .Should().Be(PreKeyMaintenanceService.TargetPoolSize - 30);
+        _provisioner.Publications[0].OpkCount.Should().Be(0u);
+    }
+
+    [Test]
+    public async Task EvaluateAsync_NoLocalPqSignedPreKey_CreatesAndRetains()
+    {
+        await _service.EvaluateAsync(_target, forced: true);
+
+        var current = await _preKeyStore.GetPqSignedPreKeyAsync(OwnerId, DeviceId.Primary);
+        current.Should().NotBeNull();
+        current!.IsLastResort.Should().BeTrue();
+        // Identity-key signature covers the exact 1,569-byte public key representation.
+        current.Signature.Span.ToArray().Should().NotEqual(new byte[64]);
+    }
+
+    [Test]
+    public async Task EvaluateAsync_PqSpkOlderThanRotationAge_RotatesAndRetainsPriorGeneration()
+    {
+        // Seed the initial PQSPK via a first evaluation, then age past rotation.
+        await _service.EvaluateAsync(_target, forced: true);
+        var first = await _preKeyStore.GetPqSignedPreKeyAsync(OwnerId, DeviceId.Primary);
+        first.Should().NotBeNull();
+
+        _time.UtcNow += PreKeyMaintenanceService.SignedPreKeyRotationAge + TimeSpan.FromMinutes(1);
+        await _service.EvaluateAsync(_target, forced: true);
+
+        var current = await _preKeyStore.GetPqSignedPreKeyAsync(OwnerId, DeviceId.Primary);
+        current.Should().NotBeNull();
+        current!.KeyId.Should().NotBe(first!.KeyId);
+
+        // The superseded generation stays decryptable for in-flight handshakes.
+        var oldKey = await _preKeyStore.GetPqSignedPreKeyAsync(OwnerId, DeviceId.Primary, first.KeyId);
+        oldKey.Should().NotBeNull();
     }
 
     [Test]
     public async Task EvaluateAsync_HealthyBundle_NoPublish()
     {
         _provisioner.StatusOverride = DomainResult<RelayPreKeyStatus>.Success(
-            new RelayPreKeyStatus(true, 60u, SignedPreKeyId.First));
+            new RelayPreKeyStatus(true, 60u, SignedPreKeyId.First, 60u));
 
         await _service.EvaluateAsync(_target, forced: true);
 
@@ -129,7 +177,7 @@ public sealed class PreKeyMaintenanceServiceTests
         // Relay still advertises a superseded SPK generation — republish carries
         // the current key but no OPK top-up while the hosted pool is healthy.
         _provisioner.StatusOverride = DomainResult<RelayPreKeyStatus>.Success(
-            new RelayPreKeyStatus(true, 60u, new SignedPreKeyId(99)));
+            new RelayPreKeyStatus(true, 60u, new SignedPreKeyId(99), 60u));
 
         await _service.EvaluateAsync(_target, forced: true);
 
@@ -193,7 +241,7 @@ public sealed class PreKeyMaintenanceServiceTests
     private sealed class FakeProvisioner : IRelayMailboxProvisioner
     {
         public int StatusCalls { get; private set; }
-        public List<(PublicIdentityId Owner, DeviceId Device, uint OpkCount)> Publications { get; } = new();
+        public List<(PublicIdentityId Owner, DeviceId Device, uint OpkCount, uint PqOpkCount)> Publications { get; } = new();
         public DomainResult<RelayPreKeyStatus>? StatusOverride { get; set; }
         public DomainResult? PublishOverride { get; set; }
 
@@ -204,9 +252,9 @@ public sealed class PreKeyMaintenanceServiceTests
 
         public Task<DomainResult> PublishPreKeyBundleAsync(
             PublicIdentityId ownerIdentityId, DeviceId deviceId, RelayEndpoint endpoint,
-            MailboxTokenTriad tokens, uint newOneTimePreKeyCount, CancellationToken ct = default)
+            MailboxTokenTriad tokens, uint newOneTimePreKeyCount, uint newPqOneTimePreKeyCount, CancellationToken ct = default)
         {
-            Publications.Add((ownerIdentityId, deviceId, newOneTimePreKeyCount));
+            Publications.Add((ownerIdentityId, deviceId, newOneTimePreKeyCount, newPqOneTimePreKeyCount));
             return Task.FromResult(PublishOverride ?? DomainResult.Success());
         }
 
@@ -215,7 +263,7 @@ public sealed class PreKeyMaintenanceServiceTests
         {
             StatusCalls++;
             return Task.FromResult(StatusOverride
-                ?? DomainResult<RelayPreKeyStatus>.Success(new RelayPreKeyStatus(true, 60, SignedPreKeyId.First)));
+                ?? DomainResult<RelayPreKeyStatus>.Success(new RelayPreKeyStatus(true, 60, SignedPreKeyId.First, 60)));
         }
     }
 

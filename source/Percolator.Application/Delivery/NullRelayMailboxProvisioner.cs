@@ -29,6 +29,7 @@ public sealed class NullRelayMailboxProvisioner : IRelayMailboxProvisioner
         RelayEndpoint endpoint,
         MailboxTokenTriad tokens,
         uint newOneTimePreKeyCount,
+        uint newPqOneTimePreKeyCount,
         CancellationToken ct = default)
         => Task.FromResult(Unavailable());
 

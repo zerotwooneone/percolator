@@ -102,6 +102,7 @@ public sealed class RelayDirectoryServiceTests
             RelayEndpoint endpoint,
             MailboxTokenTriad tokens,
             uint newOneTimePreKeyCount,
+            uint newPqOneTimePreKeyCount,
             CancellationToken ct = default)
         {
             Publications.Add((ownerIdentityId, deviceId, endpoint, tokens, newOneTimePreKeyCount));
@@ -113,7 +114,7 @@ public sealed class RelayDirectoryServiceTests
             RelayEndpoint endpoint,
             MailboxTokenTriad tokens,
             CancellationToken ct = default)
-            => Task.FromResult(DomainResult<RelayPreKeyStatus>.Success(new RelayPreKeyStatus(false, 0, SignedPreKeyId.None)));
+            => Task.FromResult(DomainResult<RelayPreKeyStatus>.Success(new RelayPreKeyStatus(false, 0, SignedPreKeyId.None, 0)));
     }
 
     private InMemoryRelayRegistrationRepository _relayRepository = null!;

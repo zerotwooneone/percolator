@@ -53,15 +53,64 @@ public sealed class ChatTestCryptoEngine : ICryptoEngine
         return SharedSecret.FromSpan(hash);
     }
 
-    public SharedSecret DeriveX3dhMasterSecret(
+    public SharedSecret DerivePqxdhMasterSecret(
         ReadOnlySpan<byte> dh1,
         ReadOnlySpan<byte> dh2,
         ReadOnlySpan<byte> dh3,
-        ReadOnlySpan<byte> dh4 = default)
+        ReadOnlySpan<byte> dh4,
+        ReadOnlySpan<byte> pqSharedSecret)
     {
         Span<byte> hash = stackalloc byte[32];
-        SHA256.HashData(dh1, hash);
+        Span<byte> buffer = stackalloc byte[dh1.Length + dh2.Length + dh3.Length + dh4.Length + pqSharedSecret.Length];
+        var offset = 0;
+        dh1.CopyTo(buffer[offset..]); offset += dh1.Length;
+        dh2.CopyTo(buffer[offset..]); offset += dh2.Length;
+        dh3.CopyTo(buffer[offset..]); offset += dh3.Length;
+        dh4.CopyTo(buffer[offset..]); offset += dh4.Length;
+        pqSharedSecret.CopyTo(buffer[offset..]);
+        SHA256.HashData(buffer, hash);
         return SharedSecret.FromSpan(hash);
+    }
+
+    public (PqPreKeyPrivateBytes PrivateKey, PqPreKeyPublicBytes PublicKey) GeneratePqPreKeyPair()
+    {
+        byte seed = _keyPairCounter++;
+        var priv = new byte[1569];
+        var pub = new byte[1569];
+        priv.AsSpan().Fill(seed);
+        // Public key bytes double as the fake KEM ciphertext; the '+100' offset makes
+        // decapsulation with a wrong private key detectable while pairing correctly
+        // generated keys.
+        pub.AsSpan().Fill((byte)(seed + 100));
+        return (PqPreKeyPrivateBytes.FromBytesOwned(priv), PqPreKeyPublicBytes.FromBytesOwned(pub));
+    }
+
+    public (PqKemCiphertextBytes Ciphertext, PqSharedSecretBytes SharedSecret) PqKemEncapsulate(PqPreKeyPublicBytes publicKey)
+    {
+        // Fake KEM: ciphertext is a copy of the public key; the shared secret is a
+        // hash of it, so both sides derive the same secret for a correct key pair.
+        var ct = publicKey.Span.ToArray();
+        var secret = SHA256.HashData(ct);
+        return (
+            PqKemCiphertextBytes.FromBytesOwned(ct),
+            PqSharedSecretBytes.FromBytesOwned(secret));
+    }
+
+    public PqSharedSecretBytes PqKemDecapsulate(PqPreKeyPrivateBytes privateKey, PqKemCiphertextBytes ciphertext)
+    {
+        // Fake decapsulation: the ciphertext IS the public key bytes; validate the
+        // pairing (pub = priv + 100) before deriving the shared secret. A wrong
+        // private key produces a different secret (implicit rejection).
+        var ctBytes = ciphertext.Span;
+        var adjusted = ctBytes.ToArray();
+        var seed = privateKey.Span[0];
+        if (ctBytes[0] != (byte)(seed + 100))
+        {
+            adjusted[0] ^= 0xFF;
+        }
+
+        var secret = SHA256.HashData(adjusted);
+        return PqSharedSecretBytes.FromBytesOwned(secret);
     }
 
     public byte[] EncryptAesGcm(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> associatedData)

@@ -188,6 +188,8 @@ public sealed class InboundConnectionWorkflowTests
             SenderEphemeralKey: DhPublicKey.FromSpan(new byte[32]),
             SignedPreKeyId: 1,
             OneTimePreKeyId: null,
+            PqPreKeyId: PqPreKeyId.First,
+            PqKemCiphertext: TestDoubles.PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
             ReceivedAtUtc: DateTimeOffset.UtcNow);
 
@@ -216,6 +218,8 @@ public sealed class InboundConnectionWorkflowTests
             SenderEphemeralKey: DhPublicKey.FromSpan(new byte[32]),
             SignedPreKeyId: 1,
             OneTimePreKeyId: null,
+            PqPreKeyId: PqPreKeyId.First,
+            PqKemCiphertext: TestDoubles.PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
             ReceivedAtUtc: DateTimeOffset.UtcNow);
 
