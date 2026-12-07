@@ -1,3 +1,5 @@
+using Percolator.Domain.Security.ValueObjects;
+
 namespace Percolator.Domain.Identities.ValueObjects;
 
 /// <summary>
@@ -12,5 +14,8 @@ public sealed record PreKeyBundle(
     DhPublicKey SignedPreKey,
     DeviceLinkProof SignedPreKeySignature,
     SignedPreKeyId SignedPreKeyId,
+    PqPreKeyId PqPreKeyId,
+    PqPreKeyPublicBytes PqPreKeyPublic,
+    DeviceLinkProof PqPreKeySignature,
     DhPublicKey? OneTimePreKey = null,
     uint OneTimePreKeyId = 0);

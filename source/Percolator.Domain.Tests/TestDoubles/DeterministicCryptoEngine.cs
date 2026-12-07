@@ -69,25 +69,65 @@ public sealed class DeterministicCryptoEngine : ICryptoEngine
         return SharedSecret.FromSpan(hash);
     }
 
-    public SharedSecret DeriveX3dhMasterSecret(
+    public SharedSecret DerivePqxdhMasterSecret(
         ReadOnlySpan<byte> dh1,
         ReadOnlySpan<byte> dh2,
         ReadOnlySpan<byte> dh3,
-        ReadOnlySpan<byte> dh4 = default)
+        ReadOnlySpan<byte> dh4OrEmpty,
+        ReadOnlySpan<byte> pqSharedSecret)
     {
-        int totalLength = dh1.Length + dh2.Length + dh3.Length + (dh4.IsEmpty ? 0 : dh4.Length);
-        Span<byte> buffer = stackalloc byte[totalLength];
+        int totalLength = dh1.Length + dh2.Length + dh3.Length + (dh4OrEmpty.IsEmpty ? 0 : dh4OrEmpty.Length) + pqSharedSecret.Length;
+        var buffer = new byte[totalLength];
         dh1.CopyTo(buffer);
-        dh2.CopyTo(buffer[dh1.Length..]);
-        dh3.CopyTo(buffer[(dh1.Length + dh2.Length)..]);
-        if (!dh4.IsEmpty)
+        dh2.CopyTo(buffer.AsSpan(dh1.Length));
+        dh3.CopyTo(buffer.AsSpan(dh1.Length + dh2.Length));
+        var offset = dh1.Length + dh2.Length + dh3.Length;
+        if (!dh4OrEmpty.IsEmpty)
         {
-            dh4.CopyTo(buffer[(dh1.Length + dh2.Length + dh3.Length)..]);
+            dh4OrEmpty.CopyTo(buffer.AsSpan(offset));
+            offset += dh4OrEmpty.Length;
         }
+        pqSharedSecret.CopyTo(buffer.AsSpan(offset));
 
-        Span<byte> hash = stackalloc byte[32];
-        SHA256.HashData(buffer, hash);
-        return SharedSecret.FromSpan(hash);
+        return SharedSecret.FromSpan(SHA256.HashData(buffer));
+    }
+
+    private byte _pqKeyPairCounter = 1;
+
+    public (PqPreKeyPrivateBytes PrivateKey, PqPreKeyPublicBytes PublicKey) GeneratePqPreKeyPair()
+    {
+        // Deterministic fake: private and public halves share the same seed byte so the fake
+        // KEM can correlate them (mirroring real ML-KEM where the secret key determines the public key).
+        byte val = _pqKeyPairCounter++;
+        var priv = new byte[3169];
+        priv.AsSpan().Fill(val);
+        var pub = new byte[1569];
+        pub.AsSpan().Fill(val);
+        return (PqPreKeyPrivateBytes.FromBytesOwned(priv), PqPreKeyPublicBytes.FromBytesOwned(pub));
+    }
+
+    public (PqKemCiphertextBytes Ciphertext, PqSharedSecretBytes SharedSecret) PqKemEncapsulate(PqPreKeyPublicBytes publicKey)
+    {
+        // Fake KEM: ciphertext embeds the public key bytes; shared secret mixes the key seed
+        // with the ciphertext so decapsulation with the matching private key yields the same
+        // secret while a wrong key yields a different one (implicit-rejection fidelity).
+        var ct = publicKey.ToArray();
+        var ss = DeriveFakeKemSecret(publicKey.Span[0], ct);
+        return (PqKemCiphertextBytes.FromBytesOwned(ct), PqSharedSecretBytes.FromBytesOwned(ss));
+    }
+
+    public PqSharedSecretBytes PqKemDecapsulate(PqPreKeyPrivateBytes privateKey, PqKemCiphertextBytes ciphertext)
+    {
+        var ss = DeriveFakeKemSecret(privateKey.Span[0], ciphertext.ToArray());
+        return PqSharedSecretBytes.FromBytesOwned(ss);
+    }
+
+    private static byte[] DeriveFakeKemSecret(byte keySeed, byte[] ciphertext)
+    {
+        var input = new byte[33];
+        input[0] = keySeed;
+        Array.Copy(ciphertext, 0, input, 1, 32);
+        return SHA256.HashData(input);
     }
 
     public byte[] EncryptAesGcm(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> associatedData)
@@ -106,7 +146,22 @@ public sealed class DeterministicCryptoEngine : ICryptoEngine
 
     public bool VerifyEd25519Signature(IdentityKey publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature)
     {
-        return SignaturesAlwaysValid;
+        if (SignaturesAlwaysValid)
+        {
+            return true;
+        }
+
+        // Content-based verification when the master switch is off: signatures produced by this
+        // fake's SignEd25519 (SHA256 of the message in the first 32 bytes) verify, anything else
+        // (zero buffers, tampered bytes) fails — letting tests invalidate SPK and PQ signatures independently.
+        if (message.IsEmpty || signature.Length < 32)
+        {
+            return false;
+        }
+
+        Span<byte> expected = stackalloc byte[32];
+        SHA256.HashData(message, expected);
+        return signature[..32].SequenceEqual(expected);
     }
 
     public byte[] SignEd25519(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> message)

@@ -64,6 +64,9 @@ public sealed class RelayHostingPolicyTests
         var signedPreKeySig = DeviceLinkProof.FromSpan(new byte[64]);
         var signedPreKeyId = SignedPreKeyId.First;
         var opks = new List<(uint KeyId, DhPublicKey Key)>();
+        var (_, pqPub) = _cryptoEngine.GeneratePqPreKeyPair();
+        var pqLastResort = new HostedPqOneTimePreKey(PqPreKeyId.First, pqPub, DeviceLinkProof.FromSpan(new byte[64]));
+        var pqOpks = new List<HostedPqOneTimePreKey>();
 
         var result = RelayHostedPreKeyBundle.Create(
             routingToken,
@@ -73,6 +76,8 @@ public sealed class RelayHostingPolicyTests
             signedPreKeySig,
             signedPreKeyId,
             opks,
+            pqLastResort,
+            pqOpks,
             policyWithoutPreKeys,
             _cryptoEngine);
 

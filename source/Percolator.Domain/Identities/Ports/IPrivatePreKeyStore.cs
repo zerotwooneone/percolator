@@ -28,6 +28,28 @@ public sealed record OneTimePreKeyMaterial(
     DhPublicKey PublicKey);
 
 /// <summary>
+/// A persisted post-quantum (ML-KEM-1024) pre-key with both private and public halves.
+/// The public half is retained so the responder can reconstruct the PQXDH associated data
+/// (<c>AD = IK_A || IK_B || PQPK_B</c>) for the initial 0-RTT AEAD message. <see cref="IsLastResort"/>
+/// distinguishes the reusable last-resort signed key (<c>PQSPK</c>) from single-use one-time
+/// keys (<c>PQOPK</c>).
+/// </summary>
+public sealed record StoredPqPreKey(
+    PqPreKeyId KeyId,
+    PqPreKeyPrivateBytes PrivateKey,
+    PqPreKeyPublicBytes PublicKey,
+    DeviceLinkProof Signature,
+    bool IsLastResort,
+    DateTimeOffset CreatedAtUtc);
+
+/// <summary>A freshly generated PQ one-time pre-key pair (plus its identity-key signature) awaiting persistence.</summary>
+public sealed record PqPreKeyMaterial(
+    PqPreKeyId KeyId,
+    PqPreKeyPrivateBytes PrivateKey,
+    PqPreKeyPublicBytes PublicKey,
+    DeviceLinkProof Signature);
+
+/// <summary>
 /// Port for retrieving and persisting the local device's private signed pre-keys and one-time pre-keys.
 /// Used by the receiver during X3DH responder handshakes to compute master shared secrets.
 /// </summary>
@@ -95,6 +117,76 @@ public interface IPrivatePreKeyStore
         CancellationToken cancellationToken = default);
 
     Task<uint> GetNextOneTimePreKeyIdAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Stores a new PQ last-resort signed pre-key (<c>PQSPK</c>) generation: assigns the next
+    /// monotonically increasing key id, marks it current, and demotes any previous generation.
+    /// Older generations are retained for pruning so in-flight handshakes keep decrypting across
+    /// rotation. Returns the assigned key id.
+    /// </summary>
+    Task<PqPreKeyId> StorePqSignedPreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyPrivateBytes privateKey,
+        PqPreKeyPublicBytes publicKey,
+        DeviceLinkProof signature,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns a stored PQ last-resort signed pre-key (both halves). When <paramref name="keyId"/>
+    /// is null the current generation is returned; otherwise the specific generation is returned
+    /// (or null when it has been pruned). Never consumed or deleted by reads.
+    /// </summary>
+    Task<StoredPqPreKey?> GetPqSignedPreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId? keyId = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes PQ signed pre-key generations older than <paramref name="olderThanUtc"/>, always
+    /// retaining the <paramref name="minRetainedCount"/> most recent generations and never
+    /// deleting the current one. Private key bytes are zeroized before deletion.
+    /// Returns the number of generations deleted.
+    /// </summary>
+    Task<int> PrunePqSignedPreKeysAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        DateTimeOffset olderThanUtc,
+        int minRetainedCount = 3,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Atomically removes a PQ one-time pre-key (<c>PQOPK</c>) and returns both halves, or null
+    /// when no such key exists (already consumed or never published).
+    /// </summary>
+    Task<StoredPqPreKey?> TryConsumePqOneTimePreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId keyId,
+        CancellationToken cancellationToken = default);
+
+    Task StorePqOneTimePreKeysAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        IEnumerable<PqPreKeyMaterial> keys,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Counts unconsumed PQ one-time pre-keys remaining in the local pool.</summary>
+    Task<int> CountAvailablePqOneTimePreKeysAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns the next free PQ pre-key id. PQ signed and one-time keys share one monotonically
+    /// increasing id sequence so a <see cref="PqPreKeyId"/> never collides across the two tables
+    /// (responder lookups try the one-time table first, then fall back to the last-resort key).
+    /// </summary>
+    Task<PqPreKeyId> GetNextPqPreKeyIdAsync(
         PublicIdentityId ownerId,
         DeviceId deviceId,
         CancellationToken cancellationToken = default);

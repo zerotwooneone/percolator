@@ -52,12 +52,16 @@ public sealed class PeerInvitationTests
     public void VerifyFetchedBundle_MatchingPinnedKeyAndValidSpkSignature_ReturnsSuccess()
     {
         var invitation = PeerInvitation.Create(_inviterId, _inviterKey, _relayEndpoint, _routingToken).Value!;
+        var (_, pqPub) = _cryptoEngine.GeneratePqPreKeyPair();
         var bundle = new PreKeyBundle(
             DeviceId.Primary,
             _inviterKey,
             DhPublicKey.FromSpan(new byte[32]),
             DeviceLinkProof.FromSpan(new byte[64]),
-            SignedPreKeyId.First);
+            SignedPreKeyId.First,
+            PqPreKeyId.First,
+            pqPub,
+            DeviceLinkProof.FromSpan(new byte[64]));
 
         _cryptoEngine.SignaturesAlwaysValid = true;
         var result = invitation.VerifyFetchedBundle(bundle, _cryptoEngine);
@@ -73,12 +77,16 @@ public sealed class PeerInvitationTests
         differentKeyBytes[0] = 0xFF;
         var differentKey = IdentityKey.FromSpan(differentKeyBytes);
 
+        var (_, pqPub) = _cryptoEngine.GeneratePqPreKeyPair();
         var bundle = new PreKeyBundle(
             DeviceId.Primary,
             differentKey,
             DhPublicKey.FromSpan(new byte[32]),
             DeviceLinkProof.FromSpan(new byte[64]),
-            SignedPreKeyId.First);
+            SignedPreKeyId.First,
+            PqPreKeyId.First,
+            pqPub,
+            DeviceLinkProof.FromSpan(new byte[64]));
 
         var result = invitation.VerifyFetchedBundle(bundle, _cryptoEngine);
 
@@ -90,12 +98,16 @@ public sealed class PeerInvitationTests
     public void VerifyFetchedBundle_TamperedSpkSignature_ReturnsInvalidPreKeySignatureFailure()
     {
         var invitation = PeerInvitation.Create(_inviterId, _inviterKey, _relayEndpoint, _routingToken).Value!;
+        var (_, pqPub) = _cryptoEngine.GeneratePqPreKeyPair();
         var bundle = new PreKeyBundle(
             DeviceId.Primary,
             _inviterKey,
             DhPublicKey.FromSpan(new byte[32]),
             DeviceLinkProof.FromSpan(new byte[64]),
-            SignedPreKeyId.First);
+            SignedPreKeyId.First,
+            PqPreKeyId.First,
+            pqPub,
+            DeviceLinkProof.FromSpan(new byte[64]));
 
         _cryptoEngine.SignaturesAlwaysValid = false;
         var result = invitation.VerifyFetchedBundle(bundle, _cryptoEngine);
