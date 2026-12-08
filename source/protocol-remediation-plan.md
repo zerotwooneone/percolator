@@ -8,23 +8,22 @@
 2. **XEd25519 Key Convention (Not a Bug)**: In `Signal.Interop` (`libsignal_core::curve`), `Ed25519Sign`/`Ed25519Verify` implement **Signal XEd25519 (XEdDSA)** directly over 32-byte Curve25519 keys. Using the same 32-byte Curve25519 `IK` for both X25519 DH and XEd25519 signing is intentional, authentic Signal Protocol behavior.
 3. **Relay Signing-Key Trust Model**: Each Sovereign Relay persists one Curve25519/XEd25519 `RelaySigningKeyPair`; clients pin `RelaySigningPublicKey` in `RelayDirectoryEntry` when linking the relay (same ceremony as `CertificatePin`). Recipients verify `ServerCertificate` → `SenderCertificate` and `GroupChange.server_signature` against the channel's pinned `RelaySigningPublicKey` (no single global hardcoded trust root).
 4. **Single-Relay Scoped Topology (Zero Federation)**: Every Group V2 and every 1:1 `DirectChannel` lives on **one** Sovereign Relay (`channel.RelayEndpoint`); all group members must have mailboxes on that relay. `GroupSendEndorsements` issued by R1 are always verified by R1 on `SendMultiRecipientMessage`.
-5. **Device Anti-Injection Authority**: Solved by Decision #1 — a malicious relay cannot inject a fake device in `MismatchedDevices` because every device's `SPK`/`PQSPK` must verify under the account's already-pinned `IK`. `LinkDevice`, `UnlinkDevice`, and `DeleteAccount` require an XEd25519 proof signed by the account `IK`.
+5. **Device Anti-Injection Authority**: Solved by Decision #1 — a malicious relay cannot inject a fake device in `MismatchedDevices` because every device's `SPK`/`PQSPK` must verify under the account's already-pinned `IK`. Linking a new device requires a short-lived single-use provisioning code issued by an already-authenticated primary device (`GetDeviceProvisioningCode` → `LinkDevice`, matching Signal's `/v1/devices/provisioning/code`).
 6. **Migration / Compatibility Policy**: Explicit **pre-release hard break** (zero production users; delete/recreate dev vaults and relay DBs; zero EF migrations). `SYS-VAULT-UPGRADE-DATA-PRESERVATION` applies post-1.0.
-7. **Multi-Device Scope**: This epic implements **multi-device transport & account plumbing only** (per-device mailboxes, `map<device_id, SealedEnvelope>`, `MismatchedDevices` with `RegistrationId`, `LinkDevice`/`UnlinkDevice`/`ListDevices`). Full `SYS-MULTI-DEVICE-SYNC` (`SendSyncMessage`, history transfer, contact-trust sync, QR provisioning UI) is a separate future epic.
-8. **Authentic `libsignal` Sealed Sender v1/v2 (`SYS-AUTHENTIC-CRYPTO-PROVENANCE`)**: Export native `libsignal_protocol::sealed_sender` (`ServerCertificate`, `SenderCertificate`, `UnidentifiedSenderMessageContent`, `sealed_sender_encrypt_from_usmc`, `sealed_sender_multi_recipient_encrypt`, `sealed_sender_decrypt_to_usmc`) in `libsignal-csharp` (`Signal.Interop`) in `PROTO-INTEROP-01`, and delete Percolator's bespoke `SealedWireFraming` completely.
-9. **DeliveryToken / UAK Semantics**: `DeliveryToken` (16-byte UAK derived from the recipient's 32-byte `ProfileKey` via `DeliveryToken.DeriveFromProfileKey`, **account-wide** across all of the recipient's devices on that relay) authorizes unauthenticated 1:1 `EnqueueMailbox` and `FetchPreKeyBundleAnonymous`; `GroupSendFullToken` authorizes `SendMultiRecipientMessage` and group-member `FetchPreKeyBundleAnonymous`.
-10. **Relay Account Authentication**: Authenticated RPCs on `AuthenticatedRelayService` authenticate via `(owner_identity_id, device_id, drain_token)` where `drain_token` is a 32-byte per-device secret registered at `RegisterMailbox` / `LinkDevice` (validated in constant time; mailbox stream uses HMAC-SHA256 challenge-response over `drain_token`). First-time `RegisterMailbox`, `LinkDevice`, `UnlinkDevice`, `DeleteAccount`, and `IssueAuthCredential` additionally require an XEd25519 proof-of-possession signature by the account `IK`.
+7. **Multi-Device Scope**: This epic implements **multi-device transport & account plumbing only** (per-device mailboxes, `map<device_id, SealedEnvelope>`, `MismatchedDevices` with `RegistrationId`, `GetDeviceProvisioningCode`/`LinkDevice`/`UnlinkDevice`/`ListDevices`). Full `SYS-MULTI-DEVICE-SYNC` (`SendSyncMessage`, history transfer, contact-trust sync, QR provisioning UI) is a separate future epic.
+8. **Authentic `libsignal` Sealed Sender v1 (`0x11`) & v2 MRM (`0x23`/`0x22`) (`SYS-AUTHENTIC-CRYPTO-PROVENANCE`)**: Already exported and vendored in `source/vendor/Signal.Interop/` (`CreateServerCertificate`, `CreateSenderCertificate`, `SealedSenderEncryptV1`, `SealedSenderMultiRecipientEncrypt`, `SealedSenderParseAndSliceMrm`, `SealedSenderDecrypt` — see `source/vendor/Signal.Interop/readme.md`). Delete Percolator's bespoke `SealedWireFraming` completely and delegate 100% to `SignalCrypto`.
+9. **Signal-Exact `DeliveryToken` (16-Byte UAK) vs `DrainToken` (32-Byte Auth Password)**: `DeliveryToken` is narrowed to Signal's exact **16-byte** Unidentified Access Key derived from the recipient's 32-byte `ProfileKey` via `AES-256-GCM(key = ProfileKey, nonce = 0^12, plaintext = 0^16)[0..16]` (**account-wide** across all of the recipient's devices on that relay); it authorizes unauthenticated 1:1 `EnqueueMailbox` and `FetchPreKeyBundleAnonymous`. `GroupSendFullToken` authorizes `SendMultiRecipientMessage` and group-member `FetchPreKeyBundleAnonymous`. `DrainToken` is a separate **32-byte** random per-device bearer credential (Signal's account auth password analogue).
+10. **Relay Account Authentication (Signal TLS Bearer Auth)**: All authenticated RPCs on `AuthenticatedRelayService` (including mailbox streams, `PublishPreKeyBundle`, `GetDeliveryCertificate`, `GetUploadForm`, `GetTransferRelayCredential`, `GetDeviceProvisioningCode`, `UnlinkDevice`, `ListDevices`, `IssueAuthCredential`) authenticate via per-device `(owner_identity_id, device_id, drain_token)` over TLS validated in constant time (no custom stream HMAC challenge-response). The **only** Sovereign-Relay addition (replacing Signal's SMS/phone-number OTP) is an account-`IK` XEd25519 proof-of-possession on first-time `RegisterMailbox` (and `DeleteAccount`) to prove ownership of the `ACI`'s `IdentityKey`.
 
 ```mermaid
 flowchart TD
     Q0["PROTO-000: QMS RiskRegister & SystemRequirements"]
-    X0["PROTO-INTEROP-01: libsignal-csharp Sealed Sender v1/v2 Exports & Vendor"]
-    D1["PROTO-DOM-01: Domain ACI/DeviceId Mailboxes, PreKeys & OutboxJob"]
+    D1["PROTO-DOM-01: Domain ACI/DeviceId Mailboxes, 16B UAK, PreKeys & OutboxJob"]
     D2["PROTO-DOM-02: Domain VOs (MismatchedDevices, SenderCert, GSE, Tokens, Receipts, Timers)"]
     D3["PROTO-DOM-03A: Domain Gate"]
     A1["PROTO-APP-01: Application Handshake Split, Multi-Device Fan-Out, MismatchedDevices, Lifecycle"]
     A2["PROTO-APP-02: Application SenderCert, Sealed MRM (GSE), DecryptionErrorReceipt"]
-    A3["PROTO-APP-03: Application Upload Tenancy & PluginSdk TrustedEndpointValidator"]
+    A3["PROTO-APP-03: Application Upload Tenancy"]
     A4["PROTO-APP-04A: Application Gate"]
     C1["PROTO-CHAT-01: Apps.Chat Drop Redundant Sender IDs, Channel Timers, URL Guard"]
     F1["PROTO-FT-01: Apps.FileTransfer TTL Creds, Cert-to-Peer Binding, PEX/SSRF/RelayOnly"]
@@ -37,12 +36,12 @@ flowchart TD
     S2["PROTO-SIM-02A: Simulator Real-Network & Hygiene Gate"]
     DK["PROTO-DESK-01: Desktop Verification (Likely No-Op) & Full-Solution Gate"]
 
-    Q0 --> X0 --> D1 --> D2 --> D3 --> A1 --> A2 --> A3 --> A4 --> C1 --> F1 --> AP2 --> I1 --> I2 --> T1 --> T2 --> S1 --> S2 --> DK
+    Q0 --> D1 --> D2 --> D3 --> A1 --> A2 --> A3 --> A4 --> C1 --> F1 --> AP2 --> I1 --> I2 --> T1 --> T2 --> S1 --> S2 --> DK
 ```
 
 ---
 
-## Layer 0: QMS & Native Interop Prerequisite
+## Layer 0: QMS Prerequisite
 
 ### Ticket `PROTO-000` — QMS Risk Register & System Requirements Update
 
@@ -62,41 +61,23 @@ flowchart TD
 
 ---
 
-### Ticket `PROTO-INTEROP-01` — Export Native `libsignal` Sealed Sender v1/v2 in `Signal.Interop`
-
-- **Dependencies**: `PROTO-000`.
-- **Allowed Repos/Files to Modify**: `c:\Users\squir\source\repos\libsignal-csharp` (`source/signal_shim/src/lib.rs`, `source/Signal.Interop/SignalCrypto.cs`, `source/Signal.Interop/readme.md`, `source/Signal.Interop.Tests/InteropTests.cs`) + copy Release `dist/*` into `percolator/source/vendor/Signal.Interop/` **ONLY**.
-- **Must Compile & Pass Testing**: `cargo test`, `cargo build --release`, and `dotnet test Signal.Interop.Tests.csproj -c Release` in `libsignal-csharp` (100% pass).
-- **Concrete Changes**:
-  1. Export C-ABI + `SignalCrypto` wrappers backed directly by `libsignal_protocol::sealed_sender` (`rust/protocol/src/sealed_sender.rs`):
-     - `CreateServerCertificate(uint keyId, ReadOnlySpan<byte> serverPublicKey32, ReadOnlySpan<byte> trustRootPrivateKey32)` → serialized `ServerCertificate` bytes.
-     - `CreateSenderCertificate(ReadOnlySpan<byte> senderAci16, uint senderDeviceId, ReadOnlySpan<byte> senderIdentityKey32, ulong expiresAtUnixMs, ReadOnlySpan<byte> serverCertBytes, ReadOnlySpan<byte> serverPrivateKey32)` → serialized `SenderCertificate` bytes.
-     - `SealedSenderEncryptV1(ReadOnlySpan<byte> recipientIdentityKey32, ReadOnlySpan<byte> senderCertBytes, byte contentType, byte contentHint, ReadOnlySpan<byte> innerCiphertext, ReadOnlySpan<byte> optionalGroupId)` → Sealed Sender v1 (`0x11`) bytes.
-     - `SealedSenderMultiRecipientEncrypt(ReadOnlySpan<byte> recipientIdentityKeysConcat32, ReadOnlySpan<byte> recipientRegistrationIdsConcat4, ReadOnlySpan<byte> senderCertBytes, byte contentType, byte contentHint, ReadOnlySpan<byte> sharedCiphertext, ReadOnlySpan<byte> optionalGroupId)` → Sealed Sender v2 MRM (`0x22`) payload bytes, plus `SealedSenderSliceMultiRecipientForRecipient(...)` helper for relay slicing.
-     - `SealedSenderDecrypt(ReadOnlySpan<byte> recipientPrivateKey32, ReadOnlySpan<byte> trustRootPublicKey32, ulong nowUnixMs, ReadOnlySpan<byte> sealedBytes)` → `(SenderAci16, SenderDeviceId, SenderIdentityKey32, ContentType, ContentHint, InnerCiphertext, OptionalGroupId)`.
-  2. Add unit tests in `Signal.Interop.Tests/InteropTests.cs` covering v1 encrypt/decrypt, v2 MRM encrypt/slice/decrypt, expired certificate rejection, and wrong trust-root rejection.
-  3. Update `readme.md`, build Release, and vendor `dist/*` into `percolator/source/vendor/Signal.Interop/`.
-- **Acceptance Criteria**:
-  - [ ] `dotnet test c:\Users\squir\source\repos\libsignal-csharp\source\Signal.Interop.Tests\Signal.Interop.Tests.csproj -c Release` passes 100%.
-
----
-
 ## Layer 1: `Percolator.Domain`, `Percolator.PluginSdk` & `Percolator.Domain.Tests`
 
-### Ticket `PROTO-DOM-01` — Account-ACI `(PublicIdentityId, DeviceId)` Mailboxes, Pre-Keys & Multi-Device Outbox
+### Ticket `PROTO-DOM-01` — Account-ACI `(PublicIdentityId, DeviceId)` Mailboxes, 16-Byte Signal UAK, Pre-Keys & Multi-Device Outbox
 
-- **Dependencies**: `PROTO-INTEROP-01`.
+- **Dependencies**: `PROTO-000`.
 - **Allowed Projects to Modify**: `Percolator.Domain`, `Percolator.Domain.Tests` **ONLY**. Do **not** edit `PluginSdk`, `Application`, `Apps.*`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*` (downstream compile breakage is expected).
 - **Must Compile & Pass Testing**: `Percolator.Domain` and `Percolator.Domain.Tests` **ONLY** (`dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore`).
 - **Zero Primitive Obsession**: Zero naked `byte[]` or `Guid` on Domain ports/records.
 - **Concrete Changes**:
-  1. Add `public readonly record struct RelayDeviceAccountId(PublicIdentityId OwnerIdentityId, DeviceId DeviceId)` and `public readonly record struct RegistrationId(uint Value)` (`1..16383`) in `Percolator.Domain/Delivery/ValueObjects/` & `Percolator.Domain/Identities/ValueObjects/`.
-  2. Update `HostedPreKeyRecordId`, `RelayHostedPreKeyBundle` (add `RegistrationId`), `PreKeyBundle` (add `RegistrationId`), `PreKeyBundleState`, and `IRelayPreKeyRepository` to key hosted pre-keys by `RelayDeviceAccountId`.
-  3. Update `RelayMailboxQueue` to key mailbox queues by `RelayDeviceAccountId`, storing per-device `DrainToken` + `RegistrationId` and account-wide `DeliveryToken` (16-byte UAK).
-  4. Migrate all remaining `BlindedRoutingToken`-keyed Domain models/ports to `PublicIdentityId` / `RelayDeviceAccountId` (delete `BlindedRoutingToken.cs`; keep `BlindedProfileLocator` unchanged):
+  1. Add `public readonly record struct RelayDeviceAccountId(PublicIdentityId OwnerIdentityId, DeviceId DeviceId)`, `public readonly record struct RegistrationId(uint Value)` (`1..16383`), and `DrainToken` (`[ByteArray(length: 32)]`, random per-device bearer credential) in `Percolator.Domain/Delivery/ValueObjects/` & `Percolator.Domain/Identities/ValueObjects/`.
+  2. Update `DeliveryToken` to Signal's exact **16-byte** Unidentified Access Key (`[ByteArray(length: 16)]`), derived solely from `ProfileKey` via `AES-256-GCM(key = profileKey32, nonce = 0^12, plaintext = 0^16)[0..16]` (using `System.Security.Cryptography.AesGcm` — zero bespoke HKDF). Remove `DeliveryToken.GenerateRandom()` (replaced by `DrainToken.GenerateRandom()`).
+  3. Update `HostedPreKeyRecordId`, `RelayHostedPreKeyBundle` (add `RegistrationId`), `PreKeyBundle` (add `RegistrationId`), `PreKeyBundleState`, and `IRelayPreKeyRepository` to key hosted pre-keys by `RelayDeviceAccountId`.
+  4. Update `RelayMailboxQueue` to key mailbox queues by `RelayDeviceAccountId`, storing per-device `DrainToken` + `RegistrationId` and account-wide 16-byte `DeliveryToken` (UAK).
+  5. Migrate all remaining `BlindedRoutingToken`-keyed Domain models/ports to `PublicIdentityId` / `RelayDeviceAccountId` (delete `BlindedRoutingToken.cs`; keep `BlindedProfileLocator` unchanged):
      - `MailboxTokenTriad` (`OwnerIdentityId`, `DeviceId`, `DeliveryToken`, `DrainToken`), `RelayMailboxBinding`, `RelayRegistration`, `RelayDirectoryEntry` (add `IdentityKey? RelaySigningPublicKey` for pinning), `PendingMailboxRegistration`, `IRelayDirectory`, `IAuthenticatedMemberRateLimiter`, `ILocalRelayAssociationRepository`, `IPendingMailboxRegistrationRepository`, `IRelayMailboxCapabilityStore`.
-  5. Update `OutboxJob` (`Percolator.Domain/Delivery/`) and `IRatchetSessionRepository.GetSessionAsync` to carry `DeviceId SenderDeviceId` (one outbox job per `(RecipientIdentityId, RecipientDeviceId)` for 1:1; one MRM job for group broadcasts) so multi-device fan-out persists cleanly.
-  6. Update `Percolator.Domain.Tests`.
+  6. Update `OutboxJob` (`Percolator.Domain/Delivery/`) and `IRatchetSessionRepository.GetSessionAsync` to carry `DeviceId SenderDeviceId` (one outbox job per `(RecipientIdentityId, RecipientDeviceId)` for 1:1; one MRM job for group broadcasts) so multi-device fan-out persists cleanly.
+  7. Update `Percolator.Domain.Tests` (including Signal 16-byte UAK derivation test).
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0` with `0` failures.
 
@@ -173,7 +154,7 @@ flowchart TD
   3. **Anonymous Pre-Key Fetch, Stream Parity & Device/Account Lifecycle**:
      - Add `FetchPreKeyBundleAnonymousAsync(RelayEndpoint, PublicIdentityId targetId, DeviceId? deviceId, DeliveryToken? uak, GroupSendFullTokenBytes? singleMemberGroupSendToken, CancellationToken)`.
      - Add `DateTimeOffset? ServerTimeUtc` and `bool IsQueueEmpty` to `IMailboxStreamSession`.
-     - Add `IRelayAccountManagementClient` (`LinkDeviceAsync` requiring account `IK` signature over `("Percolator.LinkDevice" || ownerId || newDeviceId || newDeviceRegId)`, `UnlinkDeviceAsync` allowing primary to unlink any device or secondary to unlink self, `ListDevicesAsync`, `DeleteAccountAsync` requiring primary `IK` proof).
+     - Add `IRelayAccountManagementClient` (`GetDeviceProvisioningCodeAsync` authenticated by primary device `DrainToken` returning short-lived single-use provisioning code, `LinkDeviceAsync` consuming that provisioning code to register `(newDeviceId, newRegistrationId, newDrainToken)`, `UnlinkDeviceAsync` allowing primary to unlink any device or secondary to unlink self, `ListDevicesAsync`, `DeleteAccountAsync` requiring primary `DrainToken` + `IK` proof).
   4. **Unit Tests** (`NUnit` + `TestDoubles` fakes): Update `Percolator.Application.Tests` + focused test for `MismatchedDeviceSet` retry and relay-injected unsigned-device rejection.
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
@@ -281,19 +262,19 @@ flowchart TD
 
 ### Ticket `PROTO-INFRA-01` — Native `Signal.Interop` Sealed Sender/GSE, Protos, Endpoints, Clients & SQLite
 
-- **Dependencies**: `PROTO-APPS-02A` (and vendored `source/vendor/Signal.Interop` with both `GroupSendEndorsement` and `SealedSender` v1/v2 exports from `PROTO-INTEROP-01`).
+- **Dependencies**: `PROTO-APPS-02A` (vendored `source/vendor/Signal.Interop` already exports both `GroupSendEndorsement` and `SealedSender` v1/v2).
 - **Allowed Projects to Modify**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, `Percolator.Domain.IntegrationTests` **ONLY**. Do **not** edit `Domain`, `PluginSdk`, `Application`, `Apps.*`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*`.
 - **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.PluginSdk`, `Percolator.Application*`, `Percolator.Apps.*`, `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, and `Percolator.Domain.IntegrationTests`.
 - **Zero DLL Reflection & Hard-Break Rules**: Read `source/vendor/Signal.Interop/readme.md` for all `SignalCrypto.*` signatures. Update EF Core entities via `IDbContextFactory<PercolatorDbContext>` — **zero EF migrations**.
-- **Stateless Anti-DoS Tenancy Tokens (Single-Use Replay-Guarded via Bounded In-Memory Nonce Set, 15m TTL, Rate-Limited at Issuance)**:
-  - `UploadFormToken`: Relay signs `"Percolator.UploadForm" || token_id(16) || max_bytes(be64) || expires_at_unix_seconds(be64)` with relay key (intentionally unbound to `ACI` for upload privacy; `token_id` consumed once in relay's bounded 15m in-memory spent-nonce set; reject invalid/replayed/oversize with `UPLOAD_TOKEN_INVALID`).
-  - `RelayTransferCredential`: Relay signs `"Percolator.TransferCredential" || token_id(16) || expires_at_unix_seconds(be64)` (15m TTL, rate-limited at issuance; reject invalid/expired with `TRANSFER_CREDENTIAL_INVALID`).
+- **Opaque Anti-DoS Tenancy Tokens (Zero Bespoke Crypto, Zero `RelaySigningKeyPair` Reuse, 15m TTL, Rate-Limited at Issuance)**:
+  - `UploadFormToken`: Relay issues an **opaque random 32-byte single-use bearer token** stored in a bounded 15m TTL dictionary (`token → (maxBytes, expiresAtUtc)`), intentionally unbound to `ACI` for upload privacy and removed on first use; reject invalid/replayed/oversize with `UPLOAD_TOKEN_INVALID`.
+  - `RelayTransferCredential`: Relay issues an **opaque random 32-byte TTL bearer token** stored in a bounded 15m TTL dictionary (or HMAC-SHA256 under a dedicated relay-local symmetric secret, never `RelaySigningKeyPair`), rate-limited at issuance; reject invalid/expired with `TRANSFER_CREDENTIAL_INVALID`.
 - **Concrete Changes**:
   1. **Delete `SealedWireFraming.cs` Bespoke Crypto & Wire Native `Signal.Interop`**:
-     - Replace `SealedWireFraming` with a thin adapter delegating directly to `SignalCrypto.SealedSenderEncryptV1`, `SealedSenderMultiRecipientEncrypt`, `SealedSenderSliceMultiRecipientForRecipient`, and `SealedSenderDecrypt` (`0x11`/`0x22`, zero `VersionGroupBroadcast`!).
+     - Replace `SealedWireFraming` with a thin adapter delegating directly to `SignalCrypto.CreateServerCertificate`, `CreateSenderCertificate`, `SealedSenderEncryptV1` (`0x11`), `SealedSenderMultiRecipientEncrypt` (`0x23`), `SealedSenderParseAndSliceMrm` (`0x23` → per-recipient `0x22`), and `SealedSenderDecrypt` (zero `VersionGroupBroadcast`!).
      - Implement `IZkProofEngine` & `IZkGroupVerifier` `GroupSendEndorsement` methods in `ZkgroupCryptographyService.cs` delegating directly to `SignalCrypto.*GroupSend*`.
   2. **Protobuf Contracts (`Percolator.Infrastructure/Protos/`, Exact Next Free Field Numbers Post-PQXDH)**:
-     - `authenticated_relay.proto`: Replace `routing_token` with `bytes owner_identity_id` + `uint32 device_id` (+ `uint32 registration_id` on `RegisterMailboxRequest` / `PublishPreKeyBundleRequest`, keeping PQXDH fields `9`/`10`, `4`, `7`/`8`/`9`); add `GetDeliveryCertificate`, `GetUploadForm`, `GetTransferRelayCredential`, `LinkDevice`, `UnlinkDevice`, `ListDevices`, `DeleteAccount`; add `queue_empty = 4` and `server_time_epoch_millis = 5` to `MailboxStreamServerMessage`; add `envelope_type = 4` (`1 = UNIDENTIFIED_SENDER`, `2 = PLAINTEXT_CONTENT`), `ephemeral = 5`, `urgent = 6` to `QueuedSealedEnvelopeProto`.
+     - `authenticated_relay.proto`: Replace `routing_token` with `bytes owner_identity_id` + `uint32 device_id` (+ `uint32 registration_id` on `RegisterMailboxRequest` / `PublishPreKeyBundleRequest`, keeping PQXDH fields `9`/`10`, `4`, `7`/`8`/`9`); add `GetDeliveryCertificate`, `GetUploadForm`, `GetTransferRelayCredential`, `GetDeviceProvisioningCode`, `LinkDevice`, `UnlinkDevice`, `ListDevices`, `DeleteAccount`; add `queue_empty = 4` and `server_time_epoch_millis = 5` to `MailboxStreamServerMessage`; add `envelope_type = 4` (`1 = UNIDENTIFIED_SENDER`, `2 = PLAINTEXT_CONTENT`), `ephemeral = 5`, `urgent = 6` to `QueuedSealedEnvelopeProto`.
      - `unauthenticated_delivery.proto`: Upgrade `EnqueueMailboxRequestProto` to `(target_identity_id = 1, delivery_token = 2, ephemeral = 4, urgent = 5, envelope_type = 6, map<uint32, DeviceEnvelopeProto> device_envelopes = 7)` (each `DeviceEnvelopeProto` carries `uint32 registration_id = 1; bytes payload = 2;`) returning atomic `MismatchedDevicesProto`; add `SendMultiRecipientMessage` (`bytes mrm_payload = 1; bool ephemeral = 2; bool urgent = 3; bytes group_send_token = 4;`, deduplicating recipient ACIs before `VerifyGroupSendFullToken`, rejecting with `GROUP_SEND_TOKEN_INVALID`); add `FetchPreKeyBundleAnonymous` (`target_identity_id = 1`, `device_id = 2`, `oneof auth { bytes delivery_token = 3; bytes group_send_token = 4; }`); add `bytes upload_token = 7` to `ProfileUploadRequestProto` and `bytes upload_token = 5` to `BlindBlobChunkProto`.
      - `anonymous_group.proto`: **Delete `SubscribeGroupStream` and `DispatchGroupMessage` RPCs/messages**; add `GROUP_MUTATION_ACTION_MODIFY_TIMER = 6`; add `bytes group_send_endorsements_response` (`= 3` on `CreateGroupResponse`, `= 5` on `CommitRosterMutationResponse`, `= 4` on `FetchGroupStateResponse`).
      - `chat.proto` & `group_wire.proto`: Remove redundant sender-ID fields from `chat.proto`; replace `expire_after_seconds` with `ExpirationTimerUpdateProto`; add `optional uint32 disappearing_timer_seconds = 3` to `GroupRosterDocument`.
