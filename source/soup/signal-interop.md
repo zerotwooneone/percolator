@@ -8,8 +8,8 @@ Spec: [soup-spec](../spec/soup-spec.md)
 | :--- | :--- |
 | **Component Name** | `Signal.Interop` (Managed C# Wrapper) and `signal_shim.dll` / `libsignal_shim.so` (Native Rust C-ABI Bridge) |
 | **Supplier / Maintainer** | `zerotwooneone` (`https://github.com/zerotwooneone/libsignal-csharp`) wrapping upstream Signal Messenger LLC (`libsignal` & `zkgroup`) |
-| **Safety Classification & Rationale** | **Class C** (IEC 62304 Clause 4.3).<br/>*Rationale:* The component provides the core cryptographic engine for Sealed Sender Ed25519 digital signatures, Zero-Knowledge Credential verification via ZkGroup, and SenderKey multi-party group messaging. An unmitigated software failure, unhandled crash, or key-schedule corruption directly results in compromise of secret identity keys, permanent session desynchronization, or unauthorized interception of confidential user communications. |
-| **Approved Version & Hash** | `1.0.0` (Commit: `53c7164b1a26ea75b07a3cb6d48920ae5d7fa0a3`)<br/>`Signal.Interop.dll` SHA-256: `799932D8C6A3358A10761F324E3765C87062D977889A398CF17552675BAC1949`<br/>`runtimes/win-x64/native/signal_shim.dll` SHA-256: `766CB05EAF94BC5C37AB377447EEB46DA2DB74B6BB7DAEF5A432E2CDF6369963`<br/>`runtimes/linux-x64/native/libsignal_shim.so` SHA-256: `D35D3D71E3C66B5DC0777523EA9C33CA9F180039CBCDCBEE93CCBD721B6F0F94` |
+| **Safety Classification & Rationale** | **Class C** (IEC 62304 Clause 4.3).<br/>*Rationale:* The component provides the core cryptographic engine for Curve25519/XEd25519 identity signing and X25519 Diffie-Hellman, post-quantum ML-KEM-1024 (PQXDH), Sealed Sender v1/v2 MRM, Zero-Knowledge Credential and GroupSendEndorsement verification via ZkGroup, and SenderKey multi-party group messaging. An unmitigated software failure, unhandled crash, or key-schedule corruption directly results in compromise of secret identity keys, permanent session desynchronization, or unauthorized interception of confidential user communications. |
+| **Approved Version & Hash** | `1.1.0` (PQXDH + GroupSendEndorsement + Sealed Sender v1/v2)<br/>`Signal.Interop.dll` SHA-256: `E67B708716A6DCFE80ED9DF812BCC3C4928D31F5C535F9385F59BA5025261B93`<br/>`runtimes/win-x64/native/signal_shim.dll` SHA-256: `5ECBDB30B59EB5A8A38001E811AA42F1CA850196DC0ED63252CD998A1F9E00CE`<br/>`runtimes/linux-x64/native/libsignal_shim.so` SHA-256: `3CDB1E8C161B81DA166D3D67EAB2D7E206AF51BB785B7B315817085CE487F08A` |
 | **License Model** | GPL-3.0 / AGPL-3.0 |
 | **Delivery & Linking Format** | Pre-compiled managed assembly (`net9.0`) + unmanaged dynamic link libraries (`runtimes/win-x64/native/signal_shim.dll` and `runtimes/linux-x64/native/libsignal_shim.so` via P/Invoke C-ABI) |
 | **Upstream Repository URL** | `https://github.com/zerotwooneone/libsignal-csharp` |
@@ -52,6 +52,26 @@ Spec: [soup-spec](../spec/soup-spec.md)
 6. **`SOUP-SIGNAL-SAFE-HANDLES` (Deterministic Unmanaged Pointer Lifecycle):** [Verify: StaticAnalysis]
    All native heap pointers created by `signal_shim.dll` / `libsignal_shim.so` are encapsulated within derived `SafeHandle` instances (`GroupSecretParamsSafeHandle`, `SenderKeyRecordSafeHandle`, `GroupMasterKeySafeHandle`), ensuring zero native memory leaks upon garbage collection or explicit disposal.
    - *Architectural Quarantine Adapter:* `Percolator.Infrastructure` cryptographic services.
+
+7. **`SOUP-SIGNAL-X25519` (Constant-Time Curve25519 Diffie-Hellman):** [Verify: Integration]
+   The SOUP component provides Curve25519 key generation and constant-time X25519 Diffie-Hellman key agreement backed by `libsignal_core::curve` (`x25519-dalek`), compatible with Signal's XEd25519 signing convention over the same 32-byte Curve25519 identity keypair.
+   - *Capacity & Concurrency Constraints:* All key and shared-secret spans must be exactly 32 bytes. Stateless and thread-safe.
+   - *Architectural Quarantine Adapter:* `SignalCryptoEngine` in `Percolator.Infrastructure`.
+
+8. **`SOUP-SIGNAL-MLKEM-1024` (Post-Quantum ML-KEM-1024 / Kyber-1024 for PQXDH):** [Verify: Integration]
+   The SOUP component provides NIST ML-KEM-1024 key generation, encapsulation, and decapsulation backed by `libsignal_protocol::kem` (`libcrux-ml-kem`), enabling hybrid post-quantum PQXDH session establishment.
+   - *Capacity & Concurrency Constraints:* Secret key = `3169` bytes, public key = `1569` bytes, ciphertext = `1568` bytes, shared secret = `32` bytes (wire-prefixed `0x08` key format matching `libsignal`). Stateless and thread-safe.
+   - *Architectural Quarantine Adapter:* `SignalCryptoEngine` in `Percolator.Infrastructure`.
+
+9. **`SOUP-SIGNAL-GROUP-SEND-ENDORSEMENT` (Anonymous Group Send Endorsements):** [Verify: Integration]
+   The SOUP component provides Groups V2 `GroupSendEndorsement` issuance, client-side receipt/verification, homomorphic combination/removal, `GroupSendFullToken` derivation, and relay-side verification backed by `zkgroup::groups::GroupSendEndorsement`, authorizing anonymous group broadcasts without exposing `GroupId` or `Epoch`.
+   - *Capacity & Concurrency Constraints:* Member ACIs are 16-byte UUIDs; `UuidCiphertext` entries are 65 bytes. Stateless and thread-safe.
+   - *Architectural Quarantine Adapter:* `ZkgroupCryptographyService` in `Percolator.Infrastructure`.
+
+10. **`SOUP-SIGNAL-SEALED-SENDER` (Native Signal Sealed Sender v1 `0x11` & v2 MRM `0x23`/`0x22`):** [Verify: Integration]
+    The SOUP component provides `ServerCertificate` and `SenderCertificate` issuance/validation, Sealed Sender v1 (`0x11`) single-recipient encryption, Sealed Sender v2 (`0x23`) multi-recipient encryption, relay-side MRM parsing/slicing (`SealedSenderV2SentMessage::parse` $\rightarrow$ per-recipient `0x22`), and unified v1/v2 decryption backed directly by `libsignal_protocol::sealed_sender`.
+    - *Capacity & Concurrency Constraints:* Curve25519 keys are 32 bytes; ACIs are 16 bytes; `DeviceId` $\in [1, 127]$; `RegistrationId` $\in [1, 16383]$. Stateless and thread-safe.
+    - *Architectural Quarantine Adapter:* `Percolator.Infrastructure` sealed-sender framing and relay delivery services.
 
 ### 3.2 Unused and Prohibited Capabilities (FDA OTS Guidance §V.A.2)
 

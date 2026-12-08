@@ -6,7 +6,7 @@ Spec: [design-spec](../spec/design-spec.md)
 
 `Percolator.Apps.Chat` is the conversational messaging plugin (`AppId: 0x01`) built atop [`Percolator.PluginSdk`](../Percolator.PluginSdk/Design.md) and [`Percolator.Domain`](../Percolator.Domain/Design.md). It orchestrates 1:1 and group messaging lifecycles, edits, tombstones, reactions, disappearing message policies, group invitation consent, and conversational media attachments.
 
-- **In Scope:** Chat payload lifecycles, traffic-analysis padding rules, metadata/filename scrubbing, disappearing message expiration rules, pairwise 1:1 group invitation consent state machines, and CQRS timeline read query ports.
+- **In Scope:** Chat payload lifecycles, traffic-analysis padding rules, metadata/filename scrubbing, disappearing message expiration rules, pairwise 1:1 group invitation consent state machines, encrypted profile-capability broadcast workflows (`IProfileSyncWorkflow` / `ProfileSyncWorkflow` over `percolator://` and `https://` relay endpoints), and CQRS timeline read query ports.
 - **Out of Scope:** Underlying ratchet cryptography and outbox delivery (`Percolator.Domain` / `Percolator.Application`), large multi-peer file swarms (`Percolator.Apps.FileTransfer`), and concrete Protobuf/SQLite/AEAD adapters (`Percolator.Infrastructure`).
 
 ---

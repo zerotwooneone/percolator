@@ -6,7 +6,7 @@ Spec: [design-spec](../spec/design-spec.md)
 
 `Percolator.Application` is the core use-case orchestration and microkernel host layer. It coordinates [`Percolator.Domain`](../Percolator.Domain/Design.md) aggregates, implements the host side of [`Percolator.PluginSdk`](../Percolator.PluginSdk/Design.md), and defines the outbound ports for persistence, wire packaging, in-memory event dispatch, and network transport.
 
-- **In Scope:** Ingress/egress ratchet pipelines, constant-time `AppId` plugin dispatch, X3DH handshake orchestration, contact consent & greeting staging, group sender key fanout & out-of-order buffering, transactional outbox coordination, CQRS write/read port definitions, and in-memory event bus pub/sub port abstractions (`IEventPublisher`, `IEventSubscriber`, `IApplicationEvent`).
+- **In Scope:** Ingress/egress ratchet pipelines, constant-time `AppId` plugin dispatch, PQXDH (`ML-KEM-1024`) handshake orchestration and signed/one-time PQ pre-key replenishment, contact consent & greeting staging, group sender key fanout & out-of-order buffering, transactional outbox coordination, CQRS write/read port definitions, and in-memory event bus pub/sub port abstractions (`IEventPublisher`, `IEventSubscriber`, `IApplicationEvent`, including `GroupMemberRemovedApplicationEvent`).
 - **Out of Scope:** Cryptographic math implementations, plugin-specific feature workflows (`Percolator.Apps.*`), Protobuf `.proto` compilation, SQLite/SQLCipher drivers, gRPC sockets, and UI state.
 
 ---
@@ -27,7 +27,7 @@ Spec: [design-spec](../spec/design-spec.md)
    - *Design Choice:* Every outbound message, handshake frame, or sender key distribution is atomically persisted to `IOutboxRepository` *before* network transmission is attempted. Active transport streams serve as an opportunistic fast path, with background outbox workers handling exponential-backoff retries. `#offline-delivery`
    - *Rejected Alternative:* Direct socket writes immediately after advancing a ratchet, which permanently loses messages on transient socket failure because a ratchet step cannot be rolled backward.
 2. **`DEC-PRECRYPTO-REPLAY-FILTER` (Pre-Crypto Ephemeral Replay Filtering):**
-   - Inbound handshake requests are checked against a sliding-window ephemeral key cache (`IReplayFilter`) *before* executing X3DH scalar multiplications or consuming one-time pre-keys, defeating CPU and pre-key exhaustion DoS attacks at the ingress edge.
+   - Inbound handshake requests are checked against a sliding-window ephemeral key cache (`IReplayFilter`) *before* executing PQXDH scalar multiplications / ML-KEM-1024 decapsulation or consuming one-time pre-keys, defeating CPU and pre-key exhaustion DoS attacks at the ingress edge.
 3. **`DEC-GREETING-CONSENT-STAGING` (Unapproved Contact Greeting Preservation):**
    - Inbound handshakes from unknown peers stage the initial encrypted greeting payload in a pending-consent state rather than discarding it or auto-establishing a full channel, decrypting and dispatching the greeting only after explicit local user approval.
 4. **`DEC-OUT-OF-BAND-FAULT-ISOLATION` (Non-Recursive Out-of-Band Fault Telemetry):**

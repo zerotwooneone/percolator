@@ -4,9 +4,9 @@ Spec: [design-spec](../spec/design-spec.md)
 
 ## 1. Purpose and Layer Boundary
 
-`Percolator.Domain` is the core enterprise and cryptographic domain deployable. It encapsulates pure, deterministic state machines for end-to-end encrypted communication (X3DH mutual key agreement, Double Ratchet, Sender Keys), sovereign identity lifecycles, private channel governance, and blind relay pre-key/mailbox ledgers.
+`Percolator.Domain` is the core enterprise and cryptographic domain deployable. It encapsulates pure, deterministic state machines for end-to-end encrypted communication (PQXDH hybrid post-quantum key agreement with ML-KEM-1024, Double Ratchet, Sender Keys), sovereign identity lifecycles, private channel governance, and blind relay pre-key/mailbox ledgers.
 
-- **In Scope:** Aggregate consistency boundaries, protocol state transitions, channel role/epoch invariants, relay quota and blind-token rules, and outbound domain ports for cryptographic math (`ISignalCryptoEngine`, `IZkGroupEngine`) and aggregate repositories.
+- **In Scope:** Aggregate consistency boundaries, protocol state transitions, channel role/epoch invariants, relay quota and blind-token rules, and outbound domain ports for cryptographic math (`ICryptoEngine`, `IZkProofEngine`, `IZkGroupVerifier`), local private pre-key storage (`IPrivatePreKeyStore`), and aggregate repositories.
 - **Out of Scope:** Binary wire serialization (Protobuf), Associated Data (AD) byte framing, transactional outbox queues, payload ordering buffers, application plugin payloads, database schemas, and network sockets.
 
 ---
