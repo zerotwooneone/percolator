@@ -17,9 +17,9 @@
 
 ```mermaid
 flowchart TD
-    Q0["PROTO-000: QMS RiskRegister & SystemRequirements"]
-    D1["PROTO-DOM-01: Domain ACI/DeviceId Mailboxes, 16B UAK, PreKeys & OutboxJob"]
-    D2["PROTO-DOM-02: Domain VOs (MismatchedDevices, SenderCert, GSE, Tokens, Receipts, Timers)"]
+    Q0["PROTO-000: QMS RiskRegister & SystemRequirements (DONE)"]
+    D1["PROTO-DOM-01: Domain ACI/DeviceId Mailboxes, 16B UAK & PreKeys"]
+    D2["PROTO-DOM-02: Domain & PluginSdk VOs, GSE Ports, Timers, TrustedEndpointValidator & IProfileDeliveryClient"]
     D3["PROTO-DOM-03A: Domain Gate"]
     A1["PROTO-APP-01: Application Handshake Split, Multi-Device Fan-Out, MismatchedDevices, Lifecycle"]
     A2["PROTO-APP-02: Application SenderCert, Sealed MRM (GSE), DecryptionErrorReceipt"]
@@ -63,9 +63,9 @@ flowchart TD
 
 ## Layer 1: `Percolator.Domain`, `Percolator.PluginSdk` & `Percolator.Domain.Tests`
 
-### Ticket `PROTO-DOM-01` — Account-ACI `(PublicIdentityId, DeviceId)` Mailboxes, 16-Byte Signal UAK, Pre-Keys & Multi-Device Outbox
+### Ticket `PROTO-DOM-01` — Account-ACI `(PublicIdentityId, DeviceId)` Mailboxes, 16-Byte Signal UAK & Pre-Keys
 
-- **Dependencies**: `PROTO-000`.
+- **Dependencies**: `PROTO-000` *(completed)*.
 - **Allowed Projects to Modify**: `Percolator.Domain`, `Percolator.Domain.Tests` **ONLY**. Do **not** edit `PluginSdk`, `Application`, `Apps.*`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*` (downstream compile breakage is expected).
 - **Must Compile & Pass Testing**: `Percolator.Domain` and `Percolator.Domain.Tests` **ONLY** (`dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore`).
 - **Zero Primitive Obsession**: Zero naked `byte[]` or `Guid` on Domain ports/records.
@@ -76,8 +76,7 @@ flowchart TD
   4. Update `RelayMailboxQueue` to key mailbox queues by `RelayDeviceAccountId`, storing per-device `DrainToken` + `RegistrationId` and account-wide 16-byte `DeliveryToken` (UAK).
   5. Migrate all remaining `BlindedRoutingToken`-keyed Domain models/ports to `PublicIdentityId` / `RelayDeviceAccountId` (delete `BlindedRoutingToken.cs`; keep `BlindedProfileLocator` unchanged):
      - `MailboxTokenTriad` (`OwnerIdentityId`, `DeviceId`, `DeliveryToken`, `DrainToken`), `RelayMailboxBinding`, `RelayRegistration`, `RelayDirectoryEntry` (add `IdentityKey? RelaySigningPublicKey` for pinning), `PendingMailboxRegistration`, `IRelayDirectory`, `IAuthenticatedMemberRateLimiter`, `ILocalRelayAssociationRepository`, `IPendingMailboxRegistrationRepository`, `IRelayMailboxCapabilityStore`.
-  6. Update `OutboxJob` (`Percolator.Domain/Delivery/`) and `IRatchetSessionRepository.GetSessionAsync` to carry `DeviceId SenderDeviceId` (one outbox job per `(RecipientIdentityId, RecipientDeviceId)` for 1:1; one MRM job for group broadcasts) so multi-device fan-out persists cleanly.
-  7. Update `Percolator.Domain.Tests` (including Signal 16-byte UAK derivation test).
+  6. Update `Percolator.Domain.Tests` (including Signal 16-byte UAK derivation test).
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0` with `0` failures.
 
@@ -112,13 +111,14 @@ flowchart TD
      bool VerifyGroupSendFullToken(
          GroupSendFullTokenBytes fullToken, IReadOnlyList<PublicIdentityId> recipientIds, DateTimeOffset utcNow, ServerSecretParamsBytes serverSecretParams);
      ```
-  3. **Channel-Level Disappearing Message Timer (`DirectChannel.cs` & `GroupChannel.cs`)**:
-     - Add `uint? DisappearingMessageTimerSeconds` (`null` or `0` = disabled; valid range `1..2_419_200` / 28 days) and `SetDisappearingMessageTimer(uint? seconds)`. Countdown starts **at message receipt** (not retroactively applied to older messages; last-write-wins by `TimestampUnixMs` for 1:1; Admin-only `ModifyTimer` group mutation for Group V2).
-  4. **`TrustedEndpointValidator` in `Percolator.PluginSdk/Security/TrustedEndpointValidator.cs`** *(placed in `PluginSdk` so `Application`, `Apps.Chat`, and `Apps.FileTransfer` all share it with zero new project references!)*:
-     - `EndpointValidationResult Validate(string rawUri, RelayEndpoint? channelRelayEndpoint, IReadOnlyList<RelayEndpoint> linkedRelays, bool allowPrivateLanInDev = false)`:
+  3. **Channel-Level Disappearing Message Timer (`DirectChannel.cs`, `GroupChannel.cs` & Group Mutation Action)**:
+     - Add `uint? DisappearingMessageTimerSeconds` (`null` or `0` = disabled; valid range `1..2_419_200` / 28 days), `SetDisappearingMessageTimer(uint? seconds)`, and `ModifyTimer` to the Domain group-mutation action enum. Countdown starts **at message receipt** (not retroactively applied to older messages; last-write-wins by `TimestampUnixMs` for 1:1; Admin-only `ModifyTimer` group mutation for Group V2).
+  4. **`Percolator.PluginSdk` Contracts (`TrustedEndpointValidator` & `IProfileDeliveryClient`)** *(placed in `PluginSdk` so `Application`, `Apps.Chat`, and `Apps.FileTransfer` all share them with zero new project references)*:
+     - Add `TrustedEndpointValidator` in `Percolator.PluginSdk/Security/TrustedEndpointValidator.cs` with `EndpointValidationResult Validate(string rawUri, RelayEndpoint? channelRelayEndpoint, IReadOnlyList<RelayEndpoint> linkedRelays, bool allowPrivateLanInDev = false)`:
        - `BlockedSsrf`: non-`https`/`percolator` scheme, `localhost`/`127.0.0.0/8`/`::1`, link-local `169.254.0.0/16`/`fe80::/10`, and RFC1918 private IPs unless `allowPrivateLanInDev == true`.
        - `AllowedTrusted`: matches `channelRelayEndpoint` or any `linkedRelays` entry.
        - `RequiresUserConsent`: valid public URI not in `linkedRelays`.
+     - Update `IProfileDeliveryClient.UploadProfileAsync` (`Percolator.PluginSdk/Profiles/IProfilePorts.cs`) to require `UploadFormToken`.
   5. **Unit Tests**: Focused tests in `Percolator.Domain.Tests` for channel timer bounds, `MismatchedDeviceSet`, and `TrustedEndpointValidator`.
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0` with `0` failures.
@@ -147,7 +147,8 @@ flowchart TD
   1. **Break DI Cycle & Centralize Composition**:
      - Split `HandshakeService` into **`IHandshakeInitiator` / `HandshakeInitiator`** (outbound `InitiateHandshakeAsync`, zero `IAppRouter`) and **`IHandshakeResponder` / `HandshakeResponder`** (inbound `ReceiveInvitationAsync`, injects `IAppRouter`).
      - Add canonical `services.AddPercolatorApplication()` (`Percolator.Application/DependencyInjection/ApplicationServiceCollectionExtensions.cs`) registering `AppRouter`, `HandshakeInitiator`, `HandshakeResponder`, pipelines, `PairwisePayloadSender`, `GroupKeyDistributionService`, and `PeerProfileQueryService`.
-  2. **Multi-Device Fan-Out & Target-Device Propagation**:
+  2. **Multi-Device Outbox, Ratchet Lookup, Fan-Out & Target-Device Propagation**:
+     - Update `OutboxJob` (`Percolator.Application/Delivery/OutboxJob.cs`) and `IRatchetSessionRepository.GetSessionAsync` (`Percolator.Application/Ports/IRatchetSessionRepository.cs`) to carry `DeviceId SenderDeviceId` (one outbox job per `(RecipientIdentityId, RecipientDeviceId)` for 1:1; one MRM job for group broadcasts).
      - Inject `ILocalDeviceContext` everywhere (`HandshakeInitiator`, `HandshakeResponder`, `PeerConnectionService`, `OutboundEgressPipeline`); thread `SenderDeviceId` on `OutboundPayloadContext` and `TargetDeviceId` from the device-specific `IMailboxStreamSession` into `InboundEnvelope` / `HandshakeResponder`.
      - Fan out 1:1 payloads across `PeerContact.RegisteredDevices` (passing `IReadOnlyDictionary<DeviceId, SealedEnvelope>` + `RegistrationId` + `DeliveryFlags`).
      - On atomic `MismatchedDeviceSet`: add `MissingDevices`, remove `ExtraDevices`, reset sessions for `StaleDevices`, fetch missing pre-keys via `FetchPreKeyBundleAnonymousAsync` (verifying every new device's `SPK`/`PQSPK` signature against `PeerContact.PrimaryPublicKey` to prevent relay device-injection!), and retry once.
@@ -191,7 +192,7 @@ flowchart TD
 - **Allowed Projects to Modify**: `Percolator.Application`, `Percolator.Application.Tests` **ONLY**.
 - **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.PluginSdk`, `Percolator.Application`, and `Percolator.Application.Tests`.
 - **Concrete Changes**:
-  1. Add `IUploadFormClient.cs` (`GetUploadFormAsync(RelayEndpoint, PublicIdentityId, DeviceId, long maxBytes, CancellationToken)`) and require `UploadFormToken` on `IProfileDeliveryClient.UploadProfileAsync` and `IRelayBlobClient.UploadBlobAsync`.
+  1. Add `IUploadFormClient.cs` (`GetUploadFormAsync(RelayEndpoint, PublicIdentityId, DeviceId, long maxBytes, CancellationToken)`) and require `UploadFormToken` on `IRelayBlobClient.UploadBlobAsync` (`IProfileDeliveryClient.UploadProfileAsync` was updated in `PROTO-DOM-02`).
   2. Update `Percolator.Application.Tests`.
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
@@ -220,7 +221,7 @@ flowchart TD
 - **Concrete Changes**:
   1. Inject `ILocalDeviceContext` in `ChatService`, `ProfileSyncWorkflow`, and `ChatPayloadHandler`; switch `GroupLifecycleService` from `IHandshakeService` to `IHandshakeInitiator`.
   2. Remove redundant self-asserted sender IDs (`AuthorId`, `RequestedBy`, `ReaderId`, `DelivererId`, `InviterId`, `ResponderId`) from chat wire DTOs; derive sender exclusively from authenticated `InboundPayloadContext.SenderIdentityId`.
-  3. Remove per-message `ExpireAfterSeconds` from `ChatMessageDto`; add `ChatPayloadType.ExpirationTimerUpdate = 15` (`ExpirationTimerUpdateDto(ChannelId, uint? TimerSeconds, ulong TimestampUnixMs)`) for 1:1 (`IChatService.SetDisappearingTimerAsync`) and `GroupMutationKind.ModifyTimer` + `DisappearingTimerSeconds` inside `GroupRosterDocument` for Group V2 (Admin-only, `IGroupLifecycleService.SetGroupDisappearingTimerAsync`). Compute `ExpiresAtUnixMs` on receipt from the active channel timer (non-retroactive).
+  3. Remove per-message `ExpireAfterSeconds` from `ChatMessageDto`; add `ChatPayloadType.ExpirationTimerUpdate = 15` (`ExpirationTimerUpdateDto(ChannelId, uint? TimerSeconds, ulong TimestampUnixMs)`) for 1:1 (`IChatService.SetDisappearingTimerAsync`) and wire Admin-only `IGroupLifecycleService.SetGroupDisappearingTimerAsync` using the Domain `ModifyTimer` group mutation (`GroupRosterDocument` wire serialization is handled in `PROTO-INFRA-01`). Compute `ExpiresAtUnixMs` on receipt from the active channel timer (non-retroactive).
   4. Wire `GroupSendEndorsementsResponse` receipt & replace-all caching in `GroupLifecycleService` (on `CreateGroup`, `AcceptGroupInvitation`, `CommitRosterMutation`, `FetchGroupState`).
   5. Validate `ProfileCapabilityDto.SourceEndpoint` and `BlobReference.RelayEndpointUri` via `Percolator.PluginSdk.Security.TrustedEndpointValidator` (`BlockedSsrf` → drop; `RequiresUserConsent` → store without auto-fetch).
   6. Update `Percolator.Apps.Chat.Tests` (`NUnit` + `TestDoubles`) with focused tests for authenticated sender enforcement, channel disappearing timer, and untrusted URL auto-fetch blocking.
