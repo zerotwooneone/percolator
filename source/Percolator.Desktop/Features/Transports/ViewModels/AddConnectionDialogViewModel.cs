@@ -340,6 +340,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
                         relayEndpoint,
                         tokensResult.Value!,
                         newOneTimePreKeyCount: 20,
+                        newPqOneTimePreKeyCount: 20,
                         ct: cts.Token).ConfigureAwait(true);
 
                     if (pubResult.IsFailure)

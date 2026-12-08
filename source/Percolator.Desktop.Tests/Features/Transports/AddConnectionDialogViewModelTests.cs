@@ -638,6 +638,7 @@ internal sealed class FakeRelayMailboxProvisioner : IRelayMailboxProvisioner
         RelayEndpoint endpoint,
         MailboxTokenTriad tokens,
         uint newOneTimePreKeyCount,
+        uint newPqOneTimePreKeyCount,
         CancellationToken ct = default)
     {
         PublishedBundles.Add(new PublishedBundle(ownerIdentityId, deviceId, endpoint, tokens, newOneTimePreKeyCount));
@@ -650,6 +651,6 @@ internal sealed class FakeRelayMailboxProvisioner : IRelayMailboxProvisioner
         MailboxTokenTriad tokens,
         CancellationToken ct = default)
     {
-        return Task.FromResult(DomainResult<RelayPreKeyStatus>.Success(new RelayPreKeyStatus(true, 50, new SignedPreKeyId(1))));
+        return Task.FromResult(DomainResult<RelayPreKeyStatus>.Success(new RelayPreKeyStatus(true, 50, new SignedPreKeyId(1), 50u)));
     }
 }

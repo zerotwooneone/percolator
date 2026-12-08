@@ -45,7 +45,9 @@ public sealed record PersonaCryptoStateReadModel(
     string SignedPreKeyHex,
     int SignedPreKeyId,
     int ActiveOneTimePreKeyCount,
-    int TotalActiveSessions);
+    int TotalActiveSessions,
+    int ActivePqOneTimePreKeyCount = 0,
+    int PqSignedPreKeyId = 0);
 
 public sealed record PendingRegistrationReadModel(
     string RoutingTokenHex,

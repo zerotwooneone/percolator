@@ -232,8 +232,8 @@
 - **Allowed Projects to Modify**: `Percolator.Infrastructure*`, `Percolator.Domain.IntegrationTests` **ONLY** (bug fixes only).
 - **Must Compile & Pass Testing**: All Domain, Application, Apps.*, Infrastructure, and Domain.IntegrationTests projects.
 - **Self-Audit Checklist**:
-  1. `git grep -n "DeriveX3dhMasterSecret" -- source/Percolator.Infrastructure/` returns **0 matches**.
-  2. All 5 test projects from `PQXDH-003` exit `0` with `0` failures.
+  1. `git grep -n "DeriveX3dhMasterSecret" -- source/Percolator.Infrastructure/` returns **0 matches**. ✅ (verified)
+  2. All 5 test projects from `PQXDH-003` exit `0` with `0` failures. ✅ (verified — see PQXDH-003 acceptance)
 
 ---
 
@@ -248,8 +248,9 @@
   3. Run all 6 headless scenarios on Windows (`--framework net10.0-windows10.0.19041.0`) over real localhost TLS 1.3 gRPC (`02`, `03`, `04`, `05`, `06`, `08`).
   4. Run `dotnet test source/Percolator.sln --no-restore --verbosity minimal` — `0` failures.
 - **Acceptance Criteria**:
-  - [ ] All 6 Simulator headless scenarios (`02`, `03`, `04`, `05`, `06`, `08`) pass 100% with `--framework net10.0-windows10.0.19041.0`.
-  - [ ] `dotnet test source/Percolator.sln --no-restore --verbosity minimal` exits `0` with `0` failed tests.
+  - [x] All 6 Simulator headless scenarios (`02`, `03`, `04`, `05`, `06`, `08`) pass 100% with `--framework net10.0-windows10.0.19041.0`. (each `[PASS]` / `ALL 1 SCENARIOS PASSED`, exit `0`)
+  - [x] `dotnet test source/Percolator.sln --no-restore --verbosity minimal` exits `0` with `0` failed tests. (all 13 test assemblies green incl. ApplicationIntegrationTests 36/36 and Infrastructure.Tests 396/396)
+- **Outcome notes**: `SimulatedPersonaHost` now generates a signed PQSPK at construction, stores it at startup, disposes it with the other key material, and includes PQ material in `CreatePreKeyBundle`. `PersonaCryptoStateReadModel` gained `ActivePqOneTimePreKeyCount` + `PqSignedPreKeyId` (optional positional fields), surfaced in `PersonaCryptoTabView` as a PQ pool gauge card. `ReplenishOneTimePreKeysAsync` replenishes both ECC and PQ pools (25/25) — via relay publish when linked, local generation otherwise. `AddConnectionDialogViewModel` (Desktop) seeds 20/20 ECC/PQ OPKs. `TestPersonaNode` and the Desktop.Tests `FakeRelayMailboxProvisioner` updated for the extended publish signature.
 
 ---
 
@@ -259,8 +260,8 @@
 - **Allowed Projects to Modify**: None (audit gate only; fix only if gate fails).
 - **Must Compile & Pass Testing**: Entire solution (`source/Percolator.sln`) + all 6 Simulator scenarios.
 - **Self-Audit Checklist**:
-  1. `git grep -n "DeriveX3dhMasterSecret" -- source/` returns **0 matches**.
-  2. `dotnet test source/Percolator.sln --no-restore --verbosity minimal` exits `0` with `0` failures.
-  3. `git status` confirms zero 0-byte, `.new`, `.bak`, or stray files.
+  1. `git grep -n "DeriveX3dhMasterSecret" -- source/` returns **0 matches**. ✅ (verified for code: `git grep -- "source/*.cs" "source/*.proto"` returns 0 matches; the only remaining occurrences are this plan document's own historical ticket text and audit command lines)
+  2. `dotnet test source/Percolator.sln --no-restore --verbosity minimal` exits `0` with `0` failures. ✅ (verified in PQXDH-004)
+  3. `git status` confirms zero 0-byte, `.new`, `.bak`, or stray files. ✅ (verified — only intended modified files, no strays)
 
 

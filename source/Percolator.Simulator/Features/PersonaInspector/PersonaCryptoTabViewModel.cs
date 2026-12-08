@@ -33,6 +33,15 @@ public sealed partial class PersonaCryptoTabViewModel : ViewModelBase
     private int _totalActiveSessions;
 
     [ObservableProperty]
+    private int _availablePqOpkCount;
+
+    [ObservableProperty]
+    private int _pqSignedPreKeyId;
+
+    [ObservableProperty]
+    private bool _isPqOpkPoolLow;
+
+    [ObservableProperty]
     private string? _errorMessage;
 
     [ObservableProperty]
@@ -67,6 +76,9 @@ public sealed partial class PersonaCryptoTabViewModel : ViewModelBase
             AvailableOpkCount = state.ActiveOneTimePreKeyCount;
             IsOpkPoolLow = state.ActiveOneTimePreKeyCount < 35;
             TotalActiveSessions = state.TotalActiveSessions;
+            AvailablePqOpkCount = state.ActivePqOneTimePreKeyCount;
+            PqSignedPreKeyId = state.PqSignedPreKeyId;
+            IsPqOpkPoolLow = state.ActivePqOneTimePreKeyCount < 35;
         }
         catch (Exception ex)
         {

@@ -89,6 +89,10 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
     public DhPublicKey SignedPreKeyPublic { get; }
     public DeviceLinkProof SignedPreKeySignature { get; }
     public EphemeralPrivateKey IdentityPrivateKey => _identityPrivateKey;
+    public PqPreKeyId PqSignedPreKeyId { get; private set; } = new PqPreKeyId(1u);
+    public PqPreKeyPublicBytes PqSignedPreKeyPublic { get; }
+    public DeviceLinkProof PqSignedPreKeySignature { get; }
+    private readonly PqPreKeyPrivateBytes _pqSignedPreKeyPrivate;
     public BlindedRoutingToken MailboxRoutingToken { get; }
     public DeliveryToken MailboxDeliveryToken { get; private set; }
     public DeliveryToken MailboxDrainToken { get; }
@@ -149,6 +153,12 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         SignedPreKeyPublic = spkPub;
         var sigBytes = crypto.SignEd25519(_identityPrivateKey.Span, SignedPreKeyPublic.Span);
         SignedPreKeySignature = DeviceLinkProof.FromSpan(sigBytes);
+        // Post-quantum (ML-KEM-1024) last-resort signed pre-key
+        var (pqPriv, pqPub) = crypto.GeneratePqPreKeyPair();
+        _pqSignedPreKeyPrivate = pqPriv;
+        PqSignedPreKeyPublic = pqPub;
+        var pqSigBytes = crypto.SignEd25519(_identityPrivateKey.Span, pqPub.Span);
+        PqSignedPreKeySignature = DeviceLinkProof.FromSpan(pqSigBytes);
         // ProfileKey
         ProfileKey = ProfileKey.Generate();
         // Relay tokens
@@ -277,6 +287,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             await idKeyStore.SaveIdentityKeysAsync(PublicIdentityId, _identityPrivateKey, IdentityPublicKey, ProfileKey, ct);
             var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
             await preKeyStore.StoreSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, _signedPreKeyPrivate, SignedPreKeyPublic, SignedPreKeySignature, ct);
+            PqSignedPreKeyId = await preKeyStore.StorePqSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, _pqSignedPreKeyPrivate, PqSignedPreKeyPublic, PqSignedPreKeySignature, ct);
         }
         // 2. Populate IActiveIdentitySet before hosted services start so the drain
         // scheduler's first reconciliation sees this persona; bridge IsListening so a
@@ -480,6 +491,9 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             SignedPreKeyPublic,
             SignedPreKeySignature,
             SignedPreKeyId.First,
+            PqSignedPreKeyId,
+            PqSignedPreKeyPublic,
+            PqSignedPreKeySignature,
             OneTimePreKey: null,
             OneTimePreKeyId: 0);
     }
@@ -789,6 +803,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         _isListening.Dispose();
         _identityPrivateKey.Dispose();
         _signedPreKeyPrivate.Dispose();
+        _pqSignedPreKeyPrivate.Dispose();
         ProfileKey.Dispose();
         MailboxDeliveryToken.Dispose();
         MailboxDrainToken.Dispose();

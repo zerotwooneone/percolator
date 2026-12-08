@@ -225,7 +225,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, relayIdentityId, ct).ConfigureAwait(false);
         if (tokensResult.IsSuccess)
         {
-            await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, endpoint, tokensResult.Value!, 0u, ct).ConfigureAwait(false);
+            await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, endpoint, tokensResult.Value!, 0u, 0u, ct).ConfigureAwait(false);
         }
 
         return DomainResult.Success();
@@ -942,12 +942,18 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var spkHex = currentSpk != null ? Convert.ToHexString(currentSpk.PublicKey.Span) : Convert.ToHexString(_personaHost.SignedPreKeyPublic.Span);
         var spkId = currentSpk != null ? (int)currentSpk.KeyId.Value : 1;
 
+        var pqOpkCount = await preKeyStore.CountAvailablePqOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
+        var currentPqSpk = await preKeyStore.GetPqSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, cancellationToken: ct).ConfigureAwait(false);
+        var pqSpkId = currentPqSpk != null ? (int)currentPqSpk.KeyId.Value : 0;
+
         return new PersonaCryptoStateReadModel(
             Convert.ToHexString(_personaHost.IdentityPublicKey.Span),
             spkHex,
             spkId,
             opkCount,
-            1);
+            1,
+            pqOpkCount,
+            pqSpkId);
     }
 
     public async Task<DomainResult> RotateSignedPreKeyAsync(CancellationToken ct = default)
@@ -971,7 +977,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, reg.Id, ct).ConfigureAwait(false);
             if (tokensResult.IsSuccess)
             {
-                await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, reg.Endpoint, tokensResult.Value!, 0u, ct).ConfigureAwait(false);
+                await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, reg.Endpoint, tokensResult.Value!, 0u, 0u, ct).ConfigureAwait(false);
             }
         }
 
@@ -994,7 +1000,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                 var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, reg.Id, ct).ConfigureAwait(false);
                 if (tokensResult.IsSuccess)
                 {
-                    await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, reg.Endpoint, tokensResult.Value!, 25u, ct).ConfigureAwait(false);
+                    await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, reg.Endpoint, tokensResult.Value!, 25u, 25u, ct).ConfigureAwait(false);
                 }
             }
         }
@@ -1010,6 +1016,16 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                 keys.Add(new OneTimePreKeyMaterial(startId + i, opkPriv, opkPub));
             }
             await preKeyStore.StoreOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, keys, ct).ConfigureAwait(false);
+
+            var pqStartId = (await preKeyStore.GetNextPqPreKeyIdAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false)).Value;
+            var pqKeys = new List<PqPreKeyMaterial>(25);
+            for (uint i = 0; i < 25; i++)
+            {
+                var (pqPriv, pqPub) = crypto.GeneratePqPreKeyPair();
+                var pqSig = crypto.SignEd25519(_personaHost.IdentityPrivateKey.Span, pqPub.Span);
+                pqKeys.Add(new PqPreKeyMaterial(new PqPreKeyId(pqStartId + i), pqPriv, pqPub, DeviceLinkProof.FromSpan(pqSig)));
+            }
+            await preKeyStore.StorePqOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, pqKeys, ct).ConfigureAwait(false);
         }
 
         _events.OnNext(new PersonaCryptoStateChangedEvent(PublicIdentityId, DateTimeOffset.UtcNow));

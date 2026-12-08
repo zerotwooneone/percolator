@@ -369,7 +369,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
         }
 
         var tokens = (await relayDir.GetMailboxTokensAsync(IdentityId, relay.RelayIdentityId).ConfigureAwait(false)).Value!;
-        await provisioner.PublishPreKeyBundleAsync(IdentityId, DeviceId.Primary, relay.Endpoint, tokens, 0).ConfigureAwait(false);
+        await provisioner.PublishPreKeyBundleAsync(IdentityId, DeviceId.Primary, relay.Endpoint, tokens, 0, 0).ConfigureAwait(false);
     }
 
     public async Task ApproveContactAsync(PublicIdentityId peerId)
