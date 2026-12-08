@@ -3,28 +3,9 @@
 **Prerequisite**: Start from a 100% green solution (`dotnet test source/Percolator.sln --no-restore` exits `0`).  
 **Architectural Direction**: **Option A (Signal-like Account-ACI)** — `(PublicIdentityId, DeviceId)` on authenticated relay RPCs, Sealed Sender `Version1` + relay-signed `SenderCertificate`, Sealed Multi-Recipient Group Messages (`SendMultiRecipientMessage` authorized by real `libsignal` **`GroupSendEndorsement` / `GroupSendFullToken`** via `Signal.Interop`), authenticated upload/tracker/pipe tenancy tokens, channel-level disappearing timers, self-healing decryption-error receipts, and multi-device `MismatchedDevices` reconciliation.
 
-```mermaid
-flowchart TD
-    Q0["PROTO-000: QMS RiskRegister Update"]
-    D1["PROTO-DOM-01: Domain ACI/DeviceId Mailboxes & PreKeys"]
-    D2["PROTO-DOM-02: Domain VOs (MismatchedDevices, SenderCert, GSE, Tokens, Receipts, Timers)"]
-    D3["PROTO-DOM-03A: Domain Gate"]
-    A1["PROTO-APP-01: Application Multi-Device, Anonymous PreKey, Lifecycle, Flags"]
-    A2["PROTO-APP-02: Application SenderCert, Sealed MRM (GSE), DecryptionErrorReceipt"]
-    A3["PROTO-APP-03: Application Upload Tenancy & TrustedEndpointValidator"]
-    A4["PROTO-APP-04A: Application Gate"]
-    C1["PROTO-CHAT-01: Apps.Chat Drop Redundant Sender IDs, Channel Timers, URL Guard"]
-    F1["PROTO-FT-01: Apps.FileTransfer TTL Creds, Cert-to-Peer Binding, PEX/SSRF/RelayOnly"]
-    AP2["PROTO-APPS-02A: Apps.* Gate"]
-    I1["PROTO-INFRA-01: Infrastructure Framing, GSE, Protos, Endpoints, Clients & SQLite"]
-    I2["PROTO-INFRA-02A: Infrastructure Gate"]
-    T1["PROTO-INT-01: ApplicationIntegrationTests Harness & Security Tests"]
-    T2["PROTO-INT-02A: Integration Tests Gate"]
-    S1["PROTO-SIM-01: Simulator Hosts, Facades & Scenarios"]
-    S2["PROTO-SIM-02A: Simulator Real-Network & Hygiene Gate"]
-    DK["PROTO-DESK-01: Desktop Verification (Likely No-Op) & Full-Solution Gate"]
+> [!NOTE] Signal XEd25519 Key Convention (Not a Bug!)
+> In `Signal.Interop` (`libsignal_core::curve`), `Ed25519Sign` and `Ed25519Verify` implement **Signal's XEd25519 (XEdDSA)** directly over **Curve25519 (X25519)** identity keys (`PrivateKey::calculate_signature` / `PublicKey::verify_signature`). Using the **same 32-byte Curve25519 identity keypair** for both `X25519CalculateAgreement` and `Ed25519Sign`/`Ed25519Verify` is **intentional, authentic Signal Protocol behavior** — do **not** split identity keys into separate X25519 and Ed25519 keypairs or report this as a cryptographic mismatch.
 
-    Q0 --> D1 --> D2 --> D3 --> A1 --> A2 --> A3 --> A4 --> C1 --> F1 --> AP2 --> I1 --> I2 --> T1 --> T2 --> S1 --> S2 --> DK
 ```
 
 ---
@@ -287,7 +268,8 @@ flowchart TD
   ```
   Update EF Core entities and `PercolatorDbContext.OnModelCreating` cleanly using `IDbContextFactory<PercolatorDbContext>` (adhering to `repository.spec.md`) — **zero EF migrations**. `BlindedRoutingToken` is retired on `AuthenticatedRelayService`/`UnauthenticatedDeliveryService` (replaced by `owner_identity_id` + `device_id`); `BlindedProfileLocator` is kept unchanged.
 - **Stateless Token Signing Formats (No Extra DB Tables)**:
-  - `SenderCertificateProto` (24h TTL): Relay signs `"Percolator.SenderCertificate" || sender_identity_id(16) || sender_device_id(be32) || sender_identity_key(32) || expires_at_unix_seconds(be64)` with relay Ed25519 key.
+  - *(Note: `SignalCrypto.Ed25519Sign`/`Ed25519Verify` is Signal's **XEd25519** over Curve25519 keys — using the relay's existing Curve25519 identity keypair for signing is intentional and correct.)*
+  - `SenderCertificateProto` (24h TTL): Relay signs `"Percolator.SenderCertificate" || sender_identity_id(16) || sender_device_id(be32) || sender_identity_key(32) || expires_at_unix_seconds(be64)` with relay identity key.
   - `UploadFormToken` (15m TTL): Relay signs `"Percolator.UploadForm" || token_id(16) || max_bytes(be64) || expires_at_unix_seconds(be64)` with relay Ed25519 key; reject invalid/expired/oversize with `UPLOAD_TOKEN_INVALID`.
   - `RelayTransferCredential` (15m TTL): Relay signs `"Percolator.TransferCredential" || token_id(16) || expires_at_unix_seconds(be64)` with relay Ed25519 key; reject invalid/expired with `TRANSFER_CREDENTIAL_INVALID`.
 - **Concrete Changes**:
