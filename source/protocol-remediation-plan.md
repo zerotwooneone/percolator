@@ -61,35 +61,59 @@ flowchart TD
 
 ---
 
-## Layer 1: `Percolator.Domain`, `Percolator.PluginSdk` & `Percolator.Domain.Tests`
+## Layer 1: `Percolator.Domain`, `Percolator.PluginSdk` *(from `PROTO-DOM-02` onward)* & `Percolator.Domain.Tests`
 
 ### Ticket `PROTO-DOM-01` — Account-ACI `(PublicIdentityId, DeviceId)` Mailboxes, 16-Byte Signal UAK & Pre-Keys
 
 - **Dependencies**: `PROTO-000` *(completed)*.
-- **Allowed Projects to Modify**: `Percolator.Domain`, `Percolator.Domain.Tests` **ONLY**. Do **not** edit `PluginSdk`, `Application`, `Apps.*`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*` (downstream compile breakage is expected).
+- **Allowed Projects to Modify**: `Percolator.Domain`, `Percolator.Domain.Tests` **ONLY**. Do **not** edit `PluginSdk`, `Application`, `Apps.*`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*` (downstream compile breakage — including `PeerMailboxRoutingCapability` in `PluginSdk` — is expected and fixed in `PROTO-DOM-02`).
 - **Must Compile & Pass Testing**: `Percolator.Domain` and `Percolator.Domain.Tests` **ONLY** (`dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore`).
-- **Zero Primitive Obsession**: Zero naked `byte[]` or `Guid` on Domain ports/records.
+- **Zero Primitive Obsession & Constant-Time Equality**: Zero naked `byte[]`, `Guid`, or `string` IDs on Domain ports/records. `[ByteArray]` source-generated types already emit `CryptographicOperations.FixedTimeEquals` in `Equals` — use `Equals` directly for `DeliveryToken` and `DrainToken` (do not hand-roll equality loops).
 - **Concrete Changes**:
-  1. Add `public readonly record struct RelayDeviceAccountId(PublicIdentityId OwnerIdentityId, DeviceId DeviceId)`, `public readonly record struct RegistrationId(uint Value)` (`1..16383`), and `DrainToken` (`[ByteArray(length: 32)]`, random per-device bearer credential) in `Percolator.Domain/Delivery/ValueObjects/` & `Percolator.Domain/Identities/ValueObjects/`.
-  2. Update `DeliveryToken` to Signal's exact **16-byte** Unidentified Access Key (`[ByteArray(length: 16)]`), derived solely from `ProfileKey` via `AES-256-GCM(key = profileKey32, nonce = 0^12, plaintext = 0^16)[0..16]` (using `System.Security.Cryptography.AesGcm` — zero bespoke HKDF). Remove `DeliveryToken.GenerateRandom()` (replaced by `DrainToken.GenerateRandom()`).
-  3. Update `HostedPreKeyRecordId`, `RelayHostedPreKeyBundle` (add `RegistrationId`), `PreKeyBundle` (add `RegistrationId`), `PreKeyBundleState`, and `IRelayPreKeyRepository` to key hosted pre-keys by `RelayDeviceAccountId`.
-  4. Update `RelayMailboxQueue` to key mailbox queues by `RelayDeviceAccountId`, storing per-device `DrainToken` + `RegistrationId` and account-wide 16-byte `DeliveryToken` (UAK).
-  5. Migrate all remaining `BlindedRoutingToken`-keyed Domain models/ports to `PublicIdentityId` / `RelayDeviceAccountId` (delete `BlindedRoutingToken.cs`; keep `BlindedProfileLocator` unchanged):
-     - `MailboxTokenTriad` (`OwnerIdentityId`, `DeviceId`, `DeliveryToken`, `DrainToken`), `RelayMailboxBinding`, `RelayRegistration`, `RelayDirectoryEntry` (add `IdentityKey? RelaySigningPublicKey` for pinning), `PendingMailboxRegistration`, `IRelayDirectory`, `IAuthenticatedMemberRateLimiter`, `ILocalRelayAssociationRepository`, `IPendingMailboxRegistrationRepository`, `IRelayMailboxCapabilityStore`.
-  6. Update `Percolator.Domain.Tests` (including Signal 16-byte UAK derivation test).
+  1. **New Value Objects (Exact File Placement & Validation)**:
+     - `Percolator.Domain/Delivery/ValueObjects/RelayDeviceAccountId.cs`: `public readonly record struct RelayDeviceAccountId(PublicIdentityId OwnerIdentityId, DeviceId DeviceId)`.
+     - `Percolator.Domain/Identities/ValueObjects/RegistrationId.cs`: `public readonly record struct RegistrationId(uint Value)` matching `DeviceId.cs` (`public bool IsValid => Value is >= 1 and <= 16383;` + `public static RegistrationId GenerateRandom()` returning a CSPRNG value in `1..16383`).
+     - `Percolator.Domain/Delivery/ValueObjects/DrainToken.cs`: `[ByteArray(length: 32)]`, implementing `ISensitiveSecret` and `IDisposable` with `CryptographicOperations.ZeroMemory` (same zeroization pattern as `DeliveryToken`), plus `public static DrainToken GenerateRandom()`.
+     - `Percolator.Domain/Delivery/ValueObjects/MismatchedDeviceSet.cs`: `public sealed record MismatchedDeviceSet(PublicIdentityId TargetIdentityId, IReadOnlyList<DeviceId> MissingDevices, IReadOnlyList<DeviceId> ExtraDevices, IReadOnlyList<DeviceId> StaleDevices)` (placed here in `PROTO-DOM-01` so `RelayMailboxQueue` has its final atomic multi-device enqueue API in one pass).
+  2. **Signal-Exact 16-Byte `DeliveryToken` (UAK) & Embedded KATs**:
+     - Narrow `DeliveryToken` to `[ByteArray(length: 16)]` (keeping `ISensitiveSecret` + `IDisposable` zeroization) and remove `DeliveryToken.GenerateRandom()` (replaced by `DrainToken.GenerateRandom()`).
+     - `DeliveryToken.DeriveFromProfileKey(ProfileKey profileKey)` computes Signal's exact UAK via `using var aesGcm = new AesGcm(profileKey.Span, 16); aesGcm.Encrypt(nonce: stackalloc byte[12], plaintext: stackalloc byte[16], ciphertext: outUak16, tag: stackalloc byte[16]);` — **`outUak16` IS the 16-byte UAK** (discard `tag`; zero slicing).
+     - **Known-Answer Vectors (from `libsignal` `profile_key.rs` — must be asserted in unit tests)**:
+       - `b95042a2c2d9e5b3bb09300ee408a172facd96e91b504e043a5a023dc4cff359` → `24fb96d4a5e333e9d4451205b9e2faed`
+       - `26197b17e5a2c36d8c9518c35358f123c476000db6da7565c0d41f6674462c4d` → `e895c30cf780757d22f7a179708b14a1`
+  3. **Pre-Key Aggregates & Deletions**:
+     - **Delete** `HostedPreKeyRecordId` (key `RelayHostedPreKeyBundle` and `IRelayPreKeyRepository` directly by `RelayDeviceAccountId`) and **delete** dead-weight `PreKeyBundleState`.
+     - Add `RegistrationId` to `RelayHostedPreKeyBundle` and `PreKeyBundle`.
+     - **Rewrite stale XML doc comments** on `RelayHostedPreKeyBundle` and `IRelayPreKeyRepository` that previously claimed *"the relay never keys bundles by identity"* (now intentionally keyed by `RelayDeviceAccountId` per `HAZ-EXCHANGE-IDENTITY-LINKABILITY`).
+  4. **`RelayMailboxQueue` & `MailboxEnvelope` (Account-Wide UAK, Per-Device Drain, Atomic Mismatch)**:
+     - Replace `MailboxEnvelope.RecipientToken` with `RelayDeviceAccountId Recipient`.
+     - Key `RelayMailboxQueue` by `RelayDeviceAccountId`, storing per-device `(DrainToken, RegistrationId)` and account-wide 16-byte `DeliveryToken` (UAK):
+       - `RegisterRecipient(RelayDeviceAccountId account, DeliveryToken uak, DrainToken drainToken, RegistrationId registrationId)`: if another device of `account.OwnerIdentityId` is already registered, **overwrite/update** the account-wide UAK so profile-key rotation propagates cleanly across devices.
+       - Atomic multi-device enqueue: validates account-wide UAK and compares sender-supplied `(DeviceId, RegistrationId)` map against all registered devices of `targetIdentityId`, returning `MismatchedDeviceSet` (`Missing` / `Extra` / `Stale`) with zero partial writes on any mismatch.
+       - **Delete** legacy unauthenticated `DrainForToken` and the `auth.DrainToken ?? auth.DeliveryToken` fallback in `TryDrainForToken` (hard-break policy: UAK can NEVER drain).
+  5. **Remaining `BlindedRoutingToken` Migrations & Deletions** (delete `BlindedRoutingToken.cs`; keep `BlindedProfileLocator` unchanged):
+     - **`PeerInvitation`**: **Delete** `RoutingToken` property and `INVALID_ROUTING_TOKEN` validation (invitee fetches pre-key bundle by `PublicIdentityId` from `RelayEndpoint`).
+     - **`RelayMailboxBinding`**: `(PublicIdentityId OwnerIdentityId, DeviceId DeviceId, DrainToken DrainToken, RegistrationId RegistrationId, DateTimeOffset LinkedAtUtc, DrainToken? PreviousDrainToken = null, DateTimeOffset? MailboxProvisionedUtc = null, RelayBindingStatus Status = RelayBindingStatus.Active)` (keep `PreviousDrainToken` rotation overlap).
+     - **`RelayRegistration`**: `LinkIdentity(PublicIdentityId, DeviceId, ...)` generates both `DrainToken.GenerateRandom()` and `RegistrationId.GenerateRandom()` internally; `RotateDrainToken` and `SetBindingStatus` take `(PublicIdentityId, DeviceId, ...)`.
+     - **`MailboxTokenTriad`**: `(PublicIdentityId OwnerIdentityId, DeviceId DeviceId, DeliveryToken DeliveryToken, DrainToken DrainToken)`.
+     - **`RelayDirectoryEntry`**: add `IdentityKey? RelaySigningPublicKey` for pinned relay-key verification.
+     - **Account-level keys (`PublicIdentityId`)**: `PendingMailboxRegistration` (account-level moderation), `IAuthenticatedMemberRateLimiter.TryConsumeAsync` (account-level rate-limit buckets), and `ILocalRelayAssociationRepository` keyed by `(PublicIdentityId applicantIdentityId, PublicIdentityId relayIdentityId)` (eliminating naked `string relayId`).
+     - Update `IRelayDirectory` and `IRelayMailboxCapabilityStore`.
+  6. **Unit Tests (`Percolator.Domain.Tests`)**:
+     - Add UAK KAT test (both `libsignal` vectors above), `RegistrationId` boundary tests (`0`/`16384` invalid; `1`/`16383` valid), drain-auth separation test (16-byte UAK rejected on drain; per-device `DrainToken` succeeds), and multi-device isolation test (two devices share account-wide UAK for atomic enqueue, drain independently, and return `MismatchedDeviceSet` when one device is omitted or stale).
+     - Update all affected existing test files: `RelayMailboxQueueTests`, `RelayRegistrationTests`, `RelayRegistrationBindingToggleTests`, `RelayHostedPreKeyBundleTests`, `PeerInvitationTests`, `ProfileDerivationTests`, and delete/merge `KeyRotationTests` into `RelayHostedPreKeyBundleTests`.
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0` with `0` failures.
 
 ---
 
-### Ticket `PROTO-DOM-02` — Multi-Device, `GroupSendEndorsement`, Credential, Receipt & Disappearing-Timer Models
+### Ticket `PROTO-DOM-02` — Multi-Device, `GroupSendEndorsement`, Credential, Receipt, Timer & `PluginSdk` Models
 
 - **Dependencies**: `PROTO-DOM-01`.
 - **Allowed Projects to Modify**: `Percolator.Domain`, `Percolator.PluginSdk`, `Percolator.Domain.Tests` **ONLY**. Do **not** edit `Application`, `Apps.*`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*`.
 - **Must Compile & Pass Testing**: `Percolator.Domain`, `Percolator.PluginSdk`, and `Percolator.Domain.Tests` **ONLY**.
 - **Concrete Changes**:
   1. **New Value Objects (`Percolator.Domain/Delivery/ValueObjects/` & `Percolator.Domain/Security/ValueObjects/`)**:
-     - `MismatchedDeviceSet(PublicIdentityId TargetIdentityId, IReadOnlyList<DeviceId> MissingDevices, IReadOnlyList<DeviceId> ExtraDevices, IReadOnlyList<DeviceId> StaleDevices)` (where `Missing` = registered on relay but omitted by sender, `Extra` = sent by sender but not on relay, `Stale` = `RegistrationId` mismatch; relay returns **atomic failure** `MismatchedDevices` so sender reconciles and retries without partial duplicates).
      - `DeliveryFlags(bool Ephemeral = false, bool Urgent = true)` with static presets `Standard`, `Background`, `Ephemeral`.
      - `SenderCertificateBytes`, `ServerCertificateBytes`, `GroupSendEndorsementsResponseBytes`, `GroupSendEndorsementBytes`, `GroupSendFullTokenBytes`, `UploadFormToken` (`[ByteArray]` VOs), and `RelayTransferCredential(string Token, DateTimeOffset ExpiresAtUtc)`.
      - `DecryptionErrorReceipt(PublicIdentityId OriginalSenderId, DeviceId OriginalSenderDeviceId, ulong OriginalTimestampUnixMs, byte ContentHint)`.
@@ -118,7 +142,7 @@ flowchart TD
        - `BlockedSsrf`: non-`https`/`percolator` scheme, `localhost`/`127.0.0.0/8`/`::1`, link-local `169.254.0.0/16`/`fe80::/10`, and RFC1918 private IPs unless `allowPrivateLanInDev == true`.
        - `AllowedTrusted`: matches `channelRelayEndpoint` or any `linkedRelays` entry.
        - `RequiresUserConsent`: valid public URI not in `linkedRelays`.
-     - Update `IProfileDeliveryClient.UploadProfileAsync` (`Percolator.PluginSdk/Profiles/IProfilePorts.cs`) to require `UploadFormToken`.
+     - Update `IProfileDeliveryClient.UploadProfileAsync` (`Percolator.PluginSdk/Profiles/IProfilePorts.cs`) to require `UploadFormToken`, and migrate `PeerMailboxRoutingCapability` (`Percolator.PluginSdk/Profiles/IProfilePorts.cs`) from `BlindedRoutingToken` to `PublicIdentityId OwnerIdentityId` + 16-byte `DeliveryToken` UAK.
   5. **Unit Tests**: Focused tests in `Percolator.Domain.Tests` for channel timer bounds, `MismatchedDeviceSet`, and `TrustedEndpointValidator`.
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0` with `0` failures.
