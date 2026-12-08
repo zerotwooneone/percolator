@@ -157,8 +157,10 @@ flowchart TD
 - **Allowed Projects to Modify**: `Percolator.Domain*`, `Percolator.PluginSdk` **ONLY** (bug fixes only).
 - **Must Compile & Pass Testing**: `Percolator.Domain`, `Percolator.PluginSdk`, and `Percolator.Domain.Tests` **ONLY**.
 - **Self-Audit Checklist**:
-  1. `git grep -n "BlindedRoutingToken" -- source/Percolator.Domain/` returns **0 matches**.
-  2. `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
+  1. `git grep -n "BlindedRoutingToken\|HostedPreKeyRecordId\|PreKeyBundleState\|DrainForToken(" -- source/Percolator.Domain/ source/Percolator.PluginSdk/` returns **0 matches**.
+  2. `git grep -n "DateTime\.UtcNow\|DateTimeOffset\.UtcNow" -- source/Percolator.Domain/` returns **0 matches** (`INV-TIME-INVERSION`).
+  3. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
+  4. `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
 
 ---
 
@@ -238,7 +240,10 @@ flowchart TD
 - **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.PluginSdk`, and `Percolator.Application*`.
 - **Self-Audit Checklist**:
   1. `git grep -n "DeviceId\.Primary" -- source/Percolator.Application/` matches ONLY `PrimaryLocalDeviceContext.cs` (and XML docs).
-  2. `Percolator.Domain.Tests` and `Percolator.Application.Tests` exit `0` with `0` failures.
+  2. `git grep -n "IHandshakeService\|BlindedRoutingToken" -- source/Percolator.Application/` returns **0 matches**.
+  3. `git grep -n "DateTime\.UtcNow\|DateTimeOffset\.UtcNow" -- source/Percolator.Application.Tests/` returns **0 matches** (deterministic `FakeDateTimeProvider` per `unit-testing.md`).
+  4. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
+  5. `Percolator.Domain.Tests` and `Percolator.Application.Tests` exit `0` with `0` failures.
 
 ---
 
@@ -286,7 +291,9 @@ flowchart TD
 - **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.PluginSdk`, `Percolator.Application*`, `Percolator.Apps.Chat*`, `Percolator.Apps.FileTransfer*`.
 - **Self-Audit Checklist**:
   1. `git grep -n "DeviceId\.Primary" -- source/Percolator.Apps.Chat/` returns **0 matches**.
-  2. All 4 test projects exit `0` with `0` failures.
+  2. `git grep -n "ExpireAfterSeconds\|BlindedRoutingToken\|IHandshakeService" -- source/Percolator.Apps.Chat/ source/Percolator.Apps.FileTransfer/` returns **0 matches**.
+  3. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
+  4. All 4 test projects exit `0` with `0` failures.
 
 ---
 
@@ -330,9 +337,11 @@ flowchart TD
 - **Allowed Projects to Modify**: `Percolator.Infrastructure*`, `Percolator.Domain.IntegrationTests` **ONLY** (bug fixes only).
 - **Must Compile & Pass Testing**: All Domain, PluginSdk, Application, Apps.*, Infrastructure, and Domain.IntegrationTests projects.
 - **Self-Audit Checklist**:
-  1. `git grep -n "VersionGroupBroadcast\|EncodeGroupBroadcast\|SubscribeGroupStream\|DispatchGroupMessageRequest" -- source/Percolator.Infrastructure/` returns **0 matches**.
+  1. `git grep -n "SealedWireFraming\|VersionGroupBroadcast\|EncodeGroupBroadcast\|SubscribeGroupStream\|DispatchGroupMessageRequest\|BlindedRoutingToken" -- source/Percolator.Infrastructure/` returns **0 matches**.
   2. `git grep -n "private readonly PercolatorDbContext" -- source/Percolator.Infrastructure/Persistence/Repositories/` returns **0 matches**.
-  3. All 6 test projects from `PROTO-INFRA-01` exit `0` with `0` failures.
+  3. Zero new EF migrations: `git log -n 3 --name-only -- source/Percolator.Infrastructure/Migrations/` returns **0 files** for `PROTO-INFRA-01`.
+  4. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
+  5. All 6 test projects from `PROTO-INFRA-01` exit `0` with `0` failures.
 
 ---
 
@@ -364,7 +373,9 @@ flowchart TD
 - **Allowed Projects to Modify**: `Percolator.ApplicationIntegrationTests` **ONLY** (bug fixes only).
 - **Must Compile & Pass Testing**: All Domain through ApplicationIntegrationTests projects.
 - **Self-Audit Checklist**:
-  1. `dotnet test source/Percolator.ApplicationIntegrationTests/Percolator.ApplicationIntegrationTests.csproj --no-restore --verbosity minimal` exits `0` with `0` failures.
+  1. `git grep -n "DeferredAppRouter\|BlindedRoutingToken\|\[Ignore(" -- source/Percolator.ApplicationIntegrationTests/` returns **0 matches**.
+  2. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
+  3. `dotnet test source/Percolator.ApplicationIntegrationTests/Percolator.ApplicationIntegrationTests.csproj --no-restore --verbosity minimal` exits `0` with `0` failures.
 
 ---
 
@@ -400,6 +411,7 @@ flowchart TD
      dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj --framework net10.0-windows10.0.19041.0 -- --replay source/Percolator.Simulator/Scenarios/08-swarm-file-transfer.json
      ```
   2. Zero-peeking greps (`WorldState`, `_worldState`, `CreateScope(` in `Scenarios/`/`*Inspector/`, `// Passed`, `DeterministicForDirect`, `DeferredAppRouter`) all return **0 matches**.
+  3. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
 
 ---
 
@@ -412,5 +424,6 @@ flowchart TD
 - **Must Compile & Pass Testing**: **Entire solution** (`source/Percolator.sln`) + QMS compliance script.
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.sln --no-restore --verbosity minimal` exits `0` with `0` failed tests across all projects.
-  - [ ] `source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1` passes cleanly.
-  - [ ] `git status` confirms zero 0-byte, `.new`, `.bak`, or stray files.
+  - [ ] Repo-wide sweep: `git grep -n "BlindedRoutingToken\|IHandshakeService\|VersionGroupBroadcast\|SubscribeGroupStream" -- source/ -- ':!source/*.md'` returns **0 matches**.
+  - [ ] QMS Design sync: deployable `Design.md` files (`Domain`, `Application`, `Apps.Chat`, `Infrastructure`) match final `PROTO-*` changes, and `source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1` passes cleanly.
+  - [ ] `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
