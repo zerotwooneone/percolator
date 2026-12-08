@@ -1,12 +1,13 @@
 using System.ComponentModel;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Domain.Delivery.Model;
 
 /// <summary>
-/// Aggregate representing a relay known to this vault, along with the local identities
+/// Aggregate representing a relay known to this vault, along with the local identity devices
 /// linked to mailboxes hosted on it. Id is the relay's PublicIdentityId.
 /// </summary>
 public sealed class RelayRegistration : AggregateRoot<PublicIdentityId>
@@ -79,14 +80,16 @@ public sealed class RelayRegistration : AggregateRoot<PublicIdentityId>
     }
 
     /// <summary>
-    /// Links a local identity to a mailbox on this relay. Idempotent: re-linking an already
-    /// linked identity returns the existing binding, preserving its CSPRNG tokens.
+    /// Links a local identity device to a mailbox on this relay, generating a fresh random
+    /// per-device drain token and 14-bit registration ID. Idempotent: re-linking an already
+    /// linked account-device returns the existing binding, preserving its CSPRNG credentials.
     /// </summary>
     public DomainResult<RelayMailboxBinding> LinkIdentity(
         PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
         IDateTimeProvider timeProvider,
-        BlindedRoutingToken? routingToken = null,
-        DeliveryToken? drainToken = null)
+        DrainToken? drainToken = null,
+        RegistrationId? registrationId = null)
     {
         if (!ownerIdentityId.IsValid)
         {
@@ -94,7 +97,13 @@ public sealed class RelayRegistration : AggregateRoot<PublicIdentityId>
                 new DomainError("INVALID_OWNER_ID", "Owner identity ID must be valid."));
         }
 
-        var existing = _bindings.FirstOrDefault(b => b.OwnerIdentityId == ownerIdentityId);
+        if (!deviceId.IsValid)
+        {
+            return DomainResult<RelayMailboxBinding>.Failure(
+                new DomainError("INVALID_DEVICE_ID", "Device ID must be valid."));
+        }
+
+        var existing = _bindings.FirstOrDefault(b => b.OwnerIdentityId == ownerIdentityId && b.DeviceId == deviceId);
         if (existing is not null)
         {
             return DomainResult<RelayMailboxBinding>.Success(existing);
@@ -102,8 +111,9 @@ public sealed class RelayRegistration : AggregateRoot<PublicIdentityId>
 
         var binding = new RelayMailboxBinding(
             ownerIdentityId,
-            routingToken ?? BlindedRoutingToken.New(),
-            drainToken ?? DeliveryToken.GenerateRandom(),
+            deviceId,
+            drainToken ?? DrainToken.GenerateRandom(),
+            registrationId ?? RegistrationId.GenerateRandom(),
             timeProvider.UtcNow);
 
         _bindings.Add(binding);
@@ -111,24 +121,24 @@ public sealed class RelayRegistration : AggregateRoot<PublicIdentityId>
     }
 
     /// <summary>
-    /// Removes the identity's mailbox binding. No-op if the identity is not linked.
+    /// Removes the identity device's mailbox binding. No-op if the device is not linked.
     /// </summary>
-    public DomainResult UnlinkIdentity(PublicIdentityId ownerIdentityId)
+    public DomainResult UnlinkIdentity(PublicIdentityId ownerIdentityId, DeviceId deviceId)
     {
-        _bindings.RemoveAll(b => b.OwnerIdentityId == ownerIdentityId);
+        _bindings.RemoveAll(b => b.OwnerIdentityId == ownerIdentityId && b.DeviceId == deviceId);
         return DomainResult.Success();
     }
 
     /// <summary>
-    /// Updates the operational status (Enabled/Disabled) of an identity's mailbox binding.
+    /// Updates the operational status (Active/Inactive) of an identity device's mailbox binding.
     /// </summary>
-    public DomainResult SetBindingStatus(PublicIdentityId ownerIdentityId, RelayLinkStatus status)
+    public DomainResult SetBindingStatus(PublicIdentityId ownerIdentityId, DeviceId deviceId, RelayBindingStatus status)
     {
-        var index = _bindings.FindIndex(b => b.OwnerIdentityId == ownerIdentityId);
+        var index = _bindings.FindIndex(b => b.OwnerIdentityId == ownerIdentityId && b.DeviceId == deviceId);
         if (index < 0)
         {
             return DomainResult.Failure(
-                new DomainError("MAILBOX_BINDING_NOT_FOUND", "Identity is not linked to this relay."));
+                new DomainError("MAILBOX_BINDING_NOT_FOUND", "Identity device is not linked to this relay."));
         }
 
         _bindings[index] = _bindings[index] with { Status = status };
@@ -137,22 +147,22 @@ public sealed class RelayRegistration : AggregateRoot<PublicIdentityId>
 
 
     /// <summary>
-    /// Generates a fresh drain token for the linked identity's mailbox, retaining the
+    /// Generates a fresh drain token for the linked device mailbox, retaining the
     /// prior token in PreviousDrainToken for RegisterMailboxRequest.existing_drain_token.
     /// </summary>
-    public DomainResult<RelayMailboxBinding> RotateDrainToken(PublicIdentityId ownerIdentityId)
+    public DomainResult<RelayMailboxBinding> RotateDrainToken(PublicIdentityId ownerIdentityId, DeviceId deviceId)
     {
-        var index = _bindings.FindIndex(b => b.OwnerIdentityId == ownerIdentityId);
+        var index = _bindings.FindIndex(b => b.OwnerIdentityId == ownerIdentityId && b.DeviceId == deviceId);
         if (index < 0)
         {
             return DomainResult<RelayMailboxBinding>.Failure(
-                new DomainError("MAILBOX_BINDING_NOT_FOUND", "Identity is not linked to this relay."));
+                new DomainError("MAILBOX_BINDING_NOT_FOUND", "Identity device is not linked to this relay."));
         }
 
         var existing = _bindings[index];
         var rotated = existing with
         {
-            DrainToken = DeliveryToken.GenerateRandom(),
+            DrainToken = DrainToken.GenerateRandom(),
             PreviousDrainToken = existing.DrainToken
         };
 
@@ -161,17 +171,17 @@ public sealed class RelayRegistration : AggregateRoot<PublicIdentityId>
     }
 
     /// <summary>
-    /// Stamps the linked identity's binding as relay-side provisioned. Callers compare
+    /// Stamps the linked device binding as relay-side provisioned. Callers compare
     /// <see cref="RelayMailboxBinding.MailboxProvisionedUtc"/> against their freshness
     /// window to keep provisioning idempotent across reconnects.
     /// </summary>
-    public DomainResult MarkMailboxProvisioned(PublicIdentityId ownerIdentityId, IDateTimeProvider timeProvider)
+    public DomainResult MarkMailboxProvisioned(PublicIdentityId ownerIdentityId, DeviceId deviceId, IDateTimeProvider timeProvider)
     {
-        var index = _bindings.FindIndex(b => b.OwnerIdentityId == ownerIdentityId);
+        var index = _bindings.FindIndex(b => b.OwnerIdentityId == ownerIdentityId && b.DeviceId == deviceId);
         if (index < 0)
         {
             return DomainResult.Failure(
-                new DomainError("MAILBOX_BINDING_NOT_FOUND", "Identity is not linked to this relay."));
+                new DomainError("MAILBOX_BINDING_NOT_FOUND", "Identity device is not linked to this relay."));
         }
 
         _bindings[index] = _bindings[index] with { MailboxProvisionedUtc = timeProvider.UtcNow };

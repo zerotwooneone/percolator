@@ -53,12 +53,12 @@ public class GuidIdTests
     [Test]
     public void FromBytes_And_TryWriteBytes_RoundtripSuccessfully()
     {
-        var original = BlindedRoutingToken.New();
+        var original = QueueId.New();
         Span<byte> buffer = stackalloc byte[16];
 
         original.TryWriteBytes(buffer).Should().BeTrue();
 
-        var restored = BlindedRoutingToken.FromBytes(buffer);
+        var restored = QueueId.FromBytes(buffer);
         restored.Should().Be(original);
         restored.Value.Should().Be(original.Value);
     }
@@ -79,13 +79,13 @@ public class GuidIdTests
     [Test]
     public void Parse_And_ToString_RoundtripsSuccessfully()
     {
-        var token = BlindedRoutingToken.New();
+        var token = QueueId.New();
         var str = token.ToString();
 
-        var parsed = BlindedRoutingToken.Parse(str, null);
+        var parsed = QueueId.Parse(str, null);
         parsed.Should().Be(token);
 
-        BlindedRoutingToken.TryParse(str, null, out var tryParsed).Should().BeTrue();
+        QueueId.TryParse(str, null, out var tryParsed).Should().BeTrue();
         tryParsed.Should().Be(token);
     }
 }

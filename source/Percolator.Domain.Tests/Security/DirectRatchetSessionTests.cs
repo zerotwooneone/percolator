@@ -262,7 +262,7 @@ public class DirectRatchetSessionTests
         var bobIdentityKey = IdentityKey.FromSpan(new byte[32]);
         var bobProof = DeviceLinkProof.FromSpan(new byte[64]);
         var (_, bobPqPub) = _engine.GeneratePqPreKeyPair();
-        var bobBundle = new PreKeyBundle(_device1, bobIdentityKey, bobSignedPreKeyPub, bobProof, SignedPreKeyId.First, PqPreKeyId.First, bobPqPub, DeviceLinkProof.FromSpan(new byte[64]));
+        var bobBundle = new PreKeyBundle(_device1, RegistrationId.GenerateRandom(), bobIdentityKey, bobSignedPreKeyPub, bobProof, SignedPreKeyId.First, PqPreKeyId.First, bobPqPub, DeviceLinkProof.FromSpan(new byte[64]));
 
         // 2. Alice initiates outbound session
         var aliceResult = DirectRatchetSession.InitiateOutbound(_aliceId, _device1, _bobId, bobBundle, _engine);
@@ -300,7 +300,7 @@ public class DirectRatchetSessionTests
         var bobIdentityKey = IdentityKey.FromSpan(new byte[32]);
         var forgedProof = DeviceLinkProof.FromSpan(new byte[64]);
         var (_, bobPqPub) = _engine.GeneratePqPreKeyPair();
-        var bobBundle = new PreKeyBundle(_device1, bobIdentityKey, bobSignedPreKeyPub, forgedProof, SignedPreKeyId.First, PqPreKeyId.First, bobPqPub, DeviceLinkProof.FromSpan(new byte[64]));
+        var bobBundle = new PreKeyBundle(_device1, RegistrationId.GenerateRandom(), bobIdentityKey, bobSignedPreKeyPub, forgedProof, SignedPreKeyId.First, PqPreKeyId.First, bobPqPub, DeviceLinkProof.FromSpan(new byte[64]));
 
         var result = DirectRatchetSession.InitiateOutbound(_aliceId, _device1, _bobId, bobBundle, _engine);
 

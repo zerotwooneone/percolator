@@ -11,25 +11,21 @@ public sealed record PeerInvitation
     public PublicIdentityId InviterIdentityId { get; }
     public IdentityKey InviterIdentityKey { get; }
     public RelayEndpoint RelayEndpoint { get; }
-    public BlindedRoutingToken RoutingToken { get; }
 
     private PeerInvitation(
         PublicIdentityId inviterIdentityId,
         IdentityKey inviterIdentityKey,
-        RelayEndpoint relayEndpoint,
-        BlindedRoutingToken routingToken)
+        RelayEndpoint relayEndpoint)
     {
         InviterIdentityId = inviterIdentityId;
         InviterIdentityKey = inviterIdentityKey;
         RelayEndpoint = relayEndpoint;
-        RoutingToken = routingToken;
     }
 
     public static DomainResult<PeerInvitation> Create(
         PublicIdentityId inviterIdentityId,
         IdentityKey inviterIdentityKey,
-        RelayEndpoint relayEndpoint,
-        BlindedRoutingToken routingToken)
+        RelayEndpoint relayEndpoint)
     {
         if (!inviterIdentityId.IsValid)
             return DomainResult<PeerInvitation>.Failure(new DomainError("INVALID_IDENTITY_ID", "InviterIdentityId cannot be empty."));
@@ -37,11 +33,9 @@ public sealed record PeerInvitation
             return DomainResult<PeerInvitation>.Failure(new DomainError("MISSING_IDENTITY_KEY", "InviterIdentityKey is required to pin peer identity."));
         if (relayEndpoint is null)
             return DomainResult<PeerInvitation>.Failure(new DomainError("MISSING_RELAY_ENDPOINT", "RelayEndpoint is required."));
-        if (!routingToken.IsValid)
-            return DomainResult<PeerInvitation>.Failure(new DomainError("INVALID_ROUTING_TOKEN", "RoutingToken cannot be empty."));
 
         return DomainResult<PeerInvitation>.Success(
-            new PeerInvitation(inviterIdentityId, inviterIdentityKey, relayEndpoint, routingToken));
+            new PeerInvitation(inviterIdentityId, inviterIdentityKey, relayEndpoint));
     }
 
     public DomainResult VerifyFetchedBundle(PreKeyBundle fetchedBundle, ICryptoEngine cryptoEngine)

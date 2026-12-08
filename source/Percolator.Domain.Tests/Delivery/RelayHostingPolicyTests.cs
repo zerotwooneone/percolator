@@ -2,6 +2,7 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Tests.TestDoubles;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Domain.Tests.Delivery;
 
@@ -57,8 +58,8 @@ public sealed class RelayHostingPolicyTests
         var policyWithoutPreKeys = new RelayHostingPolicy(
             enabledFeatures: RelayFeatureFlags.Profiles | RelayFeatureFlags.Blobs);
 
-        var routingToken = BlindedRoutingToken.New();
-        var deviceId = DeviceId.Primary;
+        var account = new RelayDeviceAccountId(PublicIdentityId.New(), DeviceId.Primary);
+        var registrationId = RegistrationId.GenerateRandom();
         var identityKey = IdentityKey.FromSpan(new byte[32]);
         var signedPreKey = DhPublicKey.FromSpan(new byte[32]);
         var signedPreKeySig = DeviceLinkProof.FromSpan(new byte[64]);
@@ -69,8 +70,8 @@ public sealed class RelayHostingPolicyTests
         var pqOpks = new List<HostedPqOneTimePreKey>();
 
         var result = RelayHostedPreKeyBundle.Create(
-            routingToken,
-            deviceId,
+            account,
+            registrationId,
             identityKey,
             signedPreKey,
             signedPreKeySig,

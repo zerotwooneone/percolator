@@ -9,59 +9,60 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 
 /// <summary>
-/// Token-only mailbox capability store. The relay deliberately never persists an owner
-/// identity — mailboxes, queued envelopes, and delivery authorization are addressed
-/// purely by blinded routing token + bearer tokens.
+/// Mailbox capability store keyed by account-device (<see cref="RelayDeviceAccountId"/>).
+/// Mailboxes, queued envelopes, and delivery authorization are addressed by account ACI +
+/// device; delivery is authorized by the account-wide 16-byte UAK and draining by the
+/// per-device drain token.
 /// </summary>
 public interface IRelayMailboxCapabilityStore
 {
     ValueTask RegisterAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
-        DeliveryToken drainToken,
+        DrainToken drainToken,
         CancellationToken ct = default);
 
     ValueTask<DomainResult> RegisterVerifiedAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
-        DeliveryToken drainToken,
-        DeliveryToken? existingDrainToken = null,
+        DrainToken drainToken,
+        DrainToken? existingDrainToken = null,
         CancellationToken ct = default);
 
     ValueTask<bool> VerifyDeliveryTokenAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
         CancellationToken ct = default);
 
     ValueTask<bool> VerifyDrainTokenAsync(
-        BlindedRoutingToken routingToken,
-        DeliveryToken drainToken,
+        RelayDeviceAccountId account,
+        DrainToken drainToken,
         CancellationToken ct = default);
 
-    ValueTask<DeliveryToken?> GetDrainTokenAsync(
-        BlindedRoutingToken routingToken,
+    ValueTask<DrainToken?> GetDrainTokenAsync(
+        RelayDeviceAccountId account,
         CancellationToken ct = default);
 
     ValueTask EnqueueEnvelopeAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         RelayQueuedEnvelopeRecord envelope,
         CancellationToken ct = default);
 
     ValueTask<DomainResult> EnqueueEnvelopeAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
         MailboxEnvelope envelope,
         long maxMailboxBytes,
         CancellationToken ct = default);
 
     ValueTask<DomainResult> EnqueueAuthenticatedInitialAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         MailboxEnvelope envelope,
         long maxMailboxBytes,
         CancellationToken ct = default);
 
     ValueTask<IReadOnlyList<RelayQueuedEnvelopeRecord>> GetEnvelopesAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         CancellationToken ct = default);
 
     /// <summary>
@@ -70,7 +71,7 @@ public interface IRelayMailboxCapabilityStore
     /// Returns the number of envelopes removed.
     /// </summary>
     ValueTask<int> PurgeMailboxAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         CancellationToken ct = default);
 
     /// <summary>
@@ -80,11 +81,11 @@ public interface IRelayMailboxCapabilityStore
     /// envelope still arrives on the next connect's initial replay.
     /// </summary>
     IDisposable SubscribeMailbox(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         ChannelWriter<RelayQueuedEnvelopeRecord> writer);
 
     ValueTask<bool> AcknowledgeEnvelopeAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         MailboxQueueId queueId,
         CancellationToken ct = default);
 }

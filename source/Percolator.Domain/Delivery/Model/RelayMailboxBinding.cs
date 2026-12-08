@@ -1,19 +1,21 @@
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Domain.Delivery.Model;
 
 /// <summary>
-/// Binding between a local owner identity and a mailbox hosted on a relay.
-/// Carries the per-(OwnerIdentityId, RelayIdentityId) blinded routing token and the
-/// drain token authorizing mailbox registration/draining on that relay.
+/// Binding between a local owner identity device and a mailbox hosted on a relay.
+/// Carries the per-device drain token authorizing mailbox registration/draining on that relay
+/// and the device's 14-bit registration ID. During drain-token rotation,
+/// <paramref name="PreviousDrainToken"/> allows graceful overlap.
 /// </summary>
 public sealed record RelayMailboxBinding(
     PublicIdentityId OwnerIdentityId,
-    BlindedRoutingToken RoutingToken,
-    DeliveryToken DrainToken,
+    DeviceId DeviceId,
+    DrainToken DrainToken,
+    RegistrationId RegistrationId,
     DateTimeOffset LinkedAtUtc,
-    DeliveryToken? PreviousDrainToken = null,
+    DrainToken? PreviousDrainToken = null,
     DateTimeOffset? MailboxProvisionedUtc = null,
-    RelayLinkStatus Status = RelayLinkStatus.Enabled);
-
+    RelayBindingStatus Status = RelayBindingStatus.Active);

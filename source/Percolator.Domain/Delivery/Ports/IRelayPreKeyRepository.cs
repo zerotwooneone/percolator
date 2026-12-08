@@ -1,37 +1,34 @@
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Domain.Delivery.Ports;
 
 /// <summary>
-/// Port for persisting and retrieving relay-hosted pre-key bundles per mailbox
-/// (blinded routing token) and device. The relay never keys bundles by identity.
+/// Port for persisting and retrieving relay-hosted pre-key bundles per account-device
+/// (<see cref="RelayDeviceAccountId"/>). Signal-exact: bundles are keyed by the owning
+/// account ACI and device.
 /// </summary>
 public interface IRelayPreKeyRepository
 {
     Task<RelayHostedPreKeyBundle?> GetAsync(
-        BlindedRoutingToken routingToken,
-        DeviceId deviceId,
+        RelayDeviceAccountId account,
         CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForMailboxAsync(
-        BlindedRoutingToken routingToken,
+    Task<IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForAccountAsync(
+        Percolator.Domain.Identities.PublicIdentityId ownerIdentityId,
         CancellationToken cancellationToken = default);
 
     Task<bool> HasActivePreKeyAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         CancellationToken cancellationToken = default);
 
     Task SaveAsync(RelayHostedPreKeyBundle bundle, CancellationToken cancellationToken = default);
 
     Task DeleteAsync(
-        BlindedRoutingToken routingToken,
-        DeviceId deviceId,
+        RelayDeviceAccountId account,
         CancellationToken cancellationToken = default);
 
     Task<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?> ConsumePreKeyBundleAsync(
-        BlindedRoutingToken routingToken,
-        DeviceId deviceId,
+        RelayDeviceAccountId account,
         CancellationToken cancellationToken = default);
 }

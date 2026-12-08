@@ -1,14 +1,16 @@
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
+
 namespace Percolator.Domain.Delivery.Model;
 
-using Percolator.Domain.Delivery.ValueObjects;
-
 /// <summary>
-/// Token triad required for authenticated mailbox access against an untrusted relay.
-/// Combines the recipient's blinded routing token with the delivery and drain capabilities.
-/// During drain-token rotation, <paramref name="PreviousDrainToken"/> allows graceful overlap.
+/// Token triad required for authenticated mailbox access against a relay.
+/// Combines the account-device address with the account-wide 16-byte delivery UAK
+/// and the per-device drain capability.
 /// </summary>
 public sealed record MailboxTokenTriad(
-    BlindedRoutingToken RoutingToken,
+    PublicIdentityId OwnerIdentityId,
+    DeviceId DeviceId,
     DeliveryToken DeliveryToken,
-    DeliveryToken DrainToken,
-    DeliveryToken? PreviousDrainToken = null);
+    DrainToken DrainToken);

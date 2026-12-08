@@ -10,6 +10,7 @@ namespace Percolator.Domain.Identities.ValueObjects;
 /// </summary>
 public sealed record PreKeyBundle(
     DeviceId DeviceId,
+    RegistrationId RegistrationId,
     IdentityKey IdentityKey,
     DhPublicKey SignedPreKey,
     DeviceLinkProof SignedPreKeySignature,

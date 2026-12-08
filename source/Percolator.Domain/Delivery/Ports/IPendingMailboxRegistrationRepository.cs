@@ -4,13 +4,12 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Percolator.Domain.Delivery.Hosting;
-using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 
 public interface IPendingMailboxRegistrationRepository
 {
-    Task<PendingMailboxRegistration?> GetByApplicantRoutingTokenAsync(
-        BlindedRoutingToken applicantRoutingToken,
+    Task<PendingMailboxRegistration?> GetByApplicantIdentityIdAsync(
+        PublicIdentityId applicantIdentityId,
         CancellationToken ct = default);
 
     Task<IReadOnlyList<PendingMailboxRegistration>> GetPendingByRelayIdAsync(
@@ -23,7 +22,7 @@ public interface IPendingMailboxRegistrationRepository
 
     Task UpdateStatusAsync(
         PublicIdentityId relayIdentityId,
-        BlindedRoutingToken applicantRoutingToken,
+        PublicIdentityId applicantIdentityId,
         RegistrationModerationStatus status,
         CancellationToken ct = default);
 }

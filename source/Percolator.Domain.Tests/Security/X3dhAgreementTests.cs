@@ -58,6 +58,7 @@ public sealed class X3dhAgreementTests
 
         var bobBundle = new PreKeyBundle(
             DeviceId.Primary,
+            RegistrationId.GenerateRandom(),
             bobIdPub,
             bobSpkPub,
             DeviceLinkProof.FromSpan(new byte[64]),
@@ -120,6 +121,7 @@ public sealed class X3dhAgreementTests
 
         var bobBundle = new PreKeyBundle(
             DeviceId.Primary,
+            RegistrationId.GenerateRandom(),
             IdentityKey.FromSpan(bobIdentityPub),
             DhPublicKey.FromSpan(bobSignedPreKeyPub),
             DeviceLinkProof.FromSpan(new byte[64]),
@@ -160,6 +162,7 @@ public sealed class X3dhAgreementTests
 
         var bobBundle = new PreKeyBundle(
             DeviceId.Primary,
+            RegistrationId.GenerateRandom(),
             IdentityKey.FromSpan(new byte[32]),
             DhPublicKey.FromSpan(spkPubBytes),
             DeviceLinkProof.FromSpan(new byte[64]), // zero-filled SPK signature fails content check
@@ -187,6 +190,7 @@ public sealed class X3dhAgreementTests
 
         var bobBundle = new PreKeyBundle(
             DeviceId.Primary,
+            RegistrationId.GenerateRandom(),
             IdentityKey.FromSpan(new byte[32]),
             DhPublicKey.FromSpan(spkPubBytes),
             FakeSign(spkPubBytes), // valid SPK signature content
@@ -228,6 +232,7 @@ public sealed class X3dhAgreementTests
 
         var bobBundle = new PreKeyBundle(
             DeviceId.Primary,
+            RegistrationId.GenerateRandom(),
             IdentityKey.FromSpan(bobIdentityPub),
             DhPublicKey.FromSpan(bobSignedPreKeyPub),
             DeviceLinkProof.FromSpan(new byte[64]),

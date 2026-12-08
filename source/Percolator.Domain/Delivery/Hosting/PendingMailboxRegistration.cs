@@ -1,7 +1,6 @@
 namespace Percolator.Domain.Delivery.Hosting;
 
 using System;
-using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 
 public enum RegistrationModerationStatus
@@ -12,9 +11,13 @@ public enum RegistrationModerationStatus
     Blocked = 3
 }
 
+/// <summary>
+/// Account-level moderation record for a first-time mailbox registration request.
+/// Keyed by the applicant account ACI (Signal-exact first-time registration is account-level).
+/// </summary>
 public sealed record PendingMailboxRegistration(
     PublicIdentityId RelayIdentityId,
-    BlindedRoutingToken ApplicantRoutingToken,
+    PublicIdentityId ApplicantIdentityId,
     RegistrationModerationStatus Status,
     DateTimeOffset RequestedAtUtc,
     DateTimeOffset? DecidedAtUtc = null);

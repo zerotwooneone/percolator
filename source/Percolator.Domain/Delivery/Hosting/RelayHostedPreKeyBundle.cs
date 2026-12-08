@@ -14,17 +14,19 @@ public sealed record HostedPqOneTimePreKey(
     DeviceLinkProof Signature);
 
 /// <summary>
-/// Aggregate root representing the pre-key bundle material hosted on a relay for a specific mailbox
-/// (blinded routing token) and device. Scoped exclusively to a single device to guarantee
-/// sub-millisecond lookups, low memory footprint, and isolated concurrency without cross-mailbox
-/// lock contention. The relay never learns which PublicIdentityId owns a bundle.
+/// Aggregate root representing the pre-key bundle material hosted on a relay for a specific
+/// account-device (<see cref="RelayDeviceAccountId"/>). Scoped exclusively to a single device to
+/// guarantee sub-millisecond lookups, low memory footprint, and isolated concurrency without
+/// cross-mailbox lock contention. Signal-exact: bundles are keyed by the owning account ACI and
+/// device, and the relay-visible <see cref="RegistrationId"/> detects stale device registrations.
 /// </summary>
-public sealed class RelayHostedPreKeyBundle : AggregateRoot<HostedPreKeyRecordId>
+public sealed class RelayHostedPreKeyBundle : AggregateRoot<RelayDeviceAccountId>
 {
     public const int MaxOneTimePreKeyCapacity = 100;
-    public override HostedPreKeyRecordId Id => new(RoutingToken, DeviceId);
-    public BlindedRoutingToken RoutingToken { get; }
-    public DeviceId DeviceId { get; }
+    public override RelayDeviceAccountId Id => Account;
+    public RelayDeviceAccountId Account { get; }
+    public DeviceId DeviceId => Account.DeviceId;
+    public RegistrationId RegistrationId { get; }
     public IdentityKey IdentityKey { get; }
     public DhPublicKey SignedPreKey { get; private set; }
     public DeviceLinkProof SignedPreKeySignature { get; private set; }
@@ -42,16 +44,16 @@ public sealed class RelayHostedPreKeyBundle : AggregateRoot<HostedPreKeyRecordId
     public IReadOnlyCollection<HostedPqOneTimePreKey> PqOneTimePreKeys => _pqOneTimePreKeys;
 
     private RelayHostedPreKeyBundle(
-        BlindedRoutingToken routingToken,
-        DeviceId deviceId,
+        RelayDeviceAccountId account,
+        RegistrationId registrationId,
         IdentityKey identityKey,
         DhPublicKey signedPreKey,
         DeviceLinkProof signedPreKeySignature,
         SignedPreKeyId signedPreKeyId,
         HostedPqOneTimePreKey pqLastResortPreKey)
     {
-        RoutingToken = routingToken;
-        DeviceId = deviceId;
+        Account = account;
+        RegistrationId = registrationId;
         IdentityKey = identityKey;
         SignedPreKey = signedPreKey;
         SignedPreKeySignature = signedPreKeySignature;
@@ -61,8 +63,8 @@ public sealed class RelayHostedPreKeyBundle : AggregateRoot<HostedPreKeyRecordId
 
     [EditorBrowsable(EditorBrowsableState.Never)]
     public static RelayHostedPreKeyBundle Rehydrate(
-        BlindedRoutingToken routingToken,
-        DeviceId deviceId,
+        RelayDeviceAccountId account,
+        RegistrationId registrationId,
         IdentityKey identityKey,
         DhPublicKey signedPreKey,
         DeviceLinkProof signedPreKeySignature,
@@ -71,14 +73,14 @@ public sealed class RelayHostedPreKeyBundle : AggregateRoot<HostedPreKeyRecordId
         IEnumerable<(uint KeyId, DhPublicKey Key)>? oneTimePreKeys = null,
         IEnumerable<HostedPqOneTimePreKey>? pqOneTimePreKeys = null)
     {
-        if (!routingToken.IsValid) throw new ArgumentException("RoutingToken cannot be empty.", nameof(routingToken));
-        if (!deviceId.IsValid) throw new ArgumentException("DeviceId cannot be empty.", nameof(deviceId));
+        if (!account.IsValid) throw new ArgumentException("Account cannot be empty.", nameof(account));
+        if (!registrationId.IsValid) throw new ArgumentException("RegistrationId must be in range 1..16383.", nameof(registrationId));
         ArgumentNullException.ThrowIfNull(identityKey);
         ArgumentNullException.ThrowIfNull(signedPreKey);
         ArgumentNullException.ThrowIfNull(signedPreKeySignature);
         ArgumentNullException.ThrowIfNull(pqLastResortPreKey);
 
-        var bundle = new RelayHostedPreKeyBundle(routingToken, deviceId, identityKey, signedPreKey, signedPreKeySignature, signedPreKeyId, pqLastResortPreKey);
+        var bundle = new RelayHostedPreKeyBundle(account, registrationId, identityKey, signedPreKey, signedPreKeySignature, signedPreKeyId, pqLastResortPreKey);
         if (oneTimePreKeys != null)
         {
             var seenIds = new HashSet<uint>();
@@ -118,8 +120,8 @@ public sealed class RelayHostedPreKeyBundle : AggregateRoot<HostedPreKeyRecordId
     }
 
     public static DomainResult<RelayHostedPreKeyBundle> Create(
-        BlindedRoutingToken routingToken,
-        DeviceId deviceId,
+        RelayDeviceAccountId account,
+        RegistrationId registrationId,
         IdentityKey identityKey,
         DhPublicKey signedPreKey,
         DeviceLinkProof signedPreKeySignature,
@@ -136,10 +138,10 @@ public sealed class RelayHostedPreKeyBundle : AggregateRoot<HostedPreKeyRecordId
                 new DomainError("RELAY_PREKEYS_REJECTED", "Relay is not currently accepting pre-key bundle submissions."));
         }
 
-        if (!routingToken.IsValid || !deviceId.IsValid)
+        if (!account.IsValid || !registrationId.IsValid)
         {
             return DomainResult<RelayHostedPreKeyBundle>.Failure(
-                new DomainError("INVALID_ROUTING_OR_DEVICE", "Routing token and device id must be valid."));
+                new DomainError("INVALID_ACCOUNT_OR_REGISTRATION", "Account and registration id must be valid."));
         }
 
         if (identityKey == null || signedPreKey == null || signedPreKeySignature == null)
@@ -166,7 +168,7 @@ public sealed class RelayHostedPreKeyBundle : AggregateRoot<HostedPreKeyRecordId
                 new DomainError("INVALID_PQ_PREKEY_SIGNATURE", "PQ last-resort prekey signature failed verification against identity key."));
         }
 
-        var bundle = new RelayHostedPreKeyBundle(routingToken, deviceId, identityKey, signedPreKey, signedPreKeySignature, signedPreKeyId, pqLastResortPreKey);
+        var bundle = new RelayHostedPreKeyBundle(account, registrationId, identityKey, signedPreKey, signedPreKeySignature, signedPreKeyId, pqLastResortPreKey);
 
         if (oneTimePreKeys != null)
         {
@@ -372,6 +374,7 @@ public sealed class RelayHostedPreKeyBundle : AggregateRoot<HostedPreKeyRecordId
 
         var bundle = new PreKeyBundle(
             DeviceId,
+            RegistrationId,
             IdentityKey,
             SignedPreKey,
             SignedPreKeySignature,
