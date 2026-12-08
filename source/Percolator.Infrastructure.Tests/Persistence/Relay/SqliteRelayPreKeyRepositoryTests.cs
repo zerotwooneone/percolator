@@ -6,6 +6,7 @@ using NUnit.Framework;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
 
@@ -41,6 +42,11 @@ public class SqliteRelayPreKeyRepositoryTests
         var opk1 = (1u, DhPublicKey.FromSpan(new byte[32]));
         var opk2 = (2u, DhPublicKey.FromSpan(new byte[32]));
 
+        var pqLastResort = new HostedPqOneTimePreKey(
+            new PqPreKeyId(100u),
+            PqPreKeyPublicBytes.FromSpan(new byte[1569]),
+            DeviceLinkProof.FromSpan(new byte[64]));
+
         var bundle = RelayHostedPreKeyBundle.Rehydrate(
             routingToken,
             deviceId,
@@ -48,6 +54,7 @@ public class SqliteRelayPreKeyRepositoryTests
             signedPreKey,
             signature,
             SignedPreKeyId.First,
+            pqLastResort,
             new[] { opk1, opk2 });
 
         // Act - Save bundle

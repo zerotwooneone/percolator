@@ -23,6 +23,8 @@ public class PercolatorDbContext : DbContext
     public DbSet<VaultIdentityKeyEntity> VaultIdentityKeys => Set<VaultIdentityKeyEntity>();
     public DbSet<VaultSignedPreKeyEntity> VaultSignedPreKeys => Set<VaultSignedPreKeyEntity>();
     public DbSet<VaultOneTimePreKeyEntity> VaultOneTimePreKeys => Set<VaultOneTimePreKeyEntity>();
+    public DbSet<VaultPqSignedPreKeyEntity> VaultPqSignedPreKeys => Set<VaultPqSignedPreKeyEntity>();
+    public DbSet<VaultPqOneTimePreKeyEntity> VaultPqOneTimePreKeys => Set<VaultPqOneTimePreKeyEntity>();
     public DbSet<VaultRatchetSessionEntity> VaultRatchetSessions => Set<VaultRatchetSessionEntity>();
     public DbSet<VaultSenderKeyRecordEntity> VaultSenderKeyRecords => Set<VaultSenderKeyRecordEntity>();
     public DbSet<VaultGroupCredentialsEntity> VaultGroupCredentials => Set<VaultGroupCredentialsEntity>();
@@ -37,6 +39,7 @@ public class PercolatorDbContext : DbContext
     public DbSet<ChatChannelPayloadEntity> ChatChannelPayloads => Set<ChatChannelPayloadEntity>();
     public DbSet<RelayPreKeyEntity> RelayPreKeys => Set<RelayPreKeyEntity>();
     public DbSet<RelayOneTimePreKeyEntity> RelayOneTimePreKeys => Set<RelayOneTimePreKeyEntity>();
+    public DbSet<RelayPqOneTimePreKeyEntity> RelayPqOneTimePreKeys => Set<RelayPqOneTimePreKeyEntity>();
     public DbSet<PendingMailboxRegistrationEntity> PendingMailboxRegistrations => Set<PendingMailboxRegistrationEntity>();
     public DbSet<LocalRelayAssociationEntity> LocalRelayAssociations => Set<LocalRelayAssociationEntity>();
     public DbSet<RelayProfileSlotEntity> RelayProfileSlots => Set<RelayProfileSlotEntity>();
@@ -134,6 +137,35 @@ public class PercolatorDbContext : DbContext
             entity.Property(e => e.PrivateKey).HasColumnType("BLOB");
             entity.HasIndex(e => new { e.OwnerIdentityId, e.DeviceId, e.IsConsumed })
                 .HasDatabaseName("ix_vault_opk_unconsumed");
+            entity.HasOne<VaultIdentityKeyEntity>()
+                .WithMany()
+                .HasForeignKey(e => e.OwnerIdentityId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+        // 5a. Vault PQ Signed Prekeys (ML-KEM-1024 last-resort generations)
+        modelBuilder.Entity<VaultPqSignedPreKeyEntity>(entity =>
+        {
+            entity.ToTable("vault_pq_signed_prekeys");
+            entity.HasKey(e => new { e.OwnerIdentityId, e.DeviceId, e.KeyId });
+            entity.HasIndex(e => new { e.OwnerIdentityId, e.DeviceId, e.IsCurrent });
+            entity.Property(e => e.PublicKey).HasColumnType("BLOB");
+            entity.Property(e => e.Signature).HasColumnType("BLOB");
+            entity.Property(e => e.PrivateKey).HasColumnType("BLOB");
+            entity.HasOne<VaultIdentityKeyEntity>()
+                .WithMany()
+                .HasForeignKey(e => e.OwnerIdentityId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+        // 5b. Vault PQ OneTime Prekeys
+        modelBuilder.Entity<VaultPqOneTimePreKeyEntity>(entity =>
+        {
+            entity.ToTable("vault_pq_onetime_prekeys");
+            entity.HasKey(e => new { e.OwnerIdentityId, e.DeviceId, e.KeyId });
+            entity.Property(e => e.PublicKey).HasColumnType("BLOB");
+            entity.Property(e => e.Signature).HasColumnType("BLOB");
+            entity.Property(e => e.PrivateKey).HasColumnType("BLOB");
+            entity.HasIndex(e => new { e.OwnerIdentityId, e.DeviceId, e.IsConsumed })
+                .HasDatabaseName("ix_vault_pqopk_unconsumed");
             entity.HasOne<VaultIdentityKeyEntity>()
                 .WithMany()
                 .HasForeignKey(e => e.OwnerIdentityId)
@@ -283,6 +315,8 @@ public class PercolatorDbContext : DbContext
             entity.Property(e => e.IdentityKey).HasColumnType("BLOB");
             entity.Property(e => e.SignedPreKey).HasColumnType("BLOB");
             entity.Property(e => e.SignedPreKeySignature).HasColumnType("BLOB");
+            entity.Property(e => e.PqLastResortPublicKey).HasColumnType("BLOB");
+            entity.Property(e => e.PqLastResortSignature).HasColumnType("BLOB");
             entity.HasIndex(e => e.UpdatedAtUtc)
                 .HasDatabaseName("ix_relay_prekeys_updated");
         });
@@ -292,6 +326,14 @@ public class PercolatorDbContext : DbContext
             entity.HasKey(e => new { e.OwnerRoutingToken, e.DeviceId, e.PreKeyId });
             entity.Property(e => e.OwnerRoutingToken).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
             entity.Property(e => e.PublicKey).HasColumnType("BLOB").IsRequired();
+        });
+        modelBuilder.Entity<RelayPqOneTimePreKeyEntity>(entity =>
+        {
+            entity.ToTable("relay_pq_onetime_prekeys");
+            entity.HasKey(e => new { e.OwnerRoutingToken, e.DeviceId, e.PreKeyId });
+            entity.Property(e => e.OwnerRoutingToken).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
+            entity.Property(e => e.PublicKey).HasColumnType("BLOB").IsRequired();
+            entity.Property(e => e.Signature).HasColumnType("BLOB").IsRequired();
         });
         modelBuilder.Entity<PendingMailboxRegistrationEntity>(entity =>
         {

@@ -29,4 +29,6 @@ message HandshakeInvitationPackageProto {
   uint32 signed_prekey_id = 3;
   optional uint32 onetime_prekey_id = 4;
   bytes encrypted_payload = 5;
+  uint32 pq_prekey_id = 6;          // PQ pre-key id the initiator encapsulated against (PQOPK or last-resort PQSPK)
+  bytes pq_kem_ciphertext = 7;      // 1569-byte ML-KEM-1024 ciphertext
 }

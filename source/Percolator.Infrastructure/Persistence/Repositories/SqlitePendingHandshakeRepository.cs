@@ -1,5 +1,6 @@
 using Percolator.Application.Ingress;
 using Percolator.Application.Ports;
+using Percolator.Domain.Security.ValueObjects;
 
 // SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
 
@@ -103,6 +104,8 @@ public sealed class SqlitePendingHandshakeRepository : IPendingHandshakeReposito
             writer.Write(env.OneTimePreKeyId.Value);
         }
 
+        writer.Write(env.PqPreKeyId.Value);
+        writer.Write(env.PqKemCiphertext.Span);
         writer.Write(env.EncryptedPayload.Length);
         writer.Write(env.EncryptedPayload.Span);
         writer.Write(env.ReceivedAtUtc.ToUnixTimeMilliseconds());
@@ -122,6 +125,8 @@ public sealed class SqlitePendingHandshakeRepository : IPendingHandshakeReposito
         bool hasOpk = reader.ReadBoolean();
         uint? opkId = hasOpk ? reader.ReadUInt32() : null;
 
+        var pqPreKeyId = new PqPreKeyId(reader.ReadUInt32());
+        var pqKemCiphertext = PqKemCiphertextBytes.FromSpan(reader.ReadBytes(1569));
         int payloadLen = reader.ReadInt32();
         byte[] payloadBytes = reader.ReadBytes(payloadLen);
         long unixMs = reader.ReadInt64();
@@ -135,6 +140,8 @@ public sealed class SqlitePendingHandshakeRepository : IPendingHandshakeReposito
             ephemeralKey,
             signedPreKeyId,
             opkId,
+            pqPreKeyId,
+            pqKemCiphertext,
             payloadBytes,
             receivedAt);
     }

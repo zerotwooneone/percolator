@@ -2,10 +2,12 @@ namespace Percolator.Infrastructure.Tests.Packaging;
 
 using System;
 using FluentAssertions;
+using Google.Protobuf;
 using NUnit.Framework;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
+using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Serialization;
 
 [TestFixture]
@@ -80,5 +82,87 @@ public sealed class ProtobufSessionWirePackerTests
         envelope.AuthorIdentityId.Should().Be(authorId);
         envelope.AuthorDeviceId.Should().Be(authorDeviceId);
         envelope.SenderKeyMessage.Span.ToArray().Should().Equal(new byte[] { 10, 20, 30, 40, 50 });
+    }
+
+    private static HandshakeHeader BuildHandshakeHeader(byte[]? kemCiphertext = null, uint pqKeyId = 7u)
+    {
+        var ct = kemCiphertext ?? new byte[1569];
+        new System.Security.Cryptography.RNGCryptoServiceProvider().GetBytes(ct);
+        return new HandshakeHeader(
+            IdentityKey.FromSpan(new byte[32]),
+            DhPublicKey.FromSpan(new byte[32]),
+            SignedPreKeyId: 3u,
+            OneTimePreKeyId: 5u,
+            new PqPreKeyId(pqKeyId),
+            PqKemCiphertextBytes.FromSpan(ct));
+    }
+
+    [Test]
+    public void HandshakeMessage_RoundtripsPqPreKeyIdAndKemCiphertext()
+    {
+        var header = BuildHandshakeHeader();
+        byte[] payload = [9, 8, 7, 6];
+
+        var packed = _packer.PackHandshakeMessage(header, payload);
+
+        var unpackResult = _packer.UnpackHandshakeMessage(
+            new Domain.Identities.PublicIdentityId(Guid.NewGuid()),
+            new Domain.Identities.PublicIdentityId(Guid.NewGuid()),
+            new DeviceId(1),
+            packed,
+            DateTimeOffset.UtcNow);
+
+        unpackResult.IsSuccess.Should().BeTrue();
+        var envelope = unpackResult.Value!;
+        envelope.PqPreKeyId.Should().Be(new PqPreKeyId(7u));
+        envelope.PqKemCiphertext.Span.ToArray().Should().Equal(header.PqKemCiphertext.Span.ToArray());
+        envelope.SignedPreKeyId.Should().Be(3u);
+        envelope.OneTimePreKeyId.Should().Be(5u);
+        envelope.EncryptedPayload.ToArray().Should().Equal(payload);
+    }
+
+    [Test]
+    public void HandshakeMessage_MissingPqKeyId_RejectedAsInvalidPqPayload()
+    {
+        var header = BuildHandshakeHeader();
+        var packed = _packer.PackHandshakeMessage(header, new byte[] { 1, 2, 3 });
+
+        // Zero out the key id by re-packing with a tampered proto: simplest faithful
+        // malformed wire is a hand-built proto missing field 6 entirely.
+        var proto = HandshakeInvitationPackageProto.Parser.ParseFrom(packed.ToArray());
+        proto.PqPrekeyId = 0;
+        var tampered = proto.ToByteArray();
+
+        var unpackResult = _packer.UnpackHandshakeMessage(
+            new Domain.Identities.PublicIdentityId(Guid.NewGuid()),
+            new Domain.Identities.PublicIdentityId(Guid.NewGuid()),
+            new DeviceId(1),
+            tampered,
+            DateTimeOffset.UtcNow);
+
+        unpackResult.IsFailure.Should().BeTrue();
+        unpackResult.Error.Code.Should().Be("PACKER_INVALID_PQ_PAYLOAD");
+    }
+
+    [Test]
+    public void HandshakeMessage_WrongKemCiphertextLength_RejectedAsInvalidPqPayload()
+    {
+        var header = BuildHandshakeHeader();
+        var packed = _packer.PackHandshakeMessage(header, new byte[] { 1, 2, 3 });
+
+        // Truncate the ciphertext to 1568 bytes — must be rejected before any crypto runs.
+        var proto = HandshakeInvitationPackageProto.Parser.ParseFrom(packed.ToArray());
+        proto.PqKemCiphertext = Google.Protobuf.ByteString.CopyFrom(new byte[1568]);
+        var tampered = proto.ToByteArray();
+
+        var unpackResult = _packer.UnpackHandshakeMessage(
+            new Domain.Identities.PublicIdentityId(Guid.NewGuid()),
+            new Domain.Identities.PublicIdentityId(Guid.NewGuid()),
+            new DeviceId(1),
+            tampered,
+            DateTimeOffset.UtcNow);
+
+        unpackResult.IsFailure.Should().BeTrue();
+        unpackResult.Error.Code.Should().Be("PACKER_INVALID_PQ_PAYLOAD");
     }
 }

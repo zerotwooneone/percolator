@@ -218,11 +218,11 @@
      - Update `SqliteRelayPreKeyRepository.cs` and `SqlitePendingHandshakeRepository.cs` (persist `PqPreKeyId` + `PqKemCiphertext` on pending handshakes; return both private and public PQ halves on responder lookup).
   5. **Tests**: Update `Percolator.Infrastructure.Tests` and `Percolator.Domain.IntegrationTests`; add real native ML-KEM-1024 + PQXDH handshake round-trip tests and `PACKER_INVALID_PQ_PAYLOAD` rejection test.
 - **Acceptance Criteria**:
-  - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
-  - [ ] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
-  - [ ] `dotnet test source/Percolator.Apps.Chat.Tests/Percolator.Apps.Chat.Tests.csproj --no-restore` exits `0`.
-  - [ ] `dotnet test source/Percolator.Infrastructure.Tests/Percolator.Infrastructure.Tests.csproj --no-restore` exits `0`.
-  - [ ] `dotnet test source/Percolator.Domain.IntegrationTests/Percolator.Domain.IntegrationTests.csproj --no-restore` exits `0`.
+  - [x] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`. (290/290 passed)
+  - [x] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`. (218/218 passed)
+  - [x] `dotnet test source/Percolator.Apps.Chat.Tests/Percolator.Apps.Chat.Tests.csproj --no-restore` exits `0`. (160/160 passed)
+  - [x] `dotnet test source/Percolator.Infrastructure.Tests/Percolator.Infrastructure.Tests.csproj --no-restore` exits `0`. (396/396 passed)
+  - [x] `dotnet test source/Percolator.Domain.IntegrationTests/Percolator.Domain.IntegrationTests.csproj --no-restore` exits `0`. (14/14 passed)
 
 ---
 

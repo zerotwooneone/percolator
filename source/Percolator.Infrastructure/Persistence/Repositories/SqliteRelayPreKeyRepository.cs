@@ -11,6 +11,7 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Entities;
 
@@ -54,8 +55,15 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
                 .OrderBy(k => k.PreKeyId)
                 .ToListAsync(cancellationToken);
 
+            var pqOpkEntities = await dbContext.RelayPqOneTimePreKeys
+                .AsNoTracking()
+                .Where(k => k.OwnerRoutingToken == routingBytes && k.DeviceId == deviceId.Value)
+                .OrderBy(k => k.PreKeyId)
+                .ToListAsync(cancellationToken);
+
             var opks = opkEntities.Select(o => (o.PreKeyId, DhPublicKey.FromSpan(o.PublicKey))).ToList();
-            return MapEntityToDomain(entity, opks);
+            var pqOpks = pqOpkEntities.Select(MapPqOpk).ToList();
+            return MapEntityToDomain(entity, opks, pqOpks);
         });
     }
 
@@ -78,13 +86,24 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
 
             var opksByDevice = allOpks.GroupBy(o => o.DeviceId).ToDictionary(g => g.Key, g => g.ToList());
 
+            var allPqOpks = await dbContext.RelayPqOneTimePreKeys
+                .AsNoTracking()
+                .Where(k => k.OwnerRoutingToken == routingBytes)
+                .OrderBy(k => k.PreKeyId)
+                .ToListAsync(cancellationToken);
+
+            var pqOpksByDevice = allPqOpks.GroupBy(o => o.DeviceId).ToDictionary(g => g.Key, g => g.ToList());
+
             var result = new List<RelayHostedPreKeyBundle>(entities.Count);
             foreach (var entity in entities)
             {
                 var opkList = opksByDevice.TryGetValue(entity.DeviceId, out var list)
                     ? list.Select(o => (o.PreKeyId, DhPublicKey.FromSpan(o.PublicKey))).ToList()
                     : new List<(uint, DhPublicKey)>();
-                result.Add(MapEntityToDomain(entity, opkList));
+                var pqOpkList = pqOpksByDevice.TryGetValue(entity.DeviceId, out var pqList)
+                    ? pqList.Select(MapPqOpk).ToList()
+                    : new List<HostedPqOneTimePreKey>();
+                result.Add(MapEntityToDomain(entity, opkList, pqOpkList));
             }
 
             return result;
@@ -121,6 +140,9 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
             var existing = await dbContext.RelayPreKeys
                 .FirstOrDefaultAsync(k => k.RoutingToken == routingBytes && k.DeviceId == bundle.DeviceId.Value, cancellationToken);
 
+            var pqPubBytes = bundle.PqLastResortPreKey.PublicKey.Span.ToArray();
+            var pqSigBytes = bundle.PqLastResortPreKey.Signature.Span.ToArray();
+
             if (existing == null)
             {
                 var entity = new RelayPreKeyEntity
@@ -131,6 +153,9 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
                     SignedPreKey = signedKeyBytes,
                     SignedPreKeySignature = sigBytes,
                     SignedPreKeyId = bundle.SignedPreKeyId.Value,
+                    PqLastResortKeyId = bundle.PqLastResortPreKey.KeyId.Value,
+                    PqLastResortPublicKey = pqPubBytes,
+                    PqLastResortSignature = pqSigBytes,
                     UpdatedAtUtc = now
                 };
                 await dbContext.RelayPreKeys.AddAsync(entity, cancellationToken);
@@ -141,6 +166,9 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
                 existing.SignedPreKey = signedKeyBytes;
                 existing.SignedPreKeySignature = sigBytes;
                 existing.SignedPreKeyId = bundle.SignedPreKeyId.Value;
+                existing.PqLastResortKeyId = bundle.PqLastResortPreKey.KeyId.Value;
+                existing.PqLastResortPublicKey = pqPubBytes;
+                existing.PqLastResortSignature = pqSigBytes;
                 existing.UpdatedAtUtc = now;
             }
 
@@ -167,6 +195,32 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
                 });
 
             await dbContext.RelayOneTimePreKeys.AddRangeAsync(newOpks, cancellationToken);
+
+            // Mirror the PQOPK pool the same way: drop rows no longer hosted, add new key ids.
+            var existingPqOpks = await dbContext.RelayPqOneTimePreKeys
+                .Where(k => k.OwnerRoutingToken == routingBytes && k.DeviceId == bundle.DeviceId.Value)
+                .ToListAsync(cancellationToken);
+
+            var currentPqKeyIds = bundle.PqOneTimePreKeys.Select(k => k.KeyId.Value).ToHashSet();
+            var pqToRemove = existingPqOpks.Where(k => !currentPqKeyIds.Contains(k.PreKeyId)).ToList();
+            if (pqToRemove.Count > 0)
+            {
+                dbContext.RelayPqOneTimePreKeys.RemoveRange(pqToRemove);
+            }
+
+            var existingPqKeyIds = existingPqOpks.Select(k => k.PreKeyId).ToHashSet();
+            var newPqOpks = bundle.PqOneTimePreKeys
+                .Where(k => !existingPqKeyIds.Contains(k.KeyId.Value))
+                .Select(k => new RelayPqOneTimePreKeyEntity
+                {
+                    OwnerRoutingToken = routingBytes,
+                    DeviceId = bundle.DeviceId.Value,
+                    PreKeyId = k.KeyId.Value,
+                    PublicKey = k.PublicKey.Span.ToArray(),
+                    Signature = k.Signature.Span.ToArray()
+                });
+
+            await dbContext.RelayPqOneTimePreKeys.AddRangeAsync(newPqOpks, cancellationToken);
             await dbContext.SaveChangesAsync(cancellationToken);
         }
         finally
@@ -201,6 +255,15 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
                 dbContext.RelayOneTimePreKeys.RemoveRange(opks);
             }
 
+            var pqOpks = await dbContext.RelayPqOneTimePreKeys
+                .Where(k => k.OwnerRoutingToken == routingBytes && k.DeviceId == deviceId.Value)
+                .ToListAsync(cancellationToken);
+
+            if (pqOpks.Count > 0)
+            {
+                dbContext.RelayPqOneTimePreKeys.RemoveRange(pqOpks);
+            }
+
             await dbContext.SaveChangesAsync(cancellationToken);
         }
         finally
@@ -228,14 +291,35 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
                 return null;
             }
 
+            if (bundleHeader.PqLastResortPublicKey.Length != 1569 || bundleHeader.PqLastResortSignature.Length != 64)
+            {
+                // Incomplete bundle (no valid PQ last-resort material) — treat as absent so
+                // the publisher re-seeds a complete PQXDH bundle rather than serving classical-only keys.
+                return null;
+            }
+
             var opk = await dbContext.RelayOneTimePreKeys
                 .Where(k => k.OwnerRoutingToken == routingBytes && k.DeviceId == deviceId.Value)
                 .OrderBy(k => k.PreKeyId)
                 .FirstOrDefaultAsync(cancellationToken);
 
+            var pqOpk = await dbContext.RelayPqOneTimePreKeys
+                .Where(k => k.OwnerRoutingToken == routingBytes && k.DeviceId == deviceId.Value)
+                .OrderBy(k => k.PreKeyId)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            // PQOPK single-use: the row delete and the ECC OPK delete commit in the same
+            // transaction, so a consumed PQ key can never be dispensed twice.
             if (opk != null)
             {
                 dbContext.RelayOneTimePreKeys.Remove(opk);
+            }
+            if (pqOpk != null)
+            {
+                dbContext.RelayPqOneTimePreKeys.Remove(pqOpk);
+            }
+            if (opk != null || pqOpk != null)
+            {
                 await dbContext.SaveChangesAsync(cancellationToken);
             }
 
@@ -246,7 +330,23 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
             var otpkKey = opk != null ? DhPublicKey.FromSpan(opk.PublicKey) : null;
             uint otpkId = opk?.PreKeyId ?? 0;
 
-            return new PreKeyBundle(deviceId, idKey, signedPreKey, signedPreKeySig, signedPreKeyId, otpkKey, otpkId);
+            // PQOPK first; when the pool is exhausted, the last-resort PQSPK is dispensed
+            // without deletion — it remains available for subsequent handshakes.
+            var pqKeyId = pqOpk?.PreKeyId ?? bundleHeader.PqLastResortKeyId;
+            var pqPublic = pqOpk?.PublicKey ?? bundleHeader.PqLastResortPublicKey;
+            var pqSig = pqOpk?.Signature ?? bundleHeader.PqLastResortSignature;
+
+            return new PreKeyBundle(
+                deviceId,
+                idKey,
+                signedPreKey,
+                signedPreKeySig,
+                signedPreKeyId,
+                new PqPreKeyId(pqKeyId),
+                PqPreKeyPublicBytes.FromSpan(pqPublic),
+                DeviceLinkProof.FromSpan(pqSig),
+                otpkKey,
+                otpkId);
         }
         finally
         {
@@ -254,13 +354,27 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
         }
     }
 
-    private static RelayHostedPreKeyBundle MapEntityToDomain(RelayPreKeyEntity entity, IEnumerable<(uint KeyId, DhPublicKey Key)> opks)
+    private static HostedPqOneTimePreKey MapPqOpk(RelayPqOneTimePreKeyEntity entity) =>
+        new(
+            new PqPreKeyId(entity.PreKeyId),
+            PqPreKeyPublicBytes.FromSpan(entity.PublicKey),
+            DeviceLinkProof.FromSpan(entity.Signature));
+
+    private static RelayHostedPreKeyBundle MapEntityToDomain(
+        RelayPreKeyEntity entity,
+        IEnumerable<(uint KeyId, DhPublicKey Key)> opks,
+        IEnumerable<HostedPqOneTimePreKey> pqOpks)
     {
         var routingToken = BlindedRoutingToken.FromBytes(entity.RoutingToken);
         var deviceId = new DeviceId(entity.DeviceId);
         var idKey = IdentityKey.FromSpan(entity.IdentityKey);
         var signedKey = DhPublicKey.FromSpan(entity.SignedPreKey);
         var sig = DeviceLinkProof.FromSpan(entity.SignedPreKeySignature);
+
+        var pqLastResort = new HostedPqOneTimePreKey(
+            new PqPreKeyId(entity.PqLastResortKeyId),
+            PqPreKeyPublicBytes.FromSpan(entity.PqLastResortPublicKey),
+            DeviceLinkProof.FromSpan(entity.PqLastResortSignature));
 
         return RelayHostedPreKeyBundle.Rehydrate(
             routingToken,
@@ -269,6 +383,8 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
             signedKey,
             sig,
             new SignedPreKeyId(entity.SignedPreKeyId == 0 ? 1u : entity.SignedPreKeyId),
-            opks);
+            pqLastResort,
+            opks,
+            pqOpks);
     }
 }

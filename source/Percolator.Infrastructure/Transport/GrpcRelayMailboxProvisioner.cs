@@ -88,6 +88,7 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
         RelayEndpoint endpoint,
         MailboxTokenTriad tokens,
         uint newOneTimePreKeyCount,
+        uint newPqOneTimePreKeyCount,
         CancellationToken ct = default)
     {
 
@@ -95,45 +96,101 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
             .ConfigureAwait(false);
         var signedPreKey = await _preKeyStore.GetSignedPreKeyAsync(ownerIdentityId, deviceId, ct)
             .ConfigureAwait(false);
+        var pqSignedPreKey = await _preKeyStore.GetPqSignedPreKeyAsync(ownerIdentityId, deviceId, cancellationToken: ct)
+            .ConfigureAwait(false);
 
-        if (publicKey == null || signedPreKey == null)
+        if (publicKey == null || signedPreKey == null || pqSignedPreKey == null)
         {
+            pqSignedPreKey?.PrivateKey.Dispose();
             return DomainResult.Failure(new DomainError(
                 "KEY_MATERIAL_MISSING",
-                "Local identity or signed pre-key material is unavailable for publishing."));
+                "Local identity, signed pre-key, or PQ signed pre-key material is unavailable for publishing."));
         }
+
+        // The PQSPK clone returned by the store is owned by the caller — only the private
+        // half needs disposal; the public half and signature are published, not secrets.
+        using var pqSpkPrivate = pqSignedPreKey.PrivateKey;
 
         // Generate and persist the requested batch of fresh OPKs under the
         // allocation gate — see _opkAllocationGate's comment. The outer finally
         // covers the whole method so a faulted generate/store can't leave private
         // key material undisposed.
         var generated = new List<OneTimePreKeyMaterial>((int)newOneTimePreKeyCount);
+        var generatedPq = new List<PqPreKeyMaterial>((int)newPqOneTimePreKeyCount);
         try
         {
             var opkProtos = new List<OneTimePreKeyProto>((int)newOneTimePreKeyCount);
-            if (newOneTimePreKeyCount > 0)
+            var pqOpkProtos = new List<PqPreKeyProto>((int)newPqOneTimePreKeyCount);
+            if (newOneTimePreKeyCount > 0 || newPqOneTimePreKeyCount > 0)
             {
                 await _opkAllocationGate.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
-                    uint startId = await _preKeyStore
-                        .GetNextOneTimePreKeyIdAsync(ownerIdentityId, deviceId, ct)
-                        .ConfigureAwait(false);
-
-                    for (var i = 0; i < newOneTimePreKeyCount; i++)
+                    if (newOneTimePreKeyCount > 0)
                     {
-                        var (opkPrivate, opkPublic) = _cryptoEngine.GenerateEphemeralKeyPair();
-                        var keyId = startId + (uint)i;
-                        generated.Add(new OneTimePreKeyMaterial(keyId, opkPrivate, opkPublic));
-                        opkProtos.Add(new OneTimePreKeyProto
+                        uint startId = await _preKeyStore
+                            .GetNextOneTimePreKeyIdAsync(ownerIdentityId, deviceId, ct)
+                            .ConfigureAwait(false);
+
+                        for (var i = 0; i < newOneTimePreKeyCount; i++)
                         {
-                            KeyId = keyId,
-                            PublicKey = ByteString.CopyFrom(opkPublic.Span)
-                        });
+                            var (opkPrivate, opkPublic) = _cryptoEngine.GenerateEphemeralKeyPair();
+                            var keyId = startId + (uint)i;
+                            generated.Add(new OneTimePreKeyMaterial(keyId, opkPrivate, opkPublic));
+                            opkProtos.Add(new OneTimePreKeyProto
+                            {
+                                KeyId = keyId,
+                                PublicKey = ByteString.CopyFrom(opkPublic.Span)
+                            });
+                        }
+
+                        await _preKeyStore.StoreOneTimePreKeysAsync(ownerIdentityId, deviceId, generated, ct)
+                            .ConfigureAwait(false);
                     }
 
-                    await _preKeyStore.StoreOneTimePreKeysAsync(ownerIdentityId, deviceId, generated, ct)
-                        .ConfigureAwait(false);
+                    if (newPqOneTimePreKeyCount > 0)
+                    {
+                        // Every PQOPK carries an Ed25519 signature over its 1,569-byte public
+                        // key, produced by the owner identity key — consumers verify it in PQXDH.
+                        var identityPrivate = await _identityKeyStore
+                            .GetIdentityPrivateKeyAsync(ownerIdentityId, ct)
+                            .ConfigureAwait(false);
+                        if (identityPrivate == null)
+                        {
+                            return DomainResult.Failure(new DomainError(
+                                "KEY_MATERIAL_MISSING",
+                                "Local identity private key is unavailable for signing PQ one-time pre-keys."));
+                        }
+
+                        try
+                        {
+                            var pqStartId = await _preKeyStore
+                                .GetNextPqPreKeyIdAsync(ownerIdentityId, deviceId, ct)
+                                .ConfigureAwait(false);
+
+                            for (var i = 0; i < newPqOneTimePreKeyCount; i++)
+                            {
+                                var (pqPrivate, pqPublic) = _cryptoEngine.GeneratePqPreKeyPair();
+                                var keyId = new PqPreKeyId(pqStartId.Value + (uint)i);
+                                var signature = DeviceLinkProof.FromSpan(
+                                    _cryptoEngine.SignEd25519(identityPrivate.Span, pqPublic.Span));
+                                generatedPq.Add(new PqPreKeyMaterial(keyId, pqPrivate, pqPublic, signature));
+                                pqOpkProtos.Add(new PqPreKeyProto
+                                {
+                                    KeyId = keyId.Value,
+                                    PublicKey = ByteString.CopyFrom(pqPublic.Span),
+                                    Signature = ByteString.CopyFrom(signature.Span)
+                                });
+                            }
+                        }
+                        finally
+                        {
+                            identityPrivate.Dispose();
+                        }
+
+                        await _preKeyStore.StorePqOneTimePreKeysAsync(ownerIdentityId, deviceId, generatedPq, ct)
+                            .ConfigureAwait(false);
+                    }
                 }
                 finally
                 {
@@ -152,9 +209,16 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
                 IdentityKey = ByteString.CopyFrom(publicKey.Span),
                 SignedPrekeyId = signedPreKey.KeyId.Value,
                 SignedPrekey = ByteString.CopyFrom(signedPreKey.PublicKey.Span),
-                PrekeySignature = ByteString.CopyFrom(signedPreKey.Signature.Span)
+                PrekeySignature = ByteString.CopyFrom(signedPreKey.Signature.Span),
+                PqLastResortPrekey = new PqPreKeyProto
+                {
+                    KeyId = pqSignedPreKey.KeyId.Value,
+                    PublicKey = ByteString.CopyFrom(pqSignedPreKey.PublicKey.Span),
+                    Signature = ByteString.CopyFrom(pqSignedPreKey.Signature.Span)
+                }
             };
             request.OneTimePrekeys.AddRange(opkProtos);
+            request.PqOneTimePrekeys.AddRange(pqOpkProtos);
 
             try
             {
@@ -181,6 +245,11 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
             {
                 material.PrivateKey.Dispose();
             }
+
+            foreach (var material in generatedPq)
+            {
+                material.PrivateKey.Dispose();
+            }
         }
     }
 
@@ -204,8 +273,8 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
                 .ResponseAsync.ConfigureAwait(false);
 
             var status = response.Found
-                ? new RelayPreKeyStatus(true, response.OneTimePrekeyCount, new SignedPreKeyId(response.SignedPrekeyId))
-                : new RelayPreKeyStatus(false, 0, SignedPreKeyId.None);
+                ? new RelayPreKeyStatus(true, response.OneTimePrekeyCount, new SignedPreKeyId(response.SignedPrekeyId), response.PqOneTimePrekeyCount)
+                : new RelayPreKeyStatus(false, 0, SignedPreKeyId.None, 0);
             return DomainResult<RelayPreKeyStatus>.Success(status);
         }
         catch (RpcException ex)

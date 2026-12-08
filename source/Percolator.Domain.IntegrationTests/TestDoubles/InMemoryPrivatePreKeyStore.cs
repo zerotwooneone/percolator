@@ -161,4 +161,165 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
 
         return Task.FromResult((maxId ?? 0u) + 1u);
     }
+
+    // ---- PQ (ML-KEM-1024) surface ----
+
+    private readonly ConcurrentDictionary<string, StoredPqPreKey> _pqSignedPreKeys = new();
+    private readonly ConcurrentDictionary<string, uint> _currentPqSignedPreKeyIds = new();
+    private readonly ConcurrentDictionary<string, StoredPqPreKey> _pqOneTimePreKeys = new();
+    private readonly ConcurrentDictionary<string, uint> _pqKeyIdHighWater = new();
+
+    private uint NextPqKeyId(PublicIdentityId ownerId, DeviceId deviceId)
+    {
+        var ownerKey = OwnerKey(ownerId, deviceId);
+        return _pqKeyIdHighWater.AddOrUpdate(ownerKey, 1u, (_, current) => current + 1u);
+    }
+
+    private uint PeekNextPqKeyId(PublicIdentityId ownerId, DeviceId deviceId)
+    {
+        var ownerKey = OwnerKey(ownerId, deviceId);
+        return _pqKeyIdHighWater.TryGetValue(ownerKey, out var current) ? current + 1u : 1u;
+    }
+
+    private static StoredPqPreKey ClonePqKey(StoredPqPreKey stored) =>
+        stored with
+        {
+            PrivateKey = PqPreKeyPrivateBytes.FromBytesOwned(stored.PrivateKey.Span.ToArray())
+        };
+
+    public Task<PqPreKeyId> StorePqSignedPreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyPrivateBytes privateKey,
+        PqPreKeyPublicBytes publicKey,
+        DeviceLinkProof signature,
+        CancellationToken cancellationToken = default)
+    {
+        var keyId = NextPqKeyId(ownerId, deviceId);
+        _pqSignedPreKeys[SpkKey(ownerId, deviceId, keyId)] = new StoredPqPreKey(
+            new PqPreKeyId(keyId),
+            PqPreKeyPrivateBytes.FromBytesOwned(privateKey.Span.ToArray()),
+            PqPreKeyPublicBytes.FromBytesOwned(publicKey.Span.ToArray()),
+            signature,
+            IsLastResort: true,
+            DateTimeOffset.UtcNow);
+        _currentPqSignedPreKeyIds[OwnerKey(ownerId, deviceId)] = keyId;
+        return Task.FromResult(new PqPreKeyId(keyId));
+    }
+
+    public Task<StoredPqPreKey?> GetPqSignedPreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId? keyId = null,
+        CancellationToken cancellationToken = default)
+    {
+        uint id;
+        if (keyId.HasValue)
+        {
+            id = keyId.Value.Value;
+        }
+        else if (!_currentPqSignedPreKeyIds.TryGetValue(OwnerKey(ownerId, deviceId), out id))
+        {
+            return Task.FromResult<StoredPqPreKey?>(null);
+        }
+
+        _pqSignedPreKeys.TryGetValue(SpkKey(ownerId, deviceId, id), out var stored);
+        return Task.FromResult(stored == null ? null : ClonePqKey(stored));
+    }
+
+    public Task<int> PrunePqSignedPreKeysAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        DateTimeOffset olderThanUtc,
+        int minRetainedCount = 3,
+        CancellationToken cancellationToken = default)
+    {
+        var ownerKey = OwnerKey(ownerId, deviceId);
+        var prefix = $"{ownerKey}:";
+        _currentPqSignedPreKeyIds.TryGetValue(ownerKey, out var currentKeyId);
+
+        var generations = _pqSignedPreKeys
+            .Where(kv => kv.Key.StartsWith(prefix, StringComparison.Ordinal))
+            .Select(kv => (KeyId: uint.Parse(kv.Key[prefix.Length..]), Record: kv.Value))
+            .OrderByDescending(g => g.KeyId)
+            .ToList();
+
+        var candidates = generations
+            .Where(g => g.KeyId != currentKeyId && g.Record.CreatedAtUtc < olderThanUtc)
+            .ToList();
+        var retained = generations.Count - candidates.Count;
+        var toDelete = candidates
+            .OrderBy(g => g.KeyId)
+            .Take(Math.Max(0, candidates.Count - Math.Max(0, minRetainedCount - retained)))
+            .ToList();
+
+        foreach (var g in toDelete)
+        {
+            if (_pqSignedPreKeys.TryRemove(SpkKey(ownerId, deviceId, g.KeyId), out var removed))
+            {
+                removed.PrivateKey.Dispose();
+            }
+        }
+        return Task.FromResult(toDelete.Count);
+    }
+
+    public Task<StoredPqPreKey?> TryConsumePqOneTimePreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId keyId,
+        CancellationToken cancellationToken = default)
+    {
+        var key = $"{ownerId}:{deviceId}:{keyId.Value}";
+        if (!_pqOneTimePreKeys.TryRemove(key, out var stored))
+        {
+            return Task.FromResult<StoredPqPreKey?>(null);
+        }
+
+        // Single-use: hand the caller an owned clone and destroy the store's private half.
+        var consumed = ClonePqKey(stored);
+        stored.PrivateKey.Dispose();
+        return Task.FromResult<StoredPqPreKey?>(consumed);
+    }
+
+    public Task StorePqOneTimePreKeysAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        IEnumerable<PqPreKeyMaterial> keys,
+        CancellationToken cancellationToken = default)
+    {
+        foreach (var material in keys)
+        {
+            var dictKey = $"{ownerId}:{deviceId}:{material.KeyId.Value}";
+            _pqOneTimePreKeys[dictKey] = new StoredPqPreKey(
+                material.KeyId,
+                PqPreKeyPrivateBytes.FromBytesOwned(material.PrivateKey.Span.ToArray()),
+                PqPreKeyPublicBytes.FromBytesOwned(material.PublicKey.Span.ToArray()),
+                material.Signature,
+                IsLastResort: false,
+                DateTimeOffset.UtcNow);
+
+            // Keep the high-water mark monotonic even if keys arrive out of allocation order.
+            var ownerKey = OwnerKey(ownerId, deviceId);
+            _pqKeyIdHighWater.AddOrUpdate(ownerKey, material.KeyId.Value, (_, current) => Math.Max(current, material.KeyId.Value));
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<int> CountAvailablePqOneTimePreKeysAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        CancellationToken cancellationToken = default)
+    {
+        var prefix = $"{ownerId}:{deviceId}:";
+        var count = _pqOneTimePreKeys.Keys.Count(k => k.StartsWith(prefix, StringComparison.Ordinal));
+        return Task.FromResult(count);
+    }
+
+    public Task<PqPreKeyId> GetNextPqPreKeyIdAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.FromResult(new PqPreKeyId(PeekNextPqKeyId(ownerId, deviceId)));
+    }
 }

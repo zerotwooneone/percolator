@@ -83,34 +83,100 @@ public sealed class SignalCryptoEngine : ICryptoEngine
         return (priv, pub);
     }
 
-    public SharedSecret DeriveX3dhMasterSecret(
+    public SharedSecret DerivePqxdhMasterSecret(
         ReadOnlySpan<byte> dh1,
         ReadOnlySpan<byte> dh2,
         ReadOnlySpan<byte> dh3,
-        ReadOnlySpan<byte> dh4 = default)
+        ReadOnlySpan<byte> dh4,
+        ReadOnlySpan<byte> pqSharedSecret)
     {
-        int totalLen = dh1.Length + dh2.Length + dh3.Length + (dh4.IsEmpty ? 0 : dh4.Length);
-        Span<byte> concat = stackalloc byte[totalLen];
-        dh1.CopyTo(concat);
-        dh2.CopyTo(concat[dh1.Length..]);
-        dh3.CopyTo(concat[(dh1.Length + dh2.Length)..]);
-        if (!dh4.IsEmpty)
-        {
-            dh4.CopyTo(concat[(dh1.Length + dh2.Length + dh3.Length)..]);
-        }
+        // PQXDH spec: SK = KDF(F || KM) where F is 32 bytes of 0xFF for Curve25519 and
+        // KM = DH1 || DH2 || DH3 || DH4? || SS. The F prefix domain-separates X3DH from
+        // other uses of the same shared secrets.
+        const int fLen = 32;
+        int kmLen = dh1.Length + dh2.Length + dh3.Length + dh4.Length + pqSharedSecret.Length;
+        Span<byte> ikm = stackalloc byte[fLen + kmLen];
+        ikm[..fLen].Fill(0xFF);
+        var offset = fLen;
+        dh1.CopyTo(ikm[offset..]); offset += dh1.Length;
+        dh2.CopyTo(ikm[offset..]); offset += dh2.Length;
+        dh3.CopyTo(ikm[offset..]); offset += dh3.Length;
+        dh4.CopyTo(ikm[offset..]); offset += dh4.Length;
+        pqSharedSecret.CopyTo(ikm[offset..]);
 
         Span<byte> master = stackalloc byte[32];
         HKDF.DeriveKey(
-            HashAlgorithmName.SHA256,
-            concat,
+            HashAlgorithmName.SHA512,
+            ikm,
             master,
             salt: default,
-            info: "x3dh-master-shared-secret"u8);
+            info: "PQXDH_CURVE25519_SHA-512_CRYSTALS-KYBER-1024"u8);
 
-        CryptographicOperations.ZeroMemory(concat);
+        CryptographicOperations.ZeroMemory(ikm);
         var result = SharedSecret.FromSpan(master);
         CryptographicOperations.ZeroMemory(master);
         return result;
+    }
+
+    public (PqPreKeyPrivateBytes PrivateKey, PqPreKeyPublicBytes PublicKey) GeneratePqPreKeyPair()
+    {
+        var secretKey = new byte[SignalCrypto.MlKem1024SecretKeyLength];
+        var publicKey = new byte[SignalCrypto.MlKem1024PublicKeyLength];
+        try
+        {
+            SignalCrypto.MlKem1024GenerateKeyPair(secretKey, publicKey);
+            return (
+                PqPreKeyPrivateBytes.FromBytesOwned(secretKey),
+                PqPreKeyPublicBytes.FromBytesOwned(publicKey));
+        }
+        catch
+        {
+            // Ownership only transfers to the value objects on the success path.
+            CryptographicOperations.ZeroMemory(secretKey);
+            CryptographicOperations.ZeroMemory(publicKey);
+            throw;
+        }
+    }
+
+    public (PqKemCiphertextBytes Ciphertext, PqSharedSecretBytes SharedSecret) PqKemEncapsulate(PqPreKeyPublicBytes publicKey)
+    {
+        ArgumentNullException.ThrowIfNull(publicKey);
+
+        var ciphertext = new byte[SignalCrypto.MlKem1024CiphertextLength];
+        var sharedSecret = new byte[SignalCrypto.MlKem1024SharedSecretLength];
+        try
+        {
+            SignalCrypto.MlKem1024Encapsulate(publicKey.Span, ciphertext, sharedSecret);
+            return (
+                PqKemCiphertextBytes.FromBytesOwned(ciphertext),
+                PqSharedSecretBytes.FromBytesOwned(sharedSecret));
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(ciphertext);
+            CryptographicOperations.ZeroMemory(sharedSecret);
+            throw;
+        }
+    }
+
+    public PqSharedSecretBytes PqKemDecapsulate(PqPreKeyPrivateBytes privateKey, PqKemCiphertextBytes ciphertext)
+    {
+        ArgumentNullException.ThrowIfNull(privateKey);
+        ArgumentNullException.ThrowIfNull(ciphertext);
+
+        var sharedSecret = new byte[SignalCrypto.MlKem1024SharedSecretLength];
+        try
+        {
+            // ML-KEM implicit rejection: a mismatched ciphertext/key pair yields a
+            // random-looking secret rather than an error, so no exception path here.
+            SignalCrypto.MlKem1024Decapsulate(privateKey.Span, ciphertext.Span, sharedSecret);
+            return PqSharedSecretBytes.FromBytesOwned(sharedSecret);
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(sharedSecret);
+            throw;
+        }
     }
 
     public byte[] EncryptAesGcm(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> associatedData)

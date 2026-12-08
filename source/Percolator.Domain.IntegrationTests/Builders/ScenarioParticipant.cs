@@ -24,6 +24,9 @@ public sealed class ScenarioParticipant : IDisposable
     public byte[] SignedPreKeySignature { get; }
     public InMemoryPrivatePreKeyStore PreKeyStore { get; }
     public BlindedRoutingToken RoutingToken { get; }
+    public PqPreKeyId PqSignedPreKeyId { get; }
+    public PqPreKeyPublicBytes PqSignedPreKeyPublic { get; }
+    public byte[] PqSignedPreKeySignature { get; }
     public List<(uint KeyId, DhPublicKey PublicKey, EphemeralPrivateKey PrivateKey)> OneTimePreKeys { get; } = new();
 
     public ScenarioParticipant(
@@ -36,7 +39,10 @@ public sealed class ScenarioParticipant : IDisposable
         DhPublicKey signedPreKeyPublic,
         byte[] signedPreKeySignature,
         InMemoryPrivatePreKeyStore preKeyStore,
-        BlindedRoutingToken? routingToken = null)
+        BlindedRoutingToken? routingToken = null,
+        PqPreKeyId? pqSignedPreKeyId = null,
+        PqPreKeyPublicBytes? pqSignedPreKeyPublic = null,
+        byte[]? pqSignedPreKeySignature = null)
     {
         RoutingToken = routingToken ?? BlindedRoutingToken.New();
         Name = name;
@@ -48,6 +54,9 @@ public sealed class ScenarioParticipant : IDisposable
         SignedPreKeyPublic = signedPreKeyPublic;
         SignedPreKeySignature = signedPreKeySignature;
         PreKeyStore = preKeyStore;
+        PqSignedPreKeyId = pqSignedPreKeyId ?? new PqPreKeyId(1u);
+        PqSignedPreKeyPublic = pqSignedPreKeyPublic ?? PqPreKeyPublicBytes.FromSpan(new byte[1569]);
+        PqSignedPreKeySignature = pqSignedPreKeySignature ?? new byte[64];
     }
 
     public static ScenarioParticipant Create(
@@ -65,8 +74,17 @@ public sealed class ScenarioParticipant : IDisposable
         var store = new InMemoryPrivatePreKeyStore();
         store.StoreSignedPreKeyAsync(id, devId, spkPriv, spkPub, DeviceLinkProof.FromSpan(sig)).GetAwaiter().GetResult();
 
+        var (pqPriv, pqPub) = engine.GeneratePqPreKeyPair();
+        var pqSig = engine.SignEd25519(idPriv.Span, pqPub.Span);
+        PqPreKeyId pqKeyId;
+        using (pqPriv)
+        {
+            pqKeyId = store.StorePqSignedPreKeyAsync(id, devId, pqPriv, pqPub, DeviceLinkProof.FromSpan(pqSig)).GetAwaiter().GetResult();
+        }
+
         var participant = new ScenarioParticipant(
-            name, id, devId, idPriv, idPub, spkPriv, spkPub, sig, store);
+            name, id, devId, idPriv, idPub, spkPriv, spkPub, sig, store,
+            pqSignedPreKeyId: pqKeyId, pqSignedPreKeyPublic: pqPub, pqSignedPreKeySignature: pqSig);
 
         if (opkPoolSize > 0)
         {
@@ -102,8 +120,17 @@ public sealed class ScenarioParticipant : IDisposable
         var idPrivBytes = IdentityPrivateKey.Span.ToArray();
         var idPrivCopy = EphemeralPrivateKey.FromSpan(idPrivBytes);
 
+        var (pqPriv, pqPub) = engine.GeneratePqPreKeyPair();
+        var pqSig = engine.SignEd25519(IdentityPrivateKey.Span, pqPub.Span);
+        PqPreKeyId pqKeyId;
+        using (pqPriv)
+        {
+            pqKeyId = store.StorePqSignedPreKeyAsync(IdentityId, deviceId, pqPriv, pqPub, DeviceLinkProof.FromSpan(pqSig)).GetAwaiter().GetResult();
+        }
+
         var devParticipant = new ScenarioParticipant(
-            $"{Name} ({deviceName})", IdentityId, deviceId, idPrivCopy, IdentityPublicKey, spkPriv, spkPub, sig, store, RoutingToken);
+            $"{Name} ({deviceName})", IdentityId, deviceId, idPrivCopy, IdentityPublicKey, spkPriv, spkPub, sig, store, RoutingToken,
+            pqSignedPreKeyId: pqKeyId, pqSignedPreKeyPublic: pqPub, pqSignedPreKeySignature: pqSig);
 
         if (opkPoolSize > 0)
         {
@@ -140,6 +167,9 @@ public sealed class ScenarioParticipant : IDisposable
             SignedPreKeyPublic,
             DeviceLinkProof.FromSpan(SignedPreKeySignature),
             SignedPreKeyId.First,
+            PqSignedPreKeyId,
+            PqSignedPreKeyPublic,
+            DeviceLinkProof.FromSpan(PqSignedPreKeySignature),
             opkPub,
             keyId);
     }
@@ -161,6 +191,10 @@ public sealed class ScenarioParticipant : IDisposable
         RelayHostingPolicy? policy = null)
     {
         var opkPubs = OneTimePreKeys.Select(k => (k.KeyId, k.PublicKey)).ToList();
+        var pqLastResort = new HostedPqOneTimePreKey(
+            PqSignedPreKeyId,
+            PqSignedPreKeyPublic,
+            DeviceLinkProof.FromSpan(PqSignedPreKeySignature));
         return RelayHostedPreKeyBundle.Create(
             RoutingToken,
             DeviceId,
@@ -169,6 +203,8 @@ public sealed class ScenarioParticipant : IDisposable
             DeviceLinkProof.FromSpan(SignedPreKeySignature),
             SignedPreKeyId.First,
             opkPubs,
+            pqLastResort,
+            Array.Empty<HostedPqOneTimePreKey>(),
             policy ?? RelayHostingPolicy.Default,
             engine).Value!;
     }

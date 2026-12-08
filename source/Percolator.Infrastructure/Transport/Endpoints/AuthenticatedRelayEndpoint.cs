@@ -1,3 +1,5 @@
+using Percolator.Domain.Security.ValueObjects;
+
 namespace Percolator.Infrastructure.Transport.Endpoints;
 
 using System;
@@ -313,7 +315,11 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             request.IdentityKey.Length != 32 ||
             request.SignedPrekey.Length != 32 ||
             request.PrekeySignature.Length != 64 ||
-            request.SignedPrekeyId == 0)
+            request.SignedPrekeyId == 0 ||
+            request.PqLastResortPrekey == null ||
+            request.PqLastResortPrekey.KeyId == 0 ||
+            request.PqLastResortPrekey.PublicKey.Length != 1569 ||
+            request.PqLastResortPrekey.Signature.Length != 64)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "All bundle fields are required and must have exact sizes."));
         }
@@ -353,6 +359,27 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         var signedPreKeySignature = DeviceLinkProof.FromSpan(request.PrekeySignature.Span);
         var signedPreKeyId = new SignedPreKeyId(request.SignedPrekeyId);
 
+        var pqLastResort = new HostedPqOneTimePreKey(
+            new PqPreKeyId(request.PqLastResortPrekey.KeyId),
+            PqPreKeyPublicBytes.FromSpan(request.PqLastResortPrekey.PublicKey.Span),
+            DeviceLinkProof.FromSpan(request.PqLastResortPrekey.Signature.Span));
+
+        var pqOpks = new List<HostedPqOneTimePreKey>();
+        var seenPqKeyIds = new HashSet<uint>();
+        foreach (var pqOpk in request.PqOneTimePrekeys)
+        {
+            if (pqOpk.KeyId != 0 &&
+                pqOpk.PublicKey.Length == 1569 &&
+                pqOpk.Signature.Length == 64 &&
+                seenPqKeyIds.Add(pqOpk.KeyId))
+            {
+                pqOpks.Add(new HostedPqOneTimePreKey(
+                    new PqPreKeyId(pqOpk.KeyId),
+                    PqPreKeyPublicBytes.FromSpan(pqOpk.PublicKey.Span),
+                    DeviceLinkProof.FromSpan(pqOpk.Signature.Span)));
+            }
+        }
+
         var existing = await _preKeyRepository.GetAsync(routingToken, deviceId, context.CancellationToken);
         if (existing == null)
         {
@@ -364,6 +391,8 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
                 signedPreKeySignature,
                 signedPreKeyId,
                 opks,
+                pqLastResort,
+                pqOpks,
                 policy,
                 _cryptoEngine);
 
@@ -392,10 +421,24 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
                 return new PublishPreKeyBundleResponse { Success = false };
             }
 
+            var updatePqSpk = existing.UpdatePqLastResortPreKey(pqLastResort, policy, _cryptoEngine);
+            if (updatePqSpk.IsFailure)
+            {
+                return new PublishPreKeyBundleResponse { Success = false };
+            }
+
             var existingKeyIds = new HashSet<uint>(existing.OneTimePreKeys.Select(k => k.KeyId));
             var newOpks = opks.Where(k => !existingKeyIds.Contains(k.KeyId)).ToList();
             var replenish = existing.ReplenishOneTimePreKeys(newOpks, policy);
             if (replenish.IsFailure)
+            {
+                return new PublishPreKeyBundleResponse { Success = false };
+            }
+
+            var existingPqKeyIds = new HashSet<uint>(existing.PqOneTimePreKeys.Select(k => k.KeyId.Value));
+            var newPqOpks = pqOpks.Where(k => !existingPqKeyIds.Contains(k.KeyId.Value)).ToList();
+            var replenishPq = existing.ReplenishPqOneTimePreKeys(newPqOpks, policy, _cryptoEngine);
+            if (replenishPq.IsFailure)
             {
                 return new PublishPreKeyBundleResponse { Success = false };
             }
@@ -447,7 +490,8 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         {
             Found = true,
             OneTimePrekeyCount = (uint)bundle.AvailableOneTimePreKeyCount,
-            SignedPrekeyId = bundle.SignedPreKeyId.Value
+            SignedPrekeyId = bundle.SignedPreKeyId.Value,
+            PqOneTimePrekeyCount = (uint)bundle.AvailablePqOneTimePreKeyCount
         };
     }
 
@@ -511,6 +555,10 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             response.OneTimePrekey = ByteString.CopyFrom(consumed.OneTimePreKey.Span);
             response.OneTimePrekeyId = consumed.OneTimePreKeyId;
         }
+
+        response.PqPrekeyId = consumed.PqPreKeyId.Value;
+        response.PqPrekey = ByteString.CopyFrom(consumed.PqPreKeyPublic.Span);
+        response.PqPrekeySignature = ByteString.CopyFrom(consumed.PqPreKeySignature.Span);
 
         return response;
     }

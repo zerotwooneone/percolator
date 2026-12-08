@@ -51,7 +51,9 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
             InitiatorIdentityKey = ByteString.CopyFrom(header.SenderIdentityKey.Span),
             InitiatorEphemeralKey = ByteString.CopyFrom(header.SenderEphemeralKey.Span),
             SignedPrekeyId = header.SignedPreKeyId,
-            EncryptedPayload = ByteString.CopyFrom(encryptedPayload.Span)
+            EncryptedPayload = ByteString.CopyFrom(encryptedPayload.Span),
+            PqPrekeyId = header.PqPreKeyId.Value,
+            PqKemCiphertext = ByteString.CopyFrom(header.PqKemCiphertext.Span)
         };
 
         if (header.OneTimePreKeyId.HasValue)
@@ -153,6 +155,13 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
                 return DomainResult<InboundHandshakeEnvelope>.Failure(new DomainError("PACKER_INVALID_KEYS", "Invalid handshake key lengths"));
             }
 
+            if (proto.PqPrekeyId == 0 || proto.PqKemCiphertext.Length != 1569)
+            {
+                return DomainResult<InboundHandshakeEnvelope>.Failure(new DomainError(
+                    "PACKER_INVALID_PQ_PAYLOAD",
+                    "Handshake is missing a valid PQ pre-key id or 1569-byte ML-KEM ciphertext."));
+            }
+
             var identityKey = IdentityKey.FromSpan(proto.InitiatorIdentityKey.Span);
             var ephemeralKey = DhPublicKey.FromSpan(proto.InitiatorEphemeralKey.Span);
             uint? opkId = proto.HasOnetimePrekeyId ? proto.OnetimePrekeyId : null;
@@ -166,6 +175,8 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
                 ephemeralKey,
                 proto.SignedPrekeyId,
                 opkId,
+                new PqPreKeyId(proto.PqPrekeyId),
+                PqKemCiphertextBytes.FromSpan(proto.PqKemCiphertext.Span),
                 encryptedPayload,
                 receivedAtUtc));
         }

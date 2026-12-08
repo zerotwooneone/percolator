@@ -1,6 +1,7 @@
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Security;
 using Percolator.Domain.Security.Model;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.Domain.IntegrationTests.TestDoubles;
 
 namespace Percolator.Domain.IntegrationTests.Builders;
@@ -39,13 +40,21 @@ public sealed class ScenarioSessionPairBuilder
             _responder.SignedPreKeyPublic,
             _engine).Value!;
 
-        var responderMasterSecret = X3dhAgreement.Receive(
-            _responder.IdentityPrivateKey.Span,
-            _responder.SignedPreKeyPrivate.Span,
-            receiverOneTimePreKeyPrivateKeyOrEmpty: default,
-            _initiator.IdentityPublicKey,
-            x3dhInit.EphemeralPublicKey,
-            _engine).Value!;
+        var storedPqKey = _responder.PreKeyStore.GetPqSignedPreKeyAsync(
+            _responder.IdentityId, _responder.DeviceId, responderBundle.PqPreKeyId).GetAwaiter().GetResult()!;
+        SharedSecret responderMasterSecret;
+        using (storedPqKey.PrivateKey)
+        {
+            responderMasterSecret = X3dhAgreement.Receive(
+                _responder.IdentityPrivateKey.Span,
+                _responder.SignedPreKeyPrivate.Span,
+                receiverOneTimePreKeyPrivateKeyOrEmpty: default,
+                storedPqKey.PrivateKey,
+                _initiator.IdentityPublicKey,
+                x3dhInit.EphemeralPublicKey,
+                x3dhInit.PqKemCiphertext,
+                _engine).Value!;
+        }
 
         var respSession = DirectRatchetSession.CreateFromX3dhResponder(
             _responder.IdentityId,
@@ -83,13 +92,21 @@ public sealed class ScenarioSessionPairBuilder
         var consumedOpkPriv = await _responder.PreKeyStore.TryConsumeOneTimePreKeyPrivateAsync(
             _responder.IdentityId, _responder.DeviceId, opkId);
 
-        var responderMasterSecret = X3dhAgreement.Receive(
-            _responder.IdentityPrivateKey.Span,
-            _responder.SignedPreKeyPrivate.Span,
-            consumedOpkPriv!.Span,
-            _initiator.IdentityPublicKey,
-            x3dhInit.EphemeralPublicKey,
-            _engine).Value!;
+        var storedPqKey = await _responder.PreKeyStore.GetPqSignedPreKeyAsync(
+            _responder.IdentityId, _responder.DeviceId, consumedBundle.PqPreKeyId);
+        SharedSecret responderMasterSecret;
+        using (storedPqKey!.PrivateKey)
+        {
+            responderMasterSecret = X3dhAgreement.Receive(
+                _responder.IdentityPrivateKey.Span,
+                _responder.SignedPreKeyPrivate.Span,
+                consumedOpkPriv!.Span,
+                storedPqKey.PrivateKey,
+                _initiator.IdentityPublicKey,
+                x3dhInit.EphemeralPublicKey,
+                x3dhInit.PqKemCiphertext,
+                _engine).Value!;
+        }
 
         var respSession = DirectRatchetSession.CreateFromX3dhResponder(
             _responder.IdentityId,
@@ -136,15 +153,23 @@ public sealed class ScenarioSessionPairBuilder
 
         var storedSpkPriv = await _responder.PreKeyStore.GetSignedPreKeyPrivateAsync(
             _responder.IdentityId, _responder.DeviceId, consumedBundle.SignedPreKeyId);
-        var spkPrivSpan = storedSpkPriv != null ? storedSpkPriv.Span : _responder.SignedPreKeyPrivate.Span;
+        var storedPqKey = await _responder.PreKeyStore.GetPqSignedPreKeyAsync(
+            _responder.IdentityId, _responder.DeviceId, consumedBundle.PqPreKeyId);
 
-        var responderMasterSecret = X3dhAgreement.Receive(
-            _responder.IdentityPrivateKey.Span,
-            spkPrivSpan,
-            consumedOpkPriv != null ? consumedOpkPriv.Span : default,
-            _initiator.IdentityPublicKey,
-            x3dhInit.EphemeralPublicKey,
-            _engine).Value!;
+        var spkPrivSpan = storedSpkPriv != null ? storedSpkPriv.Span : _responder.SignedPreKeyPrivate.Span;
+        SharedSecret responderMasterSecret;
+        using (storedPqKey!.PrivateKey)
+        {
+            responderMasterSecret = X3dhAgreement.Receive(
+                _responder.IdentityPrivateKey.Span,
+                spkPrivSpan,
+                consumedOpkPriv != null ? consumedOpkPriv.Span : default,
+                storedPqKey.PrivateKey,
+                _initiator.IdentityPublicKey,
+                x3dhInit.EphemeralPublicKey,
+                x3dhInit.PqKemCiphertext,
+                _engine).Value!;
+        }
 
         var respSession = DirectRatchetSession.CreateFromX3dhResponder(
             _responder.IdentityId,

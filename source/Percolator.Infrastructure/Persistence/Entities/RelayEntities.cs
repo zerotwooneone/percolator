@@ -10,6 +10,9 @@ public sealed class RelayPreKeyEntity
     public byte[] SignedPreKey { get; set; } = Array.Empty<byte>();
     public byte[] SignedPreKeySignature { get; set; } = Array.Empty<byte>();
     public uint SignedPreKeyId { get; set; } = 1;
+    public uint PqLastResortKeyId { get; set; }
+    public byte[] PqLastResortPublicKey { get; set; } = Array.Empty<byte>();   // 1569 bytes
+    public byte[] PqLastResortSignature { get; set; } = Array.Empty<byte>();   // 64 bytes
     public DateTimeOffset UpdatedAtUtc { get; set; }
 }
 
@@ -19,6 +22,20 @@ public sealed class RelayOneTimePreKeyEntity
     public uint DeviceId { get; set; }
     public uint PreKeyId { get; set; }
     public byte[] PublicKey { get; set; } = Array.Empty<byte>(); // 32 bytes
+}
+
+/// <summary>
+/// A hosted ML-KEM-1024 one-time pre-key (<c>PQOPK</c>) on the relay: public half plus its
+/// identity-key signature. Rows are deleted atomically on dispense — single-use enforced
+/// by the blind relay itself.
+/// </summary>
+public sealed class RelayPqOneTimePreKeyEntity
+{
+    public byte[] OwnerRoutingToken { get; set; } = Array.Empty<byte>(); // 16 bytes
+    public uint DeviceId { get; set; }
+    public uint PreKeyId { get; set; }
+    public byte[] PublicKey { get; set; } = Array.Empty<byte>();  // 1569 bytes
+    public byte[] Signature { get; set; } = Array.Empty<byte>();  // 64 bytes
 }
 
 public sealed class PendingMailboxRegistrationEntity

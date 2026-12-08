@@ -6,6 +6,7 @@ using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Adapters;
 using Percolator.Infrastructure.Transport;
 using Percolator.PluginSdk.Profiles;
@@ -184,6 +185,10 @@ public sealed class PreKeyBundleProviderAdapterTests
             signedPreKey,
             sig,
             SignedPreKeyId.First,
+            new HostedPqOneTimePreKey(
+                new PqPreKeyId(50u),
+                PqPreKeyPublicBytes.FromSpan(new byte[1569]),
+                DeviceLinkProof.FromSpan(new byte[64])),
             new[] { (1u, otpk) });
 
         var repo = new InMemoryPreKeyRepo { Bundle = hostedBundle };
@@ -317,6 +322,10 @@ public sealed class PreKeyBundleProviderAdapterTests
             signedPreKey,
             sig,
             SignedPreKeyId.First,
+            new HostedPqOneTimePreKey(
+                new PqPreKeyId(50u),
+                PqPreKeyPublicBytes.FromSpan(new byte[1569]),
+                DeviceLinkProof.FromSpan(new byte[64])),
             Array.Empty<(uint, DhPublicKey)>());
 
         var preKeyRepo = new InMemoryPreKeyRepo { Bundle = hostedBundle };

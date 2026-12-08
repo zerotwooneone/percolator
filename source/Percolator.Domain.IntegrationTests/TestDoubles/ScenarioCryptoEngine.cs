@@ -105,30 +105,87 @@ public sealed class ScenarioCryptoEngine : ICryptoEngine
         return SharedSecret.FromSpan(dhSecretBytes);
     }
 
-    public SharedSecret DeriveX3dhMasterSecret(
+    public SharedSecret DerivePqxdhMasterSecret(
         ReadOnlySpan<byte> dh1,
         ReadOnlySpan<byte> dh2,
         ReadOnlySpan<byte> dh3,
-        ReadOnlySpan<byte> dh4 = default)
+        ReadOnlySpan<byte> dh4,
+        ReadOnlySpan<byte> pqSharedSecret)
     {
-        int totalLen = dh1.Length + dh2.Length + dh3.Length + (dh4.IsEmpty ? 0 : dh4.Length);
-        var concat = new byte[totalLen];
-        dh1.CopyTo(concat.AsSpan(0));
-        dh2.CopyTo(concat.AsSpan(dh1.Length));
-        dh3.CopyTo(concat.AsSpan(dh1.Length + dh2.Length));
-        if (!dh4.IsEmpty)
-        {
-            dh4.CopyTo(concat.AsSpan(dh1.Length + dh2.Length + dh3.Length));
-        }
+        // Mirrors the production shape: F prefix (32 × 0xFF) || DH1 || DH2 || DH3 || DH4? || SS.
+        const int fLen = 32;
+        int kmLen = dh1.Length + dh2.Length + dh3.Length + dh4.Length + pqSharedSecret.Length;
+        var ikm = new byte[fLen + kmLen];
+        ikm.AsSpan(0, fLen).Fill(0xFF);
+        var offset = fLen;
+        dh1.CopyTo(ikm.AsSpan(offset)); offset += dh1.Length;
+        dh2.CopyTo(ikm.AsSpan(offset)); offset += dh2.Length;
+        dh3.CopyTo(ikm.AsSpan(offset)); offset += dh3.Length;
+        dh4.CopyTo(ikm.AsSpan(offset)); offset += dh4.Length;
+        pqSharedSecret.CopyTo(ikm.AsSpan(offset));
 
         var master = HKDF.DeriveKey(
-            HashAlgorithmName.SHA256,
-            concat,
+            HashAlgorithmName.SHA512,
+            ikm,
             outputLength: 32,
             salt: null,
-            info: Encoding.UTF8.GetBytes("x3dh-master-shared-secret"));
+            info: Encoding.UTF8.GetBytes("PQXDH_CURVE25519_SHA-512_CRYSTALS-KYBER-1024"));
 
         return SharedSecret.FromSpan(master);
+    }
+
+    public (PqPreKeyPrivateBytes PrivateKey, PqPreKeyPublicBytes PublicKey) GeneratePqPreKeyPair()
+    {
+        var privBytes = new byte[3169];
+        RandomNumberGenerator.Fill(privBytes);
+        var pubBytes = new byte[1569];
+        RandomNumberGenerator.Fill(pubBytes);
+
+        // Register the pair both ways so fake decapsulation can correlate the private key
+        // with its public half — agreement only round-trips for the correct pair.
+        _keyRegistry[Convert.ToHexString(privBytes)] = pubBytes;
+        _keyRegistry[Convert.ToHexString(pubBytes)] = privBytes;
+
+        return (PqPreKeyPrivateBytes.FromBytesOwned(privBytes), PqPreKeyPublicBytes.FromBytesOwned(pubBytes));
+    }
+
+    public (PqKemCiphertextBytes Ciphertext, PqSharedSecretBytes SharedSecret) PqKemEncapsulate(PqPreKeyPublicBytes publicKey)
+    {
+        var ctBytes = new byte[1569];
+        RandomNumberGenerator.Fill(ctBytes);
+        var secret = DeriveFakeKemSecret(publicKey.Span, ctBytes);
+        return (PqKemCiphertextBytes.FromBytesOwned(ctBytes), PqSharedSecretBytes.FromBytesOwned(secret));
+    }
+
+    public PqSharedSecretBytes PqKemDecapsulate(PqPreKeyPrivateBytes privateKey, PqKemCiphertextBytes ciphertext)
+    {
+        // Correct key: the registry yields the public half, reproducing the encapsulation
+        // secret. Wrong key: falls back to key-dependent bytes, producing a different secret —
+        // mirroring ML-KEM implicit rejection.
+        byte[] secret;
+        if (_keyRegistry.TryGetValue(Convert.ToHexString(privateKey.Span), out var pubBytes))
+        {
+            secret = DeriveFakeKemSecret(pubBytes, ciphertext.Span);
+        }
+        else
+        {
+            secret = DeriveFakeKemSecret(privateKey.Span[..1569], ciphertext.Span);
+        }
+
+        return PqSharedSecretBytes.FromBytesOwned(secret);
+    }
+
+    private static byte[] DeriveFakeKemSecret(ReadOnlySpan<byte> keyBytes, ReadOnlySpan<byte> ciphertext)
+    {
+        var ikm = new byte[32 + ciphertext.Length];
+        SHA256.HashData(keyBytes, ikm.AsSpan(0, 32));
+        ciphertext.CopyTo(ikm.AsSpan(32));
+        return HKDF.DeriveKey(
+            HashAlgorithmName.SHA256,
+            ikm,
+            outputLength: 32,
+            salt: null,
+            info: Encoding.UTF8.GetBytes("scenario-fake-kem"));
     }
 
     public byte[] EncryptAesGcm(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> associatedData)

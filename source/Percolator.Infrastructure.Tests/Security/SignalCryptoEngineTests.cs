@@ -76,4 +76,70 @@ public sealed class SignalCryptoEngineTests
         Action act = () => _engine.DecryptAesGcm(key, nonce, corrupted, aad);
         act.Should().Throw<AuthenticationTagMismatchException>();
     }
+
+    [Test]
+    public void MlKem1024_KeygenEncapsulateDecapsulate_RoundTripsSharedSecret()
+    {
+        var (privateKey, publicKey) = _engine.GeneratePqPreKeyPair();
+        using (privateKey)
+        {
+            var (ciphertext, encapSecret) = _engine.PqKemEncapsulate(publicKey);
+            using (encapSecret)
+            {
+                ciphertext.Span.Length.Should().Be(1569);
+                encapSecret.Span.Length.Should().Be(32);
+
+                var decapSecret = _engine.PqKemDecapsulate(privateKey, ciphertext);
+                using (decapSecret)
+                {
+                    decapSecret.Span.ToArray().Should().Equal(encapSecret.Span.ToArray(),
+                        "decapsulation with the correct private key must recover the encapsulated secret");
+                }
+            }
+        }
+    }
+
+    [Test]
+    public void MlKem1024_DecapsulateWithWrongPrivateKey_YieldsDifferentSecret()
+    {
+        var (correctPrivate, publicKey) = _engine.GeneratePqPreKeyPair();
+        var (wrongPrivate, _) = _engine.GeneratePqPreKeyPair();
+        using (correctPrivate)
+        using (wrongPrivate)
+        {
+            var (ciphertext, encapSecret) = _engine.PqKemEncapsulate(publicKey);
+            using (encapSecret)
+            {
+                // ML-KEM implicit rejection: no exception, but the shared secret must differ.
+                var wrongSecret = _engine.PqKemDecapsulate(wrongPrivate, ciphertext);
+                using (wrongSecret)
+                {
+                    wrongSecret.Span.ToArray().Should().NotEqual(encapSecret.Span.ToArray());
+                }
+            }
+        }
+    }
+
+    [Test]
+    public void PqxdhMasterSecret_SameInputsAgree_PqSecretChangesOutput()
+    {
+        Span<byte> dh1 = stackalloc byte[32]; RandomNumberGenerator.Fill(dh1);
+        Span<byte> dh2 = stackalloc byte[32]; RandomNumberGenerator.Fill(dh2);
+        Span<byte> dh3 = stackalloc byte[32]; RandomNumberGenerator.Fill(dh3);
+        Span<byte> dh4 = stackalloc byte[32]; RandomNumberGenerator.Fill(dh4);
+        Span<byte> ss = stackalloc byte[32]; RandomNumberGenerator.Fill(ss);
+
+        using var first = _engine.DerivePqxdhMasterSecret(dh1, dh2, dh3, dh4, ss);
+        using var second = _engine.DerivePqxdhMasterSecret(dh1, dh2, dh3, dh4, ss);
+        first.Span.ToArray().Should().Equal(second.Span.ToArray(), "derivation is deterministic for identical inputs");
+
+        Span<byte> ss2 = stackalloc byte[32]; RandomNumberGenerator.Fill(ss2);
+        using var different = _engine.DerivePqxdhMasterSecret(dh1, dh2, dh3, dh4, ss2);
+        different.Span.ToArray().Should().NotEqual(first.Span.ToArray(),
+            "the PQ shared secret must be mixed into the output — a classical-only attacker cannot reproduce it");
+
+        // Empty DH4 (no one-time pre-key) must also derive without error.
+        using var noOpk = _engine.DerivePqxdhMasterSecret(dh1, dh2, dh3, default, ss);
+        noOpk.Span.ToArray().Should().NotEqual(first.Span.ToArray());
+    }
 }

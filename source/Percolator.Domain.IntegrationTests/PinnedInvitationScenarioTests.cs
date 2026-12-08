@@ -109,7 +109,10 @@ public sealed class PinnedInvitationScenarioTests
             bob.IdentityPublicKey, // Bob's identity key
             forgedSpkPub,          // But forged SPK
             DeviceLinkProof.FromSpan(forgedSignature), // Signed by Attacker, not Bob
-            SignedPreKeyId.First);
+            SignedPreKeyId.First,
+            bob.PqSignedPreKeyId,
+            bob.PqSignedPreKeyPublic,
+            DeviceLinkProof.FromSpan(bob.PqSignedPreKeySignature));
 
         var verifyResult = invitation.VerifyFetchedBundle(tamperedBundle, _engine);
 

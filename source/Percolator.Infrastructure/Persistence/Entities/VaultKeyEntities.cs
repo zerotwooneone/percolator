@@ -34,3 +34,38 @@ public sealed class VaultOneTimePreKeyEntity
     public DateTimeOffset? ConsumedAtUtc { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
 }
+
+/// <summary>
+/// A local ML-KEM-1024 last-resort signed pre-key (<c>PQSPK</c>) generation. Both halves are
+/// persisted: the private key decapsulates responder handshakes and the public key is needed
+/// to reconstruct the PQXDH associated data (<c>AD = IK_A || IK_B || PQPK_B</c>).
+/// </summary>
+public sealed class VaultPqSignedPreKeyEntity
+{
+    public Guid OwnerIdentityId { get; set; }
+    public uint DeviceId { get; set; }
+    public uint KeyId { get; set; } = 1;
+    public bool IsCurrent { get; set; } = true;
+    public byte[] PrivateKey { get; set; } = Array.Empty<byte>();   // 3169 bytes
+    public byte[] PublicKey { get; set; } = Array.Empty<byte>();    // 1569 bytes
+    public byte[] Signature { get; set; } = Array.Empty<byte>();    // 64 bytes
+    public DateTimeOffset CreatedAtUtc { get; set; }
+}
+
+/// <summary>
+/// A local ML-KEM-1024 one-time pre-key (<c>PQOPK</c>). Consumption zeroizes the private key
+/// and flips <see cref="IsConsumed"/>; the row is retained so key ids stay monotonically
+/// increasing and never collide with the signed-table sequence.
+/// </summary>
+public sealed class VaultPqOneTimePreKeyEntity
+{
+    public Guid OwnerIdentityId { get; set; }
+    public uint DeviceId { get; set; }
+    public uint KeyId { get; set; }
+    public byte[] PrivateKey { get; set; } = Array.Empty<byte>();   // 3169 bytes
+    public byte[] PublicKey { get; set; } = Array.Empty<byte>();    // 1569 bytes
+    public byte[] Signature { get; set; } = Array.Empty<byte>();    // 64 bytes
+    public bool IsConsumed { get; set; }
+    public DateTimeOffset? ConsumedAtUtc { get; set; }
+    public DateTimeOffset CreatedAtUtc { get; set; }
+}

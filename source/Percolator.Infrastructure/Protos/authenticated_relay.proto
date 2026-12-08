@@ -71,6 +71,15 @@ message OneTimePreKeyProto {
   bytes public_key = 2;
 }
 
+// A post-quantum (ML-KEM-1024) pre-key triple. Unlike ECC one-time prekeys, every PQ
+// pre-key carries its own Ed25519 signature over the 1569-byte public key — consumers
+// verify it during PQXDH key agreement.
+message PqPreKeyProto {
+  uint32 key_id = 1;
+  bytes public_key = 2;   // 1569 bytes
+  bytes signature = 3;    // 64-byte Ed25519(identity_key, public_key) signature
+}
+
 // Flat, drain-token-authenticated publish matching Signal's PUT /v2/keys.
 // The relay never learns the owner identity — the mailbox routing token is the
 // storage key and the drain token is the only write credential. The only signature
@@ -84,6 +93,8 @@ message PublishPreKeyBundleRequest {
   bytes signed_prekey = 6;                  // 32-byte X25519 signed pre-key public key
   bytes prekey_signature = 7;               // 64-byte Ed25519(identity_key, signed_prekey) signature
   repeated OneTimePreKeyProto one_time_prekeys = 8;
+  PqPreKeyProto pq_last_resort_prekey = 9;         // last-resort PQSPK — dispensed (not deleted) when the PQOPK pool is empty
+  repeated PqPreKeyProto pq_one_time_prekeys = 10; // single-use PQOPKs
 }
 
 message PublishPreKeyBundleResponse {
@@ -102,6 +113,7 @@ message GetPreKeyStatusResponse {
   bool found = 1;
   uint32 one_time_prekey_count = 2;
   uint32 signed_prekey_id = 3;
+  uint32 pq_one_time_prekey_count = 4;
 }
 
 message FetchPreKeyBundleRequestProto {
@@ -118,6 +130,9 @@ message PreKeyBundleProto {
   uint32 signed_prekey_id = 4;
   optional bytes one_time_prekey = 5;
   optional uint32 one_time_prekey_id = 6;
+  uint32 pq_prekey_id = 7;           // PQOPK id, or the last-resort PQSPK id when the pool was exhausted
+  bytes pq_prekey = 8;               // 1569-byte ML-KEM-1024 public key
+  bytes pq_prekey_signature = 9;     // 64-byte Ed25519 signature over pq_prekey
 }
 
 message SendInitialHandshakeRequestProto {

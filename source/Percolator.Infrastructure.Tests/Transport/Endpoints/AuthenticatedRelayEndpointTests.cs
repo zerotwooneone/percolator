@@ -1,4 +1,5 @@
 using Percolator.Application.Ports;
+using Percolator.Domain.Security.ValueObjects;
 
 namespace Percolator.Infrastructure.Tests.Transport.Endpoints;
 
@@ -183,30 +184,43 @@ public sealed class AuthenticatedRelayEndpointTests
         byte[] routingToken,
         byte[] drainToken,
         uint deviceId,
+        byte[] identityPrivateKey,
         IdentityKey identityKey,
         DhPublicKey signedPreKey,
         byte[] prekeySignature,
-        IReadOnlyList<(uint KeyId, DhPublicKey Key)> opks)
+        IReadOnlyList<(uint KeyId, DhPublicKey Key)> opks,
+        ICryptoEngine cryptoEngine)
     {
-        var request = new PublishPreKeyBundleRequest
+        var (pqPrivate, pqPublic) = cryptoEngine.GeneratePqPreKeyPair();
+        using (pqPrivate)
         {
-            RoutingToken = ByteString.CopyFrom(routingToken),
-            DrainToken = ByteString.CopyFrom(drainToken),
-            DeviceId = deviceId,
-            IdentityKey = ByteString.CopyFrom(identityKey.Span),
-            SignedPrekeyId = 1,
-            SignedPrekey = ByteString.CopyFrom(signedPreKey.Span),
-            PrekeySignature = ByteString.CopyFrom(prekeySignature)
-        };
-        foreach (var (keyId, key) in opks)
-        {
-            request.OneTimePrekeys.Add(new OneTimePreKeyProto
+            var pqSignature = cryptoEngine.SignEd25519(identityPrivateKey, pqPublic.Span);
+            var request = new PublishPreKeyBundleRequest
             {
-                KeyId = keyId,
-                PublicKey = ByteString.CopyFrom(key.Span)
-            });
+                RoutingToken = ByteString.CopyFrom(routingToken),
+                DrainToken = ByteString.CopyFrom(drainToken),
+                DeviceId = deviceId,
+                IdentityKey = ByteString.CopyFrom(identityKey.Span),
+                SignedPrekeyId = 1,
+                SignedPrekey = ByteString.CopyFrom(signedPreKey.Span),
+                PrekeySignature = ByteString.CopyFrom(prekeySignature),
+                PqLastResortPrekey = new PqPreKeyProto
+                {
+                    KeyId = 1,
+                    PublicKey = ByteString.CopyFrom(pqPublic.Span),
+                    Signature = ByteString.CopyFrom(pqSignature)
+                }
+            };
+            foreach (var (keyId, key) in opks)
+            {
+                request.OneTimePrekeys.Add(new OneTimePreKeyProto
+                {
+                    KeyId = keyId,
+                    PublicKey = ByteString.CopyFrom(key.Span)
+                });
+            }
+            return request;
         }
-        return request;
     }
 
     [Test]
@@ -241,10 +255,12 @@ public sealed class AuthenticatedRelayEndpointTests
             routingToken,
             drainToken,
             deviceId,
+            privId,
             pubId,
             pubSigned,
             prekeySig,
-            new List<(uint, DhPublicKey)> { (7u, opkPub) });
+            new List<(uint, DhPublicKey)> { (7u, opkPub) },
+            cryptoEngine);
 
         var response = await endpoint.PublishPreKeyBundle(request, new TestServerCallContext());
         response.Success.Should().BeTrue();
@@ -293,10 +309,12 @@ public sealed class AuthenticatedRelayEndpointTests
             routingToken,
             wrongDrainToken,
             1u,
+            privId,
             pubId,
             pubSigned,
             prekeySig,
-            new List<(uint, DhPublicKey)>());
+            new List<(uint, DhPublicKey)>(),
+            cryptoEngine);
 
         Func<Task> act = async () => await endpoint.PublishPreKeyBundle(request, new TestServerCallContext());
         var rpcEx = await act.Should().ThrowAsync<RpcException>();
@@ -340,8 +358,8 @@ public sealed class AuthenticatedRelayEndpointTests
         }
 
         var request1 = BuildPublishRequest(
-            routingToken, drainToken, deviceId.Value, pubId, pubSigned1, prekeySig1,
-            firstOpks);
+            routingToken, drainToken, deviceId.Value, privId, pubId, pubSigned1, prekeySig1,
+            firstOpks, cryptoEngine);
         (await endpoint.PublishPreKeyBundle(request1, new TestServerCallContext())).Success.Should().BeTrue();
 
         // Consume one OPK — relay now holds 24.
@@ -361,8 +379,8 @@ public sealed class AuthenticatedRelayEndpointTests
         }
 
         var request2 = BuildPublishRequest(
-            routingToken, drainToken, deviceId.Value, pubId, pubSigned2, prekeySig2,
-            secondOpks);
+            routingToken, drainToken, deviceId.Value, privId, pubId, pubSigned2, prekeySig2,
+            secondOpks, cryptoEngine);
         (await endpoint.PublishPreKeyBundle(request2, new TestServerCallContext())).Success.Should().BeTrue();
 
         var replenished = await preKeyRepo.GetAsync(routingTokenVo, deviceId);
@@ -404,7 +422,7 @@ public sealed class AuthenticatedRelayEndpointTests
         };
 
         var request = BuildPublishRequest(
-            routingToken, drainToken, deviceId.Value, pubId, pubSigned, prekeySig, opks);
+            routingToken, drainToken, deviceId.Value, privId, pubId, pubSigned, prekeySig, opks, cryptoEngine);
 
         // Act: publish the exact same request twice (e.g., client retry after timeout).
         (await endpoint.PublishPreKeyBundle(request, new TestServerCallContext())).Success.Should().BeTrue();
@@ -441,8 +459,8 @@ public sealed class AuthenticatedRelayEndpointTests
         var prekeySig = cryptoEngine.SignEd25519(privId, pubSigned.Span);
 
         var request1 = BuildPublishRequest(
-            routingToken, drainToken, 1u, pubId, pubSigned, prekeySig,
-            new List<(uint, DhPublicKey)>());
+            routingToken, drainToken, 1u, privId, pubId, pubSigned, prekeySig,
+            new List<(uint, DhPublicKey)>(), cryptoEngine);
         (await endpoint.PublishPreKeyBundle(request1, new TestServerCallContext())).Success.Should().BeTrue();
 
         // Identity-key substitution is rejected even with a valid drain token (pinning).
@@ -453,8 +471,8 @@ public sealed class AuthenticatedRelayEndpointTests
         var attackerPrekeySig = cryptoEngine.SignEd25519(attackerPriv, pubSigned.Span);
 
         var request2 = BuildPublishRequest(
-            routingToken, drainToken, 1u, attackerPub, pubSigned, attackerPrekeySig,
-            new List<(uint, DhPublicKey)>());
+            routingToken, drainToken, 1u, attackerPriv, attackerPub, pubSigned, attackerPrekeySig,
+            new List<(uint, DhPublicKey)>(), cryptoEngine);
         (await endpoint.PublishPreKeyBundle(request2, new TestServerCallContext())).Success.Should().BeFalse();
 
         var stored = await preKeyRepo.GetAsync(BlindedRoutingToken.FromBytes(routingToken), DeviceId.Primary);
@@ -979,7 +997,7 @@ public sealed class AuthenticatedRelayEndpointTests
         };
 
         var request = BuildPublishRequest(
-            routingToken, drainToken, 1u, pubId, pubSigned, prekeySig, opks);
+            routingToken, drainToken, 1u, privId, pubId, pubSigned, prekeySig, opks, cryptoEngine);
         var response = await endpoint.PublishPreKeyBundle(request, new TestServerCallContext());
         response.Success.Should().BeTrue();
 
@@ -1073,6 +1091,10 @@ public sealed class AuthenticatedRelayEndpointTests
             DhPublicKey.FromSpan(new byte[32]),
             DeviceLinkProof.FromSpan(new byte[64]),
             SignedPreKeyId.First,
+            new HostedPqOneTimePreKey(
+                new PqPreKeyId(9u),
+                PqPreKeyPublicBytes.FromSpan(new byte[1569]),
+                DeviceLinkProof.FromSpan(new byte[64])),
             new List<(uint, DhPublicKey)> { (1u, opkPub), (2u, opkPub) }));
 
         var response = await endpoint.GetPreKeyStatus(

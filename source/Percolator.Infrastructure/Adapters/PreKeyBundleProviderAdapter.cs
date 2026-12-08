@@ -1,3 +1,5 @@
+using Percolator.Domain.Security.ValueObjects;
+
 namespace Percolator.Infrastructure.Adapters;
 
 using System;
@@ -83,6 +85,13 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
             var client = new AuthenticatedRelayService.AuthenticatedRelayServiceClient(channel);
             var response = await client.FetchPreKeyBundleAsync(request, cancellationToken: ct);
 
+            if (response.PqPrekeyId == 0 || response.PqPrekey.Length != 1569 || response.PqPrekeySignature.Length != 64)
+            {
+                return DomainResult<PreKeyBundle>.Failure(new DomainError(
+                    "PREKEY_BUNDLE_INVALID_PQ",
+                    "Fetched bundle is missing valid PQ pre-key material."));
+            }
+
             var identityKey = IdentityKey.FromSpan(response.IdentityKey.Span);
             var signedPreKey = DhPublicKey.FromSpan(response.SignedPrekey.Span);
             var prekeySig = DeviceLinkProof.FromSpan(response.PrekeySignature.Span);
@@ -96,6 +105,9 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
                 signedPreKey,
                 prekeySig,
                 response.SignedPrekeyId == 0 ? SignedPreKeyId.First : new SignedPreKeyId(response.SignedPrekeyId),
+                new PqPreKeyId(response.PqPrekeyId),
+                PqPreKeyPublicBytes.FromSpan(response.PqPrekey.Span),
+                DeviceLinkProof.FromSpan(response.PqPrekeySignature.Span),
                 otpk,
                 response.OneTimePrekeyId);
 
