@@ -102,7 +102,7 @@ flowchart TD
      - Update `IRelayDirectory` and `IRelayMailboxCapabilityStore`.
   6. **Unit Tests (`Percolator.Domain.Tests`, per `source/unit-testing.md`)**:
      - Add 3 focused invariant tests: (a) UAK KAT `[TestCase]` with both `libsignal` vectors, (b) `RegistrationId.IsValid` `[TestCase]` (`0`/`16384` false; `1`/`16383` true), and (c) `RelayMailboxQueue` drain-auth separation (UAK cannot drain; per-device `DrainToken` can) + atomic `MismatchedDeviceSet` rejection (zero partial writes).
-     - Update affected existing test files to compile/pass (`RelayMailboxQueueTests`, `RelayRegistrationTests`, `RelayRegistrationBindingToggleTests`, `RelayHostedPreKeyBundleTests`, `PeerInvitationTests`, `ProfileDerivationTests`; delete/merge `KeyRotationTests` into `RelayHostedPreKeyBundleTests`).
+     - Update affected existing test files to compile/pass (`RelayMailboxQueueTests`, `RelayRegistrationTests`, `RelayRegistrationBindingToggleTests`, `RelayHostedPreKeyBundleTests`, `PeerInvitationTests`, `ProfileDerivationTests`); **delete** obsolete `KeyRotationTests.cs` (only tested deleted `PreKeyBundleState`).
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0` with `0` failures.
 
@@ -189,7 +189,7 @@ flowchart TD
        - `UnlinkDeviceAsync(RelayEndpoint, RelayDeviceAccountId callerAccount, DrainToken callerDrainToken, DeviceId targetDeviceId, CancellationToken)` → `Task<DomainResult>` (primary may unlink any device; secondary may unlink self)
        - `ListDevicesAsync(RelayEndpoint, RelayDeviceAccountId callerAccount, DrainToken callerDrainToken, CancellationToken)` → `Task<DomainResult<IReadOnlyList<(DeviceId DeviceId, RegistrationId RegistrationId)>>>`
        - `DeleteAccountAsync(RelayEndpoint, RelayDeviceAccountId primaryAccount, DrainToken primaryDrainToken, ReadOnlyMemory<byte> ikProofSignature64, CancellationToken)` → `Task<DomainResult>`
-  4. **Unit Tests (`Percolator.Application.Tests`)**: Update existing tests to compile/pass with the new signatures. Do **not** add mock-wiring tests for `MismatchedDeviceSet` fan-out (covered end-to-end in `PROTO-INT-01`).
+  4. **Unit Tests (`Percolator.Application.Tests`)**: **Delete** low-value stub tests `NullRelayMailboxClientTests.cs` and `NullRelayMailboxProvisionerTests.cs`. Update remaining existing tests to compile/pass with the new signatures. Do **not** add mock-wiring tests for `MismatchedDeviceSet` fan-out (covered end-to-end in `PROTO-INT-01`).
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
   - [ ] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
@@ -325,7 +325,7 @@ flowchart TD
   3. **Endpoints, gRPC Clients, `TransportDispatcher`, DI & SQLite**:
      - Update all 5 endpoints, gRPC clients, `ProtobufPayloadSerializer`, `ProtobufSessionWirePacker`, `TransportDispatcher`, `PreKeyBundleProviderAdapter`, and SQLite entities (`IDbContextFactory`).
      - Add canonical **`services.AddPercolatorRelayServer(...)`** (`Percolator.Infrastructure/DependencyInjection/RelayServerServiceCollectionExtensions.cs`) registering all relay services and 5 gRPC endpoints so `SimulatedRelayHost`, `TestRelayServer`, and future standalone `Percolator.RelayServer` share one composition root.
-  4. **Tests**: Update existing `Percolator.Infrastructure.Tests` and `Percolator.Domain.IntegrationTests` to compile/pass. Do **not** add redundant wrapper unit tests for `Signal.Interop` (already 43/43 tested in `libsignal-csharp`) or gRPC endpoints (covered end-to-end in `PROTO-INT-01`).
+  4. **Tests**: **Delete** low-value/obsolete `CoreProtoCompilationTests.cs`, `SealedEnvelopeUnwrapperTests.cs`, and the deleted `SubscribeGroupStream`/`DispatchGroupMessage` test methods in `AnonymousGroupRelayEndpointTests.cs`. Update remaining `Percolator.Infrastructure.Tests` and `Percolator.Domain.IntegrationTests` to compile/pass. Do **not** add redundant wrapper unit tests for `Signal.Interop` (already 43/43 tested in `libsignal-csharp`) or gRPC endpoints (covered end-to-end in `PROTO-INT-01`).
 - **Acceptance Criteria**:
   - [ ] All 6 test projects (`Domain`, `Application`, `Apps.Chat`, `Apps.FileTransfer`, `Infrastructure`, `Domain.IntegrationTests`) exit `0` with `0` failures.
 
