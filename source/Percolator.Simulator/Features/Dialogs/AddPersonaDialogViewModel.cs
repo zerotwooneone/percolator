@@ -55,8 +55,7 @@ public sealed partial class AddPersonaDialogViewModel : ViewModelBase
         AvailableRelays.Add(new RelayOption("None (Unlinked — Offline / Zero-Exchange State)", null));
         foreach (var ex in _topologyState.Exchanges)
         {
-            var ep = RelayEndpoint.FromHostAndPort("127.0.0.1", ex.Port);
-            AvailableRelays.Add(new RelayOption($"{ex.DisplayName} ({ex.EndpointText})", ep));
+            AvailableRelays.Add(new RelayOption($"{ex.DisplayName} ({ex.EndpointText})", ex.Endpoint));
         }
 
         // Auto-select first active relay if available, else Unlinked

@@ -10,6 +10,7 @@ using CommunityToolkit.Mvvm.Input;
 using Percolator.Application.Ports;
 using Percolator.Common.Windowing;
 using Percolator.Domain.Delivery.Hosting;
+using Percolator.Simulator.Features.RelayedChat;
 using Percolator.Simulator.Features.Shell;
 using Percolator.Simulator.Features.State;
 using Percolator.Simulator.Features.Topology;
@@ -34,6 +35,12 @@ public sealed partial class AddExchangeDialogViewModel : ViewModelBase
     [ObservableProperty]
     [Range(5100, 5199, ErrorMessage = "Port must be in canonical range 5100..5199.")]
     private int _customPort = 5100;
+
+    [ObservableProperty]
+    private bool _listenOnLan;
+
+    [ObservableProperty]
+    private string _advertisedHost = LanAddressDetector.DetectPrimaryLanIpv4();
 
     [ObservableProperty]
     private bool _isOpenStrategy = true;
@@ -159,7 +166,14 @@ public sealed partial class AddExchangeDialogViewModel : ViewModelBase
                 EnabledFeatures = flags
             };
 
-            var nodeId = await _topologyState.SpawnExchangeAsync(DisplayName.Trim(), preferredPort, policy, ct);
+            var advertisedHost = ListenOnLan ? AdvertisedHost.Trim() : null;
+            var nodeId = await _topologyState.SpawnExchangeAsync(
+                DisplayName.Trim(),
+                preferredPort,
+                policy,
+                ListenOnLan,
+                advertisedHost,
+                ct);
             _dialogContext.Close(nodeId);
         }
         catch (Exception ex)

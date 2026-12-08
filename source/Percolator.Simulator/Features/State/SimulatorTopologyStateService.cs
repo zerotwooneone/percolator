@@ -63,12 +63,19 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
         string displayName,
         int? preferredPort = null,
         RelayHostingPolicy? initialPolicy = null,
+        bool listenOnLan = false,
+        string? advertisedHost = null,
         CancellationToken ct = default)
     {
         EnterBusy();
         try
         {
-            var host = await _nodeFactory.CreateRelayHostAsync(displayName, preferredPort, ct).ConfigureAwait(false);
+            var host = await _nodeFactory.CreateRelayHostAsync(
+                displayName,
+                preferredPort,
+                listenOnLan,
+                advertisedHost,
+                ct).ConfigureAwait(false);
             if (initialPolicy != null)
             {
                 host.Policy = initialPolicy;
@@ -341,6 +348,7 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
             host.RelayIdentityId,
             host.DisplayName,
             host.Endpoint.ToString(),
+            host.Endpoint,
             host.BoundPort,
             host.IsOnline.CurrentValue,
             host.Policy.RegistrationStrategy,

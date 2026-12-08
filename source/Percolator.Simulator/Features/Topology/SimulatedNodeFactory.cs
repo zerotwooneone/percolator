@@ -44,14 +44,28 @@ internal sealed class SimulatedNodeFactory : ISimulatedNodeFactory
         return host;
     }
 
-    public async Task<ISimulatedRelayHost> CreateRelayHostAsync(string? displayName = null, int? preferredPort = null, CancellationToken ct = default)
+    public async Task<ISimulatedRelayHost> CreateRelayHostAsync(
+        string? displayName = null,
+        int? preferredPort = null,
+        bool listenOnLan = false,
+        string? advertisedHost = null,
+        CancellationToken ct = default)
     {
         var nodeId = SimulatedNodeId.CreateNew();
         var counter = Interlocked.Increment(ref _relayCounter);
         var name = string.IsNullOrWhiteSpace(displayName) ? $"Relay-{counter}" : displayName.Trim();
         var port = _portReservationService.AllocateAvailablePort(preferredPort);
 
-        var host = new SimulatedRelayHost(nodeId, name, port, _logSink, _virtualClock, _portReservationService, _telemetrySink);
+        var host = new SimulatedRelayHost(
+            nodeId,
+            name,
+            port,
+            _logSink,
+            _virtualClock,
+            _portReservationService,
+            _telemetrySink,
+            listenOnLan,
+            advertisedHost);
         await host.StartAsync(ct);
         return host;
     }

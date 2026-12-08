@@ -75,8 +75,7 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
             {
                 foreach (var ex in _topologyState.Exchanges)
                 {
-                    var ep = RelayEndpoint.FromHostAndPort("127.0.0.1", ex.Port);
-                    AvailableRelays.Add(new RelayOption($"{ex.DisplayName} ({ex.EndpointText})", ep));
+                    AvailableRelays.Add(new RelayOption($"{ex.DisplayName} ({ex.EndpointText})", ex.Endpoint));
                 }
             }
 

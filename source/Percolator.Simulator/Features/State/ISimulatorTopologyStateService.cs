@@ -20,7 +20,13 @@ public interface ISimulatorTopologyStateService : IDisposable
     ReadOnlyReactiveProperty<SelectedNodeRef?> SelectedNode { get; }
     ReadOnlyReactiveProperty<bool> IsBusy { get; }
 
-    Task<SimulatedNodeId> SpawnExchangeAsync(string displayName, int? preferredPort = null, RelayHostingPolicy? initialPolicy = null, CancellationToken ct = default);
+    Task<SimulatedNodeId> SpawnExchangeAsync(
+        string displayName,
+        int? preferredPort = null,
+        RelayHostingPolicy? initialPolicy = null,
+        bool listenOnLan = false,
+        string? advertisedHost = null,
+        CancellationToken ct = default);
     Task<SimulatedNodeId> SpawnPersonaAsync(string displayName, RelayEndpoint? initialRelay = null, CancellationToken ct = default);
     Task RemoveNodeAsync(SimulatedNodeId id, CancellationToken ct = default);
     void SelectNode(SelectedNodeRef? nodeRef);

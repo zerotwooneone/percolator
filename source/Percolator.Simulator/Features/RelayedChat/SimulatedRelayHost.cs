@@ -72,6 +72,8 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         autoApproveLocalhost: true,
         enabledFeatures: RelayFeatureFlags.All));
     private IExchangeRegistrationModerationService? _moderationService;
+    private readonly bool _listenOnLan;
+    private readonly string _advertisedHost;
     private WebApplication? _app;
     private bool _isRunning;
     private bool _disposed;
@@ -80,7 +82,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
     public string DisplayName { get; }
     public int BoundPort { get; private set; }
     public Uri BoundEndpoint { get; private set; }
-    public RelayEndpoint Endpoint => RelayEndpoint.FromHostAndPort("127.0.0.1", BoundPort);
+    public RelayEndpoint Endpoint => RelayEndpoint.FromHostAndPort(_advertisedHost, BoundPort);
     public ReadOnlyReactiveProperty<bool> IsOnline => _isOnline;
     public Observable<ExchangeDomainEvent> Events => _events;
     public RelayHostingPolicy Policy
@@ -107,12 +109,18 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         ISimulatorLogSink logSink,
         IVirtualClockStateService virtualClock,
         IPortReservationService portReservationService,
-        IProtocolTelemetrySink? telemetrySink = null)
+        IProtocolTelemetrySink? telemetrySink = null,
+        bool listenOnLan = false,
+        string? advertisedHost = null)
     {
         Id = id;
         DisplayName = displayName;
         BoundPort = port;
-        BoundEndpoint = new Uri($"percolator://127.0.0.1:{BoundPort}");
+        _listenOnLan = listenOnLan;
+        _advertisedHost = listenOnLan
+            ? (string.IsNullOrWhiteSpace(advertisedHost) ? LanAddressDetector.DetectPrimaryLanIpv4() : advertisedHost.Trim())
+            : LanAddressDetector.LoopbackHost;
+        BoundEndpoint = new Uri($"percolator://{_advertisedHost}:{BoundPort}");
         _logSink = logSink ?? throw new ArgumentNullException(nameof(logSink));
         _virtualClock = virtualClock ?? throw new ArgumentNullException(nameof(virtualClock));
         _portReservationService = portReservationService ?? throw new ArgumentNullException(nameof(portReservationService));
@@ -228,7 +236,8 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
 
         builder.WebHost.ConfigureKestrel(options =>
         {
-            options.Listen(IPAddress.Loopback, BoundPort, listenOptions =>
+            var bindIp = _listenOnLan ? IPAddress.Any : IPAddress.Loopback;
+            options.Listen(bindIp, BoundPort, listenOptions =>
             {
                 listenOptions.Protocols = HttpProtocols.Http2;
                 listenOptions.UseHttps(cert, httpsOptions =>
@@ -311,7 +320,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         _isRunning = true;
         _isOnline.Value = true;
 
-        BoundEndpoint = new Uri($"percolator://127.0.0.1:{BoundPort}");
+        BoundEndpoint = new Uri($"percolator://{_advertisedHost}:{BoundPort}");
 
         _logSink.Log(new SimulatorLogEntry(
             DateTimeOffset.UtcNow,
@@ -319,7 +328,9 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
             DisplayName,
             Id,
             "RelayLifecycle",
-            $"Relay host started and listening on percolator://127.0.0.1:{BoundPort}"));
+            _listenOnLan
+                ? $"Relay host started on LAN (0.0.0.0:{BoundPort}), advertised as percolator://{_advertisedHost}:{BoundPort}"
+                : $"Relay host started and listening on percolator://{_advertisedHost}:{BoundPort}"));
     }
 
     public async Task StopAsync(CancellationToken ct = default)
