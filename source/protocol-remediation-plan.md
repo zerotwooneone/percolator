@@ -147,8 +147,15 @@ flowchart TD
        - `RequiresUserConsent`: valid public URI not in `linkedRelays`.
      - Update `IProfileDeliveryClient.UploadProfileAsync` (`Percolator.PluginSdk/Profiles/IProfilePorts.cs`) to require `UploadFormToken`, and migrate `PeerMailboxRoutingCapability` (`Percolator.PluginSdk/Profiles/IProfilePorts.cs`) from `BlindedRoutingToken` to `PublicIdentityId OwnerIdentityId` + 16-byte `DeliveryToken` UAK.
   5. **Unit Tests (`Percolator.Domain.Tests`, per `source/unit-testing.md`)**: 2 parameterized `[TestCase]` invariant tests only — channel disappearing timer bounds (`null`/`0`, `1..2_419_200`, `> 2_419_200`) and `TrustedEndpointValidator` (`BlockedSsrf`, `AllowedTrusted`, `RequiresUserConsent`). Do **not** write record-equality tests for new VOs.
+- **Implementation Outcome (DONE — deviations downstream must honor)**:
+  - `DeliveryFlags` ephemeral preset is named **`Disappearing`** (not `Ephemeral`): C# forbids a static member sharing the positional property name. Presets: `Standard`, `Background`, `Disappearing`.
+  - `GroupChannel.SetDisappearingMessageTimer` exact signature is **`(PublicIdentityId actorId, uint? seconds, IDateTimeProvider timeProvider)`** (admin-authorized, increments epoch), not `(uint? seconds)` — consistent with every other `GroupChannel` mutation. `DirectChannel.SetDisappearingMessageTimer(uint? seconds)` is as written.
+  - `PeerMailboxRoutingCapability` dropped `RoutingToken` and **renamed `PeerId` → `OwnerIdentityId`** (no duplicate field).
+  - `TrustedEndpointValidator.Validate` evaluates trusted-relay matching **before** private-IP blocking (linked LAN relays are trust anchors); scheme validation is always first.
+  - New byte-VO lengths: certs `1..8192`; GSE response/endorsement/full-token `1..1_048_576`.
+  - ContentHint constants live in `DecryptionErrorContentHint` (`Delivery/ValueObjects/DecryptionErrorReceipt.cs`).
 - **Acceptance Criteria**:
-  - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0` with `0` failures.
+  - [x] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0` with `0` failures.
 
 ---
 

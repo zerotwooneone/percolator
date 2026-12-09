@@ -51,11 +51,11 @@ public interface IPeerProfileRepository
 
 /// <summary>
 /// Cached routing capability for delivering sealed messages to a peer's relay mailbox.
-/// Holds the peer's mailbox routing token and the derived sealed-sender delivery token.
+/// Holds the peer's account identity (owner of the target mailbox) and the account-wide
+/// 16-byte sealed-sender delivery token (UAK) derived from the peer's profile key.
 /// </summary>
 public sealed record PeerMailboxRoutingCapability(
-    PublicIdentityId PeerId,
-    BlindedRoutingToken RoutingToken,
+    PublicIdentityId OwnerIdentityId,
     DeliveryToken DeliveryToken,
     RelayEndpoint RelayEndpoint,
     DateTimeOffset LastObservedAtUtc = default,
@@ -135,6 +135,7 @@ public interface IProfileDeliveryClient
         Uri? endpointUri,
         BlindedProfileLocator locator,
         ProfileWriteToken writeToken,
+        UploadFormToken uploadFormToken,
         ProfileCiphertextPackage package,
         uint revision,
         DateTimeOffset expiresAtUtc,

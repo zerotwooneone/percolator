@@ -257,6 +257,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             case GroupLedgerMutationKind.AddPending:
             case GroupLedgerMutationKind.DeleteMember:
             case GroupLedgerMutationKind.ModifyTitle:
+            case GroupLedgerMutationKind.ModifyTimer:
                 if (!AdminUuidCiphertexts.Contains(presenterAciCiphertext))
                 {
                     return DomainResult.Failure(new DomainError("UNAUTHORIZED_MUTATION", "Only an admin of this group may commit this mutation."));

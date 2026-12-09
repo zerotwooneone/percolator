@@ -19,6 +19,12 @@ public sealed class DirectChannel : AggregateRoot<ChannelId>
     public DirectChannelStatus Status { get; private set; }
     public RelayEndpoint? RelayEndpoint { get; private set; }
 
+    /// <summary>
+    /// Channel-level disappearing message timer in seconds; <c>null</c> means disabled.
+    /// Countdown starts at message receipt and is never retroactively applied to older messages.
+    /// </summary>
+    public uint? DisappearingMessageTimerSeconds { get; private set; }
+
     private readonly List<ChannelPayload> _payloads = [];
     private readonly HashSet<PayloadId> _payloadIds = [];
     public IReadOnlyList<ChannelPayload> Payloads => _payloads.AsReadOnly();
@@ -122,6 +128,24 @@ public sealed class DirectChannel : AggregateRoot<ChannelId>
         return DomainResult.Success();
     }
 
+    /// <summary>
+    /// Sets (or disables) the channel-level disappearing message timer. Last-write-wins ordering
+    /// for racing 1:1 timer updates is enforced by the application layer comparing wire
+    /// <c>TimestampUnixMs</c> values before invoking this method.
+    /// </summary>
+    public DomainResult SetDisappearingMessageTimer(uint? seconds)
+    {
+        if (!DisappearingMessageTimerRules.TryNormalize(seconds, out var normalized))
+        {
+            return DomainResult.Failure(new DomainError(
+                "INVALID_DISAPPEARING_TIMER",
+                $"Disappearing message timer must be null, 0, or in range 1..{DisappearingMessageTimerRules.MaxTimerSeconds} seconds."));
+        }
+
+        DisappearingMessageTimerSeconds = normalized;
+        return DomainResult.Success();
+    }
+
     [EditorBrowsable(EditorBrowsableState.Never)]
     public static DirectChannel Rehydrate(
         ChannelId id,
@@ -131,17 +155,20 @@ public sealed class DirectChannel : AggregateRoot<ChannelId>
         DateTimeOffset lastActivityUtc,
         IEnumerable<ChannelPayload>? payloads = null,
         DirectChannelStatus status = DirectChannelStatus.Active,
-        RelayEndpoint? relayEndpoint = null)
+        RelayEndpoint? relayEndpoint = null,
+        uint? disappearingMessageTimerSeconds = null)
     {
         if (!id.IsValid) throw new ArgumentException("ChannelId cannot be empty.", nameof(id));
         if (!ownerIdentityId.IsValid) throw new ArgumentException("OwnerIdentityId cannot be empty.", nameof(ownerIdentityId));
         if (!remotePeerId.IsValid) throw new ArgumentException("RemotePeerId cannot be empty.", nameof(remotePeerId));
         if (ownerIdentityId == remotePeerId) throw new ArgumentException("Owner cannot establish a direct channel with self.", nameof(remotePeerId));
         if (!Enum.IsDefined(status)) throw new ArgumentOutOfRangeException(nameof(status), status, "Invalid direct channel status.");
+        if (!DisappearingMessageTimerRules.TryNormalize(disappearingMessageTimerSeconds, out var normalizedTimer)) throw new ArgumentOutOfRangeException(nameof(disappearingMessageTimerSeconds), disappearingMessageTimerSeconds, "Invalid disappearing message timer.");
 
         var channel = new DirectChannel(id, ownerIdentityId, remotePeerId, createdAtUtc, status, relayEndpoint)
         {
-            LastActivityUtc = lastActivityUtc
+            LastActivityUtc = lastActivityUtc,
+            DisappearingMessageTimerSeconds = normalizedTimer
         };
         if (payloads != null)
         {

@@ -26,6 +26,12 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
     public DateTimeOffset LastActivityUtc { get; private set; }
     public RelayEndpoint? RelayEndpoint { get; private set; }
 
+    /// <summary>
+    /// Channel-level disappearing message timer in seconds; <c>null</c> means disabled.
+    /// Countdown starts at message receipt and is never retroactively applied to older messages.
+    /// </summary>
+    public uint? DisappearingMessageTimerSeconds { get; private set; }
+
     private readonly List<ChannelMember> _members = [];
     private readonly Dictionary<PublicIdentityId, ChannelMember> _membersById = [];
     public IReadOnlyCollection<ChannelMember> Members => _members.AsReadOnly();
@@ -109,15 +115,19 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         DateTimeOffset lastActivityUtc,
         IEnumerable<ChannelMember> members,
         IEnumerable<ChannelPayload>? payloads = null,
-        RelayEndpoint? relayEndpoint = null)
+        RelayEndpoint? relayEndpoint = null,
+        uint? disappearingMessageTimerSeconds = null)
     {
         if (!id.IsValid) throw new ArgumentException("ChannelId cannot be empty.", nameof(id));
         if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Group name cannot be null or whitespace.", nameof(name));
         ArgumentNullException.ThrowIfNull(members);
 
+        if (!DisappearingMessageTimerRules.TryNormalize(disappearingMessageTimerSeconds, out var normalizedTimer)) throw new ArgumentOutOfRangeException(nameof(disappearingMessageTimerSeconds), disappearingMessageTimerSeconds, "Invalid disappearing message timer.");
+
         var channel = new GroupChannel(id, name, epoch, createdAtUtc, relayEndpoint)
         {
-            LastActivityUtc = lastActivityUtc
+            LastActivityUtc = lastActivityUtc,
+            DisappearingMessageTimerSeconds = normalizedTimer
         };
 
         bool hasActiveAdmin = false;
@@ -401,6 +411,39 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         LastActivityUtc = timeProvider.UtcNow;
 
         AddDomainEvent(new GroupRenamedEvent(Id, actorId, newTitle, CurrentEpoch, LastActivityUtc));
+
+        return DomainResult.Success();
+    }
+
+    /// <summary>
+    /// Admin-authorized disappearing message timer mutation, mirroring the relay ledger's
+    /// <c>ModifyTimer</c> mutation. Increments the epoch 1:1 with the relay ledger revision.
+    /// </summary>
+    public DomainResult SetDisappearingMessageTimer(
+        PublicIdentityId actorId,
+        uint? seconds,
+        IDateTimeProvider timeProvider)
+    {
+        if (!IsActiveAdmin(actorId))
+        {
+            return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only active channel admins can change the disappearing message timer."));
+        }
+
+        if (!DisappearingMessageTimerRules.TryNormalize(seconds, out var normalized))
+        {
+            return DomainResult.Failure(new DomainError(
+                "INVALID_DISAPPEARING_TIMER",
+                $"Disappearing message timer must be null, 0, or in range 1..{DisappearingMessageTimerRules.MaxTimerSeconds} seconds."));
+        }
+
+        if (DisappearingMessageTimerSeconds == normalized)
+        {
+            return DomainResult.Success();
+        }
+
+        DisappearingMessageTimerSeconds = normalized;
+        CurrentEpoch = CurrentEpoch.Next();
+        LastActivityUtc = timeProvider.UtcNow;
 
         return DomainResult.Success();
     }
