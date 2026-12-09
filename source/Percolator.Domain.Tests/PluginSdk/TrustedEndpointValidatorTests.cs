@@ -17,11 +17,14 @@ public class TrustedEndpointValidatorTests
     [TestCase("ftp://relay.example.com/file")]
     [TestCase("http://relay.example.com/")]
     [TestCase("https://localhost/avatar.png")]
+    [TestCase("https://0.0.0.0/avatar.png")]
+    [TestCase("https://[::]/avatar.png")]
     [TestCase("https://127.0.0.1/avatar.png")]
     [TestCase("https://127.5.3.9/avatar.png")]
     [TestCase("https://[::1]/avatar.png")]
     [TestCase("https://169.254.169.254/latest/meta-data")]
     [TestCase("https://[fe80::1]/avatar.png")]
+    [TestCase("https://[fd00::1]/blob")]
     [TestCase("https://10.0.0.4/blob")]
     [TestCase("https://172.16.0.9/blob")]
     [TestCase("https://172.31.255.255/blob")]
@@ -75,6 +78,19 @@ public class TrustedEndpointValidatorTests
             "percolator://192.168.1.20:5100",
             lanRelay,
             new[] { lanRelay });
+
+        result.Should().Be(EndpointValidationResult.AllowedTrusted);
+    }
+
+    [Test]
+    public void Validate_TrustedHttpsRelayOnPort443_MatchesImplicitDefaultPort()
+    {
+        var httpsRelay = RelayEndpoint.FromHostAndPort("relay.example.com", 443);
+
+        var result = TrustedEndpointValidator.Validate(
+            "https://relay.example.com/blob",
+            httpsRelay,
+            new[] { httpsRelay });
 
         result.Should().Be(EndpointValidationResult.AllowedTrusted);
     }

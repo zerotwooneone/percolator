@@ -89,8 +89,7 @@ public static class TrustedEndpointValidator
         // endpoint carries no port, any port on the same host matches.
         if (trusted.Port.HasValue)
         {
-            var uriPort = uri.IsDefaultPort ? null : (int?)uri.Port;
-            return uriPort == trusted.Port.Value;
+            return uri.Port == trusted.Port.Value;
         }
 
         return true;
@@ -120,7 +119,7 @@ public static class TrustedEndpointValidator
 
         if (ip.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            if (ip.IsIPv6LinkLocal)
+            if (ip.Equals(IPAddress.IPv6None) || ip.IsIPv6LinkLocal)
             {
                 return true;
             }
@@ -131,7 +130,8 @@ public static class TrustedEndpointValidator
             }
             else
             {
-                return false;
+                var v6Bytes = ip.GetAddressBytes();
+                return !allowPrivateLanInDev && (v6Bytes[0] & 0xFE) == 0xFC;
             }
         }
 
@@ -141,8 +141,8 @@ public static class TrustedEndpointValidator
             return false;
         }
 
-        // Loopback 127.0.0.0/8 (belt-and-braces beyond IPAddress.IsLoopback, which covers only 127.0.0.1).
-        if (bytes[0] == 127)
+        // Unspecified 0.0.0.0/8 and loopback 127.0.0.0/8.
+        if (bytes[0] == 0 || bytes[0] == 127)
         {
             return true;
         }
