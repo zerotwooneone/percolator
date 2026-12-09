@@ -19,7 +19,9 @@ public enum InvitationKind
 public sealed record InvitationLink
 {
     public const string Scheme = "percolator";
-    public const byte RelayedPayloadVersion = 0x02;
+    // Version 0x03 drops the obsolete 16-byte routing token: recipients are addressed by
+    // account identity on a single relay.
+    public const byte RelayedPayloadVersion = 0x03;
 
     public InvitationKind Kind { get; }
 
@@ -33,7 +35,6 @@ public sealed record InvitationLink
     public DeviceId? PeerDeviceId { get; }
     public IdentityKey? IdentityKey { get; }
     public RelayEndpoint? RelayEndpoint { get; }
-    public BlindedRoutingToken? RoutingToken { get; }
     public DeliveryToken? DeliveryToken { get; }
 
     public InvitationLink(string host, int? port, string publicKey)
@@ -69,7 +70,6 @@ public sealed record InvitationLink
         DeviceId peerDeviceId,
         IdentityKey identityKey,
         RelayEndpoint relayEndpoint,
-        BlindedRoutingToken routingToken,
         DeliveryToken deliveryToken)
     {
         Kind = InvitationKind.Relayed;
@@ -77,7 +77,6 @@ public sealed record InvitationLink
         PeerDeviceId = peerDeviceId;
         IdentityKey = identityKey;
         RelayEndpoint = relayEndpoint;
-        RoutingToken = routingToken;
         DeliveryToken = deliveryToken;
 
         Host = relayEndpoint.Value;
@@ -90,14 +89,12 @@ public sealed record InvitationLink
         DeviceId peerDeviceId,
         IdentityKey identityKey,
         RelayEndpoint relayEndpoint,
-        BlindedRoutingToken routingToken,
         DeliveryToken deliveryToken)
     {
         if (!peerIdentityId.IsValid) throw new ArgumentException("Invalid peer identity ID.", nameof(peerIdentityId));
         if (!peerDeviceId.IsValid) throw new ArgumentException("Invalid peer device ID.", nameof(peerDeviceId));
         ArgumentNullException.ThrowIfNull(identityKey);
         ArgumentNullException.ThrowIfNull(relayEndpoint);
-        if (!routingToken.IsValid) throw new ArgumentException("Invalid routing token.", nameof(routingToken));
         ArgumentNullException.ThrowIfNull(deliveryToken);
 
         return new InvitationLink(
@@ -105,7 +102,6 @@ public sealed record InvitationLink
             peerDeviceId,
             identityKey,
             relayEndpoint,
-            routingToken,
             deliveryToken);
     }
 
@@ -117,7 +113,7 @@ public sealed record InvitationLink
         }
 
         var endpointBytes = Encoding.UTF8.GetBytes(RelayEndpoint!.Value);
-        var totalLen = 1 + 16 + 4 + 32 + 16 + 32 + 2 + endpointBytes.Length;
+        var totalLen = 1 + 16 + 4 + 32 + 16 + 2 + endpointBytes.Length;
         var buffer = new byte[totalLen];
         var span = buffer.AsSpan();
 
@@ -125,10 +121,9 @@ public sealed record InvitationLink
         PeerIdentityId!.Value.TryWriteBytes(span.Slice(1, 16));
         BitConverter.TryWriteBytes(span.Slice(17, 4), PeerDeviceId!.Value.Value);
         IdentityKey!.Span.CopyTo(span.Slice(21, 32));
-        RoutingToken!.Value.TryWriteBytes(span.Slice(53, 16));
-        DeliveryToken!.Span.CopyTo(span.Slice(69, 32));
-        BitConverter.TryWriteBytes(span.Slice(101, 2), (ushort)endpointBytes.Length);
-        endpointBytes.CopyTo(span.Slice(103));
+        DeliveryToken!.Span.CopyTo(span.Slice(53, 16));
+        BitConverter.TryWriteBytes(span.Slice(69, 2), (ushort)endpointBytes.Length);
+        endpointBytes.CopyTo(span.Slice(71));
 
         return Convert.ToBase64String(buffer);
     }
@@ -236,7 +231,7 @@ public sealed record InvitationLink
             return false;
         }
 
-        if (bytes.Length < 103 || bytes[0] != RelayedPayloadVersion)
+        if (bytes.Length < 71 || bytes[0] != RelayedPayloadVersion)
         {
             errorMessage = "Unsupported or invalid invitation binary payload.";
             return false;
@@ -246,17 +241,16 @@ public sealed record InvitationLink
         var peerId = Domain.Identities.PublicIdentityId.FromBytes(span.Slice(1, 16));
         var deviceId = new DeviceId(BitConverter.ToUInt32(span.Slice(17, 4)));
         var ik = IdentityKey.FromSpan(span.Slice(21, 32));
-        var routingToken = BlindedRoutingToken.FromBytes(span.Slice(53, 16));
-        var deliveryToken = DeliveryToken.FromSpan(span.Slice(69, 32));
-        var endpointLen = BitConverter.ToUInt16(span.Slice(101, 2));
+        var deliveryToken = DeliveryToken.FromSpan(span.Slice(53, 16));
+        var endpointLen = BitConverter.ToUInt16(span.Slice(69, 2));
 
-        if (103 + endpointLen > bytes.Length)
+        if (71 + endpointLen > bytes.Length)
         {
             errorMessage = "Malformed invitation payload: endpoint length overflow.";
             return false;
         }
 
-        var endpointStr = Encoding.UTF8.GetString(span.Slice(103, endpointLen));
+        var endpointStr = Encoding.UTF8.GetString(span.Slice(71, endpointLen));
         var endpointResult = RelayEndpoint.Create(endpointStr);
         if (endpointResult.IsFailure)
         {
@@ -264,7 +258,7 @@ public sealed record InvitationLink
             return false;
         }
 
-        result = new InvitationLink(peerId, deviceId, ik, endpointResult.Value!, routingToken, deliveryToken);
+        result = new InvitationLink(peerId, deviceId, ik, endpointResult.Value!, deliveryToken);
         return true;
     }
 }

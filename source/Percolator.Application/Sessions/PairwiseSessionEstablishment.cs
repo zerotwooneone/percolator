@@ -23,10 +23,10 @@ public static class PairwiseSessionEstablishment
         RelayEndpoint relayEndpoint,
         IRatchetSessionRepository ratchetSessionRepo,
         IPreKeyBundleProvider preKeyBundleProvider,
-        IHandshakeService handshakeService,
+        IHandshakeInitiator handshakeInitiator,
         CancellationToken ct)
     {
-        var session = await ratchetSessionRepo.GetSessionAsync(ownerId, remotePeerId, remoteDeviceId, ct).ConfigureAwait(false);
+        var session = await ratchetSessionRepo.GetSessionAsync(ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, ct).ConfigureAwait(false);
         if (session is not null)
         {
             return DomainResult.Success();
@@ -39,7 +39,7 @@ public static class PairwiseSessionEstablishment
             return DomainResult.Failure(bundleResult.Error);
         }
 
-        var handshakeResult = await handshakeService.InitiateHandshakeAsync(
+        var handshakeResult = await handshakeInitiator.InitiateHandshakeAsync(
             ownerId,
             ownerDeviceId,
             remotePeerId,

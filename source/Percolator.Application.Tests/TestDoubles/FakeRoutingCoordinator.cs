@@ -19,8 +19,7 @@ public sealed class FakeRoutingCoordinator : IRoutingCoordinator
             new ResolvedDeliveryRoute(
                 DeliveryRoutingMode.Relayed,
                 targetPeerId,
-                relayEndpoint ?? RelayEndpoint.Parse("127.0.0.1:5000"),
-                BlindedRoutingToken.New())));
+                relayEndpoint ?? RelayEndpoint.Parse("127.0.0.1:5000"))));
     }
 }
 

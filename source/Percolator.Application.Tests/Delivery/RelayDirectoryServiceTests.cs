@@ -215,7 +215,7 @@ public sealed class RelayDirectoryServiceTests
         var relayId = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
 
-        var link = await _service.LinkIdentityAsync(relayId, ownerId);
+        var link = await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
         link.IsSuccess.Should().BeTrue();
         _eventPublisher.PublishedEvents.OfType<MailboxBindingChangedEvent>()
@@ -231,9 +231,9 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = PublicIdentityId.New();
         var relayId = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
-        await _service.LinkIdentityAsync(relayId, ownerId);
+        await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
-        var unlink = await _service.UnlinkIdentityAsync(relayId, ownerId);
+        var unlink = await _service.UnlinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
         unlink.IsSuccess.Should().BeTrue();
         _eventPublisher.PublishedEvents.OfType<MailboxBindingChangedEvent>()
@@ -249,9 +249,9 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = PublicIdentityId.New();
         var relayId = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
-        await _service.LinkIdentityAsync(relayId, ownerId);
+        await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
-        var relink = await _service.LinkIdentityAsync(relayId, ownerId);
+        var relink = await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
         relink.IsSuccess.Should().BeTrue("re-link is idempotent");
         _eventPublisher.PublishedEvents.OfType<MailboxBindingChangedEvent>()
@@ -265,7 +265,7 @@ public sealed class RelayDirectoryServiceTests
         var relayId = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
 
-        var unlink = await _service.UnlinkIdentityAsync(relayId, ownerId);
+        var unlink = await _service.UnlinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
         unlink.IsSuccess.Should().BeTrue("unlink of an absent binding is a no-op success");
         _eventPublisher.PublishedEvents.OfType<MailboxBindingChangedEvent>()
@@ -301,21 +301,18 @@ public sealed class RelayDirectoryServiceTests
         var relayId = PublicIdentityId.New();
 
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
-        var link = await _service.LinkIdentityAsync(relayId, ownerId);
+        var link = await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
         link.IsSuccess.Should().BeTrue();
         var binding = link.Value!;
 
-        var result = await _service.GetMailboxTokensAsync(ownerId, relayId);
+        var result = await _service.GetMailboxTokensAsync(ownerId, DeviceId.Primary, relayId);
 
         result.IsSuccess.Should().BeTrue();
         var triad = result.Value!;
-        triad.RoutingToken.ToByteArray().Should().Equal(binding.RoutingToken.ToByteArray());
         triad.DrainToken.Span.ToArray().Should().Equal(binding.DrainToken.Span.ToArray());
-        triad.PreviousDrainToken.Should().BeNull();
 
-        var publicKey = (await _identityKeyStore.GetIdentityPublicKeyAsync(ownerId))!;
         var profileKey = (await _identityKeyStore.GetProfileKeyAsync(ownerId))!;
-        var expectedDelivery = DeliveryToken.DeriveFromProfileKey(publicKey, profileKey, _cryptoEngine);
+        var expectedDelivery = DeliveryToken.DeriveFromProfileKey(profileKey);
         triad.DeliveryToken.Span.ToArray().Should().Equal(expectedDelivery.Span.ToArray());
     }
 
@@ -325,9 +322,9 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = PublicIdentityId.New();
         var relayId = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
-        await _service.LinkIdentityAsync(relayId, ownerId);
+        await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
-        var result = await _service.GetMailboxTokensAsync(ownerId, relayId);
+        var result = await _service.GetMailboxTokensAsync(ownerId, DeviceId.Primary, relayId);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("IDENTITY_KEYS_MISSING");
@@ -340,7 +337,7 @@ public sealed class RelayDirectoryServiceTests
         var relayId = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
 
-        var result = await _service.GetMailboxTokensAsync(ownerId, relayId);
+        var result = await _service.GetMailboxTokensAsync(ownerId, DeviceId.Primary, relayId);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("MAILBOX_BINDING_NOT_FOUND");
@@ -353,11 +350,11 @@ public sealed class RelayDirectoryServiceTests
         var relayId = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
 
-        var link = await _service.LinkIdentityAsync(relayId, ownerId);
+        var link = await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
         link.IsSuccess.Should().BeTrue();
         (await _relayRepository.GetByIdAsync(relayId))!.Bindings.Should().HaveCount(1);
 
-        var unlink = await _service.UnlinkIdentityAsync(relayId, ownerId);
+        var unlink = await _service.UnlinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
         unlink.IsSuccess.Should().BeTrue();
         (await _relayRepository.GetByIdAsync(relayId))!.Bindings.Should().BeEmpty();
 
@@ -368,7 +365,7 @@ public sealed class RelayDirectoryServiceTests
     [Test]
     public async Task LinkIdentityAsync_UnknownRelay_FailsWithRelayNotFound()
     {
-        var result = await _service.LinkIdentityAsync(PublicIdentityId.New(), PublicIdentityId.New());
+        var result = await _service.LinkIdentityAsync(PublicIdentityId.New(), PublicIdentityId.New(), DeviceId.Primary);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("RELAY_NOT_FOUND");
@@ -383,8 +380,8 @@ public sealed class RelayDirectoryServiceTests
         var relay2 = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relay1, NewEndpoint(5201));
         await _service.RegisterRemoteRelayAsync(relay2, NewEndpoint(5202));
-        await _service.LinkIdentityAsync(relay1, ownerId);
-        await _service.LinkIdentityAsync(relay2, ownerId);
+        await _service.LinkIdentityAsync(relay1, ownerId, DeviceId.Primary);
+        await _service.LinkIdentityAsync(relay2, ownerId, DeviceId.Primary);
 
         var result = await _service.ProvisionLinkedMailboxesAsync(ownerId);
 
@@ -392,15 +389,15 @@ public sealed class RelayDirectoryServiceTests
         _provisioner.Provisions.Select(p => p.RelayId).Should().BeEquivalentTo(new[] { relay1, relay2 });
         _provisioner.Publications.Should().HaveCount(2);
         _provisioner.Publications.Should().OnlyContain(p => p.DeviceId == DeviceId.Primary && p.OpkCount == 100);
-        _provisioner.Publications.Select(p => p.Tokens.RoutingToken)
-            .Should().BeEquivalentTo(_provisioner.Provisions.Select(p => p.Tokens.RoutingToken));
+        _provisioner.Publications.Select(p => p.Tokens.OwnerIdentityId)
+            .Should().BeEquivalentTo(_provisioner.Provisions.Select(p => p.Tokens.OwnerIdentityId));
     }
 
     [Test]
     public async Task EnsureMailboxProvisionedAsync_UnknownRelay_FailsWithRelayNotFound()
     {
         var result = await _service.EnsureMailboxProvisionedAsync(
-            PublicIdentityId.New(), PublicIdentityId.New());
+            PublicIdentityId.New(), PublicIdentityId.New(), DeviceId.Primary);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("RELAY_NOT_FOUND");
@@ -414,7 +411,7 @@ public sealed class RelayDirectoryServiceTests
         var relayId = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
 
-        var result = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId);
+        var result = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("MAILBOX_BINDING_NOT_FOUND");
@@ -427,16 +424,16 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = RegisterIdentityWithKeys();
         var relayId = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
-        await _service.LinkIdentityAsync(relayId, ownerId);
+        await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
-        var first = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId);
+        var first = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
         first.IsSuccess.Should().BeTrue();
         _provisioner.Provisions.Should().ContainSingle().Which.RelayId.Should().Be(relayId);
 
         var binding = (await _relayRepository.GetByIdAsync(relayId))!.Bindings.Single();
         binding.MailboxProvisionedUtc.Should().Be(_timeProvider.UtcNow);
 
-        var second = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId);
+        var second = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
         second.IsSuccess.Should().BeTrue();
         _provisioner.Provisions.Should().ContainSingle("the mark is inside the 24h freshness window");
     }
@@ -447,12 +444,12 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = RegisterIdentityWithKeys();
         var relayId = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
-        await _service.LinkIdentityAsync(relayId, ownerId);
+        await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
-        await _service.EnsureMailboxProvisionedAsync(relayId, ownerId);
+        await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
         _timeProvider.UtcNow += TimeSpan.FromHours(25);
 
-        var second = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId);
+        var second = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
 
         second.IsSuccess.Should().BeTrue();
         _provisioner.Provisions.Should().HaveCount(2, "a mark older than 24h rotates");
@@ -464,17 +461,17 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = RegisterIdentityWithKeys();
         var relayId = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
-        await _service.LinkIdentityAsync(relayId, ownerId);
+        await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
         _provisioner.ProvisionResult = DomainResult.Failure(new DomainError("PROVISION", "relay refused"));
 
-        var result = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId);
+        var result = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
 
         result.IsFailure.Should().BeTrue();
         var binding = (await _relayRepository.GetByIdAsync(relayId))!.Bindings.Single();
         binding.MailboxProvisionedUtc.Should().BeNull("a failed provision must not mark the binding");
 
         _provisioner.ProvisionResult = null;
-        var retry = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId);
+        var retry = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
         retry.IsSuccess.Should().BeTrue("retry provisions again after failure");
         _provisioner.Provisions.Should().HaveCount(2);
     }
@@ -485,7 +482,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = RegisterIdentityWithKeys();
         var relayId = PublicIdentityId.New();
         await _service.RegisterRemoteRelayAsync(relayId, NewEndpoint(5200));
-        await _service.LinkIdentityAsync(relayId, ownerId);
+        await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
         var service = new RelayDirectoryService(
             _relayRepository,

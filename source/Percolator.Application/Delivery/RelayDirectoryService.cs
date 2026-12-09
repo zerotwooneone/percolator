@@ -18,7 +18,7 @@ namespace Percolator.Application.Delivery;
 /// <summary>
 /// Driving service behind the Desktop "Exchanges" surface: manages <see cref="RelayRegistration"/>
 /// aggregates (local relay hosts and remote relays) and coordinates mailbox provisioning through
-/// <see cref="IRelayMailboxProvisioner"/>.
+/// <see cref="IRelayMailboxProvisioner"/>. Mailbox bindings are per (owner identity, device).
 /// </summary>
 public sealed class RelayDirectoryService : IRelayDirectory
 {
@@ -77,8 +77,8 @@ public sealed class RelayDirectoryService : IRelayDirectory
                 isLocal ? profile!.DisplayName : registration.Endpoint.Value,
                 registration.Endpoint,
                 isLocal,
-                registration.Bindings.Select(b => b.OwnerIdentityId).ToList(),
-                registration.Bindings.Where(b => b.Status == RelayLinkStatus.Enabled).Select(b => b.OwnerIdentityId).ToList()));
+                registration.Bindings.Select(b => b.OwnerIdentityId).Distinct().ToList(),
+                registration.Bindings.Where(b => b.Status == RelayBindingStatus.Active).Select(b => b.OwnerIdentityId).Distinct().ToList()));
         }
 
 
@@ -123,7 +123,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
         var linkedOwners = new List<PublicIdentityId>();
         foreach (var ownerId in initialLinkedOwnerIds)
         {
-            var linkResult = registration.LinkIdentity(ownerId, _timeProvider);
+            var linkResult = registration.LinkIdentity(ownerId, _localDeviceContext.LocalDeviceId, _timeProvider);
             if (linkResult.IsFailure)
             {
                 return DomainResult<RelayDirectoryEntry>.Failure(linkResult.Error);
@@ -178,8 +178,8 @@ public sealed class RelayDirectoryService : IRelayDirectory
     public async Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
-        BlindedRoutingToken? routingToken = null,
-        DeliveryToken? drainToken = null,
+        DeviceId deviceId,
+        DrainToken? drainToken = null,
         CancellationToken ct = default)
     {
         var registration = await _relayRepository.GetByIdAsync(relayIdentityId, ct).ConfigureAwait(false);
@@ -189,8 +189,8 @@ public sealed class RelayDirectoryService : IRelayDirectory
                 new DomainError("RELAY_NOT_FOUND", "No relay registration exists for the given relay identity."));
         }
 
-        var wasLinked = registration.Bindings.Any(b => b.OwnerIdentityId == ownerIdentityId);
-        var linkResult = registration.LinkIdentity(ownerIdentityId, _timeProvider, routingToken, drainToken);
+        var wasLinked = registration.Bindings.Any(b => b.OwnerIdentityId == ownerIdentityId && b.DeviceId == deviceId);
+        var linkResult = registration.LinkIdentity(ownerIdentityId, deviceId, _timeProvider, drainToken);
         if (linkResult.IsFailure)
         {
             return linkResult;
@@ -209,6 +209,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
     public async Task<DomainResult> UnlinkIdentityAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
         CancellationToken ct = default)
     {
         var registration = await _relayRepository.GetByIdAsync(relayIdentityId, ct).ConfigureAwait(false);
@@ -218,8 +219,8 @@ public sealed class RelayDirectoryService : IRelayDirectory
                 new DomainError("RELAY_NOT_FOUND", "No relay registration exists for the given relay identity."));
         }
 
-        var wasLinked = registration.Bindings.Any(b => b.OwnerIdentityId == ownerIdentityId);
-        var unlinkResult = registration.UnlinkIdentity(ownerIdentityId);
+        var wasLinked = registration.Bindings.Any(b => b.OwnerIdentityId == ownerIdentityId && b.DeviceId == deviceId);
+        var unlinkResult = registration.UnlinkIdentity(ownerIdentityId, deviceId);
         if (unlinkResult.IsFailure)
         {
             return unlinkResult;
@@ -240,7 +241,8 @@ public sealed class RelayDirectoryService : IRelayDirectory
     public async Task<DomainResult> SetMailboxBindingStatusAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
-        RelayLinkStatus status,
+        DeviceId deviceId,
+        RelayBindingStatus status,
         CancellationToken ct = default)
     {
         var registration = await _relayRepository.GetByIdAsync(relayIdentityId, ct).ConfigureAwait(false);
@@ -250,7 +252,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
                 new DomainError("RELAY_NOT_FOUND", "No relay registration exists for the given relay identity."));
         }
 
-        var result = registration.SetBindingStatus(ownerIdentityId, status);
+        var result = registration.SetBindingStatus(ownerIdentityId, deviceId, status);
         if (result.IsFailure)
         {
             return result;
@@ -261,7 +263,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
             new MailboxBindingChangedEvent(
                 ownerIdentityId,
                 relayIdentityId,
-                status == RelayLinkStatus.Enabled ? MailboxBindingChangeKind.Linked : MailboxBindingChangeKind.Unlinked),
+                status == RelayBindingStatus.Active ? MailboxBindingChangeKind.Linked : MailboxBindingChangeKind.Unlinked),
             ct).ConfigureAwait(false);
 
         return DomainResult.Success();
@@ -271,6 +273,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
     public async Task<DomainResult> EnsureMailboxProvisionedAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
         CancellationToken ct = default)
     {
         var registration = await _relayRepository.GetByIdAsync(relayIdentityId, ct).ConfigureAwait(false);
@@ -282,11 +285,11 @@ public sealed class RelayDirectoryService : IRelayDirectory
                 new DomainError("RELAY_NOT_FOUND", "No relay registration exists for the given relay identity."));
         }
 
-        var binding = registration.Bindings.FirstOrDefault(b => b.OwnerIdentityId == ownerIdentityId);
+        var binding = registration.Bindings.FirstOrDefault(b => b.OwnerIdentityId == ownerIdentityId && b.DeviceId == deviceId);
         if (binding is null)
         {
             return DomainResult.Failure(
-                new DomainError("MAILBOX_BINDING_NOT_FOUND", "Owner identity is not linked to the given relay."));
+                new DomainError("MAILBOX_BINDING_NOT_FOUND", "Owner identity device is not linked to the given relay."));
         }
 
         var now = _timeProvider.UtcNow;
@@ -296,7 +299,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
             return DomainResult.Success();
         }
 
-        var tokensResult = await GetMailboxTokensAsync(ownerIdentityId, relayIdentityId, ct).ConfigureAwait(false);
+        var tokensResult = await GetMailboxTokensAsync(ownerIdentityId, deviceId, relayIdentityId, ct).ConfigureAwait(false);
         if (tokensResult.IsFailure)
         {
             return DomainResult.Failure(tokensResult.Error);
@@ -310,7 +313,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
             return DomainResult.Failure(provisionResult.Error);
         }
 
-        var markResult = registration.MarkMailboxProvisioned(ownerIdentityId, _timeProvider);
+        var markResult = registration.MarkMailboxProvisioned(ownerIdentityId, deviceId, _timeProvider);
         if (markResult.IsFailure)
         {
             return markResult;
@@ -322,6 +325,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
 
     public async Task<DomainResult<MailboxTokenTriad>> GetMailboxTokensAsync(
         PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
         PublicIdentityId relayIdentityId,
         CancellationToken ct = default)
     {
@@ -341,19 +345,19 @@ public sealed class RelayDirectoryService : IRelayDirectory
         }
 
         var registration = await _relayRepository.GetByIdAsync(relayIdentityId, ct).ConfigureAwait(false);
-        var binding = registration?.Bindings.FirstOrDefault(b => b.OwnerIdentityId == ownerIdentityId);
+        var binding = registration?.Bindings.FirstOrDefault(b => b.OwnerIdentityId == ownerIdentityId && b.DeviceId == deviceId);
         if (binding is null)
         {
             return DomainResult<MailboxTokenTriad>.Failure(
-                new DomainError("MAILBOX_BINDING_NOT_FOUND", "Owner identity is not linked to the given relay."));
+                new DomainError("MAILBOX_BINDING_NOT_FOUND", "Owner identity device is not linked to the given relay."));
         }
 
-        var delivery = DeliveryToken.DeriveFromProfileKey(publicKey, profileKey, _cryptoEngine);
+        var delivery = DeliveryToken.DeriveFromProfileKey(profileKey);
         return DomainResult<MailboxTokenTriad>.Success(new MailboxTokenTriad(
-            binding.RoutingToken,
+            ownerIdentityId,
+            deviceId,
             delivery,
-            binding.DrainToken,
-            binding.PreviousDrainToken));
+            binding.DrainToken));
     }
 
     public async Task<DomainResult> ProvisionLinkedMailboxesAsync(
@@ -361,15 +365,16 @@ public sealed class RelayDirectoryService : IRelayDirectory
         CancellationToken ct = default)
     {
         var registrations = await _relayRepository.GetByOwnerIdentityAsync(ownerIdentityId, ct).ConfigureAwait(false);
+        var localDeviceId = _localDeviceContext.LocalDeviceId;
         foreach (var registration in registrations)
         {
-            var binding = registration.Bindings.FirstOrDefault(b => b.OwnerIdentityId == ownerIdentityId);
-            if (binding is null || binding.Status != RelayLinkStatus.Enabled)
+            var binding = registration.Bindings.FirstOrDefault(b => b.OwnerIdentityId == ownerIdentityId && b.DeviceId == localDeviceId);
+            if (binding is null || binding.Status != RelayBindingStatus.Active)
             {
                 continue;
             }
 
-            var tokensResult = await GetMailboxTokensAsync(ownerIdentityId, registration.Id, ct).ConfigureAwait(false);
+            var tokensResult = await GetMailboxTokensAsync(ownerIdentityId, localDeviceId, registration.Id, ct).ConfigureAwait(false);
             if (tokensResult.IsFailure)
             {
                 return DomainResult.Failure(tokensResult.Error);
@@ -386,7 +391,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
             }
 
             var publishResult = await _provisioner
-                .PublishPreKeyBundleAsync(ownerIdentityId, _localDeviceContext.LocalDeviceId, registration.Endpoint, tokens, 100u, 100u, ct: ct)
+                .PublishPreKeyBundleAsync(ownerIdentityId, localDeviceId, registration.Endpoint, tokens, 100u, 100u, ct: ct)
                 .ConfigureAwait(false);
             if (publishResult.IsFailure)
             {

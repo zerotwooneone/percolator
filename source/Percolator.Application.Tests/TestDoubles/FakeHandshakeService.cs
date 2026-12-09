@@ -9,7 +9,7 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Application.Tests.TestDoubles;
 
-public sealed class FakeHandshakeService : IHandshakeService
+public sealed class FakeHandshakeService : IHandshakeInitiator, IHandshakeResponder
 {
     public int InitiateCount { get; private set; }
     public DomainError? ErrorToReturn { get; set; }

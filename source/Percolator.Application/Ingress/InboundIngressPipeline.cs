@@ -8,6 +8,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk;
@@ -27,7 +28,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
     private readonly IIngressFilterService _filterService;
     private readonly IRatchetSessionRepository _sessionRepository;
     private readonly ISignalGroupCipher _signalGroupCipher;
-    private readonly IHandshakeService _handshakeService;
+    private readonly IHandshakeResponder _handshakeResponder;
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IAppRouter _appRouter;
     private readonly IChannelLockService _channelLockService;
@@ -41,7 +42,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         IIngressFilterService filterService,
         IRatchetSessionRepository sessionRepository,
         ISignalGroupCipher signalGroupCipher,
-        IHandshakeService handshakeService,
+        IHandshakeResponder handshakeResponder,
         ICryptoEngine cryptoEngine,
         IAppRouter appRouter,
         IChannelLockService channelLockService,
@@ -54,7 +55,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         _filterService = filterService ?? throw new ArgumentNullException(nameof(filterService));
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
         _signalGroupCipher = signalGroupCipher ?? throw new ArgumentNullException(nameof(signalGroupCipher));
-        _handshakeService = handshakeService ?? throw new ArgumentNullException(nameof(handshakeService));
+        _handshakeResponder = handshakeResponder ?? throw new ArgumentNullException(nameof(handshakeResponder));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _appRouter = appRouter ?? throw new ArgumentNullException(nameof(appRouter));
         _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
@@ -72,7 +73,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         switch (envelope)
         {
             case InboundHandshakeEnvelope handshake:
-                return await _handshakeService.ReceiveInvitationAsync(handshake, ct);
+                return await _handshakeResponder.ReceiveInvitationAsync(handshake, ct);
 
             case InboundDirectEnvelope direct:
                 return await ProcessDirectAsync(direct, ct);
@@ -108,8 +109,9 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         // Phase 3: Cryptography (Ratchet step & AES-GCM AD verification under channel lock)
         using (await _channelLockService.AcquireLockAsync(direct.ChannelId, ct).ConfigureAwait(false))
         {
+            var recipientDeviceId = direct.RecipientDeviceId ?? DeviceId.Primary;
             var session = await _sessionRepository.GetSessionAsync(
-                direct.RecipientIdentityId, direct.SenderIdentityId, direct.SenderDeviceId, ct);
+                direct.RecipientIdentityId, recipientDeviceId, direct.SenderIdentityId, direct.SenderDeviceId, ct);
             if (session == null)
             {
                 return DomainResult.Failure(new DomainError(

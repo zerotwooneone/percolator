@@ -3,6 +3,7 @@ using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Events;
+using Percolator.Domain.Identities.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Application.Tests.Delivery;
@@ -25,7 +26,18 @@ public sealed class OutboxWorkerTests
         _outboxRepo = new InMemoryOutboxRepository();
         _dispatcher = new FakeTransportDispatcher();
         _timeProvider = new TestDateTimeProvider();
-        _worker = new OutboxWorker(_outboxRepo, _dispatcher, _timeProvider);
+        var healer = new MismatchedDeviceHealer(
+            new InMemoryPeerDeviceRegistrationStore(),
+            new InMemoryRatchetSessionRepository(),
+            new InMemoryPeerContactRepository(),
+            new InMemoryPeerMailboxRoutingRepository(),
+            new FakeRelayAnonymousPreKeyClient(),
+            new FakeHandshakeService(),
+            new ApplicationTestCryptoEngine(),
+            new FakeLocalDeviceContext(DeviceId.Primary),
+            _timeProvider,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<MismatchedDeviceHealer>.Instance);
+        _worker = new OutboxWorker(_outboxRepo, _dispatcher, _timeProvider, healer);
 
         _channelId = ChannelId.New();
         _aliceId = PublicIdentityId.New();
@@ -36,8 +48,8 @@ public sealed class OutboxWorkerTests
     public async Task ProcessBatchAsync_WhenTransportSucceeds_MarksJobDelivered()
     {
         // Arrange
-        var route = DeliveryRoute.RelayedOneToOne(BlindedRoutingToken.New(), RelayEndpoint.Create("percolator://relay.example.com").Value);
-        var job = OutboxJob.Create(_channelId, _aliceId, _bobId, route, "Hello"u8.ToArray(), _timeProvider).Value!;
+        var route = DeliveryRoute.RelayedOneToOne(_bobId, RelayEndpoint.Create("percolator://relay.example.com").Value);
+        var job = OutboxJob.Create(_channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary, route, "Hello"u8.ToArray(), _timeProvider).Value!;
         await _outboxRepo.SaveAsync(job);
 
         // Act
@@ -54,8 +66,8 @@ public sealed class OutboxWorkerTests
     {
         // Arrange
         _dispatcher.ShouldSucceed = false;
-        var route = DeliveryRoute.RelayedOneToOne(BlindedRoutingToken.New(), RelayEndpoint.Create("percolator://relay.example.com").Value);
-        var job = OutboxJob.Create(_channelId, _aliceId, _bobId, route, "Hello"u8.ToArray(), _timeProvider).Value!;
+        var route = DeliveryRoute.RelayedOneToOne(_bobId, RelayEndpoint.Create("percolator://relay.example.com").Value);
+        var job = OutboxJob.Create(_channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary, route, "Hello"u8.ToArray(), _timeProvider).Value!;
         await _outboxRepo.SaveAsync(job);
 
         // Act
@@ -73,8 +85,8 @@ public sealed class OutboxWorkerTests
     {
         // Arrange
         _dispatcher.ShouldSucceed = false;
-        var route = DeliveryRoute.RelayedOneToOne(BlindedRoutingToken.New(), RelayEndpoint.Create("percolator://relay.example.com").Value);
-        var job = OutboxJob.Create(_channelId, _aliceId, _bobId, route, "Hello"u8.ToArray(), _timeProvider, maxAttempts: 1).Value!;
+        var route = DeliveryRoute.RelayedOneToOne(_bobId, RelayEndpoint.Create("percolator://relay.example.com").Value);
+        var job = OutboxJob.Create(_channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary, route, "Hello"u8.ToArray(), _timeProvider, maxAttempts: 1).Value!;
         await _outboxRepo.SaveAsync(job);
 
         // Act
@@ -108,9 +120,9 @@ public sealed class OutboxWorkerTests
     public async Task DormancyEventListener_TransitionsAllIdentityJobsToPausedDormant()
     {
         // Arrange
-        var route = DeliveryRoute.RelayedOneToOne(BlindedRoutingToken.New(), RelayEndpoint.Create("percolator://relay.example.com").Value);
-        var job1 = OutboxJob.Create(_channelId, _aliceId, _bobId, route, "Job1"u8.ToArray(), _timeProvider).Value!;
-        var job2 = OutboxJob.Create(_channelId, _aliceId, _bobId, route, "Job2"u8.ToArray(), _timeProvider).Value!;
+        var route = DeliveryRoute.RelayedOneToOne(_bobId, RelayEndpoint.Create("percolator://relay.example.com").Value);
+        var job1 = OutboxJob.Create(_channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary, route, "Job1"u8.ToArray(), _timeProvider).Value!;
+        var job2 = OutboxJob.Create(_channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary, route, "Job2"u8.ToArray(), _timeProvider).Value!;
         await _outboxRepo.SaveAsync(job1);
         await _outboxRepo.SaveAsync(job2);
 
@@ -128,14 +140,14 @@ public sealed class OutboxWorkerTests
     public async Task ProcessBatchAsync_IgnoresJobsAlreadyInFlightOrPaused()
     {
         // Arrange
-        var route = DeliveryRoute.RelayedOneToOne(BlindedRoutingToken.New(), RelayEndpoint.Create("percolator://relay.example.com").Value);
-        var inFlightJob = OutboxJob.Create(_channelId, _aliceId, _bobId, route, "InFlight"u8.ToArray(), _timeProvider).Value!;
+        var route = DeliveryRoute.RelayedOneToOne(_bobId, RelayEndpoint.Create("percolator://relay.example.com").Value);
+        var inFlightJob = OutboxJob.Create(_channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary, route, "InFlight"u8.ToArray(), _timeProvider).Value!;
         inFlightJob.MarkInFlight();
 
-        var pausedJob = OutboxJob.Create(_channelId, _aliceId, _bobId, route, "Paused"u8.ToArray(), _timeProvider).Value!;
+        var pausedJob = OutboxJob.Create(_channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary, route, "Paused"u8.ToArray(), _timeProvider).Value!;
         pausedJob.PauseForDormancy(_timeProvider);
 
-        var readyJob = OutboxJob.Create(_channelId, _aliceId, _bobId, route, "Ready"u8.ToArray(), _timeProvider).Value!;
+        var readyJob = OutboxJob.Create(_channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary, route, "Ready"u8.ToArray(), _timeProvider).Value!;
 
         await _outboxRepo.SaveAsync(inFlightJob);
         await _outboxRepo.SaveAsync(pausedJob);

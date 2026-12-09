@@ -69,6 +69,7 @@ public sealed class DrainSchedulerTests
             new AlwaysOkIngress(),
             new NullPreKeyMaintenanceService(),
             _time,
+            new FakeLocalDeviceContext(DeviceId.Primary),
             NullLogger<MailboxDrainService>.Instance);
 
         _scopeProvider = new FakeServiceProvider(new Dictionary<Type, object>
@@ -250,7 +251,7 @@ public sealed class DrainSchedulerTests
         var queued = new QueuedMailboxEnvelope(
             MailboxQueueId.Parse("q-age"),
             new MailboxEnvelope(
-                EnvelopeId.New(), BlindedRoutingToken.New(),
+                EnvelopeId.New(), new RelayDeviceAccountId(OwnerA, DeviceId.Primary),
                 new byte[] { 1 }, _time.UtcNow, _time.UtcNow.AddDays(1)));
         session.Push(queued);
         await WaitForAsync(() => _store.UpsertCalls == 1, "envelope upsert started");
@@ -537,7 +538,7 @@ public sealed class DrainSchedulerTests
         }
 
         public Task<DomainResult> EnsureMailboxProvisionedAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, CancellationToken ct = default)
+            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, CancellationToken ct = default)
         {
             lock (_ensureCalls) { _ensureCalls.Add((relayIdentityId, ownerIdentityId, DateTimeOffset.UtcNow)); }
             var result = EnsureOverride?.Invoke((relayIdentityId, ownerIdentityId)) ?? DomainResult.Success();
@@ -564,11 +565,14 @@ public sealed class DrainSchedulerTests
         }
 
         public Task<DomainResult<MailboxTokenTriad>> GetMailboxTokensAsync(
-            PublicIdentityId ownerIdentityId, PublicIdentityId relayIdentityId, CancellationToken ct = default)
+            PublicIdentityId ownerIdentityId, DeviceId deviceId, PublicIdentityId relayIdentityId, CancellationToken ct = default)
         {
             TokenCalls++;
             var tokens = new MailboxTokenTriad(
-                BlindedRoutingToken.New(), DeliveryToken.GenerateRandom(), DeliveryToken.GenerateRandom());
+                ownerIdentityId,
+                deviceId,
+                DeliveryToken.FromBytesOwned(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)),
+                DrainToken.GenerateRandom());
             return Task.FromResult(DomainResult<MailboxTokenTriad>.Success(tokens));
         }
 
@@ -583,17 +587,17 @@ public sealed class DrainSchedulerTests
             throw new NotSupportedException();
 
         public Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId,
-            BlindedRoutingToken? routingToken = null, DeliveryToken? drainToken = null,
+            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId,
+            DrainToken? drainToken = null,
             CancellationToken ct = default) =>
             throw new NotSupportedException();
 
         public Task<DomainResult> UnlinkIdentityAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, CancellationToken ct = default) =>
+            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
         public Task<DomainResult> SetMailboxBindingStatusAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, RelayLinkStatus status,
+            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, RelayBindingStatus status,
             CancellationToken ct = default) =>
             throw new NotSupportedException();
 
@@ -693,6 +697,10 @@ public sealed class DrainSchedulerTests
         public void Push(QueuedMailboxEnvelope envelope) => _channel.Writer.TryWrite(envelope);
         public void Complete() => _channel.Writer.TryComplete();
 
+        public DeviceId LocalDeviceId { get; } = DeviceId.Primary;
+        public DateTimeOffset? ServerTimeUtc => null;
+        public bool IsQueueEmpty => false;
+
         public IAsyncEnumerable<QueuedMailboxEnvelope> Envelopes => _channel.Reader.ReadAllAsync();
 
         public Task<DomainResult> AcknowledgeAsync(MailboxQueueId queueId, CancellationToken ct = default)
@@ -736,7 +744,7 @@ public sealed class DrainSchedulerTests
                 new QueuedMailboxEnvelope(
                     MailboxQueueId.Parse("q-age"),
                     new MailboxEnvelope(
-                        EnvelopeId.New(), BlindedRoutingToken.New(),
+                        EnvelopeId.New(), new RelayDeviceAccountId(OwnerA, DeviceId.Primary),
                         new byte[] { 1 }, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(1))),
                 0, null);
             UpsertGate!.TrySetResult(record);

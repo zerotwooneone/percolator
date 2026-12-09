@@ -148,7 +148,9 @@ public sealed class OutboundEgressPipeline : IPayloadSender
         var jobResult = OutboxJob.Create(
             context.ChannelId,
             context.SenderIdentityId,
+            _localDeviceContext.LocalDeviceId,
             context.RecipientIdentityId,
+            recipientDeviceId: null,
             route,
             packedWireBytes,
             _timeProvider);

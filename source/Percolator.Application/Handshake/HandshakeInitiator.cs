@@ -1,0 +1,216 @@
+using System.Security.Cryptography;
+using Percolator.Application.Delivery;
+using Percolator.Application.Delivery.Events;
+using Percolator.Application.Delivery.Ports;
+using Percolator.Application.Ports;
+using Percolator.Application.Routing;
+using Percolator.Application.Security;
+using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.Ports;
+using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security;
+using Percolator.Domain.Security.Model;
+using Percolator.Domain.Security.Ports;
+using Percolator.Domain.Security.ValueObjects;
+using Percolator.PluginSdk;
+using Percolator.PluginSdk.Events;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
+
+namespace Percolator.Application.Handshake;
+
+/// <summary>
+/// Outbound (initiator) side of the pairwise X3DH handshake: key agreement, initial 0-RTT
+/// payload encryption, session persistence, and handshake outbox enqueue. Carries zero
+/// <see cref="IAppRouter"/> dependency — inbound payload dispatch is responder-only.
+/// </summary>
+public sealed class HandshakeInitiator : IHandshakeInitiator
+{
+    private readonly ILocalIdentityKeyStore _identityKeyStore;
+    private readonly IRatchetSessionRepository _sessionRepo;
+    private readonly IOutboxRepository _outboxRepo;
+    private readonly ICryptoEngine _cryptoEngine;
+    private readonly IDateTimeProvider _timeProvider;
+    private readonly IEventPublisher _eventPublisher;
+    private readonly ISessionWirePacker _wirePacker;
+    private readonly IRoutingCoordinator _routingCoordinator;
+
+    public HandshakeInitiator(
+        ILocalIdentityKeyStore identityKeyStore,
+        IRatchetSessionRepository sessionRepo,
+        IOutboxRepository outboxRepo,
+        ICryptoEngine cryptoEngine,
+        IDateTimeProvider timeProvider,
+        IEventPublisher eventPublisher,
+        ISessionWirePacker wirePacker,
+        IRoutingCoordinator routingCoordinator)
+    {
+        _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
+        _sessionRepo = sessionRepo ?? throw new ArgumentNullException(nameof(sessionRepo));
+        _outboxRepo = outboxRepo ?? throw new ArgumentNullException(nameof(outboxRepo));
+        _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
+        _wirePacker = wirePacker ?? throw new ArgumentNullException(nameof(wirePacker));
+        _routingCoordinator = routingCoordinator ?? throw new ArgumentNullException(nameof(routingCoordinator));
+    }
+
+    public async ValueTask<DomainResult<DirectRatchetSession>> InitiateHandshakeAsync(
+        PublicIdentityId ownerId,
+        DeviceId ownerDeviceId,
+        PublicIdentityId remotePeerId,
+        RelayEndpoint relayEndpoint,
+        PreKeyBundle remoteBundle,
+        AppId? initialAppId = null,
+        ReadOnlyMemory<byte>? initialPayload = null,
+        CancellationToken ct = default)
+    {
+        if (remoteBundle == null)
+        {
+            return DomainResult<DirectRatchetSession>.Failure(
+                new DomainError("NULL_PREKEY_BUNDLE", "Remote pre-key bundle cannot be null."));
+        }
+        if (relayEndpoint == null)
+        {
+            return DomainResult<DirectRatchetSession>.Failure(
+                new DomainError("MISSING_RELAY_ENDPOINT", "RelayEndpoint cannot be null."));
+        }
+
+        using var identityPrivateKey = await _identityKeyStore.GetIdentityPrivateKeyAsync(ownerId, ct);
+        if (identityPrivateKey == null)
+        {
+            return DomainResult<DirectRatchetSession>.Failure(
+                new DomainError("IDENTITY_KEY_NOT_FOUND", "Local identity private key is missing."));
+        }
+
+        var ownerPublicKey = await _identityKeyStore.GetIdentityPublicKeyAsync(ownerId, ct);
+        if (ownerPublicKey == null)
+        {
+            return DomainResult<DirectRatchetSession>.Failure(
+                new DomainError("IDENTITY_KEY_NOT_FOUND", "Local identity public key is missing."));
+        }
+
+        var x3dhResult = X3dhAgreement.Initiate(identityPrivateKey.Span, ownerPublicKey, remoteBundle, _cryptoEngine);
+        if (!x3dhResult.IsSuccess)
+        {
+            return DomainResult<DirectRatchetSession>.Failure(x3dhResult.Error!);
+        }
+
+        var initiatorResult = x3dhResult.Value!;
+        var sessionResult = DirectRatchetSession.CreateFromX3dhInitiator(
+            ownerId,
+            ownerDeviceId,
+            remotePeerId,
+            remoteBundle.DeviceId,
+            initiatorResult,
+            remoteBundle.SignedPreKey,
+            _cryptoEngine);
+
+        if (!sessionResult.IsSuccess)
+        {
+            return sessionResult;
+        }
+
+        var session = sessionResult.Value!;
+
+        byte[]? encryptedInitialPayload = null;
+        if (initialAppId.HasValue && initialPayload.HasValue && initialPayload.Value.Length > 0)
+        {
+            var stepResult = session.StepSendingChain(_cryptoEngine);
+            if (!stepResult.IsSuccess)
+            {
+                return DomainResult<DirectRatchetSession>.Failure(stepResult.Error!);
+            }
+
+            var (counter, messageKey, _) = stepResult.Value;
+            var inner = new byte[1 + initialPayload.Value.Length];
+            inner[0] = initialAppId.Value.Value;
+            initialPayload.Value.Span.CopyTo(inner.AsSpan(1));
+
+            var padded = PayloadPadding.ApplyPadding(inner);
+            try
+            {
+                using (messageKey)
+                using (var expanded = messageKey.Expand(counter))
+                {
+                    encryptedInitialPayload = _cryptoEngine.EncryptAesGcm(
+                        expanded.CipherKey,
+                        expanded.Nonce,
+                        padded,
+                        BuildAssociatedData(ownerPublicKey, remoteBundle.IdentityKey, remoteBundle.PqPreKeyPublic));
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(inner);
+                CryptographicOperations.ZeroMemory(padded);
+            }
+        }
+
+        await _sessionRepo.SaveSessionAsync(session, ct);
+
+        // Assemble handshake outbox package
+        uint signedPreKeyId = remoteBundle.SignedPreKeyId.Value;
+        uint? oneTimePreKeyId = remoteBundle.OneTimePreKey != null ? remoteBundle.OneTimePreKeyId : null;
+
+        var header = new HandshakeHeader(
+            ownerPublicKey,
+            initiatorResult.EphemeralPublicKey,
+            signedPreKeyId,
+            oneTimePreKeyId,
+            remoteBundle.PqPreKeyId,
+            initiatorResult.PqKemCiphertext);
+
+        var packed = _wirePacker.PackHandshakeMessage(header, encryptedInitialPayload ?? ReadOnlyMemory<byte>.Empty);
+        var handshakePackage = packed.ToArray();
+
+        var channelId = ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayEndpoint);
+        var routeResult = await _routingCoordinator.ResolveRouteAsync(remotePeerId, relayEndpoint, ct).ConfigureAwait(false);
+        var deliveryToken = routeResult.IsSuccess
+            ? routeResult.Value.TargetDeliveryToken
+            : null;
+
+        var route = new Delivery.DeliveryRoute(
+            DeliveryRouteType.RelayedOneToOne,
+            remotePeerId,
+            relayEndpoint,
+            deliveryToken);
+
+        var jobResult = OutboxJob.Create(
+            channelId,
+            ownerId,
+            ownerDeviceId,
+            remotePeerId,
+            remoteBundle.DeviceId,
+            route,
+            handshakePackage,
+            _timeProvider);
+
+        if (jobResult.IsSuccess)
+        {
+            await _outboxRepo.SaveAsync(jobResult.Value!, ct);
+            await _eventPublisher.PublishAsync(
+                new OutboxJobEnqueuedEvent(jobResult.Value!.Id, ownerId, _timeProvider.UtcNow), ct);
+        }
+
+        return DomainResult<DirectRatchetSession>.Success(session);
+    }
+
+    /// <summary>
+    /// PQXDH associated data for the initial 0-RTT handshake AEAD message only:
+    /// <c>AD = IK_A (32) || IK_B (32) || PQPK_B (1569)</c> — 1,633 bytes. Public key material,
+    /// so no zeroization is required.
+    /// </summary>
+    internal static byte[] BuildAssociatedData(
+        IdentityKey initiatorIdentityKey,
+        IdentityKey responderIdentityKey,
+        PqPreKeyPublicBytes responderPqPreKeyPublic)
+    {
+        var ad = new byte[1633];
+        initiatorIdentityKey.Span.CopyTo(ad.AsSpan(0, 32));
+        responderIdentityKey.Span.CopyTo(ad.AsSpan(32, 32));
+        responderPqPreKeyPublic.Span.CopyTo(ad.AsSpan(64, 1569));
+        return ad;
+    }
+}

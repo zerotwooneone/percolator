@@ -42,7 +42,6 @@ public sealed class OutboundConnectionWorkflowTests
     private PublicIdentityId _ownerId;
     private PublicIdentityId _peerId;
     private RelayEndpoint _relayEndpoint = null!;
-    private BlindedRoutingToken _routingToken;
     private IdentityKey _peerIdentityKey = null!;
     private PreKeyBundle _dummyBundle = null!;
     private PeerInvitationPayload _validPayload = null!;
@@ -63,7 +62,6 @@ public sealed class OutboundConnectionWorkflowTests
         _ownerId = PublicIdentityId.New();
         _peerId = PublicIdentityId.New();
         _relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
-        _routingToken = BlindedRoutingToken.New();
         _peerIdentityKey = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
 
         var relayId = PublicIdentityId.New();
@@ -76,6 +74,7 @@ public sealed class OutboundConnectionWorkflowTests
 
         _dummyBundle = new PreKeyBundle(
             DeviceId.Primary,
+            RegistrationId.GenerateRandom(),
             _peerIdentityKey,
             DhPublicKey.FromSpan(RandomNumberGenerator.GetBytes(32)),
             DeviceLinkProof.FromSpan(RandomNumberGenerator.GetBytes(64)),
@@ -89,8 +88,7 @@ public sealed class OutboundConnectionWorkflowTests
         _validPayload = new PeerInvitationPayload(
             _peerId,
             _peerIdentityKey,
-            _relayEndpoint,
-            _routingToken);
+            _relayEndpoint);
 
         _sut = new OutboundConnectionWorkflow(
             _relayDirectory,
@@ -130,7 +128,7 @@ public sealed class OutboundConnectionWorkflowTests
         act5.Should().Throw<ArgumentNullException>().WithParameterName("routingRepo");
         act6.Should().Throw<ArgumentNullException>().WithParameterName("channelRepo");
         act7.Should().Throw<ArgumentNullException>().WithParameterName("initialPayloadProvider");
-        act8.Should().Throw<ArgumentNullException>().WithParameterName("handshakeService");
+        act8.Should().Throw<ArgumentNullException>().WithParameterName("handshakeInitiator");
         act9.Should().Throw<ArgumentNullException>().WithParameterName("timeProvider");
         act10.Should().Throw<ArgumentNullException>().WithParameterName("localDeviceContext");
         act11.Should().Throw<ArgumentNullException>().WithParameterName("logger");
@@ -197,6 +195,7 @@ public sealed class OutboundConnectionWorkflowTests
         var mismatchKey = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
         _bundleProvider.BundleToReturn = new PreKeyBundle(
             DeviceId.Primary,
+            RegistrationId.GenerateRandom(),
             mismatchKey,
             DhPublicKey.FromSpan(RandomNumberGenerator.GetBytes(32)),
             DeviceLinkProof.FromSpan(RandomNumberGenerator.GetBytes(64)),
@@ -276,7 +275,7 @@ public sealed class OutboundConnectionWorkflowTests
         public Task<DomainResult<PreKeyBundle>> FetchAuthenticatedAsync(
             PublicIdentityId callerOwnerId,
             RelayEndpoint relayEndpoint,
-            BlindedRoutingToken targetRoutingToken,
+            PublicIdentityId targetPeerId,
             DeviceId? deviceId = null,
             CancellationToken ct = default)
         {
@@ -296,7 +295,7 @@ public sealed class OutboundConnectionWorkflowTests
         }
     }
 
-    private sealed class FakeHandshakeService : IHandshakeService
+    private sealed class FakeHandshakeService : IHandshakeInitiator
     {
         public DomainError? ErrorToReturn { get; set; }
 
@@ -316,21 +315,6 @@ public sealed class OutboundConnectionWorkflowTests
             }
 
             return ValueTask.FromResult(DomainResult<DirectRatchetSession>.Success(null!));
-        }
-
-        public ValueTask<DomainResult> ReceiveInvitationAsync(
-            InboundHandshakeEnvelope envelope,
-            CancellationToken ct = default)
-        {
-            return ValueTask.FromResult(DomainResult.Success());
-        }
-
-        public ValueTask<DomainResult> CompletePendingHandshakeAsync(
-            PublicIdentityId personaId,
-            PublicIdentityId requesterId,
-            CancellationToken ct = default)
-        {
-            return ValueTask.FromResult(DomainResult.Success());
         }
     }
 }

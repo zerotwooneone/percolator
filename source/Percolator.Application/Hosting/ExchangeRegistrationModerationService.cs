@@ -28,12 +28,12 @@ public sealed class ExchangeRegistrationModerationService : IExchangeRegistratio
 
     public async Task<DomainResult> ApproveAsync(
         PublicIdentityId relayIdentityId,
-        BlindedRoutingToken applicantRoutingToken,
+        PublicIdentityId applicantIdentityId,
         CancellationToken ct = default)
     {
         await _pendingRegistrationRepo.UpdateStatusAsync(
             relayIdentityId,
-            applicantRoutingToken,
+            applicantIdentityId,
             RegistrationModerationStatus.Approved,
             ct).ConfigureAwait(false);
 
@@ -42,12 +42,12 @@ public sealed class ExchangeRegistrationModerationService : IExchangeRegistratio
 
     public async Task<DomainResult> RejectAsync(
         PublicIdentityId relayIdentityId,
-        BlindedRoutingToken applicantRoutingToken,
+        PublicIdentityId applicantIdentityId,
         CancellationToken ct = default)
     {
         await _pendingRegistrationRepo.UpdateStatusAsync(
             relayIdentityId,
-            applicantRoutingToken,
+            applicantIdentityId,
             RegistrationModerationStatus.Rejected,
             ct).ConfigureAwait(false);
 
@@ -56,12 +56,12 @@ public sealed class ExchangeRegistrationModerationService : IExchangeRegistratio
 
     public async Task<DomainResult> BlockAsync(
         PublicIdentityId relayIdentityId,
-        BlindedRoutingToken applicantRoutingToken,
+        PublicIdentityId applicantIdentityId,
         CancellationToken ct = default)
     {
         await _pendingRegistrationRepo.UpdateStatusAsync(
             relayIdentityId,
-            applicantRoutingToken,
+            applicantIdentityId,
             RegistrationModerationStatus.Blocked,
             ct).ConfigureAwait(false);
 

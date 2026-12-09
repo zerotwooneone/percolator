@@ -52,8 +52,7 @@ public sealed class InvitationLinkTests
         var peerId = PublicIdentityId.New();
         var deviceId = DeviceId.Primary;
         var identityKey = IdentityKey.FromSpan(new byte[32]);
-        var routingToken = BlindedRoutingToken.New();
-        var deliveryToken = DeliveryToken.FromSpan(new byte[32]);
+        var deliveryToken = DeliveryToken.FromBytesOwned(new byte[16]);
         var relayEndpoint = RelayEndpoint.Parse("relay.percolator.net:15003");
 
         var relayed = InvitationLink.CreateRelayed(
@@ -61,7 +60,6 @@ public sealed class InvitationLinkTests
             deviceId,
             identityKey,
             relayEndpoint,
-            routingToken,
             deliveryToken);
 
         relayed.Kind.Should().Be(InvitationKind.Relayed);
@@ -75,7 +73,6 @@ public sealed class InvitationLinkTests
         parsedFromBase64.PeerDeviceId.Should().Be(deviceId);
         parsedFromBase64.IdentityKey.Should().Be(identityKey);
         parsedFromBase64.RelayEndpoint.Should().Be(relayEndpoint);
-        parsedFromBase64.RoutingToken.Should().Be(routingToken);
         parsedFromBase64.DeliveryToken.Should().Be(deliveryToken);
 
         // 2. Parse URI format: percolator://invite/{Base64}
@@ -88,7 +85,6 @@ public sealed class InvitationLinkTests
         parsedFromUri.PeerDeviceId.Should().Be(deviceId);
         parsedFromUri.IdentityKey.Should().Be(identityKey);
         parsedFromUri.RelayEndpoint.Should().Be(relayEndpoint);
-        parsedFromUri.RoutingToken.Should().Be(routingToken);
         parsedFromUri.DeliveryToken.Should().Be(deliveryToken);
     }
 

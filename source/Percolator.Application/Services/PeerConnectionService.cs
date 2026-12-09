@@ -26,9 +26,9 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 public sealed class PeerConnectionService : IPeerConnectionService
 {
     private readonly PublicIdentityId _localIdentityId;
-    private readonly DeviceId _localDeviceId;
+    private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IPreKeyBundleProvider _preKeyBundleProvider;
-    private readonly IHandshakeService _handshakeService;
+    private readonly IHandshakeInitiator _handshakeInitiator;
     private readonly IChannelRepository _channelRepository;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IPeerMailboxRoutingRepository _routingRepository;
@@ -39,9 +39,9 @@ public sealed class PeerConnectionService : IPeerConnectionService
 
     public PeerConnectionService(
         PublicIdentityId localIdentityId,
-        DeviceId localDeviceId,
+        ILocalDeviceContext localDeviceContext,
         IPreKeyBundleProvider preKeyBundleProvider,
-        IHandshakeService handshakeService,
+        IHandshakeInitiator handshakeInitiator,
         IChannelRepository channelRepository,
         IDateTimeProvider timeProvider,
         IPeerMailboxRoutingRepository routingRepository,
@@ -51,9 +51,9 @@ public sealed class PeerConnectionService : IPeerConnectionService
         IOutboundConnectionWorkflow outboundWorkflow)
     {
         _localIdentityId = localIdentityId;
-        _localDeviceId = localDeviceId;
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _preKeyBundleProvider = preKeyBundleProvider ?? throw new ArgumentNullException(nameof(preKeyBundleProvider));
-        _handshakeService = handshakeService ?? throw new ArgumentNullException(nameof(handshakeService));
+        _handshakeInitiator = handshakeInitiator ?? throw new ArgumentNullException(nameof(handshakeInitiator));
         _channelRepository = channelRepository ?? throw new ArgumentNullException(nameof(channelRepository));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _routingRepository = routingRepository ?? throw new ArgumentNullException(nameof(routingRepository));
@@ -131,10 +131,10 @@ public sealed class PeerConnectionService : IPeerConnectionService
             ? (initialPayloadResult.Value.AppId, initialPayloadResult.Value.Payload.ToArray())
             : ((AppId?)null, (byte[]?)null);
 
-        // 5. Initiate pairwise X3DH handshake via HandshakeService
-        var handshakeResult = await _handshakeService.InitiateHandshakeAsync(
+        // 5. Initiate pairwise X3DH handshake via the handshake initiator
+        var handshakeResult = await _handshakeInitiator.InitiateHandshakeAsync(
             _localIdentityId,
-            _localDeviceId,
+            _localDeviceContext.LocalDeviceId,
             targetPeerId,
             relayEndpoint,
             bundle,

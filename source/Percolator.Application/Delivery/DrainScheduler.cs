@@ -291,7 +291,7 @@ public sealed class DrainScheduler
             // the stream opens. Failure lands in the shared fault path (backoff +
             // requeue). DRAIN-10 adds IPreKeyMaintenanceService.EvaluateAsync here.
             var ensured = await relayDirectory.EnsureMailboxProvisionedAsync(
-                target.RelayIdentityId, target.OwnerIdentityId, ct).ConfigureAwait(false);
+                target.RelayIdentityId, target.OwnerIdentityId, _localDeviceContext.LocalDeviceId, ct).ConfigureAwait(false);
             if (ensured.IsFailure)
             {
                 throw new InvalidOperationException(
@@ -319,7 +319,7 @@ public sealed class DrainScheduler
 
             // Tokens are resolved fresh per connect — never cached across reconnects.
             var tokens = await relayDirectory.GetMailboxTokensAsync(
-                target.OwnerIdentityId, target.RelayIdentityId, ct).ConfigureAwait(false);
+                target.OwnerIdentityId, _localDeviceContext.LocalDeviceId, target.RelayIdentityId, ct).ConfigureAwait(false);
             if (tokens.IsFailure)
             {
                 throw new InvalidOperationException(

@@ -10,11 +10,15 @@ public enum DeliveryRoutingMode
     Relayed = 2
 }
 
+/// <summary>
+/// Resolved relay route for a peer: the target account identity plus the account-wide
+/// 16-byte delivery UAK authorizing unauthenticated enqueue. Routing tokens no longer exist —
+/// recipients are addressed by identity on a single relay.
+/// </summary>
 public readonly record struct ResolvedDeliveryRoute(
     DeliveryRoutingMode Mode,
     PublicIdentityId TargetPeerId,
     RelayEndpoint TargetRelayEndpoint,
-    BlindedRoutingToken TargetRoutingToken,
     DeliveryToken? TargetDeliveryToken = null);
 
 public interface IRoutingCoordinator
@@ -61,7 +65,6 @@ public sealed class RoutingCoordinator : IRoutingCoordinator
                     DeliveryRoutingMode.Relayed,
                     targetPeerId,
                     route.RelayEndpoint,
-                    route.RoutingToken,
                     route.DeliveryToken));
         }
 

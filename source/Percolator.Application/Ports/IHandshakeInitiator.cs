@@ -1,4 +1,3 @@
-using Percolator.Application.Ingress;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
@@ -8,7 +7,12 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Application.Ports;
 
-public interface IHandshakeService
+/// <summary>
+/// Outbound (initiator) side of the pairwise X3DH handshake. Split from the responder so the
+/// initiator carries zero <c>IAppRouter</c> dependency — breaking the handshake ↔ app-handler
+/// DI cycle.
+/// </summary>
+public interface IHandshakeInitiator
 {
     ValueTask<DomainResult<DirectRatchetSession>> InitiateHandshakeAsync(
         PublicIdentityId ownerId,
@@ -18,14 +22,5 @@ public interface IHandshakeService
         PreKeyBundle remoteBundle,
         AppId? initialAppId = null,
         ReadOnlyMemory<byte>? initialPayload = null,
-        CancellationToken ct = default);
-
-    ValueTask<DomainResult> ReceiveInvitationAsync(
-        InboundHandshakeEnvelope envelope,
-        CancellationToken ct = default);
-
-    ValueTask<DomainResult> CompletePendingHandshakeAsync(
-        PublicIdentityId recipientId,
-        PublicIdentityId senderId,
         CancellationToken ct = default);
 }

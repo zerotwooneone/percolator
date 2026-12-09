@@ -44,6 +44,7 @@ public sealed class MailboxDrainServiceTests
             _ingress,
             _preKeyMaintenance,
             _timeProvider,
+            new FakeLocalDeviceContext(DeviceId.Primary),
             NullLogger<MailboxDrainService>.Instance);
         _target = new MailboxDrainTarget(Owner, PublicIdentityId.New(), RelayEndpoint.FromHostAndPort("127.0.0.1", 5000));
         _unwrapper.Result = DomainResult<InboundEnvelope>.Success(Handshake(Peer, opkId: null));
@@ -57,7 +58,7 @@ public sealed class MailboxDrainServiceTests
             MailboxQueueId.Parse(queueId),
             new MailboxEnvelope(
                 EnvelopeId.New(),
-                BlindedRoutingToken.New(),
+                new RelayDeviceAccountId(Peer, DeviceId.Primary),
                 new byte[] { 1, 2, 3, 4 },
                 _timeProvider.UtcNow.AddMinutes(-5),
                 expiresAt ?? _timeProvider.UtcNow.AddDays(1)));
@@ -404,6 +405,10 @@ public sealed class MailboxDrainServiceTests
 
         public DomainResult AckResult { get; set; } = DomainResult.Success();
         public List<string> Acks { get; } = new();
+
+        public DeviceId LocalDeviceId { get; } = DeviceId.Primary;
+        public DateTimeOffset? ServerTimeUtc => null;
+        public bool IsQueueEmpty => true;
 
         public IAsyncEnumerable<QueuedMailboxEnvelope> Envelopes => AsyncEnumerable.Empty<QueuedMailboxEnvelope>();
 

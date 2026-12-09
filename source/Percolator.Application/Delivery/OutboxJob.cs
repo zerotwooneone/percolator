@@ -3,6 +3,7 @@ using Percolator.Application.Delivery.Events;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Application.Delivery;
 
@@ -13,7 +14,13 @@ public sealed class OutboxJob : AggregateRoot<Guid>
     public override Guid Id { get; }
     public ChannelId ChannelId { get; }
     public PublicIdentityId OwnerIdentityId { get; }
+    public DeviceId SenderDeviceId { get; }
     public PublicIdentityId? RecipientIdentityId { get; }
+
+    /// <summary>
+    /// Target device for per-device 1:1 fan-out jobs; <c>null</c> for group broadcasts (one MRM job).
+    /// </summary>
+    public DeviceId? RecipientDeviceId { get; }
     public DeliveryRoute Route { get; private set; }
     public ReadOnlyMemory<byte> Payload { get; }
     public OutboxStatus Status { get; private set; }
@@ -26,7 +33,9 @@ public sealed class OutboxJob : AggregateRoot<Guid>
         Guid id,
         ChannelId channelId,
         PublicIdentityId ownerIdentityId,
+        DeviceId senderDeviceId,
         PublicIdentityId? recipientIdentityId,
+        DeviceId? recipientDeviceId,
         DeliveryRoute route,
         ReadOnlyMemory<byte> payload,
         DateTimeOffset createdAtUtc,
@@ -35,7 +44,9 @@ public sealed class OutboxJob : AggregateRoot<Guid>
         Id = id;
         ChannelId = channelId;
         OwnerIdentityId = ownerIdentityId;
+        SenderDeviceId = senderDeviceId;
         RecipientIdentityId = recipientIdentityId;
+        RecipientDeviceId = recipientDeviceId;
         Route = route;
         Payload = payload;
         Status = OutboxStatus.Pending;
@@ -48,7 +59,9 @@ public sealed class OutboxJob : AggregateRoot<Guid>
     public static DomainResult<OutboxJob> Create(
         ChannelId channelId,
         PublicIdentityId ownerIdentityId,
+        DeviceId senderDeviceId,
         PublicIdentityId? recipientIdentityId,
+        DeviceId? recipientDeviceId,
         DeliveryRoute route,
         ReadOnlyMemory<byte> payload,
         IDateTimeProvider timeProvider,
@@ -59,7 +72,9 @@ public sealed class OutboxJob : AggregateRoot<Guid>
             id ?? Guid.NewGuid(),
             channelId,
             ownerIdentityId,
+            senderDeviceId,
             recipientIdentityId,
+            recipientDeviceId,
             route,
             payload,
             timeProvider.UtcNow,
@@ -73,7 +88,9 @@ public sealed class OutboxJob : AggregateRoot<Guid>
         Guid id,
         ChannelId channelId,
         PublicIdentityId ownerIdentityId,
+        DeviceId senderDeviceId,
         PublicIdentityId? recipientIdentityId,
+        DeviceId? recipientDeviceId,
         DeliveryRoute route,
         ReadOnlyMemory<byte> payload,
         OutboxStatus status,
@@ -88,7 +105,7 @@ public sealed class OutboxJob : AggregateRoot<Guid>
         if (maxAttempts <= 0) throw new ArgumentException("Max attempts must be positive.", nameof(maxAttempts));
         if (retryCount < 0) throw new ArgumentException("Retry count cannot be negative.", nameof(retryCount));
 
-        var job = new OutboxJob(id, channelId, ownerIdentityId, recipientIdentityId, route, payload, createdAtUtc, maxAttempts)
+        var job = new OutboxJob(id, channelId, ownerIdentityId, senderDeviceId, recipientIdentityId, recipientDeviceId, route, payload, createdAtUtc, maxAttempts)
         {
             Status = status,
             RetryCount = retryCount,

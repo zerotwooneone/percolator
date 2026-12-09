@@ -15,7 +15,7 @@ public sealed record PersonaRelayLinkReadModel(
     string DisplayName,
     RelayEndpoint Endpoint,
     bool IsLocalRelayHost,
-    RelayLinkStatus Status);
+    RelayBindingStatus Status);
 
 /// <summary>
 /// CQRS query service for projecting persona-relay associations and operational link status.

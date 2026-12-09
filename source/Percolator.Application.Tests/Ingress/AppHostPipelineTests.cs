@@ -31,7 +31,7 @@ public sealed class AppHostPipelineTests
     private TestDateTimeProvider _timeProvider = null!;
     private ApplicationTestCryptoEngine _cryptoEngine = null!;
     private AppRouter _appRouter = null!;
-    private HandshakeService _handshakeService = null!;
+    private HandshakeResponder _handshakeResponder = null!;
     private NoOpChannelLockService _channelLockService = null!;
     private FakePayloadSender _payloadSender = null!;
     private GroupKeyDistributionService _groupKeyDistributionService = null!;
@@ -66,7 +66,7 @@ public sealed class AppHostPipelineTests
         _channelLockService = new NoOpChannelLockService();
         _payloadSender = new FakePayloadSender();
 
-        _handshakeService = new HandshakeService(
+        _handshakeResponder = new HandshakeResponder(
             _identityKeyStore,
             _preKeyStore,
             _contactRepo,
@@ -74,14 +74,12 @@ public sealed class AppHostPipelineTests
             _sessionRepo,
             _pendingHandshakeRepo,
             _replayFilter,
-            _outboxRepo,
             _cryptoEngine,
             _timeProvider,
             _appRouter,
             _eventPublisher,
-            new FakeSessionWirePacker(),
-            new FakeRoutingCoordinator(),
-            _channelRepo);
+            _channelRepo,
+            new FakeLocalDeviceContext(DeviceId.Primary));
 
         _groupKeyDistributionService = new GroupKeyDistributionService(
             _groupCipher,
@@ -99,7 +97,7 @@ public sealed class AppHostPipelineTests
             _filterService,
             _sessionRepo,
             _groupCipher,
-            _handshakeService,
+            _handshakeResponder,
             _cryptoEngine,
             _appRouter,
             _channelLockService,
@@ -122,6 +120,7 @@ public sealed class AppHostPipelineTests
 
         var bundle = new PreKeyBundle(
             _bobDeviceId,
+            RegistrationId.GenerateRandom(),
             IdentityKey.FromBytes(new byte[32]),
             bobSignedPreKey.PublicKey,
             DeviceLinkProof.FromBytes(new byte[64]),
@@ -170,7 +169,10 @@ public sealed class AppHostPipelineTests
             _aliceDeviceId,
             header,
             ciphertext,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow)
+        {
+            RecipientDeviceId = _bobDeviceId
+        };
     }
 
     [Test]
@@ -281,7 +283,10 @@ public sealed class AppHostPipelineTests
             validEnvelope.SenderDeviceId,
             validEnvelope.Header,
             tamperedCiphertext,
-            validEnvelope.ReceivedAtUtc);
+            validEnvelope.ReceivedAtUtc)
+        {
+            RecipientDeviceId = _bobDeviceId
+        };
 
         // Act
         var result = await _pipeline.ProcessInboundAsync(envelope);

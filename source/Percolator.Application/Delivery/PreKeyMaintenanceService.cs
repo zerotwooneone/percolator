@@ -189,7 +189,7 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
 
             // 2. Relay-hosted bundle status (fresh token resolution — never cached).
             var tokensResult = await _relayDirectory
-                .GetMailboxTokensAsync(target.OwnerIdentityId, target.RelayIdentityId, ct)
+                .GetMailboxTokensAsync(target.OwnerIdentityId, _localDeviceContext.LocalDeviceId, target.RelayIdentityId, ct)
                 .ConfigureAwait(false);
             if (tokensResult.IsFailure)
             {

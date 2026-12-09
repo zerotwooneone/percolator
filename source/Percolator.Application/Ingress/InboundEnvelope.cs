@@ -11,7 +11,14 @@ public abstract record InboundEnvelope(
     PublicIdentityId RecipientIdentityId,
     PublicIdentityId SenderIdentityId,
     DeviceId SenderDeviceId,
-    DateTimeOffset ReceivedAtUtc);
+    DateTimeOffset ReceivedAtUtc)
+{
+    /// <summary>
+    /// The local device the envelope was delivered to, threaded from the device-specific
+    /// mailbox stream. Null only for envelopes whose provenance predates stream-device binding.
+    /// </summary>
+    public DeviceId? RecipientDeviceId { get; init; }
+}
 
 public sealed record InboundDirectEnvelope(
     ChannelId ChannelId,

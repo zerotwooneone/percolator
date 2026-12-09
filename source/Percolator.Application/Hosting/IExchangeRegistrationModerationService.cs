@@ -16,16 +16,16 @@ public interface IExchangeRegistrationModerationService
 
     Task<DomainResult> ApproveAsync(
         PublicIdentityId relayIdentityId,
-        BlindedRoutingToken applicantRoutingToken,
+        PublicIdentityId applicantIdentityId,
         CancellationToken ct = default);
 
     Task<DomainResult> RejectAsync(
         PublicIdentityId relayIdentityId,
-        BlindedRoutingToken applicantRoutingToken,
+        PublicIdentityId applicantIdentityId,
         CancellationToken ct = default);
 
     Task<DomainResult> BlockAsync(
         PublicIdentityId relayIdentityId,
-        BlindedRoutingToken applicantRoutingToken,
+        PublicIdentityId applicantIdentityId,
         CancellationToken ct = default);
 }

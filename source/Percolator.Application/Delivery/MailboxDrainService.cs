@@ -27,6 +27,7 @@ public sealed class MailboxDrainService
     private readonly IInboundIngressPipeline _ingress;
     private readonly IPreKeyMaintenanceService _preKeyMaintenance;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly ILocalDeviceContext _localDeviceContext;
     private readonly ILogger<MailboxDrainService> _logger;
 
     public MailboxDrainService(
@@ -35,6 +36,7 @@ public sealed class MailboxDrainService
         IInboundIngressPipeline ingress,
         IPreKeyMaintenanceService preKeyMaintenance,
         IDateTimeProvider timeProvider,
+        ILocalDeviceContext localDeviceContext,
         ILogger<MailboxDrainService> logger)
     {
         _pendingStore = pendingStore ?? throw new ArgumentNullException(nameof(pendingStore));
@@ -42,6 +44,7 @@ public sealed class MailboxDrainService
         _ingress = ingress ?? throw new ArgumentNullException(nameof(ingress));
         _preKeyMaintenance = preKeyMaintenance ?? throw new ArgumentNullException(nameof(preKeyMaintenance));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -70,7 +73,7 @@ public sealed class MailboxDrainService
             return ack;
         }
 
-        return await ProcessPersistedAsync(target, record, ct).ConfigureAwait(false);
+        return await ProcessPersistedAsync(target, record, session.LocalDeviceId, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -99,7 +102,9 @@ public sealed class MailboxDrainService
         var resolved = 0;
         foreach (var record in pending)
         {
-            var result = await ProcessPersistedAsync(target, record, ct).ConfigureAwait(false);
+            // Replays have no live stream; the spool is per-owner, so fall back to the
+            // running device's identity for recipient-device threading.
+            var result = await ProcessPersistedAsync(target, record, _localDeviceContext.LocalDeviceId, ct).ConfigureAwait(false);
             if (result.IsSuccess)
             {
                 resolved++;
@@ -117,6 +122,7 @@ public sealed class MailboxDrainService
     private async Task<DomainResult> ProcessPersistedAsync(
         MailboxDrainTarget target,
         PendingIngressRecord record,
+        Domain.Identities.ValueObjects.DeviceId recipientDeviceId,
         CancellationToken ct)
     {
         var ownerId = target.OwnerIdentityId;
@@ -145,7 +151,11 @@ public sealed class MailboxDrainService
             // Thread relay provenance from the trusted local drain target so handshake
             // processing can derive the per-exchange responder channel. The endpoint is
             // the node's own linked relay, not an untrusted peer-supplied field.
-            inbound = handshake with { RelayEndpoint = target.Endpoint };
+            inbound = handshake with { RelayEndpoint = target.Endpoint, RecipientDeviceId = recipientDeviceId };
+        }
+        else if (inbound.RecipientDeviceId is null)
+        {
+            inbound = inbound with { RecipientDeviceId = recipientDeviceId };
         }
 
         if (inbound.SenderIdentityId == ownerId)

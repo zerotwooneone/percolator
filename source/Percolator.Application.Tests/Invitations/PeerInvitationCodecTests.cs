@@ -33,9 +33,8 @@ public sealed class PeerInvitationCodecTests
         var id = PublicIdentityId.New();
         var key = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
         var endpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
-        var route = BlindedRoutingToken.New();
 
-        var payload = new PeerInvitationPayload(id, key, endpoint, route);
+        var payload = new PeerInvitationPayload(id, key, endpoint);
         var url = _codec.Encode(payload);
 
         url.Should().StartWith("percolator://invite/");
@@ -47,9 +46,8 @@ public sealed class PeerInvitationCodecTests
         var id = PublicIdentityId.New();
         var key = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
         var endpoint = RelayEndpoint.Create("percolator://relay.example.com:5100").Value;
-        var route = BlindedRoutingToken.New();
 
-        var original = new PeerInvitationPayload(id, key, endpoint, route);
+        var original = new PeerInvitationPayload(id, key, endpoint);
         var encoded = _codec.Encode(original);
 
         var result = _codec.Decode(encoded);
@@ -57,7 +55,6 @@ public sealed class PeerInvitationCodecTests
         result.Value.IdentityId.Should().Be(id);
         result.Value.IdentityKey.Should().Be(key);
         result.Value.RelayEndpoint.Should().Be(endpoint);
-        result.Value.RoutingToken.Should().Be(route);
     }
 
     [Test]
@@ -66,9 +63,8 @@ public sealed class PeerInvitationCodecTests
         var id = PublicIdentityId.New();
         var key = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
         var endpoint = RelayEndpoint.Create("percolator://relay.local").Value;
-        var route = BlindedRoutingToken.New();
 
-        var payload = new PeerInvitationPayload(id, key, endpoint, route);
+        var payload = new PeerInvitationPayload(id, key, endpoint);
         var url = _codec.Encode(payload);
         var stripped = url.Replace("percolator://invite/", "");
 
@@ -95,8 +91,8 @@ public sealed class PeerInvitationCodecTests
     [Test]
     public void Decode_UnsupportedVersion_ReturnsFailure()
     {
-        var raw = new byte[67];
-        raw[0] = 0x02; // version 2 (unsupported)
+        var raw = new byte[51];
+        raw[0] = 0x01; // version 1 (obsolete, unsupported)
 
         var base64Url = System.Buffers.Text.Base64Url.EncodeToString(raw);
         var result = _codec.Decode($"percolator://invite/{base64Url}");
@@ -108,8 +104,8 @@ public sealed class PeerInvitationCodecTests
     [Test]
     public void Decode_TruncatedBinaryPayload_ReturnsFailure()
     {
-        var raw = new byte[30]; // less than 67 bytes minimum
-        raw[0] = 0x01;
+        var raw = new byte[30]; // less than 51 bytes minimum
+        raw[0] = 0x02;
 
         var base64Url = System.Buffers.Text.Base64Url.EncodeToString(raw);
         var result = _codec.Decode($"percolator://invite/{base64Url}");
@@ -124,15 +120,13 @@ public sealed class PeerInvitationCodecTests
         var id = PublicIdentityId.New();
         var key = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
         var endpoint = RelayEndpoint.Create("percolator://relay.domain.com").Value;
-        var route = BlindedRoutingToken.New();
 
-        var original = new PeerInvitationPayload(id, key, endpoint, route);
+        var original = new PeerInvitationPayload(id, key, endpoint);
         var domainInvitation = original.ToDomain().Value;
 
         domainInvitation.InviterIdentityId.Should().Be(id);
         domainInvitation.InviterIdentityKey.Should().Be(key);
         domainInvitation.RelayEndpoint.Should().Be(endpoint);
-        domainInvitation.RoutingToken.Should().Be(route);
 
         var restoredPayload = PeerInvitationPayload.FromDomain(domainInvitation);
         restoredPayload.Should().Be(original);

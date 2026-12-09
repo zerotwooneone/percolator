@@ -2,6 +2,7 @@ namespace Percolator.Application.Delivery;
 
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 
 public enum DeliveryRouteType
 {
@@ -9,17 +10,23 @@ public enum DeliveryRouteType
     RelayedGroup = 3
 }
 
+/// <summary>
+/// Delivery route for an outbox job. Post-PROTO routing tokens are gone: recipients are
+/// addressed by account identity (<see cref="TargetIdentityId"/>) on a single relay, and the
+/// account-wide 16-byte delivery UAK (<see cref="TargetDeliveryToken"/>) authorizes the
+/// unauthenticated enqueue.
+/// </summary>
 public readonly record struct DeliveryRoute(
     DeliveryRouteType Type,
-    BlindedRoutingToken TargetToken,
+    PublicIdentityId? TargetIdentityId,
     RelayEndpoint RelayEndpoint,
     DeliveryToken? TargetDeliveryToken = null)
 {
     public static DeliveryRoute RelayedOneToOne(
-        BlindedRoutingToken targetToken,
+        PublicIdentityId targetIdentityId,
         RelayEndpoint relayEndpoint,
         DeliveryToken? targetDeliveryToken = null) =>
-        new(DeliveryRouteType.RelayedOneToOne, targetToken, relayEndpoint, targetDeliveryToken);
+        new(DeliveryRouteType.RelayedOneToOne, targetIdentityId, relayEndpoint, targetDeliveryToken);
 
     /// <summary>
     /// Creates a group fan-out route. Carries zero recipient tokens: fan-out targets are
@@ -32,7 +39,7 @@ public readonly record struct DeliveryRoute(
         RelayEndpoint relayEndpoint) =>
         new(
             DeliveryRouteType.RelayedGroup,
-            BlindedRoutingToken.FromGuid(groupChannelId.Value),
+            null,
             relayEndpoint,
             null);
 }

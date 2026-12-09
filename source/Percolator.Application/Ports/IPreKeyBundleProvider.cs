@@ -19,10 +19,14 @@ public interface IPreKeyBundleProvider
         RelayEndpoint? relayEndpoint = null,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// Drain-token-authenticated bundle fetch on a relay where the caller owns a mailbox.
+    /// Post-PROTO routing tokens are gone: the target is addressed by account identity.
+    /// </summary>
     Task<DomainResult<PreKeyBundle>> FetchAuthenticatedAsync(
         PublicIdentityId callerOwnerId,
         RelayEndpoint relayEndpoint,
-        BlindedRoutingToken targetRoutingToken,
+        PublicIdentityId targetPeerId,
         DeviceId? deviceId = null,
         CancellationToken ct = default);
 }

@@ -11,7 +11,10 @@ using Percolator.Domain.Identities.ValueObjects;
 public sealed class PeerInvitationCodec : IPeerInvitationCodec
 {
     private const string SchemePrefix = "percolator://invite/";
-    private const byte BinaryVersion = 1;
+    // Version 2 drops the obsolete 16-byte routing token: post-PROTO recipients are
+    // addressed by account identity on a single relay, and the delivery UAK is derived
+    // from the peer's profile key rather than carried in the invitation.
+    private const byte BinaryVersion = 2;
 
     public string Encode(PeerInvitationPayload payload)
     {
@@ -19,20 +22,18 @@ public sealed class PeerInvitationCodec : IPeerInvitationCodec
         if (!payload.IdentityId.IsValid) throw new ArgumentException("IdentityId is invalid.", nameof(payload));
         if (payload.IdentityKey == null || payload.IdentityKey.Span.Length != 32) throw new ArgumentException("IdentityKey must be 32 bytes.", nameof(payload));
         if (payload.RelayEndpoint == null || string.IsNullOrWhiteSpace(payload.RelayEndpoint.Value)) throw new ArgumentException("RelayEndpoint is required.", nameof(payload));
-        if (!payload.RoutingToken.IsValid) throw new ArgumentException("RoutingToken is invalid.", nameof(payload));
 
         var endpointBytes = Encoding.UTF8.GetBytes(payload.RelayEndpoint.Value);
         if (endpointBytes.Length > ushort.MaxValue) throw new ArgumentException("RelayEndpoint is too long.", nameof(payload));
 
-        var totalLen = 1 + 16 + 32 + 16 + 2 + endpointBytes.Length;
+        var totalLen = 1 + 16 + 32 + 2 + endpointBytes.Length;
         var buffer = new byte[totalLen];
 
         buffer[0] = BinaryVersion;
         payload.IdentityId.ToByteArray().CopyTo(buffer.AsSpan(1, 16));
         payload.IdentityKey.Span.CopyTo(buffer.AsSpan(17, 32));
-        payload.RoutingToken.ToByteArray().CopyTo(buffer.AsSpan(49, 16));
-        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(65, 2), (ushort)endpointBytes.Length);
-        endpointBytes.CopyTo(buffer.AsSpan(67, endpointBytes.Length));
+        BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(49, 2), (ushort)endpointBytes.Length);
+        endpointBytes.CopyTo(buffer.AsSpan(51, endpointBytes.Length));
 
         return $"{SchemePrefix}{EncodeBase64Url(buffer)}";
     }
@@ -60,7 +61,7 @@ public sealed class PeerInvitationCodec : IPeerInvitationCodec
         }
 
         var bytes = DecodeBase64Url(rawBase64Url);
-        if (bytes == null || bytes.Length < 67)
+        if (bytes == null || bytes.Length < 51)
         {
             return DomainResult<PeerInvitationPayload>.Failure(
                 new DomainError("INVALID_INVITATION_PAYLOAD", "Binary invitation payload is malformed or too short."));
@@ -93,27 +94,14 @@ public sealed class PeerInvitationCodec : IPeerInvitationCodec
         }
         var identityKey = IdentityKey.FromSpan(ikBytes);
 
-        var routeBytes = bytes.AsSpan(49, 16);
-        if (IsAllZero(routeBytes))
-        {
-            return DomainResult<PeerInvitationPayload>.Failure(
-                new DomainError("INVALID_ROUTING_TOKEN", "RoutingToken cannot be all zeroes."));
-        }
-        var routingToken = BlindedRoutingToken.FromBytes(routeBytes);
-        if (!routingToken.IsValid)
-        {
-            return DomainResult<PeerInvitationPayload>.Failure(
-                new DomainError("INVALID_ROUTING_TOKEN", "RoutingToken is invalid."));
-        }
-
-        var endpointLen = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(65, 2));
-        if (endpointLen == 0 || bytes.Length != 67 + endpointLen)
+        var endpointLen = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(49, 2));
+        if (endpointLen == 0 || bytes.Length != 51 + endpointLen)
         {
             return DomainResult<PeerInvitationPayload>.Failure(
                 new DomainError("INVALID_INVITATION_PAYLOAD", "RelayEndpoint length is invalid or does not match payload size."));
         }
 
-        var endpointString = Encoding.UTF8.GetString(bytes.AsSpan(67, endpointLen));
+        var endpointString = Encoding.UTF8.GetString(bytes.AsSpan(51, endpointLen));
         var relayResult = RelayEndpoint.Create(endpointString);
         if (relayResult.IsFailure)
         {
@@ -122,7 +110,7 @@ public sealed class PeerInvitationCodec : IPeerInvitationCodec
         }
 
         return DomainResult<PeerInvitationPayload>.Success(
-            new PeerInvitationPayload(identityId, identityKey, relayResult.Value, routingToken));
+            new PeerInvitationPayload(identityId, identityKey, relayResult.Value));
     }
 
     private static string EncodeBase64Url(ReadOnlySpan<byte> bytes)

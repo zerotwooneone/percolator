@@ -36,7 +36,9 @@ public sealed class HandshakeServiceTests
     private InMemoryPeerMailboxRoutingRepository _routingRepo = null!;
     private RoutingCoordinator _routingCoordinator = null!;
     private InMemoryChannelRepository _channelRepo = null!;
-    private HandshakeService _handshakeService = null!;
+    private FakeLocalDeviceContext _localDeviceContext = null!;
+    private HandshakeInitiator _handshakeInitiator = null!;
+    private HandshakeResponder _handshakeResponder = null!;
 
     private PublicIdentityId _aliceId;
     private DeviceId _aliceDeviceId;
@@ -67,7 +69,19 @@ public sealed class HandshakeServiceTests
         _routingCoordinator = new RoutingCoordinator(_routingRepo, _timeProvider);
         _channelRepo = new InMemoryChannelRepository();
 
-        _handshakeService = new HandshakeService(
+        _localDeviceContext = new FakeLocalDeviceContext(DeviceId.Primary);
+
+        _handshakeInitiator = new HandshakeInitiator(
+            _identityKeyStore,
+            _sessionRepo,
+            _outboxRepo,
+            _cryptoEngine,
+            _timeProvider,
+            _eventPublisher,
+            _wirePacker,
+            _routingCoordinator);
+
+        _handshakeResponder = new HandshakeResponder(
             _identityKeyStore,
             _preKeyStore,
             _contactRepo,
@@ -75,14 +89,12 @@ public sealed class HandshakeServiceTests
             _sessionRepo,
             _pendingHandshakeRepo,
             _replayFilter,
-            _outboxRepo,
             _cryptoEngine,
             _timeProvider,
             _appRouter,
             _eventPublisher,
-            _wirePacker,
-            _routingCoordinator,
-            _channelRepo);
+            _channelRepo,
+            _localDeviceContext);
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;
@@ -132,6 +144,7 @@ public sealed class HandshakeServiceTests
 
         return new PreKeyBundle(
             _bobDeviceId,
+            RegistrationId.GenerateRandom(),
             _bobIdentityKey,
             spkPair.PublicKey,
             DeviceLinkProof.FromBytes(spkSig),
@@ -166,7 +179,7 @@ public sealed class HandshakeServiceTests
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
 
         // Act
-        var result = await _handshakeService.InitiateHandshakeAsync(
+        var result = await _handshakeInitiator.InitiateHandshakeAsync(
             _aliceId,
             _aliceDeviceId,
             _bobId,
@@ -181,7 +194,7 @@ public sealed class HandshakeServiceTests
         session.OwnerIdentityId.Should().Be(_aliceId);
         session.RemotePeerId.Should().Be(_bobId);
 
-        var savedSession = await _sessionRepo.GetSessionAsync(_aliceId, _bobId, _bobDeviceId);
+        var savedSession = await _sessionRepo.GetSessionAsync(_aliceId, _aliceDeviceId, _bobId, _bobDeviceId);
         savedSession.Should().NotBeNull();
 
         _outboxRepo.AllJobs.Should().HaveCount(1);
@@ -219,7 +232,7 @@ public sealed class HandshakeServiceTests
             ReceivedAtUtc: DateTimeOffset.UtcNow);
 
         // Act
-        var result = await _handshakeService.ReceiveInvitationAsync(envelope);
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
 
         // Assert
         result.IsSuccess.Should().BeFalse();
@@ -245,11 +258,11 @@ public sealed class HandshakeServiceTests
             ReceivedAtUtc: DateTimeOffset.UtcNow);
 
         // First attempt succeeds (deferred to coordinator)
-        var firstResult = await _handshakeService.ReceiveInvitationAsync(envelope);
+        var firstResult = await _handshakeResponder.ReceiveInvitationAsync(envelope);
         firstResult.IsSuccess.Should().BeTrue();
 
         // Second attempt with exact same ephemeral key is rejected by replay filter
-        var replayResult = await _handshakeService.ReceiveInvitationAsync(envelope);
+        var replayResult = await _handshakeResponder.ReceiveInvitationAsync(envelope);
         replayResult.IsSuccess.Should().BeFalse();
         replayResult.Error!.Code.Should().Be("HANDSHAKE_REPLAY_DETECTED");
     }
@@ -273,7 +286,7 @@ public sealed class HandshakeServiceTests
             ReceivedAtUtc: DateTimeOffset.UtcNow);
 
         // Act
-        var result = await _handshakeService.ReceiveInvitationAsync(envelope);
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
 
         // Assert
         result.IsSuccess.Should().BeTrue();
@@ -282,7 +295,7 @@ public sealed class HandshakeServiceTests
         savedContact!.State.Should().Be(ContactState.PendingApproval);
 
         // Session should NOT be created yet
-        var session = await _sessionRepo.GetSessionAsync(_bobId, _aliceId, _aliceDeviceId);
+        var session = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId);
         session.Should().BeNull();
     }
 
@@ -345,12 +358,12 @@ public sealed class HandshakeServiceTests
             ReceivedAtUtc: DateTimeOffset.UtcNow);
 
         // Act
-        var result = await _handshakeService.ReceiveInvitationAsync(envelope);
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
 
         // Assert
         result.IsSuccess.Should().BeTrue();
 
-        var bobSession = await _sessionRepo.GetSessionAsync(_bobId, _aliceId, _aliceDeviceId);
+        var bobSession = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId);
         bobSession.Should().NotBeNull();
 
         chatHandler.HandledContexts.Should().HaveCount(1);
@@ -420,7 +433,7 @@ public sealed class HandshakeServiceTests
             RelayEndpoint: relayEndpoint);
 
         // Act
-        var result = await _handshakeService.ReceiveInvitationAsync(envelope);
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
 
         // Assert: the responder's per-exchange direct channel exists, is Active, carries the
         // relay endpoint, and the 0-RTT payload dispatch used the relay-scoped channel ID.
@@ -483,7 +496,7 @@ public sealed class HandshakeServiceTests
             ReceivedAtUtc: DateTimeOffset.UtcNow);
 
         // Act 1: Alice is stranger -> ReceiveInvitationAsync defers to PendingApproval
-        var receiveResult = await _handshakeService.ReceiveInvitationAsync(envelope);
+        var receiveResult = await _handshakeResponder.ReceiveInvitationAsync(envelope);
         receiveResult.IsSuccess.Should().BeTrue();
 
         // Contact is pending
@@ -497,7 +510,7 @@ public sealed class HandshakeServiceTests
         pendingEnvelope!.EncryptedPayload.ToArray().Should().BeEquivalentTo(initialCiphertext);
 
         // No session created yet, handler not invoked yet
-        var sessionBefore = await _sessionRepo.GetSessionAsync(_bobId, _aliceId, _aliceDeviceId);
+        var sessionBefore = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId);
         sessionBefore.Should().BeNull();
         chatHandler.HandledContexts.Should().BeEmpty();
 
@@ -505,13 +518,13 @@ public sealed class HandshakeServiceTests
         var approveResult = await _coordinator.ApproveRequestAsync(_bobId, _aliceId);
         approveResult.IsSuccess.Should().BeTrue();
 
-        var completeResult = await _handshakeService.CompletePendingHandshakeAsync(_bobId, _aliceId);
+        var completeResult = await _handshakeResponder.CompletePendingHandshakeAsync(_bobId, _aliceId);
 
         // Assert 2
         completeResult.IsSuccess.Should().BeTrue();
 
         // Session is now created and saved
-        var sessionAfter = await _sessionRepo.GetSessionAsync(_bobId, _aliceId, _aliceDeviceId);
+        var sessionAfter = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId);
         sessionAfter.Should().NotBeNull();
 
         // App payload was decrypted and dispatched!
@@ -591,7 +604,7 @@ public sealed class HandshakeServiceTests
         _appRouter.RegisterHandler(chatHandler);
 
         // Act 1: first handshake succeeds and consumes the PQOPK
-        var first = await _handshakeService.ReceiveInvitationAsync(
+        var first = await _handshakeResponder.ReceiveInvitationAsync(
             BuildAliceEnvelope(bobBundle, "first"u8.ToArray()));
 
         first.IsSuccess.Should().BeTrue();
@@ -601,7 +614,7 @@ public sealed class HandshakeServiceTests
 
         // Act 2: a second handshake referencing the same (consumed) PQ key id finds
         // neither the one-time key nor a last-resort key under that id.
-        var second = await _handshakeService.ReceiveInvitationAsync(
+        var second = await _handshakeResponder.ReceiveInvitationAsync(
             BuildAliceEnvelope(bobBundle, "second"u8.ToArray()));
 
         second.IsSuccess.Should().BeFalse();
@@ -627,9 +640,9 @@ public sealed class HandshakeServiceTests
         _appRouter.RegisterHandler(chatHandler);
 
         // Act: two successive handshakes both reference the PQSPK id
-        var first = await _handshakeService.ReceiveInvitationAsync(
+        var first = await _handshakeResponder.ReceiveInvitationAsync(
             BuildAliceEnvelope(bobBundle, "first"u8.ToArray()));
-        var second = await _handshakeService.ReceiveInvitationAsync(
+        var second = await _handshakeResponder.ReceiveInvitationAsync(
             BuildAliceEnvelope(bobBundle, "second"u8.ToArray()));
 
         // Assert: both succeed — the last-resort key is never consumed
@@ -663,7 +676,7 @@ public sealed class HandshakeServiceTests
         _appRouter.RegisterHandler(chatHandler);
 
         // Act
-        var result = await _handshakeService.ReceiveInvitationAsync(
+        var result = await _handshakeResponder.ReceiveInvitationAsync(
             BuildAliceEnvelope(bobBundle, "tampered"u8.ToArray()));
 
         // Assert

@@ -22,7 +22,7 @@ using Percolator.PluginSdk.Profiles;
 public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
 {
     private readonly IContactRequestCoordinator _contactCoordinator;
-    private readonly IHandshakeService _handshakeService;
+    private readonly IHandshakeResponder _handshakeResponder;
     private readonly IPendingHandshakeRepository _pendingHandshakeRepo;
     private readonly IChannelRepository _channelRepo;
     private readonly IPeerMailboxRoutingRepository _routingRepo;
@@ -32,7 +32,7 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
 
     public InboundConnectionWorkflow(
         IContactRequestCoordinator contactCoordinator,
-        IHandshakeService handshakeService,
+        IHandshakeResponder handshakeResponder,
         IPendingHandshakeRepository pendingHandshakeRepo,
         IChannelRepository channelRepo,
         IPeerMailboxRoutingRepository routingRepo,
@@ -41,7 +41,7 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
         ILogger<InboundConnectionWorkflow> logger)
     {
         _contactCoordinator = contactCoordinator ?? throw new ArgumentNullException(nameof(contactCoordinator));
-        _handshakeService = handshakeService ?? throw new ArgumentNullException(nameof(handshakeService));
+        _handshakeResponder = handshakeResponder ?? throw new ArgumentNullException(nameof(handshakeResponder));
         _pendingHandshakeRepo = pendingHandshakeRepo ?? throw new ArgumentNullException(nameof(pendingHandshakeRepo));
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _routingRepo = routingRepo ?? throw new ArgumentNullException(nameof(routingRepo));
@@ -71,7 +71,7 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
             return DomainResult<bool>.Failure(approveResult.Error);
         }
 
-        var completeResult = await _handshakeService.CompletePendingHandshakeAsync(
+        var completeResult = await _handshakeResponder.CompletePendingHandshakeAsync(
             personaId, requesterId, ct).ConfigureAwait(false);
 
         if (!completeResult.IsSuccess)

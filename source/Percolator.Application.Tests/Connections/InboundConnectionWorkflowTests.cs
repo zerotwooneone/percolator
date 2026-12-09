@@ -53,8 +53,7 @@ public sealed class InboundConnectionWorkflowTests
 
         _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(
             _requesterId,
-            BlindedRoutingToken.New(),
-            DeliveryToken.GenerateRandom(),
+            DeliveryToken.FromBytesOwned(new byte[16]),
             _relayEndpoint,
             _timeProvider.UtcNow)).GetAwaiter().GetResult();
 
@@ -260,7 +259,7 @@ public sealed class InboundConnectionWorkflowTests
             => throw new NotImplementedException();
     }
 
-    private sealed class FakeHandshakeService : IHandshakeService
+    private sealed class FakeHandshakeService : IHandshakeResponder
     {
         public (PublicIdentityId RecipientId, PublicIdentityId SenderId)? LastCompleted { get; private set; }
         public DomainResult CompleteResult { get; set; } = DomainResult.Success();
@@ -270,9 +269,6 @@ public sealed class InboundConnectionWorkflowTests
             LastCompleted = (recipientId, senderId);
             return ValueTask.FromResult(CompleteResult);
         }
-
-        public ValueTask<DomainResult<DirectRatchetSession>> InitiateHandshakeAsync(PublicIdentityId ownerId, DeviceId ownerDeviceId, PublicIdentityId remotePeerId, RelayEndpoint relayEndpoint, PreKeyBundle remoteBundle, AppId? initialAppId = null, ReadOnlyMemory<byte>? initialPayload = null, CancellationToken ct = default)
-            => throw new NotImplementedException();
 
         public ValueTask<DomainResult> ReceiveInvitationAsync(InboundHandshakeEnvelope envelope, CancellationToken ct = default)
             => throw new NotImplementedException();

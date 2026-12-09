@@ -31,7 +31,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
     private readonly IPeerMailboxRoutingRepository _routingRepo;
     private readonly IChannelRepository _channelRepo;
     private readonly IInitialHandshakePayloadProvider _initialPayloadProvider;
-    private readonly IHandshakeService _handshakeService;
+    private readonly IHandshakeInitiator _handshakeInitiator;
     private readonly IDateTimeProvider _timeProvider;
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly ILogger<OutboundConnectionWorkflow> _logger;
@@ -44,7 +44,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
         IPeerMailboxRoutingRepository routingRepo,
         IChannelRepository channelRepo,
         IInitialHandshakePayloadProvider initialPayloadProvider,
-        IHandshakeService handshakeService,
+        IHandshakeInitiator handshakeInitiator,
         IDateTimeProvider timeProvider,
         ILocalDeviceContext localDeviceContext,
         ILogger<OutboundConnectionWorkflow> logger)
@@ -56,7 +56,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
         _routingRepo = routingRepo ?? throw new ArgumentNullException(nameof(routingRepo));
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _initialPayloadProvider = initialPayloadProvider ?? throw new ArgumentNullException(nameof(initialPayloadProvider));
-        _handshakeService = handshakeService ?? throw new ArgumentNullException(nameof(handshakeService));
+        _handshakeInitiator = handshakeInitiator ?? throw new ArgumentNullException(nameof(handshakeInitiator));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -87,7 +87,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
                 "EXCHANGE_NOT_LINKED", $"Owner {ownerId} is not a member of Exchange '{invitation.RelayEndpoint.Value}'."));
         }
 
-        var triadResult = await _relayDirectory.GetMailboxTokensAsync(ownerId, matchingRelay.RelayIdentityId, ct).ConfigureAwait(false);
+        var triadResult = await _relayDirectory.GetMailboxTokensAsync(ownerId, _localDeviceContext.LocalDeviceId, matchingRelay.RelayIdentityId, ct).ConfigureAwait(false);
         if (triadResult.IsFailure)
         {
             return DomainResult<OutboundConnectionResult>.Failure(new DomainError(
@@ -125,8 +125,8 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
             bundleResult = await _preKeyProvider.FetchAuthenticatedAsync(
                 ownerId,
                 invitation.RelayEndpoint,
-                invitation.RoutingToken,
-                _localDeviceContext.LocalDeviceId,
+                invitation.InviterIdentityId,
+                deviceId: null,
                 cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -170,11 +170,12 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
             return DomainResult<OutboundConnectionResult>.Failure(verifyResult.Error);
         }
 
-        // 6. Persist initial PeerMailboxRoutingCapability (TargetDeliveryToken = null)
+        // 6. Persist initial PeerMailboxRoutingCapability (DeliveryToken unknown until the
+        // inviter's profile is fetched — left null; the initial handshake uses the
+        // authenticated send path instead of the UAK-authorized unauthenticated enqueue).
         var routingCap = new PeerMailboxRoutingCapability(
             invitation.InviterIdentityId,
-            invitation.RoutingToken,
-            DeliveryToken.GenerateRandom(),
+            DeliveryToken.FromBytesOwned(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)),
             invitation.RelayEndpoint,
             _timeProvider.UtcNow);
 
@@ -223,8 +224,8 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
         AppId? initialAppId = initialPayloadTuple?.AppId;
         ReadOnlyMemory<byte>? initialPayload = initialPayloadTuple?.Payload;
 
-        // 10. Call IHandshakeService.InitiateHandshakeAsync
-        var handshakeResult = await _handshakeService.InitiateHandshakeAsync(
+        // 10. Call IHandshakeInitiator.InitiateHandshakeAsync
+        var handshakeResult = await _handshakeInitiator.InitiateHandshakeAsync(
             ownerId,
             _localDeviceContext.LocalDeviceId,
             invitation.InviterIdentityId,

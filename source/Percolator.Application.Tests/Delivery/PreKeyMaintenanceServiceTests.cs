@@ -273,17 +273,20 @@ public sealed class PreKeyMaintenanceServiceTests
         public DomainResult<MailboxTokenTriad>? TokensOverride { get; set; }
 
         public Task<DomainResult<MailboxTokenTriad>> GetMailboxTokensAsync(
-            PublicIdentityId ownerIdentityId, PublicIdentityId relayIdentityId, CancellationToken ct = default)
+            PublicIdentityId ownerIdentityId, DeviceId deviceId, PublicIdentityId relayIdentityId, CancellationToken ct = default)
         {
             TokenCalls++;
             return Task.FromResult(TokensOverride ?? DomainResult<MailboxTokenTriad>.Success(new MailboxTokenTriad(
-                BlindedRoutingToken.New(), DeliveryToken.GenerateRandom(), DeliveryToken.GenerateRandom())));
+                ownerIdentityId,
+                deviceId,
+                DeliveryToken.FromBytesOwned(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)),
+                DrainToken.GenerateRandom())));
         }
 
         public Task<IReadOnlyList<RelayDirectoryEntry>> ListAsync(CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<DomainResult> EnsureMailboxProvisionedAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, CancellationToken ct = default) =>
+            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(
             PublicIdentityId relayIdentityId, string displayName, RelayEndpoint endpoint,
@@ -294,15 +297,15 @@ public sealed class PreKeyMaintenanceServiceTests
             CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId,
-            BlindedRoutingToken? routingToken = null, DeliveryToken? drainToken = null,
+            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId,
+            DrainToken? drainToken = null,
             CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<DomainResult> UnlinkIdentityAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, CancellationToken ct = default) =>
+            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<DomainResult> SetMailboxBindingStatusAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, RelayLinkStatus status, CancellationToken ct = default) =>
+            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, RelayBindingStatus status, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<DomainResult> ProvisionLinkedMailboxesAsync(
             PublicIdentityId ownerIdentityId, CancellationToken ct = default) =>

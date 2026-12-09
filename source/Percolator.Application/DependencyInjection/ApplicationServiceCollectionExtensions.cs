@@ -1,0 +1,62 @@
+using Microsoft.Extensions.DependencyInjection;
+using Percolator.Application.Connections;
+using Percolator.Application.Delivery;
+using Percolator.Application.Delivery.Ports;
+using Percolator.Application.Egress;
+using Percolator.Application.Handshake;
+using Percolator.Application.Ingress;
+using Percolator.Application.Invitations;
+using Percolator.Application.Ports;
+using Percolator.Application.Profiles;
+using Percolator.Application.Routing;
+using Percolator.Application.Services;
+using Percolator.PluginSdk;
+
+namespace Percolator.Application.DependencyInjection;
+
+/// <summary>
+/// Canonical Application-layer composition root. Infrastructure registers the driven-port
+/// implementations (repositories, crypto, relay clients); this method wires every
+/// Application-internal driving service so consumers resolve <c>IHandshakeInitiator</c>,
+/// <c>IHandshakeResponder</c>, pipelines, and workflow services from one place.
+/// </summary>
+public static class ApplicationServiceCollectionExtensions
+{
+    public static IServiceCollection AddPercolatorApplication(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        // Routing
+        services.AddSingleton<AppRouter>();
+        services.AddSingleton<IAppRouter>(sp => sp.GetRequiredService<AppRouter>());
+        services.AddSingleton<IRoutingCoordinator, RoutingCoordinator>();
+
+        // Handshake: initiator carries no IAppRouter dependency (DI-cycle break);
+        // responder owns inbound payload dispatch and pending-handshake completion.
+        services.AddScoped<IHandshakeInitiator, HandshakeInitiator>();
+        services.AddScoped<IHandshakeResponder, HandshakeResponder>();
+
+        // Egress / ingress pipelines
+        services.AddScoped<IPairwisePayloadSender, PairwisePayloadSender>();
+        services.AddScoped<OutboundEgressPipeline>();
+        services.AddScoped<IInboundIngressPipeline, InboundIngressPipeline>();
+
+        // Delivery
+        services.AddScoped<OutboxWorker>();
+        services.AddScoped<MismatchedDeviceHealer>();
+        services.AddScoped<MailboxDrainService>();
+        services.AddSingleton<DrainScheduler>();
+        services.AddSingleton<IPreKeyMaintenanceService, PreKeyMaintenanceService>();
+
+        // Group key distribution and peer services
+        services.AddScoped<IGroupKeyDistributionService, GroupKeyDistributionService>();
+        services.AddScoped<PeerProfileQueryService>();
+        services.AddScoped<IContactRequestCoordinator, ContactRequestCoordinator>();
+        services.AddScoped<IOutboundConnectionWorkflow, OutboundConnectionWorkflow>();
+        services.AddScoped<IInboundConnectionWorkflow, InboundConnectionWorkflow>();
+        services.AddScoped<IPeerInvitationService, PeerInvitationService>();
+        services.AddSingleton<IPeerInvitationCodec, PeerInvitationCodec>();
+
+        return services;
+    }
+}

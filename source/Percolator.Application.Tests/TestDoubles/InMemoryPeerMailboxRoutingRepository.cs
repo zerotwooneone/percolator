@@ -11,7 +11,7 @@ public sealed class InMemoryPeerMailboxRoutingRepository : IPeerMailboxRoutingRe
 
     public Task SaveAsync(PeerMailboxRoutingCapability capability, CancellationToken ct = default)
     {
-        _routes[capability.PeerId] = capability;
+        _routes[capability.OwnerIdentityId] = capability;
         return Task.CompletedTask;
     }
 

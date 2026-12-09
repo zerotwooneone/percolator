@@ -22,7 +22,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
     private readonly IChannelRepository _channelRepo;
     private readonly IPairwisePayloadSender _payloadSender;
     private readonly IPreKeyBundleProvider _preKeyBundleProvider;
-    private readonly IHandshakeService _handshakeService;
+    private readonly IHandshakeInitiator _handshakeInitiator;
     private readonly IDateTimeProvider _timeProvider;
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IPeerContactRepository _peerContactRepo;
@@ -34,7 +34,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         IChannelRepository channelRepo,
         IPairwisePayloadSender payloadSender,
         IPreKeyBundleProvider preKeyBundleProvider,
-        IHandshakeService handshakeService,
+        IHandshakeInitiator handshakeInitiator,
         IDateTimeProvider timeProvider,
         ILocalDeviceContext localDeviceContext,
         IPeerContactRepository peerContactRepo)
@@ -45,7 +45,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _payloadSender = payloadSender ?? throw new ArgumentNullException(nameof(payloadSender));
         _preKeyBundleProvider = preKeyBundleProvider ?? throw new ArgumentNullException(nameof(preKeyBundleProvider));
-        _handshakeService = handshakeService ?? throw new ArgumentNullException(nameof(handshakeService));
+        _handshakeInitiator = handshakeInitiator ?? throw new ArgumentNullException(nameof(handshakeInitiator));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _peerContactRepo = peerContactRepo ?? throw new ArgumentNullException(nameof(peerContactRepo));
@@ -105,7 +105,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
             // On-demand pairwise session establishment (session-flow §8.1):
             // no contact-approval ceremony is required for group co-members.
             var sessionEnsure = await PairwiseSessionEstablishment.EnsureSessionAsync(
-                senderId, localDeviceId, recipient, recipientDevice, group.RelayEndpoint!, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeService, ct);
+                senderId, localDeviceId, recipient, recipientDevice, group.RelayEndpoint!, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, ct);
             if (sessionEnsure.IsFailure)
             {
                 return sessionEnsure;

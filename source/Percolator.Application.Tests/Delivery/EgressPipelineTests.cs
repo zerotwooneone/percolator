@@ -63,7 +63,10 @@ public sealed class EgressPipelineTests
             _channelRepo,
             _timeProvider,
             _channelLockService,
-            _eventPublisher);
+            _eventPublisher,
+            new FakeLocalDeviceContext(DeviceId.Primary),
+            new InMemoryPeerDeviceRegistrationStore(),
+            new InMemoryPeerContactRepository());
 
         _egressPipeline = new OutboundEgressPipeline(
             pairwiseSender,
@@ -90,6 +93,7 @@ public sealed class EgressPipelineTests
         var bobSignedPreKey = _cryptoEngine.GenerateEphemeralKeyPair();
         var bundle = new PreKeyBundle(
             _bobDeviceId,
+            RegistrationId.GenerateRandom(),
             IdentityKey.FromBytes(new byte[32]),
             bobSignedPreKey.PublicKey,
             DeviceLinkProof.FromBytes(new byte[64]),
@@ -111,7 +115,7 @@ public sealed class EgressPipelineTests
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
         var directChannel = DirectChannel.Create(_channelId, _aliceId, _bobId, _timeProvider, relayEndpoint: relayEndpoint).Value!;
         await _channelRepo.SaveDirectAsync(directChannel);
-        await _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(_bobId, BlindedRoutingToken.New(), DeliveryToken.GenerateRandom(), relayEndpoint, _timeProvider.UtcNow));
+        await _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(_bobId, DeliveryToken.FromBytesOwned(new byte[16]), relayEndpoint, _timeProvider.UtcNow));
 
         var context = new OutboundPayloadContext(
             _channelId,
@@ -152,13 +156,16 @@ public sealed class EgressPipelineTests
             _channelRepo,
             _timeProvider,
             keyedLockService,
-            _eventPublisher);
+            _eventPublisher,
+            new FakeLocalDeviceContext(DeviceId.Primary),
+            new InMemoryPeerDeviceRegistrationStore(),
+            new InMemoryPeerContactRepository());
 
         await SetupActiveRatchetSessionAsync();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
         var groupChannel = GroupChannel.CreateGenesis(_channelId, _aliceId, "Test Group", _timeProvider, relayEndpoint: relayEndpoint).Value!;
         await _channelRepo.SaveGroupAsync(groupChannel);
-        await _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(_bobId, BlindedRoutingToken.New(), DeliveryToken.GenerateRandom(), relayEndpoint, _timeProvider.UtcNow));
+        await _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(_bobId, DeliveryToken.FromBytesOwned(new byte[16]), relayEndpoint, _timeProvider.UtcNow));
 
         var context = new OutboundPayloadContext(
             _channelId,

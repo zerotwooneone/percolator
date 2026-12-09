@@ -31,7 +31,7 @@ public sealed class FakePreKeyBundleProvider : IPreKeyBundleProvider
     public Task<DomainResult<PreKeyBundle>> FetchAuthenticatedAsync(
         PublicIdentityId callerOwnerId,
         RelayEndpoint relayEndpoint,
-        BlindedRoutingToken targetRoutingToken,
+        PublicIdentityId targetPeerId,
         DeviceId? deviceId = null,
         CancellationToken ct = default)
     {
