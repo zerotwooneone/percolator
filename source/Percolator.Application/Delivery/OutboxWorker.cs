@@ -116,14 +116,49 @@ public sealed class OutboxWorker
             var sendResult = await _dispatcher.SendMultiDeviceAsync(round, ct).ConfigureAwait(false);
             var mismatch = sendResult.IsSuccess ? sendResult.Value : null;
 
+            var retiredExtraJobs = new List<OutboxJob>();
             if (sendResult.IsSuccess && mismatch != null)
             {
                 // Atomic rejection, zero partial writes: heal the device set and retry once.
                 var sample = round[0];
                 await _healer.HealAsync(sample.OwnerIdentityId, mismatch, sample.Route.RelayEndpoint, ct).ConfigureAwait(false);
 
-                sendResult = await _dispatcher.SendMultiDeviceAsync(round, ct).ConfigureAwait(false);
-                mismatch = sendResult.IsSuccess ? sendResult.Value : null;
+                // Drop jobs targeting devices the relay reported as Extra (unlinked/removed)
+                // so the immediate retry does not fail again on the same removed device.
+                if (mismatch.ExtraDevices.Count > 0)
+                {
+                    var extraSet = new HashSet<Domain.Identities.ValueObjects.DeviceId>(mismatch.ExtraDevices);
+                    var filtered = new List<OutboxJob>(round.Count);
+                    foreach (var job in round)
+                    {
+                        if (extraSet.Contains(job.RecipientDeviceId!.Value))
+                        {
+                            retiredExtraJobs.Add(job);
+                        }
+                        else
+                        {
+                            filtered.Add(job);
+                        }
+                    }
+                    round = filtered;
+                }
+
+                if (round.Count > 0)
+                {
+                    sendResult = await _dispatcher.SendMultiDeviceAsync(round, ct).ConfigureAwait(false);
+                    mismatch = sendResult.IsSuccess ? sendResult.Value : null;
+                }
+                else
+                {
+                    mismatch = null;
+                }
+            }
+
+            foreach (var extraJob in retiredExtraJobs)
+            {
+                extraJob.MarkDelivered(_timeProvider);
+                await _repository.SaveAsync(extraJob, ct);
+                processed++;
             }
 
             var delivered = sendResult.IsSuccess && mismatch == null;

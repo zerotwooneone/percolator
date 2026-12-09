@@ -203,9 +203,13 @@ flowchart TD
        - `ListDevicesAsync(RelayEndpoint, RelayDeviceAccountId callerAccount, DrainToken callerDrainToken, CancellationToken)` → `Task<DomainResult<IReadOnlyList<(DeviceId DeviceId, RegistrationId RegistrationId)>>>`
        - `DeleteAccountAsync(RelayEndpoint, RelayDeviceAccountId primaryAccount, DrainToken primaryDrainToken, ReadOnlyMemory<byte> ikProofSignature64, CancellationToken)` → `Task<DomainResult>`
   4. **Unit Tests (`Percolator.Application.Tests`)**: **Delete** low-value stub tests `NullRelayMailboxClientTests.cs` and `NullRelayMailboxProvisionerTests.cs`. Update remaining existing tests to compile/pass with the new signatures. Do **not** add mock-wiring tests for `MismatchedDeviceSet` fan-out (covered end-to-end in `PROTO-INT-01`).
+- **Implementation Outcome (DONE — exact ports for `PROTO-INFRA-01`)**:
+  - New Application ports: `IPeerDeviceRegistrationStore` (`Ports/IPeerDeviceRegistrationStore.cs`), `IRelayAnonymousPreKeyClient` (`Delivery/Ports/IRelayAnonymousPreKeyClient.cs`), `IRelayAccountManagementClient` (`Delivery/Ports/IRelayAccountManagementClient.cs`), `IHandshakeInitiator`, `IHandshakeResponder`.
+  - `ITransportDispatcher`: keeps `SendAsync(OutboxJob)` for group/non-fan-out and adds `SendMultiDeviceAsync(IReadOnlyList<OutboxJob>)` → `ValueTask<DomainResult<MismatchedDeviceSet?>>`.
+  - `MismatchedDeviceHealer` (`Delivery/MismatchedDeviceHealer.cs`) reconciles `Extra`/`Stale`/`Missing` devices via `IPeerDeviceRegistrationStore` (authoritative over `PeerContact.RegisteredDevices` when non-empty in `PairwisePayloadSender`).
 - **Acceptance Criteria**:
-  - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
-  - [ ] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
+  - [x] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
+  - [x] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
 
 ---
 

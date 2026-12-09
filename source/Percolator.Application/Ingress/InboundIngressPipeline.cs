@@ -37,6 +37,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
     private readonly IPeerContactRepository _contactRepository;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IEventPublisher _eventPublisher;
+    private readonly ILocalDeviceContext _localDeviceContext;
 
     public InboundIngressPipeline(
         IIngressFilterService filterService,
@@ -50,7 +51,8 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         IChannelRepository channelRepository,
         IPeerContactRepository contactRepository,
         IDateTimeProvider timeProvider,
-        IEventPublisher eventPublisher)
+        IEventPublisher eventPublisher,
+        ILocalDeviceContext? localDeviceContext = null)
     {
         _filterService = filterService ?? throw new ArgumentNullException(nameof(filterService));
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
@@ -64,6 +66,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         _contactRepository = contactRepository ?? throw new ArgumentNullException(nameof(contactRepository));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
+        _localDeviceContext = localDeviceContext ?? new Sessions.PrimaryLocalDeviceContext();
     }
 
     public async ValueTask<DomainResult> ProcessInboundAsync(InboundEnvelope envelope, CancellationToken ct = default)
@@ -109,7 +112,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         // Phase 3: Cryptography (Ratchet step & AES-GCM AD verification under channel lock)
         using (await _channelLockService.AcquireLockAsync(direct.ChannelId, ct).ConfigureAwait(false))
         {
-            var recipientDeviceId = direct.RecipientDeviceId ?? DeviceId.Primary;
+            var recipientDeviceId = direct.RecipientDeviceId ?? _localDeviceContext.LocalDeviceId;
             var session = await _sessionRepository.GetSessionAsync(
                 direct.RecipientIdentityId, recipientDeviceId, direct.SenderIdentityId, direct.SenderDeviceId, ct);
             if (session == null)

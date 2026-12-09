@@ -228,14 +228,13 @@ public sealed class PairwisePayloadSender : IPairwisePayloadSender
         Domain.Identities.PublicIdentityId targetId,
         CancellationToken ct)
     {
-        var devices = new HashSet<DeviceId>();
-
         var stored = await _deviceRegistrationStore.GetDeviceMapAsync(targetId, ct).ConfigureAwait(false);
-        foreach (var deviceId in stored.Keys)
+        if (stored.Count > 0)
         {
-            devices.Add(deviceId);
+            return stored.Keys.OrderBy(d => d.Value).ToArray();
         }
 
+        var devices = new HashSet<DeviceId>();
         var contact = await _contactRepo.GetByPeerIdAsync(context.SenderIdentityId, targetId, ct).ConfigureAwait(false);
         if (contact != null)
         {
