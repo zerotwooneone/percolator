@@ -117,7 +117,8 @@ flowchart TD
   1. **New Value Objects (`Percolator.Domain/Delivery/ValueObjects/` & `Percolator.Domain/Security/ValueObjects/`)**:
      - `DeliveryFlags(bool Ephemeral = false, bool Urgent = true)` with static presets `Standard`, `Background`, `Ephemeral`.
      - `SenderCertificateBytes`, `ServerCertificateBytes`, `GroupSendEndorsementsResponseBytes`, `GroupSendEndorsementBytes`, `GroupSendFullTokenBytes` (`[ByteArray]` VOs), `UploadFormToken` (`[ByteArray(length: 32)]`, `ISensitiveSecret` + `IDisposable` zeroization), and `RelayTransferCredential(string Token, DateTimeOffset ExpiresAtUtc)`.
-     - `DecryptionErrorReceipt(PublicIdentityId OriginalSenderId, DeviceId OriginalSenderDeviceId, ulong OriginalTimestampUnixMs, byte ContentHint)`.
+     - `DecryptionErrorReceipt(PublicIdentityId OriginalSenderId, DeviceId OriginalSenderDeviceId, ulong OriginalTimestampUnixMs, byte ContentHint)` using `libsignal`/`Signal.Interop` exact `ContentHint` values (`Default = 0`, `Resendable = 1` for 1:1 re-handshake, `Implicit = 2` for Group SenderKey SKDM re-distribution).
+     - *(Note: `PublicIdentityId` is defined in `Percolator.Domain.Kernel/Identities/PublicIdentityId.cs` as a `[GuidId]` wrapping a 16-byte `Guid`, matching `Signal.Interop`'s 16-byte ACI directly.)*
   2. **Extend `IZkProofEngine` & `IZkGroupVerifier`** with exact `GroupSendEndorsement` signatures:
      ```csharp
      // IZkProofEngine (Client):
@@ -137,10 +138,10 @@ flowchart TD
          GroupSendFullTokenBytes fullToken, IReadOnlyList<PublicIdentityId> recipientIds, DateTimeOffset utcNow, ServerSecretParamsBytes serverSecretParams);
      ```
   3. **Channel-Level Disappearing Message Timer (`DirectChannel.cs`, `GroupChannel.cs`, `GroupLedgerMutationKind.cs` & `RelayGroupLedger.cs`)**:
-     - Add `uint? DisappearingMessageTimerSeconds` (`null` or `0` = disabled; valid range `1..2_419_200` / 28 days) and `SetDisappearingMessageTimer(uint? seconds)` to `DirectChannel` and `GroupChannel`. Countdown starts **at message receipt** (not retroactively applied to older messages; last-write-wins by `TimestampUnixMs` for 1:1; Admin-only `ModifyTimer` group mutation for Group V2).
+     - Add `uint? DisappearingMessageTimerSeconds` (`null` or `0` = disabled, normalizing `0 → null` internally; valid non-zero range `1..2_419_200` / 28 days, rejecting `> 2_419_200`) and `SetDisappearingMessageTimer(uint? seconds)` to `DirectChannel` and `GroupChannel`. Countdown starts **at message receipt** (not retroactively applied to older messages; last-write-wins by `TimestampUnixMs` for 1:1; Admin-only `ModifyTimer` group mutation for Group V2).
      - Add `ModifyTimer = 6` to `GroupLedgerMutationKind` (`Percolator.Domain/Delivery/Hosting/GroupLedgerMutationKind.cs`) and add `case GroupLedgerMutationKind.ModifyTimer:` to `RelayGroupLedger`'s Admin-only mutation switch (`RelayGroupLedger.cs`).
   4. **`Percolator.PluginSdk` Contracts (`TrustedEndpointValidator` & `IProfileDeliveryClient`)** *(placed in `PluginSdk` so `Application`, `Apps.Chat`, and `Apps.FileTransfer` all share them with zero new project references)*:
-     - Add `TrustedEndpointValidator` in `Percolator.PluginSdk/Security/TrustedEndpointValidator.cs` with `EndpointValidationResult Validate(string rawUri, RelayEndpoint? channelRelayEndpoint, IReadOnlyList<RelayEndpoint> linkedRelays, bool allowPrivateLanInDev = false)`:
+     - Add `TrustedEndpointValidator` in `Percolator.PluginSdk/Security/TrustedEndpointValidator.cs` (synchronous pure validator; DNS-resolved IP re-validation at connect time is enforced in `PROTO-INFRA-01`) with `EndpointValidationResult Validate(string rawUri, RelayEndpoint? channelRelayEndpoint, IReadOnlyList<RelayEndpoint> linkedRelays, bool allowPrivateLanInDev = false)`:
        - `BlockedSsrf`: non-`https`/`percolator` scheme, `localhost`/`127.0.0.0/8`/`::1`, link-local `169.254.0.0/16`/`fe80::/10`, and RFC1918 private IPs unless `allowPrivateLanInDev == true`.
        - `AllowedTrusted`: matches `channelRelayEndpoint` or any `linkedRelays` entry.
        - `RequiresUserConsent`: valid public URI not in `linkedRelays`.
