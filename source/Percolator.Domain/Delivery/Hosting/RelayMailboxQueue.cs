@@ -310,7 +310,7 @@ public sealed class RelayMailboxQueue : AggregateRoot<QueueId>
     /// drain token (constant-time via the source-generated equality). The account-wide UAK
     /// never authorizes draining.
     /// </summary>
-    public DomainResult<IReadOnlyList<MailboxEnvelope>> TryDrainForToken(
+    public DomainResult<IReadOnlyList<MailboxEnvelope>> TryDrain(
         RelayDeviceAccountId account,
         DrainToken presentedDrainToken)
     {

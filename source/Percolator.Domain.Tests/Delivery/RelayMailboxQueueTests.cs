@@ -163,7 +163,7 @@ public class RelayMailboxQueueTests
     }
 
     [Test]
-    public void TryDrainForToken_WithValidDrainToken_RemovesAndReturnsMatchingEnvelopes()
+    public void TryDrain_WithValidDrainToken_RemovesAndReturnsMatchingEnvelopes()
     {
         var otherOwner = PublicIdentityId.New();
         var otherAccount = new RelayDeviceAccountId(otherOwner, DeviceId.Primary);
@@ -179,7 +179,7 @@ public class RelayMailboxQueueTests
         _queue.Enqueue(env2, otherDeliveryToken, _timeProvider);
         _queue.Enqueue(env3, _deliveryToken, _timeProvider);
 
-        var drained = _queue.TryDrainForToken(_recipient, _drainToken);
+        var drained = _queue.TryDrain(_recipient, _drainToken);
 
         drained.IsSuccess.Should().BeTrue();
         drained.Value.Should().HaveCount(2);
@@ -189,12 +189,12 @@ public class RelayMailboxQueueTests
     }
 
     [Test]
-    public void TryDrainForToken_WhenNonExistentAccount_ReturnsUnauthorized()
+    public void TryDrain_WhenNonExistentAccount_ReturnsUnauthorized()
     {
         var unknownAccount = new RelayDeviceAccountId(PublicIdentityId.New(), DeviceId.Primary);
         using var drainToken = DrainToken.GenerateRandom();
 
-        var result = _queue.TryDrainForToken(unknownAccount, drainToken);
+        var result = _queue.TryDrain(unknownAccount, drainToken);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("UNAUTHORIZED_DRAIN_TOKEN");
@@ -209,13 +209,13 @@ public class RelayMailboxQueueTests
         // The 16-byte account-wide UAK is a DeliveryToken, not a DrainToken — it is not even
         // type-compatible with the drain API. A wrong random drain token must be rejected.
         using var wrongDrainToken = DrainToken.GenerateRandom();
-        var unauthorizedDrain = _queue.TryDrainForToken(_recipient, wrongDrainToken);
+        var unauthorizedDrain = _queue.TryDrain(_recipient, wrongDrainToken);
         unauthorizedDrain.IsFailure.Should().BeTrue();
         unauthorizedDrain.Error.Code.Should().Be("UNAUTHORIZED_DRAIN_TOKEN");
         _queue.TotalCount.Should().Be(1);
 
         // Recipient draining with the correct per-device drain token succeeds.
-        var authorizedDrain = _queue.TryDrainForToken(_recipient, _drainToken);
+        var authorizedDrain = _queue.TryDrain(_recipient, _drainToken);
         authorizedDrain.IsSuccess.Should().BeTrue();
         authorizedDrain.Value.Should().ContainSingle(e => e.Id == env.Id);
         _queue.TotalCount.Should().Be(0);
@@ -428,18 +428,18 @@ public class RelayMailboxQueueTests
         _queue.Enqueue(env2, _deliveryToken, _timeProvider).IsSuccess.Should().BeTrue();
 
         // Draining device 1 yields only device-1 envelopes; device 2's mail is untouched.
-        var drain1 = _queue.TryDrainForToken(_recipient, _drainToken);
+        var drain1 = _queue.TryDrain(_recipient, _drainToken);
         drain1.IsSuccess.Should().BeTrue();
         drain1.Value.Should().ContainSingle(e => e.Id == env1.Id);
         _queue.TotalCount.Should().Be(1);
         _queue.Envelopes.Single().Id.Should().Be(env2.Id);
 
         // Device 1's drain token cannot drain device 2.
-        var crossDrain = _queue.TryDrainForToken(device2, _drainToken);
+        var crossDrain = _queue.TryDrain(device2, _drainToken);
         crossDrain.IsFailure.Should().BeTrue();
 
         // Device 2 drains with its own token.
-        var drain2Result = _queue.TryDrainForToken(device2, drain2);
+        var drain2Result = _queue.TryDrain(device2, drain2);
         drain2Result.IsSuccess.Should().BeTrue();
         drain2Result.Value.Should().ContainSingle(e => e.Id == env2.Id);
         _queue.TotalCount.Should().Be(0);
