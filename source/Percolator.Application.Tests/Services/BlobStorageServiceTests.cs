@@ -5,6 +5,9 @@ using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Model;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -17,6 +20,9 @@ public sealed class BlobStorageServiceTests
     private FakeChannelRelayResolver _relayResolver = null!;
     private FakeBlobCryptoService _cryptoService = null!;
     private FakeRelayBlobClient _relayBlobClient = null!;
+    private FakeUploadFormClient _uploadFormClient = null!;
+    private InMemoryRelayRegistrationRepository _relayRegistrationRepository = null!;
+    private FakeLocalDeviceContext _localDeviceContext = null!;
     private FakeLocalChunkStore _localChunkStore = null!;
     private TestDateTimeProvider _timeProvider = null!;
 
@@ -29,6 +35,9 @@ public sealed class BlobStorageServiceTests
         _relayResolver = new FakeChannelRelayResolver();
         _cryptoService = new FakeBlobCryptoService();
         _relayBlobClient = new FakeRelayBlobClient();
+        _uploadFormClient = new FakeUploadFormClient();
+        _relayRegistrationRepository = new InMemoryRelayRegistrationRepository();
+        _localDeviceContext = new FakeLocalDeviceContext();
         _localChunkStore = new FakeLocalChunkStore();
         _timeProvider = new TestDateTimeProvider();
 
@@ -37,6 +46,9 @@ public sealed class BlobStorageServiceTests
             _relayResolver,
             _cryptoService,
             _relayBlobClient,
+            _uploadFormClient,
+            _relayRegistrationRepository,
+            _localDeviceContext,
             _localChunkStore,
             _timeProvider);
     }
@@ -79,6 +91,7 @@ public sealed class BlobStorageServiceTests
 
         var relayUri = new Uri("percolator://relay.example.com");
         _relayResolver.SetRelay(channelId, relayUri);
+        await SeedRelayRegistrationAsync(relayUri, ownerId);
 
         var request = new BlobUploadRequest(
             new MemoryStream([1, 2, 3]),
@@ -96,6 +109,11 @@ public sealed class BlobStorageServiceTests
         uploadResult.Reference.RelayEndpointUri.Should().Be(relayUri.ToString());
         (await _localChunkStore.HasBlobAsync(uploadResult.Reference.Id)).Should().BeTrue();
         _relayBlobClient.UploadedBlobs.ContainsKey(uploadResult.Reference.Id).Should().BeTrue();
+        _uploadFormClient.CallCount.Should().Be(1);
+        _uploadFormClient.LastAccountId.OwnerIdentityId.Should().Be(ownerId);
+        _uploadFormClient.LastAccountId.DeviceId.Should().Be(_localDeviceContext.LocalDeviceId);
+        _uploadFormClient.LastMaxBytes.Should().Be(3);
+        _relayBlobClient.LastUploadFormToken.Should().BeSameAs(_uploadFormClient.TokenToReturn);
     }
 
     [Test]
@@ -110,6 +128,7 @@ public sealed class BlobStorageServiceTests
 
         var groupRelayUri = new Uri("percolator://grouprelay.example.com");
         _relayResolver.SetRelay(channelId, groupRelayUri);
+        await SeedRelayRegistrationAsync(groupRelayUri, creatorId);
 
         var request = new BlobUploadRequest(
             new MemoryStream([1, 2, 3, 4]),
@@ -127,6 +146,38 @@ public sealed class BlobStorageServiceTests
         uploadResult.Reference.RelayEndpointUri.Should().Be(groupRelayUri.ToString());
         (await _localChunkStore.HasBlobAsync(uploadResult.Reference.Id)).Should().BeTrue();
         _relayBlobClient.UploadedBlobs.ContainsKey(uploadResult.Reference.Id).Should().BeTrue();
+        _uploadFormClient.CallCount.Should().Be(1);
+        _uploadFormClient.LastAccountId.OwnerIdentityId.Should().Be(creatorId);
+        _uploadFormClient.LastMaxBytes.Should().Be(4);
+    }
+
+    [Test]
+    public async Task UploadBlobAsync_RelayedChannelWithoutMailboxBinding_DoesNotUpload()
+    {
+        // Arrange
+        var channelId = ChannelId.New();
+        var ownerId = PublicIdentityId.New();
+        var peerId = PublicIdentityId.New();
+        var directChannel = DirectChannel.Create(channelId, ownerId, peerId, _timeProvider).Value!;
+        await _channelRepo.SaveDirectAsync(directChannel);
+
+        var relayUri = new Uri("percolator://relay.example.com");
+        _relayResolver.SetRelay(channelId, relayUri);
+
+        var request = new BlobUploadRequest(
+            new MemoryStream([1, 2, 3]),
+            "image/png",
+            3,
+            channelId);
+
+        // Act
+        var result = await _service.UploadBlobAsync(request);
+
+        // Assert
+        result.IsSuccess.Should().BeFalse();
+        result.Error!.Code.Should().Be("UPLOAD_TENANCY_UNAVAILABLE");
+        _uploadFormClient.CallCount.Should().Be(0);
+        _relayBlobClient.UploadedBlobs.Should().BeEmpty();
     }
 
     [Test]
@@ -160,6 +211,19 @@ public sealed class BlobStorageServiceTests
         result.Value!.ContentLength.Should().Be(3);
         result.Value!.MimeType.Should().Be("image/jpeg");
         _relayBlobClient.DownloadCallCount.Should().Be(0);
+    }
+
+    private async Task SeedRelayRegistrationAsync(Uri relayUri, PublicIdentityId ownerId)
+    {
+        var endpoint = RelayEndpoint.FromUri(relayUri);
+        var registration = RelayRegistration.Create(
+            PublicIdentityId.New(),
+            endpoint,
+            pinnedCertificate: null,
+            _timeProvider).Value!;
+        var linkResult = registration.LinkIdentity(ownerId, _localDeviceContext.LocalDeviceId, _timeProvider);
+        linkResult.IsSuccess.Should().BeTrue();
+        await _relayRegistrationRepository.SaveAsync(registration);
     }
 
     private sealed class FakeChannelRepository : IChannelRepository
@@ -249,15 +313,18 @@ public sealed class BlobStorageServiceTests
     {
         public readonly Dictionary<BlobId, byte[]> UploadedBlobs = [];
         public int DownloadCallCount { get; private set; }
+        public UploadFormToken? LastUploadFormToken { get; private set; }
 
         public ValueTask<DomainResult<string>> UploadBlobAsync(
             Uri relayUri,
             BlobId blobId,
             Stream ciphertextStream,
             ChannelId channelId,
+            UploadFormToken uploadFormToken,
             IProgress<TransferProgress>? progress = null,
             CancellationToken ct = default)
         {
+            LastUploadFormToken = uploadFormToken;
             using var ms = new MemoryStream();
             ciphertextStream.CopyTo(ms);
             UploadedBlobs[blobId] = ms.ToArray();

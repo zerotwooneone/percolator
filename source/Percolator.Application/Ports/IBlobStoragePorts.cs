@@ -1,5 +1,6 @@
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.PluginSdk;
 
 namespace Percolator.Application.Ports;
@@ -11,6 +12,7 @@ public interface IRelayBlobClient
         BlobId blobId,
         Stream ciphertextStream,
         ChannelId channelId,
+        UploadFormToken uploadFormToken,
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default);
 

@@ -1,7 +1,12 @@
+using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Model;
+using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.PluginSdk;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Application.Services;
 
@@ -11,6 +16,9 @@ public sealed class BlobStorageService : IBlobStorageService
     private readonly IChannelRelayResolver _relayResolver;
     private readonly IBlobCryptoService _cryptoService;
     private readonly IRelayBlobClient _relayBlobClient;
+    private readonly IUploadFormClient _uploadFormClient;
+    private readonly IRelayRegistrationRepository _relayRegistrationRepository;
+    private readonly ILocalDeviceContext _localDeviceContext;
     private readonly ILocalChunkStore _localChunkStore;
     private readonly IDateTimeProvider _timeProvider;
 
@@ -19,6 +27,9 @@ public sealed class BlobStorageService : IBlobStorageService
         IChannelRelayResolver relayResolver,
         IBlobCryptoService cryptoService,
         IRelayBlobClient relayBlobClient,
+        IUploadFormClient uploadFormClient,
+        IRelayRegistrationRepository relayRegistrationRepository,
+        ILocalDeviceContext localDeviceContext,
         ILocalChunkStore localChunkStore,
         IDateTimeProvider timeProvider)
     {
@@ -26,6 +37,12 @@ public sealed class BlobStorageService : IBlobStorageService
         _relayResolver = relayResolver ?? throw new ArgumentNullException(nameof(relayResolver));
         _cryptoService = cryptoService ?? throw new ArgumentNullException(nameof(cryptoService));
         _relayBlobClient = relayBlobClient ?? throw new ArgumentNullException(nameof(relayBlobClient));
+        ArgumentNullException.ThrowIfNull(uploadFormClient);
+        ArgumentNullException.ThrowIfNull(relayRegistrationRepository);
+        ArgumentNullException.ThrowIfNull(localDeviceContext);
+        _uploadFormClient = uploadFormClient;
+        _relayRegistrationRepository = relayRegistrationRepository;
+        _localDeviceContext = localDeviceContext;
         _localChunkStore = localChunkStore ?? throw new ArgumentNullException(nameof(localChunkStore));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
@@ -71,8 +88,70 @@ public sealed class BlobStorageService : IBlobStorageService
                 $"Relay for channel {request.ChannelId} is not configured or unavailable."));
         }
 
-        var uploadResult = await _relayBlobClient.UploadBlobAsync(
-            relayUri, blobId, package.CiphertextStream, request.ChannelId, progress, ct).ConfigureAwait(false);
+        var endpointResult = RelayEndpoint.Create(relayUri.ToString());
+        if (endpointResult.IsFailure)
+        {
+            return DomainResult<BlobUploadResult>.Failure(endpointResult.Error!);
+        }
+
+        var endpoint = endpointResult.Value!;
+        var registrations = await _relayRegistrationRepository.GetAllAsync(ct).ConfigureAwait(false);
+        var registration = registrations.FirstOrDefault(r => r.Endpoint == endpoint);
+        if (registration == null)
+        {
+            return DomainResult<BlobUploadResult>.Failure(new DomainError(
+                "UPLOAD_TENANCY_UNAVAILABLE",
+                $"No local mailbox registration exists for relay {endpoint.Value}."));
+        }
+
+        var localDeviceId = _localDeviceContext.LocalDeviceId;
+        var candidateOwnerIds = directChannel != null
+            ? new HashSet<PublicIdentityId> { directChannel.OwnerIdentityId }
+            : groupChannel!.ActiveMembers.Select(m => m.Id).ToHashSet();
+        var tenancyBindings = registration.Bindings
+            .Where(b => b.DeviceId == localDeviceId &&
+                        b.Status == RelayBindingStatus.Active &&
+                        candidateOwnerIds.Contains(b.OwnerIdentityId))
+            .ToList();
+
+        if (tenancyBindings.Count == 0)
+        {
+            return DomainResult<BlobUploadResult>.Failure(new DomainError(
+                "UPLOAD_TENANCY_UNAVAILABLE",
+                "The channel owner device has no active mailbox binding on the resolved relay."));
+        }
+
+        if (tenancyBindings.Count > 1)
+        {
+            return DomainResult<BlobUploadResult>.Failure(new DomainError(
+                "UPLOAD_TENANCY_AMBIGUOUS",
+                "Multiple local channel members are linked to the resolved relay; the upload account cannot be determined."));
+        }
+
+        var tenancyBinding = tenancyBindings[0];
+        var accountId = new RelayDeviceAccountId(tenancyBinding.OwnerIdentityId, tenancyBinding.DeviceId);
+        var uploadForm = await _uploadFormClient.GetUploadFormAsync(
+            endpoint,
+            accountId,
+            tenancyBinding.DrainToken,
+            package.CiphertextSize,
+            ct).ConfigureAwait(false);
+        if (uploadForm.IsFailure)
+        {
+            return DomainResult<BlobUploadResult>.Failure(uploadForm.Error!);
+        }
+
+        var uploadFormToken = uploadForm.Value!;
+        DomainResult<string> uploadResult;
+        try
+        {
+            uploadResult = await _relayBlobClient.UploadBlobAsync(
+                relayUri, blobId, package.CiphertextStream, request.ChannelId, uploadFormToken, progress, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            uploadFormToken.Dispose();
+        }
 
         if (!uploadResult.IsSuccess)
         {
