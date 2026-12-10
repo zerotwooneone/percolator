@@ -202,7 +202,7 @@ flowchart TD
        - `LinkDeviceAsync(RelayEndpoint, PublicIdentityId ownerId, string provisioningCode, DeviceId newDeviceId, RegistrationId newRegistrationId, DrainToken newDrainToken, CancellationToken)` → `Task<DomainResult>`
        - `UnlinkDeviceAsync(RelayEndpoint, RelayDeviceAccountId callerAccount, DrainToken callerDrainToken, DeviceId targetDeviceId, CancellationToken)` → `Task<DomainResult>` (primary may unlink any device; secondary may unlink self)
        - `ListDevicesAsync(RelayEndpoint, RelayDeviceAccountId callerAccount, DrainToken callerDrainToken, CancellationToken)` → `Task<DomainResult<IReadOnlyList<(DeviceId DeviceId, RegistrationId RegistrationId)>>>`
-       - `DeleteAccountAsync(RelayEndpoint, RelayDeviceAccountId primaryAccount, DrainToken primaryDrainToken, ReadOnlyMemory<byte> ikProofSignature64, CancellationToken)` → `Task<DomainResult>`
+       - `DeleteAccountAsync(RelayEndpoint, RelayDeviceAccountId primaryAccount, DrainToken primaryDrainToken, ulong timestampUnixSeconds, ReadOnlyMemory<byte> ikProofSignature64, CancellationToken)` → `Task<DomainResult>`
   4. **Unit Tests (`Percolator.Application.Tests`)**: **Delete** low-value stub tests `NullRelayMailboxClientTests.cs` and `NullRelayMailboxProvisionerTests.cs`. Update remaining existing tests to compile/pass with the new signatures. Do **not** add mock-wiring tests for `MismatchedDeviceSet` fan-out (covered end-to-end in `PROTO-INT-01`).
 - **Implementation Outcome (DONE — exact ports for `PROTO-INFRA-01`)**:
   - New Application ports: `IPeerDeviceRegistrationStore` (`Ports/IPeerDeviceRegistrationStore.cs`), `IRelayAnonymousPreKeyClient` (`Delivery/Ports/IRelayAnonymousPreKeyClient.cs`), `IRelayAccountManagementClient` (`Delivery/Ports/IRelayAccountManagementClient.cs`), `IHandshakeInitiator`, `IHandshakeResponder`.
@@ -242,9 +242,9 @@ flowchart TD
      - Update the single `new InboundIngressPipeline(` call site in `AppHostPipelineTests.cs` (pass a `FakeDecryptionErrorReceiptSender`, `new DecryptionErrorReceiptRateLimiter(_timeProvider)`, `new FakeLocalDeviceContext()`, and valid `SenderCertificateIdentityKey` on test envelopes).
      - Add `DecryptionErrorReceiptRateLimiterTests.cs` with **1** deterministic 60s TTL test using `FakeDateTimeProvider` (zero `DateTime*.UtcNow`).
 - **Acceptance Criteria**:
-  - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
-  - [ ] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
-  - [ ] File hygiene: `Get-ChildItem -Path source\Percolator.Application -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.
+  - [x] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
+  - [x] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
+  - [x] File hygiene: `Get-ChildItem -Path source\Percolator.Application -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.
 
 ---
 
@@ -277,9 +277,13 @@ flowchart TD
        - Any other `ContentHint`: silently return `DomainResult.Success()`.
   3. **Tests (`Percolator.Application.Tests`)**:
      - Update the single `new InboundIngressPipeline(` call site in `AppHostPipelineTests.cs` with `DecryptionErrorReceiptHandler` (and any fake `IGroupKeyDistributionService` implementations for `ForceRedistributeToDeviceAsync`).
+- **Implementation Outcome (DONE — exact names for downstream tickets)**:
+  - `IAnonymousGroupRelayClient.CreateGroupAsync` returns `Task<DomainResult<CreateGroupRelayResult>>` (`Revision`, `GroupSendEndorsements`).
+  - `IUnauthenticatedRelayClient.SendMultiRecipientMessageAsync` (`Delivery/Ports/IUnauthenticatedRelayClient.cs`) is the MRM dispatch port.
+  - `IGroupKeyDistributionService.RedistributeSenderKeyAsync(ChannelId, PublicIdentityId senderId, PublicIdentityId requestingPeerId, DeviceId requestingDeviceId)` handles forced SKDM redistribution; inbound receipt recovery lives inline inside `InboundIngressPipeline` (no separate `DecryptionErrorReceiptHandler`).
 - **Acceptance Criteria**:
-  - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
-  - [ ] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
+  - [x] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
+  - [x] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
 
 ---
 
@@ -291,9 +295,10 @@ flowchart TD
 - **Concrete Changes**:
   1. Add `IUploadFormClient.cs` (`GetUploadFormAsync(RelayEndpoint, RelayDeviceAccountId, DrainToken, long maxBytes, CancellationToken)` → `Task<DomainResult<UploadFormToken>>`) and require `UploadFormToken` on `IRelayBlobClient.UploadBlobAsync` (`IProfileDeliveryClient.UploadProfileAsync` was updated in `PROTO-DOM-02`).
   2. Update `Percolator.Application.Tests`.
+- **Implementation Outcome (DONE)**: `BlobStorageService` now requires `IUploadFormClient`, `IRelayRegistrationRepository`, and `ILocalDeviceContext` (disposing `UploadFormToken` in `finally`).
 - **Acceptance Criteria**:
-  - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
-  - [ ] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
+  - [x] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
+  - [x] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
 
 ---
 
@@ -319,10 +324,10 @@ flowchart TD
 - **Allowed Projects to Modify**: `Percolator.Apps.Chat`, `Percolator.Apps.Chat.Tests` **ONLY**. Do **not** edit `Domain`, `PluginSdk`, `Application`, `Apps.FileTransfer`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*`.
 - **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.PluginSdk`, `Percolator.Application*`, `Percolator.Apps.Chat`, and `Percolator.Apps.Chat.Tests`.
 - **Concrete Changes**:
-  1. Inject `ILocalDeviceContext` in `ChatService`, `ProfileSyncWorkflow`, and `ChatPayloadHandler`; switch `GroupLifecycleService` from `IHandshakeService` to `IHandshakeInitiator`.
+  1. Inject `ILocalDeviceContext` in `ChatService`, `ProfileSyncWorkflow`, and `ChatPayloadHandler`; switch `GroupLifecycleService` from deleted `IHandshakeService` to `IHandshakeInitiator`; update `PeerMailboxRoutingCapability` usages to `OwnerIdentityId` (formerly `PeerId`, `RoutingToken` deleted) and `ProfileSyncWorkflow` to pass `UploadFormToken` (from `IUploadFormClient`) into `IProfileDeliveryClient.UploadProfileAsync`.
   2. Remove redundant self-asserted sender IDs (`AuthorId`, `RequestedBy`, `ReaderId`, `DelivererId`, `InviterId`, `ResponderId`) from chat wire DTOs (`ChatMessageDto`, `EditMessageDto`, `DeleteMessageDto`, `ReactionDto`, `ReadReceiptDto`, `DeliveryReceiptDto`, `GroupInviteDto`, `GroupInviteResponseDto`); derive sender exclusively from authenticated `InboundPayloadContext.SenderIdentityId`.
-  3. Remove per-message `ExpireAfterSeconds` from `ChatMessageDto`; add `ChatPayloadType.ExpirationTimerUpdate = 15` (`ExpirationTimerUpdateDto(ChannelId, uint? TimerSeconds, ulong TimestampUnixMs)`) for 1:1 (`IChatService.SetDisappearingTimerAsync`) and wire Admin-only `IGroupLifecycleService.SetGroupDisappearingTimerAsync` using the Domain `ModifyTimer` group mutation (`GroupRosterDocument` wire serialization is handled in `PROTO-INFRA-01`). Compute `ExpiresAtUnixMs` on receipt from the active channel timer (non-retroactive).
-  4. Wire `GroupSendEndorsementsResponse` receipt & replace-all caching in `GroupLifecycleService` (on `CreateGroup`, `AcceptGroupInvitation`, `CommitRosterMutation`, `FetchGroupState`).
+  3. Remove per-message `ExpireAfterSeconds` from `ChatMessageDto`; add `ChatPayloadType.ExpirationTimerUpdate = 15` (`ExpirationTimerUpdateDto(ChannelId, uint? TimerSeconds, ulong TimestampUnixMs)`) for 1:1 (`IChatService.SetDisappearingTimerAsync`) and wire Admin-only `IGroupLifecycleService.SetGroupDisappearingTimerAsync` calling `GroupChannel.SetDisappearingMessageTimer(PublicIdentityId actorId, uint? seconds, IDateTimeProvider timeProvider)` + `GroupLedgerMutationKind.ModifyTimer` (`GroupRosterDocument` wire serialization is handled in `PROTO-INFRA-01`). Compute `ExpiresAtUnixMs` on receipt from the active channel timer (non-retroactive).
+  4. Wire `GroupSendEndorsementCoordinator.IngestEndorsementsAsync(...)` in `GroupLifecycleService` (consuming `CreateGroupRelayResult.GroupSendEndorsements`, `GroupChangeRelayResult.GroupSendEndorsements`, and `GroupStateRelaySnapshot.GroupSendEndorsements` on `CreateGroup`, `AcceptGroupInvitation`, `CommitRosterMutation`, `FetchGroupState`, passing `ServerPublicParamsBytes` from `IAuthCredentialStore`).
   5. Validate `ProfileCapabilityDto.SourceEndpoint` and `BlobReference.RelayEndpointUri` via `Percolator.PluginSdk.Security.TrustedEndpointValidator` (`BlockedSsrf` → drop; `RequiresUserConsent` → store without auto-fetch).
   6. **Unit Tests (`Percolator.Apps.Chat.Tests`)**: Update existing tests + add **1** deterministic test (using `FakeDateTimeProvider`) for non-retroactive receipt-based channel disappearing timer expiration. (URL guard is unit-tested in `PROTO-DOM-02`; sender auth is covered in `PROTO-INT-01`.)
 - **Acceptance Criteria**:
@@ -387,8 +392,8 @@ flowchart TD
      - `chat.proto`, `group_wire.proto` & `session.proto`: Remove redundant sender-ID fields from `chat.proto`; replace `expire_after_seconds` with `ExpirationTimerUpdateProto`; add `optional uint32 disappearing_timer_seconds = 3` to `GroupRosterDocument`; add `DecryptionErrorReceiptProto` (`original_sender_id`, `original_sender_device_id`, `original_timestamp_unix_ms`, `content_hint`, `channel_id`) to `session.proto`.
      - `file_transfer_tracker.proto`: Add `string relay_transfer_credential` (`= 4` on `SwarmAnnounceRequestProto`, `= 3` on `PipeChunkProto`).
   3. **Endpoints, gRPC Clients, `TransportDispatcher`, DI & SQLite**:
-     - Update all 5 endpoints, gRPC clients, `ProtobufPayloadSerializer`, `ProtobufSessionWirePacker`, `TransportDispatcher`, `PreKeyBundleProviderAdapter`, and SQLite entities (`IDbContextFactory`).
-     - Add canonical **`services.AddPercolatorRelayServer(...)`** (`Percolator.Infrastructure/DependencyInjection/RelayServerServiceCollectionExtensions.cs`) registering all relay services and 5 gRPC endpoints so `SimulatedRelayHost`, `TestRelayServer`, and future standalone `Percolator.RelayServer` share one composition root.
+     - Update all 5 endpoints (calling `RelayMailboxQueue.TryDrain` and `RelayMailboxQueue.EnqueueMultiDevice`), gRPC clients (implementing `IUnauthenticatedRelayClient`, `IRelayAccountManagementClient`, `IRelayAnonymousPreKeyClient`, `IRelayDeliveryCertificateClient`, `IUploadFormClient`, `IDecryptionErrorReceiptSender`, `IRelayTransferCredentialClient`, and returning `CreateGroupRelayResult` from `CreateGroupAsync`), `ISealedEnvelopeUnwrapper.Unwrap(envelope, recipientId, relayEndpoint)`, `ProtobufPayloadSerializer`, `ProtobufSessionWirePacker`, `TransportDispatcher` (implementing `SendMultiDeviceAsync` + drain-time MRM using `DeliveryCertificateProvider`, `GroupSendEndorsementCoordinator`, `IPeerDeviceRegistrationStore`, `DeliveryFlags.Disappearing`, and `DecryptionErrorContentHint`), `PreKeyBundleProviderAdapter`, and SQLite entities (`IDbContextFactory`, `PeerMailboxRoutingCapability.OwnerIdentityId`, `IPeerDeviceRegistrationStore`).
+     - Register all new Infrastructure adapters (including `IUploadFormClient` for `BlobStorageService`, `IDecryptionErrorReceiptSender`, `IRelayAnonymousPreKeyClient`, `IRelayDeliveryCertificateClient`, `IUnauthenticatedRelayClient`, `IRelayAccountManagementClient`, `IPeerDeviceRegistrationStore`, and `IRelayTransferCredentialClient`) and add canonical **`services.AddPercolatorRelayServer(...)`** (`Percolator.Infrastructure/DependencyInjection/RelayServerServiceCollectionExtensions.cs`) registering all relay services and 5 gRPC endpoints so `SimulatedRelayHost`, `TestRelayServer`, and future standalone `Percolator.RelayServer` share one composition root.
   4. **Tests**: **Delete** low-value/obsolete `CoreProtoCompilationTests.cs`, `SealedEnvelopeUnwrapperTests.cs`, and the deleted `SubscribeGroupStream`/`DispatchGroupMessage` test methods in `AnonymousGroupRelayEndpointTests.cs`. Update remaining `Percolator.Infrastructure.Tests` and `Percolator.Domain.IntegrationTests` to compile/pass. Do **not** add redundant wrapper unit tests for `Signal.Interop` (already 43/43 tested in `libsignal-csharp`) or gRPC endpoints (covered end-to-end in `PROTO-INT-01`).
 - **Acceptance Criteria**:
   - [ ] All 6 test projects (`Domain`, `Application`, `Apps.Chat`, `Apps.FileTransfer`, `Infrastructure`, `Domain.IntegrationTests`) exit `0` with `0` failures.

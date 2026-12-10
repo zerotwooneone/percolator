@@ -56,12 +56,14 @@ public interface IRelayAccountManagementClient
 
     /// <summary>
     /// Deletes the account and all of its device mailboxes. Requires the primary device's
-    /// drain token plus a 64-byte account-IK XEd25519 proof-of-possession signature.
+    /// drain token plus a 64-byte account-IK XEd25519 proof-of-possession signature over
+    /// "Percolator.DeleteAccount" || owner_identity_id(16) || timestamp_unix_seconds(be64).
     /// </summary>
     Task<DomainResult> DeleteAccountAsync(
         RelayEndpoint endpoint,
         RelayDeviceAccountId primaryAccount,
         DrainToken primaryDrainToken,
+        ulong timestampUnixSeconds,
         ReadOnlyMemory<byte> ikProofSignature64,
         CancellationToken ct = default);
 }

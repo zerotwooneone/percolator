@@ -222,13 +222,20 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
             envelope.SenderIdentityId,
             ct).ConfigureAwait(false);
 
+        if (contact?.TrustLevel == PeerTrustLevel.Blocked)
+        {
+            return false;
+        }
+
         if (envelope is InboundGroupEnvelope)
         {
             var group = await _channelRepository.GetGroupByIdAsync(envelope.ChannelId, ct).ConfigureAwait(false);
-            return group != null && group.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId);
+            return group != null &&
+                group.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId) &&
+                group.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId);
         }
 
-        return contact != null && contact.TrustLevel != PeerTrustLevel.Blocked;
+        return contact != null;
     }
 
     private async Task<RelayEndpoint?> ResolveChannelRelayEndpointAsync(InboundEnvelope envelope, CancellationToken ct)
