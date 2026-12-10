@@ -370,7 +370,10 @@ public sealed class MailboxDrainServiceTests
         public DomainResult<InboundEnvelope> Result { get; set; }
         public int Calls { get; private set; }
 
-        public DomainResult<InboundEnvelope> Unwrap(MailboxEnvelope envelope, PublicIdentityId recipientId)
+        public DomainResult<InboundEnvelope> Unwrap(
+            MailboxEnvelope envelope,
+            PublicIdentityId recipientId,
+            RelayEndpoint relayEndpoint)
         {
             Calls++;
             return Result;

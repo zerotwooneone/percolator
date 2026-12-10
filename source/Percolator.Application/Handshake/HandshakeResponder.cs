@@ -75,7 +75,11 @@ public sealed class HandshakeResponder : IHandshakeResponder
         InboundHandshakeEnvelope envelope,
         CancellationToken ct = default)
     {
-        if (!_replayFilter.TryRecordAndValidate(envelope.SenderEphemeralKey, envelope.ReceivedAtUtc))
+        if (envelope.OneTimePreKeyId == null &&
+            !_replayFilter.TryRecordAndValidate(
+                envelope.SenderIdentityId,
+                envelope.SenderEphemeralKey,
+                envelope.ReceivedAtUtc))
         {
             return DomainResult.Failure(new DomainError(
                 "HANDSHAKE_REPLAY_DETECTED", "Handshake invitation contains duplicate or replayed ephemeral key."));

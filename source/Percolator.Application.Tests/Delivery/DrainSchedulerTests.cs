@@ -772,7 +772,10 @@ public sealed class DrainSchedulerTests
 
     private sealed class AlwaysOkUnwrapper : ISealedEnvelopeUnwrapper
     {
-        public DomainResult<InboundEnvelope> Unwrap(MailboxEnvelope envelope, PublicIdentityId recipientId) =>
+        public DomainResult<InboundEnvelope> Unwrap(
+            MailboxEnvelope envelope,
+            PublicIdentityId recipientId,
+            RelayEndpoint relayEndpoint) =>
             DomainResult<InboundEnvelope>.Success(new InboundHandshakeEnvelope(
                 recipientId, PublicIdentityId.New(), DeviceId.Primary,
                 IdentityKey.FromSpan(new byte[32]),

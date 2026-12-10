@@ -40,6 +40,7 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<IPairwisePayloadSender, PairwisePayloadSender>();
         services.AddScoped<OutboundEgressPipeline>();
         services.AddScoped<IInboundIngressPipeline, InboundIngressPipeline>();
+        services.AddSingleton<DecryptionErrorReceiptRateLimiter>();
 
         // Delivery
         services.AddScoped<OutboxWorker>();
@@ -47,6 +48,10 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<MailboxDrainService>();
         services.AddSingleton<DrainScheduler>();
         services.AddSingleton<IPreKeyMaintenanceService, PreKeyMaintenanceService>();
+        services.AddSingleton<IDeliveryCertificateStore, InMemoryDeliveryCertificateStore>();
+        services.AddScoped<DeliveryCertificateProvider>();
+        services.AddSingleton<IGroupSendEndorsementStore, InMemoryGroupSendEndorsementStore>();
+        services.AddScoped<GroupSendEndorsementCoordinator>();
 
         // Group key distribution and peer services
         services.AddScoped<IGroupKeyDistributionService, GroupKeyDistributionService>();

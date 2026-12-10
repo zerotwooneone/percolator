@@ -7,5 +7,8 @@ namespace Percolator.Application.Ports;
 
 public interface ISealedEnvelopeUnwrapper
 {
-    DomainResult<InboundEnvelope> Unwrap(MailboxEnvelope envelope, PublicIdentityId recipientId);
+    DomainResult<InboundEnvelope> Unwrap(
+        MailboxEnvelope envelope,
+        PublicIdentityId recipientId,
+        RelayEndpoint relayEndpoint);
 }

@@ -18,6 +18,18 @@ public abstract record InboundEnvelope(
     /// mailbox stream. Null only for envelopes whose provenance predates stream-device binding.
     /// </summary>
     public DeviceId? RecipientDeviceId { get; init; }
+
+    /// <summary>
+    /// Long-term identity key authenticated by the sender certificate during sealed-sender
+    /// unwrapping. Ingress uses this for contact-pin and first-contact handshake validation.
+    /// </summary>
+    public IdentityKey? SenderCertificateIdentityKey { get; init; }
+
+    /// <summary>Sealed-sender content hint carried by the decrypted native content.</summary>
+    public byte ContentHint { get; init; }
+
+    /// <summary>Native sealed-sender ciphertext message type.</summary>
+    public byte MessageType { get; init; }
 }
 
 public sealed record InboundDirectEnvelope(
@@ -53,3 +65,16 @@ public sealed record InboundHandshakeEnvelope(
     DateTimeOffset ReceivedAtUtc,
     RelayEndpoint? RelayEndpoint = null)
     : InboundEnvelope(new ChannelId(), RecipientIdentityId, SenderIdentityId, SenderDeviceId, ReceivedAtUtc);
+
+/// <summary>
+/// Plaintext best-effort control receipt emitted by a peer that could not decrypt one of
+/// this node's earlier direct or group messages. The receipt never carries plaintext.
+/// </summary>
+public sealed record InboundDecryptionErrorReceiptEnvelope(
+    ChannelId ChannelId,
+    PublicIdentityId RecipientIdentityId,
+    PublicIdentityId SenderIdentityId,
+    DeviceId SenderDeviceId,
+    DecryptionErrorReceipt Receipt,
+    DateTimeOffset ReceivedAtUtc)
+    : InboundEnvelope(ChannelId, RecipientIdentityId, SenderIdentityId, SenderDeviceId, ReceivedAtUtc);

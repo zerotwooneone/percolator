@@ -4,5 +4,5 @@ namespace Percolator.Application.Tests.TestDoubles;
 
 public sealed class TestDateTimeProvider : IDateTimeProvider
 {
-    public DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UtcNow { get; set; } = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 }

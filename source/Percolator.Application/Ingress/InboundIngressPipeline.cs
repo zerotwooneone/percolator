@@ -1,10 +1,12 @@
 using System.Security.Cryptography;
+using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Application.Security;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
@@ -13,6 +15,7 @@ using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
+using Percolator.PluginSdk.Profiles;
 
 namespace Percolator.Application.Ingress;
 
@@ -37,6 +40,11 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
     private readonly IPeerContactRepository _contactRepository;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IEventPublisher _eventPublisher;
+    private readonly IDecryptionErrorReceiptSender _decryptionErrorReceiptSender;
+    private readonly DecryptionErrorReceiptRateLimiter _decryptionErrorReceiptRateLimiter;
+    private readonly IRelayAnonymousPreKeyClient _anonymousPreKeyClient;
+    private readonly IPeerMailboxRoutingRepository _mailboxRoutingRepository;
+    private readonly IHandshakeInitiator _handshakeInitiator;
     private readonly ILocalDeviceContext _localDeviceContext;
 
     public InboundIngressPipeline(
@@ -52,7 +60,12 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         IPeerContactRepository contactRepository,
         IDateTimeProvider timeProvider,
         IEventPublisher eventPublisher,
-        ILocalDeviceContext? localDeviceContext = null)
+        IDecryptionErrorReceiptSender decryptionErrorReceiptSender,
+        DecryptionErrorReceiptRateLimiter decryptionErrorReceiptRateLimiter,
+        IRelayAnonymousPreKeyClient anonymousPreKeyClient,
+        IPeerMailboxRoutingRepository mailboxRoutingRepository,
+        IHandshakeInitiator handshakeInitiator,
+        ILocalDeviceContext localDeviceContext)
     {
         _filterService = filterService ?? throw new ArgumentNullException(nameof(filterService));
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
@@ -66,17 +79,36 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         _contactRepository = contactRepository ?? throw new ArgumentNullException(nameof(contactRepository));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
-        _localDeviceContext = localDeviceContext ?? new Sessions.PrimaryLocalDeviceContext();
+        ArgumentNullException.ThrowIfNull(decryptionErrorReceiptSender);
+        ArgumentNullException.ThrowIfNull(decryptionErrorReceiptRateLimiter);
+        ArgumentNullException.ThrowIfNull(anonymousPreKeyClient);
+        ArgumentNullException.ThrowIfNull(mailboxRoutingRepository);
+        ArgumentNullException.ThrowIfNull(handshakeInitiator);
+        _decryptionErrorReceiptSender = decryptionErrorReceiptSender;
+        _decryptionErrorReceiptRateLimiter = decryptionErrorReceiptRateLimiter;
+        _anonymousPreKeyClient = anonymousPreKeyClient;
+        _mailboxRoutingRepository = mailboxRoutingRepository;
+        _handshakeInitiator = handshakeInitiator;
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
     }
 
     public async ValueTask<DomainResult> ProcessInboundAsync(InboundEnvelope envelope, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(envelope);
 
+        var certificatePolicy = await ValidateSenderCertificatePolicyAsync(envelope, ct).ConfigureAwait(false);
+        if (certificatePolicy.IsFailure)
+        {
+            return certificatePolicy;
+        }
+
         switch (envelope)
         {
             case InboundHandshakeEnvelope handshake:
                 return await _handshakeResponder.ReceiveInvitationAsync(handshake, ct);
+
+            case InboundDecryptionErrorReceiptEnvelope receipt:
+                return await ProcessDecryptionErrorReceiptAsync(receipt, ct);
 
             case InboundDirectEnvelope direct:
                 return await ProcessDirectAsync(direct, ct);
@@ -88,6 +120,255 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                 return DomainResult.Failure(new DomainError(
                     "UNSUPPORTED_ENVELOPE", $"Envelope type {envelope.GetType().Name} is not supported."));
         }
+    }
+
+    private async ValueTask<DomainResult> ValidateSenderCertificatePolicyAsync(
+        InboundEnvelope envelope,
+        CancellationToken ct)
+    {
+        if (envelope.SenderCertificateIdentityKey == null)
+        {
+            return DomainResult.Failure(new DomainError(
+                "SENDER_CERT_INVALID", "Sealed-sender certificate identity key is missing."));
+        }
+
+        var contact = await _contactRepository.GetByPeerIdAsync(
+            envelope.RecipientIdentityId,
+            envelope.SenderIdentityId,
+            ct).ConfigureAwait(false);
+
+        if (contact != null)
+        {
+            if (contact.PrimaryPublicKey == null ||
+                !envelope.SenderCertificateIdentityKey.Equals(contact.PrimaryPublicKey))
+            {
+                return DomainResult.Failure(new DomainError(
+                    "SENDER_CERT_INVALID", "Sender certificate identity key does not match the pinned contact identity key."));
+            }
+
+            return DomainResult.Success();
+        }
+
+        if (envelope is InboundHandshakeEnvelope handshake &&
+            !envelope.SenderCertificateIdentityKey.Equals(handshake.SenderIdentityKey))
+        {
+            return DomainResult.Failure(new DomainError(
+                "SENDER_CERT_INVALID", "Sender certificate identity key does not match the handshake sender identity key."));
+        }
+
+        return DomainResult.Success();
+    }
+
+    private async ValueTask<DomainResult> FailWithDecryptionErrorReceiptAsync(
+        InboundEnvelope envelope,
+        DomainError error,
+        CancellationToken ct)
+    {
+        await TryEmitDecryptionErrorReceiptAsync(envelope, ct).ConfigureAwait(false);
+        return DomainResult.Failure(error);
+    }
+
+    private async Task TryEmitDecryptionErrorReceiptAsync(InboundEnvelope envelope, CancellationToken ct)
+    {
+        try
+        {
+            if (!await IsReceiptEmissionAuthorizedAsync(envelope, ct).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            var endpoint = await ResolveChannelRelayEndpointAsync(envelope, ct).ConfigureAwait(false);
+            if (endpoint == null)
+            {
+                return;
+            }
+
+            if (!_decryptionErrorReceiptRateLimiter.TryAcquire(envelope.SenderIdentityId, envelope.ChannelId))
+            {
+                return;
+            }
+
+            var timestampUnixMs = envelope.ReceivedAtUtc.ToUnixTimeMilliseconds();
+            var contentHint = envelope.ContentHint != DecryptionErrorContentHint.Default
+                ? envelope.ContentHint
+                : envelope is InboundGroupEnvelope
+                    ? DecryptionErrorContentHint.Implicit
+                    : DecryptionErrorContentHint.Resendable;
+            var receipt = new DecryptionErrorReceipt(
+                envelope.SenderIdentityId,
+                envelope.SenderDeviceId,
+                timestampUnixMs < 0 ? 0UL : (ulong)timestampUnixMs,
+                contentHint);
+
+            // Best-effort control traffic: receipt transport failure must never alter ingress.
+            _ = await _decryptionErrorReceiptSender.SendReceiptAsync(
+                endpoint,
+                envelope.SenderIdentityId,
+                envelope.SenderDeviceId,
+                envelope.ChannelId,
+                receipt,
+                ct).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Best-effort control traffic is intentionally non-fatal.
+        }
+    }
+
+    private async Task<bool> IsReceiptEmissionAuthorizedAsync(InboundEnvelope envelope, CancellationToken ct)
+    {
+        var contact = await _contactRepository.GetByPeerIdAsync(
+            envelope.RecipientIdentityId,
+            envelope.SenderIdentityId,
+            ct).ConfigureAwait(false);
+
+        if (contact != null)
+        {
+            return contact.TrustLevel != PeerTrustLevel.Blocked;
+        }
+
+        var group = await _channelRepository.GetGroupByIdAsync(envelope.ChannelId, ct).ConfigureAwait(false);
+        if (group == null)
+        {
+            return false;
+        }
+
+        var activeIds = group.ActiveMembers.Select(m => m.Id).ToHashSet();
+        return activeIds.Contains(envelope.RecipientIdentityId) && activeIds.Contains(envelope.SenderIdentityId);
+    }
+
+    private async Task<RelayEndpoint?> ResolveChannelRelayEndpointAsync(InboundEnvelope envelope, CancellationToken ct)
+    {
+        var directChannel = await _channelRepository.GetDirectByIdAsync(envelope.ChannelId, ct).ConfigureAwait(false);
+        if (directChannel?.RelayEndpoint != null)
+        {
+            return directChannel.RelayEndpoint;
+        }
+
+        var groupChannel = await _channelRepository.GetGroupByIdAsync(envelope.ChannelId, ct).ConfigureAwait(false);
+        return groupChannel?.RelayEndpoint;
+    }
+
+    private async ValueTask<DomainResult> ProcessDecryptionErrorReceiptAsync(
+        InboundDecryptionErrorReceiptEnvelope envelope,
+        CancellationToken ct)
+    {
+        var contact = await _contactRepository.GetByPeerIdAsync(
+            envelope.RecipientIdentityId,
+            envelope.SenderIdentityId,
+            ct).ConfigureAwait(false);
+
+        if (contact?.TrustLevel == PeerTrustLevel.Blocked)
+        {
+            return DomainResult.Success();
+        }
+
+        var localDeviceId = _localDeviceContext.LocalDeviceId;
+        if (envelope.Receipt.OriginalSenderId != envelope.RecipientIdentityId ||
+            envelope.Receipt.OriginalSenderDeviceId != localDeviceId)
+        {
+            return DomainResult.Success();
+        }
+
+        if (envelope.Receipt.ContentHint == DecryptionErrorContentHint.Implicit)
+        {
+            var group = await _channelRepository.GetGroupByIdAsync(envelope.ChannelId, ct).ConfigureAwait(false);
+            if (group == null || !group.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId))
+            {
+                return DomainResult.Success();
+            }
+
+            return await _groupKeyDistributionService.RedistributeSenderKeyAsync(
+                envelope.ChannelId,
+                envelope.RecipientIdentityId,
+                envelope.SenderIdentityId,
+                envelope.SenderDeviceId,
+                ct).ConfigureAwait(false);
+        }
+
+        if (envelope.Receipt.ContentHint == DecryptionErrorContentHint.Resendable)
+        {
+            if (contact == null)
+            {
+                return DomainResult.Success();
+            }
+
+            return await RecoverResendableSessionAsync(
+                envelope,
+                contact,
+                localDeviceId,
+                ct).ConfigureAwait(false);
+        }
+
+        return DomainResult.Success();
+    }
+
+    private async ValueTask<DomainResult> RecoverResendableSessionAsync(
+        InboundDecryptionErrorReceiptEnvelope envelope,
+        PeerContact contact,
+        DeviceId localDeviceId,
+        CancellationToken ct)
+    {
+        await _sessionRepository.DeleteSessionAsync(
+            envelope.RecipientIdentityId,
+            localDeviceId,
+            envelope.SenderIdentityId,
+            envelope.SenderDeviceId,
+            ct).ConfigureAwait(false);
+
+        var endpoint = await ResolveChannelRelayEndpointAsync(envelope, ct).ConfigureAwait(false);
+        if (endpoint == null)
+        {
+            return DomainResult.Failure(new DomainError(
+                "MISSING_RELAY_ENDPOINT", "Channel has no associated RelayEndpoint."));
+        }
+
+        var route = await _mailboxRoutingRepository.GetRouteForExchangeAsync(
+            envelope.SenderIdentityId,
+            endpoint,
+            _timeProvider.UtcNow,
+            ct).ConfigureAwait(false);
+
+        var fetch = await _anonymousPreKeyClient.FetchPreKeyBundleAnonymousAsync(
+            endpoint,
+            envelope.SenderIdentityId,
+            envelope.SenderDeviceId,
+            route?.DeliveryToken,
+            singleMemberGroupSendToken: null,
+            ct).ConfigureAwait(false);
+        if (fetch.IsFailure)
+        {
+            return DomainResult.Failure(fetch.Error!);
+        }
+
+        var bundle = fetch.Value!;
+        if (bundle.DeviceId != envelope.SenderDeviceId ||
+            contact.PrimaryPublicKey == null ||
+            !bundle.IdentityKey.Equals(contact.PrimaryPublicKey) ||
+            !_cryptoEngine.VerifyEd25519Signature(
+                contact.PrimaryPublicKey,
+                bundle.SignedPreKey.Span,
+                bundle.SignedPreKeySignature.Span) ||
+            !_cryptoEngine.VerifyEd25519Signature(
+                contact.PrimaryPublicKey,
+                bundle.PqPreKeyPublic.Span,
+                bundle.PqPreKeySignature.Span))
+        {
+            return DomainResult.Failure(new DomainError(
+                "RECOVERY_BUNDLE_INVALID", "Fresh pre-key bundle failed pinned identity, device, or signature validation."));
+        }
+
+        var handshake = await _handshakeInitiator.InitiateHandshakeAsync(
+            envelope.RecipientIdentityId,
+            localDeviceId,
+            envelope.SenderIdentityId,
+            endpoint,
+            bundle,
+            ct: ct).ConfigureAwait(false);
+
+        return handshake.IsFailure
+            ? DomainResult.Failure(handshake.Error!)
+            : DomainResult.Success();
     }
 
     private async ValueTask<DomainResult> ProcessDirectAsync(InboundDirectEnvelope direct, CancellationToken ct)
@@ -117,8 +398,10 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                 direct.RecipientIdentityId, recipientDeviceId, direct.SenderIdentityId, direct.SenderDeviceId, ct);
             if (session == null)
             {
-                return DomainResult.Failure(new DomainError(
-                    "SESSION_NOT_FOUND", "No active ratchet session exists for sender."));
+                return await FailWithDecryptionErrorReceiptAsync(
+                    direct,
+                    new DomainError("SESSION_NOT_FOUND", "No active ratchet session exists for sender."),
+                    ct).ConfigureAwait(false);
             }
 
             MessageKey messageKey;
@@ -138,7 +421,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                         direct.Header.PreviousChainLength);
                     if (!dhResult.IsSuccess)
                     {
-                        return DomainResult.Failure(dhResult.Error!);
+                        return await FailWithDecryptionErrorReceiptAsync(direct, dhResult.Error!, ct).ConfigureAwait(false);
                     }
                 }
 
@@ -147,7 +430,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                     var stepResult = session.StepReceivingChain(_cryptoEngine, direct.Header.Counter);
                     if (!stepResult.IsSuccess)
                     {
-                        return DomainResult.Failure(stepResult.Error!);
+                        return await FailWithDecryptionErrorReceiptAsync(direct, stepResult.Error!, ct).ConfigureAwait(false);
                     }
 
                     messageKey = stepResult.Value.Key;
@@ -157,7 +440,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                     var skippedResult = session.TryGetSkippedKey(direct.Header.Counter, direct.Header.EphemeralPublicKey);
                     if (!skippedResult.IsSuccess)
                     {
-                        return DomainResult.Failure(skippedResult.Error!);
+                        return await FailWithDecryptionErrorReceiptAsync(direct, skippedResult.Error!, ct).ConfigureAwait(false);
                     }
 
                     messageKey = skippedResult.Value!;
@@ -176,8 +459,10 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
             catch (Exception ex)
             {
                 messageKey.Dispose();
-                return DomainResult.Failure(new DomainError(
-                    "DECRYPTION_FAILED", $"Associated Data or ciphertext authentication failed: {ex.Message}"));
+                return await FailWithDecryptionErrorReceiptAsync(
+                    direct,
+                    new DomainError("DECRYPTION_FAILED", $"Associated Data or ciphertext authentication failed: {ex.Message}"),
+                    ct).ConfigureAwait(false);
             }
             finally
             {
@@ -291,7 +576,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                 ct).ConfigureAwait(false);
             if (decryptResult.IsFailure)
             {
-                return DomainResult.Failure(decryptResult.Error!);
+                return await FailWithDecryptionErrorReceiptAsync(group, decryptResult.Error!, ct).ConfigureAwait(false);
             }
 
             plaintext = decryptResult.Value!;

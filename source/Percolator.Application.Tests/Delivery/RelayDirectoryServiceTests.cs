@@ -133,9 +133,9 @@ public sealed class RelayDirectoryServiceTests
         _relayRepository = new InMemoryRelayRegistrationRepository();
         _profileRepository = new InMemoryIdentityProfileRepository();
         _identityKeyStore = new InMemoryLocalIdentityKeyStore();
-        _preKeyStore = new InMemoryPrivatePreKeyStore();
-        _cryptoEngine = new ApplicationTestCryptoEngine();
         _timeProvider = new TestDateTimeProvider();
+        _preKeyStore = new InMemoryPrivatePreKeyStore(_timeProvider);
+        _cryptoEngine = new ApplicationTestCryptoEngine();
         _provisioner = new RecordingRelayMailboxProvisioner();
         _eventPublisher = new FakeEventPublisher();
         _service = new RelayDirectoryService(

@@ -1,3 +1,4 @@
+using Percolator.Domain.Common;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
@@ -14,6 +15,13 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
     private readonly Dictionary<(PublicIdentityId, DeviceId), uint> _currentPqSignedPreKeyIds = [];
     private readonly Dictionary<(PublicIdentityId, DeviceId, uint), StoredPqPreKey> _pqOneTimePreKeys = [];
     private readonly Dictionary<(PublicIdentityId, DeviceId), uint> _nextPqKeyIds = [];
+    private readonly IDateTimeProvider _timeProvider;
+
+    public InMemoryPrivatePreKeyStore(IDateTimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        _timeProvider = timeProvider;
+    }
 
     public Task<EphemeralPrivateKey?> GetSignedPreKeyPrivateAsync(
         PublicIdentityId ownerId,
@@ -82,7 +90,7 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
             .Max() + 1u;
 
         _signedPreKeys[(ownerId, deviceId, nextKeyId)] =
-            new StoredSignedPreKey(new SignedPreKeyId(nextKeyId), EphemeralPrivateKey.FromSpan(privateKey.Span), publicKey, signature, DateTimeOffset.UtcNow);
+            new StoredSignedPreKey(new SignedPreKeyId(nextKeyId), EphemeralPrivateKey.FromSpan(privateKey.Span), publicKey, signature, _timeProvider.UtcNow);
         _currentSignedPreKeyIds[(ownerId, deviceId)] = nextKeyId;
         return Task.FromResult(new SignedPreKeyId(nextKeyId));
     }
@@ -175,7 +183,7 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
             publicKey,
             signature,
             IsLastResort: true,
-            DateTimeOffset.UtcNow);
+            _timeProvider.UtcNow);
         _currentPqSignedPreKeyIds[(ownerId, deviceId)] = nextKeyId;
         return Task.FromResult(new PqPreKeyId(nextKeyId));
     }

@@ -31,12 +31,12 @@ public sealed class PreKeyMaintenanceServiceTests
     [SetUp]
     public async Task SetUp()
     {
-        _preKeyStore = new InMemoryPrivatePreKeyStore();
+        _time = new TestDateTimeProvider();
+        _preKeyStore = new InMemoryPrivatePreKeyStore(_time);
         _identityStore = new InMemoryLocalIdentityKeyStore();
         _cryptoEngine = new ApplicationTestCryptoEngine();
         _provisioner = new FakeProvisioner();
         _directory = new FakeDirectory();
-        _time = new TestDateTimeProvider();
         _service = new PreKeyMaintenanceService(
             _preKeyStore,
             _identityStore,

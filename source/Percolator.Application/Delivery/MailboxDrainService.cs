@@ -135,7 +135,7 @@ public sealed class MailboxDrainService
             return DomainResult.Success();
         }
 
-        var unwrap = _unwrapper.Unwrap(envelope, ownerId);
+        var unwrap = _unwrapper.Unwrap(envelope, ownerId, target.Endpoint);
         if (unwrap.IsFailure)
         {
             _logger.LogWarning(

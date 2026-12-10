@@ -53,10 +53,10 @@ public sealed class HandshakeServiceTests
     public void SetUp()
     {
         _identityKeyStore = new InMemoryLocalIdentityKeyStore();
-        _preKeyStore = new InMemoryPrivatePreKeyStore();
+        _timeProvider = new TestDateTimeProvider();
+        _preKeyStore = new InMemoryPrivatePreKeyStore(_timeProvider);
         _contactRepo = new InMemoryPeerContactRepository();
         _eventPublisher = new FakeEventPublisher();
-        _timeProvider = new TestDateTimeProvider();
         _coordinator = new ContactRequestCoordinator(_contactRepo, _timeProvider, _eventPublisher);
         _sessionRepo = new InMemoryRatchetSessionRepository();
         _pendingHandshakeRepo = new InMemoryPendingHandshakeRepository();

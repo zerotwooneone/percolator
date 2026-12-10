@@ -1,5 +1,6 @@
 using Percolator.Application.Handshake;
 using Percolator.Domain.Identities.ValueObjects;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Application.Tests.Handshake;
 
@@ -13,7 +14,7 @@ public sealed class MemoryHandshakeReplayFilterTests
         var key = DhPublicKey.FromSpan(new byte[32]);
         var now = DateTimeOffset.UtcNow;
 
-        var result = filter.TryRecordAndValidate(key, now);
+        var result = filter.TryRecordAndValidate(PublicIdentityId.New(), key, now);
 
         result.Should().BeTrue();
     }
@@ -25,8 +26,9 @@ public sealed class MemoryHandshakeReplayFilterTests
         var key = DhPublicKey.FromSpan(new byte[32]);
         var now = DateTimeOffset.UtcNow;
 
-        filter.TryRecordAndValidate(key, now);
-        var replayResult = filter.TryRecordAndValidate(key, now.AddSeconds(1));
+        var sender = PublicIdentityId.New();
+        filter.TryRecordAndValidate(sender, key, now);
+        var replayResult = filter.TryRecordAndValidate(sender, key, now.AddSeconds(1));
 
         replayResult.Should().BeFalse();
     }
@@ -39,11 +41,12 @@ public sealed class MemoryHandshakeReplayFilterTests
         var key = DhPublicKey.FromSpan(new byte[32]);
         var t0 = DateTimeOffset.UtcNow;
 
-        filter.TryRecordAndValidate(key, t0);
+        var sender = PublicIdentityId.New();
+        filter.TryRecordAndValidate(sender, key, t0);
 
         // Advance beyond TTL
         var tFuture = t0.AddMinutes(6);
-        var result = filter.TryRecordAndValidate(key, tFuture);
+        var result = filter.TryRecordAndValidate(sender, key, tFuture);
 
         result.Should().BeTrue();
     }
@@ -62,13 +65,14 @@ public sealed class MemoryHandshakeReplayFilterTests
 
         var now = DateTimeOffset.UtcNow;
 
-        filter.TryRecordAndValidate(key1, now.AddSeconds(1)).Should().BeTrue();
-        filter.TryRecordAndValidate(key2, now.AddSeconds(2)).Should().BeTrue();
+        var sender = PublicIdentityId.New();
+        filter.TryRecordAndValidate(sender, key1, now.AddSeconds(1)).Should().BeTrue();
+        filter.TryRecordAndValidate(sender, key2, now.AddSeconds(2)).Should().BeTrue();
 
         // Adding key3 should trigger capacity check and allow key3
-        filter.TryRecordAndValidate(key3, now.AddSeconds(3)).Should().BeTrue();
+        filter.TryRecordAndValidate(sender, key3, now.AddSeconds(3)).Should().BeTrue();
 
         // Key1 (oldest) was evicted, so recording it again should succeed
-        filter.TryRecordAndValidate(key1, now.AddSeconds(4)).Should().BeTrue();
+        filter.TryRecordAndValidate(sender, key1, now.AddSeconds(4)).Should().BeTrue();
     }
 }

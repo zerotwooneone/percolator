@@ -52,13 +52,13 @@ public sealed class AppHostPipelineTests
         _sessionRepo = new InMemoryRatchetSessionRepository();
         _groupCipher = new FakeSignalGroupCipher();
         _identityKeyStore = new InMemoryLocalIdentityKeyStore();
-        _preKeyStore = new InMemoryPrivatePreKeyStore();
+        _timeProvider = new TestDateTimeProvider();
+        _preKeyStore = new InMemoryPrivatePreKeyStore(_timeProvider);
         _contactRepo = new InMemoryPeerContactRepository();
         _channelRepo = new InMemoryChannelRepository();
         _eventPublisher = new FakeEventPublisher();
         _pendingHandshakeRepo = new InMemoryPendingHandshakeRepository();
         _replayFilter = new FakeHandshakeReplayFilter();
-        _timeProvider = new TestDateTimeProvider();
         _coordinator = new ContactRequestCoordinator(_contactRepo, _timeProvider, _eventPublisher);
         _outboxRepo = new InMemoryOutboxRepository();
         _cryptoEngine = new ApplicationTestCryptoEngine();
@@ -105,7 +105,13 @@ public sealed class AppHostPipelineTests
             _channelRepo,
             _contactRepo,
             _timeProvider,
-            _eventPublisher);
+            _eventPublisher,
+            new FakeDecryptionErrorReceiptSender(),
+            new DecryptionErrorReceiptRateLimiter(_timeProvider),
+            new FakeRelayAnonymousPreKeyClient(),
+            new InMemoryPeerMailboxRoutingRepository(),
+            new FakeHandshakeService(),
+            new PrimaryLocalDeviceContext());
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;
@@ -169,9 +175,10 @@ public sealed class AppHostPipelineTests
             _aliceDeviceId,
             header,
             ciphertext,
-            DateTimeOffset.UtcNow)
+            _timeProvider.UtcNow)
         {
-            RecipientDeviceId = _bobDeviceId
+            RecipientDeviceId = _bobDeviceId,
+            SenderCertificateIdentityKey = IdentityKey.FromBytes(new byte[32])
         };
     }
 
@@ -233,7 +240,10 @@ public sealed class AppHostPipelineTests
             _aliceDeviceId,
             new RatchetHeader(DhPublicKey.FromBytes(new byte[32]), 0, 0),
             oversized,
-            DateTimeOffset.UtcNow);
+            _timeProvider.UtcNow)
+        {
+            SenderCertificateIdentityKey = IdentityKey.FromBytes(new byte[32])
+        };
 
         // Act
         var result = await _pipeline.ProcessInboundAsync(envelope);
@@ -285,7 +295,8 @@ public sealed class AppHostPipelineTests
             tamperedCiphertext,
             validEnvelope.ReceivedAtUtc)
         {
-            RecipientDeviceId = _bobDeviceId
+            RecipientDeviceId = _bobDeviceId,
+            SenderCertificateIdentityKey = validEnvelope.SenderCertificateIdentityKey
         };
 
         // Act
@@ -341,7 +352,10 @@ public sealed class AppHostPipelineTests
             _aliceId,
             _aliceDeviceId,
             encryptResult.Value!,
-            DateTimeOffset.UtcNow);
+            _timeProvider.UtcNow)
+        {
+            SenderCertificateIdentityKey = IdentityKey.FromBytes(new byte[32])
+        };
 
         // Act
         var result = await _pipeline.ProcessInboundAsync(envelope);

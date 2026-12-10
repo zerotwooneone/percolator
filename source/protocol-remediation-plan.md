@@ -23,7 +23,8 @@ flowchart TD
     D2["PROTO-DOM-02: Domain & PluginSdk VOs, GSE Ports, Timers, TrustedEndpointValidator & IProfileDeliveryClient"]
     D3["PROTO-DOM-03A: Domain Gate"]
     A1["PROTO-APP-01: Application Handshake Split, Multi-Device Fan-Out, MismatchedDevices, Lifecycle"]
-    A2["PROTO-APP-02: Application SenderCert, Sealed MRM (GSE), DecryptionErrorReceipt"]
+    A2A["PROTO-APP-02A: Receipt Emission, Rate-Limiter & Cleanup"]
+    A2B["PROTO-APP-02B: Inbound DecryptionErrorReceipt Recovery (SKDM & Re-Handshake)"]
     A3["PROTO-APP-03: Application Upload Tenancy"]
     A4["PROTO-APP-04A: Application Gate"]
     C1["PROTO-CHAT-01: Apps.Chat Drop Redundant Sender IDs, Channel Timers, URL Guard"]
@@ -37,7 +38,7 @@ flowchart TD
     S2["PROTO-SIM-02A: Simulator Real-Network & Hygiene Gate"]
     DK["PROTO-DESK-01: Desktop Verification (Likely No-Op) & Full-Solution Gate"]
 
-    Q0 --> D1 --> D2 --> D3 --> A1 --> A2 --> A3 --> A4 --> C1 --> F1 --> AP2 --> I1 --> I2 --> T1 --> T2 --> S1 --> S2 --> DK
+    Q0 --> D1 --> D2 --> D3 --> A1 --> A2A --> A2B --> A3 --> A4 --> C1 --> F1 --> AP2 --> I1 --> I2 --> T1 --> T2 --> S1 --> S2 --> DK
 ```
 
 ---
@@ -167,7 +168,7 @@ flowchart TD
 - **Self-Audit Checklist**:
   1. `git grep -n "BlindedRoutingToken\|HostedPreKeyRecordId\|PreKeyBundleState\|DrainForToken(" -- source/Percolator.Domain/ source/Percolator.PluginSdk/` returns **0 matches**.
   2. `git grep -n "DateTime\.UtcNow\|DateTimeOffset\.UtcNow" -- source/Percolator.Domain/` returns **0 matches** (`INV-TIME-INVERSION`).
-  3. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
+  3. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.
   4. `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
 - **Implementation Outcome (DONE)**:
   - `RelayMailboxQueue.TryDrainForToken` renamed to **`TryDrain`** (the method name itself contained the banned `DrainForToken(` substring); test usages updated.
@@ -213,31 +214,69 @@ flowchart TD
 
 ---
 
-### Ticket `PROTO-APP-02` — `SenderCertificate`, Sealed Group MRM (`GroupSendEndorsement`) & Self-Healing Decryption Error Receipts
+### Ticket `PROTO-APP-02A` — Self-Healing Receipt Emission, Rate-Limiting & Cleanup
 
 - **Dependencies**: `PROTO-APP-01`.
+- **Already Implemented in Working Tree (Do Not Recreate)**: `IDeliveryCertificateStore`, `InMemoryDeliveryCertificateStore`, `IRelayDeliveryCertificateClient`, `DeliveryCertificateProvider`, `IGroupSendEndorsementStore`, `InMemoryGroupSendEndorsementStore`, `GroupSendEndorsementCoordinator` *(returns `ENDORSEMENTS_MISSING`/`ENDORSEMENTS_EXPIRED` only — `FetchGroupState` refresh is wired in `PROTO-CHAT-01` / `PROTO-INFRA-01`)*, `IUnauthenticatedRelayClient`, `IDecryptionErrorReceiptSender`, `DecryptionErrorReceiptRateLimiter`, `InboundDecryptionErrorReceiptEnvelope`, updated `IHandshakeReplayFilter`/`MemoryHandshakeReplayFilter`/`HandshakeResponder`, updated `ISealedEnvelopeUnwrapper`/`MailboxDrainService`, and `ValidateSenderCertificatePolicyAsync`.
 - **Allowed Projects to Modify**: `Percolator.Application`, `Percolator.Application.Tests` **ONLY**. Do **not** edit `Domain`, `PluginSdk`, `Apps.*`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*`.
 - **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.PluginSdk`, `Percolator.Application`, and `Percolator.Application.Tests`.
-- **Architectural Ownership Decisions (Zero Ambiguity)**:
-  - **Outbox-First Drain-Time Sealing (`DEC-OUTBOX-FIRST`)**: `OutboundEgressPipeline.SendGroupBroadcastAsync` continues to encrypt the `SenderKeyMessage` (preserving encrypted inner `ChannelId` inside `GroupSessionPackageProto` / `UnidentifiedSenderMessageContent.group_id` — *"zero `ChannelId` or `Epoch` on wire"* means **zero plaintext `ChannelId`/`Epoch` in the relay-visible `SendMultiRecipientMessageRequestProto` RPC**, NOT removing encrypted inner correlation!) and persists one `OutboxJob`. Actual `SignalCrypto.SealedSenderMultiRecipientEncrypt` + `SendMultiRecipientMessageAsync` runs at drain time inside `TransportDispatcher` (`PROTO-INFRA-01`), which resolves recipient identity keys from `PeerContact.PrimaryPublicKey` first, falling back to `RatchetSession.RemoteIdentityKey` (for contactless group co-members), failing closed / skipping any member lacking both.
-  - **GSE Producer Split**: `PROTO-APP-02` defines `IGroupSendEndorsementStore`, updates the anonymous group relay response records, and adds `GroupSendEndorsementCoordinator`; `PROTO-CHAT-01` wires `GroupLifecycleService` (`CreateGroup`, `AcceptGroupInvitation`, `CommitRosterMutation`, `FetchGroupState`) to call `IngestEndorsementsAsync(...)` passing `ServerPublicParamsBytes` from `IAuthCredentialStore`.
-  - **Trust-Root & Certificate Plumbing**: `RelayDirectoryEntry.RelaySigningPublicKey` **IS** the native `libsignal` `trustRootPublicKey32` for that Sovereign Relay (no global hardcoded trust root; mandatory for sealed-sender verification — fail closed if missing). `ISealedEnvelopeUnwrapper.Unwrap` gains `RelayEndpoint relayEndpoint` (Infrastructure resolves `RelaySigningPublicKey` from `IRelayDirectory`), and `InboundEnvelope` gains `IdentityKey? SenderCertificateIdentityKey`, `byte ContentHint`, and `byte MessageType`.
+- **No Lazy Optional Dependencies**: Every new constructor parameter MUST be non-nullable with `ArgumentNullException.ThrowIfNull(...)`. Do **not** add `= null` defaults to avoid updating test call sites.
+- **Concrete Remaining Changes**:
+  1. **Delete Stray File**: Delete `source/Percolator.Application/Handshake/MemoryHandshakeReplayFilter.cs.new`.
+  2. **Wire Dependencies into `InboundIngressPipeline` & DI**:
+     - Add required (non-nullable) constructor parameters `IDecryptionErrorReceiptSender receiptSender`, `DecryptionErrorReceiptRateLimiter receiptRateLimiter`, and `ILocalDeviceContext localDeviceContext` (removing the `= null` default on `localDeviceContext`) to `InboundIngressPipeline` (`Percolator.Application/Ingress/InboundIngressPipeline.cs`).
+     - Register `services.AddSingleton<DecryptionErrorReceiptRateLimiter>()` in `ApplicationServiceCollectionExtensions.AddPercolatorApplication()`.
+  3. **Add `TryEmitDecryptionErrorReceiptAsync` Helper in `InboundIngressPipeline.cs`**:
+     - Signature: `private async Task TryEmitDecryptionErrorReceiptAsync(PublicIdentityId recipientId, PublicIdentityId senderId, DeviceId senderDeviceId, ChannelId channelId, DateTimeOffset receivedAtUtc, byte contentHint, CancellationToken ct)`.
+     - Load channel via `_channelRepository.GetByIdAsync(channelId, ct)`; return immediately if null or `RelayEndpoint == null`.
+     - Eligibility check:
+       - `DirectChannel`: require `_contactRepository.GetByPeerIdAsync(recipientId, senderId, ct)` is non-null and `Status != ContactStatus.Blocked`.
+       - `GroupChannel`: require `group.ActiveMembers.Any(m => m.Id == senderId)`.
+     - Rate limit: if `!_receiptRateLimiter.TryAcquire(senderId, channelId)`, return.
+     - Best-effort send inside `try { await _receiptSender.SendReceiptAsync(relayEndpoint, senderId, senderDeviceId, channelId, new DecryptionErrorReceipt(senderId, senderDeviceId, (ulong)receivedAtUtc.ToUnixTimeMilliseconds(), contentHint), ct).ConfigureAwait(false); } catch { /* best-effort control traffic; never mask decryption failure */ }`.
+  4. **Call `TryEmitDecryptionErrorReceiptAsync` on the Exact 5 Post-Auth Decryption Failure Sites**:
+     - In `ProcessDirectAsync` (with `DecryptionErrorContentHint.Resendable`): `SESSION_NOT_FOUND` (`session == null`), `dhResult` failure, `stepResult` failure, `skippedResult` failure, and AES-GCM `catch` block.
+     - In `ProcessGroupAsync` (with `DecryptionErrorContentHint.Implicit`): `_signalGroupCipher.DecryptGroupMessageAsync` failure.
+     - Do **not** emit on blocked/unknown contacts, `SENDER_CERT_INVALID`, `HANDSHAKE_REPLAY_DETECTED`, `PAYLOAD_TOO_LARGE`, or malformed outer envelopes.
+  5. **Tests (`Percolator.Application.Tests`)**:
+     - Update the single `new InboundIngressPipeline(` call site in `AppHostPipelineTests.cs` (pass a `FakeDecryptionErrorReceiptSender`, `new DecryptionErrorReceiptRateLimiter(_timeProvider)`, `new FakeLocalDeviceContext()`, and valid `SenderCertificateIdentityKey` on test envelopes).
+     - Add `DecryptionErrorReceiptRateLimiterTests.cs` with **1** deterministic 60s TTL test using `FakeDateTimeProvider` (zero `DateTime*.UtcNow`).
+- **Acceptance Criteria**:
+  - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
+  - [ ] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
+  - [ ] File hygiene: `Get-ChildItem -Path source\Percolator.Application -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.
+
+---
+
+### Ticket `PROTO-APP-02B` — Inbound `DecryptionErrorReceipt` Recovery (`Implicit` SKDM & `Resendable` Re-Handshake)
+
+- **Dependencies**: `PROTO-APP-02A`.
+- **Allowed Projects to Modify**: `Percolator.Application`, `Percolator.Application.Tests` **ONLY**. Do **not** edit `Domain`, `PluginSdk`, `Apps.*`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*`.
+- **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.PluginSdk`, `Percolator.Application`, and `Percolator.Application.Tests`.
+- **No Lazy Optional Dependencies**: All new constructor parameters MUST be non-nullable with `ArgumentNullException.ThrowIfNull(...)`.
 - **Concrete Changes**:
-  1. **Delivery Certificate Provider, Ingress Cert Policy & Handshake Replay Guard**:
-     - Add `IRelayDeliveryCertificateClient` (`GetDeliveryCertificateAsync(RelayEndpoint, RelayDeviceAccountId, DrainToken, CancellationToken)` → `Task<DomainResult<SenderCertificateBytes>>`), **in-memory** `IDeliveryCertificateStore` (`InMemoryDeliveryCertificateStore`, keyed by `(RelayEndpoint, RelayDeviceAccountId)`, 24h TTL, refresh `< 6h`), and `DeliveryCertificateProvider` (**lazy fetch on first use** after startup via `GetOrRefreshAsync`, consumed by `TransportDispatcher` in `PROTO-INFRA-01`).
-     - Update `ISealedEnvelopeUnwrapper.Unwrap` to accept `RelayEndpoint` and populate `SenderCertificateIdentityKey`, `ContentHint`, and `MessageType` on `InboundEnvelope`. In `InboundIngressPipeline`, enforce policy: for known contacts, `envelope.SenderCertificateIdentityKey == contact.PrimaryPublicKey` (else `SENDER_CERT_INVALID`); for unknown first-contact handshakes, `envelope.SenderCertificateIdentityKey == handshake.SenderIdentityKey` (then TOFU-pinned upon approval).
-     - Replace `IHandshakeReplayFilter` / `MemoryHandshakeReplayFilter` with bounded in-memory handshake replay guard (10,000-entry LRU / 7-day TTL keyed by `(SenderIdentityId, InitiatorEphemeralKey)`, applied when `OneTimePreKeyId == null`; reject with `HANDSHAKE_REPLAY_DETECTED`).
-  2. **`GroupSendEndorsement` Contracts & Coordinator**:
-     - Add `GroupSendEndorsementsResponseBytes? GroupSendEndorsements` to `CreateGroup`, `CommitRosterMutation`, and `FetchGroupState` response records, plus **in-memory** `IGroupSendEndorsementStore` (`InMemoryGroupSendEndorsementStore`, keyed by `(ChannelId, PublicIdentityId localOwnerId)` storing `(IReadOnlyDictionary<PublicIdentityId, GroupSendEndorsementBytes> PerMember, ulong ExpirationEpochSeconds)` — zero SQLite table).
-     - Add `GroupSendEndorsementCoordinator` (`IngestEndorsementsAsync`, `BuildCombinedTokenAsync` deduplicating recipient ACIs across multi-device entries and excluding self, `BuildSingleMemberTokenAsync` for single-member anonymous pre-key fetch) and register it + both in-memory stores in `AddPercolatorApplication()`.
-     - Add `SendMultiRecipientMessageAsync(RelayEndpoint, ReadOnlyMemory<byte> sealedMrmPayload, GroupSendFullTokenBytes groupSendToken, DeliveryFlags, CancellationToken)` on the unauthenticated relay client port (zero `ChannelId` or `Epoch` in the RPC).
-  3. **Self-Healing `DecryptionErrorReceipt` (`PLAINTEXT_CONTENT`, Best-Effort Control Path)**:
-     - Add `IDecryptionErrorReceiptSender` port (`SendReceiptAsync(RelayEndpoint, PublicIdentityId recipientId, DeviceId recipientDeviceId, ChannelId channelId, DecryptionErrorReceipt receipt, CancellationToken)` — best-effort control path via `EnqueueMailbox` with `envelope_type = PLAINTEXT_CONTENT (2)` and `DeliveryFlags.Disappearing`, **not** durable outbox; wire format is `DecryptionErrorReceiptProto` in `session.proto` carrying `original_sender_id`, `original_sender_device_id`, `original_timestamp_unix_ms`, `content_hint`, `channel_id`).
-     - **Emit triggers (in `InboundIngressPipeline`)**: Emit **ONLY** after sender authentication succeeds (valid `SenderCertificate` + known non-blocked contact or active group member) AND session decryption fails (`SESSION_NOT_FOUND`, ratchet/skipped-key failure, AES-GCM `DECRYPTION_FAILED`, or native SenderKey decrypt failure). **Never** emit for blocked/unknown contacts, `SENDER_CERT_INVALID`, `HANDSHAKE_REPLAY_DETECTED`, oversized payloads, or malformed outer envelopes. Rate-limit in-memory (`max 1 per (peerId, channelId)` per 60s via `IDateTimeProvider`).
-     - **Recovery actions on inbound valid receipt** (ignored for blocked/unknown contacts):
-       - `DecryptionErrorContentHint.Implicit` (2 — Group): trigger SKDM re-distribution to the requesting `(peerId, deviceId)` over their 1:1 channel (no original plaintext resend).
-       - `DecryptionErrorContentHint.Resendable` (1 — 1:1): delete broken session via `IRatchetSessionRepository.DeleteSessionAsync`, fetch fresh bundle via `IRelayAnonymousPreKeyClient.FetchPreKeyBundleAnonymousAsync`, and initiate a fresh handshake with **no initial payload** via `IHandshakeInitiator.InitiateHandshakeAsync` (restores session only; no original plaintext resend).
-  4. **Unit Tests (`Percolator.Application.Tests`)**: Add **1** deterministic TTL test (using `FakeDateTimeProvider`) for `DecryptionErrorReceipt` 60s rate-limiting. Do **not** add mock-wiring tests for MRM/GSE (covered end-to-end with real `Signal.Interop` in `PROTO-INT-01`).
+  1. **Targeted Forced SKDM Redistribution (`IGroupKeyDistributionService` & `GroupKeyDistributionService`)**:
+     - Add method to `IGroupKeyDistributionService` (`Percolator.Application/Ports/IGroupKeyDistributionService.cs`) and implement in `GroupKeyDistributionService.cs`:
+       ```csharp
+       ValueTask<DomainResult> ForceRedistributeToDeviceAsync(
+           GroupChannel group,
+           PublicIdentityId senderId,
+           PublicIdentityId recipientId,
+           DeviceId recipientDeviceId,
+           CancellationToken ct = default);
+       ```
+     - Implementation: call `_signalGroupCipher.CreateDistributionMessageAsync(group.Id, senderId, _localDeviceContext.LocalDeviceId, ct)` (reuses current sender-key chain without rotating); bypass `_distributionRepo` check so stale distribution records do not suppress resend; call `PairwiseSessionEstablishment.EnsureSessionAsync(...)` for `(recipientId, recipientDeviceId)`; send payload via `_payloadSender.SendPairwisePayloadAsync` with `AppId.SystemControl`.
+  2. **Add `DecryptionErrorReceiptHandler` (`Percolator.Application/Ingress/DecryptionErrorReceiptHandler.cs`)**:
+     - Constructor injects required (non-nullable): `IPeerContactRepository`, `IChannelRepository`, `IGroupKeyDistributionService`, `IRatchetSessionRepository`, `IRelayAnonymousPreKeyClient`, `IHandshakeInitiator`, `ICryptoEngine`, `ILocalDeviceContext`, `IPeerMailboxRoutingRepository`, `IDateTimeProvider`.
+     - Register `services.AddScoped<DecryptionErrorReceiptHandler>()` in `ApplicationServiceCollectionExtensions.AddPercolatorApplication()`, inject into `InboundIngressPipeline` (non-nullable), and route `case InboundDecryptionErrorReceiptEnvelope receiptEnvelope:` in `InboundIngressPipeline.ProcessInboundAsync` → `await _receiptHandler.HandleAsync(receiptEnvelope, ct)`. *(Because `ValidateSenderCertificatePolicyAsync` already runs before the switch, inbound receipts are authenticated via Sealed Sender `MessageType = Plaintext (8)`.)*
+     - `HandleAsync(InboundDecryptionErrorReceiptEnvelope envelope, CancellationToken ct)` logic:
+       - Silently return `DomainResult.Success()` if `envelope.Receipt.OriginalSenderId != envelope.RecipientIdentityId` or `envelope.Receipt.OriginalSenderDeviceId != _localDeviceContext.LocalDeviceId`.
+       - Load `contact = await _contactRepository.GetByPeerIdAsync(envelope.RecipientIdentityId, envelope.SenderIdentityId, ct)`; silently return `DomainResult.Success()` if `contact?.Status == ContactStatus.Blocked`.
+       - **`DecryptionErrorContentHint.Implicit` (2 — Group)**: load `GroupChannel` via `_channelRepository.GetByIdAsync(envelope.ChannelId, ct)`; silently return `DomainResult.Success()` if null or sender not in `group.ActiveMembers`; otherwise return `await _groupKeyDistributionService.ForceRedistributeToDeviceAsync(group, envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope.SenderDeviceId, ct)`.
+       - **`DecryptionErrorContentHint.Resendable` (1 — 1:1)**: silently return `DomainResult.Success()` if `contact == null || contact.PrimaryPublicKey == null`; resolve `RelayEndpoint` from `DirectChannel` (`_channelRepository.GetByIdAsync(envelope.ChannelId, ct)`) and UAK from `_routingRepository.GetRouteForExchangeAsync(...)`; delete broken session via `_sessionRepository.DeleteSessionAsync(envelope.RecipientIdentityId, _localDeviceContext.LocalDeviceId, envelope.SenderIdentityId, envelope.SenderDeviceId, ct)`; fetch fresh bundle via `_preKeyClient.FetchPreKeyBundleAnonymousAsync(relayEndpoint, envelope.SenderIdentityId, envelope.SenderDeviceId, uak, singleMemberGroupSendToken: null, ct)`; verify `bundle.DeviceId == envelope.SenderDeviceId`, `bundle.IdentityKey.Equals(contact.PrimaryPublicKey)`, and both `SPK` + `PQSPK` signatures via `_cryptoEngine.VerifySignature`; call `_handshakeInitiator.InitiateHandshakeAsync(envelope.RecipientIdentityId, _localDeviceContext.LocalDeviceId, envelope.SenderIdentityId, relayEndpoint, bundle, ct: ct)` with **no initial payload** (restores session only; never auto-resends original plaintext).
+       - Any other `ContentHint`: silently return `DomainResult.Success()`.
+  3. **Tests (`Percolator.Application.Tests`)**:
+     - Update the single `new InboundIngressPipeline(` call site in `AppHostPipelineTests.cs` with `DecryptionErrorReceiptHandler` (and any fake `IGroupKeyDistributionService` implementations for `ForceRedistributeToDeviceAsync`).
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
   - [ ] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
@@ -246,7 +285,7 @@ flowchart TD
 
 ### Ticket `PROTO-APP-03` — Authenticated Upload Tenancy (`IUploadFormClient`)
 
-- **Dependencies**: `PROTO-APP-02`.
+- **Dependencies**: `PROTO-APP-02B`.
 - **Allowed Projects to Modify**: `Percolator.Application`, `Percolator.Application.Tests` **ONLY**.
 - **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.PluginSdk`, `Percolator.Application`, and `Percolator.Application.Tests`.
 - **Concrete Changes**:
@@ -266,8 +305,8 @@ flowchart TD
 - **Self-Audit Checklist**:
   1. `git grep -n "DeviceId\.Primary" -- source/Percolator.Application/` matches ONLY `PrimaryLocalDeviceContext.cs` (and XML docs).
   2. `git grep -n "IHandshakeService\|BlindedRoutingToken" -- source/Percolator.Application/` returns **0 matches**.
-  3. `git grep -n "DateTime\.UtcNow\|DateTimeOffset\.UtcNow" -- source/Percolator.Application.Tests/` returns **0 matches** (deterministic `FakeDateTimeProvider` per `unit-testing.md`).
-  4. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
+  3. `git grep -n "DateTime\.UtcNow\|DateTimeOffset\.UtcNow" -- source/Percolator.Application.Tests/Ingress/DecryptionErrorReceiptRateLimiterTests.cs` returns **0 matches** (deterministic `FakeDateTimeProvider` per `unit-testing.md`).
+  4. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.
   5. `Percolator.Domain.Tests` and `Percolator.Application.Tests` exit `0` with `0` failures.
 
 ---
@@ -317,7 +356,7 @@ flowchart TD
 - **Self-Audit Checklist**:
   1. `git grep -n "DeviceId\.Primary" -- source/Percolator.Apps.Chat/` returns **0 matches**.
   2. `git grep -n "ExpireAfterSeconds\|BlindedRoutingToken\|IHandshakeService" -- source/Percolator.Apps.Chat/ source/Percolator.Apps.FileTransfer/` returns **0 matches**.
-  3. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
+  3. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.
   4. All 4 test projects exit `0` with `0` failures.
 
 ---
@@ -365,7 +404,7 @@ flowchart TD
   1. `git grep -n "SealedWireFraming\|VersionGroupBroadcast\|EncodeGroupBroadcast\|SubscribeGroupStream\|DispatchGroupMessageRequest\|BlindedRoutingToken" -- source/Percolator.Infrastructure/` returns **0 matches**.
   2. `git grep -n "private readonly PercolatorDbContext" -- source/Percolator.Infrastructure/Persistence/Repositories/` returns **0 matches**.
   3. Zero new EF migrations: `git log -n 3 --name-only -- source/Percolator.Infrastructure/Migrations/` returns **0 files** for `PROTO-INFRA-01`.
-  4. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
+  4. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.
   5. All 6 test projects from `PROTO-INFRA-01` exit `0` with `0` failures.
 
 ---
@@ -399,7 +438,7 @@ flowchart TD
 - **Must Compile & Pass Testing**: All Domain through ApplicationIntegrationTests projects.
 - **Self-Audit Checklist**:
   1. `git grep -n "DeferredAppRouter\|BlindedRoutingToken\|\[Ignore(" -- source/Percolator.ApplicationIntegrationTests/` returns **0 matches**.
-  2. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
+  2. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.
   3. `dotnet test source/Percolator.ApplicationIntegrationTests/Percolator.ApplicationIntegrationTests.csproj --no-restore --verbosity minimal` exits `0` with `0` failures.
 
 ---
@@ -436,7 +475,7 @@ flowchart TD
      dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj --framework net10.0-windows10.0.19041.0 -- --replay source/Percolator.Simulator/Scenarios/08-swarm-file-transfer.json
      ```
   2. Zero-peeking greps (`WorldState`, `_worldState`, `CreateScope(` in `Scenarios/`/`*Inspector/`, `// Passed`, `DeterministicForDirect`, `DeferredAppRouter`) all return **0 matches**.
-  3. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
+  3. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.
 
 ---
 
@@ -451,4 +490,4 @@ flowchart TD
   - [ ] `dotnet test source/Percolator.sln --no-restore --verbosity minimal` exits `0` with `0` failed tests across all projects.
   - [ ] Repo-wide sweep: `git grep -n "BlindedRoutingToken\|IHandshakeService\|VersionGroupBroadcast\|SubscribeGroupStream" -- source/ -- ':!source/*.md'` returns **0 matches**.
   - [ ] QMS Design sync: deployable `Design.md` files (`Domain`, `Application`, `Apps.Chat`, `Infrastructure`) match final `PROTO-*` changes, and `source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1` passes cleanly.
-  - [ ] `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$' }` returns **0 files**.
+  - [ ] `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.

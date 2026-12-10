@@ -150,6 +150,84 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         return DomainResult.Success();
     }
 
+    public async ValueTask<DomainResult> RedistributeSenderKeyAsync(
+        ChannelId channelId,
+        PublicIdentityId senderId,
+        PublicIdentityId requestingPeerId,
+        DeviceId requestingDeviceId,
+        CancellationToken ct = default)
+    {
+        var group = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+        if (group == null)
+        {
+            return DomainResult.Failure(new DomainError(
+                "GROUP_NOT_FOUND", "Cannot redistribute a sender key for an unknown group channel."));
+        }
+
+        var activeIds = group.ActiveMembers.Select(m => m.Id).ToHashSet();
+        if (!activeIds.Contains(senderId) || !activeIds.Contains(requestingPeerId))
+        {
+            return DomainResult.Failure(new DomainError(
+                "UNAUTHORIZED_GROUP", "Sender-key redistribution requires sender and requester to be active group members."));
+        }
+
+        if (group.RelayEndpoint == null)
+        {
+            return DomainResult.Failure(new DomainError(
+                "MISSING_RELAY_ENDPOINT", "Group channel has no associated RelayEndpoint."));
+        }
+
+        var localDeviceId = _localDeviceContext.LocalDeviceId;
+        var createResult = await _signalGroupCipher.CreateDistributionMessageAsync(
+            channelId, senderId, localDeviceId, ct).ConfigureAwait(false);
+        if (createResult.IsFailure)
+        {
+            return DomainResult.Failure(createResult.Error);
+        }
+
+        var distribution = createResult.Value!;
+        var sessionEnsure = await PairwiseSessionEstablishment.EnsureSessionAsync(
+            senderId,
+            localDeviceId,
+            requestingPeerId,
+            requestingDeviceId,
+            group.RelayEndpoint,
+            _ratchetSessionRepo,
+            _preKeyBundleProvider,
+            _handshakeInitiator,
+            ct).ConfigureAwait(false);
+        if (sessionEnsure.IsFailure)
+        {
+            return sessionEnsure;
+        }
+
+        var outboundContext = new OutboundPayloadContext(
+            channelId,
+            senderId,
+            requestingPeerId,
+            requestingDeviceId,
+            AppId.SystemControl,
+            distribution.Message.Span.ToArray(),
+            DeliveryRoute.RelayedOneToOne);
+
+        var sendResult = await _payloadSender.SendPairwisePayloadAsync(outboundContext, ct).ConfigureAwait(false);
+        if (!sendResult.IsSuccess)
+        {
+            return sendResult;
+        }
+
+        await _distributionRepo.MarkDistributedAsync(
+            new SenderKeyDistributionRecord(
+                channelId,
+                requestingPeerId,
+                requestingDeviceId,
+                distribution.ChainId,
+                _timeProvider.UtcNow),
+            ct).ConfigureAwait(false);
+
+        return DomainResult.Success();
+    }
+
     public async ValueTask<DomainResult> ProcessInboundDistributionAsync(
         InboundPayloadContext context,
         CancellationToken ct = default)

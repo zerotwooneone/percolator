@@ -1,6 +1,7 @@
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -31,6 +32,18 @@ public interface IGroupKeyDistributionService
     ValueTask<DomainResult> InvalidateSenderKeyAsync(
         ChannelId channelId,
         PublicIdentityId senderId,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Forces redistribution of the sender's current sender-key chain to one requesting
+    /// member device after a decryption-error receipt, bypassing any stale distribution
+    /// record for that device. Both identities must be active group members.
+    /// </summary>
+    ValueTask<DomainResult> RedistributeSenderKeyAsync(
+        ChannelId channelId,
+        PublicIdentityId senderId,
+        PublicIdentityId requestingPeerId,
+        DeviceId requestingDeviceId,
         CancellationToken ct = default);
 
     /// <summary>

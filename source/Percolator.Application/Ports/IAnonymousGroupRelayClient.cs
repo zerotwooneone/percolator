@@ -26,14 +26,20 @@ public sealed record ApplyGroupChangeRelayRequest(
     IReadOnlyList<UuidCiphertextBytes> ActiveUuidCiphertexts,
     IReadOnlyList<UuidCiphertextBytes> PendingUuidCiphertexts);
 
+public sealed record CreateGroupRelayResult(
+    EpochNumber Revision,
+    GroupSendEndorsementsResponseBytes? GroupSendEndorsements);
+
 public sealed record GroupChangeRelayResult(
     EpochNumber NewRevision,
-    SignedGroupChangeBytes SignedGroupChange);
+    SignedGroupChangeBytes SignedGroupChange,
+    GroupSendEndorsementsResponseBytes? GroupSendEndorsements);
 
 public sealed record GroupStateRelaySnapshot(
     EpochNumber Revision,
     ZkGroupPublicParams PublicParams,
-    EncryptedEntriesBlob EncryptedStateBlob);
+    EncryptedEntriesBlob EncryptedStateBlob,
+    GroupSendEndorsementsResponseBytes? GroupSendEndorsements);
 
 /// <summary>
 /// Driven port for the anonymous group relay operations used by clients.
@@ -42,7 +48,7 @@ public sealed record GroupStateRelaySnapshot(
 /// </summary>
 public interface IAnonymousGroupRelayClient
 {
-    Task<DomainResult<EpochNumber>> CreateGroupAsync(CreateGroupRelayRequest request, CancellationToken ct);
+    Task<DomainResult<CreateGroupRelayResult>> CreateGroupAsync(CreateGroupRelayRequest request, CancellationToken ct);
 
     /// <summary>
     /// Applies a signed group mutation against the relay ledger at the expected revision.
