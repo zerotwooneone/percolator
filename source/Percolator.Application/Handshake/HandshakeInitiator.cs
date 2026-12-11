@@ -35,6 +35,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
     private readonly IEventPublisher _eventPublisher;
     private readonly ISessionWirePacker _wirePacker;
     private readonly IRoutingCoordinator _routingCoordinator;
+    private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
 
     public HandshakeInitiator(
         ILocalIdentityKeyStore identityKeyStore,
@@ -44,7 +45,8 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         IDateTimeProvider timeProvider,
         IEventPublisher eventPublisher,
         ISessionWirePacker wirePacker,
-        IRoutingCoordinator routingCoordinator)
+        IRoutingCoordinator routingCoordinator,
+        IPeerDeviceRegistrationStore deviceRegistrationStore)
     {
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _sessionRepo = sessionRepo ?? throw new ArgumentNullException(nameof(sessionRepo));
@@ -54,6 +56,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _wirePacker = wirePacker ?? throw new ArgumentNullException(nameof(wirePacker));
         _routingCoordinator = routingCoordinator ?? throw new ArgumentNullException(nameof(routingCoordinator));
+        _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
     }
 
     public async ValueTask<DomainResult<DirectRatchetSession>> InitiateHandshakeAsync(
@@ -75,6 +78,11 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         {
             return DomainResult<DirectRatchetSession>.Failure(
                 new DomainError("MISSING_RELAY_ENDPOINT", "RelayEndpoint cannot be null."));
+        }
+        if (!remoteBundle.DeviceId.IsValid)
+        {
+            return DomainResult<DirectRatchetSession>.Failure(
+                new DomainError("INVALID_REMOTE_DEVICE_ID", "Remote pre-key bundle must identify a concrete non-zero device."));
         }
 
         using var identityPrivateKey = await _identityKeyStore.GetIdentityPrivateKeyAsync(ownerId, ct);
@@ -149,6 +157,11 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         }
 
         await _sessionRepo.SaveSessionAsync(session, ct);
+        await _deviceRegistrationStore.UpsertAsync(
+            remotePeerId,
+            remoteBundle.DeviceId,
+            remoteBundle.RegistrationId,
+            ct).ConfigureAwait(false);
 
         // Assemble handshake outbox package
         uint signedPreKeyId = remoteBundle.SignedPreKeyId.Value;

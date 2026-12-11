@@ -91,7 +91,8 @@ public sealed class AppHostPipelineTests
             new FakeHandshakeService(),
             _timeProvider,
             new PrimaryLocalDeviceContext(),
-            new InMemoryPeerContactRepository());
+            new InMemoryPeerContactRepository(),
+            new InMemoryPeerDeviceRegistrationStore());
 
         _pipeline = new InboundIngressPipeline(
             _filterService,

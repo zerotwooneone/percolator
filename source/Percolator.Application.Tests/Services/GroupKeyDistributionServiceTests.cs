@@ -26,7 +26,10 @@ public sealed class GroupKeyDistributionServiceTests
     private FakeHandshakeService _handshakeService = null!;
     private TestDateTimeProvider _timeProvider = null!;
     private InMemoryPeerContactRepository _contactRepo = null!;
+    private InMemoryPeerDeviceRegistrationStore _deviceRegistrationStore = null!;
     private GroupKeyDistributionService _service = null!;
+
+    private static readonly DeviceId BootstrapDeviceId = new(7);
 
     private ChannelId _channelId;
     private PublicIdentityId _senderId;
@@ -44,9 +47,12 @@ public sealed class GroupKeyDistributionServiceTests
         _payloadSender = new FakePayloadSender();
         _cryptoEngine = new ApplicationTestCryptoEngine();
         _preKeyBundleProvider = new FakePreKeyBundleProvider();
+        _preKeyBundleProvider.BundleToReturn = CreateBundle(BootstrapDeviceId);
+        _preKeyBundleProvider.MirrorRequestedDeviceId = true;
         _handshakeService = new FakeHandshakeService();
         _timeProvider = new TestDateTimeProvider();
         _contactRepo = new InMemoryPeerContactRepository();
+        _deviceRegistrationStore = new InMemoryPeerDeviceRegistrationStore();
 
         _service = new GroupKeyDistributionService(
             _groupCipher,
@@ -58,13 +64,33 @@ public sealed class GroupKeyDistributionServiceTests
             _handshakeService,
             _timeProvider,
             new PrimaryLocalDeviceContext(),
-            _contactRepo);
+            _contactRepo,
+            _deviceRegistrationStore);
 
         _channelId = ChannelId.New();
         _senderId = PublicIdentityId.New();
         _member1 = PublicIdentityId.New();
         _member2 = PublicIdentityId.New();
         _invitedMember = PublicIdentityId.New();
+    }
+
+    private static PreKeyBundle CreateBundle(DeviceId deviceId)
+    {
+        var keyBytes = new byte[32];
+        keyBytes[0] = (byte)deviceId.Value;
+        var proofBytes = new byte[64];
+        proofBytes[0] = (byte)deviceId.Value;
+
+        return new PreKeyBundle(
+            deviceId,
+            RegistrationId.GenerateRandom(),
+            IdentityKey.FromSpan(keyBytes),
+            DhPublicKey.FromSpan(keyBytes),
+            DeviceLinkProof.FromSpan(proofBytes),
+            SignedPreKeyId.First,
+            PqPreKeyId.First,
+            PqTestKeys.DummyPublicKey(),
+            PqTestKeys.DummySignature());
     }
 
     private GroupChannel BuildActiveGroup()
@@ -125,7 +151,9 @@ public sealed class GroupKeyDistributionServiceTests
         _distributionRepo.AllRecords.Should().HaveCount(2);
         _distributionRepo.AllRecords.Select(r => r.ChainId.Value).Should().OnlyContain(id => id == 1);
         _preKeyBundleProvider.FetchCount.Should().Be(2);
+        _preKeyBundleProvider.RequestedDeviceIds.Should().OnlyContain(device => device == null);
         _handshakeService.InitiateCount.Should().Be(2);
+        _payloadSender.SentPayloads.Select(p => p.RecipientDeviceId).Should().OnlyContain(device => device == BootstrapDeviceId);
     }
 
     [Test]
@@ -163,17 +191,10 @@ public sealed class GroupKeyDistributionServiceTests
         _payloadSender.SentPayloads.Should().HaveCount(2);
 
         var secondaryDevice = new DeviceId(2);
-        var contact = PeerContact.Rehydrate(
-            _senderId,
+        await _deviceRegistrationStore.UpsertAsync(
             _member1,
-            ContactNickname.Create("Member1", _member1),
-            PeerTrustLevel.Tofu,
-            ContactState.Active,
-            _timeProvider.UtcNow,
-            lastSeenAtUtc: null,
-            primaryPublicKey: null,
-            registeredDevices: new[] { DeviceId.Primary, secondaryDevice });
-        await _contactRepo.SaveAsync(contact);
+            secondaryDevice,
+            RegistrationId.GenerateRandom());
 
         var result = await _service.EnsureSenderKeyDistributedAsync(group, _senderId);
 
@@ -202,6 +223,11 @@ public sealed class GroupKeyDistributionServiceTests
     public async Task EnsureSenderKeyDistributedAsync_ExistingPairwiseSession_DoesNotReHandshake()
     {
         var group = BuildActiveGroup();
+
+        await _deviceRegistrationStore.UpsertAsync(
+            _member1,
+            DeviceId.Primary,
+            RegistrationId.GenerateRandom());
 
         using var chainKey = ChainKey.FromSpan(new byte[32]);
         var existingSession = new DirectRatchetSession(

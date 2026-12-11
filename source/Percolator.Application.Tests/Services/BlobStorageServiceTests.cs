@@ -91,7 +91,7 @@ public sealed class BlobStorageServiceTests
 
         var relayUri = new Uri("percolator://relay.example.com");
         _relayResolver.SetRelay(channelId, relayUri);
-        await SeedRelayRegistrationAsync(relayUri, ownerId);
+        var tenancyBinding = await SeedRelayRegistrationAsync(relayUri, ownerId);
 
         var request = new BlobUploadRequest(
             new MemoryStream([1, 2, 3]),
@@ -113,6 +113,7 @@ public sealed class BlobStorageServiceTests
         _uploadFormClient.LastAccountId.OwnerIdentityId.Should().Be(ownerId);
         _uploadFormClient.LastAccountId.DeviceId.Should().Be(_localDeviceContext.LocalDeviceId);
         _uploadFormClient.LastMaxBytes.Should().Be(3);
+        _uploadFormClient.LastDrainToken.Should().BeSameAs(tenancyBinding.DrainToken);
         _relayBlobClient.LastUploadFormToken.Should().BeSameAs(_uploadFormClient.TokenToReturn);
     }
 
@@ -149,6 +150,38 @@ public sealed class BlobStorageServiceTests
         _uploadFormClient.CallCount.Should().Be(1);
         _uploadFormClient.LastAccountId.OwnerIdentityId.Should().Be(creatorId);
         _uploadFormClient.LastMaxBytes.Should().Be(4);
+    }
+
+    [Test]
+    public async Task UploadBlobAsync_WhenUploadFormRequestFails_DoesNotUpload()
+    {
+        // Arrange
+        var channelId = ChannelId.New();
+        var ownerId = PublicIdentityId.New();
+        var peerId = PublicIdentityId.New();
+        var directChannel = DirectChannel.Create(channelId, ownerId, peerId, _timeProvider).Value!;
+        await _channelRepo.SaveDirectAsync(directChannel);
+
+        var relayUri = new Uri("percolator://relay.example.com");
+        _relayResolver.SetRelay(channelId, relayUri);
+        await SeedRelayRegistrationAsync(relayUri, ownerId);
+        _uploadFormClient.ResultOverride = DomainResult<UploadFormToken>.Failure(
+            new DomainError("UPLOAD_FORM_UNAVAILABLE", "Relay rejected the upload form request."));
+
+        var request = new BlobUploadRequest(
+            new MemoryStream([1, 2, 3]),
+            "image/png",
+            3,
+            channelId);
+
+        // Act
+        var result = await _service.UploadBlobAsync(request);
+
+        // Assert
+        result.IsSuccess.Should().BeFalse();
+        result.Error!.Code.Should().Be("UPLOAD_FORM_UNAVAILABLE");
+        _uploadFormClient.CallCount.Should().Be(1);
+        _relayBlobClient.UploadedBlobs.Should().BeEmpty();
     }
 
     [Test]
@@ -213,7 +246,7 @@ public sealed class BlobStorageServiceTests
         _relayBlobClient.DownloadCallCount.Should().Be(0);
     }
 
-    private async Task SeedRelayRegistrationAsync(Uri relayUri, PublicIdentityId ownerId)
+    private async Task<RelayMailboxBinding> SeedRelayRegistrationAsync(Uri relayUri, PublicIdentityId ownerId)
     {
         var endpoint = RelayEndpoint.FromUri(relayUri);
         var registration = RelayRegistration.Create(
@@ -224,6 +257,7 @@ public sealed class BlobStorageServiceTests
         var linkResult = registration.LinkIdentity(ownerId, _localDeviceContext.LocalDeviceId, _timeProvider);
         linkResult.IsSuccess.Should().BeTrue();
         await _relayRegistrationRepository.SaveAsync(registration);
+        return linkResult.Value!;
     }
 
     private sealed class FakeChannelRepository : IChannelRepository

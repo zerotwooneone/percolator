@@ -10,7 +10,8 @@ namespace Percolator.Application.Ports;
 /// <summary>
 /// Outbound (initiator) side of the pairwise X3DH handshake. Split from the responder so the
 /// initiator carries zero <c>IAppRouter</c> dependency — breaking the handshake ↔ app-handler
-/// DI cycle.
+/// DI cycle. Successful initiation also records the consumed bundle's remote device registration
+/// so subsequent multi-device fan-out uses the relay-observed device set.
 /// </summary>
 public interface IHandshakeInitiator
 {

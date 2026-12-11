@@ -241,6 +241,7 @@ public sealed class OutboundConnectionWorkflowTests
         result.Value!.Status.Should().Be(OutboundConnectionStatus.Connected);
         result.Value.PeerId.Should().Be(_peerId);
         result.Value.Invitation.Should().Be(_validPayload);
+        result.Value.RemoteDeviceId.Should().Be(_dummyBundle.DeviceId);
 
         var expectedChannelId = ChannelId.DeterministicForDirect(_ownerId, _peerId, _relayEndpoint);
         var channel = await _channelRepo.GetDirectByIdAsync(expectedChannelId);

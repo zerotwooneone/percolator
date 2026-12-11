@@ -300,6 +300,45 @@ public sealed class PeerConnectionServiceTests
     }
 
     [Test]
+    public async Task ConnectToPeerAsync_NullBundle_ReturnsFailure()
+    {
+        var targetPeerId = PublicIdentityId.New();
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
+        _bundleProvider.BundleToReturn = null;
+
+        var result = await _service.ConnectToPeerAsync(targetPeerId, relayEndpoint: relayEndpoint);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("NULL_PREKEY_BUNDLE");
+    }
+
+    [Test]
+    public async Task ConnectToPeerAsync_ZeroBundleDevice_ReturnsFailure()
+    {
+        var targetPeerId = PublicIdentityId.New();
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
+        _bundleProvider.BundleToReturn = _dummyBundle with { DeviceId = default };
+
+        var result = await _service.ConnectToPeerAsync(targetPeerId, relayEndpoint: relayEndpoint);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("INVALID_REMOTE_DEVICE_ID");
+    }
+
+    [Test]
+    public async Task ConnectToPeerAsync_RequestedDeviceMismatch_ReturnsFailure()
+    {
+        var targetPeerId = PublicIdentityId.New();
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
+        _bundleProvider.BundleToReturn = _dummyBundle with { DeviceId = new DeviceId(2) };
+
+        var result = await _service.ConnectToPeerAsync(targetPeerId, new DeviceId(3), relayEndpoint);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("PREKEY_DEVICE_MISMATCH");
+    }
+
+    [Test]
     public async Task ConnectToPeerAsync_HandshakeFails_ReturnsFailure()
     {
         var targetPeerId = PublicIdentityId.New();
@@ -387,8 +426,9 @@ public sealed class PeerConnectionServiceTests
         var invitation = PeerInvitation.Create(targetPeerId, identityKey, relayEndpoint).Value;
 
         var payload = PeerInvitationPayload.FromDomain(invitation);
+        var remoteDeviceId = new DeviceId(3);
         _outboundWorkflow.Result = DomainResult<OutboundConnectionResult>.Success(
-            new OutboundConnectionResult(OutboundConnectionStatus.Connected, targetPeerId, payload));
+            new OutboundConnectionResult(OutboundConnectionStatus.Connected, targetPeerId, payload, RemoteDeviceId: remoteDeviceId));
 
         var result = await _service.ConnectWithInvitationAsync(_localId, invitation);
 
@@ -397,9 +437,26 @@ public sealed class PeerConnectionServiceTests
 
         var expectedId = ChannelId.DeterministicForDirect(_localId, targetPeerId, relayEndpoint);
         result.Value!.ChannelId.Should().Be(expectedId);
-        result.Value.RemoteDeviceId.Should().Be(DeviceId.Primary);
+        result.Value.RemoteDeviceId.Should().Be(remoteDeviceId);
 
         _outboundWorkflow.LastOwnerId.Should().Be(_localId);
         _outboundWorkflow.LastPayload.Should().Be(payload);
+    }
+
+    [Test]
+    public async Task ConnectWithInvitationAsync_PendingOffline_ReturnsExplicitPendingFailure()
+    {
+        var targetPeerId = PublicIdentityId.New();
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
+        var identityKey = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
+        var invitation = PeerInvitation.Create(targetPeerId, identityKey, relayEndpoint).Value;
+        var payload = PeerInvitationPayload.FromDomain(invitation);
+        _outboundWorkflow.Result = DomainResult<OutboundConnectionResult>.Success(
+            new OutboundConnectionResult(OutboundConnectionStatus.PendingOffline, targetPeerId, payload));
+
+        var result = await _service.ConnectWithInvitationAsync(_localId, invitation);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("PEER_CONNECTION_PENDING");
     }
 }

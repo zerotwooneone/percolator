@@ -244,7 +244,8 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
         return DomainResult<OutboundConnectionResult>.Success(new OutboundConnectionResult(
             OutboundConnectionStatus.Connected,
             invitation.InviterIdentityId,
-            payload));
+            payload,
+            RemoteDeviceId: fetchedBundle.DeviceId));
     }
 
     private static bool IsTransientNetworkError(DomainError error)

@@ -78,8 +78,21 @@ public sealed class PeerConnectionService : IPeerConnectionService
             return DomainResult<PeerConnectionResult>.Failure(result.Error);
         }
 
+        var connection = result.Value!;
+        if (connection.Status == OutboundConnectionStatus.PendingOffline)
+        {
+            return DomainResult<PeerConnectionResult>.Failure(new DomainError(
+                "PEER_CONNECTION_PENDING", "Peer is offline; connection is pending and no end-to-end session has been established."));
+        }
+
+        if (connection.RemoteDeviceId is not { } remoteDeviceId)
+        {
+            return DomainResult<PeerConnectionResult>.Failure(new DomainError(
+                "MISSING_REMOTE_DEVICE_ID", "Connected outbound workflow did not report the remote device identity."));
+        }
+
         var channelId = ChannelId.DeterministicForDirect(ownerId, invitation.InviterIdentityId, invitation.RelayEndpoint);
-        return DomainResult<PeerConnectionResult>.Success(new PeerConnectionResult(channelId, DeviceId.Primary));
+        return DomainResult<PeerConnectionResult>.Success(new PeerConnectionResult(channelId, remoteDeviceId));
     }
 
     public async Task<DomainResult<PeerConnectionResult>> ConnectToPeerAsync(
@@ -113,7 +126,23 @@ public sealed class PeerConnectionService : IPeerConnectionService
             return DomainResult<PeerConnectionResult>.Failure(bundleResult.Error);
         }
 
-        var bundle = bundleResult.Value!;
+        if (bundleResult.Value is not { } bundle)
+        {
+            return DomainResult<PeerConnectionResult>.Failure(new DomainError(
+                "NULL_PREKEY_BUNDLE", "Relay returned no pre-key bundle."));
+        }
+
+        if (!bundle.DeviceId.IsValid)
+        {
+            return DomainResult<PeerConnectionResult>.Failure(new DomainError(
+                "INVALID_REMOTE_DEVICE_ID", "Relay returned a pre-key bundle without a concrete non-zero device id."));
+        }
+
+        if (targetDeviceId.HasValue && bundle.DeviceId != targetDeviceId.Value)
+        {
+            return DomainResult<PeerConnectionResult>.Failure(new DomainError(
+                "PREKEY_DEVICE_MISMATCH", "Relay returned a pre-key bundle for a different device than requested."));
+        }
 
         // 2. Ensure DirectChannel exists
         var channelId = await EnsureDirectChannelAsync(targetPeerId, relayEndpoint, ct).ConfigureAwait(false);

@@ -36,6 +36,7 @@ public sealed class HandshakeServiceTests
     private InMemoryPeerMailboxRoutingRepository _routingRepo = null!;
     private RoutingCoordinator _routingCoordinator = null!;
     private InMemoryChannelRepository _channelRepo = null!;
+    private InMemoryPeerDeviceRegistrationStore _deviceRegistrationStore = null!;
     private FakeLocalDeviceContext _localDeviceContext = null!;
     private HandshakeInitiator _handshakeInitiator = null!;
     private HandshakeResponder _handshakeResponder = null!;
@@ -68,6 +69,7 @@ public sealed class HandshakeServiceTests
         _routingRepo = new InMemoryPeerMailboxRoutingRepository();
         _routingCoordinator = new RoutingCoordinator(_routingRepo, _timeProvider);
         _channelRepo = new InMemoryChannelRepository();
+        _deviceRegistrationStore = new InMemoryPeerDeviceRegistrationStore();
 
         _localDeviceContext = new FakeLocalDeviceContext(DeviceId.Primary);
 
@@ -79,7 +81,8 @@ public sealed class HandshakeServiceTests
             _timeProvider,
             _eventPublisher,
             _wirePacker,
-            _routingCoordinator);
+            _routingCoordinator,
+            _deviceRegistrationStore);
 
         _handshakeResponder = new HandshakeResponder(
             _identityKeyStore,
@@ -201,6 +204,29 @@ public sealed class HandshakeServiceTests
         var job = _outboxRepo.AllJobs.First();
         job.OwnerIdentityId.Should().Be(_aliceId);
         job.RecipientIdentityId.Should().Be(_bobId);
+
+        var registrations = await _deviceRegistrationStore.GetDeviceMapAsync(_bobId);
+        registrations.Should().ContainKey(_bobDeviceId);
+        registrations[_bobDeviceId].Should().Be(bobBundle.RegistrationId);
+    }
+
+    [Test]
+    public async Task InitiateHandshakeAsync_ZeroRemoteDevice_ReturnsFailure()
+    {
+        var bobBundle = CreateBobPreKeyBundle(out _, out _, out var pqMaterial) with { DeviceId = default };
+        pqMaterial.PrivateKey.Dispose();
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
+
+        var result = await _handshakeInitiator.InitiateHandshakeAsync(
+            _aliceId,
+            _aliceDeviceId,
+            _bobId,
+            relayEndpoint,
+            bobBundle);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("INVALID_REMOTE_DEVICE_ID");
+        (await _deviceRegistrationStore.GetDeviceMapAsync(_bobId)).Should().BeEmpty();
     }
 
     [Test]

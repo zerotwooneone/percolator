@@ -26,6 +26,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
     private readonly IDateTimeProvider _timeProvider;
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IPeerContactRepository _peerContactRepo;
+    private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
 
     public GroupKeyDistributionService(
         ISignalGroupCipher signalGroupCipher,
@@ -37,7 +38,8 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         IHandshakeInitiator handshakeInitiator,
         IDateTimeProvider timeProvider,
         ILocalDeviceContext localDeviceContext,
-        IPeerContactRepository peerContactRepo)
+        IPeerContactRepository peerContactRepo,
+        IPeerDeviceRegistrationStore deviceRegistrationStore)
     {
         _signalGroupCipher = signalGroupCipher ?? throw new ArgumentNullException(nameof(signalGroupCipher));
         _distributionRepo = distributionRepo ?? throw new ArgumentNullException(nameof(distributionRepo));
@@ -49,6 +51,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _peerContactRepo = peerContactRepo ?? throw new ArgumentNullException(nameof(peerContactRepo));
+        _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
     }
 
     public async ValueTask<DomainResult> EnsureSenderKeyDistributedAsync(
@@ -57,6 +60,12 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(group);
+
+        if (group.RelayEndpoint == null)
+        {
+            return DomainResult.Failure(new DomainError(
+                "MISSING_RELAY_ENDPOINT", "Group channel has no associated RelayEndpoint."));
+        }
 
         var localDeviceId = _localDeviceContext.LocalDeviceId;
         var createResult = await _signalGroupCipher.CreateDistributionMessageAsync(
@@ -72,9 +81,10 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         var distributedPairs = new HashSet<(PublicIdentityId, DeviceId)>(
             distributed.Select(d => (d.RecipientIdentityId, d.RecipientDeviceId)));
 
-        // Fan out per recipient device: every device registered on the peer's contact record,
-        // falling back to the primary device when no contact exists yet (on-demand co-members).
-        var missingTargets = new List<(PublicIdentityId Recipient, DeviceId Device)>();
+        // Fan out per recipient device using relay-reconciled registrations or contact state.
+        // When neither is available for an on-demand group co-member, ask the relay for its
+        // default active device bundle and use the returned device as the bootstrap target.
+        var missingTargets = new List<(PublicIdentityId Recipient, DeviceId Device, bool SessionReady)>();
         foreach (var member in group.ActiveMembers)
         {
             if (member.Id == senderId)
@@ -83,12 +93,34 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
             }
 
             var devices = await PairwiseSessionEstablishment.ResolveRecipientDevicesAsync(
-                _peerContactRepo, senderId, member.Id, ct);
+                _peerContactRepo, _deviceRegistrationStore, senderId, member.Id, ct);
+            var bootstrappedDevices = new HashSet<DeviceId>();
+            if (devices.Count == 0)
+            {
+                var bootstrap = await PairwiseSessionEstablishment.EnsureSessionForUnknownDeviceAsync(
+                    senderId,
+                    localDeviceId,
+                    member.Id,
+                    group.RelayEndpoint,
+                    _ratchetSessionRepo,
+                    _preKeyBundleProvider,
+                    _handshakeInitiator,
+                    _deviceRegistrationStore,
+                    ct).ConfigureAwait(false);
+                if (bootstrap.IsFailure)
+                {
+                    return DomainResult.Failure(bootstrap.Error!);
+                }
+
+                devices = [bootstrap.Value!];
+                bootstrappedDevices.Add(bootstrap.Value!);
+            }
+
             foreach (var device in devices)
             {
                 if (!distributedPairs.Contains((member.Id, device)))
                 {
-                    missingTargets.Add((member.Id, device));
+                    missingTargets.Add((member.Id, device, bootstrappedDevices.Contains(device)));
                 }
             }
         }
@@ -100,15 +132,18 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
 
         var payload = distribution.Message.Span.ToArray();
 
-        foreach (var (recipient, recipientDevice) in missingTargets)
+        foreach (var (recipient, recipientDevice, sessionReady) in missingTargets)
         {
             // On-demand pairwise session establishment (session-flow §8.1):
             // no contact-approval ceremony is required for group co-members.
-            var sessionEnsure = await PairwiseSessionEstablishment.EnsureSessionAsync(
-                senderId, localDeviceId, recipient, recipientDevice, group.RelayEndpoint!, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, ct);
-            if (sessionEnsure.IsFailure)
+            if (!sessionReady)
             {
-                return sessionEnsure;
+                var sessionEnsure = await PairwiseSessionEstablishment.EnsureSessionAsync(
+                    senderId, localDeviceId, recipient, recipientDevice, group.RelayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, ct);
+                if (sessionEnsure.IsFailure)
+                {
+                    return sessionEnsure;
+                }
             }
 
             var outboundContext = new OutboundPayloadContext(

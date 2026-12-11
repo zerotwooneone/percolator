@@ -39,21 +39,92 @@ public static class PairwiseSessionEstablishment
             return DomainResult.Failure(bundleResult.Error);
         }
 
+        if (bundleResult.Value is not { } bundle)
+        {
+            return DomainResult.Failure(new DomainError(
+                "NULL_PREKEY_BUNDLE", "Relay returned no pre-key bundle for the requested device."));
+        }
+
+        if (bundle.DeviceId != remoteDeviceId)
+        {
+            return DomainResult.Failure(new DomainError(
+                "PREKEY_DEVICE_MISMATCH", "Relay returned a pre-key bundle for a different device than requested."));
+        }
+
         var handshakeResult = await handshakeInitiator.InitiateHandshakeAsync(
             ownerId,
             ownerDeviceId,
             remotePeerId,
             relayEndpoint,
-            bundleResult.Value,
+            bundle,
             ct: ct).ConfigureAwait(false);
 
         return handshakeResult.IsFailure ? DomainResult.Failure(handshakeResult.Error) : DomainResult.Success();
     }
 
     /// <summary>
-    /// Resolves the recipient devices for fan-out to a peer: every device registered on the
-    /// peer's contact record, falling back to the primary device only when no contact exists
-    /// yet (e.g. on-demand group co-members before any contact ceremony).
+    /// Establishes a pairwise session when the peer's device set is not yet known. A null
+    /// device selector asks the relay for the account's default active device bundle; the
+    /// returned bundle is authoritative for the actual device and registration id.
+    /// </summary>
+    public static async Task<DomainResult<DeviceId>> EnsureSessionForUnknownDeviceAsync(
+        PublicIdentityId ownerId,
+        DeviceId ownerDeviceId,
+        PublicIdentityId remotePeerId,
+        RelayEndpoint relayEndpoint,
+        IRatchetSessionRepository ratchetSessionRepo,
+        IPreKeyBundleProvider preKeyBundleProvider,
+        IHandshakeInitiator handshakeInitiator,
+        IPeerDeviceRegistrationStore deviceRegistrationStore,
+        CancellationToken ct)
+    {
+        var bundleResult = await preKeyBundleProvider.FetchConsumableBundleAsync(
+            ownerId, remotePeerId, deviceId: null, relayEndpoint, ct).ConfigureAwait(false);
+        if (bundleResult.IsFailure)
+        {
+            return DomainResult<DeviceId>.Failure(bundleResult.Error!);
+        }
+
+        if (bundleResult.Value is not { } bundle)
+        {
+            return DomainResult<DeviceId>.Failure(new DomainError(
+                "NULL_PREKEY_BUNDLE", "Relay returned no pre-key bundle for the default active device."));
+        }
+
+        if (!bundle.DeviceId.IsValid)
+        {
+            return DomainResult<DeviceId>.Failure(new DomainError(
+                "INVALID_REMOTE_DEVICE_ID", "Relay returned a default-device bundle without a concrete non-zero device id."));
+        }
+
+        var session = await ratchetSessionRepo.GetSessionAsync(
+            ownerId, ownerDeviceId, remotePeerId, bundle.DeviceId, ct).ConfigureAwait(false);
+        if (session is not null)
+        {
+            await deviceRegistrationStore.UpsertAsync(
+                remotePeerId,
+                bundle.DeviceId,
+                bundle.RegistrationId,
+                ct).ConfigureAwait(false);
+            return DomainResult<DeviceId>.Success(bundle.DeviceId);
+        }
+
+        var handshakeResult = await handshakeInitiator.InitiateHandshakeAsync(
+            ownerId,
+            ownerDeviceId,
+            remotePeerId,
+            relayEndpoint,
+            bundle,
+            ct: ct).ConfigureAwait(false);
+
+        return handshakeResult.IsFailure
+            ? DomainResult<DeviceId>.Failure(handshakeResult.Error!)
+            : DomainResult<DeviceId>.Success(bundle.DeviceId);
+    }
+
+    /// <summary>
+    /// Resolves recipient devices explicitly known on the peer's contact record. Unknown
+    /// device sets return empty; callers use relay-selected bootstrap for that case.
     /// </summary>
     public static async Task<IReadOnlyList<DeviceId>> ResolveRecipientDevicesAsync(
         IPeerContactRepository peerContactRepository,
@@ -62,11 +133,27 @@ public static class PairwiseSessionEstablishment
         CancellationToken ct)
     {
         var contact = await peerContactRepository.GetByPeerIdAsync(ownerId, remotePeerId, ct).ConfigureAwait(false);
-        if (contact is null || contact.RegisteredDevices.Count == 0)
+        return contact?.RegisteredDevices.ToArray() ?? Array.Empty<DeviceId>();
+    }
+
+    /// <summary>
+    /// Resolves recipient devices using relay-reconciled registration state first, then the
+    /// contact record. The registration store takes precedence because mismatch healing is
+    /// authoritative for the peer's current device set.
+    /// </summary>
+    public static async Task<IReadOnlyList<DeviceId>> ResolveRecipientDevicesAsync(
+        IPeerContactRepository peerContactRepository,
+        IPeerDeviceRegistrationStore deviceRegistrationStore,
+        PublicIdentityId ownerId,
+        PublicIdentityId remotePeerId,
+        CancellationToken ct)
+    {
+        var stored = await deviceRegistrationStore.GetDeviceMapAsync(remotePeerId, ct).ConfigureAwait(false);
+        if (stored.Count > 0)
         {
-            return [DeviceId.Primary];
+            return stored.Keys.OrderBy(device => device.Value).ToArray();
         }
 
-        return contact.RegisteredDevices.ToArray();
+        return await ResolveRecipientDevicesAsync(peerContactRepository, ownerId, remotePeerId, ct).ConfigureAwait(false);
     }
 }
