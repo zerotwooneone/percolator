@@ -92,7 +92,8 @@ public sealed class AppHostPipelineTests
             _timeProvider,
             new PrimaryLocalDeviceContext(),
             new InMemoryPeerContactRepository(),
-            new InMemoryPeerDeviceRegistrationStore());
+            new InMemoryPeerDeviceRegistrationStore(),
+            _cryptoEngine);
 
         _pipeline = new InboundIngressPipeline(
             _filterService,

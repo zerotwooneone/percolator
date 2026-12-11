@@ -65,7 +65,8 @@ public sealed class GroupKeyDistributionServiceTests
             _timeProvider,
             new PrimaryLocalDeviceContext(),
             _contactRepo,
-            _deviceRegistrationStore);
+            _deviceRegistrationStore,
+            _cryptoEngine);
 
         _channelId = ChannelId.New();
         _senderId = PublicIdentityId.New();

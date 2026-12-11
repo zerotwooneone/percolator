@@ -82,7 +82,8 @@ public sealed class HandshakeServiceTests
             _eventPublisher,
             _wirePacker,
             _routingCoordinator,
-            _deviceRegistrationStore);
+            _deviceRegistrationStore,
+            _contactRepo);
 
         _handshakeResponder = new HandshakeResponder(
             _identityKeyStore,

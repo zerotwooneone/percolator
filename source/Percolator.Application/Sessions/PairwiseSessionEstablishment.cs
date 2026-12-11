@@ -3,6 +3,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.Ports;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Application.Sessions;
@@ -76,8 +77,13 @@ public static class PairwiseSessionEstablishment
         IPreKeyBundleProvider preKeyBundleProvider,
         IHandshakeInitiator handshakeInitiator,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
+        IPeerContactRepository peerContactRepo,
+        ICryptoEngine cryptoEngine,
         CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(peerContactRepo);
+        ArgumentNullException.ThrowIfNull(cryptoEngine);
+
         var bundleResult = await preKeyBundleProvider.FetchConsumableBundleAsync(
             ownerId, remotePeerId, deviceId: null, relayEndpoint, ct).ConfigureAwait(false);
         if (bundleResult.IsFailure)
@@ -101,6 +107,29 @@ public static class PairwiseSessionEstablishment
             ownerId, ownerDeviceId, remotePeerId, bundle.DeviceId, ct).ConfigureAwait(false);
         if (session is not null)
         {
+            var contact = await peerContactRepo.GetByPeerIdAsync(ownerId, remotePeerId, ct).ConfigureAwait(false);
+            if (contact?.PrimaryPublicKey != null && !bundle.IdentityKey.Equals(contact.PrimaryPublicKey))
+            {
+                return DomainResult<DeviceId>.Failure(new DomainError(
+                    "IDENTITY_KEY_MISMATCH",
+                    "Remote pre-key bundle identity key does not match the pinned contact identity key."));
+            }
+
+            var spkValid = cryptoEngine.VerifyEd25519Signature(
+                bundle.IdentityKey,
+                bundle.SignedPreKey.Span,
+                bundle.SignedPreKeySignature.Span);
+            var pqspkValid = cryptoEngine.VerifyEd25519Signature(
+                bundle.IdentityKey,
+                bundle.PqPreKeyPublic.Span,
+                bundle.PqPreKeySignature.Span);
+            if (!spkValid || !pqspkValid)
+            {
+                return DomainResult<DeviceId>.Failure(new DomainError(
+                    "INVALID_PREKEY_SIGNATURE",
+                    "Remote pre-key bundle failed SPK or PQSPK signature verification."));
+            }
+
             await deviceRegistrationStore.UpsertAsync(
                 remotePeerId,
                 bundle.DeviceId,

@@ -36,6 +36,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
     private readonly ISessionWirePacker _wirePacker;
     private readonly IRoutingCoordinator _routingCoordinator;
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
+    private readonly IPeerContactRepository _contactRepo;
 
     public HandshakeInitiator(
         ILocalIdentityKeyStore identityKeyStore,
@@ -46,7 +47,8 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         IEventPublisher eventPublisher,
         ISessionWirePacker wirePacker,
         IRoutingCoordinator routingCoordinator,
-        IPeerDeviceRegistrationStore deviceRegistrationStore)
+        IPeerDeviceRegistrationStore deviceRegistrationStore,
+        IPeerContactRepository contactRepo)
     {
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _sessionRepo = sessionRepo ?? throw new ArgumentNullException(nameof(sessionRepo));
@@ -57,6 +59,8 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         _wirePacker = wirePacker ?? throw new ArgumentNullException(nameof(wirePacker));
         _routingCoordinator = routingCoordinator ?? throw new ArgumentNullException(nameof(routingCoordinator));
         _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
+        ArgumentNullException.ThrowIfNull(contactRepo);
+        _contactRepo = contactRepo;
     }
 
     public async ValueTask<DomainResult<DirectRatchetSession>> InitiateHandshakeAsync(
@@ -83,6 +87,14 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         {
             return DomainResult<DirectRatchetSession>.Failure(
                 new DomainError("INVALID_REMOTE_DEVICE_ID", "Remote pre-key bundle must identify a concrete non-zero device."));
+        }
+
+        var contact = await _contactRepo.GetByPeerIdAsync(ownerId, remotePeerId, ct).ConfigureAwait(false);
+        if (contact?.PrimaryPublicKey != null && !remoteBundle.IdentityKey.Equals(contact.PrimaryPublicKey))
+        {
+            return DomainResult<DirectRatchetSession>.Failure(new DomainError(
+                "IDENTITY_KEY_MISMATCH",
+                "Remote pre-key bundle identity key does not match the pinned contact identity key."));
         }
 
         using var identityPrivateKey = await _identityKeyStore.GetIdentityPrivateKeyAsync(ownerId, ct);
@@ -157,11 +169,6 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         }
 
         await _sessionRepo.SaveSessionAsync(session, ct);
-        await _deviceRegistrationStore.UpsertAsync(
-            remotePeerId,
-            remoteBundle.DeviceId,
-            remoteBundle.RegistrationId,
-            ct).ConfigureAwait(false);
 
         // Assemble handshake outbox package
         uint signedPreKeyId = remoteBundle.SignedPreKeyId.Value;
@@ -200,12 +207,19 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             handshakePackage,
             _timeProvider);
 
-        if (jobResult.IsSuccess)
+        if (jobResult.IsFailure)
         {
-            await _outboxRepo.SaveAsync(jobResult.Value!, ct);
-            await _eventPublisher.PublishAsync(
-                new OutboxJobEnqueuedEvent(jobResult.Value!.Id, ownerId, _timeProvider.UtcNow), ct);
+            return DomainResult<DirectRatchetSession>.Failure(jobResult.Error!);
         }
+
+        await _outboxRepo.SaveAsync(jobResult.Value!, ct);
+        await _deviceRegistrationStore.UpsertAsync(
+            remotePeerId,
+            remoteBundle.DeviceId,
+            remoteBundle.RegistrationId,
+            ct).ConfigureAwait(false);
+        await _eventPublisher.PublishAsync(
+            new OutboxJobEnqueuedEvent(jobResult.Value!.Id, ownerId, _timeProvider.UtcNow), ct);
 
         return DomainResult<DirectRatchetSession>.Success(session);
     }

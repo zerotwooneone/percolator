@@ -27,6 +27,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IPeerContactRepository _peerContactRepo;
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
+    private readonly ICryptoEngine _cryptoEngine;
 
     public GroupKeyDistributionService(
         ISignalGroupCipher signalGroupCipher,
@@ -39,7 +40,8 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         IDateTimeProvider timeProvider,
         ILocalDeviceContext localDeviceContext,
         IPeerContactRepository peerContactRepo,
-        IPeerDeviceRegistrationStore deviceRegistrationStore)
+        IPeerDeviceRegistrationStore deviceRegistrationStore,
+        ICryptoEngine cryptoEngine)
     {
         _signalGroupCipher = signalGroupCipher ?? throw new ArgumentNullException(nameof(signalGroupCipher));
         _distributionRepo = distributionRepo ?? throw new ArgumentNullException(nameof(distributionRepo));
@@ -52,6 +54,8 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _peerContactRepo = peerContactRepo ?? throw new ArgumentNullException(nameof(peerContactRepo));
         _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
+        ArgumentNullException.ThrowIfNull(cryptoEngine);
+        _cryptoEngine = cryptoEngine;
     }
 
     public async ValueTask<DomainResult> EnsureSenderKeyDistributedAsync(
@@ -106,6 +110,8 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                     _preKeyBundleProvider,
                     _handshakeInitiator,
                     _deviceRegistrationStore,
+                    _peerContactRepo,
+                    _cryptoEngine,
                     ct).ConfigureAwait(false);
                 if (bootstrap.IsFailure)
                 {
