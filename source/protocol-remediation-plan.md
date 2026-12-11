@@ -27,7 +27,9 @@ flowchart TD
     A2B["PROTO-APP-02B: Inbound DecryptionErrorReceipt Recovery (SKDM & Re-Handshake)"]
     A3["PROTO-APP-03: Application Upload Tenancy"]
     A4["PROTO-APP-04A: Application Gate"]
-    C1["PROTO-CHAT-01: Apps.Chat Drop Redundant Sender IDs, Channel Timers, URL Guard"]
+    C1A["PROTO-CHAT-01A: Apps.Chat Compile Repair, Routing Migration & Wire DTO Sender-ID Cleanup"]
+    C1B["PROTO-CHAT-01B: Apps.Chat 1:1 & Group Disappearing Timers"]
+    C1C["PROTO-CHAT-01C: Apps.Chat GSE Ingestion & TrustedEndpointValidator URL Guard"]
     F1["PROTO-FT-01: Apps.FileTransfer TTL Creds, Cert-to-Peer Binding, PEX/SSRF/RelayOnly"]
     AP2["PROTO-APPS-02A: Apps.* Gate"]
     I1["PROTO-INFRA-01: Infrastructure Signal.Interop SealedSender/GSE, Protos, Endpoints, Clients & SQLite"]
@@ -38,7 +40,7 @@ flowchart TD
     S2["PROTO-SIM-02A: Simulator Real-Network & Hygiene Gate"]
     DK["PROTO-DESK-01: Desktop Verification (Likely No-Op) & Full-Solution Gate"]
 
-    Q0 --> D1 --> D2 --> D3 --> A1 --> A2A --> A2B --> A3 --> A4 --> C1 --> F1 --> AP2 --> I1 --> I2 --> T1 --> T2 --> S1 --> S2 --> DK
+    Q0 --> D1 --> D2 --> D3 --> A1 --> A2A --> A2B --> A3 --> A4 --> C1A --> C1B --> C1C --> F1 --> AP2 --> I1 --> I2 --> T1 --> T2 --> S1 --> S2 --> DK
 ```
 
 ---
@@ -317,25 +319,84 @@ flowchart TD
   - `OutboundConnectionResult` now carries the fetched remote `DeviceId` (as a trailing optional constructor value to preserve existing positional `ResolvedEndpoint` calls). Successful invitation connections propagate that bundle-selected device; `PendingOffline` now returns explicit `PEER_CONNECTION_PENDING` failure from `PeerConnectionService` instead of fabricating a connected primary-device result.
   - Exact-device pre-key consumption fails closed with `PREKEY_DEVICE_MISMATCH` when the relay returns a bundle for a different device (`PeerConnectionService` and exact-device `PairwiseSessionEstablishment`).
   - Group co-member device resolution no longer falls back to `DeviceId.Primary`. It prefers relay-reconciled `IPeerDeviceRegistrationStore` state, then contact-record devices; unknown device sets bootstrap by fetching with a null device selector, use the returned bundle's actual `DeviceId`, and distribute to that device.
-  - `HandshakeInitiator` records `(peer, bundle.DeviceId, bundle.RegistrationId)` in `IPeerDeviceRegistrationStore` whenever a fetched bundle successfully establishes a session. Bootstrap of an already-existing session refreshes the same registration mapping. Returned bundles with wire-zero/default device IDs are rejected before session creation or registration persistence. The persistent production store/adapter remains assigned to `PROTO-INFRA-01` as already planned.
+  - `HandshakeInitiator` now requires `IPeerContactRepository`, rejects a bundle identity key that conflicts with an existing pinned contact key before X3DH (`IDENTITY_KEY_MISMATCH`), and records `(peer, bundle.DeviceId, bundle.RegistrationId)` in `IPeerDeviceRegistrationStore` only after the handshake outbox job is durably queued. Outbox-job construction failure is returned rather than silently ignored. Bootstrap of an already-existing session validates any pinned identity key and both SPK/PQSPK signatures before refreshing the same registration mapping. Returned bundles with wire-zero/default device IDs are rejected before session creation or registration persistence. The persistent production store/adapter remains assigned to `PROTO-INFRA-01` as already planned.
   - Verification: `Percolator.Domain.Tests` passed 304/304; `Percolator.Application.Tests` passed 222/222; all `PROTO-APP-04A` grep checks passed; the physical file-hygiene scan returned zero files.
 
 ---
 
 ## Layer 3: `Percolator.Apps.Chat`, `Percolator.Apps.FileTransfer` & Unit Tests
 
-### Ticket `PROTO-CHAT-01` — Drop Redundant Sender IDs, Channel Disappearing Timers, GSE Caching & URL Guard
+### Ticket `PROTO-CHAT-01A` — Compile Repair, Routing Migration & Wire DTO Sender-ID Cleanup
 
 - **Dependencies**: `PROTO-APP-04A`.
 - **Allowed Projects to Modify**: `Percolator.Apps.Chat`, `Percolator.Apps.Chat.Tests` **ONLY**. Do **not** edit `Domain`, `PluginSdk`, `Application`, `Apps.FileTransfer`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*`.
 - **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.PluginSdk`, `Percolator.Application*`, `Percolator.Apps.Chat`, and `Percolator.Apps.Chat.Tests`.
 - **Concrete Changes**:
-  1. Inject `ILocalDeviceContext` in `ChatService`, `ProfileSyncWorkflow`, and `ChatPayloadHandler`; switch `GroupLifecycleService` from deleted `IHandshakeService` to `IHandshakeInitiator`; update `PeerMailboxRoutingCapability` usages to `OwnerIdentityId` (formerly `PeerId`, `RoutingToken` deleted) and `ProfileSyncWorkflow` to pass `UploadFormToken` (from `IUploadFormClient`) into `IProfileDeliveryClient.UploadProfileAsync`. While rewriting `GroupLifecycleService`, preserve the `PROTO-APP-04A` no-primary-device fallback semantics: an empty/unknown invitee device set must use the null-selector relay bootstrap and returned concrete `DeviceId` (or remain skipped when no pairwise direct channel exists), never `DeviceId.Primary`.
-  2. Remove redundant self-asserted sender IDs (`AuthorId`, `RequestedBy`, `ReaderId`, `DelivererId`, `InviterId`, `ResponderId`) from chat wire DTOs (`ChatMessageDto`, `EditMessageDto`, `DeleteMessageDto`, `ReactionDto`, `ReadReceiptDto`, `DeliveryReceiptDto`, `GroupInviteDto`, `GroupInviteResponseDto`); derive sender exclusively from authenticated `InboundPayloadContext.SenderIdentityId`.
-  3. Remove per-message `ExpireAfterSeconds` from `ChatMessageDto`; add `ChatPayloadType.ExpirationTimerUpdate = 15` (`ExpirationTimerUpdateDto(ChannelId, uint? TimerSeconds, ulong TimestampUnixMs)`) for 1:1 (`IChatService.SetDisappearingTimerAsync`) and wire Admin-only `IGroupLifecycleService.SetGroupDisappearingTimerAsync` calling `GroupChannel.SetDisappearingMessageTimer(PublicIdentityId actorId, uint? seconds, IDateTimeProvider timeProvider)` + `GroupLedgerMutationKind.ModifyTimer` (`GroupRosterDocument` wire serialization is handled in `PROTO-INFRA-01`). Compute `ExpiresAtUnixMs` on receipt from the active channel timer (non-retroactive).
-  4. Wire `GroupSendEndorsementCoordinator.IngestEndorsementsAsync(...)` in `GroupLifecycleService` (consuming `CreateGroupRelayResult.GroupSendEndorsements`, `GroupChangeRelayResult.GroupSendEndorsements`, and `GroupStateRelaySnapshot.GroupSendEndorsements` on `CreateGroup`, `AcceptGroupInvitation`, `CommitRosterMutation`, `FetchGroupState`, passing `ServerPublicParamsBytes` from `IAuthCredentialStore`).
-  5. Validate `ProfileCapabilityDto.SourceEndpoint` and `BlobReference.RelayEndpointUri` via `Percolator.PluginSdk.Security.TrustedEndpointValidator` (`BlockedSsrf` → drop; `RequiresUserConsent` → store without auto-fetch).
-  6. **Unit Tests (`Percolator.Apps.Chat.Tests`)**: Update existing tests + add **1** deterministic test (using `FakeDateTimeProvider`) for non-retroactive receipt-based channel disappearing timer expiration. (URL guard is unit-tested in `PROTO-DOM-02`; sender auth is covered in `PROTO-INT-01`.)
+  1. **`ILocalDeviceContext` Scope & Zero `DeviceId.Primary`**:
+     - Inject `ILocalDeviceContext` into `ProfileSyncWorkflow` **ONLY** (for calling `GetMailboxTokensAsync(ownerId, _localDeviceContext.DeviceId, ...)`). Do **not** inject `ILocalDeviceContext` into `ChatService` or `ChatPayloadHandler`.
+     - In `ChatService` and `ChatPayloadHandler`, replace `DeviceId.Primary` on `OutboundPayloadContext.RecipientDeviceId` with `default(DeviceId)` (multi-device fan-out in `OutboundEgressPipeline` resolves all recipient devices and ignores `RecipientDeviceId`).
+     - **Profile upload is explicitly out of scope for `Apps.Chat`**: `ProfileSyncWorkflow` does not call `IProfileDeliveryClient.UploadProfileAsync` (profile-upload tenancy is wired in `PROTO-INFRA-01`/`PROTO-SIM-01`).
+  2. **Compile Repair & Routing Capability Migration**:
+     - Switch `GroupLifecycleService` from deleted `IHandshakeService` to `IHandshakeInitiator` and update `CreateGroupAsync` / `CommitRosterMutation` / `FetchGroupState` call sites to consume the updated relay result types (`CreateGroupRelayResult`, `GroupChangeRelayResult`, `GroupStateRelaySnapshot`). Preserve `PROTO-APP-04A` no-primary-device fallback semantics: an empty/unknown invitee device set uses the null-selector relay bootstrap and returned concrete `DeviceId` (or remains skipped when no pairwise direct channel exists), never `DeviceId.Primary`. The bootstrap helper now also requires non-null `IPeerContactRepository` and `ICryptoEngine` arguments so pinned identity and SPK/PQSPK validation occur before existing-session registration refresh.
+     - Update `PeerMailboxRoutingCapability` usages to `OwnerIdentityId` (`RoutingToken` deleted).
+     - **Delete `ProfileCapabilityDto.MailboxRoutingTokenBytes` outright** (do not repurpose it). Peers already know `SenderIdentityId` from `InboundPayloadContext` and derive the 16-byte `DeliveryToken` UAK locally via `DeliveryToken.DeriveFromProfileKey(profileKey)`.
+  3. **Wire DTO Sender-ID Cleanup (Exact Class Names)**:
+     - Remove redundant self-asserted sender IDs (`AuthorId`, `RequestedBy`, `ReaderId`, `DelivererId`, `InviterId`, `ResponderId`) from the chat wire DTOs: `ChatMessageDto`, `MessageEditDto`, `MessageTombstoneDto`, `ReactionUpdateDto`, `ReadReceiptDto`, `DeliveryReceiptDto`, `GroupInvitationDto`, `GroupInvitationResponseDto`.
+     - Derive the sender exclusively from authenticated `InboundPayloadContext.SenderIdentityId`.
+     - **Important**: Removing `InviterId` and `ResponderId` from the wire DTOs does **not** remove them from local persisted state — `ChatPayloadHandler` MUST still persist `InboundPayloadContext.SenderIdentityId` into the local pending-invitation record when storing an inbound group invitation.
+  4. **Unit Tests (`Percolator.Apps.Chat.Tests`)**: Update existing tests to compile and pass against the new signatures/DTOs. No new unit tests required in `01A`.
+- **Acceptance Criteria**:
+  - [ ] `git grep -n "DeviceId\.Primary" -- source/Percolator.Apps.Chat/` returns **0 matches**.
+  - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
+  - [ ] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
+  - [ ] `dotnet test source/Percolator.Apps.Chat.Tests/Percolator.Apps.Chat.Tests.csproj --no-restore` exits `0`.
+
+---
+
+### Ticket `PROTO-CHAT-01B` — 1:1 & Group Disappearing Message Timers
+
+- **Dependencies**: `PROTO-CHAT-01A`.
+- **Allowed Projects to Modify**: `Percolator.Apps.Chat`, `Percolator.Apps.Chat.Tests` **ONLY**. Do **not** edit `Domain`, `PluginSdk`, `Application`, `Apps.FileTransfer`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*`.
+- **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.PluginSdk`, `Percolator.Application*`, `Percolator.Apps.Chat`, and `Percolator.Apps.Chat.Tests`.
+- **Concrete Changes**:
+  1. **Remove Per-Message Expiration**: Delete `ExpireAfterSeconds` from `ChatMessageDto` (expiration is strictly channel-scoped, non-retroactive).
+  2. **1:1 Disappearing Timer (`ChatPayloadType.ExpirationTimerUpdate = 15`)**:
+     - Add `ChatPayloadType.ExpirationTimerUpdate = 15` and wire DTO `ExpirationTimerUpdateDto(ChannelId ChannelId, uint? TimerSeconds, ulong TimestampUnixMs)`.
+     - Add `IChatService.SetDisappearingTimerAsync(ChannelId channelId, uint? timerSeconds, CancellationToken ct)` (validates via `DirectChannel.SetDisappearingMessageTimer(timerSeconds)`, persists the channel, and broadcasts `ExpirationTimerUpdateDto` with `_dateTimeProvider.UtcNow` timestamp).
+     - **LWW Conflict-Resolution State (No Domain/Schema Change)**: In `ChatPayloadHandler`, track the last-applied timer timestamp per direct channel in a bounded in-memory `ConcurrentDictionary<ChannelId, ulong>` (cap at `10_000` entries, matching `MemoryHandshakeReplayFilter`). On inbound `ExpirationTimerUpdateDto`, ignore the update if `dto.TimestampUnixMs <= lastApplied`; otherwise record `dto.TimestampUnixMs`, call `DirectChannel.SetDisappearingMessageTimer(dto.TimerSeconds)`, and persist.
+  3. **Group V2 Disappearing Timer**:
+     - Add Admin-only `IGroupLifecycleService.SetGroupDisappearingTimerAsync(ChannelId channelId, uint? timerSeconds, CancellationToken ct)` calling `GroupChannel.SetDisappearingMessageTimer(PublicIdentityId actorId, uint? seconds, IDateTimeProvider timeProvider)` and committing `GroupLedgerMutationKind.ModifyTimer` (`GroupRosterDocument` wire serialization lands in `PROTO-INFRA-01`).
+  4. **Receipt-Based Non-Retroactive Expiration**:
+     - On send and on receipt of a `ChatMessageDto`, compute `ExpiresAtUnixMs` from the channel's currently active `DisappearingMessageTimerSeconds` (using `IDateTimeProvider.UtcNow`) — never retroactively modifying previously stored messages when the timer changes.
+  5. **Unit Tests (`Percolator.Apps.Chat.Tests`)**: Add **1** deterministic test (using `FakeDateTimeProvider`) verifying non-retroactive receipt-based channel disappearing timer expiration (and LWW out-of-order `ExpirationTimerUpdateDto` rejection).
+- **Acceptance Criteria**:
+  - [ ] `git grep -n "ExpireAfterSeconds" -- source/Percolator.Apps.Chat/` returns **0 matches**.
+  - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
+  - [ ] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
+  - [ ] `dotnet test source/Percolator.Apps.Chat.Tests/Percolator.Apps.Chat.Tests.csproj --no-restore` exits `0`.
+
+---
+
+### Ticket `PROTO-CHAT-01C` — GSE Endorsement Ingestion & `TrustedEndpointValidator` URL Guard
+
+- **Dependencies**: `PROTO-CHAT-01B`.
+- **Allowed Projects to Modify**: `Percolator.Apps.Chat`, `Percolator.Apps.Chat.Tests` **ONLY**. Do **not** edit `Domain`, `PluginSdk`, `Application`, `Apps.FileTransfer`, `Infrastructure`, `ApplicationIntegrationTests`, `Simulator`, or `Desktop*`.
+- **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.PluginSdk`, `Percolator.Application*`, `Percolator.Apps.Chat`, and `Percolator.Apps.Chat.Tests`.
+- **Concrete Changes**:
+  1. **Best-Effort GSE Ingestion in `GroupLifecycleService`**:
+     - Inject `GroupSendEndorsementCoordinator` into `GroupLifecycleService`.
+     - Right after every `CreateGroupAsync`, `ApplyGroupChangeAsync` (internal mutation helper), and `FetchGroupStateAsync` (internal state-fetch helper, including `AcceptGroupInvitation`), if the relay response carries non-null `GroupSendEndorsements`, invoke `GroupSendEndorsementCoordinator.IngestEndorsementsAsync(...)` passing `ServerPublicParamsBytes` resolved from `IAuthCredentialStore`.
+     - **Failure Semantics**: Because the relay mutation is already committed when endorsements arrive, GSE ingestion is **best-effort log-and-continue** (log a warning on missing `ServerPublicParamsBytes` or ingestion error; never fail or roll back the already-committed group operation).
+  2. **`TrustedEndpointValidator` URL Guard in `ChatPayloadHandler`**:
+     - Inject `IRelayDirectory` into `ChatPayloadHandler` to supply the user's linked relays (`linkedRelays`) to `Percolator.PluginSdk.Security.TrustedEndpointValidator.Validate(...)`.
+     - **Inbound `ProfileCapabilityDto.SourceEndpoint`**:
+       - `BlockedSsrf` → drop the capability (log warning, do not persist or fetch).
+       - `AllowedTrusted` → save source snapshot and proceed with profile fetch/decrypt.
+       - `RequiresUserConsent` → **save the source snapshot locally and skip auto-fetch/decrypt** (no new consent-queue schema required in this ticket).
+     - **Inbound `ChatMessageDto` Attachment `BlobReference.RelayEndpointUri`**:
+       - `BlockedSsrf` → drop/strip the attachment reference (log warning).
+       - `RequiresUserConsent` → store the message/reference locally **without** auto-fetching the blob.
+  3. **Unit Tests (`Percolator.Apps.Chat.Tests`)**: Update constructor call sites in existing tests to pass `GroupSendEndorsementCoordinator` and `IRelayDirectory`. (URL guard rules are already unit-tested in `PROTO-DOM-02`; end-to-end GSE + SSRF coverage lands in `PROTO-INT-01`.)
 - **Acceptance Criteria**:
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore` exits `0`.
   - [ ] `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore` exits `0`.
@@ -345,7 +406,7 @@ flowchart TD
 
 ### Ticket `PROTO-FT-01` — FileTransfer TTL Credentials, Cert-to-Peer Binding & PEX/SSRF/`RelayOnly` Hardening
 
-- **Dependencies**: `PROTO-CHAT-01`.
+- **Dependencies**: `PROTO-CHAT-01C`.
 - **Allowed Projects to Modify**: `Percolator.Apps.FileTransfer`, `Percolator.Apps.FileTransfer.Tests` **ONLY**.
 - **Must Compile & Pass Testing**: `Percolator.Domain*`, `Percolator.PluginSdk`, `Percolator.Application*`, `Percolator.Apps.Chat*`, `Percolator.Apps.FileTransfer`, and `Percolator.Apps.FileTransfer.Tests`.
 - **Concrete Changes**:
