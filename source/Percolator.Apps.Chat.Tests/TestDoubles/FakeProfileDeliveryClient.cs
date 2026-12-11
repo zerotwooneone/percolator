@@ -28,6 +28,7 @@ public sealed class FakeProfileDeliveryClient : IProfileDeliveryClient
         Uri? endpointUri,
         BlindedProfileLocator locator,
         ProfileWriteToken writeToken,
+        UploadFormToken uploadFormToken,
         ProfileCiphertextPackage package,
         uint revision,
         DateTimeOffset expiresAtUtc,

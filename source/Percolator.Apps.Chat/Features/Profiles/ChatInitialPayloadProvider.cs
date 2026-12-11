@@ -13,6 +13,7 @@ using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Channels.Ports;
+using Percolator.Application.Ports;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Profiles;
 
@@ -29,6 +30,7 @@ public sealed class ChatInitialPayloadProvider : IInitialHandshakePayloadProvide
     private readonly IPayloadSerializer _serializer;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IChannelRepository _channelRepository;
+    private readonly ILocalDeviceContext _localDeviceContext;
 
     public ChatInitialPayloadProvider(
         ILocalIdentityKeyStore keyStore,
@@ -36,7 +38,8 @@ public sealed class ChatInitialPayloadProvider : IInitialHandshakePayloadProvide
         ICryptoEngine cryptoEngine,
         IPayloadSerializer serializer,
         IDateTimeProvider timeProvider,
-        IChannelRepository channelRepository)
+        IChannelRepository channelRepository,
+        ILocalDeviceContext localDeviceContext)
     {
         _keyStore = keyStore ?? throw new ArgumentNullException(nameof(keyStore));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
@@ -44,6 +47,7 @@ public sealed class ChatInitialPayloadProvider : IInitialHandshakePayloadProvide
         _serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _channelRepository = channelRepository ?? throw new ArgumentNullException(nameof(channelRepository));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
     }
 
     public async ValueTask<(AppId AppId, ReadOnlyMemory<byte> Payload)?> CreateInitialPayloadAsync(
@@ -71,7 +75,6 @@ public sealed class ChatInitialPayloadProvider : IInitialHandshakePayloadProvide
             var blindedLocator = BlindedProfileLocator.Derive(identityPublicKey, profileKey, _cryptoEngine);
 
             string? sourceEndpoint = null;
-            byte[] mailboxRoutingTokenBytes = Array.Empty<byte>();
             byte[]? deliveryTokenBytes = null;
 
             try
@@ -88,10 +91,9 @@ public sealed class ChatInitialPayloadProvider : IInitialHandshakePayloadProvide
                 {
                     sourceEndpoint = linkedRelay.Endpoint.Value;
 
-                    var tokensResult = await _relayDirectory.GetMailboxTokensAsync(localIdentityId, linkedRelay.RelayIdentityId, ct).ConfigureAwait(false);
+                    var tokensResult = await _relayDirectory.GetMailboxTokensAsync(localIdentityId, _localDeviceContext.LocalDeviceId, linkedRelay.RelayIdentityId, ct).ConfigureAwait(false);
                     if (tokensResult.IsSuccess)
                     {
-                        mailboxRoutingTokenBytes = tokensResult.Value.RoutingToken.ToByteArray();
                         deliveryTokenBytes = tokensResult.Value.DeliveryToken.Span.ToArray();
                     }
                 }
@@ -106,7 +108,6 @@ public sealed class ChatInitialPayloadProvider : IInitialHandshakePayloadProvide
                 localIdentityId,
                 profileKey.Span.ToArray(),
                 blindedLocator.Span.ToArray(),
-                mailboxRoutingTokenBytes,
                 revision,
                 (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds(),
                 identityPublicKey.Span.ToArray(),

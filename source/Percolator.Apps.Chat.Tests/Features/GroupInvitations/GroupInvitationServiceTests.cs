@@ -30,7 +30,6 @@ public sealed class GroupInvitationServiceTests
             InvitationId.New(),
             ChannelId.New(),
             "Team Alpha",
-            _inviterId,
             "percolator://relay.example.com",
             ExpiresAtUnixMs: 9_999_999_999_999UL,
             Members: new[] { _inviterId, _inviteeId },
@@ -48,7 +47,7 @@ public sealed class GroupInvitationServiceTests
         // breaks acceptance downstream, so the round-trip is pinned here.
         var dto = BuildDto(revision: 7);
 
-        var result = await _sut.ReceiveInvitationAsync(dto);
+        var result = await _sut.ReceiveInvitationAsync(dto, _inviterId);
 
         result.IsSuccess.Should().BeTrue();
         var stored = await _invitationRepo.GetByIdAsync(dto.InvitationId);
@@ -57,7 +56,7 @@ public sealed class GroupInvitationServiceTests
         stored.ZkGroupPublicParams.Should().Equal(dto.ZkGroupPublicParams!);
         stored.Revision.Should().Be(7u);
         stored.TargetGroupChannelId.Should().Be(dto.TargetGroupChannelId);
-        stored.InviterId.Should().Be(dto.InviterId);
+        stored.InviterId.Should().Be(_inviterId);
         stored.GroupName.Should().Be("Team Alpha");
         stored.Status.Should().Be(GroupInvitationStatus.Pending);
     }
@@ -66,11 +65,11 @@ public sealed class GroupInvitationServiceTests
     public async Task ReceiveInvitationAsync_Duplicate_RejectedAndOriginalUntouched()
     {
         var dto = BuildDto();
-        (await _sut.ReceiveInvitationAsync(dto)).IsSuccess.Should().BeTrue();
+        (await _sut.ReceiveInvitationAsync(dto, _inviterId)).IsSuccess.Should().BeTrue();
 
         // Same invitation ID arrives again (retry, replay, or malicious redelivery).
         var replayed = dto with { GroupName = "Tampered Name" };
-        var result = await _sut.ReceiveInvitationAsync(replayed);
+        var result = await _sut.ReceiveInvitationAsync(replayed, _inviterId);
 
         result.IsFailure.Should().BeTrue();
         result.Error!.Code.Should().Be("DUPLICATE_INVITATION");

@@ -25,8 +25,7 @@ public sealed class FakePeerInvitationService : IPeerInvitationService
         var invitation = ResultToReturn ?? PeerInvitation.Create(
             ownerId,
             IdentityKey.FromBytes(new byte[32]),
-            relayEndpoint,
-            BlindedRoutingToken.New()).Value;
+            relayEndpoint).Value;
 
         return Task.FromResult(DomainResult<PeerInvitation>.Success(invitation));
     }

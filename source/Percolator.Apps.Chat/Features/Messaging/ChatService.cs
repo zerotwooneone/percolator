@@ -94,7 +94,6 @@ public sealed class ChatService : IChatService
         var messageDto = new ChatMessageDto(
             payloadId,
             command.ChannelId,
-            command.AuthorId,
             timestampUnixMs,
             command.Content ?? string.Empty,
             sanitizedMentions,
@@ -222,7 +221,6 @@ public sealed class ChatService : IChatService
         var editDto = new MessageEditDto(
             command.TargetPayloadId,
             command.ChannelId,
-            command.AuthorId,
             command.NewContent,
             validMentions,
             editedAtUnixMs);
@@ -295,7 +293,6 @@ public sealed class ChatService : IChatService
         var tombstoneDto = new MessageTombstoneDto(
             command.TargetPayloadId,
             command.ChannelId,
-            command.RequestedBy,
             deletedAtUnixMs);
 
         var envelopeBytes = SteppedPadding.CreatePaddedEnvelopeBytes(_serializer, ChatPayloadType.Tombstone, tombstoneDto);
@@ -334,7 +331,6 @@ public sealed class ChatService : IChatService
         var update = new ReactionUpdateDto(
             command.TargetPayloadId,
             command.ChannelId,
-            command.AuthorId,
             command.Emoji.Value,
             ReactionAction.Add,
             nowMs);
@@ -375,7 +371,6 @@ public sealed class ChatService : IChatService
         var update = new ReactionUpdateDto(
             command.TargetPayloadId,
             command.ChannelId,
-            command.AuthorId,
             command.Emoji.Value,
             ReactionAction.Remove,
             nowMs);
@@ -425,7 +420,6 @@ public sealed class ChatService : IChatService
 
         var receiptDto = new ReadReceiptDto(
             command.ChannelId,
-            command.ReaderId,
             command.UpToPayloadId,
             nowMs);
 
@@ -459,7 +453,6 @@ public sealed class ChatService : IChatService
             command.AuthorId,
             command.ProfileKey.ToArray(),
             command.BlindedLocator.ToArray(),
-            command.MailboxRoutingToken.ToByteArray(),
             command.Revision,
             timestampUnixMs,
             command.AuthorPublicKey?.Span.ToArray(),
@@ -547,7 +540,7 @@ public sealed class ChatService : IChatService
             command.ChannelId,
             command.RequesterId,
             remotePeerId,
-            DeviceId.Primary,
+            default(DeviceId),
             AppId.Chat,
             envelopeBytes,
             DeliveryRoute.RelayedOneToOne);
@@ -627,7 +620,7 @@ public sealed class ChatService : IChatService
                 consent.ChannelId,
                 consent.LocalIdentityId,
                 consent.RemotePeerId,
-                DeviceId.Primary,
+                default(DeviceId),
                 AppId.Chat,
                 envelopeBytes,
                 DeliveryRoute.RelayedOneToOne);
@@ -656,7 +649,7 @@ public sealed class ChatService : IChatService
                 consent.ChannelId,
                 consent.LocalIdentityId,
                 consent.RemotePeerId,
-                DeviceId.Primary,
+                default(DeviceId),
                 AppId.Chat,
                 envelopeBytes,
                 DeliveryRoute.RelayedOneToOne);
@@ -731,7 +724,7 @@ public sealed class ChatService : IChatService
             command.ForwardChannelId,
             consent.LocalIdentityId,
             destinationPeerId,
-            DeviceId.Primary,
+            default(DeviceId),
             AppId.Chat,
             envelopeBytes,
             DeliveryRoute.RelayedOneToOne);

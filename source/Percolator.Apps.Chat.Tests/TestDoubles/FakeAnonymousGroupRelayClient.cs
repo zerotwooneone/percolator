@@ -34,16 +34,17 @@ public sealed class FakeAnonymousGroupRelayClient : IAnonymousGroupRelayClient
     public DomainError? CreateErrorToReturn { get; set; }
     public DomainError? FetchErrorToReturn { get; set; }
 
-    public Task<DomainResult<EpochNumber>> CreateGroupAsync(CreateGroupRelayRequest request, CancellationToken ct)
+    public Task<DomainResult<CreateGroupRelayResult>> CreateGroupAsync(CreateGroupRelayRequest request, CancellationToken ct)
     {
         CreateRequests.Add(request);
         if (CreateErrorToReturn.HasValue)
         {
-            return Task.FromResult(DomainResult<EpochNumber>.Failure(CreateErrorToReturn.Value));
+            return Task.FromResult(DomainResult<CreateGroupRelayResult>.Failure(CreateErrorToReturn.Value));
         }
 
         _groups[request.ChannelId] = (EpochNumber.Genesis, request.InitialStateBlob);
-        return Task.FromResult(DomainResult<EpochNumber>.Success(EpochNumber.Genesis));
+        return Task.FromResult(DomainResult<CreateGroupRelayResult>.Success(
+            new CreateGroupRelayResult(EpochNumber.Genesis, null)));
     }
 
     public Task<DomainResult<GroupChangeRelayResult>> ApplyGroupChangeAsync(ApplyGroupChangeRelayRequest request, CancellationToken ct)
@@ -92,7 +93,7 @@ public sealed class FakeAnonymousGroupRelayClient : IAnonymousGroupRelayClient
 
         var signedChange = SignedGroupChangeBytes.FromSpan(request.ChangeActions.Span.ToArray());
         return Task.FromResult(DomainResult<GroupChangeRelayResult>.Success(
-            new GroupChangeRelayResult(newRevision, signedChange)));
+            new GroupChangeRelayResult(newRevision, signedChange, null)));
     }
 
     public Task<DomainResult<GroupStateRelaySnapshot>> FetchGroupStateAsync(
@@ -114,7 +115,7 @@ public sealed class FakeAnonymousGroupRelayClient : IAnonymousGroupRelayClient
         }
 
         return Task.FromResult(DomainResult<GroupStateRelaySnapshot>.Success(
-            new GroupStateRelaySnapshot(state.Revision, ZkGroupPublicParams.FromSpan(new byte[64]), state.Blob)));
+            new GroupStateRelaySnapshot(state.Revision, ZkGroupPublicParams.FromSpan(new byte[64]), state.Blob, null)));
     }
 
     /// <summary>Seeds a group at a specific revision/blob directly (for invitee-side tests).</summary>

@@ -7,6 +7,7 @@ using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Application.Ports;
 using Percolator.Domain.Security.Ports;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Profiles;
@@ -22,6 +23,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
     private readonly ILocalIdentityKeyStore _identityKeyStore;
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IChatService _chatService;
+    private readonly ILocalDeviceContext _localDeviceContext;
     private readonly ILogger<ProfileSyncWorkflow> _logger;
 
     public ProfileSyncWorkflow(
@@ -31,6 +33,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         ILocalIdentityKeyStore identityKeyStore,
         ICryptoEngine cryptoEngine,
         IChatService chatService,
+        ILocalDeviceContext localDeviceContext,
         ILogger<ProfileSyncWorkflow> logger)
     {
         _contactRepository = contactRepository ?? throw new ArgumentNullException(nameof(contactRepository));
@@ -39,6 +42,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _chatService = chatService ?? throw new ArgumentNullException(nameof(chatService));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -73,7 +77,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
             return DomainResult.Failure(new DomainError("RELAY_NOT_FOUND", "No linked relay matches the direct channel endpoint."));
         }
 
-        var triadResult = await _relayDirectory.GetMailboxTokensAsync(ownerId, relay.RelayIdentityId, ct).ConfigureAwait(false);
+        var triadResult = await _relayDirectory.GetMailboxTokensAsync(ownerId, _localDeviceContext.LocalDeviceId, relay.RelayIdentityId, ct).ConfigureAwait(false);
         if (!triadResult.IsSuccess || triadResult.Value == null)
         {
             return DomainResult.Failure(triadResult.Error);
@@ -84,10 +88,9 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
             directChannel.Id,
             ownerId,
             peerId,
-            DeviceId.Primary,
+            default(DeviceId),
             profileKey,
             blindedLocator,
-            triadResult.Value.RoutingToken,
             revision,
             DeliveryRoute.RelayedOneToOne,
             AuthorPublicKey: pubKey,

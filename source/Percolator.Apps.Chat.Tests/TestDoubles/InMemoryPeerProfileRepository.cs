@@ -78,7 +78,7 @@ public sealed class InMemoryPeerMailboxRoutingRepository : IPeerMailboxRoutingRe
 
         lock (_lock)
         {
-            var routes = _peerRoutes.GetOrAdd(capability.PeerId, _ => new List<PeerMailboxRoutingCapability>());
+            var routes = _peerRoutes.GetOrAdd(capability.OwnerIdentityId, _ => new List<PeerMailboxRoutingCapability>());
             var existingIndex = routes.FindIndex(r =>
                 (r.RelayEndpoint == null && capability.RelayEndpoint == null) ||
                 (r.RelayEndpoint != null && capability.RelayEndpoint != null && r.RelayEndpoint.Equals(capability.RelayEndpoint)));

@@ -15,7 +15,6 @@ public sealed record ShareProfileCapabilityCommand(
     DeviceId RecipientDeviceId,
     ProfileKey ProfileKey,
     BlindedProfileLocator BlindedLocator,
-    BlindedRoutingToken MailboxRoutingToken,
     uint Revision,
     DeliveryRoute Route,
     IdentityKey? AuthorPublicKey = null,

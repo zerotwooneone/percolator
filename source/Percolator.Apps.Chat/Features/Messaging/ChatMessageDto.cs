@@ -7,7 +7,6 @@ namespace Percolator.Apps.Chat.Features.Messaging;
 public sealed record ChatMessageDto(
     PayloadId Id,
     ChannelId ChannelId,
-    PublicIdentityId AuthorId,
     ulong TimestampUnixMs,
     string Content,
     IReadOnlyList<MentionDto> Mentions,

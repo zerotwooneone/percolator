@@ -109,6 +109,50 @@ public sealed class FakeZkProofEngine : IZkProofEngine
         groupMasterKey.Span.CopyTo(bytes.AsSpan(64, 32));
         return ZkPresentationBytes.FromSpan(bytes);
     }
+
+    public DomainResult<IReadOnlyList<GroupSendEndorsementBytes>> ReceiveGroupSendEndorsements(
+        GroupSendEndorsementsResponseBytes response,
+        IReadOnlyList<PublicIdentityId> memberIds,
+        DateTimeOffset utcNow,
+        GroupMasterKey groupMasterKey,
+        ServerPublicParamsBytes serverPublicParams)
+    {
+        var endorsements = memberIds
+            .Select(id => GroupSendEndorsementBytes.FromSpan(id.Value.ToByteArray()))
+            .ToList();
+        return DomainResult<IReadOnlyList<GroupSendEndorsementBytes>>.Success(endorsements);
+    }
+
+    public DomainResult<GroupSendEndorsementBytes> CombineGroupSendEndorsements(
+        IReadOnlyList<GroupSendEndorsementBytes> endorsements)
+    {
+        return endorsements.Count > 0
+            ? DomainResult<GroupSendEndorsementBytes>.Success(endorsements[0])
+            : DomainResult<GroupSendEndorsementBytes>.Failure(new DomainError("NO_ENDORSEMENTS", "No endorsements to combine."));
+    }
+
+    public DomainResult<GroupSendEndorsementBytes> RemoveGroupSendEndorsement(
+        GroupSendEndorsementBytes combined,
+        GroupSendEndorsementBytes toRemove)
+    {
+        return DomainResult<GroupSendEndorsementBytes>.Success(combined);
+    }
+
+    public DomainResult<GroupSendFullTokenBytes> CreateGroupSendFullToken(
+        GroupSendEndorsementBytes endorsement,
+        GroupMasterKey groupMasterKey,
+        ulong expirationEpochSeconds)
+    {
+        var bytes = new byte[64];
+        endorsement.Span[..Math.Min(endorsement.Length, 32)].CopyTo(bytes);
+        BitConverter.TryWriteBytes(bytes.AsSpan(32, 8), expirationEpochSeconds);
+        return DomainResult<GroupSendFullTokenBytes>.Success(GroupSendFullTokenBytes.FromSpan(bytes));
+    }
+
+    public DomainResult<ulong> GetGroupSendEndorsementsExpiration(GroupSendEndorsementsResponseBytes response)
+    {
+        return DomainResult<ulong>.Success(ulong.MaxValue);
+    }
 }
 
 /// <summary>
@@ -343,26 +387,29 @@ public sealed class FakeRelayDirectory : IRelayDirectory
     public Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
-        BlindedRoutingToken? routingToken = null,
-        DeliveryToken? drainToken = null,
+        DeviceId deviceId,
+        DrainToken? drainToken = null,
         CancellationToken ct = default)
         => throw new NotSupportedException();
 
     public Task<DomainResult> UnlinkIdentityAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
         CancellationToken ct = default)
         => throw new NotSupportedException();
 
     public Task<DomainResult> SetMailboxBindingStatusAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
-        RelayLinkStatus status,
+        DeviceId deviceId,
+        RelayBindingStatus status,
         CancellationToken ct = default)
         => throw new NotSupportedException();
 
     public Task<DomainResult<MailboxTokenTriad>> GetMailboxTokensAsync(
         PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
         PublicIdentityId relayIdentityId,
         CancellationToken ct = default)
     {
@@ -378,6 +425,7 @@ public sealed class FakeRelayDirectory : IRelayDirectory
     public Task<DomainResult> EnsureMailboxProvisionedAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
         CancellationToken ct = default)
         => throw new NotSupportedException();
 
@@ -414,34 +462,36 @@ public sealed class InMemoryGroupCredentialsRepository : IGroupCredentialsReposi
 
 public sealed class InMemoryRatchetSessionRepository : IRatchetSessionRepository
 {
-    private readonly Dictionary<(PublicIdentityId, PublicIdentityId, DeviceId), DirectRatchetSession> _sessions = [];
+    private readonly Dictionary<(PublicIdentityId, DeviceId, PublicIdentityId, DeviceId), DirectRatchetSession> _sessions = [];
 
     public int SaveCount { get; private set; }
 
     public Task<DirectRatchetSession?> GetSessionAsync(
         PublicIdentityId ownerId,
+        DeviceId senderDeviceId,
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
         CancellationToken cancellationToken = default)
     {
-        _sessions.TryGetValue((ownerId, remotePeerId, remoteDeviceId), out var session);
+        _sessions.TryGetValue((ownerId, senderDeviceId, remotePeerId, remoteDeviceId), out var session);
         return Task.FromResult(session);
     }
 
     public Task SaveSessionAsync(DirectRatchetSession session, CancellationToken cancellationToken = default)
     {
         SaveCount++;
-        _sessions[(session.OwnerIdentityId, session.RemotePeerId, session.RemoteDeviceId)] = session;
+        _sessions[(session.OwnerIdentityId, session.OwnerDeviceId, session.RemotePeerId, session.RemoteDeviceId)] = session;
         return Task.CompletedTask;
     }
 
     public Task DeleteSessionAsync(
         PublicIdentityId ownerId,
+        DeviceId senderDeviceId,
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
         CancellationToken cancellationToken = default)
     {
-        _sessions.Remove((ownerId, remotePeerId, remoteDeviceId));
+        _sessions.Remove((ownerId, senderDeviceId, remotePeerId, remoteDeviceId));
         return Task.CompletedTask;
     }
 }
@@ -471,7 +521,7 @@ public sealed class FakePreKeyBundleProvider : IPreKeyBundleProvider
     public Task<DomainResult<PreKeyBundle>> FetchAuthenticatedAsync(
         PublicIdentityId callerOwnerId,
         RelayEndpoint relayEndpoint,
-        BlindedRoutingToken targetRoutingToken,
+        PublicIdentityId targetPeerId,
         DeviceId? deviceId = null,
         CancellationToken ct = default)
     {
@@ -485,7 +535,7 @@ public sealed class FakePreKeyBundleProvider : IPreKeyBundleProvider
     }
 }
 
-public sealed class FakeHandshakeService : IHandshakeService
+public sealed class FakeHandshakeInitiator : IHandshakeInitiator
 {
     public int InitiateCount { get; private set; }
     public DomainError? ErrorToReturn { get; set; }
@@ -508,15 +558,6 @@ public sealed class FakeHandshakeService : IHandshakeService
 
         return ValueTask.FromResult(DomainResult<DirectRatchetSession>.Success(null!));
     }
-
-    public ValueTask<DomainResult> ReceiveInvitationAsync(InboundHandshakeEnvelope envelope, CancellationToken ct = default)
-        => ValueTask.FromResult(DomainResult.Success());
-
-    public ValueTask<DomainResult> CompletePendingHandshakeAsync(
-        PublicIdentityId recipientId,
-        PublicIdentityId senderId,
-        CancellationToken ct = default)
-        => ValueTask.FromResult(DomainResult.Success());
 }
 
 public sealed class FakeGroupKeyDistributionService : IGroupKeyDistributionService
@@ -545,6 +586,14 @@ public sealed class FakeGroupKeyDistributionService : IGroupKeyDistributionServi
     }
 
     public ValueTask<DomainResult> ProcessInboundDistributionAsync(InboundPayloadContext context, CancellationToken ct = default)
+        => ValueTask.FromResult(DomainResult.Success());
+
+    public ValueTask<DomainResult> RedistributeSenderKeyAsync(
+        ChannelId channelId,
+        PublicIdentityId senderId,
+        PublicIdentityId requestingPeerId,
+        DeviceId requestingDeviceId,
+        CancellationToken ct = default)
         => ValueTask.FromResult(DomainResult.Success());
 }
 

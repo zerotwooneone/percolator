@@ -24,7 +24,7 @@ public sealed class GroupInvitationService
         _invitationRepo = invitationRepo ?? throw new ArgumentNullException(nameof(invitationRepo));
     }
 
-    public async ValueTask<DomainResult> ReceiveInvitationAsync(GroupInvitationDto dto, CancellationToken ct = default)
+    public async ValueTask<DomainResult> ReceiveInvitationAsync(GroupInvitationDto dto, PublicIdentityId inviterId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(dto);
 
@@ -38,7 +38,7 @@ public sealed class GroupInvitationService
             dto.InvitationId,
             dto.TargetGroupChannelId,
             dto.GroupName,
-            dto.InviterId,
+            inviterId,
             dto.RelayEndpoint,
             dto.ExpiresAtUnixMs,
             initialMembers: dto.Members,

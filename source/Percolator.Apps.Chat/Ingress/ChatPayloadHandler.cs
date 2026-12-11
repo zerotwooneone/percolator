@@ -133,11 +133,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
         var dto = result.Value;
 
-        if (dto.AuthorId != context.SenderIdentityId)
-        {
-            return DomainResult.Failure(new DomainError("UNAUTHORIZED_AUTHOR", "Inbound profile capability author does not match sender identity."));
-        }
-
         if (context.ChannelId != default && dto.ChannelId != context.ChannelId)
         {
             var matchesScoped = false;
@@ -163,57 +158,49 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         using var profileKey = ProfileKey.FromBytes(dto.ProfileKeyBytes);
 
         // 1. Sealed Sender Delivery Token Derivation & Storage (must occur unconditionally before remote fetch)
-        if (dto.MailboxRoutingTokenBytes.Length == 16)
+        IdentityKey? authorPublicKey = null;
+        if (dto.AuthorPublicKeyBytes is not null && dto.AuthorPublicKeyBytes.Length == 32)
         {
-            var routingToken = BlindedRoutingToken.FromBytes(dto.MailboxRoutingTokenBytes);
-            if (routingToken.Value != Guid.Empty)
+            authorPublicKey = IdentityKey.FromSpan(dto.AuthorPublicKeyBytes);
+        }
+
+        if (authorPublicKey is not null && !string.IsNullOrWhiteSpace(dto.SourceEndpoint))
+        {
+            var endpointResult = RelayEndpoint.Create(dto.SourceEndpoint);
+            if (endpointResult.IsSuccess)
             {
-                IdentityKey? authorPublicKey = null;
-                if (dto.AuthorPublicKeyBytes is not null && dto.AuthorPublicKeyBytes.Length == 32)
-                {
-                    authorPublicKey = IdentityKey.FromSpan(dto.AuthorPublicKeyBytes);
-                }
+                var relayEndpoint = endpointResult.Value;
 
-                if (authorPublicKey is not null && !string.IsNullOrWhiteSpace(dto.SourceEndpoint))
+                var deliveryToken = (dto.DeliveryTokenBytes != null && dto.DeliveryTokenBytes.Length is 32 or 16)
+                    ? DeliveryToken.FromBytes(dto.DeliveryTokenBytes)
+                    : DeliveryToken.DeriveFromProfileKey(profileKey);
+
+                var capability = new PeerMailboxRoutingCapability(
+                    context.SenderIdentityId,
+                    deliveryToken,
+                    relayEndpoint,
+                    _timeProvider.UtcNow);
+                await _peerMailboxRoutingRepo.SaveAsync(capability, ct).ConfigureAwait(false);
+
+                var targetChannelId = (dto.ChannelId != default && dto.ChannelId != context.ChannelId)
+                    ? dto.ChannelId
+                    : context.ChannelId;
+
+                // Aggregate forgery removed (SIM-008): ingress never fabricates a DirectChannel.
+                // Only pre-existing channels are updated with fresh relay endpoints; capabilities
+                // for unknown channels are still processed for routing/profile purposes below.
+                var directChannel = await _channelRepo.GetDirectByIdAsync(targetChannelId, ct).ConfigureAwait(false);
+                if (directChannel != null)
                 {
-                    var endpointResult = RelayEndpoint.Create(dto.SourceEndpoint);
-                    if (endpointResult.IsSuccess)
+                    if (directChannel.RelayEndpoint != relayEndpoint)
                     {
-                        var relayEndpoint = endpointResult.Value;
-
-                        var deliveryToken = (dto.DeliveryTokenBytes != null && dto.DeliveryTokenBytes.Length is 32 or 16)
-                            ? DeliveryToken.FromBytes(dto.DeliveryTokenBytes)
-                            : DeliveryToken.DeriveFromProfileKey(authorPublicKey, profileKey, _cryptoEngine);
-
-                        var capability = new PeerMailboxRoutingCapability(
-                            dto.AuthorId,
-                            routingToken,
-                            deliveryToken,
-                            relayEndpoint,
-                            _timeProvider.UtcNow);
-                        await _peerMailboxRoutingRepo.SaveAsync(capability, ct).ConfigureAwait(false);
-
-                        var targetChannelId = (dto.ChannelId != default && dto.ChannelId != context.ChannelId)
-                            ? dto.ChannelId
-                            : context.ChannelId;
-
-                        // Aggregate forgery removed (SIM-008): ingress never fabricates a DirectChannel.
-                        // Only pre-existing channels are updated with fresh relay endpoints; capabilities
-                        // for unknown channels are still processed for routing/profile purposes below.
-                        var directChannel = await _channelRepo.GetDirectByIdAsync(targetChannelId, ct).ConfigureAwait(false);
-                        if (directChannel != null)
-                        {
-                            if (directChannel.RelayEndpoint != relayEndpoint)
-                            {
-                                directChannel.UpdateRelayEndpoint(relayEndpoint, _timeProvider);
-                            }
-                            if (directChannel.Status != DirectChannelStatus.Active)
-                            {
-                                directChannel.Activate(_timeProvider, relayEndpoint);
-                            }
-                            await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
-                        }
+                        directChannel.UpdateRelayEndpoint(relayEndpoint, _timeProvider);
                     }
+                    if (directChannel.Status != DirectChannelStatus.Active)
+                    {
+                        directChannel.Activate(_timeProvider, relayEndpoint);
+                    }
+                    await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
                 }
             }
         }
@@ -232,7 +219,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         // 3. Conditional Fetch: check if cached profile is up-to-date
-        var cached = await _peerProfileRepo.GetByPeerIdAsync(dto.AuthorId, ct).ConfigureAwait(false);
+        var cached = await _peerProfileRepo.GetByPeerIdAsync(context.SenderIdentityId, ct).ConfigureAwait(false);
         if (cached is not null && cached.Revision >= dto.Revision)
         {
             return DomainResult.Success();
@@ -256,7 +243,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
         var decrypted = decryptResult.Value;
         var record = new PeerProfileRecord(
-            dto.AuthorId,
+            context.SenderIdentityId,
             decrypted.DisplayName,
             decrypted.StatusBio,
             decrypted.AvatarReference,
@@ -279,7 +266,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
         // Record multi-source snapshot without remote-provided expiry heuristics
         var snapshot = new PeerProfileSourceSnapshot(
-            dto.AuthorId,
+            context.SenderIdentityId,
             dto.SourceEndpoint ?? "relay",
             dto.SourceType,
             decrypted,
@@ -300,11 +287,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         var dto = msgResult.Value;
-
-        if (dto.AuthorId != context.SenderIdentityId)
-        {
-            return DomainResult.Failure(new DomainError("UNAUTHORIZED_AUTHOR", "Inbound message author does not match sender identity."));
-        }
 
         if (dto.ChannelId != context.ChannelId)
         {
@@ -333,7 +315,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             var channelPayload = new ChannelPayload(
                 dto.Id,
                 context.ChannelId,
-                dto.AuthorId,
+                context.SenderIdentityId,
                 context.SenderDeviceId,
                 context.Payload,
                 context.ReceivedAtUtc);
@@ -356,7 +338,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                 var channelPayload = new ChannelPayload(
                     dto.Id,
                     context.ChannelId,
-                    dto.AuthorId,
+                    context.SenderIdentityId,
                     context.SenderDeviceId,
                     context.Payload,
                     context.ReceivedAtUtc);
@@ -377,7 +359,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                 var unknownRecord = new UnknownGroupMessageRecord(
                     dto.Id,
                     context.ChannelId,
-                    dto.AuthorId,
+                    context.SenderIdentityId,
                     context.Payload,
                     receivedAtMs,
                     receivedAtMs + DefaultUnknownGroupCacheTtlMs);
@@ -395,7 +377,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var message = new ChatMessage(
             dto.Id,
             dto.ChannelId,
-            dto.AuthorId,
+            context.SenderIdentityId,
             dto.TimestampUnixMs,
             dto.Content,
             validMentions,
@@ -410,7 +392,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
         if (directChannel is not null)
         {
-            var delivererId = directChannel.OwnerIdentityId != dto.AuthorId
+            var delivererId = directChannel.OwnerIdentityId != context.SenderIdentityId
                 ? directChannel.OwnerIdentityId
                 : directChannel.RemotePeerId;
 
@@ -418,7 +400,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
             var receiptDto = new DeliveryReceiptDto(
                 context.ChannelId,
-                delivererId,
                 dto.Id,
                 receiptBaselineMs);
 
@@ -430,7 +411,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             var outboundContext = new OutboundPayloadContext(
                 context.ChannelId,
                 delivererId,
-                dto.AuthorId,
+                context.SenderIdentityId,
                 context.SenderDeviceId,
                 AppId.Chat,
                 envelopeBytes,
@@ -463,10 +444,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         var dto = editResult.Value;
-        if (dto.AuthorId != context.SenderIdentityId)
-        {
-            return DomainResult.Failure(new DomainError("UNAUTHORIZED_AUTHOR", "Edit author does not match sender identity."));
-        }
 
         if (dto.ChannelId != context.ChannelId)
         {
@@ -512,10 +489,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         var dto = tombstoneResult.Value;
-        if (dto.RequestedBy != context.SenderIdentityId)
-        {
-            return DomainResult.Failure(new DomainError("UNAUTHORIZED_AUTHOR", "Tombstone requester does not match sender identity."));
-        }
 
         if (dto.ChannelId != context.ChannelId)
         {
@@ -597,10 +570,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         var dto = reactionResult.Value;
-        if (dto.AuthorId != context.SenderIdentityId)
-        {
-            return DomainResult.Failure(new DomainError("UNAUTHORIZED_AUTHOR", "Reaction author does not match cryptographic sender."));
-        }
 
         if (dto.ChannelId != context.ChannelId)
         {
@@ -626,11 +595,11 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
         if (dto.Action == ReactionAction.Add)
         {
-            message.AddReaction(dto.AuthorId, emojiResult.Value, dto.TimestampUnixMs);
+            message.AddReaction(context.SenderIdentityId, emojiResult.Value, dto.TimestampUnixMs);
         }
         else
         {
-            message.RemoveReaction(dto.AuthorId, emojiResult.Value);
+            message.RemoveReaction(context.SenderIdentityId, emojiResult.Value);
         }
 
         await _chatRepo.UpdateAsync(message, ct).ConfigureAwait(false);
@@ -646,10 +615,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         var dto = receiptResult.Value;
-        if (dto.ReaderId != context.SenderIdentityId)
-        {
-            return DomainResult.Failure(new DomainError("UNAUTHORIZED_AUTHOR", "Read receipt reader does not match cryptographic sender."));
-        }
 
         if (dto.ChannelId != context.ChannelId)
         {
@@ -660,7 +625,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var targetMessage = await _chatRepo.GetByIdAsync(dto.UpToPayloadId, ct).ConfigureAwait(false);
         if (targetMessage is not null && targetMessage.ChannelId == context.ChannelId)
         {
-            if (targetMessage.AuthorId != dto.ReaderId && targetMessage.ReadAtUnixMs is null)
+            if (targetMessage.AuthorId != context.SenderIdentityId && targetMessage.ReadAtUnixMs is null)
             {
                 targetMessage.MarkAsRead(effectiveReadMs);
                 await _chatRepo.UpdateAsync(targetMessage, ct).ConfigureAwait(false);
@@ -670,7 +635,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             foreach (var msg in channelMessages)
             {
                 if (msg.Id != targetMessage.Id &&
-                    msg.AuthorId != dto.ReaderId &&
+                    msg.AuthorId != context.SenderIdentityId &&
                     msg.TimestampUnixMs <= targetMessage.TimestampUnixMs &&
                     msg.ReadAtUnixMs is null)
                 {
@@ -695,12 +660,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         var dto = receiptResult.Value;
-        if (dto.DelivererId != context.SenderIdentityId)
-        {
-            return DomainResult.Failure(new DomainError(
-                "UNAUTHORIZED_AUTHOR",
-                "Delivery receipt deliverer does not match cryptographic sender."));
-        }
 
         if (dto.ChannelId != context.ChannelId)
         {
@@ -713,7 +672,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var targetMessage = await _chatRepo.GetByIdAsync(dto.UpToPayloadId, ct).ConfigureAwait(false);
         if (targetMessage is not null && targetMessage.ChannelId == context.ChannelId)
         {
-            if (targetMessage.AuthorId != dto.DelivererId && targetMessage.DeliveredAtUnixMs is null)
+            if (targetMessage.AuthorId != context.SenderIdentityId && targetMessage.DeliveredAtUnixMs is null)
             {
                 targetMessage.MarkAsDelivered(effectiveDeliveredMs);
                 await _chatRepo.UpdateAsync(targetMessage, ct).ConfigureAwait(false);
@@ -723,7 +682,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             foreach (var msg in channelMessages)
             {
                 if (msg.Id != targetMessage.Id &&
-                    msg.AuthorId != dto.DelivererId &&
+                    msg.AuthorId != context.SenderIdentityId &&
                     msg.TimestampUnixMs <= targetMessage.TimestampUnixMs &&
                     msg.DeliveredAtUnixMs is null)
                 {
@@ -745,16 +704,12 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         var dto = inviteResult.Value;
-        if (dto.InviterId != context.SenderIdentityId)
-        {
-            return DomainResult.Failure(new DomainError("UNAUTHORIZED_AUTHOR", "Group invitation inviter does not match sender identity."));
-        }
 
         var invitation = new PendingGroupInvitation(
             dto.InvitationId,
             dto.TargetGroupChannelId,
             dto.GroupName,
-            dto.InviterId,
+            context.SenderIdentityId,
             dto.RelayEndpoint,
             dto.ExpiresAtUnixMs,
             initialMembers: dto.Members,
@@ -768,7 +723,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             dto.InvitationId,
             dto.TargetGroupChannelId,
             dto.GroupName,
-            dto.InviterId,
+            context.SenderIdentityId,
             dto.RelayEndpoint,
             dto.Members,
             _timeProvider.UtcNow), ct).ConfigureAwait(false);
@@ -785,10 +740,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         var dto = responseResult.Value;
-        if (dto.ResponderId != context.SenderIdentityId)
-        {
-            return DomainResult.Failure(new DomainError("UNAUTHORIZED_AUTHOR", "Group invitation responder does not match sender identity."));
-        }
 
         var existing = await _invitationRepo.GetByIdAsync(dto.InvitationId, ct).ConfigureAwait(false);
         if (existing is not null)
@@ -811,7 +762,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         await _eventPublisher.PublishAsync(new GroupInvitationResponseReceivedApplicationEvent(
             dto.InvitationId,
             dto.TargetGroupChannelId,
-            dto.ResponderId,
+            context.SenderIdentityId,
             dto.Accepted,
             _timeProvider.UtcNow), ct).ConfigureAwait(false);
 
@@ -1024,7 +975,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                         consent.ForwardChannelId.Value,
                         consent.LocalIdentityId,
                         destinationPeerId,
-                        DeviceId.Primary,
+                        default(DeviceId),
                         AppId.Chat,
                         envelopeBytes,
                         DeliveryRoute.RelayedOneToOne);

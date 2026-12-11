@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Apps.Chat.Tests.TestDoubles;
+using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.Model;
@@ -45,6 +46,7 @@ public class ProfileSyncWorkflowTests
             _keyStore,
             _cryptoEngine,
             _chatService,
+            new PrimaryLocalDeviceContext(),
             NullLogger<ProfileSyncWorkflow>.Instance);
     }
 
@@ -69,9 +71,10 @@ public class ProfileSyncWorkflowTests
         _relayDirectory.SeedLink(Endpoint, ownerId, relayIdentityId);
 
         _relayDirectory.SeedTokens(ownerId, relayIdentityId, new MailboxTokenTriad(
-            BlindedRoutingToken.New(),
-            DeliveryToken.GenerateRandom(),
-            DeliveryToken.GenerateRandom()));
+            ownerId,
+            DeviceId.Primary,
+            DeliveryToken.DeriveFromProfileKey(ProfileKey.Generate()),
+            DrainToken.GenerateRandom()));
     }
 
     [Test]

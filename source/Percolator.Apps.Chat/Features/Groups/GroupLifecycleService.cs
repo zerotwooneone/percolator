@@ -44,7 +44,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private readonly IGroupKeyDistributionService _keyDistributionService;
     private readonly IRatchetSessionRepository _ratchetSessionRepo;
     private readonly IPreKeyBundleProvider _preKeyBundleProvider;
-    private readonly IHandshakeService _handshakeService;
+    private readonly IHandshakeInitiator _handshakeInitiator;
+    private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
     private readonly IIdentityProfileRepository _identityProfileRepo;
     private readonly IUnknownGroupMessageCacheRepository _unknownGroupCache;
     private readonly IDateTimeProvider _timeProvider;
@@ -70,7 +71,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         IGroupKeyDistributionService keyDistributionService,
         IRatchetSessionRepository ratchetSessionRepo,
         IPreKeyBundleProvider preKeyBundleProvider,
-        IHandshakeService handshakeService,
+        IHandshakeInitiator handshakeInitiator,
+        IPeerDeviceRegistrationStore deviceRegistrationStore,
         IIdentityProfileRepository identityProfileRepo,
         IUnknownGroupMessageCacheRepository unknownGroupCache,
         IDateTimeProvider timeProvider,
@@ -95,7 +97,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         _keyDistributionService = keyDistributionService ?? throw new ArgumentNullException(nameof(keyDistributionService));
         _ratchetSessionRepo = ratchetSessionRepo ?? throw new ArgumentNullException(nameof(ratchetSessionRepo));
         _preKeyBundleProvider = preKeyBundleProvider ?? throw new ArgumentNullException(nameof(preKeyBundleProvider));
-        _handshakeService = handshakeService ?? throw new ArgumentNullException(nameof(handshakeService));
+        _handshakeInitiator = handshakeInitiator ?? throw new ArgumentNullException(nameof(handshakeInitiator));
+        _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
         _identityProfileRepo = identityProfileRepo ?? throw new ArgumentNullException(nameof(identityProfileRepo));
         _unknownGroupCache = unknownGroupCache ?? throw new ArgumentNullException(nameof(unknownGroupCache));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
@@ -203,6 +206,25 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
             var inviteeDevices = await PairwiseSessionEstablishment.ResolveRecipientDevicesAsync(
                 _peerContactRepo, command.CreatorId, invitee, ct).ConfigureAwait(false);
+            if (inviteeDevices.Count == 0)
+            {
+                // Unknown device set: relay-selected bootstrap with a null device selector
+                // (PROTO-APP-04A semantics — never a hard-coded primary device).
+                var bootstrap = await PairwiseSessionEstablishment.EnsureSessionForUnknownDeviceAsync(
+                    command.CreatorId, _localDeviceContext.LocalDeviceId, invitee, command.Relay,
+                    _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator,
+                    _deviceRegistrationStore, _peerContactRepo, _cryptoEngine, ct).ConfigureAwait(false);
+                if (bootstrap.IsFailure)
+                {
+                    _logger.LogWarning(
+                        "Group invitation for {InviteeId} skipped: device bootstrap failed with {ErrorCode}.",
+                        invitee, bootstrap.Error!.Code);
+                    continue;
+                }
+
+                inviteeDevices = new[] { bootstrap.Value! };
+            }
+
             foreach (var inviteeDevice in inviteeDevices)
             {
                 var sessionEnsure = await EnsurePairwiseSessionAsync(command.CreatorId, invitee, inviteeDevice, command.Relay, ct).ConfigureAwait(false);
@@ -218,7 +240,6 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                     InvitationId.New(),
                     channelId,
                     command.Title,
-                    command.CreatorId,
                     command.Relay.Value,
                     expiresAtUnixMs,
                     Members: command.Invitees,
@@ -983,7 +1004,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         CancellationToken ct)
     {
         return PairwiseSessionEstablishment.EnsureSessionAsync(
-            ownerId, _localDeviceContext.LocalDeviceId, remotePeerId, remoteDeviceId, relayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeService, ct);
+            ownerId, _localDeviceContext.LocalDeviceId, remotePeerId, remoteDeviceId, relayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, ct);
     }
 
     private async Task<DomainResult<ZkPresentationBytes>> CreatePresentationAsync(

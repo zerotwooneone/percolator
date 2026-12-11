@@ -288,8 +288,7 @@ public sealed class ChatIntroductionTests
         var bobInvitation = PeerInvitation.Create(
             bob,
             IdentityKey.FromBytes(new byte[32]),
-            _relayEndpoint,
-            BlindedRoutingToken.New()).Value!;
+            _relayEndpoint).Value!;
 
         var responseDto = new IntroductionConsentResponseDto(
             requestId,
@@ -343,8 +342,7 @@ public sealed class ChatIntroductionTests
         var bobInvitation = PeerInvitation.Create(
             bob,
             IdentityKey.FromBytes(new byte[32]),
-            _relayEndpoint,
-            BlindedRoutingToken.New()).Value!;
+            _relayEndpoint).Value!;
 
         var requestId = IntroductionConsentId.New();
         var cardDto = new PeerIntroductionCardDto(
@@ -388,8 +386,7 @@ public sealed class ChatIntroductionTests
         var bobInvitation = PeerInvitation.Create(
             bob,
             IdentityKey.FromBytes(new byte[32]),
-            _relayEndpoint,
-            BlindedRoutingToken.New()).Value!;
+            _relayEndpoint).Value!;
 
         var requestId = IntroductionConsentId.New();
         var cardConsent = new PeerIntroductionConsent(
@@ -442,8 +439,7 @@ public sealed class ChatIntroductionTests
         var bobInvitation = PeerInvitation.Create(
             bob,
             differentKey,
-            _relayEndpoint,
-            BlindedRoutingToken.New()).Value!;
+            _relayEndpoint).Value!;
 
         var requestId = IntroductionConsentId.New();
         var cardConsent = new PeerIntroductionConsent(

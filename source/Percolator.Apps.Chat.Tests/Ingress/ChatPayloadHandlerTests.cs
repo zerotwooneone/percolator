@@ -90,7 +90,6 @@ public class ChatPayloadHandlerTests
         var msgDto = new ChatMessageDto(
             msgId,
             channel.Id,
-            channel.RemotePeerId,
             _timeProvider.UtcNowUnixMs,
             "Inbound text from remote peer",
             Array.Empty<MentionDto>(),
@@ -135,7 +134,6 @@ public class ChatPayloadHandlerTests
         var msgDto = new ChatMessageDto(
             msgId,
             unknownGroupId,
-            ChatTestFactory.BobId,
             _timeProvider.UtcNowUnixMs,
             "Early group message before invite accepted",
             Array.Empty<MentionDto>(),
@@ -175,7 +173,6 @@ public class ChatPayloadHandlerTests
         var msgDto = new ChatMessageDto(
             msgId,
             channel.Id,
-            channel.RemotePeerId,
             _timeProvider.UtcNowUnixMs,
             "Text with heavy padding",
             Array.Empty<MentionDto>(),
@@ -223,7 +220,6 @@ public class ChatPayloadHandlerTests
         var msgDto = new ChatMessageDto(
             msgId,
             channel.Id,
-            channel.RemotePeerId,
             _timeProvider.UtcNowUnixMs,
             text,
             new[] { mention },
@@ -258,7 +254,6 @@ public class ChatPayloadHandlerTests
         var reactionDto = new ReactionUpdateDto(
             msgId,
             channel.Id,
-            channel.RemotePeerId,
             "\u2764\ufe0f",
             ReactionAction.Add,
             _timeProvider.UtcNowUnixMs);
@@ -286,7 +281,6 @@ public class ChatPayloadHandlerTests
         var reactionDto = new ReactionUpdateDto(
             msgId,
             channel.Id,
-            channel.RemotePeerId,
             "NOT_AN_EMOJI_AND_TOO_LONG",
             ReactionAction.Add,
             _timeProvider.UtcNowUnixMs);
@@ -316,7 +310,6 @@ public class ChatPayloadHandlerTests
         var editDto = new MessageEditDto(
             msgId,
             channel.Id,
-            channel.RemotePeerId,
             "Edited remote text",
             Array.Empty<MentionDto>(),
             _timeProvider.UtcNowUnixMs);
@@ -349,7 +342,6 @@ public class ChatPayloadHandlerTests
         var spoofedEditDto = new MessageEditDto(
             msgId,
             channel.Id,
-            channel.RemotePeerId,
             "Spoofed backdated edit",
             Array.Empty<MentionDto>(),
             initialSentMs + 1000);
@@ -376,7 +368,6 @@ public class ChatPayloadHandlerTests
         var editDto = new MessageEditDto(
             msgId,
             channel.Id,
-            channel.RemotePeerId, // Spoofed or non-author
             "Attempted hijack",
             Array.Empty<MentionDto>(),
             _timeProvider.UtcNowUnixMs);
@@ -403,7 +394,6 @@ public class ChatPayloadHandlerTests
         var tombstoneDto = new MessageTombstoneDto(
             msgId,
             channel.Id,
-            channel.RemotePeerId,
             _timeProvider.UtcNowUnixMs);
 
         var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.Tombstone, _serializer.Serialize(tombstoneDto), Array.Empty<byte>());
@@ -418,7 +408,7 @@ public class ChatPayloadHandlerTests
     }
 
     [Test]
-    public async Task HandleInboundAsync_ReadReceipt_StartsDisappearingTimerAndRejectsForgedReader()
+    public async Task HandleInboundAsync_ReadReceipt_StartsDisappearingTimer()
     {
         var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
         await _channelRepo.SaveDirectAsync(channel);
@@ -436,16 +426,8 @@ public class ChatPayloadHandlerTests
 
         _timeProvider.Advance(TimeSpan.FromMinutes(2));
 
-        // 1. Forged reader identity is rejected
-        var forgedReceipt = new ReadReceiptDto(channel.Id, channel.OwnerIdentityId, msgId, _timeProvider.UtcNowUnixMs);
-        var forgedEnv = new ChatPayloadEnvelopeDto(ChatPayloadType.ReadReceipt, _serializer.Serialize(forgedReceipt), Array.Empty<byte>());
-        var forgedCtx = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(forgedEnv), _timeProvider.UtcNow);
-        var forgedResult = await _sut.HandleInboundAsync(forgedCtx);
-        forgedResult.IsFailure.Should().BeTrue();
-        forgedResult.Error.Code.Should().Be("UNAUTHORIZED_AUTHOR");
-
-        // 2. Valid read receipt marks message read and starts 30s expiration countdown
-        var validReceipt = new ReadReceiptDto(channel.Id, channel.RemotePeerId, msgId, _timeProvider.UtcNowUnixMs);
+        // Valid read receipt marks message read and starts 30s expiration countdown
+        var validReceipt = new ReadReceiptDto(channel.Id, msgId, _timeProvider.UtcNowUnixMs);
         var validEnv = new ChatPayloadEnvelopeDto(ChatPayloadType.ReadReceipt, _serializer.Serialize(validReceipt), Array.Empty<byte>());
         var validCtx = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(validEnv), _timeProvider.UtcNow);
         var validResult = await _sut.HandleInboundAsync(validCtx);
@@ -517,21 +499,24 @@ public class ChatPayloadHandlerTests
     #region Profile Capability Tests
 
     [Test]
-    public async Task HandleInboundAsync_ProfileCapability_SpoofedAuthor_ReturnsUnauthorizedAuthor()
+    public async Task HandleInboundAsync_ProfileCapability_AuthorDerivedFromContext_Succeeds()
     {
         var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
         await _channelRepo.SaveDirectAsync(channel);
 
         var profileKey = ProfileKey.Generate();
         var locator = BlindedProfileLocator.FromBytes(new byte[32]);
-        var routingToken = BlindedRoutingToken.New();
+
+        var fakePackage = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
+        _profileDeliveryClient.HostedProfiles[locator] = fakePackage;
+        _profileManager.OnDecryptProfile = (pkg, key, engine, rev) =>
+            DomainResult<ProfileMetadata>.Success(new ProfileMetadata("Bob Context", null, null, 1));
 
         var dto = new ProfileCapabilityDto(
             channel.Id,
-            channel.OwnerIdentityId, // Spoofed: context is from Bob, but DTO author is Alice
+            channel.RemotePeerId,
             profileKey.ToArray(),
             locator.ToArray(),
-            routingToken.ToByteArray(),
             Revision: 1,
             _timeProvider.UtcNowUnixMs);
 
@@ -540,8 +525,12 @@ public class ChatPayloadHandlerTests
 
         var result = await _sut.HandleInboundAsync(context);
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_AUTHOR");
+        // Sender identity is derived from the authenticated context, not the DTO: the
+        // capability is attributed to Bob (the cryptographic sender) and ingestion succeeds.
+        result.IsSuccess.Should().BeTrue();
+        var persisted = await _peerProfileRepo.GetByPeerIdAsync(channel.RemotePeerId);
+        persisted.Should().NotBeNull();
+        persisted!.DisplayName.Should().Be("Bob Context");
     }
 
     [Test]
@@ -552,14 +541,12 @@ public class ChatPayloadHandlerTests
 
         var profileKey = ProfileKey.Generate();
         var locator = BlindedProfileLocator.FromBytes(new byte[32]);
-        var routingToken = BlindedRoutingToken.New();
 
         var dto = new ProfileCapabilityDto(
             ChannelId.New(), // Mismatching channel
             channel.RemotePeerId,
             profileKey.ToArray(),
             locator.ToArray(),
-            routingToken.ToByteArray(),
             Revision: 1,
             _timeProvider.UtcNowUnixMs);
 
@@ -590,7 +577,6 @@ public class ChatPayloadHandlerTests
 
         var profileKey = ProfileKey.Generate();
         var locator = BlindedProfileLocator.FromBytes(new byte[32]);
-        var routingToken = BlindedRoutingToken.New();
 
         // Inbound DTO advertises revision 2 (same as cached)
         var dto = new ProfileCapabilityDto(
@@ -598,7 +584,6 @@ public class ChatPayloadHandlerTests
             channel.RemotePeerId,
             profileKey.ToArray(),
             locator.ToArray(),
-            routingToken.ToByteArray(),
             Revision: 2,
             _timeProvider.UtcNowUnixMs);
 
@@ -619,7 +604,6 @@ public class ChatPayloadHandlerTests
 
         var profileKey = ProfileKey.Generate();
         var locator = BlindedProfileLocator.FromBytes(new byte[32]);
-        var routingToken = BlindedRoutingToken.New();
 
         // Host ciphertext in delivery client
         var fakePackage = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
@@ -633,7 +617,6 @@ public class ChatPayloadHandlerTests
             channel.RemotePeerId,
             profileKey.ToArray(),
             locator.ToArray(),
-            routingToken.ToByteArray(),
             Revision: 5,
             _timeProvider.UtcNowUnixMs);
 
@@ -660,7 +643,6 @@ public class ChatPayloadHandlerTests
 
         var profileKey = ProfileKey.Generate();
         var locator = BlindedProfileLocator.FromBytes(new byte[32]);
-        var routingToken = BlindedRoutingToken.New();
 
         var fakePackage = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
         _profileDeliveryClient.HostedProfiles[locator] = fakePackage;
@@ -673,7 +655,6 @@ public class ChatPayloadHandlerTests
             channel.RemotePeerId,
             profileKey.ToArray(),
             locator.ToArray(),
-            routingToken.ToByteArray(),
             Revision: 1,
             _timeProvider.UtcNowUnixMs);
 
@@ -694,7 +675,6 @@ public class ChatPayloadHandlerTests
 
         var profileKey = ProfileKey.Generate();
         var locator = BlindedProfileLocator.FromBytes(new byte[32]);
-        var routingToken = BlindedRoutingToken.New();
         var authorKey = IdentityKey.FromSpan(new byte[32]);
 
         var fakePackage = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
@@ -707,7 +687,6 @@ public class ChatPayloadHandlerTests
             channel.RemotePeerId,
             profileKey.ToArray(),
             locator.ToArray(),
-            routingToken.ToByteArray(),
             Revision: 1,
             _timeProvider.UtcNowUnixMs,
             authorKey.Span.ToArray(),
@@ -725,7 +704,7 @@ public class ChatPayloadHandlerTests
 
         var savedRoute = await _peerMailboxRoutingRepo.GetByPeerIdAsync(channel.RemotePeerId);
         savedRoute.Should().NotBeNull();
-        savedRoute!.RoutingToken.Should().Be(routingToken);
+        savedRoute!.OwnerIdentityId.Should().Be(channel.RemotePeerId);
         savedRoute.RelayEndpoint.Should().Be(RelayEndpoint.Create("percolator://relay.example.com").Value);
     }
 
@@ -737,7 +716,6 @@ public class ChatPayloadHandlerTests
 
         var profileKey = ProfileKey.Generate();
         var locator = BlindedProfileLocator.FromBytes(new byte[32]);
-        var routingToken = BlindedRoutingToken.New();
 
         var fakePackage = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
         _profileDeliveryClient.HostedProfiles[locator] = fakePackage;
@@ -749,7 +727,6 @@ public class ChatPayloadHandlerTests
             channel.RemotePeerId,
             profileKey.ToArray(),
             locator.ToArray(),
-            routingToken.ToByteArray(),
             Revision: 1,
             _timeProvider.UtcNowUnixMs,
             AuthorPublicKeyBytes: null,
@@ -771,7 +748,7 @@ public class ChatPayloadHandlerTests
     #region Security Tests (Step 2.3)
 
     [Test]
-    public async Task HandleInboundAsync_ForgedReactionAuthor_ReturnsUnauthorizedAuthor()
+    public async Task HandleInboundAsync_ForgedReactionAuthor_ReactionAttributedToAuthenticatedSender()
     {
         var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
         await _channelRepo.SaveDirectAsync(channel);
@@ -780,11 +757,10 @@ public class ChatPayloadHandlerTests
         var message = new ChatMessage(msgId, channel.Id, channel.OwnerIdentityId, _timeProvider.UtcNowUnixMs, "Original message");
         await _chatRepo.AddAsync(message);
 
-        // Sender in context is Bob, but DTO claims reaction author is Alice
+        // Reaction is attributed to the authenticated sender (Bob), not a DTO-claimed author
         var forgedReactionDto = new ReactionUpdateDto(
             msgId,
             channel.Id,
-            channel.OwnerIdentityId, // Forged author!
             "\ud83d\udc4d",
             ReactionAction.Add,
             _timeProvider.UtcNowUnixMs);
@@ -794,8 +770,11 @@ public class ChatPayloadHandlerTests
 
         var result = await _sut.HandleInboundAsync(context);
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_AUTHOR");
+        // The reaction is attributed to the authenticated sender (Bob); no DTO-claimed
+        // author exists to forge, so ingestion succeeds.
+        result.IsSuccess.Should().BeTrue();
+        var updated = await _chatRepo.GetByIdAsync(msgId);
+        updated!.Reactions.Should().ContainSingle(r => r.ReactorId == channel.RemotePeerId);
     }
 
     [Test]
@@ -815,7 +794,6 @@ public class ChatPayloadHandlerTests
         var crossChannelReaction = new ReactionUpdateDto(
             msgId,
             channelB.Id,
-            channelA.RemotePeerId,
             "\ud83d\udc4d",
             ReactionAction.Add,
             _timeProvider.UtcNowUnixMs);
@@ -844,7 +822,6 @@ public class ChatPayloadHandlerTests
         var replayDto = new ChatMessageDto(
             msgId,
             channel.Id,
-            channel.RemotePeerId,
             _timeProvider.UtcNowUnixMs,
             "Secret message resurrected",
             Array.Empty<MentionDto>(),
@@ -866,27 +843,29 @@ public class ChatPayloadHandlerTests
     }
 
     [Test]
-    public async Task HandleInboundAsync_ForgedInvitationSender_ReturnsUnauthorized()
+    public async Task HandleInboundAsync_GroupInvitation_AttributesInviterToAuthenticatedSender()
     {
         var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
         await _channelRepo.SaveDirectAsync(channel);
 
-        // Sender context is Bob, but invite claims inviter is Alice
-        var forgedInvite = new GroupInvitationDto(
+        // The invitation carries no self-asserted inviter: the pending record is attributed
+        // to the authenticated sender (Bob) from the inbound context.
+        var invite = new GroupInvitationDto(
             new InvitationId("invite-999"),
             ChannelId.New(),
-            "Hacker Group",
-            channel.OwnerIdentityId, // Forged inviter!
+            "Team Group",
             null,
             _timeProvider.UtcNowUnixMs + 3600_000);
 
-        var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.GroupInvitation, _serializer.Serialize(forgedInvite), Array.Empty<byte>());
+        var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.GroupInvitation, _serializer.Serialize(invite), Array.Empty<byte>());
         var context = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(envelope), _timeProvider.UtcNow);
 
         var result = await _sut.HandleInboundAsync(context);
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_AUTHOR");
+        result.IsSuccess.Should().BeTrue();
+        var stored = await _invitationRepo.GetByIdAsync(new InvitationId("invite-999"));
+        stored.Should().NotBeNull();
+        stored!.InviterId.Should().Be(channel.RemotePeerId);
     }
 
     [Test]
@@ -905,7 +884,6 @@ public class ChatPayloadHandlerTests
         var tombstoneDto = new MessageTombstoneDto(
             msgId,
             group.Id,
-            adminId,
             _timeProvider.UtcNowUnixMs + 100);
 
         var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.Tombstone, _serializer.Serialize(tombstoneDto), Array.Empty<byte>());
@@ -937,7 +915,6 @@ public class ChatPayloadHandlerTests
         var tombstoneDto = new MessageTombstoneDto(
             msgId,
             group.Id,
-            nonAdminId,
             _timeProvider.UtcNowUnixMs + 100);
 
         var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.Tombstone, _serializer.Serialize(tombstoneDto), Array.Empty<byte>());
@@ -961,7 +938,6 @@ public class ChatPayloadHandlerTests
         var msgDto = new ChatMessageDto(
             msgId,
             group.Id,
-            senderId,
             _timeProvider.UtcNowUnixMs,
             "Group hello!",
             Array.Empty<MentionDto>(),
@@ -1012,7 +988,6 @@ public class ChatPayloadHandlerTests
         var msgDto = new ChatMessageDto(
             msgId,
             channel.Id,
-            channel.RemotePeerId,
             _timeProvider.UtcNowUnixMs,
             "Hello, world!",
             Array.Empty<MentionDto>(),
@@ -1057,7 +1032,6 @@ public class ChatPayloadHandlerTests
         innerResult.IsSuccess.Should().BeTrue();
         var receipt = innerResult.Value;
         receipt.ChannelId.Should().Be(channel.Id);
-        receipt.DelivererId.Should().Be(channel.OwnerIdentityId);
         receipt.UpToPayloadId.Should().Be(msgId);
         receipt.DeliveredAtUnixMs.Should().Be((ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds());
     }
@@ -1096,7 +1070,6 @@ public class ChatPayloadHandlerTests
 
         var receiptDto = new DeliveryReceiptDto(
             channel.Id,
-            channel.RemotePeerId,
             msg2.Id,
             receiptReceivedAtMs);
 
@@ -1158,7 +1131,6 @@ public class ChatPayloadHandlerTests
 
         var receiptDto = new ReadReceiptDto(
             channel.Id,
-            channel.RemotePeerId,
             msg2.Id,
             readTimeMs);
 
@@ -1190,7 +1162,7 @@ public class ChatPayloadHandlerTests
     }
 
     [Test]
-    public async Task HandleInboundAsync_WhenDeliveryReceiptReceived_WithSpoofedSender_ReturnsUnauthorizedAuthorAndDoesNotMutate()
+    public async Task HandleInboundAsync_WhenDeliveryReceiptReceived_AttributesDelivererToAuthenticatedSender()
     {
         var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
         await _channelRepo.SaveDirectAsync(channel);
@@ -1203,32 +1175,31 @@ public class ChatPayloadHandlerTests
             "Outgoing message");
         await _chatRepo.AddAsync(msg);
 
-        var spoofedReceipt = new DeliveryReceiptDto(
+        // No deliverer ID on the wire: the receipt is attributed to the authenticated sender.
+        var receipt = new DeliveryReceiptDto(
             channel.Id,
-            channel.OwnerIdentityId, // spoofed deliverer id != cryptographic sender
             msg.Id,
             _timeProvider.UtcNowUnixMs);
 
         var envelope = new ChatPayloadEnvelopeDto(
             ChatPayloadType.DeliveryReceipt,
-            _serializer.Serialize(spoofedReceipt),
+            _serializer.Serialize(receipt),
             Array.Empty<byte>());
 
         var context = new InboundPayloadContext(
             channel.Id,
             channel.OwnerIdentityId,
-            channel.RemotePeerId, // cryptographic sender
+            channel.RemotePeerId,
             ChatTestFactory.BobDeviceId,
             AppId.Chat,
             _serializer.Serialize(envelope),
             _timeProvider.UtcNow);
 
         var result = await _sut.HandleInboundAsync(context);
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_AUTHOR");
+        result.IsSuccess.Should().BeTrue();
 
-        var unmutated = await _chatRepo.GetByIdAsync(msg.Id);
-        unmutated!.DeliveredAtUnixMs.Should().BeNull();
+        var updated = await _chatRepo.GetByIdAsync(msg.Id);
+        updated!.DeliveredAtUnixMs.Should().Be((ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds());
     }
 
     [Test]
@@ -1248,7 +1219,6 @@ public class ChatPayloadHandlerTests
         var otherChannelId = ChannelId.New();
         var mismatchedReceipt = new DeliveryReceiptDto(
             otherChannelId,
-            channel.RemotePeerId,
             msg.Id,
             _timeProvider.UtcNowUnixMs);
 
@@ -1368,7 +1338,6 @@ public class ChatPayloadHandlerTests
         var responseDto = new GroupInvitationResponseDto(
             InvitationId.New(),
             group.Id,
-            responderId,
             Accepted: true,
             _timeProvider.UtcNowUnixMs);
 
@@ -1405,7 +1374,6 @@ public class ChatPayloadHandlerTests
         var responseDto = new GroupInvitationResponseDto(
             InvitationId.New(),
             group.Id,
-            responderId,
             Accepted: false,
             _timeProvider.UtcNowUnixMs);
 

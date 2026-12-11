@@ -5,6 +5,7 @@ using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk.Events;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -27,7 +28,8 @@ public sealed class GroupLifecycleServiceTests
     private FakeGroupKeyDistributionService _keyDistribution = null!;
     private InMemoryRatchetSessionRepository _ratchetSessionRepo = null!;
     private FakePreKeyBundleProvider _preKeyBundleProvider = null!;
-    private FakeHandshakeService _handshakeService = null!;
+    private FakeHandshakeInitiator _handshakeInitiator = null!;
+    private InMemoryPeerDeviceRegistrationStore _deviceRegistrationStore = null!;
     private InMemoryIdentityProfileRepository _identityProfileRepo = null!;
     private InMemoryUnknownGroupCache _unknownGroupCache = null!;
     private FakeDateTimeProvider _timeProvider = null!;
@@ -57,7 +59,8 @@ public sealed class GroupLifecycleServiceTests
         _keyDistribution = new FakeGroupKeyDistributionService();
         _ratchetSessionRepo = new InMemoryRatchetSessionRepository();
         _preKeyBundleProvider = new FakePreKeyBundleProvider();
-        _handshakeService = new FakeHandshakeService();
+        _handshakeInitiator = new FakeHandshakeInitiator();
+        _deviceRegistrationStore = new InMemoryPeerDeviceRegistrationStore();
         _identityProfileRepo = new InMemoryIdentityProfileRepository();
         _unknownGroupCache = new InMemoryUnknownGroupCache();
         _timeProvider = new FakeDateTimeProvider(new DateTimeOffset(2026, 10, 10, 12, 0, 0, TimeSpan.Zero));
@@ -79,7 +82,8 @@ public sealed class GroupLifecycleServiceTests
             _keyDistribution,
             _ratchetSessionRepo,
             _preKeyBundleProvider,
-            _handshakeService,
+            _handshakeInitiator,
+            _deviceRegistrationStore,
             _identityProfileRepo,
             _unknownGroupCache,
             _timeProvider,
@@ -97,6 +101,27 @@ public sealed class GroupLifecycleServiceTests
         _relayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com");
         _relayDirectory.SeedLink(_relayEndpoint, _creatorId);
         _relayDirectory.SeedLink(_relayEndpoint, _inviteeId);
+    }
+
+    private static PreKeyBundle CreateBundle(DeviceId deviceId)
+    {
+        var keyBytes = new byte[32];
+        keyBytes[0] = (byte)deviceId.Value;
+        var proofBytes = new byte[64];
+        proofBytes[0] = (byte)deviceId.Value;
+        var pqPublic = new byte[1569];
+        pqPublic[0] = (byte)deviceId.Value;
+
+        return new PreKeyBundle(
+            deviceId,
+            RegistrationId.GenerateRandom(),
+            IdentityKey.FromSpan(keyBytes),
+            DhPublicKey.FromSpan(keyBytes),
+            DeviceLinkProof.FromSpan(proofBytes),
+            SignedPreKeyId.First,
+            PqPreKeyId.First,
+            PqPreKeyPublicBytes.FromBytesOwned(pqPublic),
+            DeviceLinkProof.FromSpan(proofBytes));
     }
 
     private void AssertLastCommittedMutationKind(GroupLedgerMutationKind expected)
@@ -139,6 +164,10 @@ public sealed class GroupLifecycleServiceTests
         // invitee is skipped with a warning rather than receiving an uncorrelated envelope.
         var directChannel = ChatTestFactory.CreateDirectChannel(_timeProvider, ownerId: _creatorId, peerId: _inviteeId);
         await _channelRepo.SaveDirectAsync(directChannel);
+
+        // Unknown invitee device set: the null-selector relay bootstrap returns this bundle's device.
+        var inviteeDevice = new DeviceId(7);
+        _preKeyBundleProvider.BundleToReturn = CreateBundle(inviteeDevice);
 
         var result = await _sut.CreateGroupAsync(
             new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));

@@ -13,13 +13,13 @@ public sealed class FakePeerMailboxRoutingRepository : IPeerMailboxRoutingReposi
 
     public Task SaveAsync(PeerMailboxRoutingCapability capability, CancellationToken ct = default)
     {
-        if (!_routes.TryGetValue(capability.PeerId, out var list))
+        if (!_routes.TryGetValue(capability.OwnerIdentityId, out var list))
         {
             list = new List<PeerMailboxRoutingCapability>();
-            _routes[capability.PeerId] = list;
+            _routes[capability.OwnerIdentityId] = list;
         }
 
-        list.RemoveAll(c => c.RoutingToken == capability.RoutingToken);
+        list.RemoveAll(c => Equals(c.RelayEndpoint, capability.RelayEndpoint));
         list.Add(capability);
         return Task.CompletedTask;
     }

@@ -413,7 +413,6 @@ public class ChatServiceTests
 
         var profileKey = ProfileKey.Generate();
         var locator = BlindedProfileLocator.FromBytes(new byte[32]);
-        var routingToken = BlindedRoutingToken.New();
 
         var cmd = new ShareProfileCapabilityCommand(
             channel.Id,
@@ -422,7 +421,6 @@ public class ChatServiceTests
             ChatTestFactory.BobDeviceId,
             profileKey,
             locator,
-            routingToken,
             Revision: 1,
             DeliveryRoute.RelayedOneToOne);
 
@@ -448,7 +446,6 @@ public class ChatServiceTests
         dto.Revision.Should().Be(1);
         dto.ProfileKeyBytes.Should().Equal(profileKey.ToArray());
         dto.BlindedLocatorBytes.Should().Equal(locator.ToArray());
-        dto.MailboxRoutingTokenBytes.Should().Equal(routingToken.ToByteArray());
     }
 
     private sealed class FakeBlobStorageService : IBlobStorageService
