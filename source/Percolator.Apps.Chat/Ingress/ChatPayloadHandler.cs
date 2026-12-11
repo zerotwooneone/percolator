@@ -171,7 +171,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             {
                 var relayEndpoint = endpointResult.Value;
 
-                var deliveryToken = (dto.DeliveryTokenBytes != null && dto.DeliveryTokenBytes.Length is 32 or 16)
+                var deliveryToken = (dto.DeliveryTokenBytes != null && dto.DeliveryTokenBytes.Length == 16)
                     ? DeliveryToken.FromBytes(dto.DeliveryTokenBytes)
                     : DeliveryToken.DeriveFromProfileKey(profileKey);
 
