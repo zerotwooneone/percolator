@@ -5,7 +5,7 @@ namespace Percolator.Domain.Channels.Model;
 /// <c>null</c> or <c>0</c> means disabled (normalized to <c>null</c>); valid non-zero range is
 /// 1 second through 28 days (2,419,200 seconds), matching Signal's maximum.
 /// </summary>
-internal static class DisappearingMessageTimerRules
+public static class DisappearingMessageTimerRules
 {
     public const uint MaxTimerSeconds = 2_419_200;
 

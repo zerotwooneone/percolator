@@ -454,7 +454,14 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Expiration timer update target is not a known direct channel."));
         }
 
-        if (!ExpirationTimerLwwState.TryRecordInbound(context.ChannelId, dto.TimestampUnixMs))
+        if (!DisappearingMessageTimerRules.TryNormalize(dto.TimerSeconds, out _))
+        {
+            return DomainResult.Failure(new DomainError(
+                "INVALID_DISAPPEARING_TIMER",
+                $"Disappearing message timer must be null, 0, or in range 1..{DisappearingMessageTimerRules.MaxTimerSeconds} seconds."));
+        }
+
+        if (!ExpirationTimerLwwState.TryRecordInbound(directChannel.OwnerIdentityId, context.ChannelId, dto.TimestampUnixMs))
         {
             return DomainResult.Success();
         }

@@ -511,6 +511,119 @@ public class ChatPayloadHandlerTests
     }
 
     [Test]
+    public async Task HandleInboundAsync_InvalidExpirationTimerUpdate_DoesNotPoisonLwwState()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        async ValueTask<DomainResult> DispatchTimerUpdate(uint? timerSeconds, ulong timestampUnixMs)
+        {
+            var updateDto = new ExpirationTimerUpdateDto(channel.Id, timerSeconds, timestampUnixMs);
+            var envelope = new ChatPayloadEnvelopeDto(
+                ChatPayloadType.ExpirationTimerUpdate,
+                _serializer.Serialize(updateDto),
+                Array.Empty<byte>());
+            var context = new InboundPayloadContext(
+                channel.Id,
+                channel.OwnerIdentityId,
+                channel.RemotePeerId,
+                ChatTestFactory.BobDeviceId,
+                AppId.Chat,
+                _serializer.Serialize(envelope),
+                _timeProvider.UtcNow);
+            return await _sut.HandleInboundAsync(context);
+        }
+
+        var invalidResult = await DispatchTimerUpdate(999_999_999u, ulong.MaxValue);
+
+        invalidResult.IsFailure.Should().BeTrue();
+        invalidResult.Error.Code.Should().Be("INVALID_DISAPPEARING_TIMER");
+        (await _channelRepo.GetDirectByIdAsync(channel.Id))!.DisappearingMessageTimerSeconds.Should().BeNull();
+
+        var validTimestamp = _timeProvider.UtcNowUnixMs;
+        var validResult = await DispatchTimerUpdate(30u, validTimestamp);
+
+        validResult.IsSuccess.Should().BeTrue(validResult.Error.Description);
+        (await _channelRepo.GetDirectByIdAsync(channel.Id))!.DisappearingMessageTimerSeconds.Should().Be(30u,
+            "the invalid future-dated update must not reserve its timestamp in LWW state");
+    }
+
+    [Test]
+    public async Task HandleInboundAsync_ExpirationTimerUpdate_SameChannelDifferentLocalOwners_DoesNotSuppressRemotePersona()
+    {
+        var channelId = ChannelId.New();
+        var aliceChannel = ChatTestFactory.CreateDirectChannel(
+            _timeProvider,
+            channelId,
+            ownerId: ChatTestFactory.AliceId,
+            peerId: ChatTestFactory.BobId);
+        var bobChannel = ChatTestFactory.CreateDirectChannel(
+            _timeProvider,
+            channelId,
+            ownerId: ChatTestFactory.BobId,
+            peerId: ChatTestFactory.AliceId);
+
+        var aliceChannelRepo = new InMemoryChannelRepository();
+        await aliceChannelRepo.SaveDirectAsync(aliceChannel);
+        var aliceService = new ChatService(
+            new InMemoryChatMessageRepository(),
+            aliceChannelRepo,
+            new TestPayloadSender(),
+            _serializer,
+            _timeProvider,
+            new FakeBlobStorageService(),
+            new InMemoryPeerIntroductionConsentRepository(),
+            new FakePeerInvitationService(),
+            new InMemoryPeerContactRepository(),
+            new FakePeerConnectionService());
+
+        var bobChannelRepo = new InMemoryChannelRepository();
+        await bobChannelRepo.SaveDirectAsync(bobChannel);
+        var bobHandler = new ChatPayloadHandler(
+            new InMemoryChatMessageRepository(),
+            bobChannelRepo,
+            new InMemoryGroupInvitationRepository(),
+            _serializer,
+            _timeProvider,
+            new TestPayloadSender(),
+            new InMemoryUnknownGroupCache(),
+            blobStorage: new FakeBlobStorageService(),
+            new InMemoryPeerProfileRepository(),
+            new FakeProfileDeliveryClient(),
+            new FakeProfileManager(),
+            new ChatTestCryptoEngine(),
+            new FakePeerMailboxRoutingRepository(),
+            new RecordingEventPublisher(),
+            new InMemoryPeerIntroductionConsentRepository(),
+            new InMemoryPeerContactRepository(),
+            new FakeGroupLifecycleService());
+
+        var localResult = await aliceService.SetDisappearingTimerAsync(channelId, 30u);
+        localResult.IsSuccess.Should().BeTrue(localResult.Error.Description);
+        var timestamp = _timeProvider.UtcNowUnixMs;
+
+        var updateDto = new ExpirationTimerUpdateDto(channelId, 30u, timestamp);
+        var envelope = new ChatPayloadEnvelopeDto(
+            ChatPayloadType.ExpirationTimerUpdate,
+            _serializer.Serialize(updateDto),
+            Array.Empty<byte>());
+        var bobContext = new InboundPayloadContext(
+            channelId,
+            bobChannel.OwnerIdentityId,
+            bobChannel.RemotePeerId,
+            ChatTestFactory.AliceDeviceId,
+            AppId.Chat,
+            _serializer.Serialize(envelope),
+            _timeProvider.UtcNow);
+
+        var inboundResult = await bobHandler.HandleInboundAsync(bobContext);
+
+        inboundResult.IsSuccess.Should().BeTrue(inboundResult.Error.Description);
+        (await bobChannelRepo.GetDirectByIdAsync(channelId))!.DisappearingMessageTimerSeconds.Should().Be(30u,
+            "Alice's local write must be scoped to Alice and must not suppress the same update received by Bob's persona");
+    }
+
+    [Test]
     public void ChatIngressFilter_RejectsOversizedFramesAndRateLimitsFloods()
     {
         var filter = new ChatIngressFilter(_timeProvider, maxFramesPerWindow: 2);

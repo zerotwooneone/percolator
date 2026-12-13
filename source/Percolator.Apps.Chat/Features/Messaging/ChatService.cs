@@ -201,7 +201,7 @@ public sealed class ChatService : IChatService
         await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
 
         ulong timestampUnixMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
-        ExpirationTimerLwwState.RecordLocal(channelId, timestampUnixMs);
+        ExpirationTimerLwwState.RecordLocal(directChannel.OwnerIdentityId, channelId, timestampUnixMs);
 
         var updateDto = new ExpirationTimerUpdateDto(
             channelId,
