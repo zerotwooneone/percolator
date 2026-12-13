@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
+using Microsoft.Extensions.Logging;
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Features.Introductions;
+using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Apps.Chat.Features.Reactions;
@@ -9,6 +11,7 @@ using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
@@ -18,6 +21,8 @@ using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
 using Percolator.PluginSdk.Profiles;
+using Percolator.PluginSdk.Security;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.Chat.Ingress;
 
@@ -44,6 +49,8 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
     private readonly IPeerIntroductionConsentRepository _introConsentRepo;
     private readonly IPeerContactRepository _contactRepo;
     private readonly IGroupLifecycleService _groupLifecycleService;
+    private readonly IRelayDirectory _relayDirectory;
+    private readonly ILogger<ChatPayloadHandler> _logger;
 
     public ChatPayloadHandler(
         IChatMessageRepository chatRepo,
@@ -62,7 +69,9 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         IEventPublisher eventPublisher,
         IPeerIntroductionConsentRepository introConsentRepo,
         IPeerContactRepository contactRepo,
-        IGroupLifecycleService groupLifecycleService)
+        IGroupLifecycleService groupLifecycleService,
+        IRelayDirectory relayDirectory,
+        ILogger<ChatPayloadHandler> logger)
     {
         _chatRepo = chatRepo ?? throw new ArgumentNullException(nameof(chatRepo));
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
@@ -81,6 +90,8 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         _introConsentRepo = introConsentRepo ?? throw new ArgumentNullException(nameof(introConsentRepo));
         _contactRepo = contactRepo ?? throw new ArgumentNullException(nameof(contactRepo));
         _groupLifecycleService = groupLifecycleService ?? throw new ArgumentNullException(nameof(groupLifecycleService));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
 
@@ -121,6 +132,43 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         };
     }
 
+    private async Task<RelayEndpoint?> GetChannelRelayEndpointAsync(ChannelId channelId, CancellationToken ct)
+    {
+        var directChannel = await _channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+        if (directChannel?.RelayEndpoint is not null)
+        {
+            return directChannel.RelayEndpoint;
+        }
+
+        var groupChannel = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+        return groupChannel?.RelayEndpoint;
+    }
+
+    private async Task<EndpointValidationResult> ValidatePeerEndpointAsync(
+        string rawUri,
+        RelayEndpoint? channelRelayEndpoint,
+        PublicIdentityId localOwnerId,
+        CancellationToken ct)
+    {
+        IReadOnlyList<RelayEndpoint> linkedRelays = Array.Empty<RelayEndpoint>();
+        try
+        {
+            var relayEntries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+            linkedRelays = relayEntries
+                .Where(entry => entry.LinkedOwnerIdentityIds.Contains(localOwnerId))
+                .Select(entry => entry.Endpoint)
+                .ToArray();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Fail closed for non-channel endpoints: without the relay directory, only an
+            // exact channel-relay match remains trusted and all other endpoints require consent.
+            _logger.LogWarning(ex, "Linked relay directory unavailable while validating a peer-supplied endpoint.");
+        }
+
+        return TrustedEndpointValidator.Validate(rawUri, channelRelayEndpoint, linkedRelays);
+    }
+
     private async ValueTask<DomainResult> HandleProfileCapabilityAsync(
         ReadOnlyMemory<byte> data,
         InboundPayloadContext context,
@@ -133,13 +181,36 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         var dto = result.Value;
+        var sourceEndpoint = string.IsNullOrWhiteSpace(dto.SourceEndpoint)
+            ? null
+            : dto.SourceEndpoint.Trim();
+        var hasRemoteProfileEndpoint = sourceEndpoint is not null &&
+            !string.Equals(sourceEndpoint, "relay", StringComparison.Ordinal);
+
+        var sourceEndpointValidation = EndpointValidationResult.AllowedTrusted;
+        if (hasRemoteProfileEndpoint)
+        {
+            var channelRelayEndpoint = await GetChannelRelayEndpointAsync(context.ChannelId, ct).ConfigureAwait(false);
+            sourceEndpointValidation = await ValidatePeerEndpointAsync(
+                sourceEndpoint!,
+                channelRelayEndpoint,
+                context.RecipientIdentityId,
+                ct).ConfigureAwait(false);
+            if (sourceEndpointValidation == EndpointValidationResult.BlockedSsrf)
+            {
+                _logger.LogWarning(
+                    "Dropped inbound profile capability for channel {ChannelId}: peer-supplied source endpoint is blocked by SSRF policy.",
+                    context.ChannelId);
+                return DomainResult.Success();
+            }
+        }
 
         if (context.ChannelId != default && dto.ChannelId != context.ChannelId)
         {
             var matchesScoped = false;
-            if (!string.IsNullOrWhiteSpace(dto.SourceEndpoint))
+            if (sourceEndpoint is not null)
             {
-                var epResult = RelayEndpoint.Create(dto.SourceEndpoint);
+                var epResult = RelayEndpoint.Create(sourceEndpoint);
                 if (epResult.IsSuccess)
                 {
                     var expectedScoped = ChannelId.DeterministicForDirect(context.RecipientIdentityId, context.SenderIdentityId, epResult.Value);
@@ -165,9 +236,9 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             authorPublicKey = IdentityKey.FromSpan(dto.AuthorPublicKeyBytes);
         }
 
-        if (authorPublicKey is not null && !string.IsNullOrWhiteSpace(dto.SourceEndpoint))
+        if (authorPublicKey is not null && sourceEndpoint is not null)
         {
-            var endpointResult = RelayEndpoint.Create(dto.SourceEndpoint);
+            var endpointResult = RelayEndpoint.Create(sourceEndpoint);
             if (endpointResult.IsSuccess)
             {
                 var relayEndpoint = endpointResult.Value;
@@ -206,11 +277,27 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             }
         }
 
+        if (!hasRemoteProfileEndpoint)
+        {
+            // Null, empty, and the legacy "relay" sentinel carry no remote profile endpoint.
+            // Routing-capability handling above remains applicable, but there is no remote
+            // profile location to fetch or record as a source snapshot.
+            return DomainResult.Success();
+        }
+
+        if (sourceEndpointValidation == EndpointValidationResult.RequiresUserConsent)
+        {
+            _logger.LogWarning(
+                "Skipped automatic profile fetch for channel {ChannelId}: peer-supplied source endpoint requires user consent.",
+                context.ChannelId);
+            return DomainResult.Success();
+        }
+
         // 2. Resolve fetch endpoint URI
         Uri? fetchEndpointUri = null;
-        if (!string.IsNullOrWhiteSpace(dto.SourceEndpoint))
+        if (sourceEndpoint is not null)
         {
-            if (Uri.TryCreate(dto.SourceEndpoint, UriKind.Absolute, out var parsedUri) &&
+            if (Uri.TryCreate(sourceEndpoint, UriKind.Absolute, out var parsedUri) &&
                 (parsedUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
                  parsedUri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
                  parsedUri.Scheme.Equals("percolator", StringComparison.OrdinalIgnoreCase)))
@@ -268,7 +355,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         // Record multi-source snapshot without remote-provided expiry heuristics
         var snapshot = new PeerProfileSourceSnapshot(
             context.SenderIdentityId,
-            dto.SourceEndpoint ?? "relay",
+            sourceEndpoint ?? "relay",
             dto.SourceType,
             decrypted,
             locator,
@@ -277,6 +364,51 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         await _peerProfileRepo.SaveSourceSnapshotAsync(snapshot, ct: ct).ConfigureAwait(false);
 
         return DomainResult.Success();
+    }
+
+    private async Task<IReadOnlyList<MediaAttachmentDto>> StripBlockedAttachmentReferencesAsync(
+        IReadOnlyList<MediaAttachmentDto>? attachments,
+        RelayEndpoint? channelRelayEndpoint,
+        PublicIdentityId localOwnerId,
+        CancellationToken ct)
+    {
+        if (attachments is null || attachments.Count == 0)
+        {
+            return attachments ?? Array.Empty<MediaAttachmentDto>();
+        }
+
+        var sanitized = new List<MediaAttachmentDto>(attachments.Count);
+        for (var index = 0; index < attachments.Count; index++)
+        {
+            var attachment = attachments[index];
+            var endpointUri = attachment.OutOfBandReference?.RelayEndpointUri;
+            if (string.IsNullOrWhiteSpace(endpointUri))
+            {
+                sanitized.Add(attachment);
+                continue;
+            }
+
+            var validation = await ValidatePeerEndpointAsync(
+                endpointUri,
+                channelRelayEndpoint,
+                localOwnerId,
+                ct).ConfigureAwait(false);
+            if (validation == EndpointValidationResult.BlockedSsrf)
+            {
+                _logger.LogWarning(
+                    "Stripped blocked out-of-band attachment reference at index {AttachmentIndex} from inbound chat message.",
+                    index);
+                // Omit the invalid attachment itself while preserving the message and all
+                // remaining valid attachments.
+                continue;
+            }
+
+            // AllowedTrusted and RequiresUserConsent both retain the reference. Inbound message
+            // ingestion never auto-fetches attachment blobs, so consent-required references remain inert.
+            sanitized.Add(attachment);
+        }
+
+        return sanitized;
     }
 
     private async ValueTask<DomainResult> HandleMessageAsync(ReadOnlyMemory<byte> data, InboundPayloadContext context, CancellationToken ct)
@@ -303,9 +435,11 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var validMentions = MentionHelper.FilterValidSpans(dto.Content, dto.Mentions);
 
         uint? activeTimerSeconds = null;
+        RelayEndpoint? channelRelayEndpoint = null;
         var directChannel = await _channelRepo.GetDirectByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
         if (directChannel is not null)
         {
+            channelRelayEndpoint = directChannel.RelayEndpoint;
             activeTimerSeconds = directChannel.DisappearingMessageTimerSeconds;
             var channelPayload = new ChannelPayload(
                 dto.Id,
@@ -330,6 +464,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             var groupChannel = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
             if (groupChannel is not null)
             {
+                channelRelayEndpoint = groupChannel.RelayEndpoint;
                 activeTimerSeconds = groupChannel.DisappearingMessageTimerSeconds;
                 var channelPayload = new ChannelPayload(
                     dto.Id,
@@ -371,6 +506,12 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             ? expirationBaselineMs + (activeTimerSeconds.Value * 1000UL)
             : null;
 
+        var guardedAttachments = await StripBlockedAttachmentReferencesAsync(
+            dto.Attachments,
+            channelRelayEndpoint,
+            context.RecipientIdentityId,
+            ct).ConfigureAwait(false);
+
         var message = new ChatMessage(
             dto.Id,
             dto.ChannelId,
@@ -380,7 +521,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             validMentions,
             dto.ReplyContext,
             dto.LinkPreview,
-            dto.Attachments,
+            guardedAttachments,
             expiresAtUnixMs,
             dto.EditedAtUnixMs);
 

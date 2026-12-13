@@ -1,6 +1,7 @@
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Tests.TestDoubles;
+using Percolator.Application.Services;
 using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.Hosting;
@@ -94,6 +95,12 @@ public sealed class GroupLifecycleServiceTests
             _authCredentialStore,
             _authCredentialClient,
             _relayDirectory,
+            new GroupSendEndorsementCoordinator(
+                new InMemoryGroupSendEndorsementStore(),
+                _proofEngine,
+                _credentialsRepo,
+                _channelRepo,
+                _timeProvider),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupLifecycleService>.Instance);
 
         _creatorId = PublicIdentityId.New();

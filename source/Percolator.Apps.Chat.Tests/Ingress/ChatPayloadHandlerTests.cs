@@ -36,6 +36,7 @@ public class ChatPayloadHandlerTests
     private InMemoryPeerIntroductionConsentRepository _introConsentRepo = null!;
     private InMemoryPeerContactRepository _contactRepo = null!;
     private FakeGroupLifecycleService _groupLifecycleService = null!;
+    private FakeRelayDirectory _relayDirectory = null!;
     private ChatPayloadHandler _sut = null!;
 
     [SetUp]
@@ -58,6 +59,7 @@ public class ChatPayloadHandlerTests
         _contactRepo = new InMemoryPeerContactRepository();
 
         _groupLifecycleService = new FakeGroupLifecycleService();
+        _relayDirectory = new FakeRelayDirectory();
 
         _sut = new ChatPayloadHandler(
             _chatRepo,
@@ -76,7 +78,9 @@ public class ChatPayloadHandlerTests
             _eventPublisher,
             _introConsentRepo,
             _contactRepo,
-            _groupLifecycleService);
+            _groupLifecycleService,
+            _relayDirectory,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ChatPayloadHandler>.Instance);
     }
 
 
@@ -596,7 +600,9 @@ public class ChatPayloadHandlerTests
             new RecordingEventPublisher(),
             new InMemoryPeerIntroductionConsentRepository(),
             new InMemoryPeerContactRepository(),
-            new FakeGroupLifecycleService());
+            new FakeGroupLifecycleService(),
+            new FakeRelayDirectory(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ChatPayloadHandler>.Instance);
 
         var localResult = await aliceService.SetDisappearingTimerAsync(channelId, 30u);
         localResult.IsSuccess.Should().BeTrue(localResult.Error.Description);
@@ -697,13 +703,17 @@ public class ChatPayloadHandlerTests
         _profileManager.OnDecryptProfile = (pkg, key, engine, rev) =>
             DomainResult<ProfileMetadata>.Success(new ProfileMetadata("Bob Context", null, null, 1));
 
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value!;
+        _relayDirectory.SeedLink(relayEndpoint, channel.OwnerIdentityId);
+
         var dto = new ProfileCapabilityDto(
             channel.Id,
             channel.RemotePeerId,
             profileKey.ToArray(),
             locator.ToArray(),
             Revision: 1,
-            _timeProvider.UtcNowUnixMs);
+            _timeProvider.UtcNowUnixMs,
+            SourceEndpoint: relayEndpoint.Value);
 
         var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.ProfileCapability, _serializer.Serialize(dto), Array.Empty<byte>());
         var context = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(envelope), _timeProvider.UtcNow);
@@ -763,6 +773,9 @@ public class ChatPayloadHandlerTests
         var profileKey = ProfileKey.Generate();
         var locator = BlindedProfileLocator.FromBytes(new byte[32]);
 
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value!;
+        _relayDirectory.SeedLink(relayEndpoint, channel.OwnerIdentityId);
+
         // Inbound DTO advertises revision 2 (same as cached)
         var dto = new ProfileCapabilityDto(
             channel.Id,
@@ -770,7 +783,8 @@ public class ChatPayloadHandlerTests
             profileKey.ToArray(),
             locator.ToArray(),
             Revision: 2,
-            _timeProvider.UtcNowUnixMs);
+            _timeProvider.UtcNowUnixMs,
+            SourceEndpoint: relayEndpoint.Value);
 
         var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.ProfileCapability, _serializer.Serialize(dto), Array.Empty<byte>());
         var context = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(envelope), _timeProvider.UtcNow);
@@ -797,13 +811,17 @@ public class ChatPayloadHandlerTests
         _profileManager.OnDecryptProfile = (pkg, key, engine, rev) =>
             DomainResult<ProfileMetadata>.Success(new ProfileMetadata("Bob Updated", null, "New status bio", rev ?? 5));
 
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value!;
+        _relayDirectory.SeedLink(relayEndpoint, channel.OwnerIdentityId);
+
         var dto = new ProfileCapabilityDto(
             channel.Id,
             channel.RemotePeerId,
             profileKey.ToArray(),
             locator.ToArray(),
             Revision: 5,
-            _timeProvider.UtcNowUnixMs);
+            _timeProvider.UtcNowUnixMs,
+            SourceEndpoint: relayEndpoint.Value);
 
         var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.ProfileCapability, _serializer.Serialize(dto), Array.Empty<byte>());
         var context = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(envelope), _timeProvider.UtcNow);
@@ -835,13 +853,17 @@ public class ChatPayloadHandlerTests
         _profileManager.OnDecryptProfile = (pkg, key, engine, rev) =>
             DomainResult<ProfileMetadata>.Failure(new DomainError("DECRYPTION_FAILED", "Authentication tag mismatch"));
 
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value!;
+        _relayDirectory.SeedLink(relayEndpoint, channel.OwnerIdentityId);
+
         var dto = new ProfileCapabilityDto(
             channel.Id,
             channel.RemotePeerId,
             profileKey.ToArray(),
             locator.ToArray(),
             Revision: 1,
-            _timeProvider.UtcNowUnixMs);
+            _timeProvider.UtcNowUnixMs,
+            SourceEndpoint: relayEndpoint.Value);
 
         var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.ProfileCapability, _serializer.Serialize(dto), Array.Empty<byte>());
         var context = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(envelope), _timeProvider.UtcNow);
@@ -861,6 +883,8 @@ public class ChatPayloadHandlerTests
         var profileKey = ProfileKey.Generate();
         var locator = BlindedProfileLocator.FromBytes(new byte[32]);
         var authorKey = IdentityKey.FromSpan(new byte[32]);
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value!;
+        _relayDirectory.SeedLink(relayEndpoint, channel.OwnerIdentityId);
 
         var fakePackage = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
         _profileDeliveryClient.HostedProfiles[locator] = fakePackage;
@@ -1164,7 +1188,9 @@ public class ChatPayloadHandlerTests
             _eventPublisher,
             _introConsentRepo,
             _contactRepo,
-            new FakeGroupLifecycleService());
+            new FakeGroupLifecycleService(),
+            new FakeRelayDirectory(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ChatPayloadHandler>.Instance);
 
 
         var msgId = PayloadId.New();

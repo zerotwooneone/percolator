@@ -3,6 +3,7 @@ using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Ingress;
 using Percolator.Application.Ports;
+using Percolator.Application.Services;
 using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
@@ -56,6 +57,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private readonly IAuthCredentialStore _authCredentialStore;
     private readonly IRelayAuthCredentialClient _authCredentialClient;
     private readonly IRelayDirectory _relayDirectory;
+    private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly ILogger<GroupLifecycleService> _logger;
 
     public GroupLifecycleService(
@@ -83,6 +85,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         IAuthCredentialStore authCredentialStore,
         IRelayAuthCredentialClient authCredentialClient,
         IRelayDirectory relayDirectory,
+        GroupSendEndorsementCoordinator endorsementCoordinator,
         ILogger<GroupLifecycleService> logger)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
@@ -109,6 +112,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         _authCredentialStore = authCredentialStore ?? throw new ArgumentNullException(nameof(authCredentialStore));
         _authCredentialClient = authCredentialClient ?? throw new ArgumentNullException(nameof(authCredentialClient));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -163,7 +167,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 channelId,
                 command.Relay,
                 material.PublicParams,
-                presentationResult.Value!,
+                presentationResult.Value!.Presentation,
                 blob,
                 roleSets.Admin,
                 roleSets.Active,
@@ -177,6 +181,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         // 3. Persist local state only after relay commit succeeds.
         await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
         await _credentialsRepo.SaveAsync(credentialsResult.Value!, ct).ConfigureAwait(false);
+        await TryIngestEndorsementsAsync(
+            channelId,
+            command.CreatorId,
+            createResult.Value!.GroupSendEndorsements,
+            presentationResult.Value!.ServerPublicParams,
+            ct).ConfigureAwait(false);
         await DrainDomainEventsAsync(group, ct).ConfigureAwait(false);
 
         // 4. Send invitations over pairwise channels. Zero SKDMs are distributed.
@@ -312,12 +322,13 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         SignedGroupChangeBytes? signedChange = null;
         GroupChannel? committedGroup = null;
         GroupStateRelaySnapshot? committedSnapshot = null;
+        GroupSendEndorsementsResponseBytes? committedEndorsements = null;
 
         for (var attempt = 0; attempt < MaxEpochConflictRetries; attempt++)
         {
             // Fetch current relay state with the invitee's membership presentation.
             var fetchResult = await _relayClient.FetchGroupStateAsync(
-                invitation.TargetGroupChannelId, relayEndpoint, presentation, ct).ConfigureAwait(false);
+                invitation.TargetGroupChannelId, relayEndpoint, presentation.Presentation, ct).ConfigureAwait(false);
             if (fetchResult.IsFailure)
             {
                 return DomainResult.Failure(fetchResult.Error);
@@ -363,7 +374,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                     invitation.TargetGroupChannelId,
                     relayEndpoint,
                     snapshot.Revision,
-                    presentation,
+                    presentation.Presentation,
                     newBlob,
                     actions,
                     roleSets.Admin,
@@ -382,6 +393,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             }
 
             signedChange = applyResult.Value!.SignedGroupChange;
+            committedEndorsements = applyResult.Value!.GroupSendEndorsements;
             committedGroup = group;
             break;
         }
@@ -408,6 +420,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             _zkGroupCrypto.DeriveBlobKey(GroupMasterKey.FromSpan(invitation.GroupMasterKey)),
             committedGroup.CurrentEpoch);
         await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
+        await TryIngestEndorsementsAsync(
+            invitation.TargetGroupChannelId,
+            command.AccepterId,
+            committedEndorsements,
+            presentation.ServerPublicParams,
+            ct).ConfigureAwait(false);
 
         await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
         await FanOutGroupChangeAsync(committedGroup, command.AccepterId, signedChange, ct).ConfigureAwait(false);
@@ -458,7 +476,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         for (var attempt = 0; attempt < MaxEpochConflictRetries && !committed; attempt++)
         {
             var fetchResult = await _relayClient.FetchGroupStateAsync(
-                invitation.TargetGroupChannelId, relayEndpoint, presentation, ct).ConfigureAwait(false);
+                invitation.TargetGroupChannelId, relayEndpoint, presentation.Presentation, ct).ConfigureAwait(false);
             if (fetchResult.IsFailure)
             {
                 return DomainResult.Failure(fetchResult.Error);
@@ -502,7 +520,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                     invitation.TargetGroupChannelId,
                     relayEndpoint,
                     snapshot.Revision,
-                    presentation,
+                    presentation.Presentation,
                     newBlob,
                     actions,
                     roleSets.Admin,
@@ -560,6 +578,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         GroupChannel? committedGroup = null;
         SignedGroupChangeBytes? signedChange = null;
+        GroupSendEndorsementsResponseBytes? committedEndorsements = null;
+        ServerPublicParamsBytes? committedServerPublicParams = null;
         var committed = false;
 
         for (var attempt = 0; attempt < MaxEpochConflictRetries && !committed; attempt++)
@@ -603,7 +623,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                     command.ChannelId,
                     group.RelayEndpoint,
                     baseEpoch,
-                    presentationResult.Value!,
+                    presentationResult.Value!.Presentation,
                     newBlob,
                     actions,
                     roleSets.Admin,
@@ -616,7 +636,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 if (applyResult.Error.Code == "EPOCH_CONFLICT" && attempt < MaxEpochConflictRetries - 1)
                 {
                     // Discard the dirty instance; reconcile the committed aggregate against relay truth.
-                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(command.ChannelId, credentials, presentationResult.Value!, ct).ConfigureAwait(false);
+                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(command.ChannelId, credentials, presentationResult.Value!.Presentation, presentationResult.Value!.ServerPublicParams, command.ActorId, ct).ConfigureAwait(false);
                     if (reconcileResult.IsFailure)
                     {
                         return reconcileResult;
@@ -629,6 +649,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             }
 
             signedChange = applyResult.Value!.SignedGroupChange;
+            committedEndorsements = applyResult.Value!.GroupSendEndorsements;
+            committedServerPublicParams = presentationResult.Value!.ServerPublicParams;
             committedGroup = group;
             committed = true;
         }
@@ -642,6 +664,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
         credentials.UpdateEpoch(committedGroup.CurrentEpoch);
         await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
+        await TryIngestEndorsementsAsync(
+            command.ChannelId,
+            command.ActorId,
+            committedEndorsements,
+            committedServerPublicParams,
+            ct).ConfigureAwait(false);
         await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
 
         // Actor-side removal notification: the evicting admin never reconciles their own
@@ -673,6 +701,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         GroupChannel? committedGroup = null;
         SignedGroupChangeBytes? signedChange = null;
+        GroupSendEndorsementsResponseBytes? committedEndorsements = null;
+        ServerPublicParamsBytes? committedServerPublicParams = null;
         var committed = false;
 
         for (var attempt = 0; attempt < MaxEpochConflictRetries && !committed; attempt++)
@@ -720,7 +750,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                     command.ChannelId,
                     group.RelayEndpoint,
                     baseEpoch,
-                    presentationResult.Value!,
+                    presentationResult.Value!.Presentation,
                     newBlob,
                     actions,
                     roleSets.Admin,
@@ -733,7 +763,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 if (applyResult.Error.Code == "EPOCH_CONFLICT" && attempt < MaxEpochConflictRetries - 1)
                 {
                     // Discard the dirty instance; reconcile the committed aggregate against relay truth.
-                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(command.ChannelId, credentials, presentationResult.Value!, ct).ConfigureAwait(false);
+                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(command.ChannelId, credentials, presentationResult.Value!.Presentation, presentationResult.Value!.ServerPublicParams, command.ActorId, ct).ConfigureAwait(false);
                     if (reconcileResult.IsFailure)
                     {
                         return reconcileResult;
@@ -746,6 +776,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             }
 
             signedChange = applyResult.Value!.SignedGroupChange;
+            committedEndorsements = applyResult.Value!.GroupSendEndorsements;
+            committedServerPublicParams = presentationResult.Value!.ServerPublicParams;
             committedGroup = group;
             committed = true;
         }
@@ -758,6 +790,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
         credentials.UpdateEpoch(committedGroup.CurrentEpoch);
         await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
+        await TryIngestEndorsementsAsync(
+            command.ChannelId,
+            command.ActorId,
+            committedEndorsements,
+            committedServerPublicParams,
+            ct).ConfigureAwait(false);
         await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
         await FanOutGroupChangeAsync(committedGroup, command.ActorId, signedChange, ct).ConfigureAwait(false);
 
@@ -780,6 +818,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         GroupChannel? committedGroup = null;
         SignedGroupChangeBytes? signedChange = null;
+        GroupSendEndorsementsResponseBytes? committedEndorsements = null;
+        ServerPublicParamsBytes? committedServerPublicParams = null;
         var committed = false;
 
         for (var attempt = 0; attempt < MaxEpochConflictRetries && !committed; attempt++)
@@ -825,7 +865,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                     channelId,
                     group.RelayEndpoint,
                     baseEpoch,
-                    presentationResult.Value!,
+                    presentationResult.Value!.Presentation,
                     newBlob,
                     actions,
                     roleSets.Admin,
@@ -837,7 +877,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             {
                 if (applyResult.Error.Code == "EPOCH_CONFLICT" && attempt < MaxEpochConflictRetries - 1)
                 {
-                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(channelId, credentials, presentationResult.Value!, ct).ConfigureAwait(false);
+                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(channelId, credentials, presentationResult.Value!.Presentation, presentationResult.Value!.ServerPublicParams, actorId, ct).ConfigureAwait(false);
                     if (reconcileResult.IsFailure)
                     {
                         return reconcileResult;
@@ -850,6 +890,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             }
 
             signedChange = applyResult.Value!.SignedGroupChange;
+            committedEndorsements = applyResult.Value!.GroupSendEndorsements;
+            committedServerPublicParams = presentationResult.Value!.ServerPublicParams;
             committedGroup = group;
             committed = true;
         }
@@ -862,6 +904,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
         credentials.UpdateEpoch(committedGroup.CurrentEpoch);
         await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
+        await TryIngestEndorsementsAsync(
+            channelId,
+            actorId,
+            committedEndorsements,
+            committedServerPublicParams,
+            ct).ConfigureAwait(false);
         await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
         await FanOutGroupChangeAsync(committedGroup, actorId, signedChange, ct).ConfigureAwait(false);
 
@@ -893,13 +941,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult.Failure(presentationResult.Error);
         }
 
-        var reconcileResult = await ReconcileFromRelayAsync(group, credentials, presentationResult.Value!, ct).ConfigureAwait(false);
+        var reconcileResult = await ReconcileFromRelayAsync(group, credentials, presentationResult.Value!.Presentation, presentationResult.Value!.ServerPublicParams, command.LocalMemberId, ct).ConfigureAwait(false);
         if (reconcileResult.IsFailure)
         {
             return reconcileResult;
         }
 
-        await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
         await DrainDomainEventsAsync(group, ct).ConfigureAwait(false);
 
         // If a member was removed, sender-key state must be invalidated for lazy rotation.
@@ -967,6 +1014,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         ChannelId channelId,
         GroupCredentials credentials,
         ZkPresentationBytes readPresentation,
+        ServerPublicParamsBytes serverPublicParams,
+        PublicIdentityId localOwnerId,
         CancellationToken ct)
     {
         var committedGroup = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
@@ -985,8 +1034,14 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var snapshot = fetchResult.Value!;
         if (snapshot.Revision.Value <= committedGroup.CurrentEpoch.Value)
         {
-            // Committed state is already current; nothing to rebase. This check is accurate
-            // because the loaded aggregate only ever represents committed (non-tentative) state.
+            // Committed state is already current and persisted; endorsement ingestion is still
+            // safe because the coordinator reloads that committed state from the repositories.
+            await TryIngestEndorsementsAsync(
+                channelId,
+                localOwnerId,
+                snapshot.GroupSendEndorsements,
+                serverPublicParams,
+                ct).ConfigureAwait(false);
             return DomainResult.Success();
         }
 
@@ -1014,6 +1069,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         credentials.UpdateEpoch(snapshot.Revision);
         await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
         await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
+        await TryIngestEndorsementsAsync(
+            channelId,
+            localOwnerId,
+            snapshot.GroupSendEndorsements,
+            serverPublicParams,
+            ct).ConfigureAwait(false);
         return DomainResult.Success();
     }
 
@@ -1021,6 +1082,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         GroupChannel group,
         GroupCredentials credentials,
         ZkPresentationBytes readPresentation,
+        ServerPublicParamsBytes serverPublicParams,
+        PublicIdentityId localOwnerId,
         CancellationToken ct)
     {
         var fetchResult = await _relayClient.FetchGroupStateAsync(
@@ -1033,6 +1096,14 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var snapshot = fetchResult.Value!;
         if (snapshot.Revision.Value <= group.CurrentEpoch.Value)
         {
+            // Committed state is already current and persisted; endorsement ingestion is still
+            // safe because the coordinator reloads that committed state from the repositories.
+            await TryIngestEndorsementsAsync(
+                group.Id,
+                localOwnerId,
+                snapshot.GroupSendEndorsements,
+                serverPublicParams,
+                ct).ConfigureAwait(false);
             return DomainResult.Success();
         }
 
@@ -1074,6 +1145,13 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         credentials.UpdateEpoch(snapshot.Revision);
         await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
+        await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
+        await TryIngestEndorsementsAsync(
+            group.Id,
+            localOwnerId,
+            snapshot.GroupSendEndorsements,
+            serverPublicParams,
+            ct).ConfigureAwait(false);
         return DomainResult.Success();
     }
 
@@ -1125,7 +1203,56 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             ownerId, _localDeviceContext.LocalDeviceId, remotePeerId, remoteDeviceId, relayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, ct);
     }
 
-    private async Task<DomainResult<ZkPresentationBytes>> CreatePresentationAsync(
+    private async Task TryIngestEndorsementsAsync(
+        ChannelId groupId,
+        PublicIdentityId localOwnerId,
+        GroupSendEndorsementsResponseBytes? endorsements,
+        ServerPublicParamsBytes? serverPublicParams,
+        CancellationToken ct)
+    {
+        if (endorsements is null)
+        {
+            _logger.LogWarning(
+                "Group-send endorsement ingestion for group {ChannelId} skipped: relay response carried no endorsement set.",
+                groupId);
+            return;
+        }
+
+        if (serverPublicParams is null)
+        {
+            _logger.LogWarning(
+                "Group-send endorsement ingestion for group {ChannelId} skipped: relay auth server public params were unavailable.",
+                groupId);
+            return;
+        }
+
+        try
+        {
+            var ingestResult = await _endorsementCoordinator.IngestEndorsementsAsync(
+                groupId,
+                localOwnerId,
+                endorsements,
+                serverPublicParams,
+                ct).ConfigureAwait(false);
+            if (ingestResult.IsFailure)
+            {
+                _logger.LogWarning(
+                    "Group-send endorsement ingestion for group {ChannelId} failed with {ErrorCode}: {ErrorDescription}",
+                    groupId,
+                    ingestResult.Error!.Code,
+                    ingestResult.Error.Description);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                ex,
+                "Group-send endorsement ingestion for group {ChannelId} failed unexpectedly.",
+                groupId);
+        }
+    }
+
+    private async Task<DomainResult<GroupAuthPresentation>> CreatePresentationAsync(
         RelayEndpoint endpoint,
         PublicIdentityId ownerIdentityId,
         GroupMasterKey masterKey,
@@ -1134,14 +1261,16 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var credentialResult = await AcquireAuthCredentialAsync(endpoint, ownerIdentityId, ct).ConfigureAwait(false);
         if (credentialResult.IsFailure)
         {
-            return DomainResult<ZkPresentationBytes>.Failure(credentialResult.Error);
+            return DomainResult<GroupAuthPresentation>.Failure(credentialResult.Error);
         }
 
         var credential = credentialResult.Value!;
-        return DomainResult<ZkPresentationBytes>.Success(_proofEngine.PresentAuthCredential(
-            credential.Credential,
-            credential.ServerPublicParams,
-            masterKey));
+        return DomainResult<GroupAuthPresentation>.Success(new GroupAuthPresentation(
+            _proofEngine.PresentAuthCredential(
+                credential.Credential,
+                credential.ServerPublicParams,
+                masterKey),
+            credential.ServerPublicParams));
     }
 
     private async Task<DomainResult<CachedAuthCredential>> AcquireAuthCredentialAsync(
@@ -1211,6 +1340,10 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 .Select(member => _zkGroupCrypto.EncryptAci(masterKey, member.Id))
                 .ToArray());
     }
+
+    private sealed record GroupAuthPresentation(
+        ZkPresentationBytes Presentation,
+        ServerPublicParamsBytes ServerPublicParams);
 
     private sealed record RoleCiphertextSets(
         IReadOnlyList<UuidCiphertextBytes> Admin,

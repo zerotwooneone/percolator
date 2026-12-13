@@ -81,7 +81,9 @@ public sealed class ChatIntroductionTests
             _eventPublisher,
             _introConsentRepo,
             _contactRepo,
-            new FakeGroupLifecycleService());
+            new FakeGroupLifecycleService(),
+            new FakeRelayDirectory(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ChatPayloadHandler>.Instance);
     }
 
     [Test]
