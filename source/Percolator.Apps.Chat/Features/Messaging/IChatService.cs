@@ -15,6 +15,7 @@ public interface IChatService
     ValueTask<DomainResult> AddReactionAsync(AddReactionCommand command, CancellationToken ct = default);
     ValueTask<DomainResult> RemoveReactionAsync(RemoveReactionCommand command, CancellationToken ct = default);
     ValueTask<DomainResult> MarkAsReadAsync(MarkAsReadCommand command, CancellationToken ct = default);
+    ValueTask<DomainResult> SetDisappearingTimerAsync(ChannelId channelId, uint? timerSeconds, CancellationToken ct = default);
     ValueTask<DomainResult> ShareProfileCapabilityAsync(ShareProfileCapabilityCommand command, CancellationToken ct = default);
     ValueTask<DomainResult<IntroductionConsentId>> RequestIntroductionConsentAsync(RequestIntroductionConsentCommand command, CancellationToken ct = default);
     ValueTask<DomainResult> RespondToIntroductionConsentAsync(RespondToIntroductionConsentCommand command, CancellationToken ct = default);

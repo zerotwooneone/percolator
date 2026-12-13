@@ -393,6 +393,87 @@ public sealed class GroupLifecycleServiceTests
     }
 
     [Test]
+    public async Task SetGroupDisappearingTimerAsync_CommitsModifyTimer_PersistsTimer_AndNoOpSkipsRelayMutation()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Timed Group", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        createResult.IsSuccess.Should().BeTrue();
+        var channelId = createResult.Value!;
+
+        var timerResult = await _sut.SetGroupDisappearingTimerAsync(channelId, _creatorId, 45u);
+
+        timerResult.IsSuccess.Should().BeTrue(timerResult.Error.Description);
+        var updated = await _channelRepo.GetGroupByIdAsync(channelId);
+        updated!.DisappearingMessageTimerSeconds.Should().Be(45u);
+        updated.CurrentEpoch.Value.Should().Be(1, "the timer mutation is the first post-genesis relay mutation");
+        AssertLastCommittedMutationKind(GroupLedgerMutationKind.ModifyTimer);
+
+        var applyCallsBeforeNoOp = _relayClient.ApplyCallCount;
+        var noOpResult = await _sut.SetGroupDisappearingTimerAsync(channelId, _creatorId, 45u);
+
+        noOpResult.IsSuccess.Should().BeTrue(noOpResult.Error.Description);
+        _relayClient.ApplyCallCount.Should().Be(applyCallsBeforeNoOp, "a no-op timer mutation must not write to the relay ledger");
+    }
+
+    [Test]
+    public async Task AcceptGroupInvitationAsync_RehydratesRelayDisappearingTimer()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+        createResult.IsSuccess.Should().BeTrue();
+        var channelId = createResult.Value!;
+
+        var timerResult = await _sut.SetGroupDisappearingTimerAsync(channelId, _creatorId, 30u);
+        timerResult.IsSuccess.Should().BeTrue(timerResult.Error.Description);
+
+        var material = _zkCrypto.GenerateGroupMaterial();
+        var invitationId = InvitationId.New();
+        await _invitationRepo.AddAsync(new PendingGroupInvitation(
+            invitationId,
+            channelId,
+            "Team Alpha",
+            _creatorId,
+            _relayEndpoint.Value,
+            (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds() + 3600_000,
+            groupMasterKey: material.MasterKey.Span.ToArray(),
+            zkGroupPublicParams: material.PublicParams.Span.ToArray(),
+            revision: 0));
+
+        var acceptResult = await _sut.AcceptGroupInvitationAsync(
+            new AcceptGroupInvitationCommand(invitationId, _inviteeId));
+
+        acceptResult.IsSuccess.Should().BeTrue(acceptResult.Error.Description);
+        var group = await _channelRepo.GetGroupByIdAsync(channelId);
+        group!.DisappearingMessageTimerSeconds.Should().Be(30u);
+        AssertLastCommittedMutationKind(GroupLedgerMutationKind.PromotePending);
+    }
+
+    [Test]
+    public async Task ApplyInboundGroupChangeAsync_ReconcilesRelayDisappearingTimer()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+
+        var relayGroup = await _channelRepo.GetGroupByIdAsync(channelId);
+        relayGroup!.SetDisappearingMessageTimer(_creatorId, 90u, _timeProvider).IsSuccess.Should().BeTrue();
+        relayGroup.CurrentEpoch.Value.Should().Be(2, "the dirty copy represents relay truth one revision ahead of committed local state");
+
+        var credentials = await _credentialsRepo.GetAsync(channelId);
+        var relayRosterBlob = _wireCodec.EncryptRoster(relayGroup, credentials!.LocalBlobKey!, new EpochNumber(2));
+        _relayClient.SeedGroup(channelId, new EpochNumber(2), relayRosterBlob);
+
+        var actions = _wireCodec.SerializeChangeActions(GroupLedgerMutationKind.ModifyTimer, new EpochNumber(1));
+        var signedChange = SignedGroupChangeBytes.FromSpan(actions.Span);
+
+        var result = await _sut.ApplyInboundGroupChangeAsync(
+            new ApplyInboundGroupChangeCommand(channelId, _creatorId, signedChange));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        var updated = await _channelRepo.GetGroupByIdAsync(channelId);
+        updated!.DisappearingMessageTimerSeconds.Should().Be(90u);
+        updated.CurrentEpoch.Value.Should().Be(2);
+    }
+
+    [Test]
     public async Task AcceptGroupInvitationAsync_SelfPromotesThroughRelay_ThenPersistsLocalGroup()
     {
         // Arrange: creator makes the group; invitee receives the invitation material.

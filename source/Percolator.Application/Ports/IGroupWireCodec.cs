@@ -62,7 +62,7 @@ public interface IGroupWireCodec
     /// Opens and deserializes a roster blob fetched from the relay. <paramref name="epoch"/> is
     /// the revision the relay reports; a blob sealed for a different epoch must fail.
     /// </summary>
-    DomainResult<(string Title, IReadOnlyList<RosterEntry> Entries)> DecryptRoster(
+    DomainResult<(string Title, IReadOnlyList<RosterEntry> Entries, uint? DisappearingMessageTimerSeconds)> DecryptRoster(
         EncryptedEntriesBlob blob,
         BlobKey blobKey,
         ChannelId channelId,

@@ -295,8 +295,7 @@ public class ChatMessageTests
             TestChannelId,
             Author,
             SentAtMs,
-            "Hello",
-            expireAfterSeconds: 60);
+            "Hello");
 
         message.DeliveredAtUnixMs.Should().BeNull();
         message.ExpiresAtUnixMs.Should().BeNull();
@@ -315,31 +314,32 @@ public class ChatMessageTests
     }
 
     [Test]
-    public void MarkAsRead_SetsBothReadAndDeliveredAtUnixMs_AndStartsExpirationTimer_WhenExpireAfterSecondsConfigured()
+    public void MarkAsRead_SetsBothReadAndDeliveredAtUnixMs_WithoutAlteringReceiptBasedExpiration()
     {
+        var receiptBasedExpiry = SentAtMs + 30_000UL;
         var message = new ChatMessage(
             MessageId,
             TestChannelId,
             Author,
             SentAtMs,
             "Hello",
-            expireAfterSeconds: 30);
+            expiresAtUnixMs: receiptBasedExpiry);
 
         message.DeliveredAtUnixMs.Should().BeNull();
         message.ReadAtUnixMs.Should().BeNull();
-        message.ExpiresAtUnixMs.Should().BeNull();
+        message.ExpiresAtUnixMs.Should().Be(receiptBasedExpiry);
 
         var readTime = SentAtMs + 2_000;
         message.MarkAsRead(readTime);
 
         message.ReadAtUnixMs.Should().Be(readTime);
         message.DeliveredAtUnixMs.Should().Be(readTime);
-        message.ExpiresAtUnixMs.Should().Be(readTime + (30UL * 1000UL));
+        message.ExpiresAtUnixMs.Should().Be(receiptBasedExpiry);
 
-        // Idempotency: duplicate read receipt does not overwrite timestamps or lengthen expiration
+        // Idempotency: duplicate read receipt does not overwrite timestamps or alter expiration
         message.MarkAsRead(readTime + 5_000);
         message.ReadAtUnixMs.Should().Be(readTime);
         message.DeliveredAtUnixMs.Should().Be(readTime);
-        message.ExpiresAtUnixMs.Should().Be(readTime + (30UL * 1000UL));
+        message.ExpiresAtUnixMs.Should().Be(receiptBasedExpiry);
     }
 }

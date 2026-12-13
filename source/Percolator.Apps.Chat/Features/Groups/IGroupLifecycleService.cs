@@ -1,5 +1,6 @@
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.Chat.Features.Groups;
 
@@ -19,6 +20,11 @@ public interface IGroupLifecycleService
     ValueTask<DomainResult> EvictGroupMemberAsync(EvictGroupMemberCommand command, CancellationToken ct = default);
 
     ValueTask<DomainResult> RenameGroupAsync(RenameGroupCommand command, CancellationToken ct = default);
+    ValueTask<DomainResult> SetGroupDisappearingTimerAsync(
+        ChannelId channelId,
+        PublicIdentityId actorId,
+        uint? timerSeconds,
+        CancellationToken ct = default);
 
     ValueTask<DomainResult> ApplyInboundGroupChangeAsync(ApplyInboundGroupChangeCommand command, CancellationToken ct = default);
 

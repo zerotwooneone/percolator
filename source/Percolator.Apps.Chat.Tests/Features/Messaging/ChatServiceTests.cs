@@ -366,20 +366,20 @@ public class ChatServiceTests
     }
 
     [Test]
-    public async Task MarkAsReadAsync_AdvancesCursor_StartsDisappearingTimer_AndDispatchesReadReceiptDto()
+    public async Task MarkAsReadAsync_AdvancesCursor_PreservesReceiptBasedExpiry_AndDispatchesReadReceiptDto()
     {
         var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
         await _channelRepo.SaveDirectAsync(channel);
 
         var msgId = PayloadId.New();
+        var originalExpiry = _timeProvider.UtcNowUnixMs + 60_000UL;
         var incomingDisappearingMsg = new ChatMessage(
             msgId,
             channel.Id,
             channel.RemotePeerId,
             _timeProvider.UtcNowUnixMs,
             "View once secret",
-            expireAfterSeconds: 60,
-            expiresAtUnixMs: null);
+            expiresAtUnixMs: originalExpiry);
         await _chatRepo.AddAsync(incomingDisappearingMsg);
 
         _timeProvider.Advance(TimeSpan.FromMinutes(5));
@@ -398,7 +398,7 @@ public class ChatServiceTests
         result.IsSuccess.Should().BeTrue();
         var updatedMsg = await _chatRepo.GetByIdAsync(msgId);
         updatedMsg!.ReadAtUnixMs.Should().Be(readTimestampMs);
-        updatedMsg.ExpiresAtUnixMs.Should().Be(readTimestampMs + 60_000UL);
+        updatedMsg.ExpiresAtUnixMs.Should().Be(originalExpiry);
 
         var lastSent = _payloadSender.SentPayloads.Last();
         var envelope = _serializer.Deserialize<ChatPayloadEnvelopeDto>(lastSent.Payload).Value;

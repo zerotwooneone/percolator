@@ -13,5 +13,4 @@ public sealed record ChatMessageDto(
     ReplyContextDto? ReplyContext,
     LinkPreviewDto? LinkPreview,
     IReadOnlyList<MediaAttachmentDto> Attachments,
-    int? ExpireAfterSeconds,
     ulong? EditedAtUnixMs);

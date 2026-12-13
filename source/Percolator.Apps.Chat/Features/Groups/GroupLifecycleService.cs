@@ -333,7 +333,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return DomainResult.Failure(rosterResult.Error);
             }
 
-            var (title, entries) = rosterResult.Value;
+            var (title, entries, disappearingMessageTimerSeconds) = rosterResult.Value;
             var members = BuildMembersFromRoster(entries, invitation.InviterId, _timeProvider);
             var group = GroupChannel.Rehydrate(
                 invitation.TargetGroupChannelId,
@@ -343,7 +343,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 _timeProvider.UtcNow,
                 members,
                 payloads: null,
-                relayEndpoint);
+                relayEndpoint,
+                disappearingMessageTimerSeconds);
 
             // Invitee self-promotion; no inviter involvement required (session-flow §7.2).
             var promoteResult = group.PromotePendingMember(command.AccepterId, _timeProvider);
@@ -471,7 +472,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return DomainResult.Failure(rosterResult.Error);
             }
 
-            var (title, entries) = rosterResult.Value;
+            var (title, entries, disappearingMessageTimerSeconds) = rosterResult.Value;
             var members = BuildMembersFromRoster(entries, invitation.InviterId, _timeProvider);
             var group = GroupChannel.Rehydrate(
                 invitation.TargetGroupChannelId,
@@ -481,7 +482,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 _timeProvider.UtcNow,
                 members,
                 payloads: null,
-                relayEndpoint);
+                relayEndpoint,
+                disappearingMessageTimerSeconds);
 
             // Self-decline; the DeletePending mutation drops the decliner from the relay roster.
             var declineResult = group.DeclineInvitation(command.DeclinerId, _timeProvider);
@@ -762,6 +764,110 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         return DomainResult.Success();
     }
 
+    public async ValueTask<DomainResult> SetGroupDisappearingTimerAsync(
+        ChannelId channelId,
+        PublicIdentityId actorId,
+        uint? timerSeconds,
+        CancellationToken ct = default)
+    {
+        var credentials = await _credentialsRepo.GetAsync(channelId, ct).ConfigureAwait(false);
+        if (credentials is null || credentials.LocalBlobKey is null)
+        {
+            return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
+        }
+
+        using var masterKeyCopy = GroupMasterKey.FromSpan(credentials.MasterKey.Span);
+
+        GroupChannel? committedGroup = null;
+        SignedGroupChangeBytes? signedChange = null;
+        var committed = false;
+
+        for (var attempt = 0; attempt < MaxEpochConflictRetries && !committed; attempt++)
+        {
+            var group = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+            if (group is null)
+            {
+                return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
+            }
+
+            if (group.RelayEndpoint is null)
+            {
+                return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
+            }
+
+            var presentationResult = await CreatePresentationAsync(
+                group.RelayEndpoint, actorId, masterKeyCopy, ct).ConfigureAwait(false);
+            if (presentationResult.IsFailure)
+            {
+                return DomainResult.Failure(presentationResult.Error);
+            }
+
+            var baseEpoch = group.CurrentEpoch;
+            var timerResult = group.SetDisappearingMessageTimer(actorId, timerSeconds, _timeProvider);
+            if (timerResult.IsFailure)
+            {
+                return timerResult;
+            }
+
+            if (group.CurrentEpoch == baseEpoch)
+            {
+                // No-op timer mutation against committed state; nothing to commit.
+                return DomainResult.Success();
+            }
+
+            var newBlob = _wireCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch);
+            var actions = _wireCodec.SerializeChangeActions(
+                GroupLedgerMutationKind.ModifyTimer, baseEpoch);
+            var roleSets = BuildRoleCiphertextSets(group, masterKeyCopy);
+
+            var applyResult = await _relayClient.ApplyGroupChangeAsync(
+                new ApplyGroupChangeRelayRequest(
+                    channelId,
+                    group.RelayEndpoint,
+                    baseEpoch,
+                    presentationResult.Value!,
+                    newBlob,
+                    actions,
+                    roleSets.Admin,
+                    roleSets.Active,
+                    roleSets.Pending),
+                ct).ConfigureAwait(false);
+
+            if (applyResult.IsFailure)
+            {
+                if (applyResult.Error.Code == "EPOCH_CONFLICT" && attempt < MaxEpochConflictRetries - 1)
+                {
+                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(channelId, credentials, presentationResult.Value!, ct).ConfigureAwait(false);
+                    if (reconcileResult.IsFailure)
+                    {
+                        return reconcileResult;
+                    }
+
+                    continue;
+                }
+
+                return DomainResult.Failure(applyResult.Error);
+            }
+
+            signedChange = applyResult.Value!.SignedGroupChange;
+            committedGroup = group;
+            committed = true;
+        }
+
+        if (!committed || signedChange is null || committedGroup is null)
+        {
+            return DomainResult.Failure(new DomainError("EPOCH_CONFLICT", "Failed to commit timer mutation after epoch conflict retries."));
+        }
+
+        await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
+        credentials.UpdateEpoch(committedGroup.CurrentEpoch);
+        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
+        await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
+        await FanOutGroupChangeAsync(committedGroup, actorId, signedChange, ct).ConfigureAwait(false);
+
+        return DomainResult.Success();
+    }
+
     public async ValueTask<DomainResult> ApplyInboundGroupChangeAsync(ApplyInboundGroupChangeCommand command, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -891,9 +997,15 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult.Failure(rosterResult.Error);
         }
 
-        var (title, entries) = rosterResult.Value;
+        var (title, entries, disappearingMessageTimerSeconds) = rosterResult.Value;
         var members = BuildMembersFromRoster(entries, committedGroup.Members.FirstOrDefault()?.Id ?? default, _timeProvider);
-        var rebaseResult = committedGroup.Rebase(snapshot.Revision, members, _timeProvider, title);
+        var rebaseResult = committedGroup.Rebase(
+            snapshot.Revision,
+            members,
+            _timeProvider,
+            title,
+            updateDisappearingTimer: true,
+            disappearingMessageTimerSeconds: disappearingMessageTimerSeconds);
         if (rebaseResult.IsFailure)
         {
             return rebaseResult;
@@ -934,9 +1046,15 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult.Failure(rosterResult.Error);
         }
 
-        var (title, entries) = rosterResult.Value;
+        var (title, entries, disappearingMessageTimerSeconds) = rosterResult.Value;
         var members = BuildMembersFromRoster(entries, group.Members.FirstOrDefault()?.Id ?? default, _timeProvider);
-        var rebaseResult = group.Rebase(snapshot.Revision, members, _timeProvider, title);
+        var rebaseResult = group.Rebase(
+            snapshot.Revision,
+            members,
+            _timeProvider,
+            title,
+            updateDisappearingTimer: true,
+            disappearingMessageTimerSeconds: disappearingMessageTimerSeconds);
         if (rebaseResult.IsFailure)
         {
             return rebaseResult;

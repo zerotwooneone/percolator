@@ -69,6 +69,7 @@ public sealed class InMemoryChannelRepository : IChannelRepository
             source.LastActivityUtc,
             members,
             source.Payloads,
-            source.RelayEndpoint);
+            source.RelayEndpoint,
+            source.DisappearingMessageTimerSeconds);
     }
 }

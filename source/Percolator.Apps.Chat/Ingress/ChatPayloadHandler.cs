@@ -115,6 +115,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             ChatPayloadType.IntroductionConsentResponse => await HandleIntroductionConsentResponseAsync(envelope.Data, context, ct).ConfigureAwait(false),
             ChatPayloadType.PeerIntroductionCard => await HandlePeerIntroductionCardAsync(envelope.Data, context, ct).ConfigureAwait(false),
             ChatPayloadType.GroupChange => await HandleGroupChangeAsync(envelope.Data, context, ct).ConfigureAwait(false),
+            ChatPayloadType.ExpirationTimerUpdate => await HandleExpirationTimerUpdateAsync(envelope.Data, context, ct).ConfigureAwait(false),
             _ => DomainResult.Success() // Forward compatibility: ignore unknown types
 
         };
@@ -293,14 +294,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             return DomainResult.Failure(new DomainError("CHANNEL_MISMATCH", "Target message belongs to a different channel."));
         }
 
-        if (dto.ExpireAfterSeconds.HasValue &&
-            (dto.ExpireAfterSeconds.Value <= 0 || dto.ExpireAfterSeconds.Value > ChatMessage.MaxExpireAfterSeconds))
-        {
-            return DomainResult.Failure(new DomainError(
-                "INVALID_EXPIRATION",
-                $"ExpireAfterSeconds must be between 1 and {ChatMessage.MaxExpireAfterSeconds} seconds."));
-        }
-
         var existing = await _chatRepo.GetByIdAsync(dto.Id, ct).ConfigureAwait(false);
         if (existing is not null)
         {
@@ -309,9 +302,11 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
         var validMentions = MentionHelper.FilterValidSpans(dto.Content, dto.Mentions);
 
+        uint? activeTimerSeconds = null;
         var directChannel = await _channelRepo.GetDirectByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
         if (directChannel is not null)
         {
+            activeTimerSeconds = directChannel.DisappearingMessageTimerSeconds;
             var channelPayload = new ChannelPayload(
                 dto.Id,
                 context.ChannelId,
@@ -335,6 +330,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             var groupChannel = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
             if (groupChannel is not null)
             {
+                activeTimerSeconds = groupChannel.DisappearingMessageTimerSeconds;
                 var channelPayload = new ChannelPayload(
                     dto.Id,
                     context.ChannelId,
@@ -370,8 +366,9 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         ulong receiptBaselineMs = (ulong)context.ReceivedAtUtc.ToUnixTimeMilliseconds();
-        ulong? expiresAtUnixMs = dto.ExpireAfterSeconds.HasValue
-            ? receiptBaselineMs + ((ulong)dto.ExpireAfterSeconds.Value * 1000UL)
+        ulong expirationBaselineMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
+        ulong? expiresAtUnixMs = activeTimerSeconds.HasValue
+            ? expirationBaselineMs + (activeTimerSeconds.Value * 1000UL)
             : null;
 
         var message = new ChatMessage(
@@ -384,7 +381,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             dto.ReplyContext,
             dto.LinkPreview,
             dto.Attachments,
-            dto.ExpireAfterSeconds,
             expiresAtUnixMs,
             dto.EditedAtUnixMs);
 
@@ -432,6 +428,44 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             }
         }
 
+        return DomainResult.Success();
+    }
+
+    private async ValueTask<DomainResult> HandleExpirationTimerUpdateAsync(
+        ReadOnlyMemory<byte> data,
+        InboundPayloadContext context,
+        CancellationToken ct)
+    {
+        var updateResult = _serializer.Deserialize<ExpirationTimerUpdateDto>(data);
+        if (updateResult.IsFailure)
+        {
+            return DomainResult.Failure(updateResult.Error);
+        }
+
+        var dto = updateResult.Value;
+        if (dto.ChannelId != context.ChannelId)
+        {
+            return DomainResult.Failure(new DomainError("CHANNEL_MISMATCH", "Expiration timer update belongs to a different channel."));
+        }
+
+        var directChannel = await _channelRepo.GetDirectByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
+        if (directChannel is null)
+        {
+            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Expiration timer update target is not a known direct channel."));
+        }
+
+        if (!ExpirationTimerLwwState.TryRecordInbound(context.ChannelId, dto.TimestampUnixMs))
+        {
+            return DomainResult.Success();
+        }
+
+        var timerResult = directChannel.SetDisappearingMessageTimer(dto.TimerSeconds);
+        if (timerResult.IsFailure)
+        {
+            return timerResult;
+        }
+
+        await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
         return DomainResult.Success();
     }
 

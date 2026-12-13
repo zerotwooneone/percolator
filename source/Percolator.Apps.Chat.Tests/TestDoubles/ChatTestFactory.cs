@@ -68,8 +68,7 @@ public static class ChatTestFactory
         IReadOnlyList<MentionDto>? mentions = null,
         ReplyContextDto? replyContext = null,
         LinkPreviewDto? linkPreview = null,
-        IReadOnlyList<MediaAttachmentDto>? attachments = null,
-        int? expireAfterSeconds = null)
+        IReadOnlyList<MediaAttachmentDto>? attachments = null)
     {
         return new SendMessageCommand(
             channelId ?? ChannelId.New(),
@@ -81,7 +80,6 @@ public static class ChatTestFactory
             mentions,
             replyContext,
             linkPreview,
-            attachments,
-            expireAfterSeconds);
+            attachments);
     }
 }

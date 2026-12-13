@@ -487,7 +487,13 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         return DomainResult.Success();
     }
 
-    public DomainResult Rebase(EpochNumber newEpoch, IEnumerable<ChannelMember> currentMembers, IDateTimeProvider timeProvider, string? title = null)
+    public DomainResult Rebase(
+        EpochNumber newEpoch,
+        IEnumerable<ChannelMember> currentMembers,
+        IDateTimeProvider timeProvider,
+        string? title = null,
+        bool updateDisappearingTimer = false,
+        uint? disappearingMessageTimerSeconds = null)
     {
         if (newEpoch.Value < CurrentEpoch.Value)
         {
@@ -528,6 +534,15 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
                 "Rebased channel roster must contain at least one active administrator."));
         }
 
+        uint? normalizedTimer = DisappearingMessageTimerSeconds;
+        if (updateDisappearingTimer &&
+            !DisappearingMessageTimerRules.TryNormalize(disappearingMessageTimerSeconds, out normalizedTimer))
+        {
+            return DomainResult.Failure(new DomainError(
+                "INVALID_DISAPPEARING_TIMER",
+                $"Disappearing message timer must be null, 0, or in range 1..{DisappearingMessageTimerRules.MaxTimerSeconds} seconds."));
+        }
+
         _members.Clear();
         _membersById.Clear();
         foreach (var member in rosterList)
@@ -542,6 +557,11 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         if (title is not null)
         {
             Name = title;
+        }
+
+        if (updateDisappearingTimer)
+        {
+            DisappearingMessageTimerSeconds = normalizedTimer;
         }
 
         LastActivityUtc = timeProvider.UtcNow;

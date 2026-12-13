@@ -9,7 +9,6 @@ namespace Percolator.Apps.Chat.Features.Messaging;
 public sealed class ChatMessage
 {
     public const int MaxContentLength = 16_000;
-    public const int MaxExpireAfterSeconds = 28 * 24 * 60 * 60; // 28 days
     public const ulong MaxEditWindowMs = 24UL * 60 * 60 * 1000; // 24 hours
     public const ulong MaxTombstoneWindowMs = 24UL * 60 * 60 * 1000; // 24 hours
 
@@ -22,7 +21,6 @@ public sealed class ChatMessage
     public ReplyContextDto? ReplyContext { get; }
     public LinkPreviewDto? LinkPreview { get; private set; }
     public IReadOnlyList<MediaAttachmentDto> Attachments { get; private set; }
-    public int? ExpireAfterSeconds { get; }
     public ulong? ExpiresAtUnixMs { get; private set; }
     public ulong? ReadAtUnixMs { get; private set; }
     public ulong? DeliveredAtUnixMs { get; private set; }
@@ -44,7 +42,6 @@ public sealed class ChatMessage
         ReplyContextDto? replyContext = null,
         LinkPreviewDto? linkPreview = null,
         IReadOnlyList<MediaAttachmentDto>? attachments = null,
-        int? expireAfterSeconds = null,
         ulong? expiresAtUnixMs = null,
         ulong? editedAtUnixMs = null,
         bool isTombstone = false,
@@ -66,13 +63,6 @@ public sealed class ChatMessage
             throw new ArgumentException($"Message content cannot exceed {MaxContentLength} characters.", nameof(content));
         }
 
-        if (expireAfterSeconds.HasValue && (expireAfterSeconds.Value <= 0 || expireAfterSeconds.Value > MaxExpireAfterSeconds))
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(expireAfterSeconds),
-                $"ExpireAfterSeconds must be between 1 and {MaxExpireAfterSeconds} seconds.");
-        }
-
         Id = id;
         ChannelId = channelId;
         AuthorId = authorId;
@@ -82,7 +72,6 @@ public sealed class ChatMessage
         ReplyContext = replyContext;
         LinkPreview = linkPreview;
         Attachments = attachments ?? Array.Empty<MediaAttachmentDto>();
-        ExpireAfterSeconds = expireAfterSeconds;
         ExpiresAtUnixMs = expiresAtUnixMs;
         ReadAtUnixMs = readAtUnixMs;
         DeliveredAtUnixMs = deliveredAtUnixMs ?? readAtUnixMs;
@@ -190,21 +179,13 @@ public sealed class ChatMessage
     }
 
     /// <summary>
-    /// Marks the message as read at the given timestamp, implicitly ensuring delivery is recorded,
-    /// and starts the disappearing-message countdown for 1:1 messages that defer expiration until read.
+    /// Marks the message as read at the given timestamp and implicitly ensures delivery is recorded.
+    /// Read state never starts or alters receipt-based expiration.
     /// </summary>
     public void MarkAsRead(ulong readAtUnixMs)
     {
         DeliveredAtUnixMs ??= readAtUnixMs;
         ReadAtUnixMs ??= readAtUnixMs;
-
-        if (ExpireAfterSeconds is > 0)
-        {
-            ulong readBasedExpiry = ReadAtUnixMs.Value + ((ulong)ExpireAfterSeconds.Value * 1000UL);
-            ExpiresAtUnixMs = ExpiresAtUnixMs.HasValue
-                ? Math.Min(ExpiresAtUnixMs.Value, readBasedExpiry)
-                : readBasedExpiry;
-        }
     }
 
     public void AddReaction(PublicIdentityId reactorId, Emoji emoji, ulong timestampUnixMs)

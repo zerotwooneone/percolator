@@ -96,7 +96,6 @@ public class ChatPayloadHandlerTests
             null,
             null,
             Array.Empty<MediaAttachmentDto>(),
-            null,
             null);
 
         var envelope = new ChatPayloadEnvelopeDto(
@@ -140,7 +139,6 @@ public class ChatPayloadHandlerTests
             null,
             null,
             Array.Empty<MediaAttachmentDto>(),
-            null,
             null);
 
         var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.Message, _serializer.Serialize(msgDto), Array.Empty<byte>());
@@ -179,7 +177,6 @@ public class ChatPayloadHandlerTests
             null,
             null,
             Array.Empty<MediaAttachmentDto>(),
-            null,
             null);
 
         var randomPadding = new byte[1024];
@@ -226,7 +223,6 @@ public class ChatPayloadHandlerTests
             null,
             null,
             Array.Empty<MediaAttachmentDto>(),
-            null,
             null);
 
         var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.Message, _serializer.Serialize(msgDto), Array.Empty<byte>());
@@ -408,25 +404,25 @@ public class ChatPayloadHandlerTests
     }
 
     [Test]
-    public async Task HandleInboundAsync_ReadReceipt_StartsDisappearingTimer()
+    public async Task HandleInboundAsync_ReadReceipt_PreservesReceiptBasedExpiration()
     {
         var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
         await _channelRepo.SaveDirectAsync(channel);
 
         var msgId = PayloadId.New();
+        var originalExpiry = _timeProvider.UtcNowUnixMs + 30_000UL;
         var message = new ChatMessage(
             msgId,
             channel.Id,
             channel.OwnerIdentityId,
             _timeProvider.UtcNowUnixMs,
             "Ephemeral 1:1 message",
-            expireAfterSeconds: 30,
-            expiresAtUnixMs: null);
+            expiresAtUnixMs: originalExpiry);
         await _chatRepo.AddAsync(message);
 
         _timeProvider.Advance(TimeSpan.FromMinutes(2));
 
-        // Valid read receipt marks message read and starts 30s expiration countdown
+        // Valid read receipt marks the message read but must not restart receipt-based expiration.
         var validReceipt = new ReadReceiptDto(channel.Id, msgId, _timeProvider.UtcNowUnixMs);
         var validEnv = new ChatPayloadEnvelopeDto(ChatPayloadType.ReadReceipt, _serializer.Serialize(validReceipt), Array.Empty<byte>());
         var validCtx = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(validEnv), _timeProvider.UtcNow);
@@ -435,7 +431,83 @@ public class ChatPayloadHandlerTests
 
         var updated = await _chatRepo.GetByIdAsync(msgId);
         updated!.ReadAtUnixMs.Should().Be(_timeProvider.UtcNowUnixMs);
-        updated.ExpiresAtUnixMs.Should().Be(_timeProvider.UtcNowUnixMs + 30_000UL);
+        updated.ExpiresAtUnixMs.Should().Be(originalExpiry);
+    }
+
+    [Test]
+    public async Task HandleInboundAsync_ExpirationTimerUpdate_UsesReceiptBasedNonRetroactiveExpiry_AndRejectsStaleUpdate()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        async ValueTask<DomainResult> DispatchTimerUpdate(uint? timerSeconds, ulong timestampUnixMs)
+        {
+            var updateDto = new ExpirationTimerUpdateDto(channel.Id, timerSeconds, timestampUnixMs);
+            var envelope = new ChatPayloadEnvelopeDto(
+                ChatPayloadType.ExpirationTimerUpdate,
+                _serializer.Serialize(updateDto),
+                Array.Empty<byte>());
+            var context = new InboundPayloadContext(
+                channel.Id,
+                channel.OwnerIdentityId,
+                channel.RemotePeerId,
+                ChatTestFactory.BobDeviceId,
+                AppId.Chat,
+                _serializer.Serialize(envelope),
+                _timeProvider.UtcNow);
+            return await _sut.HandleInboundAsync(context);
+        }
+
+        async ValueTask<ulong?> DispatchMessageAndGetExpiry()
+        {
+            var msgId = PayloadId.New();
+            var msgDto = new ChatMessageDto(
+                msgId,
+                channel.Id,
+                _timeProvider.UtcNowUnixMs,
+                "disappearing message",
+                Array.Empty<MentionDto>(),
+                null,
+                null,
+                Array.Empty<MediaAttachmentDto>(),
+                null);
+            var envelope = new ChatPayloadEnvelopeDto(
+                ChatPayloadType.Message,
+                _serializer.Serialize(msgDto),
+                Array.Empty<byte>());
+            var context = new InboundPayloadContext(
+                channel.Id,
+                channel.OwnerIdentityId,
+                channel.RemotePeerId,
+                ChatTestFactory.BobDeviceId,
+                AppId.Chat,
+                _serializer.Serialize(envelope),
+                _timeProvider.UtcNow);
+
+            var result = await _sut.HandleInboundAsync(context);
+            result.IsSuccess.Should().BeTrue(result.Error.Code + ": " + result.Error.Description);
+            return (await _chatRepo.GetByIdAsync(msgId))!.ExpiresAtUnixMs;
+        }
+
+        var initialTimestamp = _timeProvider.UtcNowUnixMs;
+        (await DispatchTimerUpdate(30u, initialTimestamp)).IsSuccess.Should().BeTrue();
+        (await _channelRepo.GetDirectByIdAsync(channel.Id))!.DisappearingMessageTimerSeconds.Should().Be(30u);
+
+        var firstMessageExpiry = await DispatchMessageAndGetExpiry();
+        firstMessageExpiry.Should().Be(initialTimestamp + 30_000UL);
+
+        _timeProvider.Advance(TimeSpan.FromSeconds(1));
+        var newerTimestamp = _timeProvider.UtcNowUnixMs;
+        (await DispatchTimerUpdate(60u, newerTimestamp)).IsSuccess.Should().BeTrue();
+        (await _channelRepo.GetDirectByIdAsync(channel.Id))!.DisappearingMessageTimerSeconds.Should().Be(60u);
+
+        var secondMessageExpiry = await DispatchMessageAndGetExpiry();
+        secondMessageExpiry.Should().Be(newerTimestamp + 60_000UL);
+        firstMessageExpiry.Should().Be(initialTimestamp + 30_000UL);
+
+        var staleTimestamp = initialTimestamp + 500UL;
+        (await DispatchTimerUpdate(5u, staleTimestamp)).IsSuccess.Should().BeTrue();
+        (await _channelRepo.GetDirectByIdAsync(channel.Id))!.DisappearingMessageTimerSeconds.Should().Be(60u);
     }
 
     [Test]
@@ -828,7 +900,6 @@ public class ChatPayloadHandlerTests
             null,
             null,
             Array.Empty<MediaAttachmentDto>(),
-            null,
             null);
 
         var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.Message, _serializer.Serialize(replayDto), Array.Empty<byte>());
@@ -944,7 +1015,6 @@ public class ChatPayloadHandlerTests
             null,
             null,
             Array.Empty<MediaAttachmentDto>(),
-            null,
             null);
 
         var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.Message, _serializer.Serialize(msgDto), Array.Empty<byte>());
@@ -994,7 +1064,6 @@ public class ChatPayloadHandlerTests
             null,
             null,
             Array.Empty<MediaAttachmentDto>(),
-            null,
             null);
 
         var envelope = new ChatPayloadEnvelopeDto(

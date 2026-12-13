@@ -99,11 +99,9 @@ Message content supports a deterministic subset of GitHub Flavored Markdown:
 - **Projection**: Read queries expose aggregated reaction counts, participant lists, and whether the local user has reacted.
 
 ### 4.4 Disappearing Messages
-- **Configuration**: Configurable per channel or overridden per message with a time-to-live (`ExpireAfterSeconds`).
-- **Sender Lifecycle**: Timer starts counting down immediately upon message dispatch (`ExpiresAt = DispatchTime + TTL`).
-- **Recipient Lifecycle**:
-  - 1:1 Channels: Timer starts counting down when the recipient displays the message in the viewport or marks it read.
-  - Group Channels: Timer starts upon local receipt and read cursor progression.
+- **Configuration**: Configurable per channel; there is no per-message override.
+- **Lifecycle**: Expiration is assigned when the message is first stored locally (`ExpiresAt = LocalReceiptTime + ChannelTTL`). Timer changes are never retroactive.
+- **Synchronization**: 1:1 timer changes use timestamped last-write-wins updates; Group V2 timer changes are admin-only relay mutations.
 - **Purge Enforcement**:
   - Background Worker: A periodic scheduled worker sweeps the local database, deletes expired message rows, and purges associated media files from disk.
   - Query Filter: All message queries filter out expired records regardless of whether the periodic background sweep has fired.

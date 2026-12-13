@@ -69,14 +69,6 @@ public sealed class ChatService : IChatService
             return DomainResult<PayloadId>.Failure(new DomainError("CONTENT_TOO_LONG", $"Message content cannot exceed {ChatMessage.MaxContentLength} characters."));
         }
 
-        if (command.ExpireAfterSeconds.HasValue &&
-            (command.ExpireAfterSeconds.Value <= 0 || command.ExpireAfterSeconds.Value > ChatMessage.MaxExpireAfterSeconds))
-        {
-            return DomainResult<PayloadId>.Failure(new DomainError(
-                "INVALID_EXPIRATION",
-                $"ExpireAfterSeconds must be between 1 and {ChatMessage.MaxExpireAfterSeconds} seconds."));
-        }
-
         var payloadId = PayloadId.New();
         ulong timestampUnixMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
 
@@ -100,14 +92,15 @@ public sealed class ChatService : IChatService
             cleanReplyContext,
             command.LinkPreview,
             sanitizedAttachments,
-            command.ExpireAfterSeconds,
             null);
 
         var envelopeBytes = SteppedPadding.CreatePaddedEnvelopeBytes(_serializer, ChatPayloadType.Message, messageDto);
 
+        uint? activeTimerSeconds = null;
         var directChannel = await _channelRepo.GetDirectByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
         if (directChannel is not null)
         {
+            activeTimerSeconds = directChannel.DisappearingMessageTimerSeconds;
             var channelPayload = new ChannelPayload(
                 payloadId,
                 command.ChannelId,
@@ -129,6 +122,7 @@ public sealed class ChatService : IChatService
             var groupChannel = await _channelRepo.GetGroupByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
             if (groupChannel is not null)
             {
+                activeTimerSeconds = groupChannel.DisappearingMessageTimerSeconds;
                 var channelPayload = new ChannelPayload(
                     payloadId,
                     command.ChannelId,
@@ -151,8 +145,8 @@ public sealed class ChatService : IChatService
             }
         }
 
-        ulong? expiresAtUnixMs = command.ExpireAfterSeconds.HasValue
-            ? timestampUnixMs + ((ulong)command.ExpireAfterSeconds.Value * 1000UL)
+        ulong? expiresAtUnixMs = activeTimerSeconds.HasValue
+            ? timestampUnixMs + (activeTimerSeconds.Value * 1000UL)
             : null;
 
         var message = new ChatMessage(
@@ -165,7 +159,6 @@ public sealed class ChatService : IChatService
             cleanReplyContext,
             command.LinkPreview,
             sanitizedAttachments,
-            command.ExpireAfterSeconds,
             expiresAtUnixMs);
 
         await _chatRepo.AddAsync(message, ct).ConfigureAwait(false);
@@ -186,6 +179,49 @@ public sealed class ChatService : IChatService
         }
 
         return DomainResult<PayloadId>.Success(payloadId);
+    }
+
+    public async ValueTask<DomainResult> SetDisappearingTimerAsync(
+        ChannelId channelId,
+        uint? timerSeconds,
+        CancellationToken ct = default)
+    {
+        var directChannel = await _channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+        if (directChannel is null)
+        {
+            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Direct channel was not found."));
+        }
+
+        var timerResult = directChannel.SetDisappearingMessageTimer(timerSeconds);
+        if (timerResult.IsFailure)
+        {
+            return timerResult;
+        }
+
+        await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
+
+        ulong timestampUnixMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
+        ExpirationTimerLwwState.RecordLocal(channelId, timestampUnixMs);
+
+        var updateDto = new ExpirationTimerUpdateDto(
+            channelId,
+            directChannel.DisappearingMessageTimerSeconds,
+            timestampUnixMs);
+        var envelopeBytes = SteppedPadding.CreatePaddedEnvelopeBytes(
+            _serializer,
+            ChatPayloadType.ExpirationTimerUpdate,
+            updateDto);
+
+        var outboundContext = new OutboundPayloadContext(
+            channelId,
+            directChannel.OwnerIdentityId,
+            directChannel.RemotePeerId,
+            default(DeviceId),
+            AppId.Chat,
+            envelopeBytes,
+            DeliveryRoute.RelayedOneToOne);
+
+        return await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
     }
 
     public async ValueTask<DomainResult> EditMessageAsync(EditMessageCommand command, CancellationToken ct = default)

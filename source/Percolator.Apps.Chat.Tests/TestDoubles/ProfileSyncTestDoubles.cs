@@ -115,6 +115,9 @@ public sealed class RecordingChatService : IChatService
     public ValueTask<DomainResult> MarkAsReadAsync(MarkAsReadCommand command, CancellationToken ct = default)
         => throw new NotImplementedException();
 
+    public ValueTask<DomainResult> SetDisappearingTimerAsync(ChannelId channelId, uint? timerSeconds, CancellationToken ct = default)
+        => throw new NotImplementedException();
+
     public ValueTask<DomainResult<IntroductionConsentId>> RequestIntroductionConsentAsync(RequestIntroductionConsentCommand command, CancellationToken ct = default)
         => throw new NotImplementedException();
 

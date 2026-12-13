@@ -15,6 +15,7 @@ public enum ChatPayloadType : byte
     IntroductionConsentRequest = 11,
     IntroductionConsentResponse = 12,
     PeerIntroductionCard = 13,
-    GroupChange = 14
+    GroupChange = 14,
+    ExpirationTimerUpdate = 15
 }
 

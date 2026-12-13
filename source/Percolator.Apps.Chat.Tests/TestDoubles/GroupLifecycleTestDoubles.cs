@@ -167,6 +167,7 @@ public sealed class FakeGroupWireCodec : IGroupWireCodec
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
         writer.Write(group.Name);
+        writer.Write(group.DisappearingMessageTimerSeconds ?? 0u);
         var projected = group.Members.Where(m => m.IsActive || m.IsInvited).ToList();
         writer.Write(projected.Count);
         foreach (var member in projected)
@@ -197,7 +198,7 @@ public sealed class FakeGroupWireCodec : IGroupWireCodec
         return EncryptedEntriesBlob.FromSpan(stream.ToArray());
     }
 
-    public DomainResult<(string Title, IReadOnlyList<RosterEntry> Entries)> DecryptRoster(
+    public DomainResult<(string Title, IReadOnlyList<RosterEntry> Entries, uint? DisappearingMessageTimerSeconds)> DecryptRoster(
         EncryptedEntriesBlob blob, BlobKey blobKey, ChannelId channelId, EpochNumber epoch)
     {
         try
@@ -205,6 +206,8 @@ public sealed class FakeGroupWireCodec : IGroupWireCodec
             using var stream = new MemoryStream(blob.ToArray());
             using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
             var title = reader.ReadString();
+            var encodedTimer = reader.ReadUInt32();
+            uint? disappearingMessageTimerSeconds = encodedTimer == 0 ? null : encodedTimer;
             var count = reader.ReadInt32();
             var entries = new List<RosterEntry>();
             for (var i = 0; i < count; i++)
@@ -218,11 +221,11 @@ public sealed class FakeGroupWireCodec : IGroupWireCodec
                 entries.Add(new RosterEntry(memberId, role, status, invitedBy));
             }
 
-            return DomainResult<(string, IReadOnlyList<RosterEntry>)>.Success((title, entries));
+            return DomainResult<(string, IReadOnlyList<RosterEntry>, uint?)>.Success((title, entries, disappearingMessageTimerSeconds));
         }
         catch (Exception ex)
         {
-            return DomainResult<(string, IReadOnlyList<RosterEntry>)>.Failure(
+            return DomainResult<(string, IReadOnlyList<RosterEntry>, uint?)>.Failure(
                 new DomainError("ROSTER_DECODE_FAILED", ex.Message));
         }
     }

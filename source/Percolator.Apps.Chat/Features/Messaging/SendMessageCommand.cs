@@ -16,5 +16,4 @@ public sealed record SendMessageCommand(
     IReadOnlyList<MentionDto>? Mentions = null,
     ReplyContextDto? ReplyContext = null,
     LinkPreviewDto? LinkPreview = null,
-    IReadOnlyList<MediaAttachmentDto>? Attachments = null,
-    int? ExpireAfterSeconds = null);
+    IReadOnlyList<MediaAttachmentDto>? Attachments = null);
