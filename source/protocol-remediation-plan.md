@@ -391,15 +391,16 @@ flowchart TD
 - **Concrete Changes**:
   1. **Best-Effort GSE Ingestion in `GroupLifecycleService`**:
      - Inject `GroupSendEndorsementCoordinator` into `GroupLifecycleService`.
-     - Add a small private helper `TryIngestEndorsementsAsync(GroupChannel group, GroupSendEndorsementsResponseBytes? endorsements, ServerPublicParamsBytes? serverPublicParams, CancellationToken ct)` and call it right after each inline `_relayClient.CreateGroupAsync`, `ApplyGroupChangeAsync`, and `FetchGroupStateAsync` site across `CreateGroupAsync`, `AcceptGroupInvitationAsync`, `DeclineGroupInvitationAsync`, `EvictGroupMemberAsync`, `RenameGroupAsync`, `SetGroupDisappearingTimerAsync`, and state-reconcile paths.
+     - Add a small private helper `TryIngestEndorsementsAsync(ChannelId groupId, GroupSendEndorsementsResponseBytes? endorsements, ServerPublicParamsBytes? serverPublicParams, CancellationToken ct)` that delegates to `GroupSendEndorsementCoordinator.IngestEndorsementsAsync(...)`.
+     - **Exact Call-Site Ordering**: Because `GroupSendEndorsementCoordinator.IngestEndorsementsAsync` reloads the group and credentials from repositories, call `TryIngestEndorsementsAsync` **immediately AFTER** the committed/reconciled `GroupChannel` and `GroupCredentials` have been saved locally (after `SaveGroupAsync` + `SaveAsync(credentials)` in `CreateGroupAsync`, `AcceptGroupInvitationAsync`, `EvictGroupMemberAsync`, `RenameGroupAsync`, `SetGroupDisappearingTimerAsync`, and after `SaveGroupAsync` in `ReconcileCommittedStateFromRelayAsync` / `ReconcileFromRelayAsync`). Skip ingestion in `DeclineGroupInvitationAsync` (the local user is leaving/declining the group).
      - Obtain `ServerPublicParamsBytes?` from the existing `AcquireAuthCredentialAsync` helper result (do not recompute midnight-aligned redemption times manually); if `endorsements` or `serverPublicParams` is null (e.g. credential acquisition failed), log a warning and return without failing the committed group operation.
      - **Failure Semantics**: Because the relay mutation is already committed when endorsements arrive, `TryIngestEndorsementsAsync` is **best-effort log-and-continue** (log a warning on ingestion error; never fail or roll back the already-committed group operation).
   2. **`TrustedEndpointValidator` URL Guard in `ChatPayloadHandler`**:
      - Inject `IRelayDirectory` into `ChatPayloadHandler` to supply the user's linked relays (`linkedRelays`) to `Percolator.PluginSdk.Security.TrustedEndpointValidator.Validate(...)`.
      - **Inbound `ProfileCapabilityDto.SourceEndpoint`**:
-       - `BlockedSsrf` → drop the capability (log warning, do not persist or fetch).
-       - `AllowedTrusted` → save source snapshot and proceed with profile fetch/decrypt.
-       - `RequiresUserConsent` → **save the source snapshot locally and skip auto-fetch/decrypt** (no new consent-queue schema required in this ticket).
+       - `BlockedSsrf` → drop the capability (log warning, do not persist routing capability or fetch profile).
+       - `AllowedTrusted` → proceed with existing routing capability save + profile fetch/decrypt + `SaveSourceSnapshotAsync`.
+       - `RequiresUserConsent` → allow the routing-capability save (step 1) to complete so 1:1 messaging still works, then **skip remote profile fetch/decrypt and skip `SaveSourceSnapshotAsync`** (log warning; do **not** invent sentinel/empty `ProfileMetadata`).
      - **Inbound `ChatMessageDto` Attachment `BlobReference.RelayEndpointUri`**:
        - `BlockedSsrf` → **strip only the invalid attachment reference** (keep the rest of the message; log warning).
        - `RequiresUserConsent` → store the message and attachment reference as-is without auto-fetching the blob.
