@@ -11,9 +11,11 @@ using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
+using Percolator.PluginSdk.Security;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.FileTransfer.Features.Runtime;
@@ -30,6 +32,8 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
     private readonly IBackgroundPayloadDispatcher _payloadDispatcher;
     private readonly ITransferSessionCheckpointStore _checkpointStore;
     private readonly TransferSessionRuntimeOptions _options;
+    private readonly IRelayTransferCredentialClient _relayTransferCredentialClient;
+    private readonly IRelayDirectory _relayDirectory;
     private readonly IDisposable _memberRemovedSubscription;
     private readonly IDisposable _iceCandidateSubscription;
     private readonly SemaphoreSlim _globalIoWorkerGate;
@@ -50,7 +54,9 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
         IPayloadSerializer serializer,
         IBackgroundPayloadDispatcher payloadDispatcher,
         ITransferSessionCheckpointStore checkpointStore,
-        TransferSessionRuntimeOptions options)
+        TransferSessionRuntimeOptions options,
+        IRelayTransferCredentialClient relayTransferCredentialClient,
+        IRelayDirectory relayDirectory)
     {
         _peerTransport = peerTransport ?? throw new ArgumentNullException(nameof(peerTransport));
         _certificateStore = certificateStore ?? throw new ArgumentNullException(nameof(certificateStore));
@@ -63,6 +69,8 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
         _payloadDispatcher = payloadDispatcher ?? throw new ArgumentNullException(nameof(payloadDispatcher));
         _checkpointStore = checkpointStore ?? throw new ArgumentNullException(nameof(checkpointStore));
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _relayTransferCredentialClient = relayTransferCredentialClient ?? throw new ArgumentNullException(nameof(relayTransferCredentialClient));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _globalIoWorkerGate = new SemaphoreSlim(Math.Max(1, _options.MaxConcurrentIoWorkers));
 
         _memberRemovedSubscription = eventSubscriber.Subscribe<GroupMemberRemovedApplicationEvent>(OnGroupMemberRemovedAsync);
@@ -149,7 +157,8 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
         PublicIdentityId peerId,
         CertSha256Fingerprint certSha256,
         EphemeralSwarmPeerId? ephemeralPeerId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        TransportRoutingPreference? routingPreference = null)
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(certSha256);
@@ -166,6 +175,11 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
             }
 
             handle.PinnedPeerCerts[peerId] = certSha256;
+            if (routingPreference.HasValue)
+            {
+                handle.PeerRoutingPreferences[peerId] = routingPreference.Value;
+            }
+
             if (ephemeralPeerId != null)
             {
                 handle.PeerEphemeralIds[peerId] = ephemeralPeerId;
@@ -355,7 +369,19 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
                     return DomainResult.Failure(new DomainError("Transfer.InvalidPipeRendezvous", "PipeRendezvous signal requires both PipeToken and PipeEndpointUri."));
                 }
 
-                RelayEndpoint exchangeEndpoint = RelayEndpoint.Parse(signal.PipeEndpointUri.Value);
+                EndpointValidationResult endpointValidation = await ValidatePeerEndpointAsync(
+                    signal.PipeEndpointUri.Value,
+                    handle.TransportContext.LocalIdentityId,
+                    handle.ExchangeEndpoint,
+                    ct).ConfigureAwait(false);
+                if (endpointValidation != EndpointValidationResult.AllowedTrusted)
+                {
+                    return DomainResult.Failure(endpointValidation == EndpointValidationResult.BlockedSsrf
+                        ? new DomainError("BLOCKED_SSRF_ENDPOINT", "Peer-supplied pipe endpoint is blocked by SSRF protection.")
+                        : new DomainError("UNTRUSTED_RELAY_ENDPOINT", "Peer-supplied pipe endpoint is not a trusted linked relay."));
+                }
+
+                RelayEndpoint exchangeEndpoint = RelayEndpointFromEndpointUri(signal.PipeEndpointUri.Value);
                 return await ConnectViaTransferPipeAsync(
                     sessionId,
                     senderId,
@@ -385,6 +411,12 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
         if (!handle.PinnedPeerCerts.ContainsKey(remotePeerId))
         {
             return DomainResult.Failure(new DomainError("Transfer.UnpinnedPeer", "Cannot initiate direct connection without an E2E-pinned peer certificate."));
+        }
+
+        if (handle.PeerRoutingPreferences.TryGetValue(remotePeerId, out TransportRoutingPreference routingPreference) &&
+            routingPreference == TransportRoutingPreference.RelayOnly)
+        {
+            return DomainResult.Success();
         }
 
         var connOptions = new DirectPeerConnectionOptions(
@@ -497,6 +529,15 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
             return DomainResult.Failure(new DomainError("Transfer.UnpinnedPeer", "Cannot open relayed TransferPipe without an E2E-pinned peer certificate."));
         }
 
+        DomainResult<RelayTransferCredential> credentialResult = await _relayTransferCredentialClient.GetTransferCredentialAsync(
+            exchangeEndpoint,
+            handle.TransportContext.LocalIdentityId,
+            ct).ConfigureAwait(false);
+        if (credentialResult.IsFailure)
+        {
+            return DomainResult.Failure(credentialResult.Error);
+        }
+
         var pipeOptions = new RelayedPipeConnectionOptions(
             sessionId,
             handle.TransportContext.LocalIdentityId,
@@ -507,7 +548,8 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
             isTlsServer,
             expectedCert,
             ExchangeSupportsTransferPipe: handle.ExchangeSupportsTransferPipe,
-            MaxPeersPerSession: _options.MaxPeersPerSession);
+            MaxPeersPerSession: _options.MaxPeersPerSession,
+            TransferCredential: credentialResult.Value);
 
         try
         {
@@ -605,6 +647,7 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
             handle.PinnedPeerCerts.TryRemove(evictedPeerId, out _);
             handle.PinnedWebRtcDtlsFingerprints.TryRemove(evictedPeerId, out _);
             handle.PeerEphemeralIds.TryRemove(evictedPeerId, out _);
+            handle.PeerRoutingPreferences.TryRemove(evictedPeerId, out _);
             handle.RemoteDescriptionApplied.TryRemove(evictedPeerId, out _);
             handle.PendingRemoteCandidates.TryRemove(evictedPeerId, out _);
 
@@ -620,6 +663,17 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
                 try
                 {
                     await channel.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+
+            if (handle.PeerPipes.TryRemove(evictedPeerId, out PeerChannelPipe? pipe))
+            {
+                try
+                {
+                    await pipe.DisposeAsync().ConfigureAwait(false);
                 }
                 catch (ObjectDisposedException)
                 {
@@ -1252,6 +1306,7 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
                                         handle.TransportContext.SwarmRendezvousId,
                                         handle.TransportContext.EphemeralPeerId,
                                         handle.ExchangeEndpoint,
+                                        handle.TransportContext.LocalIdentityId,
                                         ct).ConfigureAwait(false);
                                 }
 
@@ -1478,15 +1533,75 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
         }
     }
 
+    private async ValueTask<EndpointValidationResult> ValidatePeerEndpointAsync(
+        string endpointUri,
+        PublicIdentityId localIdentityId,
+        RelayEndpoint? channelRelayEndpoint,
+        CancellationToken ct)
+    {
+        IReadOnlyList<RelayEndpoint> linkedRelays = [];
+        try
+        {
+            IReadOnlyList<RelayDirectoryEntry> entries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+            linkedRelays = entries
+                .Where(entry => entry.LinkedOwnerIdentityIds.Contains(localIdentityId) ||
+                                entry.EnabledOwnerIdentityIds.Contains(localIdentityId))
+                .Select(entry => entry.Endpoint)
+                .Distinct()
+                .ToArray();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return EndpointValidationResult.RequiresUserConsent;
+        }
+
+        return TrustedEndpointValidator.Validate(endpointUri, channelRelayEndpoint, linkedRelays);
+    }
+
+    private static RelayEndpoint RelayEndpointFromEndpointUri(string endpointUri)
+    {
+        Uri uri = new(endpointUri, UriKind.Absolute);
+        string host = uri.Host.Trim('[', ']');
+        return uri.Port > 0
+            ? RelayEndpoint.FromHostAndPort(host, uri.Port)
+            : RelayEndpoint.Parse(host.Contains(':') ? $"[{host}]" : host);
+    }
+
     private async ValueTask AnnounceSeederBestEffortAsync(
         SwarmRendezvousId rendezvousId,
         EphemeralSwarmPeerId ephemeralPeerId,
         RelayEndpoint? exchangeEndpoint,
+        PublicIdentityId ownerIdentityId,
         CancellationToken ct)
     {
         try
         {
-            await _trackerPort.AnnounceAsync(rendezvousId, ephemeralPeerId, SwarmPeerRole.Seeder, exchangeEndpoint, ct: ct).ConfigureAwait(false);
+            RelayTransferCredential? transferCredential = null;
+            if (exchangeEndpoint != null)
+            {
+                DomainResult<RelayTransferCredential> credentialResult = await _relayTransferCredentialClient.GetTransferCredentialAsync(
+                    exchangeEndpoint,
+                    ownerIdentityId,
+                    ct).ConfigureAwait(false);
+                if (credentialResult.IsFailure)
+                {
+                    return;
+                }
+
+                transferCredential = credentialResult.Value;
+            }
+
+            await _trackerPort.AnnounceAsync(
+                rendezvousId,
+                ephemeralPeerId,
+                SwarmPeerRole.Seeder,
+                exchangeEndpoint,
+                transferCredential,
+                ct: ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -1631,6 +1746,7 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
         public ConcurrentDictionary<PublicIdentityId, CertSha256Fingerprint> PinnedPeerCerts { get; } = new();
         public ConcurrentDictionary<PublicIdentityId, CertSha256Fingerprint> PinnedWebRtcDtlsFingerprints { get; } = new();
         public ConcurrentDictionary<PublicIdentityId, EphemeralSwarmPeerId> PeerEphemeralIds { get; } = new();
+        public ConcurrentDictionary<PublicIdentityId, TransportRoutingPreference> PeerRoutingPreferences { get; } = new();
         public ConcurrentDictionary<PublicIdentityId, ITransferPeerConnection> PeerConnections { get; } = new();
         public ConcurrentDictionary<PublicIdentityId, bool> RemoteDescriptionApplied { get; } = new();
         public ConcurrentDictionary<PublicIdentityId, ConcurrentQueue<(string Candidate, string Mid)>> PendingRemoteCandidates { get; } = new();

@@ -10,6 +10,10 @@ using Percolator.Apps.FileTransfer.Features.MultiStreamEngine;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Model;
+using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -284,6 +288,7 @@ public sealed class RecordingTrackerPort : IDistributedTrackerPort
 {
     public List<(SwarmRendezvousId Rendezvous, EphemeralSwarmPeerId EphemeralPeerId)> Unregistered { get; } = [];
     public List<(SwarmRendezvousId Rendezvous, EphemeralSwarmPeerId EphemeralPeerId, SwarmPeerRole Role)> Announced { get; } = [];
+    public List<(SwarmRendezvousId Rendezvous, EphemeralSwarmPeerId EphemeralPeerId, SwarmPeerRole Role, RelayEndpoint? Endpoint, RelayTransferCredential? Credential)> AnnounceCalls { get; } = [];
     public List<EphemeralSwarmPeerId> PeersToReturn { get; } = [];
     public StunEndpointDescriptor? StunEndpoint { get; set; }
     public bool SupportsTransferPipe { get; set; }
@@ -293,9 +298,11 @@ public sealed class RecordingTrackerPort : IDistributedTrackerPort
         EphemeralSwarmPeerId ephemeralPeerId,
         SwarmPeerRole role,
         Percolator.Domain.Delivery.ValueObjects.RelayEndpoint? exchangeEndpoint = null,
+        RelayTransferCredential? transferCredential = null,
         CancellationToken ct = default)
     {
         Announced.Add((rendezvousId, ephemeralPeerId, role));
+        AnnounceCalls.Add((rendezvousId, ephemeralPeerId, role, exchangeEndpoint, transferCredential));
         return ValueTask.FromResult(new SwarmAnnounceResult(
             PeersToReturn.ToList(),
             StunEndpoint,
@@ -323,8 +330,11 @@ public sealed class FakeNetworkEndpointDiscoveryPort : Percolator.Apps.FileTrans
     public RelayRendezvousDescriptor? AllocatedRelay { get; set; } =
         new RelayRendezvousDescriptor(RelayPipeEndpointUri.Parse("https://exchange.test.local/pipe/session"), RelayPipeToken.Generate());
 
+    public int DiscoveryCallCount { get; private set; }
+
     public ValueTask<IReadOnlyList<DirectEndpointCandidate>> DiscoverLocalCandidatesAsync(DirectWanPolicy wanPolicy, CancellationToken ct = default)
     {
+        DiscoveryCallCount++;
         return ValueTask.FromResult<IReadOnlyList<DirectEndpointCandidate>>(LocalCandidates);
     }
 
@@ -332,6 +342,99 @@ public sealed class FakeNetworkEndpointDiscoveryPort : Percolator.Apps.FileTrans
     {
         return ValueTask.FromResult(AllocatedRelay);
     }
+}
+
+public sealed class FakeRelayTransferCredentialClient : IRelayTransferCredentialClient
+{
+    public List<(RelayEndpoint Endpoint, PublicIdentityId OwnerIdentityId)> Calls { get; } = [];
+    public RelayTransferCredential CredentialToReturn { get; set; } = new("test-transfer-credential", DateTimeOffset.UtcNow.AddMinutes(5));
+    public DomainError? ErrorToReturn { get; set; }
+
+    public Task<DomainResult<RelayTransferCredential>> GetTransferCredentialAsync(
+        RelayEndpoint relayEndpoint,
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct = default)
+    {
+        Calls.Add((relayEndpoint, ownerIdentityId));
+        return Task.FromResult(ErrorToReturn.HasValue
+            ? DomainResult<RelayTransferCredential>.Failure(ErrorToReturn.Value)
+            : DomainResult<RelayTransferCredential>.Success(CredentialToReturn));
+    }
+}
+
+public sealed class FakeRelayDirectory : IRelayDirectory
+{
+    public List<RelayDirectoryEntry> Entries { get; } = [];
+
+    public void AddLinkedRelay(RelayEndpoint endpoint, PublicIdentityId ownerIdentityId)
+    {
+        Entries.Add(new RelayDirectoryEntry(
+            PublicIdentityId.New(),
+            "Test Relay",
+            endpoint,
+            IsLocalRelayHost: false,
+            LinkedOwnerIdentityIds: [ownerIdentityId]));
+    }
+
+    public Task<IReadOnlyList<RelayDirectoryEntry>> ListAsync(CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<RelayDirectoryEntry>>(Entries.ToArray());
+
+    public Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(
+        PublicIdentityId relayIdentityId,
+        string displayName,
+        RelayEndpoint endpoint,
+        IEnumerable<PublicIdentityId> initialLinkedOwnerIds,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException();
+
+    public Task<DomainResult<RelayDirectoryEntry>> RegisterRemoteRelayAsync(
+        PublicIdentityId relayIdentityId,
+        RelayEndpoint endpoint,
+        CertificatePin? pinnedCertificate = null,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException();
+
+    public Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
+        DrainToken? drainToken = null,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException();
+
+    public Task<DomainResult> UnlinkIdentityAsync(
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException();
+
+    public Task<DomainResult> SetMailboxBindingStatusAsync(
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
+        RelayBindingStatus status,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException();
+
+    public Task<DomainResult<MailboxTokenTriad>> GetMailboxTokensAsync(
+        PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
+        PublicIdentityId relayIdentityId,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException();
+
+    public Task<DomainResult> EnsureMailboxProvisionedAsync(
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException();
+
+    public Task<DomainResult> ProvisionLinkedMailboxesAsync(
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException();
 }
 
 public sealed class FakeTransferStream : ITransferStream
@@ -383,6 +486,7 @@ public sealed class FakeTransferStreamPool : ITransferStreamPool
     public List<IStreamFramePayload> BroadcastFrames { get; } = [];
     public List<DirectEndpointCandidate> ConnectedDirectCandidates { get; } = [];
     public RelayRendezvousDescriptor? ConnectedRelayRendezvous { get; private set; }
+    public RelayTransferCredential? ConnectedRelayCredential { get; private set; }
     public bool SimulateDirectConnectionFailure { get; set; }
     public bool IsDisposed { get; private set; }
 
@@ -395,9 +499,13 @@ public sealed class FakeTransferStreamPool : ITransferStreamPool
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask ConnectRelayPipeAsync(RelayRendezvousDescriptor rendezvous, CancellationToken ct = default)
+    public ValueTask ConnectRelayPipeAsync(
+        RelayRendezvousDescriptor rendezvous,
+        RelayTransferCredential transferCredential,
+        CancellationToken ct = default)
     {
         ConnectedRelayRendezvous = rendezvous;
+        ConnectedRelayCredential = transferCredential;
         return ValueTask.CompletedTask;
     }
 
@@ -468,6 +576,7 @@ public sealed class RecordingTransferRateLimiter : ITransferRateLimiter
 public sealed class InMemoryBlobStorageService : IBlobStorageService
 {
     private readonly ConcurrentDictionary<BlobId, byte[]> _blobs = new();
+    public int DownloadCallCount { get; private set; }
 
     public void StoreRawBlob(BlobId id, byte[] content) => _blobs[id] = content;
 
@@ -505,6 +614,8 @@ public sealed class InMemoryBlobStorageService : IBlobStorageService
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default)
     {
+        DownloadCallCount++;
+
         if (!_blobs.TryGetValue(request.Reference.Id, out byte[]? bytes))
             return ValueTask.FromResult(DomainResult<BlobDownloadResult>.Failure(new DomainError("Blob.NotFound", "Blob not found.")));
 
@@ -790,6 +901,7 @@ public sealed class FakeTransferPeerTransport : ITransferPeerTransport
     public List<FakeTransferPeerConnection> CreatedConnections { get; } = [];
     public List<TransferSessionId> ClosedSessionIds { get; } = [];
     public int CloseAllCallCount { get; private set; }
+    public List<RelayedPipeConnectionOptions> PipeConnectionOptions { get; } = [];
     public Func<RelayedPipeConnectionOptions, ITransferDataChannel>? PipeChannelFactory { get; set; }
 
     public int ActiveConnectionCount => CreatedConnections.Count(c => !c.IsDisposed);
@@ -812,6 +924,8 @@ public sealed class FakeTransferPeerTransport : ITransferPeerTransport
         RelayedPipeConnectionOptions options,
         CancellationToken ct = default)
     {
+        PipeConnectionOptions.Add(options);
+
         if (!options.ExchangeSupportsTransferPipe)
         {
             throw new TransferTransportException(

@@ -11,6 +11,7 @@ public interface IDistributedTrackerPort
         EphemeralSwarmPeerId ephemeralPeerId,
         SwarmPeerRole role,
         RelayEndpoint? relayEndpoint = null,
+        RelayTransferCredential? transferCredential = null,
         CancellationToken ct = default);
 
     ValueTask UnregisterAsync(

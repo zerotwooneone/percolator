@@ -12,6 +12,8 @@ using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Apps.FileTransfer.Tests.TestDoubles;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
@@ -428,6 +430,156 @@ public sealed class TransferSessionRuntimeTests
     }
 
     [Test]
+    public async Task RelayOnlyPeer_InitiateDirectConnection_SkipsDirectDial()
+    {
+        FakeDateTimeProvider clock = new();
+        TestPayloadSerializer serializer = new();
+        InMemoryBlobStorageService blobStorage = new();
+        FakeNetworkEndpointDiscoveryPort endpointDiscovery = new();
+        PublicIdentityId localId = PublicIdentityId.New();
+        PublicIdentityId peerId = PublicIdentityId.New();
+
+        await using var node = CreateNode(localId, clock, serializer, blobStorage, endpointDiscovery);
+
+        TransferSessionId sessionId = TransferSessionId.New();
+        TransferManifest manifest = TransferManifest.Create(
+            sessionId,
+            RootBundleName.Parse("RelayOnlyTest"),
+            ChunkSizeBytes.Default,
+            MerkleTreeBuilder.BuildFromLeaves([ChunkHash.FromBytes(new byte[32])]),
+            [new FileEntry(FileIndex.FromInt(0), SanitizedRelativePath.Parse("f.bin"), FileSizeBytes.FromBytes(1024), BundleByteOffset.Zero, FileLastModifiedUtc.FromDateTimeOffset(clock.UtcNow))]);
+
+        TransferSession session = TransferSession.CreateOutgoing1to1(sessionId, localId, peerId, manifest, SeedRatio.Unlimited, clock);
+        var ctx = new TransferSessionTransportContext(
+            sessionId, ChannelId.New(), localId, SwarmRendezvousId.Generate(), EphemeralSwarmPeerId.Generate(), StreamAuthToken.Generate(),
+            DirectWanPolicy.DisabledByDefault, null, [], RootDirectoryPath.Parse(@"C:\RelayOnly"));
+
+        await node.Runtime.StartOrUpdateSessionAsync(session, ctx, RootDirectoryPath.Parse(@"C:\RelayOnly"));
+        await node.Runtime.RegisterPinnedPeerCertificateAsync(
+            sessionId,
+            peerId,
+            CertSha256Fingerprint.FromBytes(RandomNumberGenerator.GetBytes(32)),
+            routingPreference: TransportRoutingPreference.RelayOnly);
+
+        DomainResult result = await node.Runtime.InitiateDirectConnectionAsync(sessionId, peerId);
+
+        result.IsSuccess.Should().BeTrue();
+        node.PeerTransport.CreatedConnections.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task InboundPipeRendezvous_BlockedSsrfEndpoint_FailsClosedBeforeCredentialOrPipeOpen()
+    {
+        FakeDateTimeProvider clock = new();
+        TestPayloadSerializer serializer = new();
+        InMemoryBlobStorageService blobStorage = new();
+        FakeNetworkEndpointDiscoveryPort endpointDiscovery = new();
+        PublicIdentityId localId = PublicIdentityId.New();
+        PublicIdentityId peerId = PublicIdentityId.New();
+
+        await using var node = CreateNode(localId, clock, serializer, blobStorage, endpointDiscovery);
+
+        TransferSessionId sessionId = TransferSessionId.New();
+        TransferManifest manifest = TransferManifest.Create(
+            sessionId,
+            RootBundleName.Parse("PipeSsrfTest"),
+            ChunkSizeBytes.Default,
+            MerkleTreeBuilder.BuildFromLeaves([ChunkHash.FromBytes(new byte[32])]),
+            [new FileEntry(FileIndex.FromInt(0), SanitizedRelativePath.Parse("f.bin"), FileSizeBytes.FromBytes(1024), BundleByteOffset.Zero, FileLastModifiedUtc.FromDateTimeOffset(clock.UtcNow))]);
+
+        TransferSession session = TransferSession.CreateOutgoing1to1(sessionId, localId, peerId, manifest, SeedRatio.Unlimited, clock);
+        var ctx = new TransferSessionTransportContext(
+            sessionId, ChannelId.New(), localId, SwarmRendezvousId.Generate(), EphemeralSwarmPeerId.Generate(), StreamAuthToken.Generate(),
+            DirectWanPolicy.DisabledByDefault, null, [], RootDirectoryPath.Parse(@"C:\PipeSsrf"));
+
+        await node.Runtime.StartOrUpdateSessionAsync(
+            session,
+            ctx,
+            RootDirectoryPath.Parse(@"C:\PipeSsrf"),
+            exchangeSupportsTransferPipe: true,
+            exchangeEndpoint: RelayEndpoint.Parse("trusted-relay.test"));
+
+        CertSha256Fingerprint pinnedPeerFp = CertSha256Fingerprint.FromBytes(RandomNumberGenerator.GetBytes(32));
+        await node.Runtime.RegisterPinnedPeerCertificateAsync(sessionId, peerId, pinnedPeerFp);
+
+        var signal = new FileTransferIceSignalPayload(
+            sessionId,
+            IceSignalKind.PipeRendezvous,
+            SdpOrCandidate: string.Empty,
+            CandidateMid: null,
+            DtlsFingerprintSha256: pinnedPeerFp,
+            PipeToken: PipeRendezvousToken.Generate(),
+            PipeEndpointUri: RelayPipeEndpointUri.Parse("https://127.0.0.1/pipe"));
+
+        DomainResult result = await node.Runtime.HandleInboundIceSignalAsync(sessionId, peerId, signal);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("BLOCKED_SSRF_ENDPOINT");
+        node.RelayCredentialClient.Calls.Should().BeEmpty();
+        node.PeerTransport.PipeConnectionOptions.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task InboundPipeRendezvous_TrustedEndpoint_AcquiresCredentialAndPassesItToPipeTransport()
+    {
+        FakeDateTimeProvider clock = new();
+        TestPayloadSerializer serializer = new();
+        InMemoryBlobStorageService blobStorage = new();
+        FakeNetworkEndpointDiscoveryPort endpointDiscovery = new();
+        PublicIdentityId localId = PublicIdentityId.New();
+        PublicIdentityId peerId = PublicIdentityId.New();
+
+        await using var node = CreateNode(localId, clock, serializer, blobStorage, endpointDiscovery);
+        node.RelayDirectory.AddLinkedRelay(RelayEndpoint.Parse("trusted-relay.test"), localId);
+
+        TransferSessionId sessionId = TransferSessionId.New();
+        TransferManifest manifest = TransferManifest.Create(
+            sessionId,
+            RootBundleName.Parse("PipeCredentialTest"),
+            ChunkSizeBytes.Default,
+            MerkleTreeBuilder.BuildFromLeaves([ChunkHash.FromBytes(new byte[32])]),
+            [new FileEntry(FileIndex.FromInt(0), SanitizedRelativePath.Parse("f.bin"), FileSizeBytes.FromBytes(1024), BundleByteOffset.Zero, FileLastModifiedUtc.FromDateTimeOffset(clock.UtcNow))]);
+
+        TransferSession session = TransferSession.CreateOutgoing1to1(sessionId, localId, peerId, manifest, SeedRatio.Unlimited, clock);
+        var ctx = new TransferSessionTransportContext(
+            sessionId, ChannelId.New(), localId, SwarmRendezvousId.Generate(), EphemeralSwarmPeerId.Generate(), StreamAuthToken.Generate(),
+            DirectWanPolicy.DisabledByDefault, null, [], RootDirectoryPath.Parse(@"C:\PipeCredential"));
+
+        await node.Runtime.StartOrUpdateSessionAsync(
+            session,
+            ctx,
+            RootDirectoryPath.Parse(@"C:\PipeCredential"),
+            exchangeSupportsTransferPipe: true,
+            exchangeEndpoint: RelayEndpoint.Parse("trusted-relay.test"));
+
+        CertSha256Fingerprint pinnedPeerFp = CertSha256Fingerprint.FromBytes(RandomNumberGenerator.GetBytes(32));
+        await node.Runtime.RegisterPinnedPeerCertificateAsync(sessionId, peerId, pinnedPeerFp);
+
+        var (localSide, remoteSide) = InMemoryPairedTransferDataChannel.CreatePair(
+            CertSha256Fingerprint.FromBytes(RandomNumberGenerator.GetBytes(32)),
+            pinnedPeerFp,
+            TransferTransportKind.RelayedTransferPipeTls13);
+        node.PeerTransport.PipeChannelFactory = _ => localSide;
+
+        var signal = new FileTransferIceSignalPayload(
+            sessionId,
+            IceSignalKind.PipeRendezvous,
+            SdpOrCandidate: string.Empty,
+            CandidateMid: null,
+            DtlsFingerprintSha256: pinnedPeerFp,
+            PipeToken: PipeRendezvousToken.Generate(),
+            PipeEndpointUri: RelayPipeEndpointUri.Parse("https://trusted-relay.test/pipe"));
+
+        DomainResult result = await node.Runtime.HandleInboundIceSignalAsync(sessionId, peerId, signal);
+
+        result.IsSuccess.Should().BeTrue();
+        node.RelayCredentialClient.Calls.Should().ContainSingle();
+        RelayedPipeConnectionOptions pipeOptions = node.PeerTransport.PipeConnectionOptions.Should().ContainSingle().Subject;
+        pipeOptions.TransferCredential.Should().Be(node.RelayCredentialClient.CredentialToReturn);
+        await remoteSide.DisposeAsync();
+    }
+
+    [Test]
     public async Task Checkpointing_PersistsOnBatchBoundaryAndForcesOnSeedingTransition()
     {
         ChannelId channelId = ChannelId.New();
@@ -518,6 +670,8 @@ public sealed class TransferSessionRuntimeTests
         services.AddScoped<ITransferSessionRepository, InMemoryTransferSessionRepository>();
         services.AddSingleton<ITransferSessionTransportStore, InMemoryTransferSessionTransportStore>();
         services.AddSingleton<ITransferSessionCheckpointStore, InMemoryTransferSessionCheckpointStore>();
+        services.AddSingleton<IRelayTransferCredentialClient>(new FakeRelayTransferCredentialClient());
+        services.AddSingleton<IRelayDirectory>(new FakeRelayDirectory());
 
         await using ServiceProvider provider = services.BuildServiceProvider(new ServiceProviderOptions
         {
@@ -704,6 +858,8 @@ public sealed class TransferSessionRuntimeTests
         InMemoryTransferSessionCheckpointStore checkpointStore = new();
         FakeTransferPeerTransport peerTransport = new();
         InMemoryEventBusForTests eventBus = new();
+        FakeRelayTransferCredentialClient relayCredentialClient = new();
+        FakeRelayDirectory relayDirectory = new();
         FileTransferIngressFilter filter = new(policyRepo) { IsEnabled = true };
 
         TransferSessionRuntime runtime = new(
@@ -720,7 +876,9 @@ public sealed class TransferSessionRuntimeTests
             new TransferSessionRuntimeOptions(
                 SeedingTtl: seedingTtl,
                 CheckpointInterval: checkpointInterval,
-                CheckpointChunkBatchSize: checkpointBatchSize));
+                CheckpointChunkBatchSize: checkpointBatchSize),
+            relayCredentialClient,
+            relayDirectory);
 
         FileTransferActionHandler actionHandler = new(
             sessionRepo,
@@ -734,7 +892,8 @@ public sealed class TransferSessionRuntimeTests
             endpointDiscovery,
             runtime,
             certStore,
-            transportStore);
+            transportStore,
+            relayCredentialClient);
 
         FileTransferPayloadHandler payloadHandler = new(
             sessionRepo,
@@ -745,7 +904,8 @@ public sealed class TransferSessionRuntimeTests
             runtime,
             new DirectBackgroundPayloadDispatcher(payloadSender),
             certStore,
-            transportStore);
+            transportStore,
+            relayDirectory);
 
         return new TestTransferNode(
             sessionRepo,
@@ -758,7 +918,9 @@ public sealed class TransferSessionRuntimeTests
             eventBus,
             runtime,
             actionHandler,
-            payloadHandler);
+            payloadHandler,
+            relayCredentialClient,
+            relayDirectory);
     }
 
     private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
@@ -786,7 +948,9 @@ public sealed class TransferSessionRuntimeTests
         InMemoryEventBusForTests eventBus,
         TransferSessionRuntime runtime,
         FileTransferActionHandler actionHandler,
-        FileTransferPayloadHandler payloadHandler) : IAsyncDisposable
+        FileTransferPayloadHandler payloadHandler,
+        FakeRelayTransferCredentialClient relayCredentialClient,
+        FakeRelayDirectory relayDirectory) : IAsyncDisposable
     {
         public InMemoryTransferSessionRepository SessionRepo { get; } = sessionRepo;
         public InMemoryDesktopFileStorage FileStorage { get; } = fileStorage;
@@ -799,6 +963,8 @@ public sealed class TransferSessionRuntimeTests
         public TransferSessionRuntime Runtime { get; } = runtime;
         public FileTransferActionHandler ActionHandler { get; } = actionHandler;
         public FileTransferPayloadHandler PayloadHandler { get; } = payloadHandler;
+        public FakeRelayTransferCredentialClient RelayCredentialClient { get; } = relayCredentialClient;
+        public FakeRelayDirectory RelayDirectory { get; } = relayDirectory;
 
         public ValueTask DisposeAsync() => Runtime.DisposeAsync();
     }

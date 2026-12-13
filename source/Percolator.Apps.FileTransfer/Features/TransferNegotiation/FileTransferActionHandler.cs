@@ -9,6 +9,7 @@ using Percolator.Apps.FileTransfer.Features.SwarmCoordination;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.PluginSdk;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 using INetworkEndpointDiscoveryPort = Percolator.Apps.FileTransfer.Ports.INetworkEndpointDiscoveryPort;
@@ -29,6 +30,7 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
     private readonly ITransferSessionCertificateStore _certificateStore;
     private readonly FileTransferIngressFilter _ingressFilter;
     private readonly ITransferSessionTransportStore _transportStore;
+    private readonly IRelayTransferCredentialClient _relayTransferCredentialClient;
 
     public FileTransferActionHandler(
         ITransferSessionRepository sessionRepository,
@@ -42,7 +44,8 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
         INetworkEndpointDiscoveryPort endpointDiscovery,
         ITransferSessionRuntime runtime,
         ITransferSessionCertificateStore certificateStore,
-        ITransferSessionTransportStore transportStore)
+        ITransferSessionTransportStore transportStore,
+        IRelayTransferCredentialClient relayTransferCredentialClient)
     {
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
         _fileStorage = fileStorage ?? throw new ArgumentNullException(nameof(fileStorage));
@@ -56,6 +59,7 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _certificateStore = certificateStore ?? throw new ArgumentNullException(nameof(certificateStore));
         _transportStore = transportStore ?? throw new ArgumentNullException(nameof(transportStore));
+        _relayTransferCredentialClient = relayTransferCredentialClient ?? throw new ArgumentNullException(nameof(relayTransferCredentialClient));
     }
 
     public async ValueTask<DomainResult<TransferSessionId>> InitiateTransferAsync(
@@ -288,9 +292,21 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
         IReadOnlyList<DirectEndpointCandidate> candidates = PexRateLimiter.FilterAndDeduplicate(rawCandidates, wanPolicy);
 
         RelayRendezvousDescriptor? relayRendezvous = await _endpointDiscovery.AllocateRelayRendezvousAsync(sessionId, ct);
+        (RelayEndpoint? announceRelayEndpoint, RelayTransferCredential? transferCredential, DomainError? credentialError) =
+            await AcquireAnnounceCredentialAsync(relayRendezvous, localInitiator, ct).ConfigureAwait(false);
+        if (credentialError != null)
+        {
+            return DomainResult<TransferSessionId>.Failure(credentialError.Value);
+        }
 
         // Announce as Seeder to the blinded Exchange swarm tracker (zero Persona IDs, zero IP candidates)
-        SwarmAnnounceResult announceResult = await _trackerPort.AnnounceAsync(rendezvousId, ephemeralPeerId, SwarmPeerRole.Seeder, ct: ct);
+        SwarmAnnounceResult announceResult = await _trackerPort.AnnounceAsync(
+            rendezvousId,
+            ephemeralPeerId,
+            SwarmPeerRole.Seeder,
+            announceRelayEndpoint,
+            transferCredential,
+            ct: ct);
 
         var transportContext = new TransferSessionTransportContext(
             sessionId,
@@ -470,9 +486,14 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
         }
 
         DirectWanPolicy wanPolicy = transportContext.WanPolicy;
+        bool relayOnlyActive = transportContext.RelayRendezvous != null && transportContext.DirectCandidates.Count == 0;
 
-        IReadOnlyList<DirectEndpointCandidate> rawReceiverCandidates = await _endpointDiscovery.DiscoverLocalCandidatesAsync(wanPolicy, ct);
-        IReadOnlyList<DirectEndpointCandidate> receiverCandidates = PexRateLimiter.FilterAndDeduplicate(rawReceiverCandidates, wanPolicy);
+        IReadOnlyList<DirectEndpointCandidate> rawReceiverCandidates = relayOnlyActive
+            ? []
+            : await _endpointDiscovery.DiscoverLocalCandidatesAsync(wanPolicy, ct);
+        IReadOnlyList<DirectEndpointCandidate> receiverCandidates = relayOnlyActive
+            ? []
+            : PexRateLimiter.FilterAndDeduplicate(rawReceiverCandidates, wanPolicy);
 
         ChannelId channelId = transportContext.ChannelId;
         PublicIdentityId localSenderId = transportContext.LocalIdentityId;
@@ -482,10 +503,19 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
 
         // Announce to blinded Exchange swarm tracker (zero Persona IDs, zero IP candidates)
         SwarmPeerRole role = session.IsDownloadComplete ? SwarmPeerRole.Seeder : SwarmPeerRole.Leecher;
+        (RelayEndpoint? announceRelayEndpoint, RelayTransferCredential? transferCredential, DomainError? credentialError) =
+            await AcquireAnnounceCredentialAsync(updatedContext.RelayRendezvous, localSenderId, ct).ConfigureAwait(false);
+        if (credentialError != null)
+        {
+            return DomainResult.Failure(credentialError.Value);
+        }
+
         SwarmAnnounceResult announceResult = await _trackerPort.AnnounceAsync(
             updatedContext.SwarmRendezvousId,
             updatedContext.EphemeralPeerId,
             role,
+            announceRelayEndpoint,
+            transferCredential,
             ct: ct);
 
         await _runtime.StartOrUpdateSessionAsync(
@@ -629,10 +659,19 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
                     ? SwarmPeerRole.Seeder
                     : SwarmPeerRole.Leecher;
 
+                (RelayEndpoint? announceRelayEndpoint, RelayTransferCredential? transferCredential, DomainError? credentialError) =
+                    await AcquireAnnounceCredentialAsync(transportContext.RelayRendezvous, transportContext.LocalIdentityId, ct).ConfigureAwait(false);
+                if (credentialError != null)
+                {
+                    return DomainResult.Failure(credentialError.Value);
+                }
+
                 SwarmAnnounceResult announceResult = await _trackerPort.AnnounceAsync(
                     transportContext.SwarmRendezvousId,
                     transportContext.EphemeralPeerId,
                     role,
+                    announceRelayEndpoint,
+                    transferCredential,
                     ct: ct);
 
                 if (transportContext.LocalRootPath != null)
@@ -780,6 +819,32 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
             }
         }
         return result;
+    }
+
+    private async ValueTask<(RelayEndpoint? Endpoint, RelayTransferCredential? Credential, DomainError? Error)> AcquireAnnounceCredentialAsync(
+        RelayRendezvousDescriptor? relayRendezvous,
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct)
+    {
+        if (relayRendezvous == null)
+        {
+            return (null, null, null);
+        }
+
+        Uri pipeUri = new(relayRendezvous.EndpointUri.Value, UriKind.Absolute);
+        string host = pipeUri.Host.Trim('[', ']');
+        RelayEndpoint relayEndpoint = pipeUri.Port > 0
+            ? RelayEndpoint.FromHostAndPort(host, pipeUri.Port)
+            : RelayEndpoint.Parse(host.Contains(':') ? $"[{host}]" : host);
+
+        DomainResult<RelayTransferCredential> credentialResult = await _relayTransferCredentialClient.GetTransferCredentialAsync(
+            relayEndpoint,
+            ownerIdentityId,
+            ct).ConfigureAwait(false);
+
+        return credentialResult.IsFailure
+            ? (relayEndpoint, null, credentialResult.Error)
+            : (relayEndpoint, credentialResult.Value, null);
     }
 
     private static PublicIdentityId DetermineCancelTarget(TransferSession session, PublicIdentityId localIdentity)

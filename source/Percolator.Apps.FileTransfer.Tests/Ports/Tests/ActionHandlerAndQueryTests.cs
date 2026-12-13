@@ -9,6 +9,7 @@ using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Apps.FileTransfer.Tests.TestDoubles;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -27,6 +28,7 @@ public sealed class ActionHandlerAndQueryTests
     private InMemoryBlobStorageService _blobStorage = null!;
     private FileTransferIngressFilter _ingressFilter = null!;
     private FakeNetworkEndpointDiscoveryPort _endpointDiscovery = null!;
+    private FakeRelayTransferCredentialClient _relayCredentialClient = null!;
     private InMemoryTransferSessionCertificateStore _certStore = null!;
     private InMemoryTransferSessionCheckpointStore _checkpointStore = null!;
     private TransferSessionRuntime _runtime = null!;
@@ -45,6 +47,7 @@ public sealed class ActionHandlerAndQueryTests
         _trackerPort = new RecordingTrackerPort();
         _blobStorage = new InMemoryBlobStorageService();
         _endpointDiscovery = new FakeNetworkEndpointDiscoveryPort();
+        _relayCredentialClient = new FakeRelayTransferCredentialClient();
         _certStore = new InMemoryTransferSessionCertificateStore();
         _checkpointStore = new InMemoryTransferSessionCheckpointStore();
         _serializer = new TestPayloadSerializer();
@@ -59,7 +62,9 @@ public sealed class ActionHandlerAndQueryTests
             _serializer,
             new DirectBackgroundPayloadDispatcher(_payloadSender),
             _checkpointStore,
-            new TransferSessionRuntimeOptions());
+            new TransferSessionRuntimeOptions(),
+            new FakeRelayTransferCredentialClient(),
+            new FakeRelayDirectory());
         _ingressFilter = new FileTransferIngressFilter(new InMemoryFilterPolicyRepository()) { IsEnabled = true };
 
         _handler = new FileTransferActionHandler(
@@ -74,7 +79,8 @@ public sealed class ActionHandlerAndQueryTests
             _endpointDiscovery,
             _runtime,
             _certStore,
-            _transportStore);
+            _transportStore,
+            _relayCredentialClient);
 
         _reaperService = new TransferOfferReaperService(_sessionRepo, _clock);
     }
@@ -190,6 +196,9 @@ public sealed class ActionHandlerAndQueryTests
             a.Rendezvous == transportCtx!.SwarmRendezvousId &&
             a.EphemeralPeerId == transportCtx.EphemeralPeerId &&
             a.Role == SwarmPeerRole.Seeder);
+        _trackerPort.AnnounceCalls.Should().ContainSingle();
+        _trackerPort.AnnounceCalls[0].Credential.Should().Be(_relayCredentialClient.CredentialToReturn);
+        _relayCredentialClient.Calls.Should().ContainSingle(call => call.OwnerIdentityId == localInitiator);
 
         // Cancel and verify tracker unregisters blinded rendezvous + ephemeral peer ID
         DomainResult cancelResult = await _handler.CancelTransferAsync(sessionId, TransferTerminationReason.SenderCancelled);
@@ -197,6 +206,66 @@ public sealed class ActionHandlerAndQueryTests
         _trackerPort.Unregistered.Should().ContainSingle(u =>
             u.Rendezvous == transportCtx!.SwarmRendezvousId &&
             u.EphemeralPeerId == transportCtx.EphemeralPeerId);
+    }
+
+    [Test]
+    public async Task InitiateTransfer_RelayCredentialFailure_ReturnsErrorBeforeAnnounceOrOffer()
+    {
+        RootDirectoryPath sourceRoot = RootDirectoryPath.Parse(@"C:\CredentialFailure");
+        SanitizedRelativePath relPath = SanitizedRelativePath.Parse("file.bin");
+        _fileStorage.FilesOnDisk[ResolvedFilePath.Resolve(sourceRoot, relPath).AbsolutePath] = new byte[128];
+        _relayCredentialClient.ErrorToReturn = new DomainError("Relay.CredentialUnavailable", "Credential unavailable.");
+
+        DomainResult<TransferSessionId> result = await _handler.InitiateTransferAsync(
+            ChannelId.New(),
+            PublicIdentityId.New(),
+            [PublicIdentityId.New()],
+            sourceRoot,
+            [relPath],
+            DirectWanPolicy.DisabledByDefault);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("Relay.CredentialUnavailable");
+        _trackerPort.Announced.Should().BeEmpty();
+        _payloadSender.SentPayloads.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task AcceptTransfer_RelayOnlyOffer_SkipsEndpointDiscoveryAndEmitsNoDirectCandidates()
+    {
+        TransferSessionId sessionId = TransferSessionId.New();
+        PublicIdentityId senderId = PublicIdentityId.New();
+        PublicIdentityId recipientId = PublicIdentityId.New();
+
+        TransferManifest manifest = TransferManifest.Create(
+            sessionId,
+            RootBundleName.Parse("RelayOnlyBundle"),
+            ChunkSizeBytes.Default,
+            MerkleTreeBuilder.BuildFromLeaves([ChunkHash.FromBytes(new byte[32])]),
+            [new FileEntry(FileIndex.FromInt(0), SanitizedRelativePath.Parse("file.bin"), FileSizeBytes.FromBytes(100), BundleByteOffset.Zero, FileLastModifiedUtc.FromDateTimeOffset(DateTimeOffset.UtcNow))]);
+
+        await _sessionRepo.SaveSessionAsync(TransferSession.CreateIncomingStaged(sessionId, senderId, manifest, SeedRatio.Zero, _clock));
+        await _transportStore.SaveTransportContextAsync(new TransferSessionTransportContext(
+            sessionId,
+            ChannelId.New(),
+            recipientId,
+            SwarmRendezvousId.Generate(),
+            EphemeralSwarmPeerId.Generate(),
+            StreamAuthToken.Generate(),
+            DirectWanPolicy.DisabledByDefault,
+            RelayRendezvous: new RelayRendezvousDescriptor(
+                RelayPipeEndpointUri.Parse("https://exchange.test.local/pipe/session"),
+                RelayPipeToken.Generate()),
+            DirectCandidates: []));
+
+        DomainResult result = await _handler.AcceptTransferAsync(sessionId, RootDirectoryPath.Parse(@"C:\Downloads"));
+
+        result.IsSuccess.Should().BeTrue();
+        _endpointDiscovery.DiscoveryCallCount.Should().Be(0);
+        _payloadSender.SentPayloads.Should().ContainSingle();
+        var acceptPayload = _serializer.Deserialize<FileTransferAcceptPayload>(_payloadSender.SentPayloads[0].Payload.Slice(1)).Value;
+        acceptPayload.RoutingPreference.Should().Be(TransportRoutingPreference.RelayOnly);
+        acceptPayload.ReceiverCandidates.Should().BeEmpty();
     }
 
     [Test]
@@ -241,6 +310,8 @@ public sealed class ActionHandlerAndQueryTests
         InMemoryTransferSessionRepository recipientRepo = new();
         InMemoryTransferSessionTransportStore recipientTransportStore = new();
         InMemoryFilterPolicyRepository policyRepo = new();
+        FakeRelayDirectory relayDirectory = new();
+        relayDirectory.AddLinkedRelay(RelayEndpoint.Parse("exchange.test.local"), recipientId);
         var payloadHandler = new FileTransferPayloadHandler(
             recipientRepo,
             policyRepo,
@@ -250,7 +321,8 @@ public sealed class ActionHandlerAndQueryTests
             _runtime,
             new DirectBackgroundPayloadDispatcher(_payloadSender),
             _certStore,
-            recipientTransportStore);
+            recipientTransportStore,
+            relayDirectory);
 
         var inboundCtx = new InboundPayloadContext(
             channelId,
@@ -314,7 +386,9 @@ public sealed class ActionHandlerAndQueryTests
             _serializer,
             new DirectBackgroundPayloadDispatcher(recipientSender),
             new InMemoryTransferSessionCheckpointStore(),
-            new TransferSessionRuntimeOptions());
+            new TransferSessionRuntimeOptions(),
+            new FakeRelayTransferCredentialClient(),
+            new FakeRelayDirectory());
 
         InMemoryTransferSessionTransportStore recipientTransportStore = new();
         var payloadHandler = new FileTransferPayloadHandler(
@@ -326,7 +400,8 @@ public sealed class ActionHandlerAndQueryTests
             recipientRuntime,
             new DirectBackgroundPayloadDispatcher(recipientSender),
             recipientCertStore,
-            recipientTransportStore);
+            recipientTransportStore,
+            new FakeRelayDirectory());
 
         await payloadHandler.HandleInboundAsync(new InboundPayloadContext(
             channelId,
@@ -349,7 +424,8 @@ public sealed class ActionHandlerAndQueryTests
             _endpointDiscovery,
             recipientRuntime,
             recipientCertStore,
-            recipientTransportStore);
+            recipientTransportStore,
+            new FakeRelayTransferCredentialClient());
 
         DomainResult acceptResult = await recipientActionHandler.AcceptTransferAsync(
             sessionId,

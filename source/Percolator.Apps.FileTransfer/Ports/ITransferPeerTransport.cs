@@ -57,7 +57,8 @@ public sealed record RelayedPipeConnectionOptions(
     CertSha256Fingerprint ExpectedRemoteCertSha256,
     bool ExchangeSupportsTransferPipe = true,
     TimeSpan? HandshakeTimeout = null,
-    int MaxPeersPerSession = 16);
+    int MaxPeersPerSession = 16,
+    RelayTransferCredential? TransferCredential = null);
 
 public interface ITransferDataChannel : ITransferStream
 {

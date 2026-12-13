@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Percolator.Apps.FileTransfer.Domain.Common;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
 using Percolator.Apps.FileTransfer.Domain.SwarmCoordination;
@@ -142,13 +143,15 @@ public sealed class MultiStreamEngineTests
         PublicIdentityId peerId = PublicIdentityId.New();
         FakeTransferStream stream = new();
 
+        CertSha256Fingerprint peerCert = CertSha256Fingerprint.FromBytes(RandomNumberGenerator.GetBytes(32));
         HandshakeFrame handshake = new(token, sessionId, StreamIndex.FromInt(0), peerId);
 
         bool success = await _coordinator.AuthenticateHandshakeAsync(
             handshake,
             token,
             sessionId,
-            [peerId],
+            new Dictionary<CertSha256Fingerprint, PublicIdentityId> { [peerCert] = peerId },
+            peerCert,
             stream);
 
         success.Should().BeTrue();
@@ -164,13 +167,39 @@ public sealed class MultiStreamEngineTests
         PublicIdentityId peerId = PublicIdentityId.New();
         FakeTransferStream stream = new();
 
+        CertSha256Fingerprint peerCert = CertSha256Fingerprint.FromBytes(RandomNumberGenerator.GetBytes(32));
         HandshakeFrame handshake = new(wrongToken, sessionId, StreamIndex.FromInt(0), peerId);
 
         bool success = await _coordinator.AuthenticateHandshakeAsync(
             handshake,
             validToken,
             sessionId,
-            [peerId],
+            new Dictionary<CertSha256Fingerprint, PublicIdentityId> { [peerCert] = peerId },
+            peerCert,
+            stream);
+
+        success.Should().BeFalse();
+        stream.IsDisposed.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task HandshakeAuthentication_CertificateBoundToDifferentPeer_RejectsAndDisposesStream()
+    {
+        TransferSessionId sessionId = TransferSessionId.New();
+        StreamAuthToken token = StreamAuthToken.Generate();
+        PublicIdentityId claimedPeerId = PublicIdentityId.New();
+        PublicIdentityId certificateOwnerPeerId = PublicIdentityId.New();
+        CertSha256Fingerprint authenticatedCert = CertSha256Fingerprint.FromBytes(RandomNumberGenerator.GetBytes(32));
+        FakeTransferStream stream = new();
+
+        HandshakeFrame handshake = new(token, sessionId, StreamIndex.FromInt(0), claimedPeerId);
+
+        bool success = await _coordinator.AuthenticateHandshakeAsync(
+            handshake,
+            token,
+            sessionId,
+            new Dictionary<CertSha256Fingerprint, PublicIdentityId> { [authenticatedCert] = certificateOwnerPeerId },
+            authenticatedCert,
             stream);
 
         success.Should().BeFalse();

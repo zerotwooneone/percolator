@@ -101,9 +101,16 @@ public sealed class SwarmCoordinator
         IReadOnlyList<DirectEndpointCandidate> candidates,
         DirectWanPolicy wanPolicy,
         IReadOnlyCollection<DirectEndpointCandidate>? localEndpoints,
-        out IReadOnlyList<DirectEndpointCandidate> acceptedCandidates)
+        out IReadOnlyList<DirectEndpointCandidate> acceptedCandidates,
+        TransportRoutingPreference routingPreference = TransportRoutingPreference.DirectPreferred,
+        bool allowLoopbackForLan = false)
     {
         acceptedCandidates = [];
+        if (routingPreference == TransportRoutingPreference.RelayOnly)
+        {
+            return false;
+        }
+
         lock (_sync)
         {
             if (!_pexRateLimiter.CanReceivePex(senderId, _clock))
@@ -112,7 +119,12 @@ public sealed class SwarmCoordinator
             }
         }
 
-        acceptedCandidates = PexRateLimiter.FilterAndDeduplicate(candidates, wanPolicy, localEndpoints);
+        acceptedCandidates = PexRateLimiter.FilterAndDeduplicate(
+            candidates,
+            wanPolicy,
+            localEndpoints,
+            routingPreference,
+            allowLoopbackForLan);
         return true;
     }
 

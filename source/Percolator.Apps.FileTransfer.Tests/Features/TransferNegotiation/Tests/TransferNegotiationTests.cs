@@ -53,7 +53,9 @@ public sealed class TransferNegotiationTests
             _serializer,
             new DirectBackgroundPayloadDispatcher(_payloadSender),
             new InMemoryTransferSessionCheckpointStore(),
-            new TransferSessionRuntimeOptions());
+            new TransferSessionRuntimeOptions(),
+            new FakeRelayTransferCredentialClient(),
+            new FakeRelayDirectory());
         var defaultFilter = new FileTransferIngressFilter(_policyRepository) { IsEnabled = true };
 
         _handler = new FileTransferActionHandler(
@@ -68,7 +70,8 @@ public sealed class TransferNegotiationTests
             new FakeNetworkEndpointDiscoveryPort(),
             _runtime,
             _certStore,
-            _transportStore);
+            _transportStore,
+            new FakeRelayTransferCredentialClient());
     }
 
     [TearDown]
@@ -275,7 +278,8 @@ public sealed class TransferNegotiationTests
             discoveryPort,
             _runtime,
             _certStore,
-            _transportStore);
+            _transportStore,
+            new FakeRelayTransferCredentialClient());
 
         DomainResult<TransferSessionId> result = await handler.InitiateTransferAsync(
             channelId,
@@ -346,7 +350,8 @@ public sealed class TransferNegotiationTests
             new FakeNetworkEndpointDiscoveryPort(),
             _runtime,
             _certStore,
-            _transportStore);
+            _transportStore,
+            new FakeRelayTransferCredentialClient());
 
         var initiateResult = await handler.InitiateTransferAsync(
             ChannelId.New(),
@@ -389,7 +394,8 @@ public sealed class TransferNegotiationTests
             new FakeNetworkEndpointDiscoveryPort(),
             _runtime,
             _certStore,
-            _transportStore);
+            _transportStore,
+            new FakeRelayTransferCredentialClient());
 
         var initiateResult = await handler.InitiateTransferAsync(
             ChannelId.New(),

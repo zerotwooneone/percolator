@@ -45,7 +45,9 @@ public sealed class IngressControlTests
             _serializer,
             new DirectBackgroundPayloadDispatcher(_payloadSender),
             new InMemoryTransferSessionCheckpointStore(),
-            new TransferSessionRuntimeOptions());
+            new TransferSessionRuntimeOptions(),
+            new FakeRelayTransferCredentialClient(),
+            new FakeRelayDirectory());
     }
 
     [TearDown]
@@ -109,7 +111,7 @@ public sealed class IngressControlTests
         RelayPipeEndpointUri blockedRelay = RelayPipeEndpointUri.Parse("https://malicious-relay.com/pipe");
         await _policyRepository.SavePolicyAsync(FileTransferFilterPolicy.DefaultPermissive(recipientId).BlockRelay(blockedRelay));
 
-        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore);
+        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore, new FakeRelayDirectory());
 
         TransferSessionId sessionId = TransferSessionId.New();
         FileTransferOfferPayload offer = CreateValidOffer(sessionId, relayUri: blockedRelay);
@@ -134,7 +136,7 @@ public sealed class IngressControlTests
     [Test]
     public async Task UT_ING_04_IngressOfferStagingForAllowedPeer()
     {
-        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore);
+        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore, new FakeRelayDirectory());
 
         TransferSessionId sessionId = TransferSessionId.New();
         FileTransferOfferPayload offer = CreateValidOffer(sessionId);
@@ -275,7 +277,7 @@ public sealed class IngressControlTests
     [Test]
     public async Task UT_ING_10_InboundCancellationFromAuthorizedInitiator()
     {
-        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore);
+        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore, new FakeRelayDirectory());
 
         TransferSessionId sessionId = TransferSessionId.New();
         PublicIdentityId initiatorId = PublicIdentityId.New();
@@ -312,7 +314,7 @@ public sealed class IngressControlTests
     [Test]
     public async Task UT_ING_11_InboundCancellationFromUnauthorizedThirdParty()
     {
-        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore);
+        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore, new FakeRelayDirectory());
 
         TransferSessionId sessionId = TransferSessionId.New();
         byte[] idBytes1 = new byte[16];
@@ -383,6 +385,51 @@ public sealed class IngressControlTests
             StreamAuthToken.Generate(),
             relay,
             DirectCandidates: []);
+    }
+
+    [TestCase("https://127.0.0.1/manifest", "BLOCKED_SSRF_ENDPOINT")]
+    [TestCase("https://untrusted-relay.example.com/manifest", "UNTRUSTED_RELAY_ENDPOINT")]
+    public async Task InboundRemoteManifestBlobEndpoint_FailsClosedWithoutDownload(string endpointUri, string expectedErrorCode)
+    {
+        InMemoryBlobStorageService blobStorage = new();
+        FileTransferPayloadHandler handler = new(
+            _sessionRepository,
+            _policyRepository,
+            _serializer,
+            _clock,
+            blobStorage,
+            _runtime,
+            new DirectBackgroundPayloadDispatcher(_payloadSender),
+            new InMemoryTransferSessionCertificateStore(),
+            _transportStore,
+            new FakeRelayDirectory());
+
+        TransferSessionId sessionId = TransferSessionId.New();
+        ManifestBlobDescriptor blob = new(
+            new BlobId("abcdef123456"),
+            ChunkHash.FromBytes(new byte[32]),
+            TotalBundleBytes.FromBytes(1024),
+            RelayPipeEndpointUri.Parse(endpointUri));
+        FileTransferOfferPayload offer = CreateValidOffer(sessionId) with
+        {
+            Manifest = ManifestDistribution.FromBlob(blob)
+        };
+        byte[] payloadBytes = FileTransferControlFraming.FramePayload(_serializer, FileTransferControlOpcode.Offer, offer);
+
+        PublicIdentityId recipientId = PublicIdentityId.New();
+        DomainResult result = await handler.HandleInboundAsync(new InboundPayloadContext(
+            ChannelId.FromGuid(sessionId.Value),
+            recipientId,
+            PublicIdentityId.New(),
+            DeviceId.Primary,
+            AppId.FileTransferControl,
+            payloadBytes,
+            _clock.UtcNow));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be(expectedErrorCode);
+        blobStorage.DownloadCallCount.Should().Be(0);
+        (await _sessionRepository.GetActiveSessionsAsync()).Should().BeEmpty();
     }
 
     [Test]

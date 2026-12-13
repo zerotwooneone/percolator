@@ -50,14 +50,23 @@ public sealed class TransferSessionCoordinator
         HandshakeFrame handshake,
         StreamAuthToken expectedAuthToken,
         TransferSessionId expectedSessionId,
-        IReadOnlyCollection<PublicIdentityId> authorizedPeers,
+        IReadOnlyDictionary<CertSha256Fingerprint, PublicIdentityId> authorizedCertToPeerMap,
+        CertSha256Fingerprint authenticatedCertSha256,
         ITransferStream stream,
         CancellationToken ct = default)
     {
+        bool certificateMatchesSender = authorizedCertToPeerMap.TryGetValue(authenticatedCertSha256, out PublicIdentityId authenticatedPeerId)
+                                        && authenticatedPeerId == handshake.SenderPeerId;
+
         if (handshake.SessionId != expectedSessionId ||
             !CryptographicOperations.FixedTimeEquals(handshake.AuthToken.Span, expectedAuthToken.Span) ||
-            !authorizedPeers.Contains(handshake.SenderPeerId))
+            !certificateMatchesSender)
         {
+            if (!certificateMatchesSender)
+            {
+                System.Diagnostics.Trace.WriteLine("HANDSHAKE_CERT_PEER_MISMATCH");
+            }
+
             await stream.DisposeAsync();
             return false;
         }
@@ -208,6 +217,7 @@ public sealed class TransferSessionCoordinator
         IDesktopFileStorage? fileStorage = null,
         SwarmCoordinator? swarmCoordinator = null,
         DirectWanPolicy wanPolicy = DirectWanPolicy.DisabledByDefault,
+        TransportRoutingPreference routingPreference = TransportRoutingPreference.DirectPreferred,
         CancellationToken ct = default)
     {
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -226,6 +236,7 @@ public sealed class TransferSessionCoordinator
                 fileStorage,
                 swarmCoordinator,
                 wanPolicy,
+                routingPreference,
                 linkedCts,
                 linkedCts.Token);
         }
@@ -251,6 +262,7 @@ public sealed class TransferSessionCoordinator
         IDesktopFileStorage? fileStorage,
         SwarmCoordinator? swarmCoordinator,
         DirectWanPolicy wanPolicy,
+        TransportRoutingPreference routingPreference,
         CancellationTokenSource linkedCts,
         CancellationToken ct)
     {
@@ -470,9 +482,9 @@ public sealed class TransferSessionCoordinator
                     break;
                 }
 
-                case PexPeersFrame pexFrame when swarmCoordinator != null:
+                case PexPeersFrame pexFrame when swarmCoordinator != null && routingPreference != TransportRoutingPreference.RelayOnly:
                 {
-                    if (swarmCoordinator.ProcessIncomingPex(peerId, pexFrame.Candidates, wanPolicy, null, out var accepted) &&
+                    if (swarmCoordinator.ProcessIncomingPex(peerId, pexFrame.Candidates, wanPolicy, null, out var accepted, routingPreference) &&
                         accepted.Count > 0)
                     {
                         await streamPool.ConnectDirectAsync(accepted, ct);

@@ -52,7 +52,8 @@ public interface ITransferSessionRuntime : IAsyncDisposable
         PublicIdentityId peerId,
         CertSha256Fingerprint certSha256,
         EphemeralSwarmPeerId? ephemeralPeerId = null,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        TransportRoutingPreference? routingPreference = null);
 
     ValueTask<DomainResult> HandleInboundIceSignalAsync(
         TransferSessionId sessionId,

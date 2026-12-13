@@ -6,7 +6,10 @@ using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.PluginSdk;
+using Percolator.PluginSdk.Security;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.FileTransfer.Features.IngressControl;
@@ -22,6 +25,7 @@ public sealed class FileTransferPayloadHandler : IAppPayloadHandler
     private readonly IBackgroundPayloadDispatcher _payloadDispatcher;
     private readonly ITransferSessionCertificateStore _certificateStore;
     private readonly ITransferSessionTransportStore _transportStore;
+    private readonly IRelayDirectory _relayDirectory;
 
     public AppId TargetAppId => AppId.FileTransferControl;
 
@@ -34,7 +38,8 @@ public sealed class FileTransferPayloadHandler : IAppPayloadHandler
         ITransferSessionRuntime runtime,
         IBackgroundPayloadDispatcher payloadDispatcher,
         ITransferSessionCertificateStore certificateStore,
-        ITransferSessionTransportStore transportStore)
+        ITransferSessionTransportStore transportStore,
+        IRelayDirectory relayDirectory)
     {
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
         _policyRepository = policyRepository ?? throw new ArgumentNullException(nameof(policyRepository));
@@ -45,6 +50,7 @@ public sealed class FileTransferPayloadHandler : IAppPayloadHandler
         _payloadDispatcher = payloadDispatcher ?? throw new ArgumentNullException(nameof(payloadDispatcher));
         _certificateStore = certificateStore ?? throw new ArgumentNullException(nameof(certificateStore));
         _transportStore = transportStore ?? throw new ArgumentNullException(nameof(transportStore));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
     }
 
     public async ValueTask<DomainResult> HandleInboundAsync(InboundPayloadContext context, CancellationToken ct = default)
@@ -91,7 +97,21 @@ public sealed class FileTransferPayloadHandler : IAppPayloadHandler
         if (offer.RelayRendezvous != null && policy.EvaluateRelay(offer.RelayRendezvous.EndpointUri) == RelayFilterDecision.Blocked)
             return DomainResult.Success(); // Silent drop on blocked relay
 
-        TransferManifest? manifest = await ResolveManifestAsync(offer, ct);
+        if (offer.Manifest.Kind == ManifestDistributionKind.RemoteBlob && offer.Manifest.BlobDescriptor != null)
+        {
+            EndpointValidationResult endpointValidation = await ValidatePeerEndpointAsync(
+                offer.Manifest.BlobDescriptor.RelayEndpointUri.Value,
+                localRecipientId,
+                ct).ConfigureAwait(false);
+            if (endpointValidation != EndpointValidationResult.AllowedTrusted)
+            {
+                return DomainResult.Failure(endpointValidation == EndpointValidationResult.BlockedSsrf
+                    ? new DomainError("BLOCKED_SSRF_ENDPOINT", "Peer-supplied manifest blob endpoint is blocked by SSRF protection.")
+                    : new DomainError("UNTRUSTED_RELAY_ENDPOINT", "Peer-supplied manifest blob endpoint is not a trusted linked relay."));
+            }
+        }
+
+        TransferManifest? manifest = await ResolveManifestAsync(offer, localRecipientId, ct);
         if (manifest == null)
             return DomainResult.Success(); // Silent discard on invalid or oversized manifest
 
@@ -125,7 +145,38 @@ public sealed class FileTransferPayloadHandler : IAppPayloadHandler
         return DomainResult.Success(); // Zero wire ACK emitted
     }
 
-    private async ValueTask<TransferManifest?> ResolveManifestAsync(FileTransferOfferPayload offer, CancellationToken ct)
+    private async ValueTask<EndpointValidationResult> ValidatePeerEndpointAsync(
+        string endpointUri,
+        PublicIdentityId localRecipientId,
+        CancellationToken ct)
+    {
+        IReadOnlyList<RelayEndpoint> linkedRelays = [];
+        try
+        {
+            IReadOnlyList<RelayDirectoryEntry> entries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+            linkedRelays = entries
+                .Where(entry => entry.LinkedOwnerIdentityIds.Contains(localRecipientId) ||
+                                entry.EnabledOwnerIdentityIds.Contains(localRecipientId))
+                .Select(entry => entry.Endpoint)
+                .Distinct()
+                .ToArray();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return EndpointValidationResult.RequiresUserConsent;
+        }
+
+        return TrustedEndpointValidator.Validate(endpointUri, channelRelayEndpoint: null, linkedRelays);
+    }
+
+    private async ValueTask<TransferManifest?> ResolveManifestAsync(
+        FileTransferOfferPayload offer,
+        PublicIdentityId localRecipientId,
+        CancellationToken ct)
     {
         if (offer.Manifest.Kind == ManifestDistributionKind.Inline && offer.Manifest.InlineData != null)
         {
@@ -208,7 +259,8 @@ public sealed class FileTransferPayloadHandler : IAppPayloadHandler
                 accept.TransferSessionId,
                 senderId,
                 accept.ReceiverCertSha256,
-                ct: ct);
+                ct: ct,
+                routingPreference: accept.RoutingPreference);
 
             if (_runtime.HasActiveSession(accept.TransferSessionId))
             {

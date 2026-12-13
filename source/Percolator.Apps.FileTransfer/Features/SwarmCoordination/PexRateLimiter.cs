@@ -29,9 +29,11 @@ public sealed class PexRateLimiter
     public static IReadOnlyList<DirectEndpointCandidate> FilterAndDeduplicate(
         IReadOnlyList<DirectEndpointCandidate> candidates,
         DirectWanPolicy wanPolicy,
-        IReadOnlyCollection<DirectEndpointCandidate>? localEndpoints = null)
+        IReadOnlyCollection<DirectEndpointCandidate>? localEndpoints = null,
+        TransportRoutingPreference routingPreference = TransportRoutingPreference.DirectPreferred,
+        bool allowLoopbackForLan = false)
     {
-        if (candidates == null || candidates.Count == 0)
+        if (routingPreference == TransportRoutingPreference.RelayOnly || candidates == null || candidates.Count == 0)
             return [];
 
         HashSet<string> seen = [];
@@ -52,6 +54,21 @@ public sealed class PexRateLimiter
             if (filtered.Count >= MaxCandidatesPerFrame)
                 break;
 
+            if (!IPAddress.TryParse(candidate.Host.Value, out IPAddress? ip))
+            {
+                continue;
+            }
+
+            if (ip.IsIPv4MappedToIPv6)
+            {
+                ip = ip.MapToIPv4();
+            }
+
+            if (IsUnspecified(ip) || (!allowLoopbackForLan && IsLoopbackOrLinkLocal(ip)))
+            {
+                continue;
+            }
+
             // Enforce WAN Policy Gate: In DisabledByDefault mode, public WAN candidates are dropped
             if (wanPolicy == DirectWanPolicy.DisabledByDefault)
             {
@@ -60,7 +77,7 @@ public sealed class PexRateLimiter
                     continue;
                 }
 
-                if (IPAddress.TryParse(candidate.Host.Value, out IPAddress? ip) && !IsPrivateOrLocal(ip))
+                if (!IsPrivateOrLocal(ip))
                 {
                     continue;
                 }
@@ -76,6 +93,29 @@ public sealed class PexRateLimiter
         }
 
         return filtered;
+    }
+
+    private static bool IsUnspecified(IPAddress address)
+    {
+        return address.AddressFamily == AddressFamily.InterNetwork
+            ? address.Equals(IPAddress.Any)
+            : address.Equals(IPAddress.IPv6Any);
+    }
+
+    private static bool IsLoopbackOrLinkLocal(IPAddress address)
+    {
+        if (IPAddress.IsLoopback(address))
+        {
+            return true;
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetwork)
+        {
+            byte[] bytes = address.GetAddressBytes();
+            return bytes[0] == 169 && bytes[1] == 254;
+        }
+
+        return address.AddressFamily == AddressFamily.InterNetworkV6 && address.IsIPv6LinkLocal;
     }
 
     private static bool IsPrivateOrLocal(IPAddress address)

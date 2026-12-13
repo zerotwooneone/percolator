@@ -25,6 +25,63 @@ public sealed class SwarmCoordinationTests
         _endgameCoordinator = new EndgameCoordinator();
     }
 
+    [TestCase("127.0.0.1")]
+    [TestCase("::1")]
+    [TestCase("169.254.169.254")]
+    [TestCase("fe80::1")]
+    [TestCase("0.0.0.0")]
+    [TestCase("evil.example.com")]
+    public void PexFilter_RejectsLoopbackLinkLocalUnspecifiedAndNonIpCandidates(string host)
+    {
+        DirectEndpointCandidate candidate = new(
+            EndpointHost.Parse(host),
+            PortNumber.FromInt(5000),
+            DirectCandidateKind.DirectLan);
+
+        IReadOnlyList<DirectEndpointCandidate> filtered = PexRateLimiter.FilterAndDeduplicate(
+            [candidate],
+            DirectWanPolicy.DisabledByDefault);
+
+        filtered.Should().BeEmpty();
+    }
+
+    [Test]
+    public void PexFilter_RelayOnly_ReturnsNoCandidates()
+    {
+        DirectEndpointCandidate candidate = new(
+            EndpointHost.Parse("192.168.1.50"),
+            PortNumber.FromInt(5000),
+            DirectCandidateKind.DirectLan);
+
+        IReadOnlyList<DirectEndpointCandidate> filtered = PexRateLimiter.FilterAndDeduplicate(
+            [candidate],
+            DirectWanPolicy.DisabledByDefault,
+            routingPreference: TransportRoutingPreference.RelayOnly);
+
+        filtered.Should().BeEmpty();
+    }
+
+    [Test]
+    public void PexFilter_LanLoopbackOptIn_AllowsLoopbackButStillRejectsUnspecified()
+    {
+        DirectEndpointCandidate loopback = new(
+            EndpointHost.Parse("127.0.0.1"),
+            PortNumber.FromInt(5000),
+            DirectCandidateKind.DirectLan);
+        DirectEndpointCandidate unspecified = new(
+            EndpointHost.Parse("0.0.0.0"),
+            PortNumber.FromInt(5001),
+            DirectCandidateKind.DirectLan);
+
+        IReadOnlyList<DirectEndpointCandidate> filtered = PexRateLimiter.FilterAndDeduplicate(
+            [loopback, unspecified],
+            DirectWanPolicy.DisabledByDefault,
+            allowLoopbackForLan: true);
+
+        filtered.Should().ContainSingle();
+        filtered[0].Host.Value.Should().Be("127.0.0.1");
+    }
+
     [Test]
     public void UT_SWM_01_RarestFirstChunkSchedulingAcrossSwarm()
     {
