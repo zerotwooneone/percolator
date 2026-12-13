@@ -398,11 +398,12 @@ flowchart TD
   2. **`TrustedEndpointValidator` URL Guard in `ChatPayloadHandler`**:
      - Inject `IRelayDirectory` into `ChatPayloadHandler` to supply the user's linked relays (`linkedRelays`) to `Percolator.PluginSdk.Security.TrustedEndpointValidator.Validate(...)`.
      - **Inbound `ProfileCapabilityDto.SourceEndpoint`**:
+       - If `SourceEndpoint` is null, empty, or the legacy `"relay"` sentinel → treat as *"no remote profile endpoint provided"* (skip `TrustedEndpointValidator`, skip remote profile fetch/decrypt and `SaveSourceSnapshotAsync`, and allow step 1 routing-capability save if applicable).
        - `BlockedSsrf` → drop the capability (log warning, do not persist routing capability or fetch profile).
        - `AllowedTrusted` → proceed with existing routing capability save + profile fetch/decrypt + `SaveSourceSnapshotAsync`.
        - `RequiresUserConsent` → allow the routing-capability save (step 1) to complete so 1:1 messaging still works, then **skip remote profile fetch/decrypt and skip `SaveSourceSnapshotAsync`** (log warning; do **not** invent sentinel/empty `ProfileMetadata`).
      - **Inbound `ChatMessageDto` Attachment `BlobReference.RelayEndpointUri`**:
-       - `BlockedSsrf` → **strip only the invalid attachment reference** (keep the rest of the message; log warning).
+       - `BlockedSsrf` → **remove the entire `MediaAttachmentDto` entry from the message's `Attachments` list** (keep the rest of the message text and any other valid attachments; log warning; do not leave a dangling attachment with a null `BlobReference`).
        - `RequiresUserConsent` → store the message and attachment reference as-is without auto-fetching the blob.
   3. **Unit Tests (`Percolator.Apps.Chat.Tests`)**: Update constructor call sites in existing tests to pass `GroupSendEndorsementCoordinator` and `IRelayDirectory`. (URL guard rules are already unit-tested in `PROTO-DOM-02`; end-to-end GSE + SSRF coverage lands in `PROTO-INT-01`.)
 - **Acceptance Criteria**:
@@ -681,9 +682,9 @@ flowchart TD
 ### Ticket `PROTO-SIM-02A` — Simulator Real-Network & Zero-Peeking Gate
 
 - **Dependencies**: `PROTO-SIM-01`.
-- **Allowed Projects to Modify**: `Percolator.Simulator*` **ONLY** (bug fixes only).
-- **Must Compile & Pass Testing**: `Percolator.Simulator*` + all lower layers + all 6 headless scenarios.
-- **Self-Audit Checklist**:
+- **Allowed Projects to Modify**: `Percolator.Simulator*` **ONLY** (bug fixes only — if all checks below pass, make **zero code edits**).
+- **Must Compile & Pass Testing**: `Percolator.Simulator*` + all lower layers + all 6 headless scenarios **ONLY**. Do **not** build `Percolator.sln` or `Desktop*` yet.
+- **Self-Audit Checklist (Run Exact Commands in Order)**:
   1. Run all 6 headless scenarios on Windows (`--framework net10.0-windows10.0.19041.0`) — confirm 100% pass:
      ```powershell
      dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj --framework net10.0-windows10.0.19041.0 -- --replay source/Percolator.Simulator/Scenarios/02-relayed-stealth-and-chat.json
@@ -693,20 +694,24 @@ flowchart TD
      dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj --framework net10.0-windows10.0.19041.0 -- --replay source/Percolator.Simulator/Scenarios/06-group-chat-and-epochs.json
      dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj --framework net10.0-windows10.0.19041.0 -- --replay source/Percolator.Simulator/Scenarios/08-swarm-file-transfer.json
      ```
-  2. Zero-peeking greps (`WorldState`, `_worldState`, `CreateScope(` in `Scenarios/`/`*Inspector/`, `// Passed`, `DeterministicForDirect`, `DeferredAppRouter`) all return **0 matches**.
-  3. File hygiene: `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.
+  2. Zero-peeking greps return **0 matches**:
+     - `git grep -n "WorldState\|_worldState\|// Passed\|DeterministicForDirect\|DeferredAppRouter" -- source/Percolator.Simulator/` → **0 matches**.
+     - `git grep -n "CreateScope(" -- source/Percolator.Simulator/Features/Scenarios/ source/Percolator.Simulator/Features/ExchangeInspector/` → **0 matches**.
+  3. Physical file hygiene (excluding `bin`/`obj`):
+     - `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` → **0 files**.
+- **Pass Rule**: If checks 1–3 all pass, record the verification results in `PROTO-SIM-02A` and stop (zero code edits).
 
 ---
 
 ## Layer 7: `Percolator.Desktop` & Full-Solution Gate
 
-### Ticket `PROTO-DESK-01` — Desktop Verification (Likely No-Op) & Full-Solution Gate
+### Ticket `PROTO-DESK-01` — Desktop Verification & Full-Solution Gate
 
 - **Dependencies**: `PROTO-SIM-02A`.
-- **Allowed Projects to Modify**: `Percolator.Desktop`, `Percolator.Desktop.Tests` (only if broken by upstream signature changes; otherwise no-op).
+- **Allowed Projects/Files to Modify**: `Percolator.Desktop`, `Percolator.Desktop.Tests` (only if broken by upstream signature changes; otherwise no-op), **plus** deployable QMS `Design.md` files (`source/Percolator.*/spec/Design.md`) if any doc sync is needed. Do **not** edit any lower-layer C# code.
 - **Must Compile & Pass Testing**: **Entire solution** (`source/Percolator.sln`) + QMS compliance script.
-- **Acceptance Criteria**:
+- **Acceptance Criteria (Run Exact Commands in Order)**:
   - [ ] `dotnet test source/Percolator.sln --no-restore --verbosity minimal` exits `0` with `0` failed tests across all projects.
-  - [ ] Repo-wide sweep: `git grep -n "BlindedRoutingToken\|IHandshakeService\|VersionGroupBroadcast\|SubscribeGroupStream" -- source/ -- ':!source/*.md'` returns **0 matches**.
-  - [ ] QMS Design sync: deployable `Design.md` files (`Domain`, `Application`, `Apps.Chat`, `Infrastructure`) match final `PROTO-*` changes, and `source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1` passes cleanly.
-  - [ ] `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.
+  - [ ] Repo-wide code sweep (excluding `*.md` docs): `git grep -n "BlindedRoutingToken\|IHandshakeService\|VersionGroupBroadcast\|SubscribeGroupStream" -- source/ ':!*.md'` returns **0 matches**.
+  - [ ] QMS Design sync: `source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1` exits `0`.
+  - [ ] Physical file hygiene (excluding `bin`/`obj`): `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` returns **0 files**.
