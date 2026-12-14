@@ -1,18 +1,26 @@
+using Percolator.Infrastructure.Security;
+
 namespace Percolator.Infrastructure.Transport.Endpoints;
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Percolator.Application.Ports;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
+using Percolator.Infrastructure.Transport.Relay;
 using Percolator.PluginSdk;
 
 public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliveryService.UnauthenticatedDeliveryServiceBase
@@ -20,21 +28,45 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
     private readonly IRelayProfileRepository _profileRepository;
     private readonly ILocalChunkStore _chunkStore;
     private readonly IRelayMailboxCapabilityStore _capabilityStore;
+    private readonly RelayMailboxQueue _mailboxQueue;
+    private readonly IRelayPreKeyRepository _preKeyRepository;
     private readonly IRelayHostingPolicyProvider _policyProvider;
+    private readonly RelayEphemeralTokenStore _ephemeralTokenStore;
+    private readonly NativeSealedSenderAdapter _sealedSenderAdapter;
+    private readonly IZkGroupVerifier _zkGroupVerifier;
+    private readonly IRelayServerSecretParamsProvider _serverSecretParamsProvider;
+    private readonly IDateTimeProvider _timeProvider;
+    private readonly PublicIdentityId _relayIdentityId;
 
     public UnauthenticatedDeliveryEndpoint(
         IRelayProfileRepository profileRepository,
         ILocalChunkStore chunkStore,
         IRelayMailboxCapabilityStore capabilityStore,
-        IRelayHostingPolicyProvider policyProvider)
+        RelayMailboxQueue mailboxQueue,
+        IRelayPreKeyRepository preKeyRepository,
+        IRelayHostingPolicyProvider policyProvider,
+        RelayEphemeralTokenStore ephemeralTokenStore,
+        NativeSealedSenderAdapter sealedSenderAdapter,
+        IZkGroupVerifier zkGroupVerifier,
+        IRelayServerSecretParamsProvider serverSecretParamsProvider,
+        IDateTimeProvider timeProvider,
+        PublicIdentityId? relayIdentityId = null)
     {
         _profileRepository = profileRepository ?? throw new ArgumentNullException(nameof(profileRepository));
         _chunkStore = chunkStore ?? throw new ArgumentNullException(nameof(chunkStore));
         _capabilityStore = capabilityStore ?? throw new ArgumentNullException(nameof(capabilityStore));
+        _mailboxQueue = mailboxQueue ?? throw new ArgumentNullException(nameof(mailboxQueue));
+        _preKeyRepository = preKeyRepository ?? throw new ArgumentNullException(nameof(preKeyRepository));
         _policyProvider = policyProvider ?? throw new ArgumentNullException(nameof(policyProvider));
+        _ephemeralTokenStore = ephemeralTokenStore ?? throw new ArgumentNullException(nameof(ephemeralTokenStore));
+        _sealedSenderAdapter = sealedSenderAdapter ?? throw new ArgumentNullException(nameof(sealedSenderAdapter));
+        _zkGroupVerifier = zkGroupVerifier ?? throw new ArgumentNullException(nameof(zkGroupVerifier));
+        _serverSecretParamsProvider = serverSecretParamsProvider ?? throw new ArgumentNullException(nameof(serverSecretParamsProvider));
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _relayIdentityId = relayIdentityId ?? PublicIdentityId.New();
     }
 
-    public override async Task<EnqueueMailboxResponseProto> EnqueueMailbox(EnqueueMailboxRequestProto request, ServerCallContext context)
+    public override Task<EnqueueMailboxResponseProto> EnqueueMailbox(EnqueueMailboxRequestProto request, ServerCallContext context)
     {
         var policy = _policyProvider.GetPolicy();
         if (request.DeliveryToken.IsEmpty)
@@ -42,37 +74,276 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             throw new RpcException(new Status(StatusCode.PermissionDenied, "DeliveryToken is required for unauthenticated mailbox delivery."));
         }
 
-        if (request.Envelope == null || request.Envelope.EncryptedPackage.Length > policy.MaxMailboxBytes)
+        if (request.TargetIdentityId.Length != 16 || request.DeliveryToken.Length != 16)
         {
-            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Envelope size exceeds relay mailbox quota."));
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Target identity id (16B) and delivery token UAK (16B) are required."));
         }
 
-        if (request.RecipientRoutingToken.Length != 16 || request.DeliveryToken.Length != 32)
+        if (request.DeviceEnvelopes.Count == 0)
         {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, "Routing token (16B) and delivery token (32B) required."));
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "At least one device envelope is required."));
         }
 
-        var routingToken = BlindedRoutingToken.FromBytes(request.RecipientRoutingToken.ToByteArray());
-        var deliveryToken = DeliveryToken.FromBytes(request.DeliveryToken.ToByteArray());
-        var now = DateTimeOffset.UtcNow;
-        var envelope = new MailboxEnvelope(
-            EnvelopeId.New(),
-            routingToken,
-            request.Envelope.ToByteArray(),
-            now,
-            now.Add(policy.EnvelopeTtl));
+        var targetIdentityId = PublicIdentityId.FromBytes(request.TargetIdentityId.Span);
+        var deliveryToken = DeliveryToken.FromSpan(request.DeliveryToken.Span);
+        var now = _timeProvider.UtcNow;
+        var expiresAt = now.Add(policy.EnvelopeTtl);
 
-        // Enforces constant-time DeliveryToken verification AND cumulative per-mailbox byte + envelope-count quotas
-        var result = await _capabilityStore.EnqueueEnvelopeAsync(routingToken, deliveryToken, envelope, policy.MaxMailboxBytes, context.CancellationToken);
-        if (result.IsFailure)
+        var deviceEnvelopes = new Dictionary<DeviceId, (RegistrationId RegistrationId, MailboxEnvelope Envelope)>(request.DeviceEnvelopes.Count);
+        foreach (var kv in request.DeviceEnvelopes)
         {
-            var statusCode = result.Error.Code == "MAILBOX_QUOTA_EXCEEDED"
+            if (kv.Key == 0 || kv.Value == null || kv.Value.RegistrationId is 0 or > 16383 || kv.Value.Payload.IsEmpty)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, "Each device envelope requires a non-zero device_id, valid registration_id (1..16383), and non-empty payload."));
+            }
+
+            if (kv.Value.Payload.Length > policy.MaxMailboxBytes)
+            {
+                throw new RpcException(new Status(StatusCode.ResourceExhausted, "Envelope size exceeds relay mailbox quota."));
+            }
+
+            var deviceId = new DeviceId(kv.Key);
+            var registrationId = new RegistrationId(kv.Value.RegistrationId);
+            var recipientAccount = new RelayDeviceAccountId(targetIdentityId, deviceId);
+            var envelope = new MailboxEnvelope(
+                EnvelopeId.New(),
+                recipientAccount,
+                kv.Value.Payload.ToByteArray(),
+                now,
+                expiresAt);
+
+            deviceEnvelopes[deviceId] = (registrationId, envelope);
+        }
+
+        var enqueueResult = _mailboxQueue.EnqueueMultiDevice(
+            targetIdentityId,
+            deviceEnvelopes,
+            deliveryToken,
+            _timeProvider);
+
+        if (enqueueResult.IsFailure)
+        {
+            var statusCode = enqueueResult.Error!.Code is "MAILBOX_QUOTA_EXCEEDED" or "ENVELOPE_TOO_LARGE"
                 ? StatusCode.ResourceExhausted
                 : StatusCode.PermissionDenied;
-            throw new RpcException(new Status(statusCode, result.Error.Description));
+            throw new RpcException(new Status(statusCode, enqueueResult.Error.Description));
         }
 
-        return new EnqueueMailboxResponseProto { Success = true };
+        var mismatch = enqueueResult.Value;
+        if (mismatch != null)
+        {
+            var mismatchProto = new MismatchedDevicesProto();
+            foreach (var d in mismatch.MissingDevices)
+            {
+                mismatchProto.MissingDevices.Add(d.Value);
+            }
+            foreach (var d in mismatch.ExtraDevices)
+            {
+                mismatchProto.ExtraDevices.Add(d.Value);
+            }
+            foreach (var d in mismatch.StaleDevices)
+            {
+                mismatchProto.StaleDevices.Add(d.Value);
+            }
+
+            return Task.FromResult(new EnqueueMailboxResponseProto
+            {
+                Success = false,
+                ErrorMessage = "MISMATCHED_DEVICES",
+                MismatchedDevices = mismatchProto
+            });
+        }
+
+        return Task.FromResult(new EnqueueMailboxResponseProto { Success = true });
+    }
+
+    public override async Task<SendMultiRecipientMessageResponseProto> SendMultiRecipientMessage(
+        SendMultiRecipientMessageRequestProto request,
+        ServerCallContext context)
+    {
+        var policy = _policyProvider.GetPolicy();
+        if (request.MrmPayload.IsEmpty || request.GroupSendToken.IsEmpty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "mrm_payload and group_send_token are required."));
+        }
+
+        if (request.MrmPayload.Length > policy.MaxMailboxBytes)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "MRM payload exceeds relay mailbox quota."));
+        }
+
+        IReadOnlyList<Signal.Interop.SignalCrypto.SealedSenderMrmRecipient> slicedRecipients;
+        try
+        {
+            slicedRecipients = _sealedSenderAdapter.ParseAndSliceMrm(request.MrmPayload.Span);
+        }
+        catch (Exception ex)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, $"Failed to parse MRM payload: {ex.Message}"));
+        }
+
+        if (slicedRecipients.Count == 0)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "MRM payload contains zero recipients."));
+        }
+
+        // Deduplicate recipient ACIs before verifying the GroupSendFullToken.
+        var uniqueRecipientIds = new List<PublicIdentityId>(slicedRecipients.Count);
+        var seenAcis = new HashSet<PublicIdentityId>();
+        foreach (var recipient in slicedRecipients)
+        {
+            if (recipient.RecipientAci16.Length != 16)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, "MRM recipient ACI must be 16 bytes."));
+            }
+
+            var recipientId = PublicIdentityId.FromBytes(recipient.RecipientAci16);
+            if (seenAcis.Add(recipientId))
+            {
+                uniqueRecipientIds.Add(recipientId);
+            }
+        }
+
+        var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
+        var fullToken = GroupSendFullTokenBytes.FromSpan(request.GroupSendToken.Span);
+        bool tokenValid = _zkGroupVerifier.VerifyGroupSendFullToken(
+            fullToken,
+            uniqueRecipientIds,
+            _timeProvider.UtcNow,
+            serverSecretParams);
+
+        if (!tokenValid)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "GROUP_SEND_TOKEN_INVALID"));
+        }
+
+        var now = _timeProvider.UtcNow;
+        foreach (var recipient in slicedRecipients)
+        {
+            if (recipient.ReceivedMessageBytes == null || recipient.ReceivedMessageBytes.Length == 0)
+            {
+                continue;
+            }
+
+            var recipientId = PublicIdentityId.FromBytes(recipient.RecipientAci16);
+            foreach (var (deviceIdByte, _) in recipient.Devices)
+            {
+                var deviceAccount = new RelayDeviceAccountId(recipientId, new DeviceId(deviceIdByte));
+                var record = new RelayQueuedEnvelopeRecord(
+                    MailboxQueueId.Parse(Guid.NewGuid().ToString("N")),
+                    recipient.ReceivedMessageBytes,
+                    now);
+
+                await _capabilityStore.EnqueueEnvelopeAsync(deviceAccount, record, context.CancellationToken);
+            }
+        }
+
+        return new SendMultiRecipientMessageResponseProto { Success = true };
+    }
+
+    public override async Task<FetchPreKeyBundleResponseProto> FetchPreKeyBundleAnonymous(
+        FetchPreKeyBundleAnonymousRequestProto request,
+        ServerCallContext context)
+    {
+        var policy = _policyProvider.GetPolicy();
+        if (!policy.IsFeatureEnabled(RelayFeatureFlags.PreKeys))
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "PreKeys feature is disabled on this relay."));
+        }
+
+        if (request.TargetIdentityId.Length != 16)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Target identity id (16B) is required."));
+        }
+
+        var targetOwnerId = PublicIdentityId.FromBytes(request.TargetIdentityId.Span);
+
+        // Resolve target account-device (wire-zero device_id selects primary/default active device).
+        RelayDeviceAccountId targetAccount;
+        if (request.DeviceId != 0)
+        {
+            targetAccount = new RelayDeviceAccountId(targetOwnerId, new DeviceId(request.DeviceId));
+        }
+        else
+        {
+            var bundles = await _preKeyRepository.GetAllForAccountAsync(targetOwnerId, context.CancellationToken);
+            var selected = bundles.FirstOrDefault(b => b.DeviceId == DeviceId.Primary)
+                ?? bundles.OrderBy(b => b.DeviceId.Value).FirstOrDefault();
+            if (selected == null)
+            {
+                throw new RpcException(new Status(StatusCode.NotFound, "Target pre-key bundle not found."));
+            }
+
+            targetAccount = selected.Account;
+        }
+
+        switch (request.AuthCase)
+        {
+            case FetchPreKeyBundleAnonymousRequestProto.AuthOneofCase.DeliveryToken:
+                if (request.DeliveryToken.Length != 16)
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "Delivery token UAK must be 16 bytes."));
+                }
+
+                bool uakValid = await _capabilityStore.VerifyDeliveryTokenAsync(
+                    targetAccount,
+                    DeliveryToken.FromSpan(request.DeliveryToken.Span),
+                    context.CancellationToken);
+                if (!uakValid)
+                {
+                    throw new RpcException(new Status(StatusCode.PermissionDenied, "UNAUTHORIZED_DELIVERY_TOKEN"));
+                }
+                break;
+
+            case FetchPreKeyBundleAnonymousRequestProto.AuthOneofCase.GroupSendToken:
+                if (request.GroupSendToken.IsEmpty)
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "Group send token is required."));
+                }
+
+                var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
+                bool gseValid = _zkGroupVerifier.VerifyGroupSendFullToken(
+                    GroupSendFullTokenBytes.FromSpan(request.GroupSendToken.Span),
+                    [targetOwnerId],
+                    _timeProvider.UtcNow,
+                    serverSecretParams);
+                if (!gseValid)
+                {
+                    throw new RpcException(new Status(StatusCode.PermissionDenied, "GROUP_SEND_TOKEN_INVALID"));
+                }
+                break;
+
+            default:
+                throw new RpcException(new Status(StatusCode.PermissionDenied, "Either delivery_token or group_send_token is required."));
+        }
+
+        var hostedBefore = await _preKeyRepository.GetAsync(targetAccount, context.CancellationToken);
+        var consumed = await _preKeyRepository.ConsumePreKeyBundleAsync(targetAccount, context.CancellationToken);
+        if (consumed == null || hostedBefore == null)
+        {
+            throw new RpcException(new Status(StatusCode.NotFound, "Target pre-key bundle not found."));
+        }
+
+        var response = new FetchPreKeyBundleResponseProto
+        {
+            IdentityKey = ByteString.CopyFrom(consumed.IdentityKey.Span),
+            SignedPrekey = ByteString.CopyFrom(consumed.SignedPreKey.Span),
+            PrekeySignature = ByteString.CopyFrom(consumed.SignedPreKeySignature.Span),
+            SignedPrekeyId = consumed.SignedPreKeyId.Value,
+            PqPrekeyId = consumed.PqPreKeyId.Value,
+            PqPrekey = ByteString.CopyFrom(consumed.PqPreKeyPublic.Span),
+            PqPrekeySignature = ByteString.CopyFrom(consumed.PqPreKeySignature.Span),
+            SelectedDeviceId = targetAccount.DeviceId.Value,
+            RegistrationId = hostedBefore.RegistrationId.Value
+        };
+
+        if (consumed.OneTimePreKey != null)
+        {
+            response.OneTimePrekey = ByteString.CopyFrom(consumed.OneTimePreKey.Span);
+            response.OneTimePrekeyId = consumed.OneTimePreKeyId;
+        }
+
+        return response;
     }
 
     public override async Task<ProfileFetchResponseProto> GetProfile(ProfileFetchRequestProto request, ServerCallContext context)
@@ -125,6 +396,12 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             throw new RpcException(new Status(StatusCode.PermissionDenied, "Profiles feature is disabled on this relay."));
         }
 
+        var tokenCheck = _ephemeralTokenStore.TryConsumeUploadFormToken(request.UploadToken.Span, request.Ciphertext.Length);
+        if (tokenCheck.IsFailure)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
+        }
+
         if (request.BlindedLocator.Length != 32)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Blinded locator must be exactly 32 bytes."));
@@ -151,7 +428,7 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             var writeToken = ProfileWriteToken.FromSpan(request.WriteToken.Span);
             var package = new ProfileCiphertextPackage(request.Nonce.ToByteArray(), request.Ciphertext.ToByteArray());
 
-            var expiresAtUtc = DateTimeOffset.UtcNow.AddDays(30);
+            var expiresAtUtc = _timeProvider.UtcNow.AddDays(30);
             var createResult = RelayHostedProfileSlot.Create(locator, writeToken, package, request.Revision, expiresAtUtc);
             if (createResult.IsFailure)
             {
@@ -260,6 +537,8 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         byte[]? blobIdBytes = null;
         long totalBytes = 0;
         const long maxBlobSize = 100 * 1024 * 1024; // 100 MB
+        long authorizedMaxBytes = 0;
+        bool uploadTokenValidated = false;
 
         try
         {
@@ -276,6 +555,18 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                 while (await requestStream.MoveNext(context.CancellationToken))
                 {
                     var chunk = requestStream.Current;
+                    if (!uploadTokenValidated)
+                    {
+                        var tokenResult = _ephemeralTokenStore.TryConsumeUploadFormToken(chunk.UploadToken.Span, chunk.ChunkData.Length);
+                        if (tokenResult.IsFailure)
+                        {
+                            throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
+                        }
+
+                        authorizedMaxBytes = Math.Min(maxBlobSize, tokenResult.Value);
+                        uploadTokenValidated = true;
+                    }
+
                     if (chunk.BlobId != null && !chunk.BlobId.IsEmpty)
                     {
                         if (chunk.BlobId.Length != 32)
@@ -294,9 +585,9 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                     }
 
                     totalBytes += chunk.ChunkData.Length;
-                    if (totalBytes > maxBlobSize)
+                    if (totalBytes > authorizedMaxBytes)
                     {
-                        throw new RpcException(new Status(StatusCode.InvalidArgument, "Stream exceeds 100 MB limit."));
+                        throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
                     }
 
                     incrementalHash.AppendData(chunk.ChunkData.Span);
@@ -305,6 +596,11 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                     {
                         break;
                     }
+                }
+
+                if (!uploadTokenValidated)
+                {
+                    throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
                 }
 
                 if (blobIdBytes == null)
@@ -344,11 +640,9 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                 }
                 catch (IOException)
                 {
-                    // Best-effort cleanup for temp file
                 }
                 catch (UnauthorizedAccessException)
                 {
-                    // Best-effort cleanup for temp file
                 }
             }
         }

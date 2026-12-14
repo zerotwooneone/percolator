@@ -1,0 +1,48 @@
+namespace Percolator.Infrastructure.DependencyInjection;
+
+using System;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Identities;
+using Percolator.Domain.Security.Ports;
+using Percolator.Infrastructure.Security;
+using Percolator.Infrastructure.Transport;
+using Percolator.Infrastructure.Transport.Endpoints;
+using Percolator.Infrastructure.Transport.Relay;
+
+/// <summary>
+/// Canonical DI composition root for Percolator relay servers. Shared by
+/// <c>SimulatedRelayHost</c>, <c>TestRelayServer</c>, and standalone relay hosts.
+/// </summary>
+public static class RelayServerServiceCollectionExtensions
+{
+    public static IServiceCollection AddPercolatorRelayServer(
+        this IServiceCollection services,
+        PublicIdentityId? relayIdentityId = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        var resolvedRelayId = relayIdentityId ?? PublicIdentityId.New();
+
+        services.TryAddSingleton<RelayEphemeralTokenStore>();
+        services.TryAddSingleton<NativeSealedSenderAdapter>();
+        services.TryAddSingleton(_ => new RelayMailboxQueue(resolvedRelayId));
+        services.TryAddSingleton<InMemorySwarmTrackerRegistry>();
+        services.TryAddSingleton<InMemoryTransferPipeBroker>();
+
+        services.TryAddSingleton<ZkgroupCryptographyService>();
+        services.TryAddSingleton<IZkGroupVerifier>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
+        services.TryAddSingleton<IZkProofEngine>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
+        services.TryAddSingleton<IZkGroupCryptoOperations>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
+
+        services.TryAddScoped<AuthenticatedRelayEndpoint>();
+        services.TryAddScoped<UnauthenticatedDeliveryEndpoint>();
+        services.TryAddScoped<AnonymousGroupRelayEndpoint>();
+        services.TryAddScoped<ExchangeSwarmTrackerEndpoint>();
+        services.TryAddScoped<ExchangeTransferPipeEndpoint>();
+
+        return services;
+    }
+}

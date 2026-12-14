@@ -7,18 +7,22 @@ using Google.Protobuf;
 using Grpc.Core;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Infrastructure.Protos;
+using Percolator.Infrastructure.Transport.Relay;
 
 public sealed class ExchangeTransferPipeEndpoint : TransferPipeService.TransferPipeServiceBase
 {
     private readonly InMemoryTransferPipeBroker _broker;
     private readonly IRelayHostingPolicyProvider _policyProvider;
+    private readonly RelayEphemeralTokenStore _ephemeralTokenStore;
 
     public ExchangeTransferPipeEndpoint(
         InMemoryTransferPipeBroker broker,
-        IRelayHostingPolicyProvider policyProvider)
+        IRelayHostingPolicyProvider policyProvider,
+        RelayEphemeralTokenStore ephemeralTokenStore)
     {
         _broker = broker ?? throw new ArgumentNullException(nameof(broker));
         _policyProvider = policyProvider ?? throw new ArgumentNullException(nameof(policyProvider));
+        _ephemeralTokenStore = ephemeralTokenStore ?? throw new ArgumentNullException(nameof(ephemeralTokenStore));
     }
 
     public override async Task OpenPipe(
@@ -55,6 +59,11 @@ public sealed class ExchangeTransferPipeEndpoint : TransferPipeService.TransferP
         }
 
         var firstFrame = requestStream.Current;
+        var credCheck = _ephemeralTokenStore.ValidateTransferCredential(firstFrame.RelayTransferCredential.Span);
+        if (credCheck.IsFailure)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "TRANSFER_CREDENTIAL_INVALID"));
+        }
         if (firstFrame.RendezvousToken.Length != 32)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "PipeRendezvousToken must be exactly 32 bytes."));

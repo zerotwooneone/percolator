@@ -6,21 +6,25 @@ using Google.Protobuf;
 using Grpc.Core;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Infrastructure.Protos;
+using Percolator.Infrastructure.Transport.Relay;
 
 public sealed class ExchangeSwarmTrackerEndpoint : SwarmTrackerService.SwarmTrackerServiceBase
 {
     private readonly InMemorySwarmTrackerRegistry _registry;
     private readonly IRelayHostingPolicyProvider _policyProvider;
     private readonly IUdpStunEndpointProvider _stunEndpointProvider;
+    private readonly RelayEphemeralTokenStore _ephemeralTokenStore;
 
     public ExchangeSwarmTrackerEndpoint(
         InMemorySwarmTrackerRegistry registry,
         IRelayHostingPolicyProvider policyProvider,
-        IUdpStunEndpointProvider stunEndpointProvider)
+        IUdpStunEndpointProvider stunEndpointProvider,
+        RelayEphemeralTokenStore ephemeralTokenStore)
     {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _policyProvider = policyProvider ?? throw new ArgumentNullException(nameof(policyProvider));
         _stunEndpointProvider = stunEndpointProvider ?? throw new ArgumentNullException(nameof(stunEndpointProvider));
+        _ephemeralTokenStore = ephemeralTokenStore ?? throw new ArgumentNullException(nameof(ephemeralTokenStore));
     }
 
     public override Task<SwarmAnnounceResponseProto> Announce(
@@ -33,6 +37,14 @@ public sealed class ExchangeSwarmTrackerEndpoint : SwarmTrackerService.SwarmTrac
             throw new RpcException(new Status(
                 StatusCode.PermissionDenied,
                 "SwarmTracker feature is disabled on this relay."));
+        }
+
+        var credCheck = _ephemeralTokenStore.ValidateTransferCredential(request.RelayTransferCredential.Span);
+        if (credCheck.IsFailure)
+        {
+            throw new RpcException(new Status(
+                StatusCode.PermissionDenied,
+                "TRANSFER_CREDENTIAL_INVALID"));
         }
 
         if (request.SwarmRendezvousId.Length != 32)
