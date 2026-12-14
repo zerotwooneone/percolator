@@ -45,21 +45,18 @@ message MediaAttachmentProto {
 message ChatMessageProto {
   bytes id = 1;
   bytes channel_id = 2;
-  bytes author_id = 3;
   uint64 timestamp_unix_ms = 4;
   string content = 5;
   ReplyContextProto reply_context = 6;
   repeated MentionProto mentions = 7;
   LinkPreviewProto link_preview = 8;
   repeated MediaAttachmentProto attachments = 9;
-  optional int32 expire_after_seconds = 10;
   optional uint64 edited_at_unix_ms = 11;
 }
 
 message MessageEditProto {
   bytes target_payload_id = 1;
   bytes channel_id = 2;
-  bytes author_id = 3;
   string new_content = 4;
   repeated MentionProto new_mentions = 5;
   uint64 edited_at_unix_ms = 6;
@@ -68,14 +65,12 @@ message MessageEditProto {
 message MessageTombstoneProto {
   bytes target_payload_id = 1;
   bytes channel_id = 2;
-  bytes requested_by = 3;
   uint64 deleted_at_unix_ms = 4;
 }
 
 message ReactionUpdateProto {
   bytes target_payload_id = 1;
   bytes channel_id = 2;
-  bytes author_id = 3;
   string emoji = 4;
   int32 action = 5;
   uint64 timestamp_unix_ms = 6;
@@ -83,14 +78,12 @@ message ReactionUpdateProto {
 
 message ReadReceiptProto {
   bytes channel_id = 1;
-  bytes reader_id = 2;
   bytes up_to_payload_id = 3;
   uint64 read_at_unix_ms = 4;
 }
 
 message DeliveryReceiptProto {
   bytes channel_id = 1;
-  bytes deliverer_id = 2;
   bytes up_to_payload_id = 3;
   uint64 delivered_at_unix_ms = 4;
 }
@@ -106,7 +99,6 @@ message GroupInvitationProto {
   string invitation_id = 1;
   bytes target_group_channel_id = 2;
   string group_name = 3;
-  bytes inviter_id = 4;
   optional string relay_endpoint = 5;
   uint64 expires_at_unix_ms = 6;
   repeated bytes member_ids = 7;
@@ -118,9 +110,14 @@ message GroupInvitationProto {
 message GroupInvitationResponseProto {
   string invitation_id = 1;
   bytes target_group_channel_id = 2;
-  bytes responder_id = 3;
   bool accepted = 4;
   uint64 responded_at_unix_ms = 5;
+}
+
+message ExpirationTimerUpdateProto {
+  bytes channel_id = 1;
+  optional uint32 timer_seconds = 2;
+  uint64 timestamp_unix_ms = 3;
 }
 
 message GroupChangeNotificationProto {
@@ -133,7 +130,6 @@ message ProfileCapabilityProto {
   bytes author_id = 2;
   bytes profile_key_bytes = 3;
   bytes blinded_locator_bytes = 4;
-  bytes mailbox_routing_token_bytes = 5;
   uint32 revision = 6;
   uint64 timestamp_unix_ms = 7;
   optional bytes author_public_key_bytes = 8;
@@ -145,7 +141,6 @@ message PeerInvitationProto {
   bytes inviter_identity_id = 1;
   bytes inviter_identity_key = 2;
   string relay_endpoint = 3;
-  bytes routing_token = 4;
 }
 
 message PeerIntroductionConsentRequestProto {

@@ -17,6 +17,7 @@ message SwarmAnnounceRequestProto {
     bytes swarm_rendezvous_id = 1;
     bytes ephemeral_peer_id = 2;
     uint32 peer_role = 3;
+    bytes relay_transfer_credential = 4;
 }
 
 message SwarmAnnounceResponseProto {
@@ -38,4 +39,5 @@ message SwarmUnregisterResponseProto {
 message PipeChunkProto {
     bytes rendezvous_token = 1;
     bytes payload = 2;
+    bytes relay_transfer_credential = 3;
 }

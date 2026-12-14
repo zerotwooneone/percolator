@@ -11,49 +11,6 @@ option csharp_namespace = "Percolator.Infrastructure.Protos";
 // tables, zero roster contents ever appear on this service.
 // ---------------------------------------------------------------------------
 
-message GroupStreamClientMessage {
-  bytes conversation_id = 1;
-  uint32 current_epoch = 2;
-  bytes zk_presentation_proof = 3;
-  bytes subscriber_routing_token = 4;
-}
-
-message GroupBroadcastEnvelope {
-  bytes conversation_id = 1;
-  uint32 epoch = 2;
-  uint32 sender_key_iteration = 3;
-  bytes ciphertext = 4;
-  bytes author_signature = 5;
-}
-
-message EpochMutationNotification {
-  bytes conversation_id = 1;
-  uint32 new_epoch = 2;
-}
-
-message GroupStreamServerMessage {
-  oneof payload {
-    GroupBroadcastEnvelope broadcast = 1;
-    EpochMutationNotification mutation = 2;
-  }
-}
-
-message DispatchGroupMessageRequest {
-  bytes conversation_id = 1;
-  uint32 epoch = 2;
-  bytes zk_presentation_proof = 3;
-  uint32 sender_key_iteration = 4;
-  bytes ciphertext = 5;
-  bytes author_signature = 6;
-  // Transient fan-out targets supplied by the sender per dispatch (session-flow §8.3).
-  // Enqueued into each target mailbox and immediately discarded — never persisted.
-  repeated bytes target_routing_tokens = 7;
-}
-
-message DispatchGroupMessageResponse {
-  bool accepted = 1;
-}
-
 enum GroupMutationAction {
   GROUP_MUTATION_ACTION_UNSPECIFIED = 0;
   GROUP_MUTATION_ACTION_ADD_PENDING_MEMBER = 1;
@@ -61,6 +18,7 @@ enum GroupMutationAction {
   GROUP_MUTATION_ACTION_DELETE_PENDING_MEMBER = 3;
   GROUP_MUTATION_ACTION_DELETE_MEMBER = 4;
   GROUP_MUTATION_ACTION_MODIFY_TITLE = 5;
+  GROUP_MUTATION_ACTION_MODIFY_TIMER = 6;
 }
 
 message CommitRosterMutationRequest {
@@ -85,6 +43,7 @@ message CommitRosterMutationResponse {
   bytes change_actions = 3;
   // Relay Ed25519 signature over (channelId || new_revision || change_actions) — session-flow §7.5.
   bytes server_signature = 4;
+  bytes group_send_endorsements_response = 5;
 }
 
 message FetchGroupStateRequest {
@@ -96,6 +55,7 @@ message FetchGroupStateResponse {
   uint32 current_epoch = 1;
   bytes encrypted_roster_blob = 2;
   bytes zk_public_params = 3;
+  bytes group_send_endorsements_response = 4;
 }
 
 message CreateGroupRequest {
@@ -113,12 +73,11 @@ message CreateGroupRequest {
 message CreateGroupResponse {
   bool created = 1;
   uint32 current_epoch = 2;
+  bytes group_send_endorsements_response = 3;
 }
 
 service AnonymousGroupRelayService {
   rpc CreateGroup (CreateGroupRequest) returns (CreateGroupResponse);
-  rpc SubscribeGroupStream(GroupStreamClientMessage) returns (stream GroupStreamServerMessage);
-  rpc DispatchGroupMessage(DispatchGroupMessageRequest) returns (DispatchGroupMessageResponse);
   rpc CommitRosterMutation(CommitRosterMutationRequest) returns (CommitRosterMutationResponse);
   rpc FetchGroupState(FetchGroupStateRequest) returns (FetchGroupStateResponse);
 }

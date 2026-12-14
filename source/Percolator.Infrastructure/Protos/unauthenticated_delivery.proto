@@ -10,6 +10,12 @@ service UnauthenticatedDeliveryService {
     // Post-approval unauthenticated Sealed Sender mailbox ingress
     rpc EnqueueMailbox (EnqueueMailboxRequestProto) returns (EnqueueMailboxResponseProto);
 
+    // Group multi-recipient Sealed Sender ingress (unsliced 0x23 MRM input)
+    rpc SendMultiRecipientMessage (SendMultiRecipientMessageRequestProto) returns (SendMultiRecipientMessageResponseProto);
+
+    // Anonymous pre-key fetch authorized by either the account UAK or a group-send full token
+    rpc FetchPreKeyBundleAnonymous (FetchPreKeyBundleAnonymousRequestProto) returns (FetchPreKeyBundleResponseProto);
+
     // Unauthenticated profile hosting ingress
     rpc GetProfile (ProfileFetchRequestProto) returns (ProfileFetchResponseProto);
     rpc UploadProfile (ProfileUploadRequestProto) returns (ProfileUploadResponseProto);
@@ -20,22 +26,65 @@ service UnauthenticatedDeliveryService {
     rpc UploadBlindBlob (stream BlindBlobChunkProto) returns (BlindBlobUploadResponseProto);
 }
 
-message SealedEnvelopeProto {
-    bytes recipient_routing_token = 1; // 16-byte BlindedRoutingToken
-    bytes delivery_token = 2;          // 32-byte DeliveryToken
-    bytes encrypted_package = 3;       // Opaque encrypted package
-    google.protobuf.Timestamp expires_at_utc = 4;
+message DeviceEnvelopeProto {
+    uint32 registration_id = 1;
+    bytes payload = 2;               // native sealed-sender 0x11 bytes for this device
 }
 
 message EnqueueMailboxRequestProto {
-    bytes recipient_routing_token = 1; // 16-byte BlindedRoutingToken
-    bytes delivery_token = 2;          // 32-byte DeliveryToken (mandatory)
-    SealedEnvelopeProto envelope = 3;
+    bytes target_identity_id = 1;    // 16-byte recipient account ACI
+    bytes delivery_token = 2;        // 16-byte account-wide UAK (mandatory)
+    bool ephemeral = 4;
+    bool urgent = 5;
+    uint32 envelope_type = 6;        // 1 = UNIDENTIFIED_SENDER, 2 = PLAINTEXT_CONTENT
+    map<uint32, DeviceEnvelopeProto> device_envelopes = 7;
+}
+
+message MismatchedDevicesProto {
+    repeated uint32 missing_devices = 1;
+    repeated uint32 extra_devices = 2;
+    repeated uint32 stale_devices = 3;
 }
 
 message EnqueueMailboxResponseProto {
     bool success = 1;
     string error_message = 2;
+    MismatchedDevicesProto mismatched_devices = 3;
+}
+
+message SendMultiRecipientMessageRequestProto {
+    bytes mrm_payload = 1;           // unsliced native multi-recipient sealed-sender 0x23 bytes
+    bool ephemeral = 2;
+    bool urgent = 3;
+    bytes group_send_token = 4;      // serialized GroupSendFullToken
+}
+
+message SendMultiRecipientMessageResponseProto {
+    bool success = 1;
+    string error_message = 2;
+}
+
+message FetchPreKeyBundleAnonymousRequestProto {
+    bytes target_identity_id = 1;    // 16-byte target account ACI
+    uint32 device_id = 2;            // wire-zero selects the account default/primary active device
+    oneof auth {
+        bytes delivery_token = 3;    // 16-byte account-wide UAK
+        bytes group_send_token = 4;  // serialized GroupSendFullToken
+    }
+}
+
+message FetchPreKeyBundleResponseProto {
+    bytes identity_key = 1;
+    bytes signed_prekey = 2;
+    bytes prekey_signature = 3;
+    uint32 signed_prekey_id = 4;
+    optional bytes one_time_prekey = 5;
+    optional uint32 one_time_prekey_id = 6;
+    uint32 pq_prekey_id = 7;         // PQOPK id, or the last-resort PQSPK id when the pool was exhausted
+    bytes pq_prekey = 8;             // 1569-byte ML-KEM-1024 public key
+    bytes pq_prekey_signature = 9;   // 64-byte XEd25519 signature over pq_prekey
+    uint32 selected_device_id = 10;  // concrete device whose bundle was selected
+    uint32 registration_id = 11;     // current relay-visible registration id for that device
 }
 
 message ProfileFetchRequestProto {
@@ -57,6 +106,7 @@ message ProfileUploadRequestProto {
     bytes nonce = 4;
     bytes ciphertext = 5;          // AEAD CiphertextPackage (fixed 1040-byte padded block)
     google.protobuf.Timestamp expires_at_utc = 6;
+    bytes upload_token = 7;         // 32-byte single-use upload bearer token
 }
 
 message ProfileUploadResponseProto {
@@ -83,6 +133,7 @@ message BlindBlobChunkProto {
     uint32 chunk_index = 2;
     bool is_final_chunk = 3;
     bytes blob_id = 4;
+    bytes upload_token = 5;         // 32-byte single-use upload bearer token; required on the first chunk
 }
 
 message BlindBlobUploadResponseProto {

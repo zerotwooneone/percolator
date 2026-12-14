@@ -11,16 +11,16 @@ message QueuedSealedEnvelopeProto {
   string queue_id = 1;
   bytes envelope_payload = 2;
   google.protobuf.Timestamp enqueued_at_utc = 3;
-}
-
-message AuthChallengeProto {
-  bytes nonce = 1;
-  google.protobuf.Timestamp expires_at_utc = 2;
+  // 1 = UNIDENTIFIED_SENDER, 2 = PLAINTEXT_CONTENT.
+  uint32 envelope_type = 4;
+  bool ephemeral = 5;
+  bool urgent = 6;
 }
 
 message AuthResponseProto {
-  bytes routing_token = 1;
-  bytes challenge_hmac = 2; // HMAC-SHA256(drain_token, challenge_nonce)
+  bytes owner_identity_id = 1;  // 16-byte account ACI
+  uint32 device_id = 2;
+  bytes drain_token = 3;        // 32-byte per-device mailbox credential
 }
 
 message AuthResultProto {
@@ -42,17 +42,22 @@ message MailboxStreamClientMessage {
 
 message MailboxStreamServerMessage {
   oneof payload {
-    AuthChallengeProto auth_challenge = 1;
-    AuthResultProto auth_result = 2;
-    QueuedSealedEnvelopeProto envelope = 3;
+    AuthResultProto auth_result = 1;
+    QueuedSealedEnvelopeProto envelope = 2;
   }
+  bool queue_empty = 4;
+  uint64 server_time_epoch_millis = 5;
 }
 
 message RegisterMailboxRequest {
-  bytes routing_token = 1;
-  bytes authorized_delivery_token = 2;
-  bytes drain_token = 3;
-  bytes existing_drain_token = 4;
+  bytes owner_identity_id = 1;         // 16-byte account ACI
+  uint32 device_id = 2;
+  uint32 registration_id = 3;          // Signal 14-bit registration id (1..16383)
+  bytes delivery_token = 4;            // 16-byte account-wide UAK
+  bytes drain_token = 5;               // 32-byte per-device drain credential
+  bytes existing_drain_token = 6;      // optional prior drain token when rotating credentials
+  bytes identity_key = 7;              // 32-byte account XEd25519/Curve25519 identity key
+  bytes pop_signature = 8;             // 64-byte first-time account-claim proof-of-possession
 }
 
 enum RegistrationStatusProto {
@@ -80,21 +85,21 @@ message PqPreKeyProto {
   bytes signature = 3;    // 64-byte Ed25519(identity_key, public_key) signature
 }
 
-// Flat, drain-token-authenticated publish matching Signal's PUT /v2/keys.
-// The relay never learns the owner identity — the mailbox routing token is the
-// storage key and the drain token is the only write credential. The only signature
-// is the bundle's own signed-prekey signature, verified by consumers during X3DH.
+// Drain-token-authenticated publish matching Signal's PUT /v2/keys. The account-device
+// tuple and registration id let the relay detect stale device registrations without
+// learning anything beyond the account ACI the caller is already authenticated as.
 message PublishPreKeyBundleRequest {
-  bytes routing_token = 1;                  // 16-byte BlindedRoutingToken identifying the mailbox
-  bytes drain_token = 2;                    // 32-byte DeliveryToken proving mailbox ownership
-  uint32 device_id = 3;                     // DeviceId (1 = primary)
-  bytes identity_key = 4;                   // 32-byte Ed25519 public key (pinned on first publish)
-  uint32 signed_prekey_id = 5;              // Signed pre-key ID
-  bytes signed_prekey = 6;                  // 32-byte X25519 signed pre-key public key
-  bytes prekey_signature = 7;               // 64-byte Ed25519(identity_key, signed_prekey) signature
+  bytes owner_identity_id = 1;          // 16-byte account ACI
+  uint32 device_id = 2;                 // DeviceId (1 = primary)
+  bytes drain_token = 3;                // 32-byte per-device drain credential
+  bytes identity_key = 4;               // 32-byte XEd25519/Curve25519 public key (pinned on first publish)
+  uint32 signed_prekey_id = 5;          // Signed pre-key ID
+  bytes signed_prekey = 6;              // 32-byte X25519 signed pre-key public key
+  bytes prekey_signature = 7;           // 64-byte XEd25519(identity_key, signed_prekey) signature
   repeated OneTimePreKeyProto one_time_prekeys = 8;
   PqPreKeyProto pq_last_resort_prekey = 9;         // last-resort PQSPK — dispensed (not deleted) when the PQOPK pool is empty
   repeated PqPreKeyProto pq_one_time_prekeys = 10; // single-use PQOPKs
+  uint32 registration_id = 11;          // Signal 14-bit registration id (1..16383)
 }
 
 message PublishPreKeyBundleResponse {
@@ -104,9 +109,9 @@ message PublishPreKeyBundleResponse {
 // Drain-token-authenticated hosted bundle status — lets a publisher decide
 // whether to seed, top up one-time prekeys, or republish a rotated signed prekey.
 message GetPreKeyStatusRequest {
-  bytes routing_token = 1;
-  bytes drain_token = 2;
-  uint32 device_id = 3;
+  bytes owner_identity_id = 1;
+  uint32 device_id = 2;
+  bytes drain_token = 3;
 }
 
 message GetPreKeyStatusResponse {
@@ -117,10 +122,11 @@ message GetPreKeyStatusResponse {
 }
 
 message FetchPreKeyBundleRequestProto {
-  bytes routing_token = 1;
-  bytes drain_token = 2;
-  bytes target_routing_token = 3;
-  uint32 device_id = 4;
+  bytes owner_identity_id = 1;       // caller account used for relay tenancy authentication
+  uint32 device_id = 2;              // caller device
+  bytes drain_token = 3;             // caller device drain credential
+  bytes target_identity_id = 4;      // target account ACI
+  uint32 target_device_id = 5;       // exact target device; zero selects the relay default/primary device
 }
 
 message PreKeyBundleProto {
@@ -132,35 +138,125 @@ message PreKeyBundleProto {
   optional uint32 one_time_prekey_id = 6;
   uint32 pq_prekey_id = 7;           // PQOPK id, or the last-resort PQSPK id when the pool was exhausted
   bytes pq_prekey = 8;               // 1569-byte ML-KEM-1024 public key
-  bytes pq_prekey_signature = 9;     // 64-byte Ed25519 signature over pq_prekey
+  bytes pq_prekey_signature = 9;     // 64-byte XEd25519 signature over pq_prekey
+  uint32 device_id = 10;             // concrete device whose bundle was selected
+  uint32 registration_id = 11;       // current relay-visible registration id for that device
 }
 
 message SendInitialHandshakeRequestProto {
-  bytes routing_token = 1;
-  bytes drain_token = 2;
-  bytes recipient_routing_token = 3;
-  SealedEnvelopeProto envelope = 4;
+  bytes owner_identity_id = 1;       // caller account used for relay tenancy authentication
+  uint32 device_id = 2;              // caller device
+  bytes drain_token = 3;             // caller device drain credential
+  bytes recipient_identity_id = 4;   // target account ACI
+  uint32 recipient_device_id = 5;    // exact target device selected from its pre-key bundle
+  uint32 recipient_registration_id = 6;
+  bytes envelope_payload = 7;        // native sealed-sender 0x11 bytes
+  google.protobuf.Timestamp expires_at_utc = 8;
 }
 
-// Drain-token-authenticated zkgroup credential issuance. Authorization requires BOTH:
-//   1. a valid mailbox drain token (relay tenancy / anti-spam), and
-//   2. an Ed25519 proof-of-possession signature over
-//      ("Percolator.IssueAuthCredential" || owner_identity_id || redemption_time_epoch_seconds(be64))
-//      verifying under the identity key pinned to the claimed ACI (TOFU-pinned on first use;
-//      the pinned key must be hosted in a pre-key bundle on this relay).
-// No mailbox-to-identity link is ever persisted.
+// Drain-token-authenticated zkgroup credential issuance (Signal TLS bearer auth).
 message IssueAuthCredentialRequest {
-  bytes routing_token = 1;              // 16-byte BlindedRoutingToken of the caller's own mailbox
-  bytes drain_token = 2;                // 32-byte drain token proving relay tenancy
-  bytes owner_identity_id = 3;          // 16-byte ACI (PublicIdentityId) the credential is minted for
+  bytes owner_identity_id = 1;          // 16-byte account ACI; authenticates the caller and identifies the credential subject
+  uint32 device_id = 2;                 // caller device
+  bytes drain_token = 3;                // 32-byte drain token proving relay tenancy
   uint64 redemption_time_epoch_seconds = 4;  // UTC-midnight-aligned redemption time
-  bytes identity_key = 5;               // 32-byte Ed25519 public key of the owner identity
-  bytes pop_signature = 6;              // 64-byte Ed25519 proof-of-possession signature
 }
 
 message IssueAuthCredentialResponse {
   bytes server_public_params = 1;       // relay ServerPublicParams — needed to receive/present
   bytes auth_credential_response = 2;   // serialized AuthCredentialWithPniResponse
+}
+
+message GetDeliveryCertificateRequest {
+  bytes owner_identity_id = 1;
+  uint32 device_id = 2;
+  bytes drain_token = 3;
+}
+
+message GetDeliveryCertificateResponse {
+  bytes sender_certificate = 1;         // native libsignal SenderCertificate serialization
+}
+
+message GetUploadFormRequest {
+  bytes owner_identity_id = 1;
+  uint32 device_id = 2;
+  bytes drain_token = 3;
+  int64 max_bytes = 4;
+}
+
+message GetUploadFormResponse {
+  bytes upload_token = 1;               // 32-byte single-use upload bearer token
+}
+
+message GetTransferRelayCredentialRequest {
+  bytes owner_identity_id = 1;
+  uint32 device_id = 2;
+  bytes drain_token = 3;
+}
+
+message GetTransferRelayCredentialResponse {
+  bytes relay_transfer_credential = 1;  // 32-byte reusable TTL bearer token
+  google.protobuf.Timestamp expires_at_utc = 2;
+}
+
+message GetDeviceProvisioningCodeRequest {
+  bytes owner_identity_id = 1;
+  uint32 device_id = 2;
+  bytes drain_token = 3;
+}
+
+message GetDeviceProvisioningCodeResponse {
+  string provisioning_code = 1;         // short-lived single-use opaque provisioning code
+}
+
+message LinkDeviceRequest {
+  bytes owner_identity_id = 1;
+  string provisioning_code = 2;
+  uint32 new_device_id = 3;
+  uint32 new_registration_id = 4;
+  bytes new_drain_token = 5;            // 32-byte drain token for the new device
+}
+
+message LinkDeviceResponse {
+  bool success = 1;
+}
+
+message UnlinkDeviceRequest {
+  bytes owner_identity_id = 1;
+  uint32 device_id = 2;                 // authenticated caller device
+  bytes drain_token = 3;
+  uint32 target_device_id = 4;
+}
+
+message UnlinkDeviceResponse {
+  bool success = 1;
+}
+
+message ListDevicesRequest {
+  bytes owner_identity_id = 1;
+  uint32 device_id = 2;
+  bytes drain_token = 3;
+}
+
+message LinkedDeviceProto {
+  uint32 device_id = 1;
+  uint32 registration_id = 2;
+}
+
+message ListDevicesResponse {
+  repeated LinkedDeviceProto devices = 1;
+}
+
+message DeleteAccountRequest {
+  bytes owner_identity_id = 1;
+  uint32 device_id = 2;                 // authenticated primary device
+  bytes drain_token = 3;
+  uint64 timestamp_unix_seconds = 4;
+  bytes pop_signature = 5;              // 64-byte account-IK proof over the canonical DeleteAccount payload
+}
+
+message DeleteAccountResponse {
+  bool success = 1;
 }
 
 service AuthenticatedRelayService {
@@ -171,4 +267,12 @@ service AuthenticatedRelayService {
   rpc FetchPreKeyBundle (FetchPreKeyBundleRequestProto) returns (PreKeyBundleProto);
   rpc SendInitialHandshake (SendInitialHandshakeRequestProto) returns (EnqueueMailboxResponseProto);
   rpc IssueAuthCredential (IssueAuthCredentialRequest) returns (IssueAuthCredentialResponse);
+  rpc GetDeliveryCertificate (GetDeliveryCertificateRequest) returns (GetDeliveryCertificateResponse);
+  rpc GetUploadForm (GetUploadFormRequest) returns (GetUploadFormResponse);
+  rpc GetTransferRelayCredential (GetTransferRelayCredentialRequest) returns (GetTransferRelayCredentialResponse);
+  rpc GetDeviceProvisioningCode (GetDeviceProvisioningCodeRequest) returns (GetDeviceProvisioningCodeResponse);
+  rpc LinkDevice (LinkDeviceRequest) returns (LinkDeviceResponse);
+  rpc UnlinkDevice (UnlinkDeviceRequest) returns (UnlinkDeviceResponse);
+  rpc ListDevices (ListDevicesRequest) returns (ListDevicesResponse);
+  rpc DeleteAccount (DeleteAccountRequest) returns (DeleteAccountResponse);
 }

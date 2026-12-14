@@ -32,3 +32,11 @@ message HandshakeInvitationPackageProto {
   uint32 pq_prekey_id = 6;          // PQ pre-key id the initiator encapsulated against (PQOPK or last-resort PQSPK)
   bytes pq_kem_ciphertext = 7;      // 1569-byte ML-KEM-1024 ciphertext
 }
+
+message DecryptionErrorReceiptProto {
+  bytes original_sender_id = 1;
+  uint32 original_sender_device_id = 2;
+  uint64 original_timestamp_unix_ms = 3;
+  uint32 content_hint = 4;
+  bytes channel_id = 5;
+}

@@ -30,6 +30,7 @@ message GroupRosterEntry {
 message GroupRosterDocument {
   string title = 1;
   repeated GroupRosterEntry entries = 2;
+  optional uint32 disappearing_message_timer_seconds = 3;
 }
 
 message GroupChangeActions {
