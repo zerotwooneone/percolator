@@ -31,7 +31,7 @@ public static class FileTransferControlFraming
                 channelId,
                 localIdentityId,
                 RecipientIdentityId: null,
-                DeviceId.Primary,
+                RecipientDeviceId: default,
                 AppId.FileTransferControl,
                 framedPayload,
                 DeliveryRoute.RelayedGroup)
@@ -39,7 +39,7 @@ public static class FileTransferControlFraming
                 channelId,
                 localIdentityId,
                 directRecipientId ?? throw new ArgumentNullException(nameof(directRecipientId)),
-                DeviceId.Primary,
+                RecipientDeviceId: default,
                 AppId.FileTransferControl,
                 framedPayload,
                 DeliveryRoute.RelayedOneToOne);

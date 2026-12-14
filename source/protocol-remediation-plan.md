@@ -481,6 +481,10 @@ flowchart TD
      - `dotnet test source/Percolator.Apps.Chat.Tests/Percolator.Apps.Chat.Tests.csproj --no-restore`
      - `dotnet test source/Percolator.Apps.FileTransfer.Tests/Percolator.Apps.FileTransfer.Tests.csproj --no-restore`
 - **Pass Rule**: If checks 1–4 all pass, record the verification counts in `PROTO-APPS-02A` and stop (no refactoring or extra tests). If any check fails, fix only the failing item inside `Percolator.Apps.Chat*` / `Percolator.Apps.FileTransfer*` and re-run checks 1–4.
+- **Implementation Outcome (DONE)**:
+  - Removed hardcoded `DeviceId.Primary` fallback from FileTransfer control egress; recipient device fan-out now resolves downstream instead of assuming device 1.
+  - Audit greps clean: zero `DeviceId.Primary` matches and zero retired protocol/DTO symbol matches in `Apps.Chat` / `Apps.FileTransfer`; physical file-hygiene scan returned zero files.
+  - Verification: `Percolator.Domain.Tests` passed 304/304; `Percolator.Application.Tests` passed 222/222; `Percolator.Apps.Chat.Tests` passed 166/166; `Percolator.Apps.FileTransfer.Tests` passed 82/82.
 
 ---
 
