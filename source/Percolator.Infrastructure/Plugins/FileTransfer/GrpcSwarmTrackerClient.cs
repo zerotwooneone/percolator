@@ -25,13 +25,16 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
 {
     private readonly IPeerGrpcChannelFactory _channelFactory;
     private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
+    private readonly IRelayTransferCredentialClient? _transferCredentialClient;
 
     public GrpcSwarmTrackerClient(
         IPeerGrpcChannelFactory channelFactory,
-        IDbContextFactory<PercolatorDbContext> dbContextFactory)
+        IDbContextFactory<PercolatorDbContext> dbContextFactory,
+        IRelayTransferCredentialClient? transferCredentialClient = null)
     {
         _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
         _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
+        _transferCredentialClient = transferCredentialClient;
     }
 
     public async ValueTask<SwarmAnnounceResult> AnnounceAsync(
@@ -51,6 +54,24 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
             return new SwarmAnnounceResult([], null, false);
         }
 
+        if (credential == null && _transferCredentialClient != null)
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+            var binding = await db.RelayMailboxBindings.AsNoTracking().FirstOrDefaultAsync(ct).ConfigureAwait(false);
+            if (binding != null)
+            {
+                var credEndpoint = relayEndpoint ?? RelayEndpoint.FromUri(exchangeUri);
+                var credResult = await _transferCredentialClient.GetTransferCredentialAsync(
+                    credEndpoint,
+                    new Percolator.Domain.Identities.PublicIdentityId(binding.OwnerIdentityId),
+                    ct).ConfigureAwait(false);
+                if (credResult.IsSuccess)
+                {
+                    credential = credResult.Value;
+                }
+            }
+        }
+
         var channel = _channelFactory.GetOrCreateChannel(exchangeUri, ChannelPoolKind.Unauthenticated);
         var client = new SwarmTrackerService.SwarmTrackerServiceClient(channel);
 
@@ -59,7 +80,7 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
             SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
             EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span),
             PeerRole = role == SwarmPeerRole.Seeder ? 1u : 2u,
-            RelayTransferCredential = credential != null ? ByteString.CopyFromUtf8(credential.Token) : ByteString.Empty
+            RelayTransferCredential = credential != null ? ByteString.CopyFrom(Convert.FromBase64String(credential.Token)) : ByteString.Empty
         };
 
         var response = await client.AnnounceAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);

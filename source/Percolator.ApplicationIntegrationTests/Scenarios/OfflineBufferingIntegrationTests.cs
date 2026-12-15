@@ -53,15 +53,13 @@ public sealed class OfflineBufferingIntegrationTests
         await alice.SendChatAsync(aliceChannelId, "Msg 3").ConfigureAwait(false);
 
         // 6. Verify R1's SQLite mailbox queue depth == 3
-        var bobRoutingToken = await bob.GetRoutingTokenAsync(relay).ConfigureAwait(false);
-
         using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
         using (var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50)))
         {
             int depth = 0;
             while (!cts.IsCancellationRequested)
             {
-                depth = await relay.GetQueueDepthAsync(bobRoutingToken).ConfigureAwait(false);
+                depth = await relay.GetQueueDepthAsync(bob.IdentityId).ConfigureAwait(false);
                 if (depth == 3) break;
                 try
                 {
@@ -89,7 +87,7 @@ public sealed class OfflineBufferingIntegrationTests
             int depth = -1;
             while (!ctsZero.IsCancellationRequested)
             {
-                depth = await relay.GetQueueDepthAsync(bobRoutingToken).ConfigureAwait(false);
+                depth = await relay.GetQueueDepthAsync(bob.IdentityId).ConfigureAwait(false);
                 if (depth == 0) break;
                 try
                 {

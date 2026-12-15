@@ -290,7 +290,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IRelayAnonymousPreKeyClient, GrpcRelayAnonymousPreKeyClient>();
         services.AddSingleton<IUnauthenticatedRelayClient, GrpcUnauthenticatedRelayClient>();
         services.AddSingleton<IRelayAccountManagementClient, GrpcRelayAccountManagementClient>();
-        services.AddSingleton<IDecryptionErrorReceiptSender, GrpcDecryptionErrorReceiptSender>();
+        services.AddScoped<IDecryptionErrorReceiptSender, GrpcDecryptionErrorReceiptSender>();
         services.AddScoped<Percolator.Apps.FileTransfer.Ports.IRelayTransferCredentialClient, GrpcRelayTransferCredentialClient>();
         services.AddSingleton<IngressFilterOptions>();
         services.AddScoped<IIngressFilterService, IngressFilterService>();

@@ -47,7 +47,8 @@ public sealed class SqliteChannelRepository : IChannelRepository
             entity.LastActivityUtc,
             payloads,
             (DirectChannelStatus)entity.Status,
-            !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null);
+            !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null,
+            entity.DisappearingMessageTimerSeconds);
     }
 
     public async Task<DirectChannel?> GetDirectByPeerAsync(Domain.Identities.PublicIdentityId ownerId, Domain.Identities.PublicIdentityId remotePeerId, CancellationToken cancellationToken = default)
@@ -79,7 +80,8 @@ public sealed class SqliteChannelRepository : IChannelRepository
             entity.LastActivityUtc,
             payloads,
             (DirectChannelStatus)entity.Status,
-            !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null);
+            !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null,
+            entity.DisappearingMessageTimerSeconds);
     }
 
     public async Task<GroupChannel?> GetGroupByIdAsync(ChannelId id, CancellationToken cancellationToken = default)
@@ -113,7 +115,8 @@ public sealed class SqliteChannelRepository : IChannelRepository
             entity.LastActivityUtc,
             members,
             payloads,
-            !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null);
+            !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null,
+            entity.DisappearingMessageTimerSeconds);
     }
 
     public async Task<IReadOnlyList<GroupChannel>> GetAllGroupsForOwnerAsync(Domain.Identities.PublicIdentityId ownerId, CancellationToken cancellationToken = default)
@@ -153,7 +156,8 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 entity.LastActivityUtc,
                 members,
                 payloads: null,
-                relayEndpoint: !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null));
+                relayEndpoint: !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null,
+                disappearingMessageTimerSeconds: entity.DisappearingMessageTimerSeconds));
         }
 
         return result;
@@ -184,7 +188,8 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 CreatedAtUtc = channel.CreatedAtUtc,
                 LastActivityUtc = channel.LastActivityUtc,
                 Status = (int)channel.Status,
-                RelayEndpoint = channel.RelayEndpoint?.ToString()
+                RelayEndpoint = channel.RelayEndpoint?.ToString(),
+                DisappearingMessageTimerSeconds = channel.DisappearingMessageTimerSeconds
             };
             await db.ChatChannels.AddAsync(entity, cancellationToken);
         }
@@ -193,6 +198,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             existing.LastActivityUtc = channel.LastActivityUtc;
             existing.Status = (int)channel.Status;
             existing.RelayEndpoint = channel.RelayEndpoint?.ToString();
+            existing.DisappearingMessageTimerSeconds = channel.DisappearingMessageTimerSeconds;
         }
 
         await SyncPayloadsAsync(db, channelIdGuid, channel.Payloads, cancellationToken);
@@ -222,7 +228,8 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 CreatedAtUtc = channel.CreatedAtUtc,
                 LastActivityUtc = channel.LastActivityUtc,
                 Status = 0,
-                RelayEndpoint = channel.RelayEndpoint?.ToString()
+                RelayEndpoint = channel.RelayEndpoint?.ToString(),
+                DisappearingMessageTimerSeconds = channel.DisappearingMessageTimerSeconds
             };
             await db.ChatChannels.AddAsync(entity, cancellationToken);
         }
@@ -232,6 +239,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             existing.CurrentEpoch = channel.CurrentEpoch.Value;
             existing.LastActivityUtc = channel.LastActivityUtc;
             existing.RelayEndpoint = channel.RelayEndpoint?.ToString();
+            existing.DisappearingMessageTimerSeconds = channel.DisappearingMessageTimerSeconds;
         }
 
         // Sync members

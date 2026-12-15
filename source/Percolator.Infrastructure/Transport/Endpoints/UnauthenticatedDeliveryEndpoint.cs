@@ -66,7 +66,7 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         _relayIdentityId = relayIdentityId ?? PublicIdentityId.New();
     }
 
-    public override Task<EnqueueMailboxResponseProto> EnqueueMailbox(EnqueueMailboxRequestProto request, ServerCallContext context)
+    public override async Task<EnqueueMailboxResponseProto> EnqueueMailbox(EnqueueMailboxRequestProto request, ServerCallContext context)
     {
         var policy = _policyProvider.GetPolicy();
         if (request.DeliveryToken.IsEmpty)
@@ -146,15 +146,27 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                 mismatchProto.StaleDevices.Add(d.Value);
             }
 
-            return Task.FromResult(new EnqueueMailboxResponseProto
+            return new EnqueueMailboxResponseProto
             {
                 Success = false,
                 ErrorMessage = "MISMATCHED_DEVICES",
                 MismatchedDevices = mismatchProto
-            });
+            };
         }
 
-        return Task.FromResult(new EnqueueMailboxResponseProto { Success = true });
+        // Persist and push to live ConnectMailboxStream subscribers via _capabilityStore.
+        foreach (var (deviceId, (_, envelope)) in deviceEnvelopes)
+        {
+            var deviceAccount = new RelayDeviceAccountId(targetIdentityId, deviceId);
+            var record = new RelayQueuedEnvelopeRecord(
+                MailboxQueueId.Parse(envelope.Id.Value.ToString("N")),
+                envelope.Ciphertext.ToArray(),
+                now);
+            await _capabilityStore.EnqueueEnvelopeAsync(deviceAccount, record, context.CancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return new EnqueueMailboxResponseProto { Success = true };
     }
 
     public override async Task<SendMultiRecipientMessageResponseProto> SendMultiRecipientMessage(

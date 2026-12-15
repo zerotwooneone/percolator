@@ -66,11 +66,13 @@ public sealed class FileTransferTrackerAndPipeIntegrationTests
         var bobEphemeral = EphemeralSwarmPeerId.Generate();
 
         // 1. Alice announces as Seeder over unauthenticated gRPC channel
+        var cred = relay.IssueTransferCredential();
         SwarmAnnounceResult aliceFirst = await aliceTracker.AnnounceAsync(
             swarmId,
             aliceEphemeral,
             SwarmPeerRole.Seeder,
-            relay.Endpoint);
+            relay.Endpoint,
+            cred);
 
         aliceFirst.ActivePeers.Should().BeEmpty();
         aliceFirst.SupportsTransferPipe.Should().BeFalse("TransferPipe remains opt-in OFF by default");
@@ -101,7 +103,8 @@ public sealed class FileTransferTrackerAndPipeIntegrationTests
             swarmId,
             bobEphemeral,
             SwarmPeerRole.Leecher,
-            relay.Endpoint);
+            relay.Endpoint,
+            cred);
 
         bobResult.ActivePeers.Should().ContainSingle(p => p == aliceEphemeral);
         relay.SwarmTrackerRegistry.GetActivePeerCount(swarmId.Span).Should().Be(2);
@@ -112,7 +115,8 @@ public sealed class FileTransferTrackerAndPipeIntegrationTests
             swarmId,
             aliceEphemeral,
             SwarmPeerRole.Seeder,
-            relay.Endpoint);
+            relay.Endpoint,
+            cred);
 
         aliceSecond.ActivePeers.Should().BeEmpty();
 
@@ -184,8 +188,9 @@ public sealed class FileTransferTrackerAndPipeIntegrationTests
         var aliceReceiveTask = ReadAllBytesAsync(aliceCall.ResponseStream);
         var bobReceiveTask = ReadAllBytesAsync(bobCall.ResponseStream);
 
-        var aliceSendTask = SendChunksAsync(aliceCall.RequestStream, tokenBytes, alicePayload, chunkSize: 32 * 1024);
-        var bobSendTask = SendChunksAsync(bobCall.RequestStream, tokenBytes, bobPayload, chunkSize: 32 * 1024);
+        var credBytes = ByteString.CopyFrom(Convert.FromBase64String(relay.IssueTransferCredential().Token));
+        var aliceSendTask = SendChunksAsync(aliceCall.RequestStream, tokenBytes, credBytes, alicePayload, chunkSize: 32 * 1024);
+        var bobSendTask = SendChunksAsync(bobCall.RequestStream, tokenBytes, credBytes, bobPayload, chunkSize: 32 * 1024);
 
         await Task.WhenAll(aliceSendTask, bobSendTask);
         byte[] receivedByAlice = await aliceReceiveTask;
@@ -216,6 +221,7 @@ public sealed class FileTransferTrackerAndPipeIntegrationTests
             .GetOrCreateChannel(relay.Endpoint.ToUri(), ChannelPoolKind.Unauthenticated);
         var pipeClient = new TransferPipeService.TransferPipeServiceClient(channel);
 
+        var credBytes = ByteString.CopyFrom(Convert.FromBase64String(relay.IssueTransferCredential().Token));
         // 1. MaxConcurrentPipes = 1: open pipe 1 and hold it open while pipe 2 tries to open
         var token1 = ByteString.CopyFrom(PipeRendezvousToken.Generate().Span);
         var token2 = ByteString.CopyFrom(PipeRendezvousToken.Generate().Span);
@@ -223,8 +229,8 @@ public sealed class FileTransferTrackerAndPipeIntegrationTests
         using (var call1A = pipeClient.OpenPipe())
         using (var call1B = pipeClient.OpenPipe())
         {
-            await call1A.RequestStream.WriteAsync(new PipeChunkProto { RendezvousToken = token1 });
-            await call1B.RequestStream.WriteAsync(new PipeChunkProto { RendezvousToken = token1 });
+            await call1A.RequestStream.WriteAsync(new PipeChunkProto { RendezvousToken = token1, RelayTransferCredential = credBytes });
+            await call1B.RequestStream.WriteAsync(new PipeChunkProto { RendezvousToken = token1, RelayTransferCredential = credBytes });
 
             // Wait briefly until both joined pipe 1
             await Task.Delay(100);
@@ -232,7 +238,7 @@ public sealed class FileTransferTrackerAndPipeIntegrationTests
 
             using (var call2 = pipeClient.OpenPipe())
             {
-                await call2.RequestStream.WriteAsync(new PipeChunkProto { RendezvousToken = token2 });
+                await call2.RequestStream.WriteAsync(new PipeChunkProto { RendezvousToken = token2, RelayTransferCredential = credBytes });
                 var actQuota = async () => await call2.ResponseStream.MoveNext(CancellationToken.None);
                 var exQuota = await actQuota.Should().ThrowAsync<RpcException>();
                 exQuota.Which.StatusCode.Should().Be(StatusCode.ResourceExhausted);
@@ -266,7 +272,8 @@ public sealed class FileTransferTrackerAndPipeIntegrationTests
         {
             await loneCall.RequestStream.WriteAsync(new PipeChunkProto
             {
-                RendezvousToken = ByteString.CopyFrom(PipeRendezvousToken.Generate().Span)
+                RendezvousToken = ByteString.CopyFrom(PipeRendezvousToken.Generate().Span),
+                RelayTransferCredential = credBytes
             });
 
             var actTimeout = async () => await loneCall.ResponseStream.MoveNext(CancellationToken.None);
@@ -281,6 +288,7 @@ public sealed class FileTransferTrackerAndPipeIntegrationTests
     private static async Task SendChunksAsync(
         IClientStreamWriter<PipeChunkProto> writer,
         ByteString token,
+        ByteString credential,
         byte[] data,
         int chunkSize)
     {
@@ -291,6 +299,7 @@ public sealed class FileTransferTrackerAndPipeIntegrationTests
             await writer.WriteAsync(new PipeChunkProto
             {
                 RendezvousToken = token,
+                RelayTransferCredential = offset == 0 ? credential : ByteString.Empty,
                 Payload = ByteString.CopyFrom(data, offset, count)
             }).ConfigureAwait(false);
             offset += count;

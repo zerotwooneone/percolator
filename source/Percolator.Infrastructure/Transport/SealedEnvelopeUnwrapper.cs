@@ -76,7 +76,9 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
                 var senderDeviceId = new DeviceId(decrypted.SenderDeviceId);
                 var channelId = decrypted.GroupId is { Length: 16 }
                     ? ChannelId.FromBytes(decrypted.GroupId)
-                    : default(ChannelId);
+                    : ChannelId.DeterministicForDirect(recipientId, senderId, relayEndpoint);
+
+                var senderCertIdentityKey = IdentityKey.FromSpan(decrypted.SenderIdentityKey32);
 
                 switch (decrypted.MessageType)
                 {
@@ -85,7 +87,12 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
                         var unpackResult = _wirePacker.UnpackDirectRatchetMessage(
                             channelId, recipientId, senderId, senderDeviceId, decrypted.InnerCiphertext, envelope.EnqueuedAtUtc);
                         return unpackResult.IsSuccess
-                            ? DomainResult<InboundEnvelope>.Success(unpackResult.Value!)
+                            ? DomainResult<InboundEnvelope>.Success(unpackResult.Value! with
+                            {
+                                SenderCertificateIdentityKey = senderCertIdentityKey,
+                                ContentHint = (byte)decrypted.ContentHint,
+                                MessageType = decrypted.MessageType
+                            })
                             : DomainResult<InboundEnvelope>.Failure(unpackResult.Error!);
                     }
                     case SignalCrypto.CiphertextTypeSenderKey:
@@ -93,7 +100,12 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
                         var unpackResult = _wirePacker.UnpackGroupMessage(
                             channelId, recipientId, senderId, senderDeviceId, decrypted.InnerCiphertext, envelope.EnqueuedAtUtc);
                         return unpackResult.IsSuccess
-                            ? DomainResult<InboundEnvelope>.Success(unpackResult.Value!)
+                            ? DomainResult<InboundEnvelope>.Success(unpackResult.Value! with
+                            {
+                                SenderCertificateIdentityKey = senderCertIdentityKey,
+                                ContentHint = (byte)decrypted.ContentHint,
+                                MessageType = decrypted.MessageType
+                            })
                             : DomainResult<InboundEnvelope>.Failure(unpackResult.Error!);
                     }
                     case SignalCrypto.CiphertextTypePreKey:
@@ -101,7 +113,12 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
                         var unpackResult = _wirePacker.UnpackHandshakeMessage(
                             recipientId, senderId, senderDeviceId, decrypted.InnerCiphertext, envelope.EnqueuedAtUtc);
                         return unpackResult.IsSuccess
-                            ? DomainResult<InboundEnvelope>.Success(unpackResult.Value!)
+                            ? DomainResult<InboundEnvelope>.Success(unpackResult.Value! with
+                            {
+                                SenderCertificateIdentityKey = senderCertIdentityKey,
+                                ContentHint = (byte)decrypted.ContentHint,
+                                MessageType = decrypted.MessageType
+                            })
                             : DomainResult<InboundEnvelope>.Failure(unpackResult.Error!);
                     }
                     case SignalCrypto.CiphertextTypePlaintext:
@@ -123,7 +140,12 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
                             senderId,
                             senderDeviceId,
                             receipt,
-                            envelope.EnqueuedAtUtc));
+                            envelope.EnqueuedAtUtc)
+                        {
+                            SenderCertificateIdentityKey = senderCertIdentityKey,
+                            ContentHint = (byte)decrypted.ContentHint,
+                            MessageType = decrypted.MessageType
+                        });
                     }
                     default:
                         return DomainResult<InboundEnvelope>.Failure(new DomainError(

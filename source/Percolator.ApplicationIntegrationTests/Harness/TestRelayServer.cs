@@ -21,6 +21,7 @@ using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Common;
+using Percolator.Infrastructure.DependencyInjection;
 using Percolator.Infrastructure.Events;
 using Percolator.Infrastructure.Security;
 using Percolator.Infrastructure.Persistence;
@@ -40,6 +41,7 @@ public sealed class TestRelayServer : IAsyncDisposable
     private readonly string _blobStorageDir;
 
     public PublicIdentityId RelayIdentityId { get; }
+    public IdentityKey RelaySigningPublicKey { get; }
     public RelayEndpoint Endpoint { get; private set; } = null!;
     public RelayHostingPolicy Policy
     {
@@ -54,7 +56,8 @@ public sealed class TestRelayServer : IAsyncDisposable
         KestrelPeerTransportServer server,
         RelayHostingPolicyHolder policyHolder,
         string blobStorageDir,
-        PublicIdentityId relayIdentityId)
+        PublicIdentityId relayIdentityId,
+        IdentityKey relaySigningPublicKey)
     {
         _keeperConnection = keeperConnection;
         _serviceProvider = serviceProvider;
@@ -62,6 +65,7 @@ public sealed class TestRelayServer : IAsyncDisposable
         _policyHolder = policyHolder;
         _blobStorageDir = blobStorageDir;
         RelayIdentityId = relayIdentityId;
+        RelaySigningPublicKey = relaySigningPublicKey;
     }
 
     public static async Task<TestRelayServer> StartAsync(
@@ -110,12 +114,13 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddSingleton<IAuthenticatedMemberRateLimiter, InMemoryAuthenticatedMemberRateLimiter>();
         services.AddSingleton(new CryptographyOptions());
         services.AddSingleton<ICryptoEngine, SignalCryptoEngine>();
-        services.AddSingleton<ZkgroupCryptographyService>();
-        services.AddSingleton<IZkProofEngine>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
-        services.AddSingleton<IZkGroupVerifier>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
         services.AddSingleton<IRelayServerSecretParamsProvider, RelayServerSecretParamsProvider>();
         services.AddSingleton<RelayAciIdentityKeyPinStore>();
-        services.AddSingleton<ILocalIdentityKeyStore>(new InMemoryRelayIdentityKeyStore(relayIdentityId));
+        var relayCrypto = new SignalCryptoEngine(new CryptographyOptions());
+        var relayKeyStore = new InMemoryRelayIdentityKeyStore(relayIdentityId, relayCrypto);
+        services.AddSingleton<ILocalIdentityKeyStore>(relayKeyStore);
+        services.AddSingleton(typeof(PublicIdentityId), relayIdentityId);
+        services.AddSingleton(typeof(PublicIdentityId?), (PublicIdentityId?)relayIdentityId);
 
         services.AddSingleton<InMemoryEventBus>();
         services.AddSingleton<IEventBus>(sp => sp.GetRequiredService<InMemoryEventBus>());
@@ -125,35 +130,11 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddScoped<IExchangeRegistrationModerationService, ExchangeRegistrationModerationService>();
         services.AddSingleton<ILocalChunkStore>(new LocalFileChunkStore(blobDir));
 
-        services.AddScoped<UnauthenticatedDeliveryEndpoint>();
-        services.AddSingleton<InMemorySwarmTrackerRegistry>();
-        services.AddSingleton<InMemoryTransferPipeBroker>();
+        services.AddPercolatorRelayServer(relayIdentityId);
+
         services.AddSingleton(new UdpStunResponderOptions { BindAddress = IPAddress.Loopback, Port = 0 });
         services.AddSingleton<UdpStunResponderService>();
         services.AddSingleton<IUdpStunEndpointProvider>(sp => sp.GetRequiredService<UdpStunResponderService>());
-        services.AddScoped<ExchangeSwarmTrackerEndpoint>();
-        services.AddScoped<ExchangeTransferPipeEndpoint>();
-        services.AddScoped(sp => new AuthenticatedRelayEndpoint(
-            sp.GetRequiredService<IRelayMailboxCapabilityStore>(),
-            sp.GetRequiredService<IRelayPreKeyRepository>(),
-            sp.GetRequiredService<ICryptoEngine>(),
-            sp.GetRequiredService<IRelayHostingPolicyProvider>(),
-            sp.GetRequiredService<ILocalRelayAssociationRepository>(),
-            sp.GetRequiredService<IPendingMailboxRegistrationRepository>(),
-            sp.GetRequiredService<IAuthenticatedMemberRateLimiter>(),
-            relayIdentityId,
-            sp.GetRequiredService<IRelayServerSecretParamsProvider>(),
-            sp.GetRequiredService<RelayAciIdentityKeyPinStore>(),
-            sp.GetRequiredService<ZkgroupCryptographyService>()));
-        services.AddScoped(sp => new AnonymousGroupRelayEndpoint(
-            sp.GetRequiredService<IRelayLedgerRepository>(),
-            sp.GetRequiredService<IZkGroupVerifier>(),
-            sp.GetRequiredService<IRelayMailboxCapabilityStore>(),
-            sp.GetRequiredService<ILocalIdentityKeyStore>(),
-            sp.GetRequiredService<ICryptoEngine>(),
-            sp.GetRequiredService<IDateTimeProvider>(),
-            sp.GetRequiredService<IRelayServerSecretParamsProvider>(),
-            relayIdentityId));
 
         var serviceProvider = services.BuildServiceProvider();
         await serviceProvider.GetRequiredService<IRelayServerSecretParamsProvider>()
@@ -168,7 +149,7 @@ public sealed class TestRelayServer : IAsyncDisposable
         await server.StartAsync(IPAddress.Loopback, new PortNumber(0)).ConfigureAwait(false);
         var boundPort = server.BoundPort!.Value.Value;
 
-        return new TestRelayServer(keeperConnection, serviceProvider, server, policyHolder, blobDir, relayIdentityId)
+        return new TestRelayServer(keeperConnection, serviceProvider, server, policyHolder, blobDir, relayIdentityId, relayKeyStore.PublicKey)
         {
             Endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", boundPort)
         };
@@ -179,6 +160,17 @@ public sealed class TestRelayServer : IAsyncDisposable
     public InMemoryTransferPipeBroker TransferPipeBroker => _serviceProvider.GetRequiredService<InMemoryTransferPipeBroker>();
     public string BlobStorageDirectory => _blobStorageDir;
 
+    public RelayTransferCredential IssueTransferCredential()
+    {
+        var store = _serviceProvider.GetRequiredService<Percolator.Infrastructure.Transport.Relay.RelayEphemeralTokenStore>();
+        var issued = store.IssueTransferCredential();
+        if (issued.IsFailure)
+        {
+            throw new InvalidOperationException($"IssueTransferCredential failed: {issued.Error!.Description}");
+        }
+        return new RelayTransferCredential(Convert.ToBase64String(issued.Value.Token), issued.Value.ExpiresAtUtc);
+    }
+
     public async Task StopAsync() => await _server.StopAsync().ConfigureAwait(false);
 
     public async Task RestartAsync()
@@ -186,34 +178,33 @@ public sealed class TestRelayServer : IAsyncDisposable
         await _server.StartAsync(IPAddress.Loopback, new PortNumber(Endpoint.Port!.Value)).ConfigureAwait(false);
     }
 
-    public async Task<int> GetQueueDepthAsync(BlindedRoutingToken token)
+    public async Task<int> GetQueueDepthAsync(PublicIdentityId ownerId, DeviceId? deviceId = null)
     {
-        var factory = _serviceProvider.GetRequiredService<IDbContextFactory<PercolatorDbContext>>();
-        await using var db = await factory.CreateDbContextAsync().ConfigureAwait(false);
-        var bytes = token.ToByteArray();
-        return await db.RelayQueuedEnvelopes.CountAsync(e => e.RoutingToken == bytes).ConfigureAwait(false);
+        var store = _serviceProvider.GetRequiredService<IRelayMailboxCapabilityStore>();
+        var account = new RelayDeviceAccountId(ownerId, deviceId ?? DeviceId.Primary);
+        var envelopes = await store.GetEnvelopesAsync(account).ConfigureAwait(false);
+        return envelopes.Count;
     }
 
-    public async Task<int> GetAvailableOneTimePreKeyCountAsync(BlindedRoutingToken token)
+    public async Task<int> GetAvailableOneTimePreKeyCountAsync(PublicIdentityId ownerId)
     {
         var factory = _serviceProvider.GetRequiredService<IDbContextFactory<PercolatorDbContext>>();
         await using var db = await factory.CreateDbContextAsync().ConfigureAwait(false);
-        var bytes = token.ToByteArray();
+        var bytes = ownerId.ToByteArray();
         return await db.RelayOneTimePreKeys.CountAsync(k => k.OwnerRoutingToken == bytes).ConfigureAwait(false);
     }
 
-    public async Task<IReadOnlyList<RelayOneTimePreKeyEntity>> GetStoredOneTimePreKeysAsync(BlindedRoutingToken token)
+    public async Task<IReadOnlyList<RelayOneTimePreKeyEntity>> GetStoredOneTimePreKeysAsync(PublicIdentityId ownerId)
     {
         var factory = _serviceProvider.GetRequiredService<IDbContextFactory<PercolatorDbContext>>();
         await using var db = await factory.CreateDbContextAsync().ConfigureAwait(false);
-        var bytes = token.ToByteArray();
+        var bytes = ownerId.ToByteArray();
         return await db.RelayOneTimePreKeys.Where(k => k.OwnerRoutingToken == bytes).ToListAsync().ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Minimal in-memory identity key store for the test relay. The endpoint only reads the
-    /// relay identity private key to sign group changes; the keypair bytes are arbitrary but
-    /// stable for the lifetime of the server.
+    /// Minimal in-memory identity key store for the test relay using a real Ed25519/X25519 keypair
+    /// so native sealed-sender server/sender certificates verify cleanly against <see cref="PublicKey"/>.
     /// </summary>
     private sealed class InMemoryRelayIdentityKeyStore : ILocalIdentityKeyStore
     {
@@ -222,19 +213,15 @@ public sealed class TestRelayServer : IAsyncDisposable
         private readonly IdentityKey _publicKey;
         private readonly ProfileKey _profileKey;
 
-        public InMemoryRelayIdentityKeyStore(PublicIdentityId identityId)
+        public IdentityKey PublicKey => _publicKey;
+
+        public InMemoryRelayIdentityKeyStore(PublicIdentityId identityId, ICryptoEngine cryptoEngine)
         {
             _identityId = identityId;
-            var privBytes = new byte[32];
-            privBytes[0] = 0x52; // 'R' — stable, arbitrary test key material
-            _privateKey = EphemeralPrivateKey.FromSpan(privBytes);
-            var pubBytes = new byte[32];
-            pubBytes[0] = 0x52;
-            pubBytes[31] = 0x01;
-            _publicKey = IdentityKey.FromSpan(pubBytes);
-            var profileBytes = new byte[32];
-            profileBytes[0] = 0x50;
-            _profileKey = ProfileKey.FromSpan(profileBytes);
+            var (priv, pub) = cryptoEngine.GenerateEphemeralKeyPair();
+            _privateKey = priv;
+            _publicKey = IdentityKey.FromSpan(pub.Span);
+            _profileKey = ProfileKey.Generate();
         }
 
         public Task<EphemeralPrivateKey?> GetIdentityPrivateKeyAsync(PublicIdentityId identityId, CancellationToken ct = default)

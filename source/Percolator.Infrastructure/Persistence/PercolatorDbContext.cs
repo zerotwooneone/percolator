@@ -51,6 +51,7 @@ public class PercolatorDbContext : DbContext
     public DbSet<PeerProfileEntity> PeerProfiles => Set<PeerProfileEntity>();
     public DbSet<PeerProfileSnapshotEntity> PeerProfileSnapshots => Set<PeerProfileSnapshotEntity>();
     public DbSet<PeerMailboxRoutingEntity> PeerMailboxRouting => Set<PeerMailboxRoutingEntity>();
+    public DbSet<PeerDeviceRegistrationEntity> PeerDeviceRegistrations => Set<PeerDeviceRegistrationEntity>();
     // Chunk 4.1 Chat Messaging Entities
     public DbSet<ChatMessageEntity> ChatMessages => Set<ChatMessageEntity>();
     public DbSet<ChatReactionEntity> ChatReactions => Set<ChatReactionEntity>();
@@ -87,6 +88,12 @@ public class PercolatorDbContext : DbContext
             c => c.Aggregate(0, (a, v) => HashCode.Combine(a, v.GetHashCode())),
             c => c == null ? Array.Empty<byte>() : c.ToArray());
         // 1. Identity Profiles
+        modelBuilder.Entity<PeerDeviceRegistrationEntity>(entity =>
+        {
+            entity.ToTable("PeerDeviceRegistrations");
+            entity.HasKey(e => new { e.PeerIdentityId, e.DeviceId });
+        });
+
         modelBuilder.Entity<IdentityProfileEntity>(entity =>
         {
             entity.ToTable("identity_profiles");

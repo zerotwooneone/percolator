@@ -47,6 +47,7 @@ internal sealed class GrpcBidirectionalPipeStream : Stream
     public static async ValueTask<GrpcBidirectionalPipeStream> OpenAndJoinAsync(
         TransferPipeService.TransferPipeServiceClient client,
         PipeRendezvousToken rendezvousToken,
+        Percolator.Domain.Delivery.ValueObjects.RelayTransferCredential? credential,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(client);
@@ -58,12 +59,15 @@ internal sealed class GrpcBidirectionalPipeStream : Stream
         {
             call = client.OpenPipe(cancellationToken: callCts.Token);
 
-            // Immediately transmit the 32-byte rendezvous token so the Exchange pairs both peers
-            // before TLS 1.3 SslStream starts reading/writing handshake records.
+            // Immediately transmit the 32-byte rendezvous token and relay transfer credential
+            // so the Exchange authenticates and pairs both peers before TLS 1.3 handshake records.
             await call.RequestStream.WriteAsync(
                 new PipeChunkProto
                 {
-                    RendezvousToken = ByteString.CopyFrom(rendezvousToken.Span)
+                    RendezvousToken = ByteString.CopyFrom(rendezvousToken.Span),
+                    RelayTransferCredential = credential != null
+                        ? ByteString.CopyFrom(Convert.FromBase64String(credential.Token))
+                        : ByteString.Empty
                 },
                 ct).ConfigureAwait(false);
 
@@ -307,7 +311,7 @@ internal sealed class TransferPipeTlsDataChannel : ITransferDataChannel
             var grpcChannel = channelFactory.GetOrCreateChannel(options.ExchangeEndpoint.ToUri(), ChannelPoolKind.Unauthenticated);
             var client = new TransferPipeService.TransferPipeServiceClient(grpcChannel);
 
-            pipeStream = await GrpcBidirectionalPipeStream.OpenAndJoinAsync(client, options.RendezvousToken, handshakeCts.Token)
+            pipeStream = await GrpcBidirectionalPipeStream.OpenAndJoinAsync(client, options.RendezvousToken, options.TransferCredential, handshakeCts.Token)
                 .ConfigureAwait(false);
 
             sslStream = new SslStream(pipeStream, leaveInnerStreamOpen: false);
@@ -624,6 +628,7 @@ public sealed class TransferPeerTransport : ITransferPeerTransport
     private readonly object _sync = new();
     private readonly Dictionary<TransferSessionId, HashSet<IAsyncDisposable>> _activeBySession = new();
     private readonly Dictionary<TransferSessionId, int> _pendingBySession = new();
+    private readonly IRelayTransferCredentialClient? _transferCredentialClient;
     private int _activeCount;
     private int _disposed;
 
@@ -633,12 +638,14 @@ public sealed class TransferPeerTransport : ITransferPeerTransport
         IPeerGrpcChannelFactory channelFactory,
         ITransferSessionCertificateStore certificateStore,
         IEventPublisher eventPublisher,
-        IDateTimeProvider clock)
+        IDateTimeProvider clock,
+        IRelayTransferCredentialClient? transferCredentialClient = null)
     {
         _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
         _certificateStore = certificateStore ?? throw new ArgumentNullException(nameof(certificateStore));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        _transferCredentialClient = transferCredentialClient;
     }
 
     public ValueTask<ITransferPeerConnection> CreateDirectConnectionAsync(
@@ -683,6 +690,17 @@ public sealed class TransferPeerTransport : ITransferPeerTransport
             throw new TransferTransportException(
                 TransferTransportErrorCodes.DirectNatTraversalFailed,
                 "Direct NAT traversal failed and the configured Exchange does not enable TransferPipe fallback.");
+        }
+
+        if (options.TransferCredential == null && _transferCredentialClient != null)
+        {
+            var credResult = await _transferCredentialClient
+                .GetTransferCredentialAsync(options.ExchangeEndpoint, options.LocalIdentityId, ct)
+                .ConfigureAwait(false);
+            if (credResult.IsSuccess && credResult.Value != null)
+            {
+                options = options with { TransferCredential = credResult.Value };
+            }
         }
 
         ReserveSessionSlot(options.SessionId, options.MaxPeersPerSession);

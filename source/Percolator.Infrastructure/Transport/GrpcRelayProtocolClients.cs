@@ -7,7 +7,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
+using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
+using Percolator.Domain.Identities.Ports;
+using Percolator.Domain.Security.Ports;
+using Percolator.PluginSdk.Profiles;
 using Percolator.Application.Ports;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Domain.Channels.ValueObjects;
@@ -341,7 +345,42 @@ public sealed class GrpcRelayAccountManagementClient : IRelayAccountManagementCl
 
 public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSender
 {
-    public Task<DomainResult> SendReceiptAsync(
+    private readonly IPeerGrpcChannelFactory _channelFactory;
+    private readonly NativeSealedSenderAdapter _sealedSender;
+    private readonly DeliveryCertificateProvider _deliveryCertificateProvider;
+    private readonly IRelayDirectory _relayDirectory;
+    private readonly IPeerMailboxRoutingRepository _routingRepository;
+    private readonly IPeerContactRepository _contactRepository;
+    private readonly ILocalIdentityKeyStore _identityKeyStore;
+    private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
+    private readonly ILocalDeviceContext _localDeviceContext;
+    private readonly IDateTimeProvider _timeProvider;
+
+    public GrpcDecryptionErrorReceiptSender(
+        IPeerGrpcChannelFactory channelFactory,
+        NativeSealedSenderAdapter sealedSender,
+        DeliveryCertificateProvider deliveryCertificateProvider,
+        IRelayDirectory relayDirectory,
+        IPeerMailboxRoutingRepository routingRepository,
+        IPeerContactRepository contactRepository,
+        ILocalIdentityKeyStore identityKeyStore,
+        IPeerDeviceRegistrationStore deviceRegistrationStore,
+        ILocalDeviceContext localDeviceContext,
+        IDateTimeProvider timeProvider)
+    {
+        _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
+        _sealedSender = sealedSender ?? throw new ArgumentNullException(nameof(sealedSender));
+        _deliveryCertificateProvider = deliveryCertificateProvider ?? throw new ArgumentNullException(nameof(deliveryCertificateProvider));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _routingRepository = routingRepository ?? throw new ArgumentNullException(nameof(routingRepository));
+        _contactRepository = contactRepository ?? throw new ArgumentNullException(nameof(contactRepository));
+        _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
+        _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+    }
+
+    public async Task<DomainResult> SendReceiptAsync(
         RelayEndpoint endpoint,
         PublicIdentityId recipientId,
         DeviceId recipientDeviceId,
@@ -349,8 +388,102 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
         DecryptionErrorReceipt receipt,
         CancellationToken ct = default)
     {
-        // Best-effort control receipt; full sealed PLAINTEXT_CONTENT dispatch is exercised in PROTO-INT-01.
-        return Task.FromResult(DomainResult.Success());
+        ArgumentNullException.ThrowIfNull(endpoint);
+        ArgumentNullException.ThrowIfNull(receipt);
+
+        try
+        {
+            var entries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+            var relayEntry = entries.FirstOrDefault(e => e.Endpoint == endpoint && e.LinkedOwnerIdentityIds.Count > 0);
+            if (relayEntry == null)
+            {
+                return DomainResult.Failure(new DomainError("RELAY_NOT_LINKED", "No linked owner found for receipt relay."));
+            }
+
+            var ownerId = relayEntry.LinkedOwnerIdentityIds[0];
+            var localDeviceId = _localDeviceContext.LocalDeviceId;
+            var tokensResult = await _relayDirectory.GetMailboxTokensAsync(ownerId, localDeviceId, relayEntry.RelayIdentityId, ct).ConfigureAwait(false);
+            if (tokensResult.IsFailure)
+            {
+                return DomainResult.Failure(tokensResult.Error!);
+            }
+
+            using var drainToken = tokensResult.Value!.DrainToken;
+            var certResult = await _deliveryCertificateProvider.GetOrRefreshAsync(
+                endpoint,
+                new RelayDeviceAccountId(ownerId, localDeviceId),
+                drainToken,
+                ct).ConfigureAwait(false);
+            if (certResult.IsFailure)
+            {
+                return DomainResult.Failure(certResult.Error!);
+            }
+
+            var contact = await _contactRepository.GetByPeerIdAsync(ownerId, recipientId, ct).ConfigureAwait(false);
+            var recipientKey = contact?.PrimaryPublicKey;
+            if (recipientKey == null)
+            {
+                return DomainResult.Failure(new DomainError("MISSING_RECIPIENT_IDENTITY_KEY", "Recipient identity key unavailable for receipt."));
+            }
+
+            using var senderPriv = await _identityKeyStore.GetIdentityPrivateKeyAsync(ownerId, ct).ConfigureAwait(false);
+            if (senderPriv == null)
+            {
+                return DomainResult.Failure(new DomainError("MISSING_SENDER_IDENTITY_KEY", "Local identity private key unavailable for receipt."));
+            }
+
+            var route = await _routingRepository.GetRouteForExchangeAsync(recipientId, endpoint, _timeProvider.UtcNow, ct).ConfigureAwait(false);
+            if (route?.DeliveryToken == null)
+            {
+                return DomainResult.Failure(new DomainError("MISSING_DELIVERY_TOKEN", "Recipient delivery token unavailable for receipt."));
+            }
+
+            var receiptProto = new DecryptionErrorReceiptProto
+            {
+                OriginalSenderId = ByteString.CopyFrom(receipt.OriginalSenderId.ToByteArray()),
+                OriginalSenderDeviceId = receipt.OriginalSenderDeviceId.Value,
+                OriginalTimestampUnixMs = receipt.OriginalTimestampUnixMs,
+                ContentHint = (uint)receipt.ContentHint,
+                ChannelId = ByteString.CopyFrom(channelId.ToByteArray())
+            };
+
+            var sealedBytes = _sealedSender.EncryptV1(
+                senderPriv.Span,
+                recipientKey.Span,
+                certResult.Value!.Span,
+                Signal.Interop.SignalCrypto.CiphertextTypePlaintext,
+                (uint)DecryptionErrorContentHint.Default,
+                receiptProto.ToByteArray(),
+                channelId.ToByteArray());
+
+            var regMap = await _deviceRegistrationStore.GetDeviceMapAsync(recipientId, ct).ConfigureAwait(false);
+            regMap.TryGetValue(recipientDeviceId, out var regId);
+
+            var enqueueReq = new EnqueueMailboxRequestProto
+            {
+                TargetIdentityId = ByteString.CopyFrom(recipientId.ToByteArray()),
+                DeliveryToken = ByteString.CopyFrom(route.DeliveryToken.Span),
+                Ephemeral = false,
+                Urgent = true,
+                EnvelopeType = 2u // PLAINTEXT_CONTENT
+            };
+            enqueueReq.DeviceEnvelopes[recipientDeviceId.Value] = new DeviceEnvelopeProto
+            {
+                RegistrationId = regId.IsValid ? regId.Value : 1u,
+                Payload = ByteString.CopyFrom(sealedBytes)
+            };
+
+            var channel = _channelFactory.GetOrCreateChannel(endpoint.ToUri(), ChannelPoolKind.Unauthenticated);
+            var client = new UnauthenticatedDeliveryService.UnauthenticatedDeliveryServiceClient(channel);
+            var resp = await client.EnqueueMailboxAsync(enqueueReq, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
+            return resp.Success
+                ? DomainResult.Success()
+                : DomainResult.Failure(new DomainError("RECEIPT_SEND_FAILED", resp.ErrorMessage ?? "Relay rejected decryption error receipt."));
+        }
+        catch (RpcException ex)
+        {
+            return DomainResult.Failure(new DomainError("RECEIPT_SEND_FAILED", ex.Status.Detail ?? ex.Message));
+        }
     }
 }
 

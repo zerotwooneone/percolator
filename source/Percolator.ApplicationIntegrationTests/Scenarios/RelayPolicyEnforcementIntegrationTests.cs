@@ -12,6 +12,10 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Ports;
+using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.Ports;
 using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Transport;
 using NUnit.Framework;
@@ -29,47 +33,35 @@ public sealed class RelayPolicyEnforcementIntegrationTests
         var bob = await topology.CreatePersonaAsync("Bob").ConfigureAwait(false);
 
         var aliceTokens = await GetOrGenerateTokensAsync(alice, relay).ConfigureAwait(false);
-        var bobRoutingToken = BlindedRoutingToken.New();
-        var bobDeliveryToken = DeliveryToken.GenerateRandom();
-        var bobDrainToken = DeliveryToken.GenerateRandom();
+        var bobTokens = await GetOrGenerateTokensAsync(bob, relay).ConfigureAwait(false);
 
         // 1. AutoApproveLocalhost fast-path: Pre-associated Alice in LocalRelayAssociations auto-approves
         var localAssocRepo = relay.Services.GetRequiredService<ILocalRelayAssociationRepository>();
-        await localAssocRepo.AuthorizeAsync(relay.RelayIdentityId.ToString(), aliceTokens.RoutingToken).ConfigureAwait(false);
+        await localAssocRepo.AuthorizeAsync(relay.RelayIdentityId, alice.IdentityId).ConfigureAwait(false);
 
         var channelFactory = alice.Services.GetRequiredService<IPeerGrpcChannelFactory>();
         var channel = channelFactory.GetOrCreateChannel(relay.Endpoint.ToUri());
         var client = new AuthenticatedRelayService.AuthenticatedRelayServiceClient(channel);
 
-        var aliceRegReq = new RegisterMailboxRequest
-        {
-            RoutingToken = ByteString.CopyFrom(aliceTokens.RoutingToken.ToByteArray()),
-            AuthorizedDeliveryToken = ByteString.CopyFrom(aliceTokens.DeliveryToken.Span),
-            DrainToken = ByteString.CopyFrom(aliceTokens.DrainToken.Span)
-        };
+        var aliceRegReq = await BuildRegisterMailboxRequestAsync(alice, aliceTokens).ConfigureAwait(false);
         var aliceResp = await client.RegisterMailboxAsync(aliceRegReq).ResponseAsync.ConfigureAwait(false);
         aliceResp.Success.Should().BeTrue();
         aliceResp.RegistrationStatus.Should().Be(RegistrationStatusProto.RegistrationStatusApproved);
 
         // 2. Non-associated Bob is staged in PendingMailboxRegistrations
-        var bobRegReq = new RegisterMailboxRequest
-        {
-            RoutingToken = ByteString.CopyFrom(bobRoutingToken.ToByteArray()),
-            AuthorizedDeliveryToken = ByteString.CopyFrom(bobDeliveryToken.Span),
-            DrainToken = ByteString.CopyFrom(bobDrainToken.Span)
-        };
+        var bobRegReq = await BuildRegisterMailboxRequestAsync(bob, bobTokens).ConfigureAwait(false);
         var bobResp = await client.RegisterMailboxAsync(bobRegReq).ResponseAsync.ConfigureAwait(false);
         bobResp.Success.Should().BeTrue();
         bobResp.RegistrationStatus.Should().Be(RegistrationStatusProto.RegistrationStatusPendingApproval);
 
         var pendingRepo = relay.Services.GetRequiredService<IPendingMailboxRegistrationRepository>();
-        var pending = await pendingRepo.GetByApplicantRoutingTokenAsync(bobRoutingToken).ConfigureAwait(false);
+        var pending = await pendingRepo.GetByApplicantIdentityIdAsync(bob.IdentityId).ConfigureAwait(false);
         pending.Should().NotBeNull();
         pending!.Status.Should().Be(RegistrationModerationStatus.PendingApproval);
 
         // 3. Operator approves Bob via IExchangeRegistrationModerationService
         var moderation = relay.Services.GetRequiredService<IExchangeRegistrationModerationService>();
-        var approveResult = await moderation.ApproveAsync(relay.RelayIdentityId, bobRoutingToken).ConfigureAwait(false);
+        var approveResult = await moderation.ApproveAsync(relay.RelayIdentityId, bob.IdentityId).ConfigureAwait(false);
         approveResult.IsSuccess.Should().BeTrue();
 
         var bobApprovedResp = await client.RegisterMailboxAsync(bobRegReq).ResponseAsync.ConfigureAwait(false);
@@ -77,7 +69,7 @@ public sealed class RelayPolicyEnforcementIntegrationTests
         bobApprovedResp.RegistrationStatus.Should().Be(RegistrationStatusProto.RegistrationStatusApproved);
 
         // 4. Operator rejects Bob -> next attempt aborts connection (StatusCode.Unavailable)
-        var rejectResult = await moderation.RejectAsync(relay.RelayIdentityId, bobRoutingToken).ConfigureAwait(false);
+        var rejectResult = await moderation.RejectAsync(relay.RelayIdentityId, bob.IdentityId).ConfigureAwait(false);
         rejectResult.IsSuccess.Should().BeTrue();
 
         var rejectAct = async () => await client.RegisterMailboxAsync(bobRegReq).ResponseAsync.ConfigureAwait(false);
@@ -102,28 +94,20 @@ public sealed class RelayPolicyEnforcementIntegrationTests
         };
 
         var bob = await topology.CreatePersonaAsync("Bob").ConfigureAwait(false);
-        var bobRoutingToken = BlindedRoutingToken.New();
-        var bobDeliveryToken = DeliveryToken.GenerateRandom();
-        var bobDrainToken = DeliveryToken.GenerateRandom();
+        var bobTokens = await GetOrGenerateTokensAsync(bob, relay).ConfigureAwait(false);
 
         var channelFactory = bob.Services.GetRequiredService<IPeerGrpcChannelFactory>();
         var channel = channelFactory.GetOrCreateChannel(relay.Endpoint.ToUri());
         var client = new AuthenticatedRelayService.AuthenticatedRelayServiceClient(channel);
 
-        var bobRegReq = new RegisterMailboxRequest
-        {
-            RoutingToken = ByteString.CopyFrom(bobRoutingToken.ToByteArray()),
-            AuthorizedDeliveryToken = ByteString.CopyFrom(bobDeliveryToken.Span),
-            DrainToken = ByteString.CopyFrom(bobDrainToken.Span)
-        };
+        var bobRegReq = await BuildRegisterMailboxRequestAsync(bob, bobTokens).ConfigureAwait(false);
 
         var bobAct = async () => await client.RegisterMailboxAsync(bobRegReq).ResponseAsync.ConfigureAwait(false);
         var ex = await bobAct.Should().ThrowAsync<RpcException>();
         ex.Which.StatusCode.Should().Match(s => s == StatusCode.Unavailable || s == StatusCode.Internal);
 
         // Alice (existing active mailbox) continues to operate normally
-        var aliceRoutingToken = await alice.GetRoutingTokenAsync(relay).ConfigureAwait(false);
-        var queueDepth = await relay.GetQueueDepthAsync(aliceRoutingToken).ConfigureAwait(false);
+        var queueDepth = await relay.GetQueueDepthAsync(alice.IdentityId).ConfigureAwait(false);
         queueDepth.Should().Be(0);
     }
 
@@ -144,11 +128,8 @@ public sealed class RelayPolicyEnforcementIntegrationTests
         await alice.LinkRelayAsync(relay).ConfigureAwait(false);
         await bob.LinkRelayAsync(relay).ConfigureAwait(false);
 
-        var aliceRoutingToken = await alice.GetRoutingTokenAsync(relay).ConfigureAwait(false);
-        var bobRoutingToken = await bob.GetRoutingTokenAsync(relay).ConfigureAwait(false);
-
         var relayDir = alice.Services.GetRequiredService<IRelayDirectory>();
-        var aliceTokens = (await relayDir.GetMailboxTokensAsync(alice.IdentityId, relay.RelayIdentityId).ConfigureAwait(false)).Value!;
+        var aliceTokens = (await relayDir.GetMailboxTokensAsync(alice.IdentityId, alice.DeviceId, relay.RelayIdentityId).ConfigureAwait(false)).Value!;
 
         var channelFactory = alice.Services.GetRequiredService<IPeerGrpcChannelFactory>();
         var channel = channelFactory.GetOrCreateChannel(relay.Endpoint.ToUri());
@@ -156,10 +137,11 @@ public sealed class RelayPolicyEnforcementIntegrationTests
 
         var fetchReq = new FetchPreKeyBundleRequestProto
         {
-            RoutingToken = ByteString.CopyFrom(aliceTokens.RoutingToken.ToByteArray()),
+            OwnerIdentityId = ByteString.CopyFrom(alice.IdentityId.ToByteArray()),
+            DeviceId = alice.DeviceId.Value,
             DrainToken = ByteString.CopyFrom(aliceTokens.DrainToken.Span),
-            TargetRoutingToken = ByteString.CopyFrom(bobRoutingToken.ToByteArray()),
-            DeviceId = 1
+            TargetIdentityId = ByteString.CopyFrom(bob.IdentityId.ToByteArray()),
+            TargetDeviceId = bob.DeviceId.Value
         };
 
         // Call 1: Allowed
@@ -194,11 +176,8 @@ public sealed class RelayPolicyEnforcementIntegrationTests
             EnabledFeatures = relay.Policy.EnabledFeatures & ~RelayFeatureFlags.PreKeys
         };
 
-        var aliceRoutingToken = await alice.GetRoutingTokenAsync(relay).ConfigureAwait(false);
-        var bobRoutingToken = await bob.GetRoutingTokenAsync(relay).ConfigureAwait(false);
-
         var relayDir = alice.Services.GetRequiredService<IRelayDirectory>();
-        var aliceTokens = (await relayDir.GetMailboxTokensAsync(alice.IdentityId, relay.RelayIdentityId).ConfigureAwait(false)).Value!;
+        var aliceTokens = (await relayDir.GetMailboxTokensAsync(alice.IdentityId, alice.DeviceId, relay.RelayIdentityId).ConfigureAwait(false)).Value!;
 
         var channelFactory = alice.Services.GetRequiredService<IPeerGrpcChannelFactory>();
         var channel = channelFactory.GetOrCreateChannel(relay.Endpoint.ToUri());
@@ -206,10 +185,11 @@ public sealed class RelayPolicyEnforcementIntegrationTests
 
         var fetchReq = new FetchPreKeyBundleRequestProto
         {
-            RoutingToken = ByteString.CopyFrom(aliceTokens.RoutingToken.ToByteArray()),
+            OwnerIdentityId = ByteString.CopyFrom(alice.IdentityId.ToByteArray()),
+            DeviceId = alice.DeviceId.Value,
             DrainToken = ByteString.CopyFrom(aliceTokens.DrainToken.Span),
-            TargetRoutingToken = ByteString.CopyFrom(bobRoutingToken.ToByteArray()),
-            DeviceId = 1
+            TargetIdentityId = ByteString.CopyFrom(bob.IdentityId.ToByteArray()),
+            TargetDeviceId = bob.DeviceId.Value
         };
 
         var act = async () => await client.FetchPreKeyBundleAsync(fetchReq).ResponseAsync.ConfigureAwait(false);
@@ -231,7 +211,7 @@ public sealed class RelayPolicyEnforcementIntegrationTests
         await alice.LinkRelayAsync(relay).ConfigureAwait(false);
 
         var relayDir = alice.Services.GetRequiredService<IRelayDirectory>();
-        var aliceTokens = (await relayDir.GetMailboxTokensAsync(alice.IdentityId, relay.RelayIdentityId).ConfigureAwait(false)).Value!;
+        var aliceTokens = (await relayDir.GetMailboxTokensAsync(alice.IdentityId, alice.DeviceId, relay.RelayIdentityId).ConfigureAwait(false)).Value!;
 
         var channelFactory = alice.Services.GetRequiredService<IPeerGrpcChannelFactory>();
         var unauthChannel = channelFactory.GetOrCreateChannel(relay.Endpoint.ToUri());
@@ -240,12 +220,14 @@ public sealed class RelayPolicyEnforcementIntegrationTests
         // 1. Missing DeliveryToken rejected with PermissionDenied
         var missingTokenReq = new EnqueueMailboxRequestProto
         {
-            RecipientRoutingToken = ByteString.CopyFrom(aliceTokens.RoutingToken.ToByteArray()),
+            TargetIdentityId = ByteString.CopyFrom(alice.IdentityId.ToByteArray()),
             DeliveryToken = ByteString.Empty,
-            Envelope = new SealedEnvelopeProto
-            {
-                EncryptedPackage = ByteString.CopyFrom(new byte[100])
-            }
+            EnvelopeType = 1
+        };
+        missingTokenReq.DeviceEnvelopes[alice.DeviceId.Value] = new DeviceEnvelopeProto
+        {
+            RegistrationId = 1u,
+            Payload = ByteString.CopyFrom(new byte[100])
         };
 
         var actMissing = async () => await unauthClient.EnqueueMailboxAsync(missingTokenReq).ResponseAsync.ConfigureAwait(false);
@@ -255,17 +237,45 @@ public sealed class RelayPolicyEnforcementIntegrationTests
         // 2. Envelope size exceeding MaxMailboxBytes rejected with ResourceExhausted
         var oversizedReq = new EnqueueMailboxRequestProto
         {
-            RecipientRoutingToken = ByteString.CopyFrom(aliceTokens.RoutingToken.ToByteArray()),
+            TargetIdentityId = ByteString.CopyFrom(alice.IdentityId.ToByteArray()),
             DeliveryToken = ByteString.CopyFrom(aliceTokens.DeliveryToken.Span),
-            Envelope = new SealedEnvelopeProto
-            {
-                EncryptedPackage = ByteString.CopyFrom(new byte[1000])
-            }
+            EnvelopeType = 1
+        };
+        oversizedReq.DeviceEnvelopes[alice.DeviceId.Value] = new DeviceEnvelopeProto
+        {
+            RegistrationId = 1u,
+            Payload = ByteString.CopyFrom(new byte[1000])
         };
 
         var actOversized = async () => await unauthClient.EnqueueMailboxAsync(oversizedReq).ResponseAsync.ConfigureAwait(false);
         var exOversized = await actOversized.Should().ThrowAsync<RpcException>();
         exOversized.Which.StatusCode.Should().Be(StatusCode.ResourceExhausted);
+    }
+
+    private static async Task<RegisterMailboxRequest> BuildRegisterMailboxRequestAsync(TestPersonaNode node, MailboxTokenTriad tokens)
+    {
+        var idKeyStore = node.Services.GetRequiredService<ILocalIdentityKeyStore>();
+        var crypto = node.Services.GetRequiredService<ICryptoEngine>();
+        using var privKey = await idKeyStore.GetIdentityPrivateKeyAsync(node.IdentityId).ConfigureAwait(false);
+        var pubKey = await idKeyStore.GetIdentityPublicKeyAsync(node.IdentityId).ConfigureAwait(false);
+
+        var popMessage = new byte[26 + 16 + 4 + 4];
+        System.Text.Encoding.ASCII.GetBytes("Percolator.RegisterMailbox", popMessage.AsSpan(0, 26));
+        node.IdentityId.ToByteArray().CopyTo(popMessage, 26);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(popMessage.AsSpan(42, 4), node.DeviceId.Value);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(popMessage.AsSpan(46, 4), 1u);
+        var sig = crypto.SignEd25519(privKey!.Span, popMessage);
+
+        return new RegisterMailboxRequest
+        {
+            OwnerIdentityId = ByteString.CopyFrom(node.IdentityId.ToByteArray()),
+            DeviceId = node.DeviceId.Value,
+            RegistrationId = 1u,
+            DeliveryToken = ByteString.CopyFrom(tokens.DeliveryToken.Span),
+            DrainToken = ByteString.CopyFrom(tokens.DrainToken.Span),
+            IdentityKey = ByteString.CopyFrom(pubKey!.Span),
+            PopSignature = ByteString.CopyFrom(sig)
+        };
     }
 
     private static async Task<MailboxTokenTriad> GetOrGenerateTokensAsync(TestPersonaNode node, TestRelayServer relay)
@@ -277,13 +287,13 @@ public sealed class RelayPolicyEnforcementIntegrationTests
             throw new InvalidOperationException($"RegisterRemoteRelay failed: {reg.Error.Description}");
         }
 
-        var link = await relayDir.LinkIdentityAsync(relay.RelayIdentityId, node.IdentityId).ConfigureAwait(false);
+        var link = await relayDir.LinkIdentityAsync(relay.RelayIdentityId, node.IdentityId, node.DeviceId).ConfigureAwait(false);
         if (link.IsFailure && link.Error.Code != "IDENTITY_ALREADY_LINKED")
         {
             throw new InvalidOperationException($"LinkIdentity failed: {link.Error.Description}");
         }
 
-        var tokens = await relayDir.GetMailboxTokensAsync(node.IdentityId, relay.RelayIdentityId).ConfigureAwait(false);
+        var tokens = await relayDir.GetMailboxTokensAsync(node.IdentityId, node.DeviceId, relay.RelayIdentityId).ConfigureAwait(false);
         if (!tokens.IsSuccess)
         {
             throw new InvalidOperationException($"Failed to get mailbox tokens: {tokens.Error.Description}");

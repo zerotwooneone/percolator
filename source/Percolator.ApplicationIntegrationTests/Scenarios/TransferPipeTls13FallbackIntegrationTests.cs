@@ -101,6 +101,7 @@ public sealed class TransferPipeTls13FallbackIntegrationTests
             peerBCertFp = matB.Fingerprint;
         }
 
+        var transferCred = _exchange.IssueTransferCredential();
         var optionsA = new RelayedPipeConnectionOptions(
             sessionId,
             peerAId,
@@ -111,7 +112,8 @@ public sealed class TransferPipeTls13FallbackIntegrationTests
             IsTlsServer: true,
             ExpectedRemoteCertSha256: peerBCertFp,
             ExchangeSupportsTransferPipe: true,
-            HandshakeTimeout: TimeSpan.FromSeconds(15));
+            HandshakeTimeout: TimeSpan.FromSeconds(15),
+            TransferCredential: transferCred);
 
         var optionsB = new RelayedPipeConnectionOptions(
             sessionId,
@@ -123,7 +125,8 @@ public sealed class TransferPipeTls13FallbackIntegrationTests
             IsTlsServer: false,
             ExpectedRemoteCertSha256: peerACertFp,
             ExchangeSupportsTransferPipe: true,
-            HandshakeTimeout: TimeSpan.FromSeconds(15));
+            HandshakeTimeout: TimeSpan.FromSeconds(15),
+            TransferCredential: transferCred);
 
         Task<ITransferDataChannel> openATask = _transportA.OpenRelayedPipeChannelAsync(optionsA).AsTask();
         Task<ITransferDataChannel> openBTask = _transportB.OpenRelayedPipeChannelAsync(optionsB).AsTask();
@@ -220,6 +223,7 @@ public sealed class TransferPipeTls13FallbackIntegrationTests
 
         CertSha256Fingerprint wrongExpectedFp = CertSha256Fingerprint.ComputeFromCertificateDer(new byte[] { 0x99, 0x88, 0x77 });
 
+        var transferCred = _exchange.IssueTransferCredential();
         var optionsA = new RelayedPipeConnectionOptions(
             sessionId,
             peerAId,
@@ -230,7 +234,8 @@ public sealed class TransferPipeTls13FallbackIntegrationTests
             IsTlsServer: true,
             ExpectedRemoteCertSha256: wrongExpectedFp,
             ExchangeSupportsTransferPipe: true,
-            HandshakeTimeout: TimeSpan.FromSeconds(10));
+            HandshakeTimeout: TimeSpan.FromSeconds(10),
+            TransferCredential: transferCred);
 
         var optionsB = new RelayedPipeConnectionOptions(
             sessionId,
@@ -242,7 +247,8 @@ public sealed class TransferPipeTls13FallbackIntegrationTests
             IsTlsServer: false,
             ExpectedRemoteCertSha256: peerACertFp,
             ExchangeSupportsTransferPipe: true,
-            HandshakeTimeout: TimeSpan.FromSeconds(10));
+            HandshakeTimeout: TimeSpan.FromSeconds(10),
+            TransferCredential: transferCred);
 
         Task<ITransferDataChannel> openATask = _transportA.OpenRelayedPipeChannelAsync(optionsA).AsTask();
         Task<ITransferDataChannel> openBTask = _transportB.OpenRelayedPipeChannelAsync(optionsB).AsTask();

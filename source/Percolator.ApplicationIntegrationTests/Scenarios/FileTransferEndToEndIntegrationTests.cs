@@ -72,7 +72,7 @@ public sealed class FileTransferEndToEndIntegrationTests
     public async Task OneToOne_DirectWebRtcDtlsSctp_2MbMultiFileBundle_Sha256MatchAndZeroOpenSockets()
     {
         var trackerPolicy = new RelayHostingPolicy(
-            enabledFeatures: RelayFeatureFlags.DefaultCore | RelayFeatureFlags.SwarmTracker);
+            enabledFeatures: RelayFeatureFlags.DefaultCore | RelayFeatureFlags.SwarmTracker | RelayFeatureFlags.TransferPipe);
 
         var relay = await _topology.CreateRelayAsync(trackerPolicy).ConfigureAwait(false);
         relay.StunEndpoint.Should().NotBeNull("Exchange UDP STUN responder must be active when SwarmTracker is enabled");
@@ -560,7 +560,7 @@ public sealed class FileTransferEndToEndIntegrationTests
     public async Task VaultLockTeardownAndResume_ClosesSocketsWithin1s_UnregistersTracker_AndResumesWithPersistedCert()
     {
         var trackerPolicy = new RelayHostingPolicy(
-            enabledFeatures: RelayFeatureFlags.DefaultCore | RelayFeatureFlags.SwarmTracker);
+            enabledFeatures: RelayFeatureFlags.DefaultCore | RelayFeatureFlags.SwarmTracker | RelayFeatureFlags.TransferPipe);
 
         var relay = await _topology.CreateRelayAsync(trackerPolicy).ConfigureAwait(false);
 
@@ -951,7 +951,7 @@ public sealed class FileTransferEndToEndIntegrationTests
     public async Task ConcurrentStress_ThreeSimultaneousTransfers_OverLiveWebRtcAndSqlite_Sha256MatchAndCleanTeardown()
     {
         var trackerPolicy = new RelayHostingPolicy(
-            enabledFeatures: RelayFeatureFlags.DefaultCore | RelayFeatureFlags.SwarmTracker);
+            enabledFeatures: RelayFeatureFlags.DefaultCore | RelayFeatureFlags.SwarmTracker | RelayFeatureFlags.TransferPipe);
 
         var relay = await _topology.CreateRelayAsync(trackerPolicy).ConfigureAwait(false);
         var alice = await _topology.CreatePersonaAsync("Alice").ConfigureAwait(false);

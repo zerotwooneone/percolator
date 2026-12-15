@@ -34,6 +34,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
     private static readonly TimeSpan DeleteAccountClockSkew = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan SenderCertificateTtl = TimeSpan.FromHours(24);
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<PublicIdentityId, byte[]> _accountUaks = new();
     private readonly IRelayMailboxCapabilityStore _capabilityStore;
     private readonly RelayMailboxQueue _mailboxQueue;
     private readonly IRelayPreKeyRepository _preKeyRepository;
@@ -198,6 +199,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.PermissionDenied, regResult.Error!.Description));
         }
 
+        _accountUaks[account.OwnerIdentityId] = deliveryToken.Span.ToArray();
         _mailboxQueue.RegisterRecipient(account, deliveryToken, drainToken, registrationId);
 
         return new RegisterMailboxResponse
@@ -789,10 +791,13 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         var newRegistrationId = new RegistrationId(request.NewRegistrationId);
         var newDrainToken = DrainToken.FromSpan(request.NewDrainToken.Span);
 
-        // Reuse an empty placeholder UAK if the account has no prior device registered, or keep existing UAK via capability store.
-        var placeholderUak = DeliveryToken.FromSpan(RandomNumberGenerator.GetBytes(16));
-        await _capabilityStore.RegisterAsync(newAccount, placeholderUak, newDrainToken, context.CancellationToken);
-        _mailboxQueue.RegisterRecipient(newAccount, placeholderUak, newDrainToken, newRegistrationId);
+        // Preserve the account-wide UAK when linking a secondary device (mirroring Signal's
+        // account-wide UnidentifiedAccessKey derived from the account's ProfileKey).
+        var accountUak = _accountUaks.TryGetValue(ownerIdentityId, out var existingUakBytes)
+            ? DeliveryToken.FromSpan(existingUakBytes)
+            : DeliveryToken.FromSpan(RandomNumberGenerator.GetBytes(16));
+        await _capabilityStore.RegisterAsync(newAccount, accountUak, newDrainToken, context.CancellationToken);
+        _mailboxQueue.RegisterRecipient(newAccount, accountUak, newDrainToken, newRegistrationId);
 
         return new LinkDeviceResponse { Success = true };
     }

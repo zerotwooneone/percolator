@@ -13,6 +13,7 @@ using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Application.Services;
 using Percolator.Domain.Channels.Ports;
+using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -100,6 +101,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
     private readonly ILocalIdentityKeyStore _identityKeyStore;
     private readonly IChannelRepository _channelRepository;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly IPreKeyBundleProvider? _preKeyBundleProvider;
 
     public TransportDispatcher(
         ITransportClientInvoker invoker,
@@ -112,7 +114,8 @@ public sealed class TransportDispatcher : ITransportDispatcher
         IPeerContactRepository contactRepository,
         ILocalIdentityKeyStore identityKeyStore,
         IChannelRepository channelRepository,
-        IDateTimeProvider timeProvider)
+        IDateTimeProvider timeProvider,
+        IPreKeyBundleProvider? preKeyBundleProvider = null)
     {
         _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
         _sealedSender = sealedSender ?? throw new ArgumentNullException(nameof(sealedSender));
@@ -125,6 +128,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _channelRepository = channelRepository ?? throw new ArgumentNullException(nameof(channelRepository));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _preKeyBundleProvider = preKeyBundleProvider;
     }
 
     public async ValueTask<DomainResult> SendAsync(OutboxJob job, CancellationToken ct = default)
@@ -213,11 +217,11 @@ public sealed class TransportDispatcher : ITransportDispatcher
                 return DomainResult<MismatchedDeviceSet?>.Failure(senderCertResult.Error!);
             }
 
-            var contact = await _contactRepository.GetByPeerIdAsync(
+            var recipientKey = await ResolveRecipientIdentityKeyAsync(
                 first.OwnerIdentityId,
                 targetIdentityId.Value,
+                route.RelayEndpoint,
                 ct).ConfigureAwait(false);
-            var recipientKey = contact?.PrimaryPublicKey;
             if (recipientKey == null)
             {
                 return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError(
@@ -244,12 +248,15 @@ public sealed class TransportDispatcher : ITransportDispatcher
                 {
                     var targetDeviceId = job.RecipientDeviceId ?? DeviceId.Primary;
                     registrations.TryGetValue(targetDeviceId, out var regId);
+                    var directChannelId = ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetIdentityId.Value, route.RelayEndpoint);
+                    var groupIdBytes = job.ChannelId != directChannelId ? job.ChannelId.ToByteArray() : null;
                     var sealedBytes = SealOneToOne(
                         senderPriv.Span,
                         recipientKey.Span,
                         senderCertResult.Value!.Span,
                         job.Payload.Span,
-                        isPreKey: IsHandshakePackage(job.Payload.Span));
+                        isPreKey: IsHandshakePackage(job.Payload.Span),
+                        groupId: groupIdBytes);
 
                     var initialRequest = new SendInitialHandshakeRequestProto
                     {
@@ -296,12 +303,15 @@ public sealed class TransportDispatcher : ITransportDispatcher
             {
                 var targetDeviceId = job.RecipientDeviceId ?? DeviceId.Primary;
                 registrations.TryGetValue(targetDeviceId, out var regId);
+                var directChannelId = ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetIdentityId.Value, route.RelayEndpoint);
+                var groupIdBytes = job.ChannelId != directChannelId ? job.ChannelId.ToByteArray() : null;
                 var sealedBytes = SealOneToOne(
                     senderPriv.Span,
                     recipientKey.Span,
                     senderCertResult.Value!.Span,
                     job.Payload.Span,
-                    isPreKey: IsHandshakePackage(job.Payload.Span));
+                    isPreKey: IsHandshakePackage(job.Payload.Span),
+                    groupId: groupIdBytes);
 
                 enqueueRequest.DeviceEnvelopes[targetDeviceId.Value] = new DeviceEnvelopeProto
                 {
@@ -404,28 +414,39 @@ public sealed class TransportDispatcher : ITransportDispatcher
                 continue;
             }
 
-            var contact = await _contactRepository.GetByPeerIdAsync(job.OwnerIdentityId, member.Id, ct).ConfigureAwait(false);
-            if (contact?.PrimaryPublicKey == null)
+            var recipientKey = await ResolveRecipientIdentityKeyAsync(
+                job.OwnerIdentityId,
+                member.Id,
+                relayEndpoint,
+                ct).ConfigureAwait(false);
+            if (recipientKey == null)
             {
                 continue;
             }
 
             var peerRegs = await _deviceRegistrationStore.GetDeviceMapAsync(member.Id, ct).ConfigureAwait(false);
-            if (peerRegs.Count == 0)
-            {
-                continue;
-            }
-
             var aci16 = member.Id.ToByteArray();
-            var pubKey32 = contact.PrimaryPublicKey.Span.ToArray();
-            foreach (var (deviceId, registrationId) in peerRegs)
+            var pubKey32 = recipientKey.Span.ToArray();
+            if (peerRegs.Count == 0)
             {
                 mrmTargets.Add(new SignalCrypto.SealedSenderRecipientTarget(
                     aci16,
-                    checked((byte)deviceId.Value),
-                    checked((ushort)registrationId.Value),
+                    checked((byte)DeviceId.Primary.Value),
+                    1,
                     pubKey32));
-                endorsedDevices.Add(new RelayDeviceAccountId(member.Id, deviceId));
+                endorsedDevices.Add(new RelayDeviceAccountId(member.Id, DeviceId.Primary));
+            }
+            else
+            {
+                foreach (var (deviceId, registrationId) in peerRegs)
+                {
+                    mrmTargets.Add(new SignalCrypto.SealedSenderRecipientTarget(
+                        aci16,
+                        checked((byte)deviceId.Value),
+                        checked((ushort)registrationId.Value),
+                        pubKey32));
+                    endorsedDevices.Add(new RelayDeviceAccountId(member.Id, deviceId));
+                }
             }
         }
 
@@ -474,12 +495,38 @@ public sealed class TransportDispatcher : ITransportDispatcher
         return DomainResult.Success();
     }
 
+    private async Task<IdentityKey?> ResolveRecipientIdentityKeyAsync(
+        PublicIdentityId ownerId,
+        PublicIdentityId peerId,
+        RelayEndpoint relayEndpoint,
+        CancellationToken ct)
+    {
+        var contact = await _contactRepository.GetByPeerIdAsync(ownerId, peerId, ct).ConfigureAwait(false);
+        if (contact?.PrimaryPublicKey != null)
+        {
+            return contact.PrimaryPublicKey;
+        }
+
+        if (_preKeyBundleProvider != null)
+        {
+            var bundleResult = await _preKeyBundleProvider.FetchConsumableBundleAsync(
+                ownerId, peerId, DeviceId.Primary, relayEndpoint, ct).ConfigureAwait(false);
+            if (bundleResult.IsSuccess && bundleResult.Value != null)
+            {
+                return bundleResult.Value.IdentityKey;
+            }
+        }
+
+        return null;
+    }
+
     private byte[] SealOneToOne(
         ReadOnlySpan<byte> senderPrivateKey32,
         ReadOnlySpan<byte> recipientIdentityKey32,
         ReadOnlySpan<byte> senderCertificateBytes,
         ReadOnlySpan<byte> innerPayload,
-        bool isPreKey)
+        bool isPreKey,
+        byte[]? groupId = null)
     {
         return _sealedSender.EncryptV1(
             senderPrivateKey32,
@@ -487,7 +534,8 @@ public sealed class TransportDispatcher : ITransportDispatcher
             senderCertificateBytes,
             isPreKey ? SignalMessageTypePreKey : SignalMessageTypeWhisper,
             (uint)DecryptionErrorContentHint.Resendable,
-            innerPayload);
+            innerPayload,
+            groupId);
     }
 
     private static bool IsHandshakePackage(ReadOnlySpan<byte> payload)

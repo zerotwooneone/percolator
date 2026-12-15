@@ -54,14 +54,32 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
         CancellationToken ct = default)
     {
         var client = CreateClient(endpoint);
+        const uint registrationId = 1u;
         var request = new RegisterMailboxRequest
         {
             OwnerIdentityId = ByteString.CopyFrom(tokens.OwnerIdentityId.ToByteArray()),
             DeviceId = tokens.DeviceId.Value,
-            RegistrationId = 1u,
+            RegistrationId = registrationId,
             DeliveryToken = ByteString.CopyFrom(tokens.DeliveryToken.Span),
             DrainToken = ByteString.CopyFrom(tokens.DrainToken.Span)
         };
+
+        using var identityPrivateKey = await _identityKeyStore.GetIdentityPrivateKeyAsync(ownerIdentityId, ct)
+            .ConfigureAwait(false);
+        var identityPublicKey = await _identityKeyStore.GetIdentityPublicKeyAsync(ownerIdentityId, ct)
+            .ConfigureAwait(false);
+        if (identityPrivateKey != null && identityPublicKey != null)
+        {
+            var popMessage = new byte[26 + 16 + 4 + 4];
+            System.Text.Encoding.ASCII.GetBytes("Percolator.RegisterMailbox", popMessage.AsSpan(0, 26));
+            tokens.OwnerIdentityId.ToByteArray().CopyTo(popMessage, 26);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(popMessage.AsSpan(42, 4), tokens.DeviceId.Value);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(popMessage.AsSpan(46, 4), registrationId);
+            var popSignature = _cryptoEngine.SignEd25519(identityPrivateKey.Span, popMessage);
+
+            request.IdentityKey = ByteString.CopyFrom(identityPublicKey.Span);
+            request.PopSignature = ByteString.CopyFrom(popSignature);
+        }
 
         try
         {

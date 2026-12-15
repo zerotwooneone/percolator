@@ -106,6 +106,7 @@ public sealed class SingleRelayOneToOneIntegrationTests
         var aliceSessionRepo = alice.Services.GetRequiredService<IRatchetSessionRepository>();
         var aliceSession = await aliceSessionRepo.GetSessionAsync(
             alice.IdentityId,
+            alice.DeviceId,
             bob.IdentityId,
             bob.DeviceId).ConfigureAwait(false);
 
@@ -117,6 +118,7 @@ public sealed class SingleRelayOneToOneIntegrationTests
         var bobSessionRepo = bob.Services.GetRequiredService<IRatchetSessionRepository>();
         var bobSession = await bobSessionRepo.GetSessionAsync(
             bob.IdentityId,
+            bob.DeviceId,
             alice.IdentityId,
             alice.DeviceId).ConfigureAwait(false);
 
@@ -147,8 +149,7 @@ public sealed class SingleRelayOneToOneIntegrationTests
         var aliceRoutingRepo = alice.Services.GetRequiredService<IPeerMailboxRoutingRepository>();
         await aliceRoutingRepo.SaveAsync(new PeerMailboxRoutingCapability(
             bob.IdentityId,
-            bobPayload.RoutingToken,
-            Percolator.Domain.Delivery.ValueObjects.DeliveryToken.GenerateRandom(),
+            Percolator.Domain.Delivery.ValueObjects.DeliveryToken.FromSpan(new byte[16]),
             relay.Endpoint,
             LastObservedAtUtc: DateTimeOffset.UtcNow)).ConfigureAwait(false);
 

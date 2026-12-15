@@ -74,6 +74,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
                 Type t when t == typeof(IntroductionConsentResponseDto) => FromIntroductionConsentResponseProto(PeerIntroductionConsentResponseProto.Parser.ParseFrom(data.Span)),
                 Type t when t == typeof(PeerIntroductionCardDto) => FromPeerIntroductionCardProto(PeerIntroductionCardProto.Parser.ParseFrom(data.Span)),
                 Type t when t == typeof(PeerInvitationWireDto) => FromPeerInvitationProto(PeerInvitationProto.Parser.ParseFrom(data.Span)),
+                Type t when t == typeof(ExpirationTimerUpdateDto) => FromExpirationTimerUpdateProto(ExpirationTimerUpdateProto.Parser.ParseFrom(data.Span)),
                 _ => throw new NotSupportedException($"Payload type '{typeof(T).FullName}' is not registered in ProtobufPayloadSerializer.")
 
 
@@ -115,10 +116,33 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             IntroductionConsentResponseDto introResp => ToIntroductionConsentResponseProto(introResp),
             PeerIntroductionCardDto introCard => ToPeerIntroductionCardProto(introCard),
             PeerInvitationWireDto peerInv => ToPeerInvitationProto(peerInv),
+            ExpirationTimerUpdateDto timerUpdate => ToExpirationTimerUpdateProto(timerUpdate),
             _ => throw new NotSupportedException($"Payload type '{typeof(T).FullName}' is not registered in ProtobufPayloadSerializer.")
 
 
         };
+    }
+
+    private static ExpirationTimerUpdateProto ToExpirationTimerUpdateProto(ExpirationTimerUpdateDto dto)
+    {
+        var proto = new ExpirationTimerUpdateProto
+        {
+            ChannelId = ByteString.CopyFrom(dto.ChannelId.ToByteArray()),
+            TimestampUnixMs = dto.TimestampUnixMs
+        };
+        if (dto.TimerSeconds.HasValue)
+        {
+            proto.TimerSeconds = dto.TimerSeconds.Value;
+        }
+        return proto;
+    }
+
+    private static ExpirationTimerUpdateDto FromExpirationTimerUpdateProto(ExpirationTimerUpdateProto proto)
+    {
+        return new ExpirationTimerUpdateDto(
+            ChannelId.FromBytes(proto.ChannelId.Span),
+            proto.HasTimerSeconds ? proto.TimerSeconds : null,
+            proto.TimestampUnixMs);
     }
 
     private static TransferManifestProto ToManifestProto(TransferManifest manifest)

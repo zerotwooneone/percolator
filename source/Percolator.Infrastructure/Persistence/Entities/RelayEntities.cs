@@ -2,6 +2,13 @@ namespace Percolator.Infrastructure.Persistence.Entities;
 
 using System;
 
+public sealed class PeerDeviceRegistrationEntity
+{
+    public Guid PeerIdentityId { get; set; }
+    public uint DeviceId { get; set; }
+    public uint RegistrationId { get; set; }
+}
+
 public sealed class RelayPreKeyEntity
 {
     public byte[] RoutingToken { get; set; } = Array.Empty<byte>();   // 16-byte owner identity ID — PK component

@@ -170,16 +170,10 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
             return DomainResult<OutboundConnectionResult>.Failure(verifyResult.Error);
         }
 
-        // 6. Persist initial PeerMailboxRoutingCapability (DeliveryToken unknown until the
-        // inviter's profile is fetched — left null; the initial handshake uses the
-        // authenticated send path instead of the UAK-authorized unauthenticated enqueue).
-        var routingCap = new PeerMailboxRoutingCapability(
-            invitation.InviterIdentityId,
-            DeliveryToken.FromBytesOwned(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)),
-            invitation.RelayEndpoint,
-            _timeProvider.UtcNow);
-
-        await _routingRepo.SaveAsync(routingCap, ct).ConfigureAwait(false);
+        // 6. Do not persist a PeerMailboxRoutingCapability yet: the inviter's DeliveryToken (UAK)
+        // is unknown until their profile key / capability arrives. Leaving it absent ensures
+        // HandshakeInitiator uses the authenticated SendInitialHandshake path (mirroring Signal's
+        // authenticated PUT /v1/messages fallback when no Unidentified Access Key is known).
 
         // 7. Create or preserve PeerContact (ContactState.PendingOutbound if new)
         if (existingContact == null)

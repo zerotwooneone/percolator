@@ -32,8 +32,7 @@ public sealed class MultiPeerInvitationIntegrationTests
         await alice.LinkRelayAsync(relay).ConfigureAwait(false);
         await carol.LinkRelayAsync(relay).ConfigureAwait(false);
 
-        var bobRoutingToken = await bob.GetRoutingTokenAsync(relay).ConfigureAwait(false);
-        int initialOpkCount = await relay.GetAvailableOneTimePreKeyCountAsync(bobRoutingToken).ConfigureAwait(false);
+        int initialOpkCount = await relay.GetAvailableOneTimePreKeyCountAsync(bob.IdentityId).ConfigureAwait(false);
         initialOpkCount.Should().BeGreaterThan(2);
 
         // Bob exports a single invitation link
@@ -48,7 +47,7 @@ public sealed class MultiPeerInvitationIntegrationTests
         var carolChannelId = await carolConnectTask;
 
         // Exactly 2 distinct OTPKs consumed atomically from RelayOneTimePreKeys
-        int afterOpkCount = await relay.GetAvailableOneTimePreKeyCountAsync(bobRoutingToken).ConfigureAwait(false);
+        int afterOpkCount = await relay.GetAvailableOneTimePreKeyCountAsync(bob.IdentityId).ConfigureAwait(false);
         afterOpkCount.Should().Be(initialOpkCount - 2);
 
         // Bob drains contact requests from both Alice and Carol
@@ -132,8 +131,6 @@ public sealed class MultiPeerInvitationIntegrationTests
         await bob.LinkRelayAsync(relay).ConfigureAwait(false);
         await alice.LinkRelayAsync(relay).ConfigureAwait(false);
 
-        var bobRoutingToken = await bob.GetRoutingTokenAsync(relay).ConfigureAwait(false);
-
         // Malicious/tampered invitation: pinned IdentityKey is different from Bob's real key on the relay
         var cryptoEngine = alice.Services.GetRequiredService<ICryptoEngine>();
         var (_, fakePub) = cryptoEngine.GenerateEphemeralKeyPair();
@@ -142,8 +139,7 @@ public sealed class MultiPeerInvitationIntegrationTests
         var tamperedPayload = new PeerInvitationPayload(
             bob.IdentityId,
             tamperedIdentityKey,
-            relay.Endpoint,
-            bobRoutingToken);
+            relay.Endpoint);
 
         // Alice attempts to connect with tampered invitation
         var connectResult = await alice.TryConnectWithInvitationPayloadAsync(tamperedPayload, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
@@ -191,13 +187,10 @@ public sealed class MultiPeerInvitationIntegrationTests
         var cryptoEngine = alice.Services.GetRequiredService<ICryptoEngine>();
         var (_, fakePub) = cryptoEngine.GenerateEphemeralKeyPair();
         var spoofedIdentityKey = IdentityKey.FromSpan(fakePub.Span);
-        var bobRoutingToken = await bob.GetRoutingTokenAsync(relay).ConfigureAwait(false);
-
         var spoofedPayload = new PeerInvitationPayload(
             bob.IdentityId,
             spoofedIdentityKey,
-            relay.Endpoint,
-            bobRoutingToken);
+            relay.Endpoint);
 
         // 3. Alice attempts to re-import spoofed invitation
         var reimportResult = await alice.TryConnectWithInvitationPayloadAsync(spoofedPayload, TimeSpan.FromSeconds(5)).ConfigureAwait(false);

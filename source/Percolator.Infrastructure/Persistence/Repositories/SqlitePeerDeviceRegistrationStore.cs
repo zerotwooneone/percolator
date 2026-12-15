@@ -1,55 +1,90 @@
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
-using System.Collections.Concurrent;
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
 using Percolator.Application.Ports;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Infrastructure.Persistence.Entities;
 
 /// <summary>
-/// Thread-safe peer device registration store keyed by (peer ACI, device id) → relay RegistrationId.
+/// SQLite-backed peer device registration store keyed by (peer ACI, device id) → relay RegistrationId.
 /// </summary>
 public sealed class SqlitePeerDeviceRegistrationStore : IPeerDeviceRegistrationStore
 {
-    private readonly ConcurrentDictionary<PublicIdentityId, ConcurrentDictionary<DeviceId, RegistrationId>> _devicesByPeer = new();
+    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
 
-    public Task UpsertAsync(
+    public SqlitePeerDeviceRegistrationStore(IDbContextFactory<PercolatorDbContext> dbContextFactory)
+    {
+        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
+    }
+
+    public async Task UpsertAsync(
         PublicIdentityId peerId,
         DeviceId deviceId,
         RegistrationId registrationId,
         CancellationToken ct = default)
     {
-        var map = _devicesByPeer.GetOrAdd(peerId, _ => new ConcurrentDictionary<DeviceId, RegistrationId>());
-        map[deviceId] = registrationId;
-        return Task.CompletedTask;
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var existing = await db.PeerDeviceRegistrations
+            .FirstOrDefaultAsync(e => e.PeerIdentityId == peerId.Value && e.DeviceId == deviceId.Value, ct)
+            .ConfigureAwait(false);
+
+        if (existing == null)
+        {
+            db.PeerDeviceRegistrations.Add(new PeerDeviceRegistrationEntity
+            {
+                PeerIdentityId = peerId.Value,
+                DeviceId = deviceId.Value,
+                RegistrationId = registrationId.Value
+            });
+        }
+        else
+        {
+            existing.RegistrationId = registrationId.Value;
+        }
+
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
-    public Task<IReadOnlyDictionary<DeviceId, RegistrationId>> GetDeviceMapAsync(
+    public async Task<IReadOnlyDictionary<DeviceId, RegistrationId>> GetDeviceMapAsync(
         PublicIdentityId peerId,
         CancellationToken ct = default)
     {
-        if (_devicesByPeer.TryGetValue(peerId, out var map))
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var rows = await db.PeerDeviceRegistrations
+            .AsNoTracking()
+            .Where(e => e.PeerIdentityId == peerId.Value)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+        var result = new Dictionary<DeviceId, RegistrationId>(rows.Count);
+        foreach (var row in rows)
         {
-            IReadOnlyDictionary<DeviceId, RegistrationId> copy = new Dictionary<DeviceId, RegistrationId>(map);
-            return Task.FromResult(copy);
+            result[new DeviceId((byte)row.DeviceId)] = new RegistrationId(row.RegistrationId);
         }
 
-        IReadOnlyDictionary<DeviceId, RegistrationId> empty = new Dictionary<DeviceId, RegistrationId>();
-        return Task.FromResult(empty);
+        return result;
     }
 
-    public Task RemoveAsync(
+    public async Task RemoveAsync(
         PublicIdentityId peerId,
         DeviceId deviceId,
         CancellationToken ct = default)
     {
-        if (_devicesByPeer.TryGetValue(peerId, out var map))
-        {
-            map.TryRemove(deviceId, out _);
-        }
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var existing = await db.PeerDeviceRegistrations
+            .FirstOrDefaultAsync(e => e.PeerIdentityId == peerId.Value && e.DeviceId == deviceId.Value, ct)
+            .ConfigureAwait(false);
 
-        return Task.CompletedTask;
+        if (existing != null)
+        {
+            db.PeerDeviceRegistrations.Remove(existing);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        }
     }
 }

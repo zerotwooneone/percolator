@@ -416,6 +416,11 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
         if (handle.PeerRoutingPreferences.TryGetValue(remotePeerId, out TransportRoutingPreference routingPreference) &&
             routingPreference == TransportRoutingPreference.RelayOnly)
         {
+            if (handle.ExchangeSupportsTransferPipe && handle.ExchangeEndpoint != null)
+            {
+                return await InitiateRelayedTransferPipeAsync(handle, sessionId, remotePeerId, ct).ConfigureAwait(false);
+            }
+
             return DomainResult.Success();
         }
 
@@ -460,51 +465,60 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
         {
             if (handle.ExchangeSupportsTransferPipe && handle.ExchangeEndpoint != null)
             {
-                PipeRendezvousToken pipeToken = PipeRendezvousToken.Generate();
-                RelayEndpoint exchangeEndpoint = handle.ExchangeEndpoint;
-                var rendezvousPayload = new FileTransferIceSignalPayload(
-                    sessionId,
-                    IceSignalKind.PipeRendezvous,
-                    SdpOrCandidate: string.Empty,
-                    CandidateMid: null,
-                    DtlsFingerprintSha256: null,
-                    PipeToken: pipeToken,
-                    PipeEndpointUri: RelayPipeEndpointUri.Parse(exchangeEndpoint.ToUri().ToString()));
-
-                DomainResult rendezvousSendResult = await DispatchIceSignalAsync(handle, remotePeerId, rendezvousPayload, ct).ConfigureAwait(false);
-                if (rendezvousSendResult.IsFailure)
-                {
-                    return rendezvousSendResult;
-                }
-
-                Task pipeConnectTask = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await ConnectViaTransferPipeAsync(
-                            sessionId,
-                            remotePeerId,
-                            exchangeEndpoint,
-                            pipeToken,
-                            isTlsServer: true,
-                            handle.SessionCts.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                    }
-                }, CancellationToken.None);
-
-                handle.PeerPumpTasks[remotePeerId] = pipeConnectTask;
-                return DomainResult.Success();
+                return await InitiateRelayedTransferPipeAsync(handle, sessionId, remotePeerId, ct).ConfigureAwait(false);
             }
 
             return DomainResult.Failure(new DomainError(
                 TransferTransportErrorCodes.DirectNatTraversalFailed,
                 ex.Message));
         }
+    }
+
+    private async ValueTask<DomainResult> InitiateRelayedTransferPipeAsync(
+        ActiveTransferHandle handle,
+        TransferSessionId sessionId,
+        PublicIdentityId remotePeerId,
+        CancellationToken ct)
+    {
+        PipeRendezvousToken pipeToken = PipeRendezvousToken.Generate();
+        RelayEndpoint exchangeEndpoint = handle.ExchangeEndpoint!;
+        var rendezvousPayload = new FileTransferIceSignalPayload(
+            sessionId,
+            IceSignalKind.PipeRendezvous,
+            SdpOrCandidate: string.Empty,
+            CandidateMid: null,
+            DtlsFingerprintSha256: null,
+            PipeToken: pipeToken,
+            PipeEndpointUri: RelayPipeEndpointUri.Parse(exchangeEndpoint.ToUri().ToString()));
+
+        DomainResult rendezvousSendResult = await DispatchIceSignalAsync(handle, remotePeerId, rendezvousPayload, ct).ConfigureAwait(false);
+        if (rendezvousSendResult.IsFailure)
+        {
+            return rendezvousSendResult;
+        }
+
+        Task pipeConnectTask = Task.Run(async () =>
+        {
+            try
+            {
+                await ConnectViaTransferPipeAsync(
+                    sessionId,
+                    remotePeerId,
+                    exchangeEndpoint,
+                    pipeToken,
+                    isTlsServer: true,
+                    handle.SessionCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }, CancellationToken.None);
+
+        handle.PeerPumpTasks[remotePeerId] = pipeConnectTask;
+        return DomainResult.Success();
     }
 
     public async ValueTask<DomainResult> ConnectViaTransferPipeAsync(
