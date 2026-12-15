@@ -35,7 +35,7 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
         return new AnonymousGroupRelayService.AnonymousGroupRelayServiceClient(channel);
     }
 
-    public async Task<DomainResult<EpochNumber>> CreateGroupAsync(CreateGroupRelayRequest request, CancellationToken ct)
+    public async Task<DomainResult<CreateGroupRelayResult>> CreateGroupAsync(CreateGroupRelayRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -54,15 +54,21 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
             var response = await client.CreateGroupAsync(grpcRequest, cancellationToken: ct).ConfigureAwait(false);
             if (!response.Created)
             {
-                return DomainResult<EpochNumber>.Failure(
+                return DomainResult<CreateGroupRelayResult>.Failure(
                     new DomainError("GROUP_CREATE_REJECTED", "Relay rejected group creation."));
             }
 
-            return DomainResult<EpochNumber>.Success(new EpochNumber(response.CurrentEpoch));
+            var gse = response.GroupSendEndorsementsResponse.IsEmpty
+                ? null
+                : GroupSendEndorsementsResponseBytes.FromSpan(response.GroupSendEndorsementsResponse.Span);
+
+            return DomainResult<CreateGroupRelayResult>.Success(new CreateGroupRelayResult(
+                new EpochNumber(response.CurrentEpoch),
+                gse));
         }
         catch (RpcException rpcEx)
         {
-            return DomainResult<EpochNumber>.Failure(MapRpcError(rpcEx));
+            return DomainResult<CreateGroupRelayResult>.Failure(MapRpcError(rpcEx));
         }
     }
 
@@ -119,9 +125,14 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
                 ServerSignature = response.ServerSignature
             };
 
+            var gse = response.GroupSendEndorsementsResponse.IsEmpty
+                ? null
+                : GroupSendEndorsementsResponseBytes.FromSpan(response.GroupSendEndorsementsResponse.Span);
+
             return DomainResult<GroupChangeRelayResult>.Success(new GroupChangeRelayResult(
                 new EpochNumber(response.NewRevision),
-                SignedGroupChangeBytes.FromSpan(signedChange.ToByteArray())));
+                SignedGroupChangeBytes.FromSpan(signedChange.ToByteArray()),
+                gse));
         }
         catch (RpcException rpcEx)
         {
@@ -145,11 +156,15 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
         {
             var client = CreateClient(relayEndpoint);
             var response = await client.FetchGroupStateAsync(grpcRequest, cancellationToken: ct).ConfigureAwait(false);
+            var gse = response.GroupSendEndorsementsResponse.IsEmpty
+                ? null
+                : GroupSendEndorsementsResponseBytes.FromSpan(response.GroupSendEndorsementsResponse.Span);
 
             return DomainResult<GroupStateRelaySnapshot>.Success(new GroupStateRelaySnapshot(
                 new EpochNumber(response.CurrentEpoch),
                 ZkGroupPublicParams.FromSpan(response.ZkPublicParams.Span),
-                EncryptedEntriesBlob.FromSpan(response.EncryptedRosterBlob.Span)));
+                EncryptedEntriesBlob.FromSpan(response.EncryptedRosterBlob.Span),
+                gse));
         }
         catch (RpcException rpcEx)
         {
@@ -188,6 +203,7 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
             GroupLedgerMutationKind.DeletePending => GroupMutationAction.DeletePendingMember,
             GroupLedgerMutationKind.DeleteMember => GroupMutationAction.DeleteMember,
             GroupLedgerMutationKind.ModifyTitle => GroupMutationAction.ModifyTitle,
+            GroupLedgerMutationKind.ModifyTimer => GroupMutationAction.ModifyTimer,
             _ => null
         };
     }

@@ -21,12 +21,12 @@ public sealed class PreKeyBundleProviderAdapterTests
         public RelayHostedPreKeyBundle? Bundle { get; set; }
         public bool SaveCalled { get; private set; }
 
-        public Task<RelayHostedPreKeyBundle?> GetAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(Bundle != null && Bundle.RoutingToken == routingToken && Bundle.DeviceId == deviceId ? Bundle : null);
+        public Task<RelayHostedPreKeyBundle?> GetAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Bundle != null && Bundle.Account == account ? Bundle : null);
 
-        public Task<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?> ConsumePreKeyBundleAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default)
+        public Task<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?> ConsumePreKeyBundleAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default)
         {
-            if (Bundle != null && Bundle.RoutingToken == routingToken && Bundle.DeviceId == deviceId)
+            if (Bundle != null && Bundle.Account == account)
             {
                 var consumed = Bundle.ConsumeBundle();
                 if (consumed.IsSuccess)
@@ -38,11 +38,11 @@ public sealed class PreKeyBundleProviderAdapterTests
             return Task.FromResult<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?>(null);
         }
 
-        public Task<IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForMailboxAsync(BlindedRoutingToken routingToken, CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<RelayHostedPreKeyBundle>>(Bundle != null && Bundle.RoutingToken == routingToken ? new[] { Bundle } : Array.Empty<RelayHostedPreKeyBundle>());
+        public Task<IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForAccountAsync(PublicIdentityId ownerIdentityId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<RelayHostedPreKeyBundle>>(Bundle != null && Bundle.Account.OwnerIdentityId == ownerIdentityId ? new[] { Bundle } : Array.Empty<RelayHostedPreKeyBundle>());
 
-        public Task<bool> HasActivePreKeyAsync(BlindedRoutingToken routingToken, CancellationToken cancellationToken = default) =>
-            Task.FromResult(Bundle != null && Bundle.RoutingToken == routingToken && Bundle.SignedPreKey != null);
+        public Task<bool> HasActivePreKeyAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Bundle != null && Bundle.Account == account && Bundle.SignedPreKey != null);
 
         public Task SaveAsync(RelayHostedPreKeyBundle bundle, CancellationToken cancellationToken = default)
         {
@@ -51,7 +51,7 @@ public sealed class PreKeyBundleProviderAdapterTests
             return Task.CompletedTask;
         }
 
-        public Task DeleteAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default)
+        public Task DeleteAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default)
         {
             Bundle = null;
             return Task.CompletedTask;
@@ -74,19 +74,19 @@ public sealed class PreKeyBundleProviderAdapterTests
 
         public Task SaveAsync(PeerMailboxRoutingCapability capability, CancellationToken ct = default)
         {
-            Capabilities.RemoveAll(c => c.PeerId == capability.PeerId && c.RelayEndpoint == capability.RelayEndpoint);
+            Capabilities.RemoveAll(c => c.OwnerIdentityId == capability.OwnerIdentityId && c.RelayEndpoint == capability.RelayEndpoint);
             Capabilities.Add(capability);
             return Task.CompletedTask;
         }
 
         public Task<PeerMailboxRoutingCapability?> GetByPeerIdAsync(Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default) =>
-            Task.FromResult(Capabilities.FirstOrDefault(c => c.PeerId == peerId));
+            Task.FromResult(Capabilities.FirstOrDefault(c => c.OwnerIdentityId == peerId));
 
         public Task<IReadOnlyList<PeerMailboxRoutingCapability>> GetRoutesForPeerAsync(Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<PeerMailboxRoutingCapability>>(Capabilities.Where(c => c.PeerId == peerId).ToList());
+            Task.FromResult<IReadOnlyList<PeerMailboxRoutingCapability>>(Capabilities.Where(c => c.OwnerIdentityId == peerId).ToList());
 
         public Task<PeerMailboxRoutingCapability?> GetBestRouteAsync(Domain.Identities.PublicIdentityId peerId, DateTimeOffset nowUtc, CancellationToken ct = default) =>
-            Task.FromResult(Capabilities.FirstOrDefault(c => c.PeerId == peerId));
+            Task.FromResult(Capabilities.FirstOrDefault(c => c.OwnerIdentityId == peerId));
 
         public Task RecordBackpressureAsync(Domain.Identities.PublicIdentityId peerId, RelayEndpoint relayEndpoint, TimeSpan retryAfter, DateTimeOffset nowUtc, CancellationToken ct = default) =>
             Task.CompletedTask;
@@ -138,18 +138,18 @@ public sealed class PreKeyBundleProviderAdapterTests
             throw new NotImplementedException();
 
         public Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, BlindedRoutingToken? routingToken = null,
-            DeliveryToken? drainToken = null, CancellationToken ct = default) =>
+            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId,
+            DrainToken? drainToken = null, CancellationToken ct = default) =>
             throw new NotImplementedException();
 
-        public Task<DomainResult> UnlinkIdentityAsync(PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, CancellationToken ct = default) =>
+        public Task<DomainResult> UnlinkIdentityAsync(PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, CancellationToken ct = default) =>
             throw new NotImplementedException();
 
         public Task<DomainResult> SetMailboxBindingStatusAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, RelayLinkStatus status, CancellationToken ct = default) =>
+            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, RelayBindingStatus status, CancellationToken ct = default) =>
             throw new NotImplementedException();
 
-        public Task<DomainResult<MailboxTokenTriad>> GetMailboxTokensAsync(PublicIdentityId ownerIdentityId, PublicIdentityId relayIdentityId, CancellationToken ct = default)
+        public Task<DomainResult<MailboxTokenTriad>> GetMailboxTokensAsync(PublicIdentityId ownerIdentityId, DeviceId deviceId, PublicIdentityId relayIdentityId, CancellationToken ct = default)
         {
             LastRequestedOwnerId = ownerIdentityId;
             LastRequestedRelayId = relayIdentityId;
@@ -160,7 +160,7 @@ public sealed class PreKeyBundleProviderAdapterTests
             return Task.FromResult(DomainResult<MailboxTokenTriad>.Failure(new DomainError("NOT_FOUND", "Not found")));
         }
 
-        public Task<DomainResult> EnsureMailboxProvisionedAsync(PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, CancellationToken ct = default) =>
+        public Task<DomainResult> EnsureMailboxProvisionedAsync(PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, CancellationToken ct = default) =>
             throw new NotImplementedException();
 
         public Task<DomainResult> ProvisionLinkedMailboxesAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default) =>
@@ -172,15 +172,15 @@ public sealed class PreKeyBundleProviderAdapterTests
     {
         var requesterId = Domain.Identities.PublicIdentityId.New();
         var peerId = Domain.Identities.PublicIdentityId.New();
-        var routingToken = BlindedRoutingToken.New();
+        var account = new RelayDeviceAccountId(peerId, DeviceId.Primary);
         var idKey = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
         var signedPreKey = DhPublicKey.FromSpan(RandomNumberGenerator.GetBytes(32));
         var sig = DeviceLinkProof.FromSpan(RandomNumberGenerator.GetBytes(64));
         var otpk = DhPublicKey.FromSpan(RandomNumberGenerator.GetBytes(32));
 
         var hostedBundle = RelayHostedPreKeyBundle.Rehydrate(
-            routingToken,
-            DeviceId.Primary,
+            account,
+            new RegistrationId(1u),
             idKey,
             signedPreKey,
             sig,
@@ -196,8 +196,7 @@ public sealed class PreKeyBundleProviderAdapterTests
         {
             Capability = new PeerMailboxRoutingCapability(
                 peerId,
-                routingToken,
-                DeliveryToken.GenerateRandom(),
+                DeliveryToken.FromSpan(new byte[16]),
                 RelayEndpoint.FromHostAndPort("localhost", 50051),
                 LastObservedAtUtc: DateTimeOffset.UtcNow)
         };
@@ -261,14 +260,12 @@ public sealed class PreKeyBundleProviderAdapterTests
         var peerId = Domain.Identities.PublicIdentityId.New();
         var relayId = Domain.Identities.PublicIdentityId.New();
         var relayEndpoint = RelayEndpoint.FromHostAndPort("relay.example.com", 50051);
-        var peerRoutingToken = BlindedRoutingToken.New();
 
         var routingRepo = new InMemoryRoutingRepo
         {
             Capability = new PeerMailboxRoutingCapability(
                 peerId,
-                peerRoutingToken,
-                DeliveryToken.GenerateRandom(),
+                DeliveryToken.FromSpan(new byte[16]),
                 relayEndpoint,
                 LastObservedAtUtc: DateTimeOffset.UtcNow)
         };
@@ -282,9 +279,10 @@ public sealed class PreKeyBundleProviderAdapterTests
             IsLocalRelayHost: false,
             LinkedOwnerIdentityIds: new[] { requesterId }));
         relayDirectory.Tokens[(requesterId, relayId)] = new MailboxTokenTriad(
-            BlindedRoutingToken.New(),
-            DeliveryToken.GenerateRandom(),
-            DeliveryToken.GenerateRandom());
+            requesterId,
+            DeviceId.Primary,
+            DeliveryToken.FromSpan(new byte[16]),
+            DrainToken.GenerateRandom());
 
         var channelFactory = new StubPeerGrpcChannelFactory();
         var adapter = new PreKeyBundleProviderAdapter(routingRepo, channelFactory, relayDirectory);
@@ -307,17 +305,15 @@ public sealed class PreKeyBundleProviderAdapterTests
         var peerId = Domain.Identities.PublicIdentityId.New();
         var relay1Endpoint = RelayEndpoint.FromHostAndPort("relay1.example.com", 50051);
         var relay2Endpoint = RelayEndpoint.FromHostAndPort("relay2.example.com", 50052);
-        var relay1Token = BlindedRoutingToken.New();
-        var relay2Token = BlindedRoutingToken.New();
+        var account = new RelayDeviceAccountId(peerId, DeviceId.Primary);
 
         var idKey = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
         var signedPreKey = DhPublicKey.FromSpan(RandomNumberGenerator.GetBytes(32));
         var sig = DeviceLinkProof.FromSpan(RandomNumberGenerator.GetBytes(64));
 
-        // Local prekey repo only holds the bundle for relay2Token
         var hostedBundle = RelayHostedPreKeyBundle.Rehydrate(
-            relay2Token,
-            DeviceId.Primary,
+            account,
+            new RegistrationId(1u),
             idKey,
             signedPreKey,
             sig,
@@ -331,9 +327,9 @@ public sealed class PreKeyBundleProviderAdapterTests
         var preKeyRepo = new InMemoryPreKeyRepo { Bundle = hostedBundle };
         var routingRepo = new InMemoryRoutingRepo();
         await routingRepo.SaveAsync(new PeerMailboxRoutingCapability(
-            peerId, relay1Token, DeliveryToken.GenerateRandom(), relay1Endpoint, LastObservedAtUtc: DateTimeOffset.UtcNow));
+            peerId, DeliveryToken.FromSpan(new byte[16]), relay1Endpoint, LastObservedAtUtc: DateTimeOffset.UtcNow));
         await routingRepo.SaveAsync(new PeerMailboxRoutingCapability(
-            peerId, relay2Token, DeliveryToken.GenerateRandom(), relay2Endpoint, LastObservedAtUtc: DateTimeOffset.UtcNow));
+            peerId, DeliveryToken.FromSpan(new byte[16]), relay2Endpoint, LastObservedAtUtc: DateTimeOffset.UtcNow));
 
         var adapter = new PreKeyBundleProviderAdapter(routingRepo, new StubPeerGrpcChannelFactory(), new StubRelayDirectory(), preKeyRepo);
 

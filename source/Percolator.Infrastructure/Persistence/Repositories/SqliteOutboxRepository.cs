@@ -105,7 +105,9 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
         var ownerGuid = job.OwnerIdentityId.Value;
         var recipientGuid = job.RecipientIdentityId.HasValue ? job.RecipientIdentityId.Value.Value : (Guid?)null;
         var targetEndpoint = job.Route.RelayEndpoint?.ToString() ?? string.Empty;
-        var targetRouting = job.Route.TargetToken.ToByteArray();
+        var targetRouting = job.Route.TargetIdentityId.HasValue
+            ? job.Route.TargetIdentityId.Value.ToByteArray()
+            : Array.Empty<byte>();
         var targetDelivery = job.Route.TargetDeliveryToken?.Span.ToArray();
 
         bool isNew = existing == null;
@@ -158,21 +160,23 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
         {
             DeliveryRouteType.RelayedOneToOne => new DeliveryRoute(
                 DeliveryRouteType.RelayedOneToOne,
-                BlindedRoutingToken.FromBytes(entity.TargetRoutingToken),
+                recipientId,
                 RelayEndpoint.Parse(entity.TargetRelayEndpoint),
                 entity.TargetDeliveryToken != null ? DeliveryToken.FromBytes(entity.TargetDeliveryToken) : null),
             DeliveryRouteType.RelayedGroup => new DeliveryRoute(
                 DeliveryRouteType.RelayedGroup,
-                BlindedRoutingToken.FromBytes(entity.TargetRoutingToken),
+                null,
                 RelayEndpoint.Parse(entity.TargetRelayEndpoint),
-                entity.TargetDeliveryToken != null ? DeliveryToken.FromBytes(entity.TargetDeliveryToken) : null),
+                null),
             _ => throw new InvalidOperationException($"Unsupported persistent delivery route type: {entity.DeliveryRouteType}")
         };
         return OutboxJob.Rehydrate(
             entity.Id,
             channelId,
             ownerId,
+            Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
             recipientId,
+            recipientId.HasValue ? Percolator.Domain.Identities.ValueObjects.DeviceId.Primary : null,
             route,
             entity.Payload,
             (OutboxStatus)entity.Status,

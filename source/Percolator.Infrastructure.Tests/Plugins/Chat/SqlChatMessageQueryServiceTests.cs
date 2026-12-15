@@ -41,7 +41,6 @@ public sealed class SqlChatMessageQueryServiceTests
             authorId,
             1010UL,
             "Expired Message",
-            expireAfterSeconds: 10,
             expiresAtUnixMs: 1020UL);
         await repo.AddAsync(expiredMsg);
 

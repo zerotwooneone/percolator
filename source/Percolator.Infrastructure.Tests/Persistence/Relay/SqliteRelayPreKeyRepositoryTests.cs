@@ -33,8 +33,7 @@ public class SqliteRelayPreKeyRepositoryTests
     public async Task SaveAndConsumeBundle_DequeuesOneTimePreKeyAtomically()
     {
         // Arrange
-        var routingToken = BlindedRoutingToken.New();
-        var deviceId = DeviceId.Primary;
+        var account = new RelayDeviceAccountId(Domain.Identities.PublicIdentityId.New(), DeviceId.Primary);
         var identityKey = IdentityKey.FromSpan(new byte[32]);
         var signedPreKey = DhPublicKey.FromSpan(new byte[32]);
         var signature = DeviceLinkProof.FromSpan(new byte[64]);
@@ -48,8 +47,8 @@ public class SqliteRelayPreKeyRepositoryTests
             DeviceLinkProof.FromSpan(new byte[64]));
 
         var bundle = RelayHostedPreKeyBundle.Rehydrate(
-            routingToken,
-            deviceId,
+            account,
+            new RegistrationId(1u),
             identityKey,
             signedPreKey,
             signature,
@@ -60,7 +59,7 @@ public class SqliteRelayPreKeyRepositoryTests
         // Act - Save bundle
         await _repository.SaveAsync(bundle);
 
-        var loaded = await _repository.GetAsync(routingToken, deviceId);
+        var loaded = await _repository.GetAsync(account);
         loaded.Should().NotBeNull();
         loaded!.AvailableOneTimePreKeyCount.Should().Be(2);
 
@@ -75,7 +74,7 @@ public class SqliteRelayPreKeyRepositoryTests
 
         // Assert - Reload in fresh context
         var newRepo = new SqliteRelayPreKeyRepository(_testDb.ContextFactory);
-        var reloaded = await newRepo.GetAsync(routingToken, deviceId);
+        var reloaded = await newRepo.GetAsync(account);
 
         reloaded.Should().NotBeNull();
         reloaded!.AvailableOneTimePreKeyCount.Should().Be(1);

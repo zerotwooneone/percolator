@@ -79,6 +79,22 @@ public sealed class AnonymousGroupRelayEndpointTests
 
             return DomainResult<UuidCiphertextBytes>.Success(FixedPresenterCiphertext);
         }
+
+        public ulong GetDefaultGroupSendEndorsementExpiration(DateTimeOffset utcNow) =>
+            (ulong)utcNow.AddDays(1).ToUnixTimeSeconds();
+
+        public DomainResult<GroupSendEndorsementsResponseBytes> IssueGroupSendEndorsements(
+            ServerSecretParamsBytes serverSecretParams,
+            IReadOnlyList<UuidCiphertextBytes> memberCiphertexts,
+            ulong expirationEpochSeconds) =>
+            DomainResult<GroupSendEndorsementsResponseBytes>.Success(
+                GroupSendEndorsementsResponseBytes.FromBytesOwned(new byte[] { 0x01 }));
+
+        public bool VerifyGroupSendFullToken(
+            GroupSendFullTokenBytes token,
+            IReadOnlyList<PublicIdentityId> recipientIds,
+            DateTimeOffset utcNow,
+            ServerSecretParamsBytes serverSecretParams) => ReturnValid;
     }
 
     private sealed class FakeServerSecretParamsProvider : IRelayServerSecretParamsProvider
@@ -152,7 +168,6 @@ public sealed class AnonymousGroupRelayEndpointTests
         return new AnonymousGroupRelayEndpoint(
             repo,
             verifier,
-            mailboxStore,
             new FakeIdentityKeyStore(),
             new StubCryptoEngine(),
             timeProvider,
@@ -328,163 +343,6 @@ public sealed class AnonymousGroupRelayEndpointTests
     }
 
     [Test]
-    public async Task DispatchGroupMessage_ValidProof_Accepts()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier();
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var channelId = ChannelId.New();
-        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
-
-        var dispatchRequest = new DispatchGroupMessageRequest
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            Epoch = 0,
-            Ciphertext = ByteString.CopyFrom(new byte[] { 10, 20, 30, 40 }),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64]),
-            SenderKeyIteration = 1
-        };
-
-        var response = await endpoint.DispatchGroupMessage(dispatchRequest, new TestServerCallContext());
-        response.Accepted.Should().BeTrue();
-    }
-
-    [Test]
-    public async Task DispatchGroupMessage_InvalidZkProof_ThrowsPermissionDenied()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier { ReturnValid = false };
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var channelId = ChannelId.New();
-        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
-
-        var dispatchRequest = new DispatchGroupMessageRequest
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            Epoch = 0,
-            Ciphertext = ByteString.CopyFrom(new byte[] { 10, 20, 30 }),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64])
-        };
-
-        Func<Task> actInvalid = async () =>
-            await endpoint.DispatchGroupMessage(dispatchRequest, new TestServerCallContext());
-
-        var ex = await actInvalid.Should().ThrowAsync<RpcException>();
-        ex.Which.StatusCode.Should().Be(StatusCode.PermissionDenied);
-    }
-
-    [Test]
-    public async Task SubscribeGroupStream_BroadcastsDispatchedMessage()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier();
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var channelId = ChannelId.New();
-        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
-
-        using var cts = new CancellationTokenSource();
-        var streamWriter = new TestServerStreamWriter<GroupStreamServerMessage>();
-
-        var subRequest = new GroupStreamClientMessage
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            CurrentEpoch = 0,
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64])
-        };
-
-        var subTask = endpoint.SubscribeGroupStream(subRequest, streamWriter, new TestServerCallContext(cts.Token));
-
-        var dispatchRequest = new DispatchGroupMessageRequest
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            Epoch = 0,
-            Ciphertext = ByteString.CopyFrom(new byte[] { 99, 88, 77 }),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64]),
-            SenderKeyIteration = 5
-        };
-
-        var dispatchResponse = await endpoint.DispatchGroupMessage(dispatchRequest, new TestServerCallContext());
-        dispatchResponse.Accepted.Should().BeTrue();
-
-        await Task.Delay(50);
-        cts.Cancel();
-        await subTask;
-
-        streamWriter.WrittenMessages.Should().ContainSingle(m =>
-            m.PayloadCase == GroupStreamServerMessage.PayloadOneofCase.Broadcast &&
-            m.Broadcast.SenderKeyIteration == 5);
-    }
-
-    [Test]
-    public async Task DispatchGroupMessage_WithOfflineMember_EnqueuesToMailboxStoreWhileStreamingToOnlineMember()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier();
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var channelId = ChannelId.New();
-        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
-
-        var tokenOnline = BlindedRoutingToken.New();
-        var tokenOffline = BlindedRoutingToken.New();
-
-        using var cts = new CancellationTokenSource();
-        var streamWriter = new TestServerStreamWriter<GroupStreamServerMessage>();
-
-        var subRequest = new GroupStreamClientMessage
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            CurrentEpoch = 0,
-            SubscriberRoutingToken = ByteString.CopyFrom(tokenOnline.ToByteArray()),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64])
-        };
-
-        var subTask = endpoint.SubscribeGroupStream(subRequest, streamWriter, new TestServerCallContext(cts.Token));
-
-        var payloadBytes = new byte[] { 101, 102, 103 };
-        var dispatchRequest = new DispatchGroupMessageRequest
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            Epoch = 0,
-            Ciphertext = ByteString.CopyFrom(payloadBytes),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64]),
-            SenderKeyIteration = 42
-        };
-        dispatchRequest.TargetRoutingTokens.Add(ByteString.CopyFrom(tokenOnline.ToByteArray()));
-        dispatchRequest.TargetRoutingTokens.Add(ByteString.CopyFrom(tokenOffline.ToByteArray()));
-
-        var dispatchResponse = await endpoint.DispatchGroupMessage(dispatchRequest, new TestServerCallContext());
-        dispatchResponse.Accepted.Should().BeTrue();
-
-        await Task.Delay(50);
-        cts.Cancel();
-        await subTask;
-
-        streamWriter.WrittenMessages.Should().ContainSingle(m =>
-            m.PayloadCase == GroupStreamServerMessage.PayloadOneofCase.Broadcast &&
-            m.Broadcast.SenderKeyIteration == 42);
-
-        var offlineEnvelopes = await mailboxStore.GetEnvelopesAsync(tokenOffline);
-        offlineEnvelopes.Should().HaveCount(1);
-        var sealedEnv = SealedEnvelopeProto.Parser.ParseFrom(offlineEnvelopes[0].EnvelopePayload.ToArray());
-        sealedEnv.EncryptedPackage.ToByteArray().Should().Equal(payloadBytes);
-
-        var onlineEnvelopes = await mailboxStore.GetEnvelopesAsync(tokenOnline);
-        onlineEnvelopes.Should().BeEmpty();
-    }
-
-    [Test]
     public async Task CreateGroup_ValidRequest_CreatesGenesisAndSavesLedger()
     {
         var repo = new InMemoryLedgerRepo();
@@ -615,29 +473,6 @@ public sealed class AnonymousGroupRelayEndpointTests
             ZkPresentationProof = ByteString.CopyFrom(new byte[64])
         };
         var actInvalid = async () => await endpoint.FetchGroupState(invalidProofReq, new TestServerCallContext());
-        await actInvalid.Should().ThrowAsync<RpcException>().Where(e => e.StatusCode == StatusCode.PermissionDenied);
-    }
-
-    [Test]
-    public async Task SubscribeGroupStream_InvalidZkProof_ThrowsPermissionDenied()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier { ReturnValid = false };
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var channelId = ChannelId.New();
-        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1 }), timeProvider);
-
-        var streamWriter = new TestServerStreamWriter<GroupStreamServerMessage>();
-
-        var invalidReq = new GroupStreamClientMessage
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64])
-        };
-        var actInvalid = async () => await endpoint.SubscribeGroupStream(invalidReq, streamWriter, new TestServerCallContext());
         await actInvalid.Should().ThrowAsync<RpcException>().Where(e => e.StatusCode == StatusCode.PermissionDenied);
     }
 }

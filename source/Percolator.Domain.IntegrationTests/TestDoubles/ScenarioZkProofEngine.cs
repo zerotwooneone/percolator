@@ -92,4 +92,51 @@ public sealed class ScenarioZkProofEngine : IZkProofEngine, IZkGroupVerifier
         var aci = PublicIdentityId.FromBytes(aciBytes);
         return DomainResult<UuidCiphertextBytes>.Success(CiphertextFor(aci));
     }
+
+    public ulong GetDefaultGroupSendEndorsementExpiration(DateTimeOffset utcNow) =>
+        (ulong)utcNow.AddDays(1).ToUnixTimeSeconds();
+
+    public DomainResult<GroupSendEndorsementsResponseBytes> IssueGroupSendEndorsements(
+        ServerSecretParamsBytes serverSecretParams,
+        IReadOnlyList<UuidCiphertextBytes> memberCiphertexts,
+        ulong expirationEpochSeconds) =>
+        DomainResult<GroupSendEndorsementsResponseBytes>.Success(
+            GroupSendEndorsementsResponseBytes.FromBytesOwned(new byte[] { 0x01 }));
+
+    public DomainResult<IReadOnlyList<GroupSendEndorsementBytes>> ReceiveGroupSendEndorsements(
+        GroupSendEndorsementsResponseBytes response,
+        IReadOnlyList<PublicIdentityId> memberIds,
+        DateTimeOffset utcNow,
+        GroupMasterKey groupMasterKey,
+        ServerPublicParamsBytes serverPublicParams) =>
+        DomainResult<IReadOnlyList<GroupSendEndorsementBytes>>.Success(
+            memberIds.Select(_ => GroupSendEndorsementBytes.FromBytesOwned(new byte[] { 0x01 })).ToArray());
+
+    public DomainResult<GroupSendEndorsementBytes> CombineGroupSendEndorsements(
+        IReadOnlyList<GroupSendEndorsementBytes> endorsements) =>
+        DomainResult<GroupSendEndorsementBytes>.Success(
+            GroupSendEndorsementBytes.FromBytesOwned(new byte[] { 0x01 }));
+
+    public DomainResult<GroupSendEndorsementBytes> RemoveGroupSendEndorsement(
+        GroupSendEndorsementBytes combined,
+        GroupSendEndorsementBytes toRemove) =>
+        DomainResult<GroupSendEndorsementBytes>.Success(
+            GroupSendEndorsementBytes.FromBytesOwned(new byte[] { 0x01 }));
+
+    public DomainResult<GroupSendFullTokenBytes> CreateGroupSendFullToken(
+        GroupSendEndorsementBytes endorsement,
+        GroupMasterKey groupMasterKey,
+        ulong expirationEpochSeconds) =>
+        DomainResult<GroupSendFullTokenBytes>.Success(
+            GroupSendFullTokenBytes.FromBytesOwned(new byte[] { 0x01 }));
+
+    public DomainResult<ulong> GetGroupSendEndorsementsExpiration(
+        GroupSendEndorsementsResponseBytes response) =>
+        DomainResult<ulong>.Success(1UL);
+
+    public bool VerifyGroupSendFullToken(
+        GroupSendFullTokenBytes token,
+        IReadOnlyList<PublicIdentityId> recipientIds,
+        DateTimeOffset utcNow,
+        ServerSecretParamsBytes serverSecretParams) => !ShouldFailValidation;
 }

@@ -18,6 +18,7 @@ using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
+using Percolator.Infrastructure.Security;
 
 /// <summary>
 /// Blind relay endpoint for Signal Groups V2. The relay persists only the opaque encrypted

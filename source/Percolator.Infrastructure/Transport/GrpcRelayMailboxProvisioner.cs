@@ -56,14 +56,12 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
         var client = CreateClient(endpoint);
         var request = new RegisterMailboxRequest
         {
-            RoutingToken = ByteString.CopyFrom(tokens.RoutingToken.ToByteArray()),
-            AuthorizedDeliveryToken = ByteString.CopyFrom(tokens.DeliveryToken.Span),
+            OwnerIdentityId = ByteString.CopyFrom(tokens.OwnerIdentityId.ToByteArray()),
+            DeviceId = tokens.DeviceId.Value,
+            RegistrationId = 1u,
+            DeliveryToken = ByteString.CopyFrom(tokens.DeliveryToken.Span),
             DrainToken = ByteString.CopyFrom(tokens.DrainToken.Span)
         };
-        if (tokens.PreviousDrainToken != null)
-        {
-            request.ExistingDrainToken = ByteString.CopyFrom(tokens.PreviousDrainToken.Span);
-        }
 
         try
         {
@@ -203,9 +201,10 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
             // storage key and the drain token proves write authorization.
             var request = new PublishPreKeyBundleRequest
             {
-                RoutingToken = ByteString.CopyFrom(tokens.RoutingToken.ToByteArray()),
+                OwnerIdentityId = ByteString.CopyFrom(tokens.OwnerIdentityId.ToByteArray()),
                 DrainToken = ByteString.CopyFrom(tokens.DrainToken.Span),
                 DeviceId = deviceId.Value,
+                RegistrationId = 1u,
                 IdentityKey = ByteString.CopyFrom(publicKey.Span),
                 SignedPrekeyId = signedPreKey.KeyId.Value,
                 SignedPrekey = ByteString.CopyFrom(signedPreKey.PublicKey.Span),
@@ -261,7 +260,7 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
     {
         var request = new GetPreKeyStatusRequest
         {
-            RoutingToken = ByteString.CopyFrom(tokens.RoutingToken.ToByteArray()),
+            OwnerIdentityId = ByteString.CopyFrom(tokens.OwnerIdentityId.ToByteArray()),
             DrainToken = ByteString.CopyFrom(tokens.DrainToken.Span),
             DeviceId = deviceId.Value
         };

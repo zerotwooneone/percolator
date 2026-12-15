@@ -679,7 +679,11 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
         try
         {
-            var relayPublicKey = _cryptoEngine.DeriveEd25519PublicKey(relayPrivateKey.Span);
+            var relayPublicKey = await _identityKeyStore.GetIdentityPublicKeyAsync(_relayIdentityId, context.CancellationToken);
+            if (relayPublicKey == null)
+            {
+                throw new RpcException(new Status(StatusCode.Internal, "Relay signing public key is unavailable."));
+            }
             var serverCert = _sealedSenderAdapter.CreateServerCertificate(
                 keyId: 1u,
                 relayPublicKey.Span,

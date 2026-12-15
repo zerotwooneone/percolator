@@ -7,7 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
-using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 
 public sealed class AuthenticatedMemberRateLimiterOptions
 {
@@ -29,9 +29,9 @@ public sealed class InMemoryAuthenticatedMemberRateLimiter : IAuthenticatedMembe
         _timeProvider = timeProvider ?? new Percolator.Infrastructure.Common.SystemDateTimeProvider();
     }
 
-    public Task<bool> TryConsumeAsync(BlindedRoutingToken memberRoutingToken, string operation, CancellationToken ct = default)
+    public Task<bool> TryConsumeAsync(PublicIdentityId memberIdentityId, string operation, CancellationToken ct = default)
     {
-        var key = $"{memberRoutingToken.Value:N}:{operation}";
+        var key = $"{memberIdentityId.Value:N}:{operation}";
         var timestamps = _requestTimestamps.GetOrAdd(key, _ => new List<DateTimeOffset>());
         var now = _timeProvider.UtcNow;
         var cutoff = now - _options.Window;

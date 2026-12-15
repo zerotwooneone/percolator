@@ -468,15 +468,9 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         {
             Id = ByteString.CopyFrom(dto.Id.ToByteArray()),
             ChannelId = ByteString.CopyFrom(dto.ChannelId.ToByteArray()),
-            AuthorId = ByteString.CopyFrom(dto.AuthorId.ToByteArray()),
             TimestampUnixMs = dto.TimestampUnixMs,
             Content = dto.Content ?? string.Empty,
         };
-
-        if (dto.ExpireAfterSeconds.HasValue)
-        {
-            proto.ExpireAfterSeconds = dto.ExpireAfterSeconds.Value;
-        }
 
         if (dto.EditedAtUnixMs.HasValue)
         {
@@ -564,7 +558,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
     {
         PayloadId id = PayloadId.FromBytes(proto.Id.Span);
         ChannelId channelId = ChannelId.FromBytes(proto.ChannelId.Span);
-        PublicIdentityId authorId = Domain.Identities.PublicIdentityId.FromBytes(proto.AuthorId.Span);
 
         ReplyContextDto? replyContext = proto.ReplyContext != null
             ? new ReplyContextDto(
@@ -607,14 +600,12 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         return new ChatMessageDto(
             id,
             channelId,
-            authorId,
             proto.TimestampUnixMs,
             proto.Content,
             mentions,
             replyContext,
             linkPreview,
             attachments,
-            proto.HasExpireAfterSeconds ? proto.ExpireAfterSeconds : null,
             proto.HasEditedAtUnixMs ? proto.EditedAtUnixMs : null);
     }
 
@@ -624,7 +615,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         {
             TargetPayloadId = ByteString.CopyFrom(dto.TargetPayloadId.ToByteArray()),
             ChannelId = ByteString.CopyFrom(dto.ChannelId.ToByteArray()),
-            AuthorId = ByteString.CopyFrom(dto.AuthorId.ToByteArray()),
             NewContent = dto.NewContent ?? string.Empty,
             EditedAtUnixMs = dto.EditedAtUnixMs
         };
@@ -659,7 +649,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         return new MessageEditDto(
             PayloadId.FromBytes(proto.TargetPayloadId.Span),
             ChannelId.FromBytes(proto.ChannelId.Span),
-            Domain.Identities.PublicIdentityId.FromBytes(proto.AuthorId.Span),
             proto.NewContent,
             mentions,
             proto.EditedAtUnixMs);
@@ -670,7 +659,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         {
             TargetPayloadId = ByteString.CopyFrom(dto.TargetPayloadId.ToByteArray()),
             ChannelId = ByteString.CopyFrom(dto.ChannelId.ToByteArray()),
-            RequestedBy = ByteString.CopyFrom(dto.RequestedBy.ToByteArray()),
             DeletedAtUnixMs = dto.DeletedAtUnixMs
         };
 
@@ -678,7 +666,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         new(
             PayloadId.FromBytes(proto.TargetPayloadId.Span),
             ChannelId.FromBytes(proto.ChannelId.Span),
-            Domain.Identities.PublicIdentityId.FromBytes(proto.RequestedBy.Span),
             proto.DeletedAtUnixMs);
 
     private static ReactionUpdateProto ToReactionProto(ReactionUpdateDto dto) =>
@@ -686,7 +673,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         {
             TargetPayloadId = ByteString.CopyFrom(dto.TargetPayloadId.ToByteArray()),
             ChannelId = ByteString.CopyFrom(dto.ChannelId.ToByteArray()),
-            AuthorId = ByteString.CopyFrom(dto.AuthorId.ToByteArray()),
             Emoji = dto.Emoji ?? string.Empty,
             Action = (int)dto.Action,
             TimestampUnixMs = dto.TimestampUnixMs
@@ -696,7 +682,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         new(
             PayloadId.FromBytes(proto.TargetPayloadId.Span),
             ChannelId.FromBytes(proto.ChannelId.Span),
-            Domain.Identities.PublicIdentityId.FromBytes(proto.AuthorId.Span),
             proto.Emoji,
             (ReactionAction)proto.Action,
             proto.TimestampUnixMs);
@@ -705,7 +690,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         new()
         {
             ChannelId = ByteString.CopyFrom(dto.ChannelId.ToByteArray()),
-            ReaderId = ByteString.CopyFrom(dto.ReaderId.ToByteArray()),
             UpToPayloadId = ByteString.CopyFrom(dto.UpToPayloadId.ToByteArray()),
             ReadAtUnixMs = dto.ReadAtUnixMs
         };
@@ -713,7 +697,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
     private static ReadReceiptDto FromReadReceiptProto(ReadReceiptProto proto) =>
         new(
             ChannelId.FromBytes(proto.ChannelId.Span),
-            Domain.Identities.PublicIdentityId.FromBytes(proto.ReaderId.Span),
             PayloadId.FromBytes(proto.UpToPayloadId.Span),
             proto.ReadAtUnixMs);
 
@@ -721,7 +704,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         new()
         {
             ChannelId = ByteString.CopyFrom(dto.ChannelId.ToByteArray()),
-            DelivererId = ByteString.CopyFrom(dto.DelivererId.ToByteArray()),
             UpToPayloadId = ByteString.CopyFrom(dto.UpToPayloadId.ToByteArray()),
             DeliveredAtUnixMs = dto.DeliveredAtUnixMs
         };
@@ -729,7 +711,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
     private static DeliveryReceiptDto FromDeliveryReceiptProto(DeliveryReceiptProto proto) =>
         new(
             ChannelId.FromBytes(proto.ChannelId.Span),
-            Domain.Identities.PublicIdentityId.FromBytes(proto.DelivererId.Span),
             PayloadId.FromBytes(proto.UpToPayloadId.Span),
             proto.DeliveredAtUnixMs);
 
@@ -760,7 +741,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             InvitationId = dto.InvitationId.Value,
             TargetGroupChannelId = ByteString.CopyFrom(dto.TargetGroupChannelId.ToByteArray()),
             GroupName = dto.GroupName ?? string.Empty,
-            InviterId = ByteString.CopyFrom(dto.InviterId.ToByteArray()),
             ExpiresAtUnixMs = dto.ExpiresAtUnixMs
         };
 
@@ -804,7 +784,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             new InvitationId(proto.InvitationId),
             ChannelId.FromBytes(proto.TargetGroupChannelId.Span),
             proto.GroupName,
-            Domain.Identities.PublicIdentityId.FromBytes(proto.InviterId.Span),
             proto.HasRelayEndpoint ? proto.RelayEndpoint : null,
             proto.ExpiresAtUnixMs,
             members,
@@ -830,7 +809,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         {
             InvitationId = dto.InvitationId.Value,
             TargetGroupChannelId = ByteString.CopyFrom(dto.TargetGroupChannelId.ToByteArray()),
-            ResponderId = ByteString.CopyFrom(dto.ResponderId.ToByteArray()),
             Accepted = dto.Accepted,
             RespondedAtUnixMs = dto.RespondedAtUnixMs
         };
@@ -839,7 +817,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         new(
             new InvitationId(proto.InvitationId),
             ChannelId.FromBytes(proto.TargetGroupChannelId.Span),
-            Domain.Identities.PublicIdentityId.FromBytes(proto.ResponderId.Span),
             proto.Accepted,
             proto.RespondedAtUnixMs);
 
@@ -851,7 +828,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             AuthorId = ByteString.CopyFrom(dto.AuthorId.ToByteArray()),
             ProfileKeyBytes = ByteString.CopyFrom(dto.ProfileKeyBytes),
             BlindedLocatorBytes = ByteString.CopyFrom(dto.BlindedLocatorBytes),
-            MailboxRoutingTokenBytes = ByteString.CopyFrom(dto.MailboxRoutingTokenBytes),
             Revision = dto.Revision,
             TimestampUnixMs = dto.TimestampUnixMs,
             SourceType = (int)dto.SourceType
@@ -876,7 +852,6 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             Domain.Identities.PublicIdentityId.FromBytes(proto.AuthorId.Span),
             proto.ProfileKeyBytes.ToByteArray(),
             proto.BlindedLocatorBytes.ToByteArray(),
-            proto.MailboxRoutingTokenBytes.ToByteArray(),
             proto.Revision,
             proto.TimestampUnixMs,
             proto.AuthorPublicKeyBytes is { IsEmpty: false } ? proto.AuthorPublicKeyBytes.ToByteArray() : null,
@@ -930,16 +905,14 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         {
             InviterIdentityId = ByteString.CopyFrom(dto.InviterIdentityId.ToByteArray()),
             InviterIdentityKey = ByteString.CopyFrom(dto.InviterIdentityKey.ToArray()),
-            RelayEndpoint = dto.RelayEndpoint.Value,
-            RoutingToken = ByteString.CopyFrom(dto.RoutingToken.ToByteArray())
+            RelayEndpoint = dto.RelayEndpoint.Value
         };
 
     private static PeerInvitationWireDto FromPeerInvitationProto(PeerInvitationProto proto) =>
         new(
             Domain.Identities.PublicIdentityId.FromBytes(proto.InviterIdentityId.Span),
             IdentityKey.FromSpan(proto.InviterIdentityKey.Span),
-            RelayEndpoint.Create(proto.RelayEndpoint).Value!,
-            BlindedRoutingToken.FromBytes(proto.RoutingToken.Span));
+            RelayEndpoint.Create(proto.RelayEndpoint).Value!);
 
 
     private static PeerIntroductionConsentRequestProto ToIntroductionConsentRequestProto(IntroductionConsentRequestDto dto) =>

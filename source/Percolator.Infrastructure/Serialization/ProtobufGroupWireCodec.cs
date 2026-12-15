@@ -51,6 +51,10 @@ public sealed class ProtobufGroupWireCodec : IGroupWireCodec
         // Declined members are dropped via DeletePending mutations; expiry is local-only
         // and never appears in the relay projection.
         var document = new GroupRosterDocument { Title = group.Name };
+        if (group.DisappearingMessageTimerSeconds.HasValue)
+        {
+            document.DisappearingMessageTimerSeconds = group.DisappearingMessageTimerSeconds.Value;
+        }
         foreach (var member in group.Members.Where(m => m.IsActive || m.IsInvited))
         {
             var entry = new GroupRosterEntry
@@ -88,7 +92,7 @@ public sealed class ProtobufGroupWireCodec : IGroupWireCodec
         return EncryptedEntriesBlob.FromSpan(blobBytes);
     }
 
-    public DomainResult<(string Title, IReadOnlyList<RosterEntry> Entries)> DecryptRoster(
+    public DomainResult<(string Title, IReadOnlyList<RosterEntry> Entries, uint? DisappearingMessageTimerSeconds)> DecryptRoster(
         EncryptedEntriesBlob blob,
         BlobKey blobKey,
         ChannelId channelId,
@@ -104,7 +108,7 @@ public sealed class ProtobufGroupWireCodec : IGroupWireCodec
 
             if (blob.Length <= NonceLength + AesGcmTagLength)
             {
-                return DomainResult<(string, IReadOnlyList<RosterEntry>)>.Failure(
+                return DomainResult<(string, IReadOnlyList<RosterEntry>, uint?)>.Failure(
                     new DomainError("ROSTER_DECODE_FAILED", "Roster blob is too short to contain a nonce and authentication tag."));
             }
 
@@ -123,12 +127,16 @@ public sealed class ProtobufGroupWireCodec : IGroupWireCodec
                     e.InvitedBy.Length == 16 ? PublicIdentityId.FromBytes(e.InvitedBy.Span) : null))
                 .ToArray();
 
-            return DomainResult<(string, IReadOnlyList<RosterEntry>)>.Success(
-                (document.Title, entries));
+            uint? timerSeconds = document.HasDisappearingMessageTimerSeconds
+                ? document.DisappearingMessageTimerSeconds
+                : null;
+
+            return DomainResult<(string, IReadOnlyList<RosterEntry>, uint?)>.Success(
+                (document.Title, entries, timerSeconds));
         }
         catch (Exception ex)
         {
-            return DomainResult<(string, IReadOnlyList<RosterEntry>)>.Failure(
+            return DomainResult<(string, IReadOnlyList<RosterEntry>, uint?)>.Failure(
                 new DomainError("ROSTER_DECODE_FAILED", $"Failed to decrypt or decode roster blob: {ex.Message}"));
         }
     }

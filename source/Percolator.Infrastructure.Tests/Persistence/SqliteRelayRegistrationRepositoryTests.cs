@@ -80,7 +80,7 @@ public sealed class SqliteRelayRegistrationRepositoryTests
         var ownerId = Domain.Identities.PublicIdentityId.New();
         var time = new SystemDateTimeProvider();
 
-        registration.LinkIdentity(ownerId, time).IsSuccess.Should().BeTrue();
+        registration.LinkIdentity(ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, time).IsSuccess.Should().BeTrue();
         var linked = registration.Bindings.Single();
 
         var writeRepo = new SqliteRelayRegistrationRepository(_testDb.ContextFactory);
@@ -91,12 +91,11 @@ public sealed class SqliteRelayRegistrationRepositoryTests
         reloaded.Bindings.Should().HaveCount(1);
         var reloadedBinding = reloaded.Bindings.Single();
         reloadedBinding.OwnerIdentityId.Should().Be(ownerId);
-        reloadedBinding.RoutingToken.ToByteArray().Should().Equal(linked.RoutingToken.ToByteArray());
         reloadedBinding.DrainToken.Span.ToArray().Should().Equal(linked.DrainToken.Span.ToArray());
         reloadedBinding.PreviousDrainToken.Should().BeNull();
 
         // Rotate drain token on the reloaded aggregate and persist.
-        reloaded.RotateDrainToken(ownerId).IsSuccess.Should().BeTrue();
+        reloaded.RotateDrainToken(ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary).IsSuccess.Should().BeTrue();
         var rotated = reloaded.Bindings.Single();
         await readRepo.SaveAsync(reloaded);
 
@@ -108,7 +107,7 @@ public sealed class SqliteRelayRegistrationRepositoryTests
         verifiedBinding.PreviousDrainToken!.Span.ToArray().Should().Equal(linked.DrainToken.Span.ToArray());
 
         // Unlink and persist — binding row must be removed.
-        verified.UnlinkIdentity(ownerId);
+        verified.UnlinkIdentity(ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary);
         await verifyRepo.SaveAsync(verified);
 
         var finalRepo = NewRepoOnNewContext();
@@ -123,9 +122,9 @@ public sealed class SqliteRelayRegistrationRepositoryTests
         var time = new SystemDateTimeProvider();
 
         var matching = NewRegistration();
-        matching.LinkIdentity(ownerId, time);
+        matching.LinkIdentity(ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, time);
         var unrelated = NewRegistration();
-        unrelated.LinkIdentity(Domain.Identities.PublicIdentityId.New(), time);
+        unrelated.LinkIdentity(Domain.Identities.PublicIdentityId.New(), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, time);
 
         var writeRepo = new SqliteRelayRegistrationRepository(_testDb.ContextFactory);
         await writeRepo.SaveAsync(matching);
@@ -158,7 +157,7 @@ public sealed class SqliteRelayRegistrationRepositoryTests
     public async Task DeleteAsync_RemovesRegistrationAndBindings()
     {
         var registration = NewRegistration();
-        registration.LinkIdentity(Domain.Identities.PublicIdentityId.New(), new SystemDateTimeProvider());
+        registration.LinkIdentity(Domain.Identities.PublicIdentityId.New(), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, new SystemDateTimeProvider());
 
         var writeRepo = new SqliteRelayRegistrationRepository(_testDb.ContextFactory);
         await writeRepo.SaveAsync(registration);

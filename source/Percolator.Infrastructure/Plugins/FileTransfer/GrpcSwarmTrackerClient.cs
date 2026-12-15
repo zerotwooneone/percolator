@@ -39,6 +39,7 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
         EphemeralSwarmPeerId ephemeralPeerId,
         SwarmPeerRole role,
         RelayEndpoint? relayEndpoint = null,
+        RelayTransferCredential? credential = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(rendezvousId);
@@ -57,7 +58,8 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
         {
             SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
             EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span),
-            PeerRole = role == SwarmPeerRole.Seeder ? 1u : 2u
+            PeerRole = role == SwarmPeerRole.Seeder ? 1u : 2u,
+            RelayTransferCredential = credential != null ? ByteString.CopyFromUtf8(credential.Token) : ByteString.Empty
         };
 
         var response = await client.AnnounceAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);

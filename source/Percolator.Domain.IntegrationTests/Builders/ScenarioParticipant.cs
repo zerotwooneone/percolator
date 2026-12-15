@@ -23,7 +23,7 @@ public sealed class ScenarioParticipant : IDisposable
     public DhPublicKey SignedPreKeyPublic { get; }
     public byte[] SignedPreKeySignature { get; }
     public InMemoryPrivatePreKeyStore PreKeyStore { get; }
-    public BlindedRoutingToken RoutingToken { get; }
+    public RegistrationId RegistrationId { get; }
     public PqPreKeyId PqSignedPreKeyId { get; }
     public PqPreKeyPublicBytes PqSignedPreKeyPublic { get; }
     public byte[] PqSignedPreKeySignature { get; }
@@ -39,12 +39,12 @@ public sealed class ScenarioParticipant : IDisposable
         DhPublicKey signedPreKeyPublic,
         byte[] signedPreKeySignature,
         InMemoryPrivatePreKeyStore preKeyStore,
-        BlindedRoutingToken? routingToken = null,
+        RegistrationId? registrationId = null,
         PqPreKeyId? pqSignedPreKeyId = null,
         PqPreKeyPublicBytes? pqSignedPreKeyPublic = null,
         byte[]? pqSignedPreKeySignature = null)
     {
-        RoutingToken = routingToken ?? BlindedRoutingToken.New();
+        RegistrationId = registrationId ?? new RegistrationId(1u);
         Name = name;
         IdentityId = identityId;
         DeviceId = deviceId;
@@ -129,7 +129,7 @@ public sealed class ScenarioParticipant : IDisposable
         }
 
         var devParticipant = new ScenarioParticipant(
-            $"{Name} ({deviceName})", IdentityId, deviceId, idPrivCopy, IdentityPublicKey, spkPriv, spkPub, sig, store, RoutingToken,
+            $"{Name} ({deviceName})", IdentityId, deviceId, idPrivCopy, IdentityPublicKey, spkPriv, spkPub, sig, store, RegistrationId,
             pqSignedPreKeyId: pqKeyId, pqSignedPreKeyPublic: pqPub, pqSignedPreKeySignature: pqSig);
 
         if (opkPoolSize > 0)
@@ -163,6 +163,7 @@ public sealed class ScenarioParticipant : IDisposable
 
         return new PreKeyBundle(
             DeviceId,
+            RegistrationId,
             IdentityPublicKey,
             SignedPreKeyPublic,
             DeviceLinkProof.FromSpan(SignedPreKeySignature),
@@ -179,8 +180,7 @@ public sealed class ScenarioParticipant : IDisposable
         return PeerInvitation.Create(
             IdentityId,
             IdentityPublicKey,
-            relayEndpoint,
-            RoutingToken).Value!;
+            relayEndpoint).Value!;
     }
 
     /// <summary>
@@ -196,8 +196,8 @@ public sealed class ScenarioParticipant : IDisposable
             PqSignedPreKeyPublic,
             DeviceLinkProof.FromSpan(PqSignedPreKeySignature));
         return RelayHostedPreKeyBundle.Create(
-            RoutingToken,
-            DeviceId,
+            new RelayDeviceAccountId(IdentityId, DeviceId),
+            RegistrationId,
             IdentityPublicKey,
             SignedPreKeyPublic,
             DeviceLinkProof.FromSpan(SignedPreKeySignature),

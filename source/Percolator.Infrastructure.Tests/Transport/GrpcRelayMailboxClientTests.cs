@@ -127,11 +127,6 @@ public sealed class GrpcRelayMailboxClientTests
 
     private static readonly RelayEndpoint Endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 1);
 
-    private static MailboxStreamServerMessage Challenge(byte[] nonce) => new()
-    {
-        AuthChallenge = new AuthChallengeProto { Nonce = ByteString.CopyFrom(nonce) }
-    };
-
     private static MailboxStreamServerMessage AuthResult(bool authenticated, string reason = "") => new()
     {
         AuthResult = new AuthResultProto { Authenticated = authenticated, Reason = reason }
@@ -142,10 +137,7 @@ public sealed class GrpcRelayMailboxClientTests
         Envelope = new QueuedSealedEnvelopeProto
         {
             QueueId = queueId,
-            EnvelopePayload = new SealedEnvelopeProto
-            {
-                EncryptedPackage = ByteString.CopyFrom(ciphertext)
-            }.ToByteString(),
+            EnvelopePayload = ByteString.CopyFrom(ciphertext),
             EnqueuedAtUtc = Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow)
         }
     };
@@ -156,23 +148,21 @@ public sealed class GrpcRelayMailboxClientTests
     private static (MailboxTokenTriad Tokens, byte[] DrainBytes) CreateTokens()
     {
         var drainBytes = new byte[32];
-        var deliveryBytes = new byte[32];
+        var deliveryBytes = new byte[16];
         RandomNumberGenerator.Fill(drainBytes);
         RandomNumberGenerator.Fill(deliveryBytes);
         var tokens = new MailboxTokenTriad(
-            BlindedRoutingToken.New(),
+            Percolator.Domain.Identities.PublicIdentityId.New(),
+            Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
             DeliveryToken.FromSpan(deliveryBytes),
-            DeliveryToken.FromSpan(drainBytes));
+            DrainToken.FromSpan(drainBytes));
         return (tokens, drainBytes);
     }
 
     [Test]
-    public async Task OpenMailboxStreamAsync_AuthenticatesWithDrainTokenHmac()
+    public async Task OpenMailboxStreamAsync_AuthenticatesWithDrainTokenBearer()
     {
-        var nonce = new byte[32];
-        RandomNumberGenerator.Fill(nonce);
         var invoker = new TestMailboxCallInvoker();
-        invoker.Script.Add(Challenge(nonce));
         invoker.Script.Add(AuthResult(authenticated: true));
 
         var (tokens, drainBytes) = CreateTokens();
@@ -184,15 +174,15 @@ public sealed class GrpcRelayMailboxClientTests
         await using var session = result.Value!;
 
         var auth = invoker.RequestWriter.Messages.Should().ContainSingle().Subject.AuthResponse;
-        auth.RoutingToken.ToByteArray().Should().Equal(tokens.RoutingToken.ToByteArray());
-        auth.ChallengeHmac.ToByteArray().Should().Equal(HMACSHA256.HashData(drainBytes, nonce));
+        auth.OwnerIdentityId.ToByteArray().Should().Equal(tokens.OwnerIdentityId.ToByteArray());
+        auth.DeviceId.Should().Be(tokens.DeviceId.Value);
+        auth.DrainToken.ToByteArray().Should().Equal(drainBytes);
     }
 
     [Test]
     public async Task OpenMailboxStreamAsync_AuthRejected_ReturnsRelayAuthFailed()
     {
         var invoker = new TestMailboxCallInvoker();
-        invoker.Script.Add(Challenge(new byte[32]));
         invoker.Script.Add(AuthResult(authenticated: false, reason: "drain token mismatch"));
 
         var (tokens, _) = CreateTokens();
@@ -210,7 +200,6 @@ public sealed class GrpcRelayMailboxClientTests
     {
         var ciphertext = new byte[] { 1, 2, 3, 4 };
         var invoker = new TestMailboxCallInvoker { BlockAtEnd = false };
-        invoker.Script.Add(Challenge(new byte[32]));
         invoker.Script.Add(AuthResult(authenticated: true));
         invoker.Script.Add(Envelope("q-1", ciphertext));
 
@@ -234,7 +223,6 @@ public sealed class GrpcRelayMailboxClientTests
     public async Task Session_EnvelopeWithUnparseableQueueId_IsDropped()
     {
         var invoker = new TestMailboxCallInvoker { BlockAtEnd = false };
-        invoker.Script.Add(Challenge(new byte[32]));
         invoker.Script.Add(AuthResult(authenticated: true));
         invoker.Script.Add(Envelope(string.Empty, new byte[] { 9 }));
 
@@ -256,7 +244,6 @@ public sealed class GrpcRelayMailboxClientTests
     public async Task AcknowledgeAsync_WritesAckProto()
     {
         var invoker = new TestMailboxCallInvoker();
-        invoker.Script.Add(Challenge(new byte[32]));
         invoker.Script.Add(AuthResult(authenticated: true));
 
         var (tokens, _) = CreateTokens();
@@ -276,7 +263,6 @@ public sealed class GrpcRelayMailboxClientTests
     public async Task DisposeAsync_CompletesRequestStream()
     {
         var invoker = new TestMailboxCallInvoker();
-        invoker.Script.Add(Challenge(new byte[32]));
         invoker.Script.Add(AuthResult(authenticated: true));
 
         var (tokens, _) = CreateTokens();
@@ -293,7 +279,6 @@ public sealed class GrpcRelayMailboxClientTests
     public async Task Session_WhenServerStreamFaults_EnvelopesThrowsRpcException()
     {
         var invoker = new TestMailboxCallInvoker { BlockAtEnd = false };
-        invoker.Script.Add(Challenge(new byte[32]));
         invoker.Script.Add(AuthResult(authenticated: true));
         invoker.FaultAfterMessages = new RpcException(new Status(StatusCode.Unavailable, "relay disconnected"));
 
@@ -346,7 +331,6 @@ public sealed class GrpcRelayMailboxClientTests
     public async Task AcknowledgeAsync_NullQueueId_ThrowsArgumentNullException()
     {
         var invoker = new TestMailboxCallInvoker();
-        invoker.Script.Add(Challenge(new byte[32]));
         invoker.Script.Add(AuthResult(authenticated: true));
 
         var (tokens, _) = CreateTokens();

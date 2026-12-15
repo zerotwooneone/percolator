@@ -45,11 +45,13 @@ public sealed class RelayBlobClient : IRelayBlobClient
         BlobId blobId,
         Stream ciphertextStream,
         ChannelId channelId,
+        Percolator.Domain.Delivery.ValueObjects.UploadFormToken uploadToken,
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(relayUri);
         ArgumentNullException.ThrowIfNull(ciphertextStream);
+        ArgumentNullException.ThrowIfNull(uploadToken);
 
         if (ciphertextStream.CanSeek && ciphertextStream.Length > MaxBlobSizeBytes)
         {
@@ -70,6 +72,7 @@ public sealed class RelayBlobClient : IRelayBlobClient
 
             byte[] blobBytes = Convert.FromHexString(blobId.HexDigest);
             var blobIdByteString = ByteString.CopyFrom(blobBytes);
+            var uploadTokenByteString = ByteString.CopyFrom(uploadToken.Span);
 
             while ((bytesRead = await ciphertextStream.ReadAsync(buffer.AsMemory(0, ChunkSize), ct).ConfigureAwait(false)) > 0)
             {
@@ -84,10 +87,12 @@ public sealed class RelayBlobClient : IRelayBlobClient
                 var chunk = new BlindBlobChunkProto
                 {
                     BlobId = blobIdByteString,
-                    ChunkIndex = chunkIndex++,
+                    ChunkIndex = chunkIndex,
                     ChunkData = ByteString.CopyFrom(buffer, 0, bytesRead),
-                    IsFinalChunk = isFinal
+                    IsFinalChunk = isFinal,
+                    UploadToken = chunkIndex == 0 ? uploadTokenByteString : ByteString.Empty
                 };
+                chunkIndex++;
 
                 await call.RequestStream.WriteAsync(chunk).ConfigureAwait(false);
 

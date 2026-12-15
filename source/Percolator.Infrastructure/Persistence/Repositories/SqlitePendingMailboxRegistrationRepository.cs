@@ -22,15 +22,15 @@ public sealed class SqlitePendingMailboxRegistrationRepository : IPendingMailbox
         _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
     }
 
-    public async Task<PendingMailboxRegistration?> GetByApplicantRoutingTokenAsync(
-        BlindedRoutingToken applicantRoutingToken,
+    public async Task<PendingMailboxRegistration?> GetByApplicantIdentityIdAsync(
+        PublicIdentityId applicantIdentityId,
         CancellationToken ct = default)
     {
-        var routingBytes = applicantRoutingToken.ToByteArray();
+        var identityBytes = applicantIdentityId.ToByteArray();
         await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var entity = await db.PendingMailboxRegistrations
             .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.ApplicantRoutingToken == routingBytes, ct)
+            .FirstOrDefaultAsync(p => p.ApplicantRoutingToken == identityBytes, ct)
             .ConfigureAwait(false);
 
         return entity != null ? MapEntityToDomain(entity) : null;
@@ -60,11 +60,11 @@ public sealed class SqlitePendingMailboxRegistrationRepository : IPendingMailbox
     {
         ArgumentNullException.ThrowIfNull(registration);
         string relayIdStr = registration.RelayIdentityId.Value.ToString();
-        var routingBytes = registration.ApplicantRoutingToken.ToByteArray();
+        var identityBytes = registration.ApplicantIdentityId.ToByteArray();
 
         await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var existing = await db.PendingMailboxRegistrations
-            .FirstOrDefaultAsync(p => p.RelayId == relayIdStr && p.ApplicantRoutingToken == routingBytes, ct)
+            .FirstOrDefaultAsync(p => p.RelayId == relayIdStr && p.ApplicantRoutingToken == identityBytes, ct)
             .ConfigureAwait(false);
 
         if (existing == null)
@@ -72,7 +72,7 @@ public sealed class SqlitePendingMailboxRegistrationRepository : IPendingMailbox
             var entity = new PendingMailboxRegistrationEntity
             {
                 RelayId = relayIdStr,
-                ApplicantRoutingToken = routingBytes,
+                ApplicantRoutingToken = identityBytes,
                 Status = (int)registration.Status,
                 RequestedAtUtc = registration.RequestedAtUtc,
                 DecidedAtUtc = registration.DecidedAtUtc
@@ -93,7 +93,7 @@ public sealed class SqlitePendingMailboxRegistrationRepository : IPendingMailbox
         {
             await using var retryDb = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
             var reloaded = await retryDb.PendingMailboxRegistrations
-                .FirstOrDefaultAsync(p => p.RelayId == relayIdStr && p.ApplicantRoutingToken == routingBytes, ct)
+                .FirstOrDefaultAsync(p => p.RelayId == relayIdStr && p.ApplicantRoutingToken == identityBytes, ct)
                 .ConfigureAwait(false);
             if (reloaded != null)
             {
@@ -106,16 +106,16 @@ public sealed class SqlitePendingMailboxRegistrationRepository : IPendingMailbox
 
     public async Task UpdateStatusAsync(
         PublicIdentityId relayIdentityId,
-        BlindedRoutingToken applicantRoutingToken,
+        PublicIdentityId applicantIdentityId,
         RegistrationModerationStatus status,
         CancellationToken ct = default)
     {
         string relayIdStr = relayIdentityId.Value.ToString();
-        var routingBytes = applicantRoutingToken.ToByteArray();
+        var identityBytes = applicantIdentityId.ToByteArray();
 
         await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var existing = await db.PendingMailboxRegistrations
-            .FirstOrDefaultAsync(p => p.RelayId == relayIdStr && p.ApplicantRoutingToken == routingBytes, ct)
+            .FirstOrDefaultAsync(p => p.RelayId == relayIdStr && p.ApplicantRoutingToken == identityBytes, ct)
             .ConfigureAwait(false);
 
         if (existing != null)
@@ -130,11 +130,11 @@ public sealed class SqlitePendingMailboxRegistrationRepository : IPendingMailbox
     {
         Guid relayGuid = Guid.TryParse(entity.RelayId, out var g) ? g : Guid.Empty;
         var relayId = new PublicIdentityId(relayGuid);
-        var token = BlindedRoutingToken.FromBytes(entity.ApplicantRoutingToken);
+        var applicantId = PublicIdentityId.FromBytes(entity.ApplicantRoutingToken);
 
         return new PendingMailboxRegistration(
             relayId,
-            token,
+            applicantId,
             (RegistrationModerationStatus)entity.Status,
             entity.RequestedAtUtc,
             entity.DecidedAtUtc);

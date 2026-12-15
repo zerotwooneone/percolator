@@ -48,7 +48,7 @@ public sealed class SqlPersonaRelayQueryService : IPersonaRelayQueryService
                             Endpoint = r.Endpoint,
                             DisplayName = prof != null ? prof.DisplayName : r.Endpoint,
                             IsLocalHost = prof != null && prof.Role == 2, // IdentityRole.RelayHost
-                            Status = (RelayLinkStatus)b.Status
+                            Status = (Percolator.Domain.Delivery.ValueObjects.RelayBindingStatus)b.Status
                         };
 
             var items = await query.ToListAsync(ct).ConfigureAwait(false);

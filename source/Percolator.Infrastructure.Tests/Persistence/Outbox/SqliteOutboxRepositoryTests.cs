@@ -41,15 +41,16 @@ public class SqliteOutboxRepositoryTests
         var channelId = ChannelId.New();
         var ownerId = Domain.Identities.PublicIdentityId.New();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
-        var routingToken = BlindedRoutingToken.New();
-        var deliveryToken = DeliveryToken.FromSpan(new byte[32]);
-        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, routingToken, relayEndpoint, deliveryToken);
+        var deliveryToken = DeliveryToken.FromSpan(new byte[16]);
+        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, deliveryToken);
         byte[] payload = Encoding.UTF8.GetBytes("EncryptedPayloadBlob");
 
         var job = OutboxJob.Rehydrate(
             jobId,
             channelId,
             ownerId,
+            Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
+            null,
             null,
             route,
             payload,
@@ -72,6 +73,8 @@ public class SqliteOutboxRepositoryTests
             jobId,
             channelId,
             ownerId,
+            Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
+            null,
             null,
             route,
             payload,
@@ -96,32 +99,32 @@ public class SqliteOutboxRepositoryTests
         var ownerId = Domain.Identities.PublicIdentityId.New();
         var channelId = ChannelId.New();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
-        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, BlindedRoutingToken.New(), relayEndpoint, null);
+        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, null);
         var now = DateTimeOffset.UtcNow;
 
         // Due Pending job 1 (due 10 min ago)
         var dueJob1 = OutboxJob.Rehydrate(
-            Guid.NewGuid(), channelId, ownerId, null, route,
+            Guid.NewGuid(), channelId, ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, null, null, route,
             new byte[] { 1 }, OutboxStatus.Pending, 0, 5, now.AddMinutes(-20), now.AddMinutes(-10));
 
         // Due Pending job 2 (due 5 min ago)
         var dueJob2 = OutboxJob.Rehydrate(
-            Guid.NewGuid(), channelId, ownerId, null, route,
+            Guid.NewGuid(), channelId, ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, null, null, route,
             new byte[] { 2 }, OutboxStatus.Pending, 0, 5, now.AddMinutes(-20), now.AddMinutes(-5));
 
         // Future Pending job (due in 10 min)
         var futureJob = OutboxJob.Rehydrate(
-            Guid.NewGuid(), channelId, ownerId, null, route,
+            Guid.NewGuid(), channelId, ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, null, null, route,
             new byte[] { 3 }, OutboxStatus.Pending, 0, 5, now, now.AddMinutes(10));
 
         // InFlight job
         var inFlightJob = OutboxJob.Rehydrate(
-            Guid.NewGuid(), channelId, ownerId, null, route,
+            Guid.NewGuid(), channelId, ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, null, null, route,
             new byte[] { 4 }, OutboxStatus.InFlight, 0, 5, now, now.AddMinutes(-10));
 
         // Delivered job
         var deliveredJob = OutboxJob.Rehydrate(
-            Guid.NewGuid(), channelId, ownerId, null, route,
+            Guid.NewGuid(), channelId, ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, null, null, route,
             new byte[] { 5 }, OutboxStatus.Delivered, 0, 5, now, now.AddMinutes(-10));
 
         await _repository.SaveAsync(dueJob1);
@@ -147,13 +150,15 @@ public class SqliteOutboxRepositoryTests
         var channelId = ChannelId.New();
         var ownerId = Domain.Identities.PublicIdentityId.New();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
-        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, BlindedRoutingToken.New(), relayEndpoint, null);
+        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, null);
         byte[] payload = Encoding.UTF8.GetBytes("SensibleSecretPayloadData");
 
         var deliveredJob = OutboxJob.Rehydrate(
             jobId,
             channelId,
             ownerId,
+            Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
+            null,
             null,
             route,
             payload,
@@ -191,8 +196,10 @@ public class SqliteOutboxRepositoryTests
             jobId,
             ChannelId.New(),
             Domain.Identities.PublicIdentityId.New(),
+            Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
             null,
-            new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, BlindedRoutingToken.New(), relayEndpoint, null),
+            null,
+            new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, null),
             Encoding.UTF8.GetBytes("Payload"),
             OutboxStatus.Pending,
             retryCount: 0,

@@ -7,16 +7,16 @@ using Percolator.Application.Delivery.Ports;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Protos;
 
 namespace Percolator.Infrastructure.Transport;
 
 /// <summary>
 /// <see cref="IRelayMailboxClient"/> over the authenticated relay gRPC surface.
-/// <see cref="ConnectMailboxStream"/> is a duplex stream: the relay issues a nonce
-/// challenge, the client proves drain-token possession via HMAC-SHA256, then the relay
-/// replays queued envelopes and pushes live ones until the stream ends or the client
-/// completes the request stream.
+/// Authenticates via constant-time <c>(owner_identity_id, device_id, drain_token)</c> over TLS,
+/// then streams queued and live sealed envelopes with <c>queue_empty</c> and <c>server_time_epoch_millis</c>.
 /// </summary>
 public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
 {
@@ -63,33 +63,16 @@ public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
             var client = _clientFactory(endpoint);
             call = client.ConnectMailboxStream(cancellationToken: ct);
 
-            // 1. Server sends the nonce challenge first.
-            if (!await call.ResponseStream.MoveNext(ct).ConfigureAwait(false))
-            {
-                call.Dispose();
-                return Failure("RELAY_AUTH_FAILED", "Relay closed the stream before issuing an auth challenge.");
-            }
-
-            var challenge = call.ResponseStream.Current;
-            if (challenge.PayloadCase != MailboxStreamServerMessage.PayloadOneofCase.AuthChallenge)
-            {
-                call.Dispose();
-                return Failure("RELAY_AUTH_FAILED",
-                    $"Expected auth challenge, received {challenge.PayloadCase}.");
-            }
-
-            // 2. Prove drain-token possession: HMAC-SHA256(drain_token, nonce).
-            var hmac = HMACSHA256.HashData(tokens.DrainToken.Span, challenge.AuthChallenge.Nonce.Span);
             await call.RequestStream.WriteAsync(new MailboxStreamClientMessage
             {
                 AuthResponse = new AuthResponseProto
                 {
-                    RoutingToken = ByteString.CopyFrom(tokens.RoutingToken.ToByteArray()),
-                    ChallengeHmac = ByteString.CopyFrom(hmac)
+                    OwnerIdentityId = ByteString.CopyFrom(tokens.OwnerIdentityId.ToByteArray()),
+                    DeviceId = tokens.DeviceId.Value,
+                    DrainToken = ByteString.CopyFrom(tokens.DrainToken.Span)
                 }
             }, ct).ConfigureAwait(false);
 
-            // 3. Read the auth result; envelopes follow on success.
             if (!await call.ResponseStream.MoveNext(ct).ConfigureAwait(false))
             {
                 call.Dispose();
@@ -106,7 +89,15 @@ public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
                     string.IsNullOrEmpty(reason) ? "Mailbox stream authentication failed." : reason);
             }
 
-            var session = new GrpcMailboxStreamSession(call, tokens.RoutingToken, _timeProvider);
+            var initialServerTime = result.ServerTimeEpochMillis > 0
+                ? DateTimeOffset.FromUnixTimeMilliseconds((long)result.ServerTimeEpochMillis)
+                : (DateTimeOffset?)null;
+
+            var session = new GrpcMailboxStreamSession(
+                call,
+                new RelayDeviceAccountId(tokens.OwnerIdentityId, tokens.DeviceId),
+                initialServerTime,
+                _timeProvider);
             return DomainResult<IMailboxStreamSession>.Success(session);
         }
         catch (RpcException ex)
@@ -134,11 +125,6 @@ public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
     private static DomainResult<IMailboxStreamSession> Failure(string code, string description)
         => DomainResult<IMailboxStreamSession>.Failure(new DomainError(code, description));
 
-    /// <summary>
-    /// Live stream session: a pump task copies server envelopes into a bounded channel
-    /// (backpressure: the pump pauses when the channel is full), while
-    /// <see cref="AcknowledgeAsync"/> writes acks through a serialized write gate.
-    /// </summary>
     private sealed class GrpcMailboxStreamSession : IMailboxStreamSession
     {
         private const int ChannelCapacity = 256;
@@ -149,13 +135,22 @@ public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
         private readonly CancellationTokenSource _pumpCts = new();
         private readonly Task _pump;
         private int _disposed;
+        private long _serverTimeEpochMillis;
+        private int _isQueueEmpty;
 
         public GrpcMailboxStreamSession(
             AsyncDuplexStreamingCall<MailboxStreamClientMessage, MailboxStreamServerMessage> call,
-            BlindedRoutingToken routingToken,
+            RelayDeviceAccountId account,
+            DateTimeOffset? initialServerTime,
             IDateTimeProvider timeProvider)
         {
             _call = call;
+            LocalDeviceId = account.DeviceId;
+            if (initialServerTime.HasValue)
+            {
+                _serverTimeEpochMillis = initialServerTime.Value.ToUnixTimeMilliseconds();
+            }
+
             _channel = Channel.CreateBounded<QueuedMailboxEnvelope>(
                 new BoundedChannelOptions(ChannelCapacity)
                 {
@@ -163,8 +158,21 @@ public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
                     SingleReader = true,
                     FullMode = BoundedChannelFullMode.Wait
                 });
-            _pump = Task.Run(() => PumpAsync(routingToken, timeProvider));
+            _pump = Task.Run(() => PumpAsync(account, timeProvider));
         }
+
+        public DeviceId LocalDeviceId { get; }
+
+        public DateTimeOffset? ServerTimeUtc
+        {
+            get
+            {
+                var ms = Interlocked.Read(ref _serverTimeEpochMillis);
+                return ms > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null;
+            }
+        }
+
+        public bool IsQueueEmpty => Volatile.Read(ref _isQueueEmpty) != 0;
 
         public IAsyncEnumerable<QueuedMailboxEnvelope> Envelopes => _channel.Reader.ReadAllAsync();
 
@@ -197,7 +205,7 @@ public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
             }
         }
 
-        private async Task PumpAsync(BlindedRoutingToken routingToken, IDateTimeProvider timeProvider)
+        private async Task PumpAsync(RelayDeviceAccountId account, IDateTimeProvider timeProvider)
         {
             Exception? fault = null;
             try
@@ -205,38 +213,35 @@ public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
                 while (await _call.ResponseStream.MoveNext(_pumpCts.Token).ConfigureAwait(false))
                 {
                     var msg = _call.ResponseStream.Current;
+                    if (msg.ServerTimeEpochMillis > 0)
+                    {
+                        Interlocked.Exchange(ref _serverTimeEpochMillis, (long)msg.ServerTimeEpochMillis);
+                    }
+
+                    if (msg.QueueEmpty)
+                    {
+                        Volatile.Write(ref _isQueueEmpty, 1);
+                    }
+
                     if (msg.PayloadCase != MailboxStreamServerMessage.PayloadOneofCase.Envelope ||
                         msg.Envelope is null)
                     {
                         continue;
                     }
 
-                    SealedEnvelopeProto sealedEnv;
-                    try
-                    {
-                        sealedEnv = SealedEnvelopeProto.Parser.ParseFrom(msg.Envelope.EnvelopePayload.Span);
-                    }
-                    catch (InvalidProtocolBufferException)
-                    {
-                        // Malformed envelope — drop it; the pump continues and the row
-                        // stays queued relay-side until a terminal-failure ack (DRAIN-05).
-                        continue;
-                    }
-
                     var now = timeProvider.UtcNow;
                     var enqueuedAt = msg.Envelope.EnqueuedAtUtc?.ToDateTimeOffset() ?? now;
-                    var expiry = ClampExpiry(sealedEnv.ExpiresAtUtc?.ToDateTimeOffset(), now);
-                    var ciphertext = sealedEnv.EncryptedPackage.ToByteArray();
+                    var expiry = now + EnvelopeExpiryWindow;
+                    var ciphertext = msg.Envelope.EnvelopePayload.ToByteArray();
 
                     var queueId = MailboxQueueId.Create(msg.Envelope.QueueId);
                     if (queueId.IsFailure)
                     {
-                        // Unparseable relay key — we could never ack it; drop and continue.
                         continue;
                     }
 
                     var envelope = new MailboxEnvelope(
-                        EnvelopeId.New(), routingToken, ciphertext, enqueuedAt, expiry);
+                        EnvelopeId.New(), account, ciphertext, enqueuedAt, expiry);
                     await _channel.Writer.WriteAsync(
                         new QueuedMailboxEnvelope(queueId.Value!, envelope),
                         _pumpCts.Token).ConfigureAwait(false);
@@ -244,20 +249,16 @@ public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
             }
             catch (OperationCanceledException) when (_pumpCts.IsCancellationRequested)
             {
-                // Dispose path — expected clean teardown.
             }
             catch (RpcException ex) when (_pumpCts.IsCancellationRequested || ex.StatusCode == StatusCode.Cancelled)
             {
-                // Dispose path or cancelled call — expected clean teardown.
             }
             catch (RpcException ex)
             {
-                // Stream fault — propagate to channel writer so reader/supervisor observes failure and retries.
                 fault = ex;
             }
             catch (InvalidOperationException ex)
             {
-                // Disposed/completed request stream torn down under us or transport fault.
                 if (!_pumpCts.IsCancellationRequested)
                 {
                     fault = ex;
@@ -265,19 +266,12 @@ public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
             }
             catch (Exception ex)
             {
-                // Unexpected transport or parsing fault.
                 fault = ex;
             }
             finally
             {
                 _channel.Writer.TryComplete(fault);
             }
-        }
-
-        private static DateTimeOffset ClampExpiry(DateTimeOffset? relayExpiry, DateTimeOffset now)
-        {
-            var windowExpiry = now + EnvelopeExpiryWindow;
-            return relayExpiry is { } e && e < windowExpiry ? e : windowExpiry;
         }
 
         public async ValueTask DisposeAsync()
@@ -293,7 +287,6 @@ public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
             }
             catch
             {
-                // Best-effort — the relay may already have closed its side.
             }
 
             _pumpCts.Cancel();
@@ -303,11 +296,8 @@ public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
             }
             catch
             {
-                // Pump faults are already contained; teardown continues.
             }
 
-            // Volatile zeroization (DEP-INFRA-VOLATILE-ZEROIZATION): wipe undelivered
-            // ciphertext left in the channel before releasing the session.
             while (_channel.Reader.TryRead(out var item))
             {
                 CryptographicOperations.ZeroMemory(

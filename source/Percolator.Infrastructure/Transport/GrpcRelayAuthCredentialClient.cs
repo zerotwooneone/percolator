@@ -60,7 +60,7 @@ public sealed class GrpcRelayAuthCredentialClient : IRelayAuthCredentialClient
                 "RELAY_NOT_LINKED", "The owner identity has no mailbox on this relay."));
         }
 
-        var tokensResult = await _relayDirectory.GetMailboxTokensAsync(ownerIdentityId, entry.RelayIdentityId, ct).ConfigureAwait(false);
+        var tokensResult = await _relayDirectory.GetMailboxTokensAsync(ownerIdentityId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, entry.RelayIdentityId, ct).ConfigureAwait(false);
         if (tokensResult.IsFailure)
         {
             return DomainResult<AuthCredentialIssuanceResult>.Failure(new DomainError(
@@ -69,35 +69,14 @@ public sealed class GrpcRelayAuthCredentialClient : IRelayAuthCredentialClient
 
         var tokens = tokensResult.Value;
 
-        var publicKey = await _identityKeyStore.GetIdentityPublicKeyAsync(ownerIdentityId, ct).ConfigureAwait(false);
-        var privateKey = await _identityKeyStore.GetIdentityPrivateKeyAsync(ownerIdentityId, ct).ConfigureAwait(false);
-        if (publicKey == null || privateKey == null)
-        {
-            return DomainResult<AuthCredentialIssuanceResult>.Failure(new DomainError(
-                "IDENTITY_KEY_UNAVAILABLE", "The owner identity key material is unavailable."));
-        }
-
         try
         {
-            // Signable payload: "Percolator.IssueAuthCredential" || ownerIdentityId(16) || redemptionTime(8, big-endian)
-            var prefix = "Percolator.IssueAuthCredential"u8;
-            var aciBytes = ownerIdentityId.ToByteArray();
-            var payload = new byte[prefix.Length + 16 + 8];
-            prefix.CopyTo(payload);
-            aciBytes.CopyTo(payload, prefix.Length);
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(
-                payload.AsSpan(prefix.Length + 16, 8), redemptionTimeEpochSeconds);
-
-            var signature = _cryptoEngine.SignEd25519(privateKey.Span, payload);
-
             var request = new IssueAuthCredentialRequest
             {
-                RoutingToken = ByteString.CopyFrom(tokens.RoutingToken.ToByteArray()),
+                OwnerIdentityId = ByteString.CopyFrom(ownerIdentityId.ToByteArray()),
+                DeviceId = tokens.DeviceId.Value,
                 DrainToken = ByteString.CopyFrom(tokens.DrainToken.Span),
-                OwnerIdentityId = ByteString.CopyFrom(aciBytes),
-                RedemptionTimeEpochSeconds = redemptionTimeEpochSeconds,
-                IdentityKey = ByteString.CopyFrom(publicKey.Span),
-                PopSignature = ByteString.CopyFrom(signature)
+                RedemptionTimeEpochSeconds = redemptionTimeEpochSeconds
             };
 
             var channel = _channelFactory.GetOrCreateChannel(endpoint.ToUri(), ChannelPoolKind.Authenticated);
@@ -119,10 +98,6 @@ public sealed class GrpcRelayAuthCredentialClient : IRelayAuthCredentialClient
         {
             return DomainResult<AuthCredentialIssuanceResult>.Failure(new DomainError(
                 "ISSUANCE_REJECTED", ex.Status.Detail ?? ex.Message));
-        }
-        finally
-        {
-            privateKey.Dispose();
         }
     }
 }

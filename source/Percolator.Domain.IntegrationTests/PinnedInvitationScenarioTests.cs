@@ -106,6 +106,7 @@ public sealed class PinnedInvitationScenarioTests
 
         var tamperedBundle = new PreKeyBundle(
             bob.DeviceId,
+            bob.RegistrationId,
             bob.IdentityPublicKey, // Bob's identity key
             forgedSpkPub,          // But forged SPK
             DeviceLinkProof.FromSpan(forgedSignature), // Signed by Attacker, not Bob

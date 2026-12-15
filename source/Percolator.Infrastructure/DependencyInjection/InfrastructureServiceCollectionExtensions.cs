@@ -277,6 +277,21 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<RelayAciIdentityKeyPinStore>();
 
         // Transport & ingress scoped services
+        services.AddSingleton<NativeSealedSenderAdapter>();
+        services.AddSingleton<Percolator.Infrastructure.Transport.Relay.RelayEphemeralTokenStore>();
+        services.AddSingleton<IPeerDeviceRegistrationStore, SqlitePeerDeviceRegistrationStore>();
+        services.AddSingleton<IDeliveryCertificateStore, InMemoryDeliveryCertificateStore>();
+        services.AddSingleton<IGroupSendEndorsementStore, InMemoryGroupSendEndorsementStore>();
+        services.AddSingleton<DeliveryCertificateProvider>();
+        services.AddScoped<GroupSendEndorsementCoordinator>();
+        services.AddSingleton<Percolator.Application.Ingress.DecryptionErrorReceiptRateLimiter>();
+        services.AddSingleton<IUploadFormClient, GrpcUploadFormClient>();
+        services.AddSingleton<IRelayDeliveryCertificateClient, GrpcRelayDeliveryCertificateClient>();
+        services.AddSingleton<IRelayAnonymousPreKeyClient, GrpcRelayAnonymousPreKeyClient>();
+        services.AddSingleton<IUnauthenticatedRelayClient, GrpcUnauthenticatedRelayClient>();
+        services.AddSingleton<IRelayAccountManagementClient, GrpcRelayAccountManagementClient>();
+        services.AddSingleton<IDecryptionErrorReceiptSender, GrpcDecryptionErrorReceiptSender>();
+        services.AddScoped<Percolator.Apps.FileTransfer.Ports.IRelayTransferCredentialClient, GrpcRelayTransferCredentialClient>();
         services.AddSingleton<IngressFilterOptions>();
         services.AddScoped<IIngressFilterService, IngressFilterService>();
         services.AddScoped<ITransportDispatcher, TransportDispatcher>();
@@ -312,8 +327,11 @@ public static class InfrastructureServiceCollectionExtensions
             }
             return router;
         });
-        services.AddScoped<IHandshakeService, HandshakeService>();
+        services.AddScoped<IHandshakeInitiator, HandshakeInitiator>();
+        services.AddScoped<IHandshakeResponder, HandshakeResponder>();
         services.AddScoped<IInboundIngressPipeline, InboundIngressPipeline>();
+        services.AddScoped<MismatchedDeviceHealer>();
+        services.AddSingleton(_ => new Percolator.Domain.Delivery.Hosting.RelayMailboxQueue(Percolator.Domain.Identities.PublicIdentityId.New()));
         services.AddScoped<OutboxWorker>();
         services.AddScoped<MailboxDrainService>();
 

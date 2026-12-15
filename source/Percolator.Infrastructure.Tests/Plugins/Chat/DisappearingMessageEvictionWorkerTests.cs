@@ -99,7 +99,6 @@ public sealed class DisappearingMessageEvictionWorkerTests
             startMs,
             "Disappearing soon",
             attachments: new[] { MediaAttachmentDto.FromOutOfBand(blobRef) },
-            expireAfterSeconds: 30,
             expiresAtUnixMs: expiryMs);
 
         var normalMsg = new ChatMessage(

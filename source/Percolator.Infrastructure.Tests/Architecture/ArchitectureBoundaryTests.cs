@@ -169,18 +169,18 @@ public sealed class ArchitectureBoundaryTests
         var channelId = ChannelId.New();
         var ownerId = Domain.Identities.PublicIdentityId.New();
         var now = DateTimeOffset.UtcNow;
-        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, BlindedRoutingToken.New(), RelayEndpoint.Parse("percolator://127.0.0.1:5000"), null);
+        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), RelayEndpoint.Parse("percolator://127.0.0.1:5000"), null);
 
         // Guid.Empty throws
-        Action actEmptyGuid = () => OutboxJob.Rehydrate(Guid.Empty, channelId, ownerId, null, route, new byte[] { 1 }, OutboxStatus.Pending, 0, 5, now, null);
+        Action actEmptyGuid = () => OutboxJob.Rehydrate(Guid.Empty, channelId, ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, null, null, route, new byte[] { 1 }, OutboxStatus.Pending, 0, 5, now, null);
         actEmptyGuid.Should().Throw<ArgumentException>();
 
         // Non-positive max attempts throws
-        Action actZeroAttempts = () => OutboxJob.Rehydrate(Guid.NewGuid(), channelId, ownerId, null, route, new byte[] { 1 }, OutboxStatus.Pending, 0, 0, now, null);
+        Action actZeroAttempts = () => OutboxJob.Rehydrate(Guid.NewGuid(), channelId, ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, null, null, route, new byte[] { 1 }, OutboxStatus.Pending, 0, 0, now, null);
         actZeroAttempts.Should().Throw<ArgumentException>();
 
         // Negative retry count throws
-        Action actNegRetry = () => OutboxJob.Rehydrate(Guid.NewGuid(), channelId, ownerId, null, route, new byte[] { 1 }, OutboxStatus.Pending, -1, 5, now, null);
+        Action actNegRetry = () => OutboxJob.Rehydrate(Guid.NewGuid(), channelId, ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, null, null, route, new byte[] { 1 }, OutboxStatus.Pending, -1, 5, now, null);
         actNegRetry.Should().Throw<ArgumentException>();
     }
 }

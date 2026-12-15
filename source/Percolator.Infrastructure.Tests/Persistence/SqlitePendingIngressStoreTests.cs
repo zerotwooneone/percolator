@@ -32,12 +32,12 @@ public sealed class SqlitePendingIngressStoreTests
     [TearDown]
     public void TearDown() => _testDb.Dispose();
 
-    private static QueuedMailboxEnvelope Queued(string queueId, byte ciphertextByte = 0xAA) =>
+    private QueuedMailboxEnvelope Queued(string queueId, byte ciphertextByte = 0xAA) =>
         new(
             MailboxQueueId.Parse(queueId),
             new MailboxEnvelope(
                 EnvelopeId.New(),
-                BlindedRoutingToken.New(),
+                new RelayDeviceAccountId(_owner, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary),
                 new byte[] { ciphertextByte, 0x0B },
                 DateTimeOffset.UtcNow.AddMinutes(-5),
                 DateTimeOffset.UtcNow.AddDays(1)));
@@ -59,14 +59,14 @@ public sealed class SqlitePendingIngressStoreTests
         record.Attempts.Should().Be(0);
         record.LastError.Should().BeNull();
         record.Queued.Envelope.Ciphertext.ToArray().Should().Equal(0x5A, 0x0B);
-        record.Queued.Envelope.RecipientToken.Should().Be(queued.Envelope.RecipientToken);
+        record.Queued.Envelope.Recipient.OwnerIdentityId.Should().Be(queued.Envelope.Recipient.OwnerIdentityId);
 
         using var db = _testDb.CreateNewContext();
         var row = await FindRowAsync(_owner, "q-1", db);
         row.Should().NotBeNull();
         row!.SequenceNumber.Should().BeGreaterThan(0);
         row.Ciphertext.Should().Equal(0x5A, 0x0B);
-        row.RoutingToken.Should().Equal(queued.Envelope.RecipientToken.ToByteArray());
+        row.RoutingToken.Should().Equal(queued.Envelope.Recipient.OwnerIdentityId.ToByteArray());
     }
 
     [Test]
@@ -161,7 +161,7 @@ public sealed class SqlitePendingIngressStoreTests
         {
             OwnerIdentityId = _owner.Value,
             QueueId = queued.QueueId.Value,
-            RoutingToken = queued.Envelope.RecipientToken.ToByteArray(),
+            RoutingToken = queued.Envelope.Recipient.OwnerIdentityId.ToByteArray(),
             Ciphertext = queued.Envelope.Ciphertext.ToArray(),
             EnqueuedAtUtc = queued.Envelope.EnqueuedAtUtc,
             ExpiresAtUtc = queued.Envelope.ExpiresAtUtc,

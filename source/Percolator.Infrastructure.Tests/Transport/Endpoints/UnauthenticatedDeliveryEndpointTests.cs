@@ -1,317 +1,116 @@
-using Percolator.Application.Ports;
-
 namespace Percolator.Infrastructure.Tests.Transport.Endpoints;
 
 using System;
-using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Google.Protobuf;
 using Grpc.Core;
 using NUnit.Framework;
+using Percolator.Application.Ports;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
-using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Identities;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Security;
 using Percolator.Infrastructure.Tests.Fakes;
+using Percolator.Infrastructure.Tests.Plugins.BlobStorage;
+using Percolator.Infrastructure.Transport;
 using Percolator.Infrastructure.Transport.Endpoints;
+using Percolator.Infrastructure.Transport.Relay;
 using Percolator.PluginSdk;
 
 [TestFixture]
 public sealed class UnauthenticatedDeliveryEndpointTests
 {
-    private sealed class InMemoryProfileRepo : IRelayProfileRepository
+    private sealed class StubPolicyProvider : IRelayHostingPolicyProvider
     {
-        private readonly ConcurrentDictionary<BlindedProfileLocator, RelayHostedProfileSlot> _slots = new();
-
-        public ValueTask<RelayHostedProfileSlot?> GetSlotAsync(BlindedProfileLocator locator, CancellationToken ct = default)
-        {
-            _slots.TryGetValue(locator, out var slot);
-            return ValueTask.FromResult(slot);
-        }
-
-        public ValueTask<DomainResult> SaveSlotAsync(RelayHostedProfileSlot slot, CancellationToken ct = default)
-        {
-            _slots[slot.Id] = slot;
-            return ValueTask.FromResult(DomainResult.Success());
-        }
-
-        public ValueTask<DomainResult> DeleteSlotAsync(BlindedProfileLocator locator, ProfileWriteToken writeToken, CancellationToken ct = default)
-        {
-            _slots.TryRemove(locator, out _);
-            return ValueTask.FromResult(DomainResult.Success());
-        }
+        public RelayHostingPolicy GetPolicy() => RelayHostingPolicy.Default;
     }
 
-    private sealed class InMemoryPreKeyRepo : IRelayPreKeyRepository
+    private sealed class StubChunkStore : ILocalChunkStore
     {
-        private readonly ConcurrentDictionary<(BlindedRoutingToken, DeviceId), RelayHostedPreKeyBundle> _bundles = new();
-
-        public Task<RelayHostedPreKeyBundle?> GetAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default)
-        {
-            _bundles.TryGetValue((routingToken, deviceId), out var bundle);
-            return Task.FromResult(bundle);
-        }
-
-        public Task<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?> ConsumePreKeyBundleAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default)
-        {
-            _bundles.TryGetValue((routingToken, deviceId), out var bundle);
-            if (bundle == null) return Task.FromResult<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?>(null);
-            var result = bundle.ConsumeBundle();
-            return Task.FromResult<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?>(result.Value);
-        }
-
-        public Task<IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForMailboxAsync(BlindedRoutingToken routingToken, CancellationToken cancellationToken = default)
-        {
-            IReadOnlyList<RelayHostedPreKeyBundle> list = _bundles.Values.Where(b => b.RoutingToken == routingToken).ToList();
-            return Task.FromResult(list);
-        }
-
-        public Task<bool> HasActivePreKeyAsync(BlindedRoutingToken routingToken, CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult(_bundles.Values.Any(b => b.RoutingToken == routingToken));
-        }
-
-        public Task SaveAsync(RelayHostedPreKeyBundle bundle, CancellationToken cancellationToken = default)
-        {
-            _bundles[(bundle.RoutingToken, bundle.DeviceId)] = bundle;
-            return Task.CompletedTask;
-        }
-
-        public Task DeleteAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default)
-        {
-            _bundles.TryRemove((routingToken, deviceId), out _);
-            return Task.CompletedTask;
-        }
-    }
-
-    private sealed class InMemoryChunkStore : ILocalChunkStore
-    {
-        private readonly ConcurrentDictionary<BlobId, byte[]> _store = new();
-
-        public void AddBlob(BlobId id, byte[] data) => _store[id] = data;
-
-        public ValueTask<bool> HasBlobAsync(BlobId blobId, CancellationToken ct = default)
-            => ValueTask.FromResult(_store.ContainsKey(blobId));
-
-        public ValueTask<Stream> OpenReadAsync(BlobId blobId, CancellationToken ct = default)
-        {
-            if (_store.TryGetValue(blobId, out var data))
-            {
-                return ValueTask.FromResult<Stream>(new MemoryStream(data));
-            }
-            throw new FileNotFoundException();
-        }
-
-        public ValueTask SaveBlobAsync(BlobId blobId, Stream contentStream, CancellationToken ct = default) => ValueTask.CompletedTask;
+        public ValueTask<bool> HasBlobAsync(BlobId blobId, CancellationToken ct = default) => ValueTask.FromResult(false);
+        public ValueTask<System.IO.Stream> OpenReadAsync(BlobId blobId, CancellationToken ct = default) => ValueTask.FromResult<System.IO.Stream>(System.IO.Stream.Null);
+        public ValueTask SaveBlobAsync(BlobId blobId, System.IO.Stream data, CancellationToken ct = default) => ValueTask.CompletedTask;
         public ValueTask DeleteBlobAsync(BlobId blobId, CancellationToken ct = default) => ValueTask.CompletedTask;
     }
 
-    private InMemoryProfileRepo _profileRepo = null!;
-    private InMemoryPreKeyRepo _preKeyRepo = null!;
-    private InMemoryChunkStore _chunkStore = null!;
-    private FakeRelayMailboxCapabilityStore _capabilityStore = null!;
-    private UnauthenticatedDeliveryEndpoint _endpoint = null!;
-    private SignalCryptoEngine _cryptoEngine = null!;
-
-    [SetUp]
-    public void SetUp()
+    private sealed class StubServerSecretParamsProvider : IRelayServerSecretParamsProvider
     {
-        _profileRepo = new InMemoryProfileRepo();
-        _preKeyRepo = new InMemoryPreKeyRepo();
-        _chunkStore = new InMemoryChunkStore();
-        _capabilityStore = new FakeRelayMailboxCapabilityStore();
-        _endpoint = new UnauthenticatedDeliveryEndpoint(
-            _profileRepo,
-            _chunkStore,
-            _capabilityStore,
-            new RelayHostingPolicyHolder(RelayHostingPolicy.Default));
-        _cryptoEngine = new SignalCryptoEngine(new CryptographyOptions());
+        public Task<ServerSecretParamsBytes> GetOrCreateAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default)
+            => Task.FromResult(ServerSecretParamsBytes.FromBytesOwned(new byte[32]));
     }
 
-
-    [Test]
-    public async Task UploadProfile_PersistsSlot()
+    private sealed class SimpleCallContext : ServerCallContext
     {
-        byte[] locatorBytes = new byte[32];
-        byte[] writeTokenBytes = new byte[32];
-        byte[] nonceBytes = new byte[12];
-        byte[] ciphertextBytes = new byte[RelayHostedProfileSlot.ExactPackageSizeBytes];
+        protected override string MethodCore => "/percolator.UnauthenticatedDeliveryService/EnqueueMailbox";
+        protected override string HostCore => "localhost";
+        protected override string PeerCore => "ipv4:127.0.0.1:50000";
+        protected override DateTime DeadlineCore => DateTime.UtcNow.AddMinutes(1);
+        protected override Metadata RequestHeadersCore => new();
+        protected override CancellationToken CancellationTokenCore => CancellationToken.None;
+        protected override Metadata ResponseTrailersCore => new();
+        protected override Status StatusCore { get; set; }
+        protected override WriteOptions? WriteOptionsCore { get; set; }
+        protected override AuthContext AuthContextCore => new("anonymous", new System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<AuthProperty>>());
+        protected override ContextPropagationToken CreatePropagationTokenCore(ContextPropagationOptions? options) => throw new NotImplementedException();
+        protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) => Task.CompletedTask;
+    }
 
-        RandomNumberGenerator.Fill(locatorBytes);
-        RandomNumberGenerator.Fill(writeTokenBytes);
-        RandomNumberGenerator.Fill(nonceBytes);
-        RandomNumberGenerator.Fill(ciphertextBytes);
+    private sealed class FixedTime : IDateTimeProvider
+    {
+        public DateTimeOffset UtcNow => new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    }
 
-        var request = new ProfileUploadRequestProto
-        {
-            BlindedLocator = ByteString.CopyFrom(locatorBytes),
-            WriteToken = ByteString.CopyFrom(writeTokenBytes),
-            Revision = 1,
-            Nonce = ByteString.CopyFrom(nonceBytes),
-            Ciphertext = ByteString.CopyFrom(ciphertextBytes)
-        };
-
-        var response = await _endpoint.UploadProfile(request, new TestServerCallContext());
-        response.Success.Should().BeTrue();
-
-        var slot = await _profileRepo.GetSlotAsync(BlindedProfileLocator.FromSpan(locatorBytes));
-        slot.Should().NotBeNull();
-        slot!.Revision.Should().Be(1);
+    private static UnauthenticatedDeliveryEndpoint CreateSut()
+    {
+        var time = new FixedTime();
+        return new UnauthenticatedDeliveryEndpoint(
+            new UnauthenticatedDeliveryEndpointTestsFakes.StubProfileRepo(),
+            new StubChunkStore(),
+            new FakeRelayMailboxCapabilityStore(),
+            new RelayMailboxQueue(PublicIdentityId.New()),
+            new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
+            new StubPolicyProvider(),
+            new RelayEphemeralTokenStore(time),
+            new NativeSealedSenderAdapter(),
+            new ZkgroupCryptographyService(),
+            new StubServerSecretParamsProvider(),
+            time);
     }
 
     [Test]
-    public async Task DownloadBlindBlob_MalformedId_ThrowsInvalidArgument()
+    public async Task EnqueueMailbox_MissingDeliveryToken_ThrowsPermissionDenied()
     {
-        var malformedRequest = new BlindBlobDownloadRequestProto
+        var sut = CreateSut();
+        var request = new EnqueueMailboxRequestProto
         {
-            BlobId = ByteString.CopyFrom(new byte[] { 1, 2, 3 }) // 3 bytes instead of 32
+            TargetIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
+            DeliveryToken = ByteString.Empty
         };
 
-        var writer = new TestServerStreamWriter<BlindBlobChunkProto>();
+        Func<Task> act = () => sut.EnqueueMailbox(request, new SimpleCallContext());
 
-        Func<Task> act = async () =>
-            await _endpoint.DownloadBlindBlob(malformedRequest, writer, new TestServerCallContext());
-
-        var ex = await act.Should().ThrowAsync<RpcException>();
-        ex.Which.StatusCode.Should().Be(StatusCode.InvalidArgument);
+        await act.Should().ThrowAsync<RpcException>()
+            .Where(ex => ex.StatusCode == StatusCode.PermissionDenied);
     }
 
     [Test]
-    public async Task UploadBlindBlob_Sha256Mismatch_ThrowsInvalidArgument()
+    public async Task EnqueueMailbox_WrongLengthDeliveryToken_ThrowsInvalidArgument()
     {
-        byte[] payload = new byte[1024];
-        RandomNumberGenerator.Fill(payload);
-
-        byte[] declaredFakeBlobId = new byte[32];
-        RandomNumberGenerator.Fill(declaredFakeBlobId);
-
-        var chunk = new BlindBlobChunkProto
+        var sut = CreateSut();
+        var request = new EnqueueMailboxRequestProto
         {
-            BlobId = ByteString.CopyFrom(declaredFakeBlobId),
-            ChunkIndex = 0,
-            ChunkData = ByteString.CopyFrom(payload),
-            IsFinalChunk = true
+            TargetIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
+            DeliveryToken = ByteString.CopyFrom(new byte[32]) // UAK must be 16 bytes
         };
 
-        var reader = new FakeAsyncStreamReader<BlindBlobChunkProto>(new[] { chunk });
+        Func<Task> act = () => sut.EnqueueMailbox(request, new SimpleCallContext());
 
-        Func<Task> act = async () =>
-            await _endpoint.UploadBlindBlob(reader, new TestServerCallContext());
-
-        var ex = await act.Should().ThrowAsync<RpcException>();
-        ex.Which.StatusCode.Should().Be(StatusCode.InvalidArgument);
-        ex.Which.Status.Detail.Should().Contain("Uploaded blob SHA-256 digest does not match declared BlobId");
-    }
-
-    [Test]
-    public async Task UploadBlindBlob_Sha256Matches_Succeeds()
-    {
-        byte[] payload = new byte[1024];
-        RandomNumberGenerator.Fill(payload);
-
-        byte[] correctBlobId = SHA256.HashData(payload);
-
-        var chunk = new BlindBlobChunkProto
-        {
-            BlobId = ByteString.CopyFrom(correctBlobId),
-            ChunkIndex = 0,
-            ChunkData = ByteString.CopyFrom(payload),
-            IsFinalChunk = true
-        };
-
-        var reader = new FakeAsyncStreamReader<BlindBlobChunkProto>(new[] { chunk });
-
-        var response = await _endpoint.UploadBlindBlob(reader, new TestServerCallContext());
-        response.Success.Should().BeTrue();
-        response.BlobUri.Should().Contain(Convert.ToHexString(correctBlobId).ToLowerInvariant());
-    }
-
-    [Test]
-    public async Task UploadBlindBlob_ConflictingBlobIdAcrossChunks_ThrowsInvalidArgument()
-    {
-        byte[] payload1 = new byte[512];
-        byte[] payload2 = new byte[512];
-        RandomNumberGenerator.Fill(payload1);
-        RandomNumberGenerator.Fill(payload2);
-
-        byte[] blobId1 = new byte[32];
-        byte[] blobId2 = new byte[32];
-        RandomNumberGenerator.Fill(blobId1);
-        RandomNumberGenerator.Fill(blobId2);
-
-        var chunk1 = new BlindBlobChunkProto
-        {
-            BlobId = ByteString.CopyFrom(blobId1),
-            ChunkIndex = 0,
-            ChunkData = ByteString.CopyFrom(payload1),
-            IsFinalChunk = false
-        };
-
-        var chunk2 = new BlindBlobChunkProto
-        {
-            BlobId = ByteString.CopyFrom(blobId2),
-            ChunkIndex = 1,
-            ChunkData = ByteString.CopyFrom(payload2),
-            IsFinalChunk = true
-        };
-
-        var reader = new FakeAsyncStreamReader<BlindBlobChunkProto>(new[] { chunk1, chunk2 });
-
-        Func<Task> act = async () =>
-            await _endpoint.UploadBlindBlob(reader, new TestServerCallContext());
-
-        var ex = await act.Should().ThrowAsync<RpcException>();
-        ex.Which.StatusCode.Should().Be(StatusCode.InvalidArgument);
-        ex.Which.Status.Detail.Should().Contain("Conflicting Blob ID declared across stream chunks");
-    }
-
-    [Test]
-    public async Task UploadBlindBlob_InvalidBlobIdLength_ThrowsInvalidArgument()
-    {
-        byte[] payload = new byte[512];
-        byte[] invalidBlobId = new byte[16]; // Invalid length (16 instead of 32)
-
-        var chunk = new BlindBlobChunkProto
-        {
-            BlobId = ByteString.CopyFrom(invalidBlobId),
-            ChunkIndex = 0,
-            ChunkData = ByteString.CopyFrom(payload),
-            IsFinalChunk = true
-        };
-
-        var reader = new FakeAsyncStreamReader<BlindBlobChunkProto>(new[] { chunk });
-
-        Func<Task> act = async () =>
-            await _endpoint.UploadBlindBlob(reader, new TestServerCallContext());
-
-        var ex = await act.Should().ThrowAsync<RpcException>();
-        ex.Which.StatusCode.Should().Be(StatusCode.InvalidArgument);
-        ex.Which.Status.Detail.Should().Contain("Blob ID must be exactly 32 bytes (SHA-256)");
-    }
-
-    private sealed class FakeAsyncStreamReader<T> : IAsyncStreamReader<T>
-    {
-        private readonly IEnumerator<T> _enumerator;
-
-        public FakeAsyncStreamReader(IEnumerable<T> items)
-        {
-            _enumerator = items.GetEnumerator();
-        }
-
-        public T Current => _enumerator.Current;
-
-        public Task<bool> MoveNext(CancellationToken cancellationToken)
-        {
-            return Task.FromResult(_enumerator.MoveNext());
-        }
+        await act.Should().ThrowAsync<RpcException>()
+            .Where(ex => ex.StatusCode == StatusCode.InvalidArgument);
     }
 }

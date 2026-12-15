@@ -71,7 +71,7 @@ public class SqliteRatchetSessionRepositoryTests
 
         // Act - Reload via repository
         var newRepo = new SqliteRatchetSessionRepository(_testDb.ContextFactory);
-        var loaded = await newRepo.GetSessionAsync(ownerId, remoteId, remoteDevice);
+        var loaded = await newRepo.GetSessionAsync(ownerId, DeviceId.Primary, remoteId, remoteDevice);
 
         // Assert - Reloaded roundtrip matches original session state
         loaded.Should().NotBeNull();
@@ -130,7 +130,7 @@ public class SqliteRatchetSessionRepositoryTests
 
         // Assert - Only session2 exists for this route
         var newRepo = new SqliteRatchetSessionRepository(_testDb.ContextFactory);
-        var loaded = await newRepo.GetSessionAsync(ownerId, remoteId, remoteDevice);
+        var loaded = await newRepo.GetSessionAsync(ownerId, DeviceId.Primary, remoteId, remoteDevice);
 
         loaded.Should().NotBeNull();
         loaded!.Id.Should().Be(session2.Id);

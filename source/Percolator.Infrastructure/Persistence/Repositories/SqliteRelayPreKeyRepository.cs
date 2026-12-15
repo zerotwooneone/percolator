@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Persistence;
@@ -37,9 +38,10 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
         return await action(context).ConfigureAwait(false);
     }
 
-    public Task<RelayHostedPreKeyBundle?> GetAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default)
+    public Task<RelayHostedPreKeyBundle?> GetAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default)
     {
-        var routingBytes = routingToken.ToByteArray();
+        var routingBytes = account.OwnerIdentityId.ToByteArray();
+        var deviceId = account.DeviceId;
 
         return WithContextAsync(async dbContext =>
         {
@@ -67,9 +69,9 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
         });
     }
 
-    public Task<IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForMailboxAsync(BlindedRoutingToken routingToken, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForAccountAsync(PublicIdentityId ownerIdentityId, CancellationToken cancellationToken = default)
     {
-        var routingBytes = routingToken.ToByteArray();
+        var routingBytes = ownerIdentityId.ToByteArray();
 
         return WithContextAsync<IReadOnlyList<RelayHostedPreKeyBundle>>(async dbContext =>
         {
@@ -110,14 +112,14 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
         });
     }
 
-    public Task<bool> HasActivePreKeyAsync(BlindedRoutingToken routingToken, CancellationToken cancellationToken = default)
+    public Task<bool> HasActivePreKeyAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default)
     {
-        var routingBytes = routingToken.ToByteArray();
+        var routingBytes = account.OwnerIdentityId.ToByteArray();
         return WithContextAsync(async dbContext =>
         {
             return await dbContext.RelayPreKeys
                 .AsNoTracking()
-                .AnyAsync(k => k.RoutingToken == routingBytes, cancellationToken);
+                .AnyAsync(k => k.RoutingToken == routingBytes && k.DeviceId == account.DeviceId.Value, cancellationToken);
         });
     }
 
@@ -125,7 +127,7 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
     {
         ArgumentNullException.ThrowIfNull(bundle);
 
-        var routingBytes = bundle.RoutingToken.ToByteArray();
+        var routingBytes = bundle.Account.OwnerIdentityId.ToByteArray();
         var idKeyBytes = bundle.IdentityKey.Span.ToArray();
         var signedKeyBytes = bundle.SignedPreKey.Span.ToArray();
         var sigBytes = bundle.SignedPreKeySignature.Span.ToArray();
@@ -229,9 +231,10 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
         }
     }
 
-    public async Task DeleteAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default)
+    public async Task DeleteAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default)
     {
-        var routingBytes = routingToken.ToByteArray();
+        var routingBytes = account.OwnerIdentityId.ToByteArray();
+        var deviceId = account.DeviceId;
         var sem = GetLock(routingBytes, deviceId.Value);
 
         await sem.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -272,9 +275,10 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
         }
     }
 
-    public async Task<PreKeyBundle?> ConsumePreKeyBundleAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default)
+    public async Task<PreKeyBundle?> ConsumePreKeyBundleAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default)
     {
-        var routingBytes = routingToken.ToByteArray();
+        var routingBytes = account.OwnerIdentityId.ToByteArray();
+        var deviceId = account.DeviceId;
         var sem = GetLock(routingBytes, deviceId.Value);
 
         await sem.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -338,6 +342,7 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
 
             return new PreKeyBundle(
                 deviceId,
+                new RegistrationId(1u),
                 idKey,
                 signedPreKey,
                 signedPreKeySig,
@@ -365,8 +370,9 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
         IEnumerable<(uint KeyId, DhPublicKey Key)> opks,
         IEnumerable<HostedPqOneTimePreKey> pqOpks)
     {
-        var routingToken = BlindedRoutingToken.FromBytes(entity.RoutingToken);
+        var ownerIdentityId = PublicIdentityId.FromBytes(entity.RoutingToken);
         var deviceId = new DeviceId(entity.DeviceId);
+        var account = new RelayDeviceAccountId(ownerIdentityId, deviceId);
         var idKey = IdentityKey.FromSpan(entity.IdentityKey);
         var signedKey = DhPublicKey.FromSpan(entity.SignedPreKey);
         var sig = DeviceLinkProof.FromSpan(entity.SignedPreKeySignature);
@@ -377,8 +383,8 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
             DeviceLinkProof.FromSpan(entity.PqLastResortSignature));
 
         return RelayHostedPreKeyBundle.Rehydrate(
-            routingToken,
-            deviceId,
+            account,
+            new RegistrationId(1u),
             idKey,
             signedKey,
             sig,

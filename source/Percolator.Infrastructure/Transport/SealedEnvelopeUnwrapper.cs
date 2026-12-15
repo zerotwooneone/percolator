@@ -1,57 +1,63 @@
 namespace Percolator.Infrastructure.Transport;
 
 using System;
-using Google.Protobuf;
+using System.Linq;
 using Percolator.Application.Ingress;
 using Percolator.Application.Ports;
+using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Ports;
+using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
+using Signal.Interop;
 
 public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
 {
     private readonly ISessionWirePacker _wirePacker;
     private readonly IDateTimeProvider _timeProvider;
     private readonly ILocalIdentityKeyStore _identityKeyStore;
+    private readonly IRelayDirectory _relayDirectory;
+    private readonly NativeSealedSenderAdapter _sealedSenderAdapter;
 
     public SealedEnvelopeUnwrapper(
         ISessionWirePacker wirePacker,
         IDateTimeProvider timeProvider,
-        ILocalIdentityKeyStore identityKeyStore)
+        ILocalIdentityKeyStore identityKeyStore,
+        IRelayDirectory relayDirectory,
+        NativeSealedSenderAdapter sealedSenderAdapter)
     {
         _wirePacker = wirePacker ?? throw new ArgumentNullException(nameof(wirePacker));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _sealedSenderAdapter = sealedSenderAdapter ?? throw new ArgumentNullException(nameof(sealedSenderAdapter));
     }
 
-    public DomainResult<InboundEnvelope> Unwrap(MailboxEnvelope envelope, PublicIdentityId recipientId)
+    public DomainResult<InboundEnvelope> Unwrap(
+        MailboxEnvelope envelope,
+        PublicIdentityId recipientId,
+        RelayEndpoint relayEndpoint)
     {
+        ArgumentNullException.ThrowIfNull(relayEndpoint);
+
         try
         {
-            ReadOnlyMemory<byte> rawPayload = envelope.Ciphertext;
-
-            if (rawPayload.Length > 0 && rawPayload.Span[0] != SealedWireFraming.SealedMagicByte)
+            var relayEntries = _relayDirectory.ListAsync().GetAwaiter().GetResult();
+            var relayEntry = relayEntries.FirstOrDefault(e => e.Endpoint == relayEndpoint);
+            var trustRootPublicKey = relayEntry?.RelaySigningPublicKey;
+            if (trustRootPublicKey == null)
             {
-                try
-                {
-                    var proto = SealedEnvelopeProto.Parser.ParseFrom(rawPayload.Span);
-                    if (proto != null && !proto.EncryptedPackage.IsEmpty)
-                    {
-                        rawPayload = proto.EncryptedPackage.Memory;
-                    }
-                }
-                catch (InvalidProtocolBufferException)
-                {
-                    // Not a protobuf wrapper, proceed with raw bytes
-                }
+                return DomainResult<InboundEnvelope>.Failure(new DomainError(
+                    "RELAY_SIGNING_KEY_MISSING",
+                    $"No pinned relay signing public key found for {relayEndpoint}."));
             }
 
             var privKey = _identityKeyStore.GetIdentityPrivateKeyAsync(recipientId).GetAwaiter().GetResult();
-            var pubKey = _identityKeyStore.GetIdentityPublicKeyAsync(recipientId).GetAwaiter().GetResult();
-
-            if (privKey == null || pubKey == null)
+            if (privKey == null)
             {
                 return DomainResult<InboundEnvelope>.Failure(
                     new DomainError("NO_IDENTITY_KEY", $"No identity keypair found for recipient {recipientId}."));
@@ -59,48 +65,70 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
 
             try
             {
-                var decodeResult = SealedWireFraming.Decode(rawPayload, privKey.Span, pubKey);
-                if (!decodeResult.IsSuccess)
-                {
-                    return DomainResult<InboundEnvelope>.Failure(decodeResult.Error!);
-                }
+                var validationTimeUnixMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
+                var decrypted = _sealedSenderAdapter.Decrypt(
+                    privKey.Span,
+                    trustRootPublicKey.Span,
+                    validationTimeUnixMs,
+                    envelope.Ciphertext.Span);
 
-                var (kind, channelId, senderId, senderDeviceId, senderIdentityKey, packedWireBytes) = decodeResult.Value;
+                var senderId = PublicIdentityId.FromBytes(decrypted.SenderAci16);
+                var senderDeviceId = new DeviceId(decrypted.SenderDeviceId);
+                var channelId = decrypted.GroupId is { Length: 16 }
+                    ? ChannelId.FromBytes(decrypted.GroupId)
+                    : default(ChannelId);
 
-                switch (kind)
+                switch (decrypted.MessageType)
                 {
-                    case WireFrameKind.DirectRatchet:
+                    case SignalCrypto.CiphertextTypeWhisper:
                     {
                         var unpackResult = _wirePacker.UnpackDirectRatchetMessage(
-                            channelId, recipientId, senderId, senderDeviceId, packedWireBytes, envelope.EnqueuedAtUtc);
-                        if (!unpackResult.IsSuccess)
-                        {
-                            return DomainResult<InboundEnvelope>.Failure(unpackResult.Error!);
-                        }
-                        return DomainResult<InboundEnvelope>.Success(unpackResult.Value!);
+                            channelId, recipientId, senderId, senderDeviceId, decrypted.InnerCiphertext, envelope.EnqueuedAtUtc);
+                        return unpackResult.IsSuccess
+                            ? DomainResult<InboundEnvelope>.Success(unpackResult.Value!)
+                            : DomainResult<InboundEnvelope>.Failure(unpackResult.Error!);
                     }
-                    case WireFrameKind.GroupBroadcast:
+                    case SignalCrypto.CiphertextTypeSenderKey:
                     {
                         var unpackResult = _wirePacker.UnpackGroupMessage(
-                            channelId, recipientId, senderId, senderDeviceId, packedWireBytes, envelope.EnqueuedAtUtc);
-                        if (!unpackResult.IsSuccess)
-                        {
-                            return DomainResult<InboundEnvelope>.Failure(unpackResult.Error!);
-                        }
-                        return DomainResult<InboundEnvelope>.Success(unpackResult.Value!);
+                            channelId, recipientId, senderId, senderDeviceId, decrypted.InnerCiphertext, envelope.EnqueuedAtUtc);
+                        return unpackResult.IsSuccess
+                            ? DomainResult<InboundEnvelope>.Success(unpackResult.Value!)
+                            : DomainResult<InboundEnvelope>.Failure(unpackResult.Error!);
                     }
-                    case WireFrameKind.X3dhHandshake:
+                    case SignalCrypto.CiphertextTypePreKey:
                     {
                         var unpackResult = _wirePacker.UnpackHandshakeMessage(
-                            recipientId, senderId, senderDeviceId, packedWireBytes, envelope.EnqueuedAtUtc);
-                        if (!unpackResult.IsSuccess)
-                        {
-                            return DomainResult<InboundEnvelope>.Failure(unpackResult.Error!);
-                        }
-                        return DomainResult<InboundEnvelope>.Success(unpackResult.Value!);
+                            recipientId, senderId, senderDeviceId, decrypted.InnerCiphertext, envelope.EnqueuedAtUtc);
+                        return unpackResult.IsSuccess
+                            ? DomainResult<InboundEnvelope>.Success(unpackResult.Value!)
+                            : DomainResult<InboundEnvelope>.Failure(unpackResult.Error!);
+                    }
+                    case SignalCrypto.CiphertextTypePlaintext:
+                    {
+                        var receiptProto = DecryptionErrorReceiptProto.Parser.ParseFrom(decrypted.InnerCiphertext);
+                        var originalSenderId = PublicIdentityId.FromBytes(receiptProto.OriginalSenderId.Span);
+                        var receiptChannelId = receiptProto.ChannelId.Length == 16
+                            ? ChannelId.FromBytes(receiptProto.ChannelId.Span)
+                            : channelId;
+                        var receipt = new DecryptionErrorReceipt(
+                            originalSenderId,
+                            new DeviceId(receiptProto.OriginalSenderDeviceId),
+                            receiptProto.OriginalTimestampUnixMs,
+                            (byte)receiptProto.ContentHint);
+
+                        return DomainResult<InboundEnvelope>.Success(new InboundDecryptionErrorReceiptEnvelope(
+                            receiptChannelId,
+                            recipientId,
+                            senderId,
+                            senderDeviceId,
+                            receipt,
+                            envelope.EnqueuedAtUtc));
                     }
                     default:
-                        return DomainResult<InboundEnvelope>.Failure(new DomainError("UNKNOWN_KIND", $"Unknown WireFrameKind: {kind}"));
+                        return DomainResult<InboundEnvelope>.Failure(new DomainError(
+                            "UNKNOWN_MESSAGE_TYPE",
+                            $"Unsupported sealed sender message type: {decrypted.MessageType}."));
                 }
             }
             finally

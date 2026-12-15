@@ -46,9 +46,9 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
     [Test]
     public async Task Register_StatePersistsAcrossStoreInstances()
     {
-        var routingToken = BlindedRoutingToken.New();
-        var deliveryToken = DeliveryToken.GenerateRandom();
-        var drainToken = DeliveryToken.GenerateRandom();
+        var routingToken = new RelayDeviceAccountId(Percolator.Domain.Identities.PublicIdentityId.New(), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary);
+        var deliveryToken = DeliveryToken.FromSpan(RandomBytes(16));
+        var drainToken = DrainToken.GenerateRandom();
 
         await _store.RegisterVerifiedAsync(routingToken, deliveryToken, drainToken);
 
@@ -66,11 +66,11 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
     [Test]
     public async Task RegisterVerifiedAsync_WrongDrainTokenOnExistingMailbox_ReturnsOwnershipMismatch()
     {
-        var routingToken = BlindedRoutingToken.New();
-        var drainToken = DeliveryToken.GenerateRandom();
-        await _store.RegisterVerifiedAsync(routingToken, DeliveryToken.GenerateRandom(), drainToken);
+        var routingToken = new RelayDeviceAccountId(Percolator.Domain.Identities.PublicIdentityId.New(), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary);
+        var drainToken = DrainToken.GenerateRandom();
+        await _store.RegisterVerifiedAsync(routingToken, DeliveryToken.FromSpan(RandomBytes(16)), drainToken);
 
-        var result = await _store.RegisterVerifiedAsync(routingToken, DeliveryToken.GenerateRandom(), DeliveryToken.GenerateRandom());
+        var result = await _store.RegisterVerifiedAsync(routingToken, DeliveryToken.FromSpan(RandomBytes(16)), DrainToken.GenerateRandom());
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("MAILBOX_OWNERSHIP_MISMATCH");
@@ -82,11 +82,11 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
     [Test]
     public async Task RegisterVerifiedAsync_ExistingDrainToken_RotatesTokens()
     {
-        var routingToken = BlindedRoutingToken.New();
-        var deliveryToken1 = DeliveryToken.GenerateRandom();
-        var drainToken1 = DeliveryToken.GenerateRandom();
-        var deliveryToken2 = DeliveryToken.GenerateRandom();
-        var drainToken2 = DeliveryToken.GenerateRandom();
+        var routingToken = new RelayDeviceAccountId(Percolator.Domain.Identities.PublicIdentityId.New(), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary);
+        var deliveryToken1 = DeliveryToken.FromSpan(RandomBytes(16));
+        var drainToken1 = DrainToken.GenerateRandom();
+        var deliveryToken2 = DeliveryToken.FromSpan(RandomBytes(16));
+        var drainToken2 = DrainToken.GenerateRandom();
 
         await _store.RegisterVerifiedAsync(routingToken, deliveryToken1, drainToken1);
 
@@ -102,9 +102,9 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
     [Test]
     public async Task VerifyDeliveryTokenAsync_HonoursAuthorizedTokenRing_WithCapTen()
     {
-        var routingToken = BlindedRoutingToken.New();
-        var drainToken = DeliveryToken.GenerateRandom();
-        var deliveryTokens = Enumerable.Range(0, 12).Select(_ => DeliveryToken.GenerateRandom()).ToArray();
+        var routingToken = new RelayDeviceAccountId(Percolator.Domain.Identities.PublicIdentityId.New(), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary);
+        var drainToken = DrainToken.GenerateRandom();
+        var deliveryTokens = Enumerable.Range(0, 12).Select(_ => DeliveryToken.FromSpan(RandomBytes(16))).ToArray();
 
         foreach (var token in deliveryTokens)
         {
@@ -123,8 +123,8 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
     [Test]
     public async Task EnqueueGetPurgeAck_EnvelopeLifecycle_PersistsAcrossInstances()
     {
-        var routingToken = BlindedRoutingToken.New();
-        await _store.RegisterAsync(routingToken, DeliveryToken.GenerateRandom(), DeliveryToken.GenerateRandom());
+        var routingToken = new RelayDeviceAccountId(Percolator.Domain.Identities.PublicIdentityId.New(), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary);
+        await _store.RegisterAsync(routingToken, DeliveryToken.FromSpan(RandomBytes(16)), DrainToken.GenerateRandom());
 
         var first = Envelope("q-1", 0x11);
         var second = Envelope("q-2", 0x22);
@@ -148,8 +148,8 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
     [Test]
     public async Task AcknowledgeEnvelopeAsync_UnknownQueueId_ReturnsFalse()
     {
-        var routingToken = BlindedRoutingToken.New();
-        await _store.RegisterAsync(routingToken, DeliveryToken.GenerateRandom(), DeliveryToken.GenerateRandom());
+        var routingToken = new RelayDeviceAccountId(Percolator.Domain.Identities.PublicIdentityId.New(), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary);
+        await _store.RegisterAsync(routingToken, DeliveryToken.FromSpan(RandomBytes(16)), DrainToken.GenerateRandom());
 
         (await _store.AcknowledgeEnvelopeAsync(routingToken, MailboxQueueId.Parse("missing"))).Should().BeFalse();
     }
@@ -157,8 +157,8 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
     [Test]
     public async Task SubscribeMailbox_Enqueue_NotifiesSubscribers()
     {
-        var routingToken = BlindedRoutingToken.New();
-        await _store.RegisterAsync(routingToken, DeliveryToken.GenerateRandom(), DeliveryToken.GenerateRandom());
+        var routingToken = new RelayDeviceAccountId(Percolator.Domain.Identities.PublicIdentityId.New(), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary);
+        await _store.RegisterAsync(routingToken, DeliveryToken.FromSpan(RandomBytes(16)), DrainToken.GenerateRandom());
 
         var channel = Channel.CreateUnbounded<RelayQueuedEnvelopeRecord>();
         using var subscription = _store.SubscribeMailbox(routingToken, channel.Writer);
@@ -174,9 +174,9 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
     [Test]
     public async Task GetDrainTokenAsync_ReturnsPersistedToken()
     {
-        var routingToken = BlindedRoutingToken.New();
-        var drainToken = DeliveryToken.GenerateRandom();
-        await _store.RegisterAsync(routingToken, DeliveryToken.GenerateRandom(), drainToken);
+        var routingToken = new RelayDeviceAccountId(Percolator.Domain.Identities.PublicIdentityId.New(), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary);
+        var drainToken = DrainToken.GenerateRandom();
+        await _store.RegisterAsync(routingToken, DeliveryToken.FromSpan(RandomBytes(16)), drainToken);
 
         var restartedStore = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory);
         var stored = await restartedStore.GetDrainTokenAsync(routingToken);

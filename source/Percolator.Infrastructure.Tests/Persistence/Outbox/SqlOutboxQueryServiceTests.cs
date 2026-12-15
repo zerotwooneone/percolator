@@ -39,15 +39,15 @@ public class SqlOutboxQueryServiceTests
         var ownerId = Domain.Identities.PublicIdentityId.New();
         var channelId = ChannelId.New();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
-        var route = DeliveryRoute.RelayedOneToOne(BlindedRoutingToken.New(), relayEndpoint, DeliveryToken.FromSpan(new byte[32]));
+        var route = DeliveryRoute.RelayedOneToOne(Domain.Identities.PublicIdentityId.New(), relayEndpoint, DeliveryToken.FromSpan(new byte[16]));
 
         var pendingJob = OutboxJob.Rehydrate(
-            Guid.NewGuid(), channelId, ownerId, null, route,
+            Guid.NewGuid(), channelId, ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, null, null, route,
             new byte[] { 10, 20, 30 }, OutboxStatus.Pending, 0, 5,
             DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
 
         var failedJob = OutboxJob.Rehydrate(
-            Guid.NewGuid(), channelId, ownerId, null, route,
+            Guid.NewGuid(), channelId, ownerId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, null, null, route,
             new byte[] { 40, 50, 60 }, OutboxStatus.Failed, 5, 5,
             DateTimeOffset.UtcNow, null);
 

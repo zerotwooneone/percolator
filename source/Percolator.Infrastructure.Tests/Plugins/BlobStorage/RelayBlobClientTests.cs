@@ -38,8 +38,16 @@ public sealed class RelayBlobClientTests
 {
     private string _tempDirectory = null!;
     private LocalFileChunkStore _chunkStore = null!;
+    private Percolator.Infrastructure.Transport.Relay.RelayEphemeralTokenStore _tokenStore = null!;
     private UnauthenticatedDeliveryEndpoint _endpoint = null!;
     private RelayBlobClient _directClient = null!;
+
+    private sealed class StubServerSecretParamsProvider : Percolator.Infrastructure.Security.IRelayServerSecretParamsProvider
+    {
+        public Task<Percolator.Domain.Security.ValueObjects.ServerSecretParamsBytes> GetOrCreateAsync(
+            Percolator.Domain.Identities.PublicIdentityId relayIdentityId, CancellationToken ct = default)
+            => Task.FromResult(Percolator.Domain.Security.ValueObjects.ServerSecretParamsBytes.FromBytesOwned(new byte[32]));
+    }
 
     [SetUp]
     public void SetUp()
@@ -47,12 +55,22 @@ public sealed class RelayBlobClientTests
         _tempDirectory = Path.Combine(Path.GetTempPath(), "RelayBlobClientTests_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_tempDirectory);
         _chunkStore = new LocalFileChunkStore(_tempDirectory, maxBlobSizeBytes: 10 * 1024 * 1024, maxCacheQuotaBytes: 50 * 1024 * 1024);
+        var time = new Percolator.Infrastructure.Common.SystemDateTimeProvider();
+        _tokenStore = new Percolator.Infrastructure.Transport.Relay.RelayEphemeralTokenStore(time);
 
         _endpoint = new UnauthenticatedDeliveryEndpoint(
             new UnauthenticatedDeliveryEndpointTestsFakes.StubProfileRepo(),
             _chunkStore,
             new FakeRelayMailboxCapabilityStore(),
-            new RelayHostingPolicyHolder(RelayHostingPolicy.Default));
+            new Percolator.Domain.Delivery.Hosting.RelayMailboxQueue(
+                Percolator.Domain.Identities.PublicIdentityId.New()),
+            new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
+            new RelayHostingPolicyHolder(RelayHostingPolicy.Default),
+            _tokenStore,
+            new Percolator.Infrastructure.Transport.NativeSealedSenderAdapter(),
+            new Percolator.Infrastructure.Security.ZkgroupCryptographyService(),
+            new StubServerSecretParamsProvider(),
+            time);
 
         _directClient = new RelayBlobClient(uri => new DirectEndpointClient(_endpoint));
     }
@@ -78,7 +96,8 @@ public sealed class RelayBlobClientTests
             new Uri("http://localhost:5000"),
             blobId,
             oversizedStream,
-            channelId);
+            channelId,
+            UploadFormToken.FromSpan(new byte[32]));
 
         result.IsSuccess.Should().BeFalse();
         result.Error.Should().NotBeNull();
@@ -116,11 +135,13 @@ public sealed class RelayBlobClientTests
         var uploadProgress = new Progress<TransferProgress>(p => uploadProgressList.Add(p));
 
         using var uploadStream = new MemoryStream(payload);
+        var uploadToken = UploadFormToken.FromSpan(_tokenStore.IssueUploadFormToken(10 * 1024 * 1024).Value!);
         var uploadResult = await _directClient.UploadBlobAsync(
             relayUri,
             blobId,
             uploadStream,
             channelId,
+            uploadToken,
             uploadProgress);
 
         uploadResult.IsSuccess.Should().BeTrue();
@@ -162,7 +183,10 @@ public sealed class RelayBlobClientTests
         // IPeerGrpcChannelFactory), and bootstrap (IDateTimeProvider) slices, which this
         // isolated-slice test intentionally omits; stub them for ValidateOnBuild.
         services.AddScoped<IChannelRepository, StubChannelRepository>();
+        services.AddScoped<Percolator.Domain.Delivery.Ports.IRelayRegistrationRepository, StubRelayRegistrationRepository>();
+        services.AddSingleton<Percolator.Application.Ports.ILocalDeviceContext, StubLocalDeviceContext>();
         services.AddSingleton<IPeerGrpcChannelFactory, StubPeerGrpcChannelFactory>();
+        services.AddSingleton<Percolator.Application.Delivery.Ports.IUploadFormClient, Percolator.Infrastructure.Transport.GrpcUploadFormClient>();
         services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
         var provider = services.BuildServiceProvider(new ServiceProviderOptions
         {
@@ -223,6 +247,29 @@ public sealed class RelayBlobClientTests
 
         public Task SaveGroupAsync(GroupChannel channel, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
+    }
+
+    private sealed class StubRelayRegistrationRepository : Percolator.Domain.Delivery.Ports.IRelayRegistrationRepository
+    {
+        public Task<Percolator.Domain.Delivery.Model.RelayRegistration?> GetByIdAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default) =>
+            Task.FromResult<Percolator.Domain.Delivery.Model.RelayRegistration?>(null);
+
+        public Task<IReadOnlyList<Percolator.Domain.Delivery.Model.RelayRegistration>> GetAllAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<Percolator.Domain.Delivery.Model.RelayRegistration>>(Array.Empty<Percolator.Domain.Delivery.Model.RelayRegistration>());
+
+        public Task<IReadOnlyList<Percolator.Domain.Delivery.Model.RelayRegistration>> GetByOwnerIdentityAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<Percolator.Domain.Delivery.Model.RelayRegistration>>(Array.Empty<Percolator.Domain.Delivery.Model.RelayRegistration>());
+
+        public Task SaveAsync(Percolator.Domain.Delivery.Model.RelayRegistration registration, CancellationToken ct = default) =>
+            Task.CompletedTask;
+
+        public Task DeleteAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default) =>
+            Task.CompletedTask;
+    }
+
+    private sealed class StubLocalDeviceContext : Percolator.Application.Ports.ILocalDeviceContext
+    {
+        public Percolator.Domain.Identities.ValueObjects.DeviceId LocalDeviceId => Percolator.Domain.Identities.ValueObjects.DeviceId.Primary;
     }
 
     private sealed class FakeOversizedStream : MemoryStream
@@ -393,11 +440,11 @@ internal static class UnauthenticatedDeliveryEndpointTestsFakes
 
     public sealed class StubPreKeyRepo : IRelayPreKeyRepository
     {
-        public Task<RelayHostedPreKeyBundle?> GetAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default) => Task.FromResult<RelayHostedPreKeyBundle?>(null);
-        public Task<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?> ConsumePreKeyBundleAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default) => Task.FromResult<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?>(null);
-        public Task<System.Collections.Generic.IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForMailboxAsync(BlindedRoutingToken routingToken, CancellationToken cancellationToken = default) => Task.FromResult<System.Collections.Generic.IReadOnlyList<RelayHostedPreKeyBundle>>(Array.Empty<RelayHostedPreKeyBundle>());
-        public Task<bool> HasActivePreKeyAsync(BlindedRoutingToken routingToken, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        public Task<RelayHostedPreKeyBundle?> GetAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default) => Task.FromResult<RelayHostedPreKeyBundle?>(null);
+        public Task<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?> ConsumePreKeyBundleAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default) => Task.FromResult<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?>(null);
+        public Task<System.Collections.Generic.IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForAccountAsync(Percolator.Domain.Identities.PublicIdentityId ownerIdentityId, CancellationToken cancellationToken = default) => Task.FromResult<System.Collections.Generic.IReadOnlyList<RelayHostedPreKeyBundle>>(Array.Empty<RelayHostedPreKeyBundle>());
+        public Task<bool> HasActivePreKeyAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default) => Task.FromResult(false);
         public Task SaveAsync(RelayHostedPreKeyBundle bundle, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task DeleteAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task DeleteAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 }

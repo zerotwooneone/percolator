@@ -34,14 +34,12 @@ public class SqlitePeerMailboxRoutingRepositoryTests
     {
         // Arrange
         var peerId = Domain.Identities.PublicIdentityId.New();
-        var routingToken = BlindedRoutingToken.New();
-        var deliveryToken = DeliveryToken.FromSpan(new byte[32]);
+        var deliveryToken = DeliveryToken.FromSpan(new byte[16]);
         var relayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com:8443");
         var now = DateTimeOffset.UtcNow;
 
         var capability = new PeerMailboxRoutingCapability(
             peerId,
-            routingToken,
             deliveryToken,
             relayEndpoint,
             LastObservedAtUtc: now);
@@ -52,9 +50,8 @@ public class SqlitePeerMailboxRoutingRepositoryTests
         // Assert - Get best route
         var route = await _repository.GetBestRouteAsync(peerId, now);
         route.Should().NotBeNull();
-        route!.PeerId.Should().Be(peerId);
+        route!.OwnerIdentityId.Should().Be(peerId);
         route.RelayEndpoint.Should().Be(relayEndpoint);
-        route.RoutingToken.Should().Be(routingToken);
 
         // Act - Record backpressure
         await _repository.RecordBackpressureAsync(peerId, relayEndpoint, TimeSpan.FromMinutes(10), now);

@@ -1,6 +1,7 @@
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
@@ -27,7 +28,7 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
     private const int AuthorizedTokenRingCapacity = 10;
 
     private readonly IDbContextFactory<PercolatorDbContext> _contextFactory;
-    private readonly ConcurrentDictionary<BlindedRoutingToken, List<ChannelWriter<RelayQueuedEnvelopeRecord>>> _subscribers = new();
+    private readonly ConcurrentDictionary<RelayDeviceAccountId, List<ChannelWriter<RelayQueuedEnvelopeRecord>>> _subscribers = new();
     private readonly SemaphoreSlim _enqueueLock = new(1, 1);
     private readonly SemaphoreSlim _registerLock = new(1, 1);
 
@@ -36,13 +37,21 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
         _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
     }
 
+    private static byte[] ToAccountKey(RelayDeviceAccountId account)
+    {
+        var key = new byte[20];
+        account.OwnerIdentityId.ToByteArray().CopyTo(key, 0);
+        BinaryPrimitives.WriteUInt32BigEndian(key.AsSpan(16, 4), account.DeviceId.Value);
+        return key;
+    }
+
     public async ValueTask RegisterAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
-        DeliveryToken drainToken,
+        DrainToken drainToken,
         CancellationToken ct = default)
     {
-        var result = await RegisterVerifiedAsync(routingToken, deliveryToken, drainToken, null, ct)
+        var result = await RegisterVerifiedAsync(account, deliveryToken, drainToken, null, ct)
             .ConfigureAwait(false);
         if (result.IsFailure)
         {
@@ -51,17 +60,17 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
     }
 
     public async ValueTask<DomainResult> RegisterVerifiedAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
-        DeliveryToken drainToken,
-        DeliveryToken? existingDrainToken = null,
+        DrainToken drainToken,
+        DrainToken? existingDrainToken = null,
         CancellationToken ct = default)
     {
         await _registerLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             await using var db = _contextFactory.CreateDbContext();
-            var routing = routingToken.ToByteArray();
+            var routing = ToAccountKey(account);
             var capability = await db.RelayMailboxCapabilities
                 .FirstOrDefaultAsync(c => c.RoutingToken == routing, ct)
                 .ConfigureAwait(false);
@@ -119,12 +128,12 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
     }
 
     public async ValueTask<bool> VerifyDeliveryTokenAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
         CancellationToken ct = default)
     {
         await using var db = _contextFactory.CreateDbContext();
-        var routing = routingToken.ToByteArray();
+        var routing = ToAccountKey(account);
         var capability = await db.RelayMailboxCapabilities
             .AsNoTracking()
             .FirstOrDefaultAsync(c => c.RoutingToken == routing, ct)
@@ -163,12 +172,12 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
     }
 
     public async ValueTask<bool> VerifyDrainTokenAsync(
-        BlindedRoutingToken routingToken,
-        DeliveryToken drainToken,
+        RelayDeviceAccountId account,
+        DrainToken drainToken,
         CancellationToken ct = default)
     {
         await using var db = _contextFactory.CreateDbContext();
-        var routing = routingToken.ToByteArray();
+        var routing = ToAccountKey(account);
         var capability = await db.RelayMailboxCapabilities
             .AsNoTracking()
             .FirstOrDefaultAsync(c => c.RoutingToken == routing, ct)
@@ -184,12 +193,12 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
             CryptographicOperations.FixedTimeEquals(capability.DrainToken, drainToken.Span);
     }
 
-    public async ValueTask<DeliveryToken?> GetDrainTokenAsync(
-        BlindedRoutingToken routingToken,
+    public async ValueTask<DrainToken?> GetDrainTokenAsync(
+        RelayDeviceAccountId account,
         CancellationToken ct = default)
     {
         await using var db = _contextFactory.CreateDbContext();
-        var routing = routingToken.ToByteArray();
+        var routing = ToAccountKey(account);
         var capability = await db.RelayMailboxCapabilities
             .AsNoTracking()
             .FirstOrDefaultAsync(c => c.RoutingToken == routing, ct)
@@ -200,16 +209,16 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
             return null;
         }
 
-        return DeliveryToken.FromSpan(capability.DrainToken);
+        return DrainToken.FromSpan(capability.DrainToken);
     }
 
     public async ValueTask EnqueueEnvelopeAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         RelayQueuedEnvelopeRecord envelope,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(envelope);
-        var routing = routingToken.ToByteArray();
+        var routing = ToAccountKey(account);
         var entity = new RelayQueuedEnvelopeEntity
         {
             QueueId = envelope.QueueId.Value,
@@ -236,26 +245,23 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
             _enqueueLock.Release();
         }
 
-        NotifySubscribers(routingToken, envelope);
+        NotifySubscribers(account, envelope);
     }
 
     public async ValueTask<DomainResult> EnqueueEnvelopeAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
         MailboxEnvelope envelope,
         long maxMailboxBytes,
         CancellationToken ct = default)
     {
-        bool isAuthorized = await VerifyDeliveryTokenAsync(routingToken, deliveryToken, ct).ConfigureAwait(false);
+        bool isAuthorized = await VerifyDeliveryTokenAsync(account, deliveryToken, ct).ConfigureAwait(false);
         if (!isAuthorized)
         {
-            await using var db = _contextFactory.CreateDbContext();
-            var allCaps = await db.RelayMailboxCapabilities.ToListAsync(ct).ConfigureAwait(false);
-            var all = string.Join(";", allCaps.Select(c => Convert.ToHexString(c.RoutingToken) + ":" + Convert.ToHexString(c.DeliveryToken)));
-            return DomainResult.Failure(new DomainError("PERMISSION_DENIED", $"Invalid delivery token capability. Routing={Convert.ToHexString(routingToken.ToByteArray())}, Delivery={Convert.ToHexString(deliveryToken.Span)}, AllInDb=[{all}]"));
+            return DomainResult.Failure(new DomainError("PERMISSION_DENIED", "Invalid delivery token capability."));
         }
 
-        var routing = routingToken.ToByteArray();
+        var routing = ToAccountKey(account);
         await _enqueueLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -296,7 +302,7 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
             db.RelayQueuedEnvelopes.Add(entity);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
 
-            NotifySubscribers(routingToken, record);
+            NotifySubscribers(account, record);
             return DomainResult.Success();
         }
         finally
@@ -306,12 +312,12 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
     }
 
     public async ValueTask<DomainResult> EnqueueAuthenticatedInitialAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         MailboxEnvelope envelope,
         long maxMailboxBytes,
         CancellationToken ct = default)
     {
-        var routing = routingToken.ToByteArray();
+        var routing = ToAccountKey(account);
 
         await _enqueueLock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -363,7 +369,7 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
             db.RelayQueuedEnvelopes.Add(entity);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
 
-            NotifySubscribers(routingToken, record);
+            NotifySubscribers(account, record);
             return DomainResult.Success();
         }
         finally
@@ -373,11 +379,11 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
     }
 
     public async ValueTask<IReadOnlyList<RelayQueuedEnvelopeRecord>> GetEnvelopesAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         CancellationToken ct = default)
     {
         await using var db = _contextFactory.CreateDbContext();
-        var routing = routingToken.ToByteArray();
+        var routing = ToAccountKey(account);
         var rows = await db.RelayQueuedEnvelopes
             .AsNoTracking()
             .Where(e => e.RoutingToken == routing)
@@ -389,11 +395,11 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
     }
 
     public async ValueTask<int> PurgeMailboxAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         CancellationToken ct = default)
     {
         await using var db = _contextFactory.CreateDbContext();
-        var routing = routingToken.ToByteArray();
+        var routing = ToAccountKey(account);
         return await db.RelayQueuedEnvelopes
             .Where(e => e.RoutingToken == routing)
             .ExecuteDeleteAsync(ct)
@@ -401,11 +407,11 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
     }
 
     public IDisposable SubscribeMailbox(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         ChannelWriter<RelayQueuedEnvelopeRecord> writer)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        var writers = _subscribers.GetOrAdd(routingToken, _ => new List<ChannelWriter<RelayQueuedEnvelopeRecord>>());
+        var writers = _subscribers.GetOrAdd(account, _ => new List<ChannelWriter<RelayQueuedEnvelopeRecord>>());
         lock (writers)
         {
             writers.Add(writer);
@@ -421,12 +427,12 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
     }
 
     public async ValueTask<bool> AcknowledgeEnvelopeAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         MailboxQueueId queueId,
         CancellationToken ct = default)
     {
         await using var db = _contextFactory.CreateDbContext();
-        var routing = routingToken.ToByteArray();
+        var routing = ToAccountKey(account);
         var removed = await db.RelayQueuedEnvelopes
             .Where(e => e.QueueId == queueId.Value && e.RoutingToken == routing)
             .ExecuteDeleteAsync(ct)
@@ -434,9 +440,9 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
         return removed > 0;
     }
 
-    private void NotifySubscribers(BlindedRoutingToken routingToken, RelayQueuedEnvelopeRecord envelope)
+    private void NotifySubscribers(RelayDeviceAccountId account, RelayQueuedEnvelopeRecord envelope)
     {
-        if (!_subscribers.TryGetValue(routingToken, out var writers))
+        if (!_subscribers.TryGetValue(account, out var writers))
         {
             return;
         }

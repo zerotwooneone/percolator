@@ -24,14 +24,12 @@ public sealed class ProtobufChatSerializerTests
         var smallMsg = new ChatMessageDto(
             PayloadId.New(),
             ChannelId.New(),
-            Domain.Identities.PublicIdentityId.New(),
             1700000000000UL,
             "Hello secure world",
             Array.Empty<MentionDto>(),
             null,
             null,
             Array.Empty<MediaAttachmentDto>(),
-            null,
             null);
 
         var smallEnvelopeBytes = SteppedPadding.CreatePaddedEnvelopeBytes(_serializer, ChatPayloadType.Message, smallMsg);
@@ -55,14 +53,12 @@ public sealed class ProtobufChatSerializerTests
         var largeMsg = new ChatMessageDto(
             PayloadId.New(),
             ChannelId.New(),
-            Domain.Identities.PublicIdentityId.New(),
             1700000000000UL,
             largeContent,
             Array.Empty<MentionDto>(),
             null,
             null,
             Array.Empty<MediaAttachmentDto>(),
-            3600,
             null);
 
         var largeEnvelopeBytes = SteppedPadding.CreatePaddedEnvelopeBytes(_serializer, ChatPayloadType.Message, largeMsg);
@@ -75,7 +71,6 @@ public sealed class ProtobufChatSerializerTests
         var largeInnerResult = _serializer.Deserialize<ChatMessageDto>(largeEnvResult.Value.Data);
         largeInnerResult.IsSuccess.Should().BeTrue();
         largeInnerResult.Value!.Content.Length.Should().Be(16000);
-        largeInnerResult.Value.ExpireAfterSeconds.Should().Be(3600);
     }
 
     [Test]
@@ -88,14 +83,12 @@ public sealed class ProtobufChatSerializerTests
         var msg = new ChatMessageDto(
             PayloadId.New(),
             ChannelId.New(),
-            Domain.Identities.PublicIdentityId.New(),
             1700000000000UL,
             "Replying without quoted snippet text on wire",
             Array.Empty<MentionDto>(),
             replyContext,
             null,
             Array.Empty<MediaAttachmentDto>(),
-            null,
             null);
 
         var serialized = _serializer.Serialize(msg);
@@ -111,11 +104,10 @@ public sealed class ProtobufChatSerializerTests
     public void DeliveryReceiptDto_RoundTripsThroughProtobufSerialization()
     {
         var channelId = ChannelId.New();
-        var delivererId = Domain.Identities.PublicIdentityId.New();
         var upToPayloadId = PayloadId.New();
         ulong deliveredAtMs = 1700000000000UL;
 
-        var dto = new DeliveryReceiptDto(channelId, delivererId, upToPayloadId, deliveredAtMs);
+        var dto = new DeliveryReceiptDto(channelId, upToPayloadId, deliveredAtMs);
 
         var serialized = _serializer.Serialize(dto);
         var deserialized = _serializer.Deserialize<DeliveryReceiptDto>(serialized);
@@ -123,7 +115,6 @@ public sealed class ProtobufChatSerializerTests
         deserialized.IsSuccess.Should().BeTrue();
         deserialized.Value.Should().NotBeNull();
         deserialized.Value!.ChannelId.Should().Be(channelId);
-        deserialized.Value.DelivererId.Should().Be(delivererId);
         deserialized.Value.UpToPayloadId.Should().Be(upToPayloadId);
         deserialized.Value.DeliveredAtUnixMs.Should().Be(deliveredAtMs);
     }
@@ -163,13 +154,10 @@ public sealed class ProtobufChatSerializerTests
         var identityKey = IdentityKey.FromBytes(new byte[32]);
         var relayEndpoint = Domain.Delivery.ValueObjects.RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
 
-        var routingToken = Domain.Delivery.ValueObjects.BlindedRoutingToken.New();
-
         var invitationWireDto = new Percolator.Apps.Chat.Features.Introductions.PeerInvitationWireDto(
             inviterId,
             identityKey,
-            relayEndpoint,
-            routingToken);
+            relayEndpoint);
 
         var responseDto = new Percolator.Apps.Chat.Features.Introductions.IntroductionConsentResponseDto(
             requestId,
@@ -194,7 +182,6 @@ public sealed class ProtobufChatSerializerTests
         deserialized.Value.Invitation!.InviterIdentityId.Should().Be(inviterId);
         deserialized.Value.Invitation.InviterIdentityKey.Should().Be(identityKey);
         deserialized.Value.Invitation.RelayEndpoint.Should().Be(relayEndpoint);
-        deserialized.Value.Invitation.RoutingToken.Should().Be(routingToken);
     }
 
     [Test]
@@ -234,7 +221,6 @@ public sealed class ProtobufChatSerializerTests
             InvitationId.New(),
             ChannelId.New(),
             "Alpha Team",
-            Domain.Identities.PublicIdentityId.New(),
             "percolator://127.0.0.1:5100",
             1710000000000UL,
             Members: null,
@@ -285,13 +271,10 @@ public sealed class ProtobufChatSerializerTests
         var identityKey = IdentityKey.FromBytes(new byte[32]);
         var relayEndpoint = Domain.Delivery.ValueObjects.RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
 
-        var routingToken = Domain.Delivery.ValueObjects.BlindedRoutingToken.New();
-
         var invitationWireDto = new Percolator.Apps.Chat.Features.Introductions.PeerInvitationWireDto(
             introducedPeerId,
             identityKey,
-            relayEndpoint,
-            routingToken);
+            relayEndpoint);
 
         var cardDto = new Percolator.Apps.Chat.Features.Introductions.PeerIntroductionCardDto(
             requestId,

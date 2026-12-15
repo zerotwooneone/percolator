@@ -1,8 +1,8 @@
 namespace Percolator.Infrastructure.Transport;
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -11,19 +11,16 @@ using Grpc.Core;
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
+using Percolator.Application.Services;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Common;
-using Percolator.Domain.Delivery.Hosting;
-using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
-using Percolator.Domain.Security.Ports;
-using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
-using Percolator.PluginSdk.Profiles;
+using Signal.Interop;
 
 public interface ITransportClientInvoker
 {
@@ -38,9 +35,9 @@ public interface ITransportClientInvoker
         SendInitialHandshakeRequestProto request,
         CancellationToken ct);
 
-    Task<DispatchGroupMessageResponse> DispatchGroupMessageAsync(
+    Task<SendMultiRecipientMessageResponseProto> SendMultiRecipientMessageAsync(
         Uri endpoint,
-        DispatchGroupMessageRequest request,
+        SendMultiRecipientMessageRequestProto request,
         CancellationToken ct);
 }
 
@@ -74,184 +71,60 @@ public sealed class GrpcTransportClientInvoker : ITransportClientInvoker
         return await client.SendInitialHandshakeAsync(request, cancellationToken: ct);
     }
 
-    public async Task<DispatchGroupMessageResponse> DispatchGroupMessageAsync(
+    public async Task<SendMultiRecipientMessageResponseProto> SendMultiRecipientMessageAsync(
         Uri endpoint,
-        DispatchGroupMessageRequest request,
+        SendMultiRecipientMessageRequestProto request,
         CancellationToken ct)
     {
         var channel = _channelFactory.GetOrCreateChannel(endpoint, ChannelPoolKind.Unauthenticated);
-        var client = new AnonymousGroupRelayService.AnonymousGroupRelayServiceClient(channel);
-        return await client.DispatchGroupMessageAsync(request, cancellationToken: ct);
+        var client = new UnauthenticatedDeliveryService.UnauthenticatedDeliveryServiceClient(channel);
+        return await client.SendMultiRecipientMessageAsync(request, cancellationToken: ct);
     }
 }
 
 public sealed class TransportDispatcher : ITransportDispatcher
 {
+    private const uint EnvelopeTypeUnidentifiedSender = 1;
+    private const byte SignalMessageTypeWhisper = 2;
+    private const byte SignalMessageTypePreKey = 3;
+    private const byte SignalMessageTypeSenderKey = 7;
+
     private readonly ITransportClientInvoker _invoker;
-    private readonly IZkProofEngine _zkProofEngine;
-    private readonly IGroupCredentialsRepository _groupCredentialsRepository;
-    private readonly IPeerMailboxRoutingRepository _mailboxRoutingRepository;
+    private readonly NativeSealedSenderAdapter _sealedSender;
+    private readonly DeliveryCertificateProvider _deliveryCertificateProvider;
+    private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
+    private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
     private readonly IChannelRelayResolver _channelRelayResolver;
     private readonly IRelayDirectory _relayDirectory;
     private readonly IPeerContactRepository _contactRepository;
     private readonly ILocalIdentityKeyStore _identityKeyStore;
     private readonly IChannelRepository _channelRepository;
     private readonly IDateTimeProvider _timeProvider;
-    private readonly IRelayAuthCredentialClient _authCredentialClient;
-    private readonly IAuthCredentialStore _authCredentialStore;
 
     public TransportDispatcher(
         ITransportClientInvoker invoker,
-        IZkProofEngine zkProofEngine,
-        IGroupCredentialsRepository groupCredentialsRepository,
-        IPeerMailboxRoutingRepository mailboxRoutingRepository,
+        NativeSealedSenderAdapter sealedSender,
+        DeliveryCertificateProvider deliveryCertificateProvider,
+        GroupSendEndorsementCoordinator endorsementCoordinator,
+        IPeerDeviceRegistrationStore deviceRegistrationStore,
         IChannelRelayResolver channelRelayResolver,
         IRelayDirectory relayDirectory,
         IPeerContactRepository contactRepository,
         ILocalIdentityKeyStore identityKeyStore,
         IChannelRepository channelRepository,
-        IDateTimeProvider timeProvider,
-        IRelayAuthCredentialClient authCredentialClient,
-        IAuthCredentialStore authCredentialStore)
+        IDateTimeProvider timeProvider)
     {
         _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
-        _zkProofEngine = zkProofEngine ?? throw new ArgumentNullException(nameof(zkProofEngine));
-        _groupCredentialsRepository = groupCredentialsRepository ?? throw new ArgumentNullException(nameof(groupCredentialsRepository));
-        _mailboxRoutingRepository = mailboxRoutingRepository ?? throw new ArgumentNullException(nameof(mailboxRoutingRepository));
+        _sealedSender = sealedSender ?? throw new ArgumentNullException(nameof(sealedSender));
+        _deliveryCertificateProvider = deliveryCertificateProvider ?? throw new ArgumentNullException(nameof(deliveryCertificateProvider));
+        _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
+        _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
         _channelRelayResolver = channelRelayResolver ?? throw new ArgumentNullException(nameof(channelRelayResolver));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _contactRepository = contactRepository ?? throw new ArgumentNullException(nameof(contactRepository));
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _channelRepository = channelRepository ?? throw new ArgumentNullException(nameof(channelRepository));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-        _authCredentialClient = authCredentialClient ?? throw new ArgumentNullException(nameof(authCredentialClient));
-        _authCredentialStore = authCredentialStore ?? throw new ArgumentNullException(nameof(authCredentialStore));
-    }
-
-    public static WireFrameKind DetermineWireFrameKind(ReadOnlyMemory<byte> payload, DeliveryRouteType routeType)
-    {
-        if (routeType == DeliveryRouteType.RelayedGroup)
-        {
-            return WireFrameKind.GroupBroadcast;
-        }
-
-        try
-        {
-            var handshakeProto = HandshakeInvitationPackageProto.Parser.ParseFrom(payload.Span);
-            if (handshakeProto != null &&
-                handshakeProto.InitiatorIdentityKey.Length == 32 &&
-                handshakeProto.InitiatorEphemeralKey.Length == 32)
-            {
-                return WireFrameKind.X3dhHandshake;
-            }
-        }
-        catch (InvalidProtocolBufferException)
-        {
-            // Not a HandshakeInvitationPackageProto
-        }
-
-        try
-        {
-            var groupProto = GroupSessionPackageProto.Parser.ParseFrom(payload.Span);
-            if (groupProto != null &&
-                groupProto.ConversationId.Length == 16 &&
-                !groupProto.Ciphertext.IsEmpty)
-            {
-                return WireFrameKind.GroupBroadcast;
-            }
-        }
-        catch (InvalidProtocolBufferException)
-        {
-            // Not a GroupSessionPackageProto
-        }
-
-        return WireFrameKind.DirectRatchet;
-    }
-
-    private async Task<ReadOnlyMemory<byte>> EnsureSealedFrameAsync(OutboxJob job, CancellationToken ct)
-    {
-        if (job.Payload.Length >= 2 && job.Payload.Span[0] == SealedWireFraming.SealedMagicByte &&
-            (job.Payload.Span[1] == SealedWireFraming.Version1 || job.Payload.Span[1] == SealedWireFraming.VersionGroupBroadcast))
-        {
-            return job.Payload;
-        }
-
-        var kind = DetermineWireFrameKind(job.Payload, job.Route.Type);
-
-        if (kind == WireFrameKind.GroupBroadcast)
-        {
-            var senderPub = await _identityKeyStore.GetIdentityPublicKeyAsync(job.OwnerIdentityId, ct).ConfigureAwait(false);
-            if (senderPub != null)
-            {
-                return SealedWireFraming.EncodeGroupBroadcast(
-                    job.ChannelId,
-                    job.OwnerIdentityId,
-                    DeviceId.Primary,
-                    senderPub,
-                    job.Payload);
-            }
-            return job.Payload;
-        }
-
-        IdentityKey? recipientKey = null;
-        if (job.RecipientIdentityId.HasValue)
-        {
-            var contact = await _contactRepository.GetByPeerIdAsync(job.OwnerIdentityId, job.RecipientIdentityId.Value, ct).ConfigureAwait(false);
-            if (contact != null)
-            {
-                recipientKey = contact.PrimaryPublicKey;
-            }
-        }
-
-        var senderPriv = await _identityKeyStore.GetIdentityPrivateKeyAsync(job.OwnerIdentityId, ct).ConfigureAwait(false);
-        var senderPublicKey = await _identityKeyStore.GetIdentityPublicKeyAsync(job.OwnerIdentityId, ct).ConfigureAwait(false);
-
-        if (recipientKey == null || senderPriv == null || senderPublicKey == null)
-        {
-            return job.Payload;
-        }
-
-        try
-        {
-            byte[] framed = SealedWireFraming.Encode(
-                kind,
-                job.ChannelId,
-                job.OwnerIdentityId,
-                DeviceId.Primary,
-                senderPriv.Span,
-                senderPublicKey,
-                recipientKey,
-                job.Payload);
-
-            return framed;
-        }
-        finally
-        {
-            senderPriv.Dispose();
-        }
-    }
-
-    private async Task<MailboxTokenTriad> GetCallerMailboxTokensAsync(
-        PublicIdentityId ownerId,
-        RelayEndpoint relayEndpoint,
-        CancellationToken ct)
-    {
-        var entries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
-        var entry = entries.FirstOrDefault(e => e.Endpoint == relayEndpoint && e.LinkedOwnerIdentityIds.Contains(ownerId));
-        if (entry != null)
-        {
-            var tokens = await _relayDirectory.GetMailboxTokensAsync(ownerId, entry.RelayIdentityId, ct).ConfigureAwait(false);
-            if (tokens.IsSuccess)
-            {
-                return tokens.Value;
-            }
-        }
-
-        var d1 = new byte[32];
-        var d2 = new byte[32];
-        RandomNumberGenerator.Fill(d1);
-        RandomNumberGenerator.Fill(d2);
-        return new MailboxTokenTriad(BlindedRoutingToken.New(), DeliveryToken.FromSpan(d1), DeliveryToken.FromSpan(d2));
     }
 
     public async ValueTask<DomainResult> SendAsync(OutboxJob job, CancellationToken ct = default)
@@ -263,214 +136,26 @@ public sealed class TransportDispatcher : ITransportDispatcher
         {
             switch (route.Type)
             {
-                case DeliveryRouteType.RelayedOneToOne when route.TargetDeliveryToken is null:
-                {
-                    var framedPayload = await EnsureSealedFrameAsync(job, ct).ConfigureAwait(false);
-                    var envelopeProto = new SealedEnvelopeProto
-                    {
-                        RecipientRoutingToken = ByteString.CopyFrom(route.TargetToken.ToByteArray()),
-                        EncryptedPackage = ByteString.CopyFrom(framedPayload.Span),
-                        ExpiresAtUtc = Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow.AddDays(7))
-                    };
-
-                    var callerTokens = await GetCallerMailboxTokensAsync(job.OwnerIdentityId, route.RelayEndpoint, ct).ConfigureAwait(false);
-                    var initialRequest = new SendInitialHandshakeRequestProto
-                    {
-                        RoutingToken = ByteString.CopyFrom(callerTokens.RoutingToken.ToByteArray()),
-                        DrainToken = ByteString.CopyFrom(callerTokens.DrainToken.Span),
-                        RecipientRoutingToken = ByteString.CopyFrom(route.TargetToken.ToByteArray()),
-                        Envelope = envelopeProto
-                    };
-
-                    var response = await _invoker.SendInitialHandshakeAuthenticatedAsync(
-                        job.OwnerIdentityId,
-                        route.RelayEndpoint.ToUri(),
-                        initialRequest,
-                        ct).ConfigureAwait(false);
-
-                    if (!response.Success)
-                    {
-                        return DomainResult.Failure(new DomainError("INITIAL_HANDSHAKE_REJECTED", "Relay rejected initial handshake message."));
-                    }
-
-                    return DomainResult.Success();
-                }
-
                 case DeliveryRouteType.RelayedOneToOne:
                 {
-                    var framedPayload = await EnsureSealedFrameAsync(job, ct).ConfigureAwait(false);
-                    var envelopeProto = new SealedEnvelopeProto
+                    var batchResult = await SendMultiDeviceAsync(new[] { job }, ct).ConfigureAwait(false);
+                    if (batchResult.IsFailure)
                     {
-                        RecipientRoutingToken = ByteString.CopyFrom(route.TargetToken.ToByteArray()),
-                        DeliveryToken = ByteString.CopyFrom(route.TargetDeliveryToken!.Span),
-                        EncryptedPackage = ByteString.CopyFrom(framedPayload.Span),
-                        ExpiresAtUtc = Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow.AddDays(7))
-                    };
+                        return DomainResult.Failure(batchResult.Error!);
+                    }
 
-                    var request = new EnqueueMailboxRequestProto
+                    if (batchResult.Value != null)
                     {
-                        RecipientRoutingToken = ByteString.CopyFrom(route.TargetToken.ToByteArray()),
-                        DeliveryToken = ByteString.CopyFrom(route.TargetDeliveryToken!.Span),
-                        Envelope = envelopeProto
-                    };
-
-                    var response = await _invoker.EnqueueMailboxUnauthenticatedAsync(
-                        route.RelayEndpoint.ToUri(),
-                        request,
-                        ct).ConfigureAwait(false);
-
-                    if (!response.Success)
-                    {
-                        return DomainResult.Failure(new DomainError("RELAY_ENQUEUE_REJECTED", "Relay rejected mailbox enqueue."));
+                        return DomainResult.Failure(new DomainError(
+                            "MISMATCHED_DEVICES",
+                            "Relay rejected single-job 1:1 enqueue due to mismatched recipient device set."));
                     }
 
                     return DomainResult.Success();
                 }
 
                 case DeliveryRouteType.RelayedGroup:
-                {
-                    var framedPayload = await EnsureSealedFrameAsync(job, ct).ConfigureAwait(false);
-
-                    if (route.TargetDeliveryToken != null)
-                    {
-                        var envelopeProto = new SealedEnvelopeProto
-                        {
-                            RecipientRoutingToken = ByteString.CopyFrom(route.TargetToken.ToByteArray()),
-                            DeliveryToken = ByteString.CopyFrom(route.TargetDeliveryToken.Span),
-                            EncryptedPackage = ByteString.CopyFrom(framedPayload.Span),
-                            ExpiresAtUtc = Timestamp.FromDateTimeOffset(DateTimeOffset.UtcNow.AddDays(7))
-                        };
-
-                        var request = new EnqueueMailboxRequestProto
-                        {
-                            RecipientRoutingToken = ByteString.CopyFrom(route.TargetToken.ToByteArray()),
-                            DeliveryToken = ByteString.CopyFrom(route.TargetDeliveryToken.Span),
-                            Envelope = envelopeProto
-                        };
-
-                        var response = await _invoker.EnqueueMailboxUnauthenticatedAsync(
-                            route.RelayEndpoint.ToUri(),
-                            request,
-                            ct).ConfigureAwait(false);
-
-                        if (!response.Success)
-                        {
-                            return DomainResult.Failure(new DomainError("RELAY_ENQUEUE_REJECTED", "Relay rejected mailbox enqueue."));
-                        }
-
-                        return DomainResult.Success();
-                    }
-
-                    Uri? relayUri = route.RelayEndpoint != null
-                        ? route.RelayEndpoint.ToUri()
-                        : await _channelRelayResolver.ResolveRelayForChannelAsync(job.ChannelId, ct).ConfigureAwait(false);
-
-                    if (relayUri == null)
-                    {
-                        return DomainResult.Failure(new DomainError("MISSING_RELAY_ENDPOINT", "Relay endpoint is required for RelayedGroup route."));
-                    }
-
-                    uint epoch = 0;
-                    GroupMasterKey masterKey;
-
-                    var creds = await _groupCredentialsRepository.GetAsync(job.ChannelId, ct).ConfigureAwait(false);
-                    if (creds == null)
-                    {
-                        return DomainResult.Failure(new DomainError("GROUP_CREDENTIALS_MISSING", "No group credentials exist for this channel."));
-                    }
-
-                    masterKey = creds.MasterKey;
-                    epoch = creds.CurrentEpoch.Value;
-
-                    // Obtain (or reuse the cached) relay-issued auth credential for today's
-                    // UTC-midnight redemption window, then produce a real zkgroup presentation.
-                    var relayEndpoint = RelayEndpoint.FromUri(relayUri);
-
-                    var unixSeconds = (ulong)_timeProvider.UtcNow.ToUnixTimeSeconds();
-                    var redemptionTime = (unixSeconds / 86400) * 86400;
-
-                    var cached = await _authCredentialStore.GetAsync(relayEndpoint, job.OwnerIdentityId, redemptionTime, ct).ConfigureAwait(false);
-                    if (cached == null)
-                    {
-                        var issuance = await _authCredentialClient.IssueAuthCredentialAsync(relayEndpoint, job.OwnerIdentityId, redemptionTime, ct).ConfigureAwait(false);
-                        if (issuance.IsFailure)
-                        {
-                            return DomainResult.Failure(new DomainError("CREDENTIAL_ISSUANCE_FAILED", issuance.Error!.Description));
-                        }
-
-                        var received = _zkProofEngine.ReceiveAuthCredential(
-                            issuance.Value!.Response,
-                            job.OwnerIdentityId,
-                            redemptionTime,
-                            issuance.Value.ServerPublicParams);
-                        if (received.IsFailure)
-                        {
-                            return DomainResult.Failure(new DomainError("CREDENTIAL_RECEIVE_FAILED", received.Error!.Description));
-                        }
-
-                        cached = new CachedAuthCredential(issuance.Value.ServerPublicParams, received.Value!, redemptionTime);
-                        await _authCredentialStore.SaveAsync(relayEndpoint, job.OwnerIdentityId, cached, ct).ConfigureAwait(false);
-                    }
-
-                    byte[] zkProof;
-                    try
-                    {
-                        var presentation = _zkProofEngine.PresentAuthCredential(
-                            cached.Credential,
-                            cached.ServerPublicParams,
-                            masterKey);
-                        zkProof = presentation.Span.ToArray();
-                    }
-                    catch (Exception ex)
-                    {
-                        return DomainResult.Failure(new DomainError("PRESENTATION_FAILED", $"Failed to create zkgroup presentation: {ex.Message}"));
-                    }
-
-                    // Transient fan-out (session-flow §8.3): resolve routing tokens for the
-                    // CURRENT active membership at drain time. Invited/declined/expired members
-                    // never receive dispatches. The persisted outbox carried zero tokens.
-                    var groupRequest = new DispatchGroupMessageRequest
-                    {
-                        ConversationId = ByteString.CopyFrom(job.ChannelId.ToByteArray()),
-                        Epoch = epoch,
-                        ZkPresentationProof = ByteString.CopyFrom(zkProof),
-                        SenderKeyIteration = 0,
-                        Ciphertext = ByteString.CopyFrom(framedPayload.Span),
-                        AuthorSignature = ByteString.Empty
-                    };
-
-                    var fanOutChannel = await _channelRepository.GetGroupByIdAsync(job.ChannelId, ct).ConfigureAwait(false);
-                    var fanOutRelayEndpoint = fanOutChannel?.RelayEndpoint ?? route.RelayEndpoint;
-                    if (fanOutChannel != null && fanOutRelayEndpoint != null)
-                    {
-                        foreach (var member in fanOutChannel.ActiveMembers)
-                        {
-                            if (member.Id == job.OwnerIdentityId)
-                            {
-                                continue;
-                            }
-
-                            var memberRoute = await _mailboxRoutingRepository.GetRouteForExchangeAsync(
-                                member.Id,
-                                fanOutRelayEndpoint,
-                                _timeProvider.UtcNow,
-                                ct).ConfigureAwait(false);
-
-                            if (memberRoute != null)
-                            {
-                                groupRequest.TargetRoutingTokens.Add(ByteString.CopyFrom(memberRoute.RoutingToken.ToByteArray()));
-                            }
-                        }
-                    }
-
-                    var groupResponse = await _invoker.DispatchGroupMessageAsync(relayUri, groupRequest, ct).ConfigureAwait(false);
-                    if (!groupResponse.Accepted)
-                    {
-                        return DomainResult.Failure(new DomainError("GROUP_DISPATCH_REJECTED", "Group relay rejected message dispatch."));
-                    }
-
-                    return DomainResult.Success();
-                }
+                    return await SendGroupMultiRecipientAsync(job, ct).ConfigureAwait(false);
 
                 default:
                     return DomainResult.Failure(new DomainError("UNSUPPORTED_ROUTE", $"Unsupported route type: {route.Type}"));
@@ -484,5 +169,367 @@ public sealed class TransportDispatcher : ITransportDispatcher
         {
             return DomainResult.Failure(new DomainError("TRANSPORT_ERROR", ex.Message));
         }
+    }
+
+    public async ValueTask<DomainResult<MismatchedDeviceSet?>> SendMultiDeviceAsync(
+        IReadOnlyList<OutboxJob> deviceJobs,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(deviceJobs);
+        if (deviceJobs.Count == 0)
+        {
+            return DomainResult<MismatchedDeviceSet?>.Success(null);
+        }
+
+        var first = deviceJobs[0];
+        var route = first.Route;
+        var targetIdentityId = route.TargetIdentityId ?? first.RecipientIdentityId;
+        if (!targetIdentityId.HasValue || !targetIdentityId.Value.IsValid)
+        {
+            return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError(
+                "MISSING_RECIPIENT_ID", "1:1 outbox job is missing a valid TargetIdentityId."));
+        }
+
+        try
+        {
+            var drainToken = await ResolveCallerDrainTokenAsync(
+                first.OwnerIdentityId,
+                first.SenderDeviceId,
+                route.RelayEndpoint,
+                ct).ConfigureAwait(false);
+            if (drainToken.IsFailure)
+            {
+                return DomainResult<MismatchedDeviceSet?>.Failure(drainToken.Error!);
+            }
+
+            using var callerDrain = drainToken.Value!;
+            var senderCertResult = await _deliveryCertificateProvider.GetOrRefreshAsync(
+                route.RelayEndpoint,
+                new RelayDeviceAccountId(first.OwnerIdentityId, first.SenderDeviceId),
+                callerDrain,
+                ct).ConfigureAwait(false);
+            if (senderCertResult.IsFailure)
+            {
+                return DomainResult<MismatchedDeviceSet?>.Failure(senderCertResult.Error!);
+            }
+
+            var contact = await _contactRepository.GetByPeerIdAsync(
+                first.OwnerIdentityId,
+                targetIdentityId.Value,
+                ct).ConfigureAwait(false);
+            var recipientKey = contact?.PrimaryPublicKey;
+            if (recipientKey == null)
+            {
+                return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError(
+                    "MISSING_RECIPIENT_IDENTITY_KEY",
+                    "Recipient identity key is required to construct native Sealed Sender v1 envelopes."));
+            }
+
+            using var senderPriv = await _identityKeyStore.GetIdentityPrivateKeyAsync(first.OwnerIdentityId, ct).ConfigureAwait(false);
+            if (senderPriv == null)
+            {
+                return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError(
+                    "MISSING_SENDER_IDENTITY_KEY",
+                    "Local identity private key is required to construct native Sealed Sender v1 envelopes."));
+            }
+
+            var registrations = await _deviceRegistrationStore.GetDeviceMapAsync(
+                targetIdentityId.Value,
+                ct).ConfigureAwait(false);
+
+            // Initial handshake path (no account-wide UAK yet): send each device envelope via authenticated RPC.
+            if (route.TargetDeliveryToken == null)
+            {
+                foreach (var job in deviceJobs)
+                {
+                    var targetDeviceId = job.RecipientDeviceId ?? DeviceId.Primary;
+                    registrations.TryGetValue(targetDeviceId, out var regId);
+                    var sealedBytes = SealOneToOne(
+                        senderPriv.Span,
+                        recipientKey.Span,
+                        senderCertResult.Value!.Span,
+                        job.Payload.Span,
+                        isPreKey: IsHandshakePackage(job.Payload.Span));
+
+                    var initialRequest = new SendInitialHandshakeRequestProto
+                    {
+                        OwnerIdentityId = ByteString.CopyFrom(job.OwnerIdentityId.ToByteArray()),
+                        DeviceId = job.SenderDeviceId.Value,
+                        DrainToken = ByteString.CopyFrom(callerDrain.Span),
+                        RecipientIdentityId = ByteString.CopyFrom(targetIdentityId.Value.ToByteArray()),
+                        RecipientDeviceId = targetDeviceId.Value,
+                        RecipientRegistrationId = regId.IsValid ? regId.Value : 1u,
+                        EnvelopePayload = ByteString.CopyFrom(sealedBytes),
+                        ExpiresAtUtc = Timestamp.FromDateTimeOffset(_timeProvider.UtcNow.AddDays(7))
+                    };
+
+                    var initResponse = await _invoker.SendInitialHandshakeAuthenticatedAsync(
+                        job.OwnerIdentityId,
+                        route.RelayEndpoint.ToUri(),
+                        initialRequest,
+                        ct).ConfigureAwait(false);
+
+                    if (!initResponse.Success)
+                    {
+                        return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError(
+                            "INITIAL_HANDSHAKE_REJECTED",
+                            string.IsNullOrWhiteSpace(initResponse.ErrorMessage)
+                                ? "Relay rejected initial handshake message."
+                                : initResponse.ErrorMessage));
+                    }
+                }
+
+                return DomainResult<MismatchedDeviceSet?>.Success(null);
+            }
+
+            // Standard unauthenticated multi-device EnqueueMailbox path (atomic across all recipient devices).
+            var enqueueRequest = new EnqueueMailboxRequestProto
+            {
+                TargetIdentityId = ByteString.CopyFrom(targetIdentityId.Value.ToByteArray()),
+                DeliveryToken = ByteString.CopyFrom(route.TargetDeliveryToken.Span),
+                Ephemeral = false,
+                Urgent = true,
+                EnvelopeType = EnvelopeTypeUnidentifiedSender
+            };
+
+            foreach (var job in deviceJobs)
+            {
+                var targetDeviceId = job.RecipientDeviceId ?? DeviceId.Primary;
+                registrations.TryGetValue(targetDeviceId, out var regId);
+                var sealedBytes = SealOneToOne(
+                    senderPriv.Span,
+                    recipientKey.Span,
+                    senderCertResult.Value!.Span,
+                    job.Payload.Span,
+                    isPreKey: IsHandshakePackage(job.Payload.Span));
+
+                enqueueRequest.DeviceEnvelopes[targetDeviceId.Value] = new DeviceEnvelopeProto
+                {
+                    RegistrationId = regId.IsValid ? regId.Value : 1u,
+                    Payload = ByteString.CopyFrom(sealedBytes)
+                };
+            }
+
+            var response = await _invoker.EnqueueMailboxUnauthenticatedAsync(
+                route.RelayEndpoint.ToUri(),
+                enqueueRequest,
+                ct).ConfigureAwait(false);
+
+            if (response.MismatchedDevices != null &&
+                (response.MismatchedDevices.MissingDevices.Count > 0 ||
+                 response.MismatchedDevices.ExtraDevices.Count > 0 ||
+                 response.MismatchedDevices.StaleDevices.Count > 0))
+            {
+                var mismatch = new MismatchedDeviceSet(
+                    targetIdentityId.Value,
+                    response.MismatchedDevices.MissingDevices.Select(id => new DeviceId((byte)id)).ToArray(),
+                    response.MismatchedDevices.ExtraDevices.Select(id => new DeviceId((byte)id)).ToArray(),
+                    response.MismatchedDevices.StaleDevices.Select(id => new DeviceId((byte)id)).ToArray());
+                return DomainResult<MismatchedDeviceSet?>.Success(mismatch);
+            }
+
+            if (!response.Success)
+            {
+                return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError(
+                    "RELAY_ENQUEUE_REJECTED",
+                    string.IsNullOrWhiteSpace(response.ErrorMessage)
+                        ? "Relay rejected mailbox enqueue."
+                        : response.ErrorMessage));
+            }
+
+            return DomainResult<MismatchedDeviceSet?>.Success(null);
+        }
+        catch (RpcException rpcEx)
+        {
+            return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError("RPC_ERROR", rpcEx.Status.Detail ?? rpcEx.Message));
+        }
+        catch (Exception ex)
+        {
+            return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError("TRANSPORT_ERROR", ex.Message));
+        }
+    }
+
+    private async ValueTask<DomainResult> SendGroupMultiRecipientAsync(OutboxJob job, CancellationToken ct)
+    {
+        var route = job.Route;
+        Uri? relayUri = route.RelayEndpoint != null
+            ? route.RelayEndpoint.ToUri()
+            : await _channelRelayResolver.ResolveRelayForChannelAsync(job.ChannelId, ct).ConfigureAwait(false);
+        if (relayUri == null)
+        {
+            return DomainResult.Failure(new DomainError("MISSING_RELAY_ENDPOINT", "Relay endpoint is required for RelayedGroup route."));
+        }
+
+        var relayEndpoint = RelayEndpoint.FromUri(relayUri);
+        var groupChannel = await _channelRepository.GetGroupByIdAsync(job.ChannelId, ct).ConfigureAwait(false);
+        if (groupChannel == null)
+        {
+            return DomainResult.Failure(new DomainError("GROUP_NOT_FOUND", "Group channel was not found at drain time."));
+        }
+
+        var drainToken = await ResolveCallerDrainTokenAsync(
+            job.OwnerIdentityId,
+            job.SenderDeviceId,
+            relayEndpoint,
+            ct).ConfigureAwait(false);
+        if (drainToken.IsFailure)
+        {
+            return DomainResult.Failure(drainToken.Error!);
+        }
+
+        using var callerDrain = drainToken.Value!;
+        var senderCertResult = await _deliveryCertificateProvider.GetOrRefreshAsync(
+            relayEndpoint,
+            new RelayDeviceAccountId(job.OwnerIdentityId, job.SenderDeviceId),
+            callerDrain,
+            ct).ConfigureAwait(false);
+        if (senderCertResult.IsFailure)
+        {
+            return DomainResult.Failure(senderCertResult.Error!);
+        }
+
+        using var senderPriv = await _identityKeyStore.GetIdentityPrivateKeyAsync(job.OwnerIdentityId, ct).ConfigureAwait(false);
+        if (senderPriv == null)
+        {
+            return DomainResult.Failure(new DomainError(
+                "MISSING_SENDER_IDENTITY_KEY", "Local identity private key is required for MRM sealing."));
+        }
+
+        var mrmTargets = new List<SignalCrypto.SealedSenderRecipientTarget>();
+        var endorsedDevices = new List<RelayDeviceAccountId>();
+        foreach (var member in groupChannel.ActiveMembers)
+        {
+            if (member.Id == job.OwnerIdentityId)
+            {
+                continue;
+            }
+
+            var contact = await _contactRepository.GetByPeerIdAsync(job.OwnerIdentityId, member.Id, ct).ConfigureAwait(false);
+            if (contact?.PrimaryPublicKey == null)
+            {
+                continue;
+            }
+
+            var peerRegs = await _deviceRegistrationStore.GetDeviceMapAsync(member.Id, ct).ConfigureAwait(false);
+            if (peerRegs.Count == 0)
+            {
+                continue;
+            }
+
+            var aci16 = member.Id.ToByteArray();
+            var pubKey32 = contact.PrimaryPublicKey.Span.ToArray();
+            foreach (var (deviceId, registrationId) in peerRegs)
+            {
+                mrmTargets.Add(new SignalCrypto.SealedSenderRecipientTarget(
+                    aci16,
+                    checked((byte)deviceId.Value),
+                    checked((ushort)registrationId.Value),
+                    pubKey32));
+                endorsedDevices.Add(new RelayDeviceAccountId(member.Id, deviceId));
+            }
+        }
+
+        if (mrmTargets.Count == 0)
+        {
+            return DomainResult.Success();
+        }
+
+        var tokenResult = await _endorsementCoordinator.BuildCombinedTokenAsync(
+            job.ChannelId,
+            job.OwnerIdentityId,
+            endorsedDevices,
+            ct).ConfigureAwait(false);
+        if (tokenResult.IsFailure)
+        {
+            return DomainResult.Failure(tokenResult.Error!);
+        }
+
+        var mrmPayload = _sealedSender.MultiRecipientEncrypt(
+            senderPriv.Span,
+            mrmTargets,
+            senderCertResult.Value!.Span,
+            SignalMessageTypeSenderKey,
+            (uint)DecryptionErrorContentHint.Implicit,
+            job.Payload.Span,
+            optionalGroupId: job.ChannelId.ToByteArray());
+
+        var mrmRequest = new SendMultiRecipientMessageRequestProto
+        {
+            MrmPayload = ByteString.CopyFrom(mrmPayload),
+            Ephemeral = false,
+            Urgent = true,
+            GroupSendToken = ByteString.CopyFrom(tokenResult.Value!.Span)
+        };
+
+        var response = await _invoker.SendMultiRecipientMessageAsync(relayUri, mrmRequest, ct).ConfigureAwait(false);
+        if (!response.Success)
+        {
+            return DomainResult.Failure(new DomainError(
+                "GROUP_DISPATCH_REJECTED",
+                string.IsNullOrWhiteSpace(response.ErrorMessage)
+                    ? "Relay rejected multi-recipient group message."
+                    : response.ErrorMessage));
+        }
+
+        return DomainResult.Success();
+    }
+
+    private byte[] SealOneToOne(
+        ReadOnlySpan<byte> senderPrivateKey32,
+        ReadOnlySpan<byte> recipientIdentityKey32,
+        ReadOnlySpan<byte> senderCertificateBytes,
+        ReadOnlySpan<byte> innerPayload,
+        bool isPreKey)
+    {
+        return _sealedSender.EncryptV1(
+            senderPrivateKey32,
+            recipientIdentityKey32,
+            senderCertificateBytes,
+            isPreKey ? SignalMessageTypePreKey : SignalMessageTypeWhisper,
+            (uint)DecryptionErrorContentHint.Resendable,
+            innerPayload);
+    }
+
+    private static bool IsHandshakePackage(ReadOnlySpan<byte> payload)
+    {
+        try
+        {
+            var handshakeProto = HandshakeInvitationPackageProto.Parser.ParseFrom(payload);
+            return handshakeProto != null &&
+                   handshakeProto.InitiatorIdentityKey.Length == 32 &&
+                   handshakeProto.InitiatorEphemeralKey.Length == 32;
+        }
+        catch (InvalidProtocolBufferException)
+        {
+            return false;
+        }
+    }
+
+    private async Task<DomainResult<DrainToken>> ResolveCallerDrainTokenAsync(
+        PublicIdentityId ownerId,
+        DeviceId senderDeviceId,
+        RelayEndpoint relayEndpoint,
+        CancellationToken ct)
+    {
+        var entries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+        var entry = entries.FirstOrDefault(e => e.Endpoint == relayEndpoint && e.LinkedOwnerIdentityIds.Contains(ownerId));
+        if (entry == null)
+        {
+            return DomainResult<DrainToken>.Failure(new DomainError(
+                "RELAY_NOT_LINKED",
+                "Local account is not linked to the target relay endpoint."));
+        }
+
+        var tokens = await _relayDirectory.GetMailboxTokensAsync(ownerId, senderDeviceId, entry.RelayIdentityId, ct).ConfigureAwait(false);
+        if (tokens.IsFailure || tokens.Value == null)
+        {
+            return DomainResult<DrainToken>.Failure(tokens.IsFailure
+                ? tokens.Error
+                : new DomainError(
+                    "MISSING_DRAIN_TOKEN",
+                    "Could not resolve caller drain token for relay."));
+        }
+
+        return DomainResult<DrainToken>.Success(tokens.Value.DrainToken);
     }
 }

@@ -120,7 +120,7 @@ public sealed class SqliteRelayRegistrationRepository : IRelayRegistrationReposi
                 {
                     RelayIdentityId = registration.Id.Value,
                     OwnerIdentityId = binding.OwnerIdentityId.Value,
-                    RoutingToken = binding.RoutingToken.ToByteArray(),
+                    RoutingToken = binding.OwnerIdentityId.ToByteArray(),
                     DrainToken = binding.DrainToken.Span.ToArray(),
                     PreviousDrainToken = binding.PreviousDrainToken?.Span.ToArray(),
                     LinkedAtUtc = binding.LinkedAtUtc,
@@ -129,7 +129,7 @@ public sealed class SqliteRelayRegistrationRepository : IRelayRegistrationReposi
             }
             else
             {
-                row.RoutingToken = binding.RoutingToken.ToByteArray();
+                row.RoutingToken = binding.OwnerIdentityId.ToByteArray();
                 row.DrainToken = binding.DrainToken.Span.ToArray();
                 row.PreviousDrainToken = binding.PreviousDrainToken?.Span.ToArray();
                 row.LinkedAtUtc = binding.LinkedAtUtc;
@@ -159,12 +159,13 @@ public sealed class SqliteRelayRegistrationRepository : IRelayRegistrationReposi
 
         var bindings = bindingRows.Select(b => new RelayMailboxBinding(
             new Domain.Identities.PublicIdentityId(b.OwnerIdentityId),
-            BlindedRoutingToken.FromBytes(b.RoutingToken),
-            DeliveryToken.FromSpan(b.DrainToken),
+            Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
+            DrainToken.FromSpan(b.DrainToken),
+            new Percolator.Domain.Identities.ValueObjects.RegistrationId(1u),
             b.LinkedAtUtc,
-            b.PreviousDrainToken == null ? null : DeliveryToken.FromSpan(b.PreviousDrainToken),
+            b.PreviousDrainToken == null ? null : DrainToken.FromSpan(b.PreviousDrainToken),
             b.MailboxProvisionedUtc,
-            (RelayLinkStatus)b.Status));
+            (RelayBindingStatus)b.Status));
 
         return RelayRegistration.Rehydrate(
             new Domain.Identities.PublicIdentityId(entity.RelayIdentityId),

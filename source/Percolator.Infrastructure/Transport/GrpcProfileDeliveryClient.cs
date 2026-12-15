@@ -86,6 +86,7 @@ public sealed class GrpcProfileDeliveryClient : IProfileDeliveryClient
         Uri? endpointUri,
         BlindedProfileLocator locator,
         ProfileWriteToken writeToken,
+        UploadFormToken uploadFormToken,
         ProfileCiphertextPackage package,
         uint revision,
         DateTimeOffset expiresAtUtc,
@@ -93,6 +94,7 @@ public sealed class GrpcProfileDeliveryClient : IProfileDeliveryClient
     {
         ArgumentNullException.ThrowIfNull(locator);
         ArgumentNullException.ThrowIfNull(writeToken);
+        ArgumentNullException.ThrowIfNull(uploadFormToken);
 
         try
         {
@@ -111,7 +113,8 @@ public sealed class GrpcProfileDeliveryClient : IProfileDeliveryClient
                 Revision = revision,
                 Nonce = ByteString.CopyFrom(package.Nonce),
                 Ciphertext = ByteString.CopyFrom(package.Ciphertext),
-                ExpiresAtUtc = Timestamp.FromDateTimeOffset(expiresAtUtc)
+                ExpiresAtUtc = Timestamp.FromDateTimeOffset(expiresAtUtc),
+                UploadToken = ByteString.CopyFrom(uploadFormToken.Span)
             };
 
             var response = await client.UploadProfileAsync(request, cancellationToken: ct);

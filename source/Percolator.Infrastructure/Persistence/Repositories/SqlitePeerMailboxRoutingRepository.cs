@@ -73,9 +73,9 @@ public sealed class SqlitePeerMailboxRoutingRepository : IPeerMailboxRoutingRepo
         ArgumentNullException.ThrowIfNull(capability);
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        var peerGuid = capability.PeerId.Value;
+        var peerGuid = capability.OwnerIdentityId.Value;
         var endpointStr = capability.RelayEndpoint?.ToString() ?? string.Empty;
-        var routingGuid = capability.RoutingToken.Value;
+        var routingGuid = Guid.Empty;
         var deliveryBytes = capability.DeliveryToken.Span.ToArray();
         var now = DateTimeOffset.UtcNow;
 
@@ -181,13 +181,11 @@ public sealed class SqlitePeerMailboxRoutingRepository : IPeerMailboxRoutingRepo
     private static PeerMailboxRoutingCapability MapEntityToDomain(PeerMailboxRoutingEntity entity)
     {
         var peerId = new Domain.Identities.PublicIdentityId(entity.PeerId);
-        var routingToken = new BlindedRoutingToken(entity.RoutingToken);
         var deliveryToken = DeliveryToken.FromSpan(entity.DeliveryToken);
         var relayEndpoint = RelayEndpoint.Parse(entity.RelayEndpoint);
 
         return new PeerMailboxRoutingCapability(
             peerId,
-            routingToken,
             deliveryToken,
             relayEndpoint,
             entity.LastObservedAtUtc,

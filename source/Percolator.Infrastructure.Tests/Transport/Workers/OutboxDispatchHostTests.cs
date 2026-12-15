@@ -53,6 +53,11 @@ public sealed class OutboxDispatchHostTests
     {
         public ValueTask<DomainResult> SendAsync(OutboxJob job, CancellationToken ct = default)
             => ValueTask.FromResult(DomainResult.Success());
+
+        public ValueTask<DomainResult<Percolator.Domain.Delivery.ValueObjects.MismatchedDeviceSet?>> SendMultiDeviceAsync(
+            IReadOnlyList<OutboxJob> deviceJobs,
+            CancellationToken ct = default)
+            => ValueTask.FromResult(DomainResult<Percolator.Domain.Delivery.ValueObjects.MismatchedDeviceSet?>.Success(null));
     }
 
     [Test]
@@ -63,7 +68,12 @@ public sealed class OutboxDispatchHostTests
         services.AddSingleton<IOutboxRepository>(repo);
         services.AddSingleton<ITransportDispatcher, NoOpTransportDispatcher>();
         services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
-        services.AddScoped<OutboxWorker>();
+        var dummyHealer = (MismatchedDeviceHealer)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(MismatchedDeviceHealer));
+        services.AddScoped(sp => new OutboxWorker(
+            repo,
+            sp.GetRequiredService<ITransportDispatcher>(),
+            sp.GetRequiredService<IDateTimeProvider>(),
+            dummyHealer));
 
         var sp = services.BuildServiceProvider();
         var scopeFactory = sp.GetRequiredService<IServiceScopeFactory>();

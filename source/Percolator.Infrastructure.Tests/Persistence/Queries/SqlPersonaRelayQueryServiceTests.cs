@@ -49,7 +49,7 @@ public sealed class SqlPersonaRelayQueryServiceTests
                 RoutingToken = new byte[16],
                 DrainToken = new byte[32],
                 LinkedAtUtc = DateTimeOffset.UtcNow,
-                Status = (int)RelayLinkStatus.Enabled
+                Status = (int)RelayBindingStatus.Active
             },
             new RelayMailboxBindingEntity
             {
@@ -58,7 +58,7 @@ public sealed class SqlPersonaRelayQueryServiceTests
                 RoutingToken = new byte[16],
                 DrainToken = new byte[32],
                 LinkedAtUtc = DateTimeOffset.UtcNow,
-                Status = (int)RelayLinkStatus.Enabled
+                Status = (int)RelayBindingStatus.Active
             });
 
         await testDb.DbContext.SaveChangesAsync();
@@ -68,11 +68,11 @@ public sealed class SqlPersonaRelayQueryServiceTests
         links.Should().HaveCount(1);
         links[0].RelayIdentityId.Should().Be(relay1Id);
         links[0].Endpoint.Value.Should().Be("percolator://relay1.example.com:5102");
-        links[0].Status.Should().Be(RelayLinkStatus.Enabled);
+        links[0].Status.Should().Be(RelayBindingStatus.Active);
     }
 
     [Test]
-    public async Task GetRelayLinksForPersonaAsync_ProjectsCorrectRelayLinkStatus()
+    public async Task GetRelayLinksForPersonaAsync_ProjectsCorrectRelayBindingStatus()
     {
         using var testDb = new SqliteTestDb();
         var queryService = new SqlPersonaRelayQueryService(testDb.ContextFactory);
@@ -94,7 +94,7 @@ public sealed class SqlPersonaRelayQueryServiceTests
             RoutingToken = new byte[16],
             DrainToken = new byte[32],
             LinkedAtUtc = DateTimeOffset.UtcNow,
-            Status = (int)RelayLinkStatus.Disabled
+            Status = (int)RelayBindingStatus.Inactive
         });
 
         await testDb.DbContext.SaveChangesAsync();
@@ -102,7 +102,7 @@ public sealed class SqlPersonaRelayQueryServiceTests
         var links = await queryService.GetRelayLinksForPersonaAsync(personaId);
 
         links.Should().HaveCount(1);
-        links[0].Status.Should().Be(RelayLinkStatus.Disabled);
+        links[0].Status.Should().Be(RelayBindingStatus.Inactive);
     }
 
     [Test]

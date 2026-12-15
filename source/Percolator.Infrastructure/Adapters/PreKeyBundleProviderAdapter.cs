@@ -48,12 +48,11 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
     public async Task<DomainResult<PreKeyBundle>> FetchAuthenticatedAsync(
         PublicIdentityId requesterId,
         RelayEndpoint relayEndpoint,
-        BlindedRoutingToken targetRoutingToken,
+        PublicIdentityId targetIdentityId,
         DeviceId? targetDeviceId = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(relayEndpoint);
-        var targetDevice = targetDeviceId ?? DeviceId.Primary;
 
         var entries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
         var entry = entries.FirstOrDefault(e => e.Endpoint == relayEndpoint && e.LinkedOwnerIdentityIds.Contains(requesterId));
@@ -63,7 +62,7 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
                 "EXCHANGE_NOT_LINKED", $"Requester {requesterId} has no linked mailbox on relay {relayEndpoint}."));
         }
 
-        var tokensResult = await _relayDirectory.GetMailboxTokensAsync(requesterId, entry.RelayIdentityId, ct).ConfigureAwait(false);
+        var tokensResult = await _relayDirectory.GetMailboxTokensAsync(requesterId, DeviceId.Primary, entry.RelayIdentityId, ct).ConfigureAwait(false);
         if (tokensResult.IsFailure)
         {
             return DomainResult<PreKeyBundle>.Failure(tokensResult.Error);
@@ -72,10 +71,11 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
         var tokens = tokensResult.Value;
         var request = new FetchPreKeyBundleRequestProto
         {
-            RoutingToken = ByteString.CopyFrom(tokens.RoutingToken.ToByteArray()),
+            OwnerIdentityId = ByteString.CopyFrom(requesterId.ToByteArray()),
+            DeviceId = DeviceId.Primary.Value,
             DrainToken = ByteString.CopyFrom(tokens.DrainToken.Span),
-            TargetRoutingToken = ByteString.CopyFrom(targetRoutingToken.ToByteArray()),
-            DeviceId = targetDevice.Value
+            TargetIdentityId = ByteString.CopyFrom(targetIdentityId.ToByteArray()),
+            TargetDeviceId = targetDeviceId?.Value ?? 0u
         };
 
         try
@@ -92,6 +92,14 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
                     "Fetched bundle is missing valid PQ pre-key material."));
             }
 
+            var responseDeviceId = response.DeviceId != 0 ? new DeviceId(response.DeviceId) : (targetDeviceId ?? DeviceId.Primary);
+            if (targetDeviceId.HasValue && response.DeviceId != 0 && responseDeviceId != targetDeviceId.Value)
+            {
+                return DomainResult<PreKeyBundle>.Failure(new DomainError(
+                    "PREKEY_BUNDLE_DEVICE_MISMATCH",
+                    $"Requested device {targetDeviceId.Value.Value}, but relay returned bundle for device {response.DeviceId}."));
+            }
+
             var identityKey = IdentityKey.FromSpan(response.IdentityKey.Span);
             var signedPreKey = DhPublicKey.FromSpan(response.SignedPrekey.Span);
             var prekeySig = DeviceLinkProof.FromSpan(response.PrekeySignature.Span);
@@ -99,8 +107,12 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
                 ? DhPublicKey.FromSpan(response.OneTimePrekey.Span)
                 : null;
 
+            var registrationId = response.RegistrationId is >= 1 and <= 16383
+                ? new RegistrationId(response.RegistrationId)
+                : new RegistrationId(1u);
             var bundle = new PreKeyBundle(
-                targetDevice,
+                responseDeviceId,
+                registrationId,
                 identityKey,
                 signedPreKey,
                 prekeySig,
@@ -160,7 +172,7 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
 
         if (_preKeyRepository != null)
         {
-            var consumed = await _preKeyRepository.ConsumePreKeyBundleAsync(routingCapability.RoutingToken, targetDevice, ct).ConfigureAwait(false);
+            var consumed = await _preKeyRepository.ConsumePreKeyBundleAsync(new RelayDeviceAccountId(peerId, targetDevice), ct).ConfigureAwait(false);
             if (consumed != null)
             {
                 return DomainResult<PreKeyBundle>.Success(consumed);
@@ -170,7 +182,7 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
         var effectiveEndpoint = relayEndpoint ?? routingCapability.RelayEndpoint;
         if (effectiveEndpoint != null)
         {
-            return await FetchAuthenticatedAsync(requesterId, effectiveEndpoint, routingCapability.RoutingToken, targetDevice, ct).ConfigureAwait(false);
+            return await FetchAuthenticatedAsync(requesterId, effectiveEndpoint, peerId, deviceId, ct).ConfigureAwait(false);
         }
 
         return DomainResult<PreKeyBundle>.Failure(new DomainError(

@@ -60,7 +60,7 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
         {
             OwnerIdentityId = ownerGuid,
             QueueId = queueId,
-            RoutingToken = envelope.Envelope.RecipientToken.ToByteArray(),
+            RoutingToken = envelope.Envelope.Recipient.OwnerIdentityId.ToByteArray(),
             Ciphertext = envelope.Envelope.Ciphertext.ToArray(),
             EnqueuedAtUtc = envelope.Envelope.EnqueuedAtUtc,
             ExpiresAtUtc = envelope.Envelope.ExpiresAtUtc,
@@ -180,7 +180,7 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
         // spool's dedup key is QueueId, which persists.
         var envelope = new MailboxEnvelope(
             EnvelopeId.New(),
-            BlindedRoutingToken.FromBytes(entity.RoutingToken),
+            new RelayDeviceAccountId(new PublicIdentityId(entity.OwnerIdentityId), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary),
             entity.Ciphertext,
             entity.EnqueuedAtUtc,
             entity.ExpiresAtUtc);

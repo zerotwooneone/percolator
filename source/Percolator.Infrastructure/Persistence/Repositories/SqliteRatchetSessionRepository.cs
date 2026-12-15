@@ -27,6 +27,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
 
     public async Task<DirectRatchetSession?> GetSessionAsync(
         Domain.Identities.PublicIdentityId ownerId,
+        DeviceId ownerDeviceId,
         Domain.Identities.PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
         CancellationToken ct = default)
@@ -39,6 +40,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
             .AsNoTracking()
             .FirstOrDefaultAsync(
                 s => s.OwnerIdentityId == ownerGuid &&
+                     s.OwnerDeviceId == ownerDeviceId.Value &&
                      s.RemotePeerId == remoteGuid &&
                      s.RemoteDeviceId == remoteDeviceId.Value,
                 ct);
@@ -159,6 +161,31 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
 
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+    }
+
+    public async Task DeleteSessionAsync(
+        Domain.Identities.PublicIdentityId ownerId,
+        DeviceId ownerDeviceId,
+        Domain.Identities.PublicIdentityId remotePeerId,
+        DeviceId remoteDeviceId,
+        CancellationToken ct = default)
+    {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var ownerGuid = ownerId.Value;
+        var remoteGuid = remotePeerId.Value;
+
+        var matches = await db.VaultRatchetSessions
+            .Where(s => s.OwnerIdentityId == ownerGuid &&
+                        s.OwnerDeviceId == ownerDeviceId.Value &&
+                        s.RemotePeerId == remoteGuid &&
+                        s.RemoteDeviceId == remoteDeviceId.Value)
+            .ToListAsync(ct);
+
+        if (matches.Count > 0)
+        {
+            db.VaultRatchetSessions.RemoveRange(matches);
+            await db.SaveChangesAsync(ct);
+        }
     }
 
     private static byte[]? SerializeSkippedKeys(IReadOnlyDictionary<uint, byte[]> skippedKeys)
