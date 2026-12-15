@@ -12,10 +12,8 @@ using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 
 /// <summary>
-/// Minimal in-memory <see cref="IRelayMailboxCapabilityStore"/> test double.
-/// Implements only the interface contract — no chaos/inspection surface.
-/// Mirrors Percolator.Infrastructure.Tests/Fakes/FakeRelayMailboxCapabilityStore.cs
-/// (duplicated because this assembly does not reference the main test project).
+/// Minimal in-memory <see cref="IRelayMailboxCapabilityStore"/> test double keyed by
+/// <see cref="RelayDeviceAccountId"/>.
 /// </summary>
 public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilityStore
 {
@@ -29,15 +27,15 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         public object Lock { get; } = new();
     }
 
-    private readonly ConcurrentDictionary<BlindedRoutingToken, MailboxEntry> _mailboxes = new();
+    private readonly ConcurrentDictionary<RelayDeviceAccountId, MailboxEntry> _mailboxes = new();
 
     public ValueTask RegisterAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
-        DeliveryToken drainToken,
+        DrainToken drainToken,
         CancellationToken ct = default)
     {
-        var result = RegisterVerifiedInternal(routingToken, deliveryToken, drainToken, null);
+        var result = RegisterVerifiedInternal(account, deliveryToken, drainToken, null);
         if (result.IsFailure)
         {
             throw new InvalidOperationException(result.Error.Description);
@@ -46,35 +44,32 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
     }
 
     public ValueTask<DomainResult> RegisterVerifiedAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
-        DeliveryToken drainToken,
-        DeliveryToken? existingDrainToken = null,
+        DrainToken drainToken,
+        DrainToken? existingDrainToken = null,
         CancellationToken ct = default)
     {
-        var result = RegisterVerifiedInternal(routingToken, deliveryToken, drainToken, existingDrainToken);
-        return ValueTask.FromResult(result);
+        return ValueTask.FromResult(RegisterVerifiedInternal(account, deliveryToken, drainToken, existingDrainToken));
     }
 
     private DomainResult RegisterVerifiedInternal(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
-        DeliveryToken drainToken,
-        DeliveryToken? existingDrainToken)
+        DrainToken drainToken,
+        DrainToken? existingDrainToken)
     {
-        var entry = _mailboxes.GetOrAdd(routingToken, _ => new MailboxEntry());
+        var entry = _mailboxes.GetOrAdd(account, _ => new MailboxEntry());
         lock (entry.Lock)
         {
             if (entry.DrainToken.Length > 0)
             {
-                bool drainTokenMatches = drainToken.Length == entry.DrainToken.Length &&
+                bool drainMatches = drainToken.Length == entry.DrainToken.Length &&
                     CryptographicOperations.FixedTimeEquals(entry.DrainToken, drainToken.Span);
-
-                bool existingDrainTokenMatches = existingDrainToken != null &&
+                bool existingMatches = existingDrainToken != null &&
                     existingDrainToken.Length == entry.DrainToken.Length &&
                     CryptographicOperations.FixedTimeEquals(entry.DrainToken, existingDrainToken.Span);
-
-                if (!drainTokenMatches && !existingDrainTokenMatches)
+                if (!drainMatches && !existingMatches)
                 {
                     return DomainResult.Failure(new DomainError(
                         "MAILBOX_OWNERSHIP_MISMATCH", "Cannot overwrite existing mailbox without valid drain token."));
@@ -93,24 +88,23 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         return DomainResult.Success();
     }
 
-    public ValueTask<bool> VerifyDeliveryTokenAsync(BlindedRoutingToken routingToken, DeliveryToken deliveryToken, CancellationToken ct = default)
+    public ValueTask<bool> VerifyDeliveryTokenAsync(RelayDeviceAccountId account, DeliveryToken deliveryToken, CancellationToken ct = default)
     {
-        if (!_mailboxes.TryGetValue(routingToken, out var entry))
+        if (!_mailboxes.TryGetValue(account, out var entry))
         {
             return ValueTask.FromResult(false);
         }
 
         lock (entry.Lock)
         {
-            if (entry.DeliveryToken.Length > 0 && entry.DeliveryToken.Length == deliveryToken.Length &&
+            if (entry.DeliveryToken.Length == deliveryToken.Length &&
                 CryptographicOperations.FixedTimeEquals(entry.DeliveryToken, deliveryToken.Span))
             {
                 return ValueTask.FromResult(true);
             }
 
-            for (int i = 0; i < entry.AuthorizedDeliveryTokens.Count; i++)
+            foreach (var tok in entry.AuthorizedDeliveryTokens)
             {
-                var tok = entry.AuthorizedDeliveryTokens[i];
                 if (tok.Length == deliveryToken.Length &&
                     CryptographicOperations.FixedTimeEquals(tok, deliveryToken.Span))
                 {
@@ -122,160 +116,92 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         return ValueTask.FromResult(false);
     }
 
-    public ValueTask<bool> VerifyDrainTokenAsync(BlindedRoutingToken routingToken, DeliveryToken drainToken, CancellationToken ct = default)
+    public ValueTask<bool> VerifyDrainTokenAsync(RelayDeviceAccountId account, DrainToken drainToken, CancellationToken ct = default)
     {
-        if (!_mailboxes.TryGetValue(routingToken, out var entry))
+        if (!_mailboxes.TryGetValue(account, out var entry))
         {
             return ValueTask.FromResult(false);
         }
 
         lock (entry.Lock)
         {
-            if (entry.DrainToken.Length > 0 && entry.DrainToken.Length == drainToken.Length &&
-                CryptographicOperations.FixedTimeEquals(entry.DrainToken, drainToken.Span))
-            {
-                return ValueTask.FromResult(true);
-            }
+            return ValueTask.FromResult(
+                entry.DrainToken.Length == drainToken.Length &&
+                CryptographicOperations.FixedTimeEquals(entry.DrainToken, drainToken.Span));
         }
-
-        return ValueTask.FromResult(false);
     }
 
-    public ValueTask<DeliveryToken?> GetDrainTokenAsync(BlindedRoutingToken routingToken, CancellationToken ct = default)
+    public ValueTask<DrainToken?> GetDrainTokenAsync(RelayDeviceAccountId account, CancellationToken ct = default)
     {
-        if (_mailboxes.TryGetValue(routingToken, out var entry))
+        if (_mailboxes.TryGetValue(account, out var entry))
         {
             lock (entry.Lock)
             {
                 if (entry.DrainToken.Length > 0)
                 {
-                    return ValueTask.FromResult<DeliveryToken?>(DeliveryToken.FromSpan(entry.DrainToken));
+                    return ValueTask.FromResult<DrainToken?>(DrainToken.FromSpan(entry.DrainToken));
                 }
             }
         }
 
-        return ValueTask.FromResult<DeliveryToken?>(null);
+        return ValueTask.FromResult<DrainToken?>(null);
     }
 
-    public ValueTask EnqueueEnvelopeAsync(BlindedRoutingToken routingToken, RelayQueuedEnvelopeRecord envelope, CancellationToken ct = default)
+    public ValueTask EnqueueEnvelopeAsync(RelayDeviceAccountId account, RelayQueuedEnvelopeRecord envelope, CancellationToken ct = default)
     {
-        var entry = _mailboxes.GetOrAdd(routingToken, _ => new MailboxEntry());
+        var entry = _mailboxes.GetOrAdd(account, _ => new MailboxEntry());
+        List<ChannelWriter<RelayQueuedEnvelopeRecord>> subscribers;
         lock (entry.Lock)
         {
             entry.Envelopes.Add(envelope);
-            for (int i = 0; i < entry.Subscribers.Count; i++)
-            {
-                entry.Subscribers[i].TryWrite(envelope);
-            }
+            subscribers = new List<ChannelWriter<RelayQueuedEnvelopeRecord>>(entry.Subscribers);
         }
+
+        foreach (var sub in subscribers)
+        {
+            sub.TryWrite(envelope);
+        }
+
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask<DomainResult> EnqueueEnvelopeAsync(
-        BlindedRoutingToken routingToken,
+    public async ValueTask<DomainResult> EnqueueEnvelopeAsync(
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
         MailboxEnvelope envelope,
         long maxMailboxBytes,
         CancellationToken ct = default)
     {
-        if (!_mailboxes.TryGetValue(routingToken, out var entry))
+        if (!await VerifyDeliveryTokenAsync(account, deliveryToken, ct).ConfigureAwait(false))
         {
-            return ValueTask.FromResult(DomainResult.Failure(new DomainError("MAILBOX_NOT_FOUND", "Mailbox not found.")));
+            return DomainResult.Failure(new DomainError("UNAUTHORIZED_DELIVERY_TOKEN", "Invalid delivery token."));
         }
 
-        lock (entry.Lock)
-        {
-            bool authorized = entry.DeliveryToken.Length > 0 &&
-                entry.DeliveryToken.Length == deliveryToken.Length &&
-                CryptographicOperations.FixedTimeEquals(entry.DeliveryToken, deliveryToken.Span);
-
-            if (!authorized)
-            {
-                for (int i = 0; i < entry.AuthorizedDeliveryTokens.Count; i++)
-                {
-                    var tok = entry.AuthorizedDeliveryTokens[i];
-                    if (tok.Length == deliveryToken.Length &&
-                        CryptographicOperations.FixedTimeEquals(tok, deliveryToken.Span))
-                    {
-                        authorized = true;
-                        break;
-                    }
-                }
-            }
-
-            if (!authorized)
-            {
-                return ValueTask.FromResult(DomainResult.Failure(new DomainError("PERMISSION_DENIED", "Invalid delivery token.")));
-            }
-
-            long currentBytes = 0;
-            foreach (var env in entry.Envelopes)
-            {
-                currentBytes += env.EnvelopePayload.Length;
-            }
-
-            if (currentBytes + envelope.Ciphertext.Length > maxMailboxBytes)
-            {
-                return ValueTask.FromResult(DomainResult.Failure(new DomainError("MAILBOX_QUOTA_EXCEEDED", "Mailbox byte quota exceeded.")));
-            }
-
-            var record = new RelayQueuedEnvelopeRecord(
-                MailboxQueueId.Parse(envelope.Id.Value.ToString("N")),
-                envelope.Ciphertext,
-                DateTimeOffset.UtcNow);
-
-            entry.Envelopes.Add(record);
-            for (int i = 0; i < entry.Subscribers.Count; i++)
-            {
-                entry.Subscribers[i].TryWrite(record);
-            }
-
-            return ValueTask.FromResult(DomainResult.Success());
-        }
+        var record = new RelayQueuedEnvelopeRecord(
+            MailboxQueueId.Parse(Guid.NewGuid().ToString("N")),
+            envelope.Ciphertext.ToArray(),
+            envelope.EnqueuedAtUtc);
+        await EnqueueEnvelopeAsync(account, record, ct).ConfigureAwait(false);
+        return DomainResult.Success();
     }
 
-    public ValueTask<DomainResult> EnqueueAuthenticatedInitialAsync(
-        BlindedRoutingToken routingToken,
+    public async ValueTask<DomainResult> EnqueueAuthenticatedInitialAsync(
+        RelayDeviceAccountId account,
         MailboxEnvelope envelope,
         long maxMailboxBytes,
         CancellationToken ct = default)
     {
-        if (!_mailboxes.TryGetValue(routingToken, out var entry))
-        {
-            return ValueTask.FromResult(DomainResult.Failure(new DomainError("MAILBOX_NOT_FOUND", "Mailbox not found.")));
-        }
-
-        lock (entry.Lock)
-        {
-            long currentBytes = 0;
-            foreach (var env in entry.Envelopes)
-            {
-                currentBytes += env.EnvelopePayload.Length;
-            }
-
-            if (currentBytes + envelope.Ciphertext.Length > maxMailboxBytes)
-            {
-                return ValueTask.FromResult(DomainResult.Failure(new DomainError("MAILBOX_QUOTA_EXCEEDED", "Mailbox byte quota exceeded.")));
-            }
-
-            var record = new RelayQueuedEnvelopeRecord(
-                MailboxQueueId.Parse(envelope.Id.Value.ToString("N")),
-                envelope.Ciphertext,
-                DateTimeOffset.UtcNow);
-
-            entry.Envelopes.Add(record);
-            for (int i = 0; i < entry.Subscribers.Count; i++)
-            {
-                entry.Subscribers[i].TryWrite(record);
-            }
-
-            return ValueTask.FromResult(DomainResult.Success());
-        }
+        var record = new RelayQueuedEnvelopeRecord(
+            MailboxQueueId.Parse(Guid.NewGuid().ToString("N")),
+            envelope.Ciphertext.ToArray(),
+            envelope.EnqueuedAtUtc);
+        await EnqueueEnvelopeAsync(account, record, ct).ConfigureAwait(false);
+        return DomainResult.Success();
     }
 
-    public ValueTask<IReadOnlyList<RelayQueuedEnvelopeRecord>> GetEnvelopesAsync(BlindedRoutingToken routingToken, CancellationToken ct = default)
+    public ValueTask<IReadOnlyList<RelayQueuedEnvelopeRecord>> GetEnvelopesAsync(RelayDeviceAccountId account, CancellationToken ct = default)
     {
-        if (!_mailboxes.TryGetValue(routingToken, out var entry))
+        if (!_mailboxes.TryGetValue(account, out var entry))
         {
             return ValueTask.FromResult<IReadOnlyList<RelayQueuedEnvelopeRecord>>(Array.Empty<RelayQueuedEnvelopeRecord>());
         }
@@ -286,64 +212,68 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         }
     }
 
-    public ValueTask<int> PurgeMailboxAsync(BlindedRoutingToken routingToken, CancellationToken ct = default)
+    public ValueTask<int> PurgeMailboxAsync(RelayDeviceAccountId account, CancellationToken ct = default)
     {
-        if (!_mailboxes.TryGetValue(routingToken, out var entry))
+        if (!_mailboxes.TryGetValue(account, out var entry))
         {
             return ValueTask.FromResult(0);
         }
 
         lock (entry.Lock)
         {
-            var purged = entry.Envelopes.Count;
+            int count = entry.Envelopes.Count;
             entry.Envelopes.Clear();
-            return ValueTask.FromResult(purged);
+            return ValueTask.FromResult(count);
         }
     }
 
-    public IDisposable SubscribeMailbox(BlindedRoutingToken routingToken, ChannelWriter<RelayQueuedEnvelopeRecord> writer)
+    public IDisposable SubscribeMailbox(RelayDeviceAccountId account, ChannelWriter<RelayQueuedEnvelopeRecord> writer)
     {
-        ArgumentNullException.ThrowIfNull(writer);
-        var entry = _mailboxes.GetOrAdd(routingToken, _ => new MailboxEntry());
+        var entry = _mailboxes.GetOrAdd(account, _ => new MailboxEntry());
         lock (entry.Lock)
         {
             entry.Subscribers.Add(writer);
         }
 
-        return new Subscription(() =>
-        {
-            lock (entry.Lock)
-            {
-                entry.Subscribers.Remove(writer);
-            }
-        });
+        return new Subscription(entry, writer);
     }
 
-    public ValueTask<bool> AcknowledgeEnvelopeAsync(BlindedRoutingToken routingToken, MailboxQueueId queueId, CancellationToken ct = default)
+    public ValueTask<bool> AcknowledgeEnvelopeAsync(RelayDeviceAccountId account, MailboxQueueId queueId, CancellationToken ct = default)
     {
-        if (_mailboxes.TryGetValue(routingToken, out var entry))
+        if (!_mailboxes.TryGetValue(account, out var entry))
         {
-            lock (entry.Lock)
-            {
-                int removed = entry.Envelopes.RemoveAll(e => e.QueueId == queueId);
-                return ValueTask.FromResult(removed > 0);
-            }
+            return ValueTask.FromResult(false);
         }
-        return ValueTask.FromResult(false);
+
+        lock (entry.Lock)
+        {
+            int idx = entry.Envelopes.FindIndex(e => e.QueueId == queueId);
+            if (idx < 0)
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            entry.Envelopes.RemoveAt(idx);
+            return ValueTask.FromResult(true);
+        }
     }
 
     private sealed class Subscription : IDisposable
     {
-        private readonly Action _unsubscribe;
-        private int _disposed;
+        private readonly MailboxEntry _entry;
+        private readonly ChannelWriter<RelayQueuedEnvelopeRecord> _writer;
 
-        public Subscription(Action unsubscribe) => _unsubscribe = unsubscribe;
+        public Subscription(MailboxEntry entry, ChannelWriter<RelayQueuedEnvelopeRecord> writer)
+        {
+            _entry = entry;
+            _writer = writer;
+        }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            lock (_entry.Lock)
             {
-                _unsubscribe();
+                _entry.Subscribers.Remove(_writer);
             }
         }
     }

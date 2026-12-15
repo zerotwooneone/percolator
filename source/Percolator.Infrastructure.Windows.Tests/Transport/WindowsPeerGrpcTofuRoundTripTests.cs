@@ -42,22 +42,22 @@ public sealed class WindowsPeerGrpcTofuRoundTripTests
 
     private sealed class StubRelayPreKeyRepository : IRelayPreKeyRepository
     {
-        public Task<RelayHostedPreKeyBundle?> GetAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default)
+        public Task<RelayHostedPreKeyBundle?> GetAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default)
             => Task.FromResult<RelayHostedPreKeyBundle?>(null);
 
-        public Task<PreKeyBundle?> ConsumePreKeyBundleAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default)
+        public Task<PreKeyBundle?> ConsumePreKeyBundleAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default)
             => Task.FromResult<PreKeyBundle?>(null);
 
-        public Task<IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForMailboxAsync(BlindedRoutingToken routingToken, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForAccountAsync(Percolator.Domain.Identities.PublicIdentityId ownerIdentityId, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<RelayHostedPreKeyBundle>>(Array.Empty<RelayHostedPreKeyBundle>());
 
-        public Task<bool> HasActivePreKeyAsync(BlindedRoutingToken routingToken, CancellationToken cancellationToken = default)
+        public Task<bool> HasActivePreKeyAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default)
             => Task.FromResult(false);
 
         public Task SaveAsync(RelayHostedPreKeyBundle bundle, CancellationToken cancellationToken = default)
             => Task.CompletedTask;
 
-        public Task DeleteAsync(BlindedRoutingToken routingToken, DeviceId deviceId, CancellationToken cancellationToken = default)
+        public Task DeleteAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default)
             => Task.CompletedTask;
     }
 
@@ -76,26 +76,43 @@ public sealed class WindowsPeerGrpcTofuRoundTripTests
             => ValueTask.CompletedTask;
     }
 
+    private sealed class StubRelayServerSecretParamsProvider : Percolator.Infrastructure.Security.IRelayServerSecretParamsProvider
+    {
+        public Task<Percolator.Domain.Security.ValueObjects.ServerSecretParamsBytes> GetOrCreateAsync(
+            Percolator.Domain.Identities.PublicIdentityId relayIdentityId,
+            CancellationToken ct = default) =>
+            throw new NotSupportedException("Not used in TLS 1.3 EnqueueMailbox round-trip test.");
+    }
+
     [Test]
     public async Task KestrelPeerTransportServer_WithWindowsSChannelProvider_SuccessfullyCompletesTls13HandshakeAndGrpcCall()
     {
         var services = new ServiceCollection();
+        services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
         services.AddSingleton<ITransportCertificateProvider, WindowsSChannelCertificateProvider>();
         services.AddSingleton<IRelayProfileRepository, StubRelayProfileRepository>();
         services.AddSingleton<IRelayPreKeyRepository, StubRelayPreKeyRepository>();
         services.AddSingleton<ILocalChunkStore, StubLocalChunkStore>();
         services.AddSingleton<IRelayMailboxCapabilityStore, FakeRelayMailboxCapabilityStore>();
         services.AddSingleton<IRelayHostingPolicyProvider>(new RelayHostingPolicyHolder(RelayHostingPolicy.Default));
+        services.AddSingleton(new RelayMailboxQueue(Percolator.Domain.Identities.PublicIdentityId.New()));
+        services.AddSingleton<NativeSealedSenderAdapter>();
+        services.AddSingleton<Percolator.Infrastructure.Transport.Relay.RelayEphemeralTokenStore>();
+        services.AddSingleton<Percolator.Domain.Delivery.Ports.IZkGroupVerifier, Percolator.Infrastructure.Security.ZkgroupCryptographyService>();
+        services.AddSingleton<Percolator.Infrastructure.Security.IRelayServerSecretParamsProvider, StubRelayServerSecretParamsProvider>();
         services.AddSingleton<UnauthenticatedDeliveryEndpoint>();
 
         var serviceProvider = services.BuildServiceProvider();
         var certProvider = serviceProvider.GetRequiredService<ITransportCertificateProvider>();
 
-        var routingToken = BlindedRoutingToken.New();
-        var deliveryToken = DeliveryToken.FromSpan(new byte[32]);
-        var drainToken = DeliveryToken.FromSpan(new byte[32]);
+        var ownerId = Percolator.Domain.Identities.PublicIdentityId.New();
+        var account = new RelayDeviceAccountId(ownerId, DeviceId.Primary);
+        var deliveryToken = DeliveryToken.FromSpan(new byte[16]);
+        var drainToken = DrainToken.FromSpan(new byte[32]);
         var store = serviceProvider.GetRequiredService<IRelayMailboxCapabilityStore>();
-        await store.RegisterAsync(routingToken, deliveryToken, drainToken);
+        await store.RegisterAsync(account, deliveryToken, drainToken);
+        var queue = serviceProvider.GetRequiredService<RelayMailboxQueue>();
+        queue.RegisterRecipient(account, deliveryToken, drainToken, new RegistrationId(1u));
 
         await using var server = new KestrelPeerTransportServer(certProvider, serviceProvider, new PeerTransportServerOptions());
 
@@ -113,12 +130,14 @@ public sealed class WindowsPeerGrpcTofuRoundTripTests
 
         var request = new EnqueueMailboxRequestProto
         {
-            RecipientRoutingToken = ByteString.CopyFrom(routingToken.ToByteArray()),
+            TargetIdentityId = ByteString.CopyFrom(ownerId.ToByteArray()),
             DeliveryToken = ByteString.CopyFrom(deliveryToken.Span),
-            Envelope = new SealedEnvelopeProto
-            {
-                EncryptedPackage = ByteString.CopyFrom(new byte[] { 0x01, 0x02, 0x03 })
-            }
+            EnvelopeType = 1
+        };
+        request.DeviceEnvelopes[DeviceId.Primary.Value] = new DeviceEnvelopeProto
+        {
+            RegistrationId = 1u,
+            Payload = ByteString.CopyFrom(new byte[] { 0x01, 0x02, 0x03 })
         };
 
         var response = await client.EnqueueMailboxAsync(request);
