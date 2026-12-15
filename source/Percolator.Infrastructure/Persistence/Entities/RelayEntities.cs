@@ -4,7 +4,7 @@ using System;
 
 public sealed class RelayPreKeyEntity
 {
-    public byte[] RoutingToken { get; set; } = Array.Empty<byte>();   // 16-byte BlindedRoutingToken — PK component
+    public byte[] RoutingToken { get; set; } = Array.Empty<byte>();   // 16-byte owner identity ID — PK component
     public uint DeviceId { get; set; }
     public byte[] IdentityKey { get; set; } = Array.Empty<byte>();
     public byte[] SignedPreKey { get; set; } = Array.Empty<byte>();
