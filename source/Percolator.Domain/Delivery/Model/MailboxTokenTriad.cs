@@ -13,4 +13,5 @@ public sealed record MailboxTokenTriad(
     PublicIdentityId OwnerIdentityId,
     DeviceId DeviceId,
     DeliveryToken DeliveryToken,
-    DrainToken DrainToken);
+    DrainToken DrainToken,
+    RegistrationId RegistrationId);

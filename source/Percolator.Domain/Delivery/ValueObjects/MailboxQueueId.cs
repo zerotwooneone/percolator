@@ -5,8 +5,7 @@ namespace Percolator.Domain.Delivery.ValueObjects;
 /// <summary>
 /// Opaque relay-assigned identifier for a queued mailbox envelope. The relay owns the
 /// format (currently a Guid "N" string); recipients treat it as an opaque acknowledgement
-/// key — distinct from <see cref="QueueId"/>, which is the
-/// <see cref="Percolator.Domain.Delivery.Hosting.RelayMailboxQueue"/> aggregate identity.
+/// key — distinct from <see cref="QueueId"/>.
 /// </summary>
 public sealed record MailboxQueueId
 {

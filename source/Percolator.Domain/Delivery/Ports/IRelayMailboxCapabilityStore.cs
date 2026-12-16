@@ -7,6 +7,8 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 
 /// <summary>
 /// Mailbox capability store keyed by account-device (<see cref="RelayDeviceAccountId"/>).
@@ -55,10 +57,55 @@ public interface IRelayMailboxCapabilityStore
         long maxMailboxBytes,
         CancellationToken ct = default);
 
-    ValueTask<DomainResult> EnqueueAuthenticatedInitialAsync(
+    ValueTask<DomainResult<MismatchedDeviceSet?>> EnqueueAuthenticatedInitialAsync(
         RelayDeviceAccountId account,
+        RegistrationId expectedRegistrationId,
         MailboxEnvelope envelope,
+        uint envelopeType,
         long maxMailboxBytes,
+        CancellationToken ct = default);
+
+    ValueTask<DomainResult> RegisterDeviceAsync(
+        RelayDeviceAccountId account,
+        RegistrationId registrationId,
+        DeliveryToken accountUak,
+        DrainToken drainToken,
+        DrainToken? existingDrainToken = null,
+        CancellationToken ct = default);
+
+    ValueTask<DomainResult> LinkDeviceAsync(
+        PublicIdentityId ownerIdentityId,
+        DeviceId newDeviceId,
+        RegistrationId newRegistrationId,
+        DrainToken newDrainToken,
+        CancellationToken ct = default);
+
+    ValueTask<DomainResult> UnlinkDeviceAsync(
+        RelayDeviceAccountId account,
+        CancellationToken ct = default);
+
+    ValueTask<IReadOnlyList<(DeviceId DeviceId, RegistrationId RegistrationId)>> ListDevicesAsync(
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct = default);
+
+    ValueTask DeleteAccountAsync(
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct = default);
+
+    ValueTask<DomainResult<MismatchedDeviceSet?>> EnqueueMultiDeviceAsync(
+        PublicIdentityId targetIdentityId,
+        DeliveryToken? presentedUak,
+        bool authorizedByGroupToken,
+        IReadOnlyDictionary<DeviceId, (RegistrationId RegistrationId, MailboxEnvelope Envelope)> deviceEnvelopes,
+        uint envelopeType,
+        long maxMailboxBytes,
+        bool ephemeral,
+        CancellationToken ct = default);
+
+    ValueTask<DomainResult<MultiRecipientEnqueueOutcome>> EnqueueMultiRecipientAsync(
+        IReadOnlyList<MultiRecipientMailboxItem> recipients,
+        long maxMailboxBytes,
+        bool ephemeral,
         CancellationToken ct = default);
 
     ValueTask<IReadOnlyList<RelayQueuedEnvelopeRecord>> GetEnvelopesAsync(

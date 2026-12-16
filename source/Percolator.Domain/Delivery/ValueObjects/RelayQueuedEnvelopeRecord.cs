@@ -10,4 +10,5 @@ namespace Percolator.Domain.Delivery.ValueObjects;
 public sealed record RelayQueuedEnvelopeRecord(
     MailboxQueueId QueueId,
     ReadOnlyMemory<byte> EnvelopePayload,
-    DateTimeOffset EnqueuedAtUtc);
+    DateTimeOffset EnqueuedAtUtc,
+    uint EnvelopeType = 1u);

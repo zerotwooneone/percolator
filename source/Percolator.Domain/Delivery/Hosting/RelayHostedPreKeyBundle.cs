@@ -26,7 +26,7 @@ public sealed class RelayHostedPreKeyBundle : AggregateRoot<RelayDeviceAccountId
     public override RelayDeviceAccountId Id => Account;
     public RelayDeviceAccountId Account { get; }
     public DeviceId DeviceId => Account.DeviceId;
-    public RegistrationId RegistrationId { get; }
+    public RegistrationId RegistrationId { get; private set; }
     public IdentityKey IdentityKey { get; }
     public DhPublicKey SignedPreKey { get; private set; }
     public DeviceLinkProof SignedPreKeySignature { get; private set; }
@@ -349,6 +349,18 @@ public sealed class RelayHostedPreKeyBundle : AggregateRoot<RelayDeviceAccountId
             _oneTimePreKeys.Enqueue(key);
         }
 
+        return DomainResult.Success();
+    }
+
+    public DomainResult UpdateRegistrationId(RegistrationId registrationId)
+    {
+        if (!registrationId.IsValid)
+        {
+            return DomainResult.Failure(new DomainError(
+                "INVALID_REGISTRATION_ID", "Registration id must be in range 1..16383."));
+        }
+
+        RegistrationId = registrationId;
         return DomainResult.Success();
     }
 
