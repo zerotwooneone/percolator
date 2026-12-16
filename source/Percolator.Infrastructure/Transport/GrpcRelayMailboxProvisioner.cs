@@ -54,7 +54,7 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
         CancellationToken ct = default)
     {
         var client = CreateClient(endpoint);
-        const uint registrationId = 1u;
+        uint registrationId = tokens.RegistrationId.Value;
         var request = new RegisterMailboxRequest
         {
             OwnerIdentityId = ByteString.CopyFrom(tokens.OwnerIdentityId.ToByteArray()),
@@ -222,7 +222,7 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
                 OwnerIdentityId = ByteString.CopyFrom(tokens.OwnerIdentityId.ToByteArray()),
                 DrainToken = ByteString.CopyFrom(tokens.DrainToken.Span),
                 DeviceId = deviceId.Value,
-                RegistrationId = 1u,
+                RegistrationId = tokens.RegistrationId.Value,
                 IdentityKey = ByteString.CopyFrom(publicKey.Span),
                 SignedPrekeyId = signedPreKey.KeyId.Value,
                 SignedPrekey = ByteString.CopyFrom(signedPreKey.PublicKey.Span),

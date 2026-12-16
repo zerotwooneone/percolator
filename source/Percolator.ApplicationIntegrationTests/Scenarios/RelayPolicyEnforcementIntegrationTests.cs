@@ -263,14 +263,14 @@ public sealed class RelayPolicyEnforcementIntegrationTests
         System.Text.Encoding.ASCII.GetBytes("Percolator.RegisterMailbox", popMessage.AsSpan(0, 26));
         node.IdentityId.ToByteArray().CopyTo(popMessage, 26);
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(popMessage.AsSpan(42, 4), node.DeviceId.Value);
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(popMessage.AsSpan(46, 4), 1u);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(popMessage.AsSpan(46, 4), tokens.RegistrationId.Value);
         var sig = crypto.SignEd25519(privKey!.Span, popMessage);
 
         return new RegisterMailboxRequest
         {
             OwnerIdentityId = ByteString.CopyFrom(node.IdentityId.ToByteArray()),
             DeviceId = node.DeviceId.Value,
-            RegistrationId = 1u,
+            RegistrationId = tokens.RegistrationId.Value,
             DeliveryToken = ByteString.CopyFrom(tokens.DeliveryToken.Span),
             DrainToken = ByteString.CopyFrom(tokens.DrainToken.Span),
             IdentityKey = ByteString.CopyFrom(pubKey!.Span),

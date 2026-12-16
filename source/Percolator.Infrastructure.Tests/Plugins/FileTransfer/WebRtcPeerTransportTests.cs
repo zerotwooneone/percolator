@@ -48,8 +48,9 @@ public sealed class WebRtcPeerTransportTests
         _eventBusA = new InMemoryEventBus(NullLogger<InMemoryEventBus>.Instance);
         _eventBusB = new InMemoryEventBus(NullLogger<InMemoryEventBus>.Instance);
 
-        _transportA = new TransferPeerTransport(_channelFactory, certStoreA, _eventBusA, clock);
-        _transportB = new TransferPeerTransport(_channelFactory, certStoreB, _eventBusB, clock);
+        var stubCredClient = new StubTransferCredentialClient();
+        _transportA = new TransferPeerTransport(_channelFactory, certStoreA, _eventBusA, clock, stubCredClient);
+        _transportB = new TransferPeerTransport(_channelFactory, certStoreB, _eventBusB, clock, stubCredClient);
 
         var policyHolder = new RelayHostingPolicyHolder(RelayHostingPolicy.Default with
         {
@@ -396,5 +397,15 @@ public sealed class WebRtcPeerTransportTests
         await channelB.DisposeAsync();
         await _transportA.CloseSessionConnectionsAsync(sessionId);
         await _transportB.CloseSessionConnectionsAsync(sessionId);
+    }
+
+    private sealed class StubTransferCredentialClient : IRelayTransferCredentialClient
+    {
+        public Task<Percolator.Domain.Common.DomainResult<Percolator.Domain.Delivery.ValueObjects.RelayTransferCredential>> GetTransferCredentialAsync(
+            Percolator.Domain.Delivery.ValueObjects.RelayEndpoint relayEndpoint,
+            Percolator.Domain.Identities.PublicIdentityId ownerIdentityId,
+            CancellationToken ct = default)
+            => Task.FromResult(Percolator.Domain.Common.DomainResult<Percolator.Domain.Delivery.ValueObjects.RelayTransferCredential>.Failure(
+                new Percolator.Domain.Common.DomainError("UNSUPPORTED", "Not used in direct WebRTC tests.")));
     }
 }

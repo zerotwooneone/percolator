@@ -78,7 +78,6 @@ public sealed class AuthenticatedRelayEndpointTests
         var time = new FixedTime();
         return new AuthenticatedRelayEndpoint(
             new FakeRelayMailboxCapabilityStore(),
-            new RelayMailboxQueue(PublicIdentityId.New()),
             new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
             new SignalCryptoEngine(new CryptographyOptions()),
             new StubPolicyProvider(),

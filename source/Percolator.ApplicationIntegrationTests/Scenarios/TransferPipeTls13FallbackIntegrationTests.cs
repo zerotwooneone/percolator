@@ -60,8 +60,9 @@ public sealed class TransferPipeTls13FallbackIntegrationTests
         _eventBusA = new InMemoryEventBus(NullLogger<InMemoryEventBus>.Instance);
         _eventBusB = new InMemoryEventBus(NullLogger<InMemoryEventBus>.Instance);
 
-        _transportA = new TransferPeerTransport(_channelFactory, _peerAVault.CertStore, _eventBusA, clock);
-        _transportB = new TransferPeerTransport(_channelFactory, _peerBVault.CertStore, _eventBusB, clock);
+        var stubCredClient = new StubTransferCredentialClient();
+        _transportA = new TransferPeerTransport(_channelFactory, _peerAVault.CertStore, _eventBusA, clock, stubCredClient);
+        _transportB = new TransferPeerTransport(_channelFactory, _peerBVault.CertStore, _eventBusB, clock, stubCredClient);
     }
 
     [TearDown]
@@ -323,5 +324,15 @@ public sealed class TransferPipeTls13FallbackIntegrationTests
                 return new PercolatorDbContext(options);
             }
         }
+    }
+
+    private sealed class StubTransferCredentialClient : Percolator.Apps.FileTransfer.Ports.IRelayTransferCredentialClient
+    {
+        public Task<Percolator.Domain.Common.DomainResult<Percolator.Domain.Delivery.ValueObjects.RelayTransferCredential>> GetTransferCredentialAsync(
+            Percolator.Domain.Delivery.ValueObjects.RelayEndpoint relayEndpoint,
+            Percolator.Domain.Identities.PublicIdentityId ownerIdentityId,
+            CancellationToken ct = default)
+            => Task.FromResult(Percolator.Domain.Common.DomainResult<Percolator.Domain.Delivery.ValueObjects.RelayTransferCredential>.Failure(
+                new Percolator.Domain.Common.DomainError("UNSUPPORTED", "Explicit credential supplied in test.")));
     }
 }

@@ -24,12 +24,14 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
     private readonly IPeerGrpcChannelFactory _channelFactory;
     private readonly IPeerMailboxRoutingRepository _routingRepository;
     private readonly IRelayDirectory _relayDirectory;
+    private readonly ILocalDeviceContext _localDeviceContext;
 
     public PreKeyBundleProviderAdapter(
         IPeerMailboxRoutingRepository routingRepository,
         IPeerGrpcChannelFactory channelFactory,
-        IRelayDirectory relayDirectory)
-        : this(routingRepository, channelFactory, relayDirectory, preKeyRepository: null)
+        IRelayDirectory relayDirectory,
+        ILocalDeviceContext localDeviceContext)
+        : this(routingRepository, channelFactory, relayDirectory, localDeviceContext, preKeyRepository: null)
     {
     }
 
@@ -37,11 +39,13 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
         IPeerMailboxRoutingRepository routingRepository,
         IPeerGrpcChannelFactory channelFactory,
         IRelayDirectory relayDirectory,
+        ILocalDeviceContext localDeviceContext,
         IRelayPreKeyRepository? preKeyRepository)
     {
         _routingRepository = routingRepository ?? throw new ArgumentNullException(nameof(routingRepository));
         _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _preKeyRepository = preKeyRepository;
     }
 
@@ -62,7 +66,8 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
                 "EXCHANGE_NOT_LINKED", $"Requester {requesterId} has no linked mailbox on relay {relayEndpoint}."));
         }
 
-        var tokensResult = await _relayDirectory.GetMailboxTokensAsync(requesterId, DeviceId.Primary, entry.RelayIdentityId, ct).ConfigureAwait(false);
+        var localDeviceId = _localDeviceContext.LocalDeviceId;
+        var tokensResult = await _relayDirectory.GetMailboxTokensAsync(requesterId, localDeviceId, entry.RelayIdentityId, ct).ConfigureAwait(false);
         if (tokensResult.IsFailure)
         {
             return DomainResult<PreKeyBundle>.Failure(tokensResult.Error);
@@ -72,7 +77,7 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
         var request = new FetchPreKeyBundleRequestProto
         {
             OwnerIdentityId = ByteString.CopyFrom(requesterId.ToByteArray()),
-            DeviceId = DeviceId.Primary.Value,
+            DeviceId = localDeviceId.Value,
             DrainToken = ByteString.CopyFrom(tokens.DrainToken.Span),
             TargetIdentityId = ByteString.CopyFrom(targetIdentityId.ToByteArray()),
             TargetDeviceId = targetDeviceId?.Value ?? 0u
@@ -107,9 +112,14 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
                 ? DhPublicKey.FromSpan(response.OneTimePrekey.Span)
                 : null;
 
-            var registrationId = response.RegistrationId is >= 1 and <= 16383
-                ? new RegistrationId(response.RegistrationId)
-                : new RegistrationId(1u);
+            if (response.RegistrationId is 0 or > 16383)
+            {
+                return DomainResult<PreKeyBundle>.Failure(new DomainError(
+                    "PREKEY_BUNDLE_INVALID_REGISTRATION_ID",
+                    $"Relay returned invalid registration id {response.RegistrationId}."));
+            }
+
+            var registrationId = new RegistrationId(response.RegistrationId);
             var bundle = new PreKeyBundle(
                 responseDeviceId,
                 registrationId,

@@ -72,7 +72,6 @@ public sealed class UnauthenticatedDeliveryEndpointTests
             new UnauthenticatedDeliveryEndpointTestsFakes.StubProfileRepo(),
             new StubChunkStore(),
             new FakeRelayMailboxCapabilityStore(),
-            new RelayMailboxQueue(PublicIdentityId.New()),
             new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
             new StubPolicyProvider(),
             new RelayEphemeralTokenStore(time),

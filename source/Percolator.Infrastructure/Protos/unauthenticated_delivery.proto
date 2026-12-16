@@ -33,7 +33,10 @@ message DeviceEnvelopeProto {
 
 message EnqueueMailboxRequestProto {
     bytes target_identity_id = 1;    // 16-byte recipient account ACI
-    bytes delivery_token = 2;        // 16-byte account-wide UAK (mandatory)
+    oneof auth {
+        bytes delivery_token = 2;    // 16-byte account-wide UAK
+        bytes group_send_token = 8;  // single-member GroupSendFullToken for non-contact group co-members
+    }
     bool ephemeral = 4;
     bool urgent = 5;
     uint32 envelope_type = 6;        // 1 = UNIDENTIFIED_SENDER, 2 = PLAINTEXT_CONTENT
@@ -59,9 +62,16 @@ message SendMultiRecipientMessageRequestProto {
     bytes group_send_token = 4;      // serialized GroupSendFullToken
 }
 
+message RecipientMismatchedDevicesProto {
+    bytes target_identity_id = 1;
+    MismatchedDevicesProto mismatched_devices = 2;
+}
+
 message SendMultiRecipientMessageResponseProto {
     bool success = 1;
     string error_message = 2;
+    repeated RecipientMismatchedDevicesProto mismatched_recipients = 3;
+    repeated bytes unregistered_recipient_ids = 4; // Signal uuids404
 }
 
 message FetchPreKeyBundleAnonymousRequestProto {

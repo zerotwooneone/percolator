@@ -28,7 +28,6 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
     private readonly IRelayProfileRepository _profileRepository;
     private readonly ILocalChunkStore _chunkStore;
     private readonly IRelayMailboxCapabilityStore _capabilityStore;
-    private readonly RelayMailboxQueue _mailboxQueue;
     private readonly IRelayPreKeyRepository _preKeyRepository;
     private readonly IRelayHostingPolicyProvider _policyProvider;
     private readonly RelayEphemeralTokenStore _ephemeralTokenStore;
@@ -42,7 +41,6 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         IRelayProfileRepository profileRepository,
         ILocalChunkStore chunkStore,
         IRelayMailboxCapabilityStore capabilityStore,
-        RelayMailboxQueue mailboxQueue,
         IRelayPreKeyRepository preKeyRepository,
         IRelayHostingPolicyProvider policyProvider,
         RelayEphemeralTokenStore ephemeralTokenStore,
@@ -55,7 +53,6 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         _profileRepository = profileRepository ?? throw new ArgumentNullException(nameof(profileRepository));
         _chunkStore = chunkStore ?? throw new ArgumentNullException(nameof(chunkStore));
         _capabilityStore = capabilityStore ?? throw new ArgumentNullException(nameof(capabilityStore));
-        _mailboxQueue = mailboxQueue ?? throw new ArgumentNullException(nameof(mailboxQueue));
         _preKeyRepository = preKeyRepository ?? throw new ArgumentNullException(nameof(preKeyRepository));
         _policyProvider = policyProvider ?? throw new ArgumentNullException(nameof(policyProvider));
         _ephemeralTokenStore = ephemeralTokenStore ?? throw new ArgumentNullException(nameof(ephemeralTokenStore));
@@ -69,14 +66,16 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
     public override async Task<EnqueueMailboxResponseProto> EnqueueMailbox(EnqueueMailboxRequestProto request, ServerCallContext context)
     {
         var policy = _policyProvider.GetPolicy();
-        if (request.DeliveryToken.IsEmpty)
+        if (request.AuthCase == EnqueueMailboxRequestProto.AuthOneofCase.None ||
+            (request.AuthCase == EnqueueMailboxRequestProto.AuthOneofCase.DeliveryToken && request.DeliveryToken.IsEmpty) ||
+            (request.AuthCase == EnqueueMailboxRequestProto.AuthOneofCase.GroupSendToken && request.GroupSendToken.IsEmpty))
         {
-            throw new RpcException(new Status(StatusCode.PermissionDenied, "DeliveryToken is required for unauthenticated mailbox delivery."));
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "Either delivery_token or group_send_token is required for unauthenticated mailbox delivery."));
         }
 
-        if (request.TargetIdentityId.Length != 16 || request.DeliveryToken.Length != 16)
+        if (request.TargetIdentityId.Length != 16)
         {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, "Target identity id (16B) and delivery token UAK (16B) are required."));
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Target identity id (16B) is required."));
         }
 
         if (request.DeviceEnvelopes.Count == 0)
@@ -84,8 +83,50 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             throw new RpcException(new Status(StatusCode.InvalidArgument, "At least one device envelope is required."));
         }
 
+        uint envelopeType = request.EnvelopeType == 0u ? 1u : request.EnvelopeType;
+        if (envelopeType is not (1u or 2u))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "envelope_type must be 1 (UNIDENTIFIED_SENDER) or 2 (PLAINTEXT_CONTENT)."));
+        }
+
         var targetIdentityId = PublicIdentityId.FromBytes(request.TargetIdentityId.Span);
-        var deliveryToken = DeliveryToken.FromSpan(request.DeliveryToken.Span);
+        DeliveryToken? deliveryToken = null;
+        bool authorizedByGroupToken = false;
+
+        switch (request.AuthCase)
+        {
+            case EnqueueMailboxRequestProto.AuthOneofCase.DeliveryToken:
+                if (request.DeliveryToken.Length != 16)
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "Delivery token UAK must be 16 bytes."));
+                }
+                deliveryToken = DeliveryToken.FromSpan(request.DeliveryToken.Span);
+                break;
+
+            case EnqueueMailboxRequestProto.AuthOneofCase.GroupSendToken:
+                if (request.GroupSendToken.IsEmpty)
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "Group send token is required."));
+                }
+
+                var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
+                bool gseValid = _zkGroupVerifier.VerifyGroupSendFullToken(
+                    GroupSendFullTokenBytes.FromSpan(request.GroupSendToken.Span),
+                    [targetIdentityId],
+                    _timeProvider.UtcNow,
+                    serverSecretParams);
+                if (!gseValid)
+                {
+                    throw new RpcException(new Status(StatusCode.PermissionDenied, "GROUP_SEND_TOKEN_INVALID"));
+                }
+
+                authorizedByGroupToken = true;
+                break;
+
+            default:
+                throw new RpcException(new Status(StatusCode.PermissionDenied, "Either delivery_token or group_send_token is required for unauthenticated mailbox delivery."));
+        }
+
         var now = _timeProvider.UtcNow;
         var expiresAt = now.Add(policy.EnvelopeTtl);
 
@@ -115,11 +156,15 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             deviceEnvelopes[deviceId] = (registrationId, envelope);
         }
 
-        var enqueueResult = _mailboxQueue.EnqueueMultiDevice(
+        var enqueueResult = await _capabilityStore.EnqueueMultiDeviceAsync(
             targetIdentityId,
-            deviceEnvelopes,
             deliveryToken,
-            _timeProvider);
+            authorizedByGroupToken,
+            deviceEnvelopes,
+            envelopeType,
+            policy.MaxMailboxBytes,
+            request.Ephemeral,
+            context.CancellationToken).ConfigureAwait(false);
 
         if (enqueueResult.IsFailure)
         {
@@ -152,18 +197,6 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                 ErrorMessage = "MISMATCHED_DEVICES",
                 MismatchedDevices = mismatchProto
             };
-        }
-
-        // Persist and push to live ConnectMailboxStream subscribers via _capabilityStore.
-        foreach (var (deviceId, (_, envelope)) in deviceEnvelopes)
-        {
-            var deviceAccount = new RelayDeviceAccountId(targetIdentityId, deviceId);
-            var record = new RelayQueuedEnvelopeRecord(
-                MailboxQueueId.Parse(envelope.Id.Value.ToString("N")),
-                envelope.Ciphertext.ToArray(),
-                now);
-            await _capabilityStore.EnqueueEnvelopeAsync(deviceAccount, record, context.CancellationToken)
-                .ConfigureAwait(false);
         }
 
         return new EnqueueMailboxResponseProto { Success = true };
@@ -230,6 +263,9 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         }
 
         var now = _timeProvider.UtcNow;
+        var expiresAt = now.Add(policy.EnvelopeTtl);
+        var seenPairs = new HashSet<(PublicIdentityId, DeviceId)>();
+        var items = new List<MultiRecipientMailboxItem>(slicedRecipients.Count);
         foreach (var recipient in slicedRecipients)
         {
             if (recipient.ReceivedMessageBytes == null || recipient.ReceivedMessageBytes.Length == 0)
@@ -238,19 +274,72 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             }
 
             var recipientId = PublicIdentityId.FromBytes(recipient.RecipientAci16);
-            foreach (var (deviceIdByte, _) in recipient.Devices)
+            var expectedDevices = new Dictionary<DeviceId, RegistrationId>(recipient.Devices.Count);
+            foreach (var (deviceIdByte, registrationIdValue) in recipient.Devices)
             {
-                var deviceAccount = new RelayDeviceAccountId(recipientId, new DeviceId(deviceIdByte));
-                var record = new RelayQueuedEnvelopeRecord(
-                    MailboxQueueId.Parse(Guid.NewGuid().ToString("N")),
-                    recipient.ReceivedMessageBytes,
-                    now);
+                if (deviceIdByte == 0 || registrationIdValue is 0 or > 16383)
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "MRM recipient device requires non-zero device_id and registration_id (1..16383)."));
+                }
 
-                await _capabilityStore.EnqueueEnvelopeAsync(deviceAccount, record, context.CancellationToken);
+                var deviceId = new DeviceId(deviceIdByte);
+                if (!seenPairs.Add((recipientId, deviceId)))
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "Multi-recipient message contains duplicate recipient device."));
+                }
+
+                expectedDevices[deviceId] = new RegistrationId(registrationIdValue);
             }
+
+            items.Add(new MultiRecipientMailboxItem(
+                recipientId,
+                expectedDevices,
+                recipient.ReceivedMessageBytes,
+                now,
+                expiresAt));
         }
 
-        return new SendMultiRecipientMessageResponseProto { Success = true };
+        var enqueueResult = await _capabilityStore.EnqueueMultiRecipientAsync(
+            items,
+            policy.MaxMailboxBytes,
+            request.Ephemeral,
+            context.CancellationToken).ConfigureAwait(false);
+
+        if (enqueueResult.IsFailure)
+        {
+            var statusCode = enqueueResult.Error!.Code == "MAILBOX_QUOTA_EXCEEDED"
+                ? StatusCode.ResourceExhausted
+                : StatusCode.InvalidArgument;
+            throw new RpcException(new Status(statusCode, enqueueResult.Error.Description));
+        }
+
+        var outcome = enqueueResult.Value!;
+        var response = new SendMultiRecipientMessageResponseProto
+        {
+            Success = outcome.MismatchedRecipients.Count == 0,
+            ErrorMessage = outcome.MismatchedRecipients.Count > 0 ? "MISMATCHED_DEVICES" : string.Empty
+        };
+
+        foreach (var unreg in outcome.UnregisteredRecipientIds)
+        {
+            response.UnregisteredRecipientIds.Add(ByteString.CopyFrom(unreg.ToByteArray()));
+        }
+
+        foreach (var mismatch in outcome.MismatchedRecipients)
+        {
+            var mismatchProto = new MismatchedDevicesProto();
+            foreach (var d in mismatch.MissingDevices) mismatchProto.MissingDevices.Add(d.Value);
+            foreach (var d in mismatch.ExtraDevices) mismatchProto.ExtraDevices.Add(d.Value);
+            foreach (var d in mismatch.StaleDevices) mismatchProto.StaleDevices.Add(d.Value);
+
+            response.MismatchedRecipients.Add(new RecipientMismatchedDevicesProto
+            {
+                TargetIdentityId = ByteString.CopyFrom(mismatch.TargetIdentityId.ToByteArray()),
+                MismatchedDevices = mismatchProto
+            });
+        }
+
+        return response;
     }
 
     public override async Task<FetchPreKeyBundleResponseProto> FetchPreKeyBundleAnonymous(

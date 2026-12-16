@@ -95,7 +95,6 @@ public sealed class WindowsPeerGrpcTofuRoundTripTests
         services.AddSingleton<ILocalChunkStore, StubLocalChunkStore>();
         services.AddSingleton<IRelayMailboxCapabilityStore, FakeRelayMailboxCapabilityStore>();
         services.AddSingleton<IRelayHostingPolicyProvider>(new RelayHostingPolicyHolder(RelayHostingPolicy.Default));
-        services.AddSingleton(new RelayMailboxQueue(Percolator.Domain.Identities.PublicIdentityId.New()));
         services.AddSingleton<NativeSealedSenderAdapter>();
         services.AddSingleton<Percolator.Infrastructure.Transport.Relay.RelayEphemeralTokenStore>();
         services.AddSingleton<Percolator.Domain.Delivery.Ports.IZkGroupVerifier, Percolator.Infrastructure.Security.ZkgroupCryptographyService>();
@@ -110,9 +109,7 @@ public sealed class WindowsPeerGrpcTofuRoundTripTests
         var deliveryToken = DeliveryToken.FromSpan(new byte[16]);
         var drainToken = DrainToken.FromSpan(new byte[32]);
         var store = serviceProvider.GetRequiredService<IRelayMailboxCapabilityStore>();
-        await store.RegisterAsync(account, deliveryToken, drainToken);
-        var queue = serviceProvider.GetRequiredService<RelayMailboxQueue>();
-        queue.RegisterRecipient(account, deliveryToken, drainToken, new RegistrationId(1u));
+        await store.RegisterDeviceAsync(account, new RegistrationId(1u), deliveryToken, drainToken);
 
         await using var server = new KestrelPeerTransportServer(certProvider, serviceProvider, new PeerTransportServerOptions());
 

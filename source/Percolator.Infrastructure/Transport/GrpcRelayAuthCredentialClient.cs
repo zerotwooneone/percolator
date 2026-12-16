@@ -30,17 +30,20 @@ public sealed class GrpcRelayAuthCredentialClient : IRelayAuthCredentialClient
     private readonly IRelayDirectory _relayDirectory;
     private readonly ILocalIdentityKeyStore _identityKeyStore;
     private readonly ICryptoEngine _cryptoEngine;
+    private readonly ILocalDeviceContext _localDeviceContext;
 
     public GrpcRelayAuthCredentialClient(
         IPeerGrpcChannelFactory channelFactory,
         IRelayDirectory relayDirectory,
         ILocalIdentityKeyStore identityKeyStore,
-        ICryptoEngine cryptoEngine)
+        ICryptoEngine cryptoEngine,
+        ILocalDeviceContext localDeviceContext)
     {
         _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
     }
 
     public async Task<DomainResult<AuthCredentialIssuanceResult>> IssueAuthCredentialAsync(
@@ -60,7 +63,7 @@ public sealed class GrpcRelayAuthCredentialClient : IRelayAuthCredentialClient
                 "RELAY_NOT_LINKED", "The owner identity has no mailbox on this relay."));
         }
 
-        var tokensResult = await _relayDirectory.GetMailboxTokensAsync(ownerIdentityId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, entry.RelayIdentityId, ct).ConfigureAwait(false);
+        var tokensResult = await _relayDirectory.GetMailboxTokensAsync(ownerIdentityId, _localDeviceContext.LocalDeviceId, entry.RelayIdentityId, ct).ConfigureAwait(false);
         if (tokensResult.IsFailure)
         {
             return DomainResult<AuthCredentialIssuanceResult>.Failure(new DomainError(

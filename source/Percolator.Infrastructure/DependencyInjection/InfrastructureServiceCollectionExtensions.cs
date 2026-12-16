@@ -291,7 +291,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IUnauthenticatedRelayClient, GrpcUnauthenticatedRelayClient>();
         services.AddSingleton<IRelayAccountManagementClient, GrpcRelayAccountManagementClient>();
         services.AddScoped<IDecryptionErrorReceiptSender, GrpcDecryptionErrorReceiptSender>();
-        services.AddScoped<Percolator.Apps.FileTransfer.Ports.IRelayTransferCredentialClient, GrpcRelayTransferCredentialClient>();
+        services.AddSingleton<Percolator.Apps.FileTransfer.Ports.IRelayTransferCredentialClient, GrpcRelayTransferCredentialClient>();
         services.AddSingleton<IngressFilterOptions>();
         services.AddScoped<IIngressFilterService, IngressFilterService>();
         services.AddScoped<ITransportDispatcher, TransportDispatcher>();
@@ -331,7 +331,6 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IHandshakeResponder, HandshakeResponder>();
         services.AddScoped<IInboundIngressPipeline, InboundIngressPipeline>();
         services.AddScoped<MismatchedDeviceHealer>();
-        services.AddSingleton(_ => new Percolator.Domain.Delivery.Hosting.RelayMailboxQueue(Percolator.Domain.Identities.PublicIdentityId.New()));
         services.AddScoped<OutboxWorker>();
         services.AddScoped<MailboxDrainService>();
 

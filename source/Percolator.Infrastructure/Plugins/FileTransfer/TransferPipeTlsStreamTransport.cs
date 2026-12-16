@@ -628,7 +628,7 @@ public sealed class TransferPeerTransport : ITransferPeerTransport
     private readonly object _sync = new();
     private readonly Dictionary<TransferSessionId, HashSet<IAsyncDisposable>> _activeBySession = new();
     private readonly Dictionary<TransferSessionId, int> _pendingBySession = new();
-    private readonly IRelayTransferCredentialClient? _transferCredentialClient;
+    private readonly IRelayTransferCredentialClient _transferCredentialClient;
     private int _activeCount;
     private int _disposed;
 
@@ -639,13 +639,13 @@ public sealed class TransferPeerTransport : ITransferPeerTransport
         ITransferSessionCertificateStore certificateStore,
         IEventPublisher eventPublisher,
         IDateTimeProvider clock,
-        IRelayTransferCredentialClient? transferCredentialClient = null)
+        IRelayTransferCredentialClient transferCredentialClient)
     {
         _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
         _certificateStore = certificateStore ?? throw new ArgumentNullException(nameof(certificateStore));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
-        _transferCredentialClient = transferCredentialClient;
+        _transferCredentialClient = transferCredentialClient ?? throw new ArgumentNullException(nameof(transferCredentialClient));
     }
 
     public ValueTask<ITransferPeerConnection> CreateDirectConnectionAsync(

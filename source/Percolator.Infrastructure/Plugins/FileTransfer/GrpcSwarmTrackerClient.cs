@@ -25,16 +25,16 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
 {
     private readonly IPeerGrpcChannelFactory _channelFactory;
     private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
-    private readonly IRelayTransferCredentialClient? _transferCredentialClient;
+    private readonly IRelayTransferCredentialClient _transferCredentialClient;
 
     public GrpcSwarmTrackerClient(
         IPeerGrpcChannelFactory channelFactory,
         IDbContextFactory<PercolatorDbContext> dbContextFactory,
-        IRelayTransferCredentialClient? transferCredentialClient = null)
+        IRelayTransferCredentialClient transferCredentialClient)
     {
         _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
         _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
-        _transferCredentialClient = transferCredentialClient;
+        _transferCredentialClient = transferCredentialClient ?? throw new ArgumentNullException(nameof(transferCredentialClient));
     }
 
     public async ValueTask<SwarmAnnounceResult> AnnounceAsync(
@@ -54,7 +54,7 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
             return new SwarmAnnounceResult([], null, false);
         }
 
-        if (credential == null && _transferCredentialClient != null)
+        if (credential == null)
         {
             await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
             var binding = await db.RelayMailboxBindings.AsNoTracking().FirstOrDefaultAsync(ct).ConfigureAwait(false);

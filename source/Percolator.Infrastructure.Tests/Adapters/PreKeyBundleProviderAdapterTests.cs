@@ -200,7 +200,7 @@ public sealed class PreKeyBundleProviderAdapterTests
                 RelayEndpoint.FromHostAndPort("localhost", 50051),
                 LastObservedAtUtc: DateTimeOffset.UtcNow)
         };
-        var adapter = new PreKeyBundleProviderAdapter(routingRepo, new StubPeerGrpcChannelFactory(), new StubRelayDirectory(), repo);
+        var adapter = new PreKeyBundleProviderAdapter(routingRepo, new StubPeerGrpcChannelFactory(), new StubRelayDirectory(), new Percolator.Application.Sessions.PrimaryLocalDeviceContext(), repo);
 
         var result = await adapter.FetchConsumableBundleAsync(requesterId, peerId, DeviceId.Primary);
 
@@ -215,7 +215,7 @@ public sealed class PreKeyBundleProviderAdapterTests
     public async Task FetchConsumableBundleAsync_InvalidRequesterId_ReturnsFailure()
     {
         var peerId = Domain.Identities.PublicIdentityId.New();
-        var adapter = new PreKeyBundleProviderAdapter(new InMemoryRoutingRepo(), new StubPeerGrpcChannelFactory(), new StubRelayDirectory());
+        var adapter = new PreKeyBundleProviderAdapter(new InMemoryRoutingRepo(), new StubPeerGrpcChannelFactory(), new StubRelayDirectory(), new Percolator.Application.Sessions.PrimaryLocalDeviceContext());
 
         var result = await adapter.FetchConsumableBundleAsync(default, peerId, DeviceId.Primary);
 
@@ -230,7 +230,7 @@ public sealed class PreKeyBundleProviderAdapterTests
         var peerId = Domain.Identities.PublicIdentityId.New();
         var repo = new InMemoryPreKeyRepo();
         var routingRepo = new InMemoryRoutingRepo();
-        var adapter = new PreKeyBundleProviderAdapter(routingRepo, new StubPeerGrpcChannelFactory(), new StubRelayDirectory(), repo);
+        var adapter = new PreKeyBundleProviderAdapter(routingRepo, new StubPeerGrpcChannelFactory(), new StubRelayDirectory(), new Percolator.Application.Sessions.PrimaryLocalDeviceContext(), repo);
 
         var result = await adapter.FetchConsumableBundleAsync(requesterId, peerId, DeviceId.Primary);
 
@@ -244,7 +244,7 @@ public sealed class PreKeyBundleProviderAdapterTests
         var requesterId = Domain.Identities.PublicIdentityId.New();
         var peerId = Domain.Identities.PublicIdentityId.New();
         var routingRepo = new InMemoryRoutingRepo(); // empty
-        var adapter = new PreKeyBundleProviderAdapter(routingRepo, new StubPeerGrpcChannelFactory(), new StubRelayDirectory());
+        var adapter = new PreKeyBundleProviderAdapter(routingRepo, new StubPeerGrpcChannelFactory(), new StubRelayDirectory(), new Percolator.Application.Sessions.PrimaryLocalDeviceContext());
 
         var relayEndpoint = RelayEndpoint.FromHostAndPort("localhost", 50051);
         var result = await adapter.FetchConsumableBundleAsync(requesterId, peerId, DeviceId.Primary, relayEndpoint);
@@ -282,10 +282,11 @@ public sealed class PreKeyBundleProviderAdapterTests
             requesterId,
             DeviceId.Primary,
             DeliveryToken.FromSpan(new byte[16]),
-            DrainToken.GenerateRandom());
+            DrainToken.GenerateRandom(),
+            new RegistrationId(1u));
 
         var channelFactory = new StubPeerGrpcChannelFactory();
-        var adapter = new PreKeyBundleProviderAdapter(routingRepo, channelFactory, relayDirectory);
+        var adapter = new PreKeyBundleProviderAdapter(routingRepo, channelFactory, relayDirectory, new Percolator.Application.Sessions.PrimaryLocalDeviceContext());
 
         var result = await adapter.FetchConsumableBundleAsync(requesterId, peerId, DeviceId.Primary, relayEndpoint);
 
@@ -331,7 +332,7 @@ public sealed class PreKeyBundleProviderAdapterTests
         await routingRepo.SaveAsync(new PeerMailboxRoutingCapability(
             peerId, DeliveryToken.FromSpan(new byte[16]), relay2Endpoint, LastObservedAtUtc: DateTimeOffset.UtcNow));
 
-        var adapter = new PreKeyBundleProviderAdapter(routingRepo, new StubPeerGrpcChannelFactory(), new StubRelayDirectory(), preKeyRepo);
+        var adapter = new PreKeyBundleProviderAdapter(routingRepo, new StubPeerGrpcChannelFactory(), new StubRelayDirectory(), new Percolator.Application.Sessions.PrimaryLocalDeviceContext(), preKeyRepo);
 
         var result = await adapter.FetchConsumableBundleAsync(requesterId, peerId, DeviceId.Primary, relay2Endpoint);
 

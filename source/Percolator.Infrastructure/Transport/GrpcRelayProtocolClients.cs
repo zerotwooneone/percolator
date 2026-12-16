@@ -156,7 +156,12 @@ public sealed class GrpcRelayAnonymousPreKeyClient : IRelayAnonymousPreKeyClient
                 return DomainResult<PreKeyBundle>.Failure(new DomainError("PREKEY_DEVICE_MISMATCH", "Relay returned a bundle for a different device."));
             }
 
-            var regId = response.RegistrationId is >= 1 and <= 16383 ? new RegistrationId(response.RegistrationId) : new RegistrationId(1u);
+            if (response.RegistrationId is 0 or > 16383)
+            {
+                return DomainResult<PreKeyBundle>.Failure(new DomainError("PREKEY_REGISTRATION_ID_INVALID", $"Relay returned invalid registration id {response.RegistrationId}."));
+            }
+
+            var regId = new RegistrationId(response.RegistrationId);
             DhPublicKey? otpk = response.OneTimePrekey != null && !response.OneTimePrekey.IsEmpty
                 ? DhPublicKey.FromSpan(response.OneTimePrekey.Span)
                 : null;
@@ -490,16 +495,16 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
 public sealed class GrpcRelayTransferCredentialClient : IRelayTransferCredentialClient
 {
     private readonly IPeerGrpcChannelFactory _channelFactory;
-    private readonly IRelayDirectory _relayDirectory;
+    private readonly Microsoft.Extensions.DependencyInjection.IServiceScopeFactory _scopeFactory;
     private readonly ILocalDeviceContext _localDeviceContext;
 
     public GrpcRelayTransferCredentialClient(
         IPeerGrpcChannelFactory channelFactory,
-        IRelayDirectory relayDirectory,
+        Microsoft.Extensions.DependencyInjection.IServiceScopeFactory scopeFactory,
         ILocalDeviceContext localDeviceContext)
     {
         _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
-        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
     }
 
@@ -508,14 +513,16 @@ public sealed class GrpcRelayTransferCredentialClient : IRelayTransferCredential
         PublicIdentityId ownerIdentityId,
         CancellationToken ct = default)
     {
-        var entries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+        using var scope = _scopeFactory.CreateScope();
+        var relayDirectory = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<IRelayDirectory>(scope.ServiceProvider);
+        var entries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
         var entry = entries.FirstOrDefault(e => e.Endpoint == relayEndpoint && e.LinkedOwnerIdentityIds.Contains(ownerIdentityId));
         if (entry == null)
         {
             return DomainResult<RelayTransferCredential>.Failure(new DomainError("RELAY_NOT_LINKED", "Relay is not linked."));
         }
 
-        var tokens = await _relayDirectory.GetMailboxTokensAsync(ownerIdentityId, _localDeviceContext.LocalDeviceId, entry.RelayIdentityId, ct).ConfigureAwait(false);
+        var tokens = await relayDirectory.GetMailboxTokensAsync(ownerIdentityId, _localDeviceContext.LocalDeviceId, entry.RelayIdentityId, ct).ConfigureAwait(false);
         if (tokens.IsFailure)
         {
             return DomainResult<RelayTransferCredential>.Failure(tokens.Error);

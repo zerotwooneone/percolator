@@ -155,7 +155,8 @@ public sealed class GrpcRelayMailboxClientTests
             Percolator.Domain.Identities.PublicIdentityId.New(),
             Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
             DeliveryToken.FromSpan(deliveryBytes),
-            DrainToken.FromSpan(drainBytes));
+            DrainToken.FromSpan(drainBytes),
+            new Percolator.Domain.Identities.ValueObjects.RegistrationId(1u));
         return (tokens, drainBytes);
     }
 

@@ -62,8 +62,6 @@ public sealed class RelayBlobClientTests
             new UnauthenticatedDeliveryEndpointTestsFakes.StubProfileRepo(),
             _chunkStore,
             new FakeRelayMailboxCapabilityStore(),
-            new Percolator.Domain.Delivery.Hosting.RelayMailboxQueue(
-                Percolator.Domain.Identities.PublicIdentityId.New()),
             new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
             new RelayHostingPolicyHolder(RelayHostingPolicy.Default),
             _tokenStore,

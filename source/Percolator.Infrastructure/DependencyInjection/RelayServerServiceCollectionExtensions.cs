@@ -28,7 +28,6 @@ public static class RelayServerServiceCollectionExtensions
 
         services.TryAddSingleton<RelayEphemeralTokenStore>();
         services.TryAddSingleton<NativeSealedSenderAdapter>();
-        services.TryAddSingleton(_ => new RelayMailboxQueue(resolvedRelayId));
         services.TryAddSingleton<InMemorySwarmTrackerRegistry>();
         services.TryAddSingleton<InMemoryTransferPipeBroker>();
 
