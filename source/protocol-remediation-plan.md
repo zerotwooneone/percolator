@@ -646,19 +646,107 @@ flowchart TD
 
 ---
 
-### Ticket `PROTO-INT-02A` — Integration Tests Self-Audit Gate
+### Ticket `PROTO-INT-01B1` — Domain Single-Queue Port & `RelayMailboxQueue` Retirement
 
 - **Dependencies**: `PROTO-INT-01`.
-- **Allowed Projects to Modify**: `Percolator.ApplicationIntegrationTests` **ONLY** (bug fixes only — if all checks below pass, make **zero code edits**).
-- **Must Compile & Pass Testing**: `Percolator.ApplicationIntegrationTests` (and all lower layers) **ONLY**. Do **not** build `Percolator.sln`, `Simulator`, or `Desktop*` yet.
-- **Self-Audit Checklist (Run Exact Commands in Order)**:
+- **Rationale (Signal-Server Alignment)**: `signal-server` maintains a single account/device registry (`AccountsManager`) and a single durable message queue + live pub/sub store (`MessagesManager` + `MessageAvailabilityListener`). Running both in-memory `RelayMailboxQueue` and SQLite-backed `IRelayMailboxCapabilityStore` caused duplicate delivery on reconnect and split UAK/device state across two stores.
+- **Allowed Projects to Modify**: `Percolator.Domain`, `Percolator.Domain.Tests` **ONLY**. Do **not** edit `Infrastructure`, `Application`, `Apps.*`, or tests outside `Percolator.Domain.Tests`.
+- **Must Compile & Pass Testing**: `Percolator.Domain`, `Percolator.Domain.Tests` **ONLY**. (`Percolator.Infrastructure*` is intentionally broken until `PROTO-INT-01B2` / `01B3`.)
+- **Concrete Changes**:
+  1. **Extend `Percolator.Domain/Delivery/Ports/IRelayMailboxCapabilityStore.cs`** with 6 explicit methods:
+     - `ValueTask<DomainResult> RegisterDeviceAsync(RelayDeviceAccountId account, RegistrationId registrationId, DeliveryToken accountUak, DrainToken drainToken, DrainToken? existingDrainToken = null, CancellationToken ct = default);`
+     - `ValueTask<DomainResult> LinkDeviceAsync(PublicIdentityId ownerIdentityId, DeviceId newDeviceId, RegistrationId newRegistrationId, DrainToken newDrainToken, CancellationToken ct = default);`
+     - `ValueTask<DomainResult> UnlinkDeviceAsync(RelayDeviceAccountId account, CancellationToken ct = default);`
+     - `ValueTask<IReadOnlyList<(DeviceId DeviceId, RegistrationId RegistrationId)>> ListDevicesAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default);`
+     - `ValueTask<int> DeleteAccountAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default);`
+     - `ValueTask<DomainResult<MismatchedDeviceSet?>> EnqueueMultiDeviceAsync(PublicIdentityId targetIdentityId, DeliveryToken presentedUak, IReadOnlyDictionary<DeviceId, (RegistrationId RegistrationId, MailboxEnvelope Envelope)> deviceEnvelopes, long maxMailboxBytes, bool ephemeral, CancellationToken ct = default);`
+  2. **Delete** `Percolator.Domain/Delivery/Hosting/RelayMailboxQueue.cs` and `Percolator.Domain.Tests/Delivery/RelayMailboxQueueTests.cs`.
+- **Acceptance Criteria**:
+  - [ ] `git grep -n "RelayMailboxQueue" -- source/Percolator.Domain/ source/Percolator.Domain.Tests/` returns **0 matches** (excluding `unit-testing.md` / doc comments).
+  - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore --verbosity minimal` exits `0`.
+
+---
+
+### Ticket `PROTO-INT-01B2` — SQLite Single-Queue Store & Invariant Tests
+
+- **Dependencies**: `PROTO-INT-01B1`.
+- **Allowed Projects to Modify**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, `Percolator.Infrastructure.Windows.Tests` **ONLY** — specifically `RelayEntities.cs`, `SqliteRelayMailboxCapabilityStore.cs`, both `FakeRelayMailboxCapabilityStore.cs` files, and `SqliteRelayMailboxCapabilityStoreTests.cs`.
+- **Hard-Break EF Rule**: Use `IDbContextFactory<PercolatorDbContext>` — **zero EF migrations**.
+- **Concrete Changes**:
+  1. **Entity (`Persistence/Entities/RelayEntities.cs`)**: Add `public uint RegistrationId { get; set; } = 1u;` to `RelayMailboxCapabilityEntity`.
+  2. **SQLite Store (`Persistence/Repositories/SqliteRelayMailboxCapabilityStore.cs`)**: Implement all 6 new `IRelayMailboxCapabilityStore` methods:
+     - `RegisterDeviceAsync`: persists `(OwnerIdentityId, DeviceId, RegistrationId, DrainToken)` and sets/rotates the account-wide `DeliveryToken` (UAK) for `account.OwnerIdentityId`.
+     - `LinkDeviceAsync`: registers `(ownerIdentityId, newDeviceId, newRegistrationId, newDrainToken)` while **preserving** the existing account-wide UAK from the primary device (fail with `ACCOUNT_NOT_REGISTERED` if no primary device exists; never invent a random placeholder UAK).
+     - `UnlinkDeviceAsync`: removes the device's capability row and purges only that device's queued envelopes.
+     - `ListDevicesAsync`: returns all active `(DeviceId, RegistrationId)` rows for `ownerIdentityId`.
+     - `DeleteAccountAsync`: deletes all capability rows, authorized tokens, and queued envelopes for `ownerIdentityId`, returning total purged envelopes.
+     - `EnqueueMultiDeviceAsync`:
+       1. Constant-time verify `presentedUak` (`CryptographicOperations.FixedTimeEquals`) against the account-wide UAK (`DELIVERY_TOKEN_INVALID`).
+       2. Load registered `(DeviceId → RegistrationId)` map for `targetIdentityId` and compute `MissingDevices`, `ExtraDevices`, `StaleDevices`.
+       3. If any mismatch exists, return `DomainResult<MismatchedDeviceSet?>.Success(mismatch)` with **0** database writes (atomic).
+       4. If exact match:
+          - `ephemeral == true`: push via `TryWrite` to live `SubscribeMailbox` subscribers only; if offline, drop immediately (**0** SQLite writes).
+          - `ephemeral == false`: enforce `maxMailboxBytes` (`MAILBOX_QUOTA_EXCEEDED`), persist each device's envelope to `RelayQueuedEnvelopes`, and push to live `SubscribeMailbox` subscribers.
+  3. **Test Doubles**: Implement the 6 methods in `Percolator.Infrastructure.Tests/Fakes/FakeRelayMailboxCapabilityStore.cs` and `Percolator.Infrastructure.Windows.Tests/Fakes/FakeRelayMailboxCapabilityStore.cs`.
+  4. **Invariant Tests (`Percolator.Infrastructure.Tests/Persistence/SqliteRelayMailboxCapabilityStoreTests.cs`)**: Add focused tests covering: (a) drain-auth separation (UAK cannot drain; per-device `DrainToken` can), (b) atomic `MismatchedDeviceSet` rejection (missing/extra/stale → 0 rows written), (c) `LinkDeviceAsync` preserves account UAK, (d) `ephemeral = true` drops when offline (0 rows written) and delivers when online, and (e) `DeleteAccountAsync` purges all devices and envelopes.
+- **Acceptance Criteria**:
+  - [ ] `SqliteRelayMailboxCapabilityStore.cs` and both `FakeRelayMailboxCapabilityStore.cs` compile cleanly against the updated `IRelayMailboxCapabilityStore` (full test run runs after `PROTO-INT-01B3` removes `RelayMailboxQueue` from endpoints).
+
+---
+
+### Ticket `PROTO-INT-01B3` — Relay Endpoint Single-Queue Wiring & Anti-Shortcut Remediation
+
+- **Dependencies**: `PROTO-INT-01B2`.
+- **Allowed Projects to Modify**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, `Percolator.Infrastructure.Windows.Tests`, `Percolator.ApplicationIntegrationTests` **ONLY**.
+- **Anti-Shortcut Discipline Rule #1**: **Zero nullable required constructor parameters** (`Type? dep = null`). Every required dependency must be non-nullable with `ArgumentNullException.ThrowIfNull`, and all DI/test call sites updated explicitly.
+- **Concrete Changes**:
+  1. **`Transport/Endpoints/AuthenticatedRelayEndpoint.cs`**:
+     - Remove `_mailboxQueue` field/parameter and remove the temporary static `_accountUaks` dictionary.
+     - Route `RegisterMailbox`, `LinkDevice`, `UnlinkDevice`, `ListDevices`, and `DeleteAccount` exclusively through `_capabilityStore`.
+     - In `ConnectMailboxStream`: subscribe to `_capabilityStore.SubscribeMailbox(account, liveChannel.Writer)` first, drain persisted envelopes **once** from `_capabilityStore.GetEnvelopesAsync(account)` (recording sent `QueueId`s in a `HashSet<string>`), emit `QueueEmpty = true`, and stream live pushes skipping any `QueueId` already sent during initial drain.
+  2. **`Transport/Endpoints/UnauthenticatedDeliveryEndpoint.cs`**:
+     - Remove `_mailboxQueue` field/parameter.
+     - In `EnqueueMailbox`: delegate directly to `_capabilityStore.EnqueueMultiDeviceAsync(...)` (passing `request.Ephemeral` and `policy.MaxMailboxBytes`).
+  3. **DI & Test Wiring**:
+     - Remove `RelayMailboxQueue` singleton registrations from `RelayServerServiceCollectionExtensions.cs` and `InfrastructureServiceCollectionExtensions.cs`.
+     - Remove `RelayMailboxQueue` arguments/registrations from `AuthenticatedRelayEndpointTests.cs`, `UnauthenticatedDeliveryEndpointTests.cs`, `RelayBlobClientTests.cs`, and `WindowsPeerGrpcTofuRoundTripTests.cs`.
+  4. **Anti-Shortcut Rule #1 Remediation**:
+     - Make `IPreKeyBundleProvider` non-nullable required in `TransportDispatcher` constructor; update `TransportDispatcherTests.cs` / `OutboxDispatchHostTests.cs`.
+     - Make `IRelayTransferCredentialClient` non-nullable required in `GrpcSwarmTrackerClient` and `TransferPeerTransport` constructors; update any test call sites explicitly.
+- **Acceptance Criteria**:
+  - [ ] `git grep -n "RelayMailboxQueue\|_accountUaks" -- source/Percolator.Domain/ source/Percolator.Domain.Tests/ source/Percolator.Infrastructure/ source/Percolator.Infrastructure.Tests/ source/Percolator.Infrastructure.Windows.Tests/ source/Percolator.ApplicationIntegrationTests/` returns **0 matches**.
+  - [ ] All 8 Layer 1–5 test suites exit `0` with `0` failures and `0` skipped tests (including `Percolator.ApplicationIntegrationTests` 42/42).
+
+---
+
+### Ticket `PROTO-INT-02A` — Integration Tests & Single-Queue Unification Self-Audit Gate
+
+- **Dependencies**: `PROTO-INT-01`, `PROTO-INT-01B1`, `PROTO-INT-01B2`, `PROTO-INT-01B3`.
+- **Allowed Projects to Modify**: `Percolator.Domain`, `Percolator.Infrastructure*`, `Percolator.ApplicationIntegrationTests` **ONLY** (bug fixes only — if all checks below pass, make **zero code edits**).
+- **Must Compile & Pass Testing**: All Layer 1–5 test projects (`Percolator.Domain.Tests`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Apps.FileTransfer.Tests`, `Percolator.Infrastructure.Tests`, `Percolator.Infrastructure.Windows.Tests`, `Percolator.Domain.IntegrationTests`, `Percolator.ApplicationIntegrationTests`) **ONLY**. Do **not** build `Percolator.sln`, `Simulator`, or `Desktop*` yet.
+- **Self-Audit Checklist (Run Exact Commands & Critical Review in Order)**:
   1. Zero legacy router/token/skipped-test markers in `Percolator.ApplicationIntegrationTests`:
      - `git grep -n "DeferredAppRouter\|BlindedRoutingToken\|\[Ignore(" -- source/Percolator.ApplicationIntegrationTests/` → **0 matches**.
-  2. Physical file hygiene (excluding `bin`/`obj`):
+  2. Zero retired `RelayMailboxQueue` or static UAK-cache remnants across all production & test code:
+     - `git grep -n "RelayMailboxQueue\|_accountUaks" -- source/Percolator.Domain/ source/Percolator.Domain.Tests/ source/Percolator.Infrastructure/ source/Percolator.Infrastructure.Tests/ source/Percolator.Infrastructure.Windows.Tests/ source/Percolator.ApplicationIntegrationTests/` → **0 matches**.
+  3. Zero Anti-Shortcut Rule #1 nullable-default required dependencies in modified Infrastructure constructors (`TransportDispatcher`, `GrpcSwarmTrackerClient`, `TransferPeerTransport`, `AuthenticatedRelayEndpoint`, `UnauthenticatedDeliveryEndpoint`).
+  4. **Critical Review of `PROTO-INT-01B1..01B3` Single-Queue Implementation** (manual code inspection against `signal-server`):
+     - Verify `SqliteRelayMailboxCapabilityStore.EnqueueMultiDeviceAsync` performs UAK verification in constant time, computes `MissingDevices`/`ExtraDevices`/`StaleDevices` atomically, writes **0** rows on any mismatch, and drops `ephemeral = true` envelopes when no live subscriber is connected (zero SQLite writes).
+     - Verify `LinkDeviceAsync` preserves the existing account-wide UAK and never overwrites it with a placeholder.
+     - Verify `AuthenticatedRelayEndpoint.ConnectMailboxStream` subscribes before draining, drains from `_capabilityStore` **once**, emits `QueueEmpty = true`, and skips overlap `QueueId`s from the live channel without ever delivering an envelope twice.
+     - Verify `DeleteAccountAsync` purges all device bindings, UAKs, and queued envelopes for the account.
+  5. Physical file hygiene (excluding `bin`/`obj`):
      - `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` → **0 files**.
-  3. Integration test suite exits `0` with `0` failures and `0` skipped tests:
+  6. All 8 Layer 1–5 test suites exit `0` with `0` failures and `0` skipped tests:
+     - `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore --verbosity minimal`
+     - `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore --verbosity minimal`
+     - `dotnet test source/Percolator.Apps.Chat.Tests/Percolator.Apps.Chat.Tests.csproj --no-restore --verbosity minimal`
+     - `dotnet test source/Percolator.Apps.FileTransfer.Tests/Percolator.Apps.FileTransfer.Tests.csproj --no-restore --verbosity minimal`
+     - `dotnet test source/Percolator.Infrastructure.Tests/Percolator.Infrastructure.Tests.csproj --no-restore --verbosity minimal`
+     - `dotnet test source/Percolator.Infrastructure.Windows.Tests/Percolator.Infrastructure.Windows.Tests.csproj --no-restore --verbosity minimal`
+     - `dotnet test source/Percolator.Domain.IntegrationTests/Percolator.Domain.IntegrationTests.csproj --no-restore --verbosity minimal`
      - `dotnet test source/Percolator.ApplicationIntegrationTests/Percolator.ApplicationIntegrationTests.csproj --no-restore --verbosity minimal`
-- **Pass Rule**: If checks 1–3 all pass, record the verification count in `PROTO-INT-02A` and stop (no refactoring or extra tests). If any check fails, fix only the failing item inside `Percolator.ApplicationIntegrationTests` and re-run checks 1–3.
+- **Pass Rule**: If checks 1–6 all pass, record the verification counts in `PROTO-INT-02A` and stop (no refactoring or extra tests). If any check fails, fix only the failing item and re-run checks 1–6.
 
 ---
 
