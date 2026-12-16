@@ -658,7 +658,7 @@ flowchart TD
      - `ValueTask<DomainResult> LinkDeviceAsync(PublicIdentityId ownerIdentityId, DeviceId newDeviceId, RegistrationId newRegistrationId, DrainToken newDrainToken, CancellationToken ct = default);`
      - `ValueTask<DomainResult> UnlinkDeviceAsync(RelayDeviceAccountId account, CancellationToken ct = default);`
      - `ValueTask<IReadOnlyList<(DeviceId DeviceId, RegistrationId RegistrationId)>> ListDevicesAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default);`
-     - `ValueTask<int> DeleteAccountAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default);`
+     - `ValueTask DeleteAccountAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default);`
      - `ValueTask<DomainResult<MismatchedDeviceSet?>> EnqueueMultiDeviceAsync(PublicIdentityId targetIdentityId, DeliveryToken presentedUak, IReadOnlyDictionary<DeviceId, (RegistrationId RegistrationId, MailboxEnvelope Envelope)> deviceEnvelopes, long maxMailboxBytes, bool ephemeral, CancellationToken ct = default);`
   2. **Delete** `Percolator.Domain/Delivery/Hosting/RelayMailboxQueue.cs` and `Percolator.Domain.Tests/Delivery/RelayMailboxQueueTests.cs`.
 - **Acceptance Criteria**:
@@ -673,22 +673,25 @@ flowchart TD
 - **Allowed Projects to Modify**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, `Percolator.Infrastructure.Windows.Tests` **ONLY** — specifically `RelayEntities.cs`, `SqliteRelayMailboxCapabilityStore.cs`, both `FakeRelayMailboxCapabilityStore.cs` files, and `SqliteRelayMailboxCapabilityStoreTests.cs`.
 - **Hard-Break EF Rule**: Use `IDbContextFactory<PercolatorDbContext>` — **zero EF migrations**.
 - **Concrete Changes**:
-  1. **Entity (`Persistence/Entities/RelayEntities.cs`)**: Add `public uint RegistrationId { get; set; } = 1u;` to `RelayMailboxCapabilityEntity`.
-  2. **SQLite Store (`Persistence/Repositories/SqliteRelayMailboxCapabilityStore.cs`)**: Implement all 6 new `IRelayMailboxCapabilityStore` methods:
-     - `RegisterDeviceAsync`: persists `(OwnerIdentityId, DeviceId, RegistrationId, DrainToken)` and sets/rotates the account-wide `DeliveryToken` (UAK) for `account.OwnerIdentityId`.
-     - `LinkDeviceAsync`: registers `(ownerIdentityId, newDeviceId, newRegistrationId, newDrainToken)` while **preserving** the existing account-wide UAK from the primary device (fail with `ACCOUNT_NOT_REGISTERED` if no primary device exists; never invent a random placeholder UAK).
+  1. **Entity (`Persistence/Entities/RelayEntities.cs`)**: Add `public uint RegistrationId { get; set; } = 1u;` to `RelayMailboxCapabilityEntity` and `public DateTimeOffset? ExpiresAtUtc { get; set; }` to `RelayQueuedEnvelopeEntity` (if not already present).
+  2. **SQLite Store (`Persistence/Repositories/SqliteRelayMailboxCapabilityStore.cs`)**: Inject `IDateTimeProvider` (non-nullable required) alongside `IDbContextFactory<PercolatorDbContext>` and implement all 6 new `IRelayMailboxCapabilityStore` methods:
+     - `RegisterDeviceAsync`: validate `registrationId.IsValid` (`1..16383`, matching Signal's 14-bit registration ID); persist `(OwnerIdentityId, DeviceId, RegistrationId, DrainToken)` and update the account-wide `DeliveryToken` (UAK) across **all** registered device rows for `account.OwnerIdentityId` so `ProfileKey`/UAK rotation never leaves secondary devices with a stale UAK.
+     - `LinkDeviceAsync`: validate `newRegistrationId.IsValid`; register `(ownerIdentityId, newDeviceId, newRegistrationId, newDrainToken)` while **preserving** the existing account-wide UAK from the primary device (fail with `ACCOUNT_NOT_REGISTERED` if no primary device exists; never invent a random placeholder UAK).
      - `UnlinkDeviceAsync`: removes the device's capability row and purges only that device's queued envelopes.
      - `ListDevicesAsync`: returns all active `(DeviceId, RegistrationId)` rows for `ownerIdentityId`.
-     - `DeleteAccountAsync`: deletes all capability rows, authorized tokens, and queued envelopes for `ownerIdentityId`, returning total purged envelopes.
+     - `DeleteAccountAsync`: deletes all capability rows, authorized tokens, and queued envelopes for `ownerIdentityId` (matching `signal-server`'s `AccountsManager.delete` returning void).
      - `EnqueueMultiDeviceAsync`:
-       1. Constant-time verify `presentedUak` (`CryptographicOperations.FixedTimeEquals`) against the account-wide UAK (`DELIVERY_TOKEN_INVALID`).
-       2. Load registered `(DeviceId → RegistrationId)` map for `targetIdentityId` and compute `MissingDevices`, `ExtraDevices`, `StaleDevices`.
-       3. If any mismatch exists, return `DomainResult<MismatchedDeviceSet?>.Success(mismatch)` with **0** database writes (atomic).
-       4. If exact match:
-          - `ephemeral == true`: push via `TryWrite` to live `SubscribeMailbox` subscribers only; if offline, drop immediately (**0** SQLite writes).
-          - `ephemeral == false`: enforce `maxMailboxBytes` (`MAILBOX_QUOTA_EXCEEDED`), persist each device's envelope to `RelayQueuedEnvelopes`, and push to live `SubscribeMailbox` subscribers.
+       1. Inside a **single SQLite transaction** (`BeginTransactionAsync`):
+          - Constant-time verify `presentedUak` (`CryptographicOperations.FixedTimeEquals`) against the account-wide UAK (`DELIVERY_TOKEN_INVALID`).
+          - Load registered `(DeviceId → RegistrationId)` map for `targetIdentityId` and compute `MissingDevices`, `ExtraDevices`, `StaleDevices`.
+          - If any mismatch exists, roll back / return `DomainResult<MismatchedDeviceSet?>.Success(mismatch)` with **0** database writes (atomic).
+          - If exact match and `ephemeral == false`: enforce `maxMailboxBytes` (`MAILBOX_QUOTA_EXCEEDED`), persist each device's envelope (with `ExpiresAtUtc`) to `RelayQueuedEnvelopes`, and commit the transaction.
+       2. **Post-commit live push**:
+          - When `ephemeral == true`: push via `TryWrite` to live `SubscribeMailbox` subscribers only; if offline, drop silently and return `Success(null)` (**0** SQLite writes, zero presence leak).
+          - When `ephemeral == false`: push to live `SubscribeMailbox` subscribers **only after `CommitAsync` succeeds** (preventing phantom live pushes on failed commits).
+     - `GetEnvelopesAsync`: filter out (and do not deliver) any queued envelope whose `ExpiresAtUtc <= _timeProvider.UtcNow`.
   3. **Test Doubles**: Implement the 6 methods in `Percolator.Infrastructure.Tests/Fakes/FakeRelayMailboxCapabilityStore.cs` and `Percolator.Infrastructure.Windows.Tests/Fakes/FakeRelayMailboxCapabilityStore.cs`.
-  4. **Invariant Tests (`Percolator.Infrastructure.Tests/Persistence/SqliteRelayMailboxCapabilityStoreTests.cs`)**: Add focused tests covering: (a) drain-auth separation (UAK cannot drain; per-device `DrainToken` can), (b) atomic `MismatchedDeviceSet` rejection (missing/extra/stale → 0 rows written), (c) `LinkDeviceAsync` preserves account UAK, (d) `ephemeral = true` drops when offline (0 rows written) and delivers when online, and (e) `DeleteAccountAsync` purges all devices and envelopes.
+  4. **Invariant Tests (`Percolator.Infrastructure.Tests/Persistence/SqliteRelayMailboxCapabilityStoreTests.cs`)**: Add focused tests covering: (a) drain-auth separation (UAK cannot drain; per-device `DrainToken` can), (b) atomic `MismatchedDeviceSet` rejection (missing/extra/stale → 0 rows written), (c) `LinkDeviceAsync` preserves account UAK and `RegisterDeviceAsync` UAK rotation propagates to all linked devices, (d) `ephemeral = true` drops when offline (0 rows written) and delivers when online, (e) expired-envelope TTL filtering (`ExpiresAtUtc <= UtcNow` dropped on drain — migrated from `RelayMailboxQueueTests.cs`), and (f) `DeleteAccountAsync` purges all devices and envelopes.
 - **Acceptance Criteria**:
   - [ ] `SqliteRelayMailboxCapabilityStore.cs` and both `FakeRelayMailboxCapabilityStore.cs` compile cleanly against the updated `IRelayMailboxCapabilityStore` (full test run runs after `PROTO-INT-01B3` removes `RelayMailboxQueue` from endpoints).
 
@@ -703,7 +706,7 @@ flowchart TD
   1. **`Transport/Endpoints/AuthenticatedRelayEndpoint.cs`**:
      - Remove `_mailboxQueue` field/parameter and remove the temporary static `_accountUaks` dictionary.
      - Route `RegisterMailbox`, `LinkDevice`, `UnlinkDevice`, `ListDevices`, and `DeleteAccount` exclusively through `_capabilityStore`.
-     - In `ConnectMailboxStream`: subscribe to `_capabilityStore.SubscribeMailbox(account, liveChannel.Writer)` first, drain persisted envelopes **once** from `_capabilityStore.GetEnvelopesAsync(account)` (recording sent `QueueId`s in a `HashSet<string>`), emit `QueueEmpty = true`, and stream live pushes skipping any `QueueId` already sent during initial drain.
+     - In `ConnectMailboxStream`: subscribe to `_capabilityStore.SubscribeMailbox(account, liveChannel.Writer)` first, drain persisted envelopes **once** from `_capabilityStore.GetEnvelopesAsync(account)` (recording sent `QueueId`s in a `HashSet<string>`), emit `QueueEmpty = true`, and stream live pushes skipping any `QueueId` already sent during initial drain. Treat `Ack(QueueId)` for an unpersisted `ephemeral = true` envelope (`AcknowledgeEnvelopeAsync == false`) as a harmless no-op.
   2. **`Transport/Endpoints/UnauthenticatedDeliveryEndpoint.cs`**:
      - Remove `_mailboxQueue` field/parameter.
      - In `EnqueueMailbox`: delegate directly to `_capabilityStore.EnqueueMultiDeviceAsync(...)` (passing `request.Ephemeral` and `policy.MaxMailboxBytes`).
