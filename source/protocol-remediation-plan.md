@@ -646,101 +646,263 @@ flowchart TD
 
 ---
 
-### Ticket `PROTO-INT-01B1` — Domain Single-Queue Port & `RelayMailboxQueue` Retirement
+### Ticket `PROTO-INT-01B1` — Domain Single-Queue Port, `EnvelopeType`, `RegistrationId` Updates & `RelayMailboxQueue` Retirement
 
 - **Dependencies**: `PROTO-INT-01`.
-- **Rationale (Signal-Server Alignment)**: `signal-server` maintains a single account/device registry (`AccountsManager`) and a single durable message queue + live pub/sub store (`MessagesManager` + `MessageAvailabilityListener`). Running both in-memory `RelayMailboxQueue` and SQLite-backed `IRelayMailboxCapabilityStore` caused duplicate delivery on reconnect and split UAK/device state across two stores.
+- **Rationale (Signal-Server Alignment)**: `signal-server` (`AccountsManager` + `MessagesManager` + `MessageSender`) maintains a single account/device registry and a single durable message queue + live pub/sub store, validating `(deviceId, registrationId)` atomically on **both** 1:1 (`PUT /v1/messages/{destination}`, authorized by either UAK or single-member `GroupSendFullToken`) and MRM (`PUT /v1/messages/multi_recipient`, returning `409`/`410` per-account device mismatches or `uuids404` for unregistered/deleted accounts), while preserving `Envelope.Type` (`UNIDENTIFIED_SENDER` vs `PLAINTEXT_CONTENT`).
 - **Allowed Projects to Modify**: `Percolator.Domain`, `Percolator.Domain.Tests` **ONLY**. Do **not** edit `Infrastructure`, `Application`, `Apps.*`, or tests outside `Percolator.Domain.Tests`.
 - **Must Compile & Pass Testing**: `Percolator.Domain`, `Percolator.Domain.Tests` **ONLY**. (`Percolator.Infrastructure*` is intentionally broken until `PROTO-INT-01B2` / `01B3`.)
 - **Concrete Changes**:
-  1. **Extend `Percolator.Domain/Delivery/Ports/IRelayMailboxCapabilityStore.cs`** with 6 explicit methods:
+  1. **Add MRM Queue Value Objects (`Percolator.Domain/Delivery/ValueObjects/MultiRecipientMailboxItem.cs`)**:
+     - `public sealed record MultiRecipientMailboxItem(PublicIdentityId RecipientId, IReadOnlyDictionary<DeviceId, RegistrationId> ExpectedDevices, ReadOnlyMemory<byte> ReceivedMessageBytes, DateTimeOffset EnqueuedAtUtc, DateTimeOffset ExpiresAtUtc);`
+     - `public sealed record MultiRecipientEnqueueOutcome(IReadOnlyList<MismatchedDeviceSet> MismatchedRecipients, IReadOnlyList<PublicIdentityId> UnregisteredRecipientIds);`
+  2. **Preserve `EnvelopeType` on `RelayQueuedEnvelopeRecord` (`Percolator.Domain/Delivery/ValueObjects/RelayQueuedEnvelopeRecord.cs`)**:
+     - Extend record signature to `public sealed record RelayQueuedEnvelopeRecord(MailboxQueueId QueueId, ReadOnlyMemory<byte> EnvelopePayload, DateTimeOffset EnqueuedAtUtc, uint EnvelopeType = 1u);` (`1u = UNIDENTIFIED_SENDER`, `2u = PLAINTEXT_CONTENT` for `DecryptionErrorReceipt`).
+  3. **Expose `RegistrationId` on `MailboxTokenTriad` (`Percolator.Domain/Delivery/Model/MailboxTokenTriad.cs`)**:
+     - Add required `RegistrationId RegistrationId` property (and constructor parameter) so clients carry the persisted 14-bit random `RegistrationId` from `RelayMailboxBinding` into `RegisterMailbox` and `PublishPreKeyBundle` (eliminating hardcoded `1u`).
+  4. **Allow `RegistrationId` Updates on `RelayHostedPreKeyBundle` (`Percolator.Domain/Delivery/Hosting/RelayHostedPreKeyBundle.cs`)**:
+     - Change `public RegistrationId RegistrationId { get; }` to `{ get; private set; }` and add `public DomainResult UpdateRegistrationId(RegistrationId registrationId)` (validates `registrationId.IsValid` `1..16383`, sets `RegistrationId = registrationId`) so device re-registration updates hosted pre-key bundles instead of trapping `StaleDevices` healing in an infinite loop. Add a unit test in `Percolator.Domain.Tests`.
+  5. **Extend `Percolator.Domain/Delivery/Ports/IRelayMailboxCapabilityStore.cs`**:
      - `ValueTask<DomainResult> RegisterDeviceAsync(RelayDeviceAccountId account, RegistrationId registrationId, DeliveryToken accountUak, DrainToken drainToken, DrainToken? existingDrainToken = null, CancellationToken ct = default);`
      - `ValueTask<DomainResult> LinkDeviceAsync(PublicIdentityId ownerIdentityId, DeviceId newDeviceId, RegistrationId newRegistrationId, DrainToken newDrainToken, CancellationToken ct = default);`
      - `ValueTask<DomainResult> UnlinkDeviceAsync(RelayDeviceAccountId account, CancellationToken ct = default);`
      - `ValueTask<IReadOnlyList<(DeviceId DeviceId, RegistrationId RegistrationId)>> ListDevicesAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default);`
      - `ValueTask DeleteAccountAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default);`
-     - `ValueTask<DomainResult<MismatchedDeviceSet?>> EnqueueMultiDeviceAsync(PublicIdentityId targetIdentityId, DeliveryToken presentedUak, IReadOnlyDictionary<DeviceId, (RegistrationId RegistrationId, MailboxEnvelope Envelope)> deviceEnvelopes, long maxMailboxBytes, bool ephemeral, CancellationToken ct = default);`
-  2. **Delete** `Percolator.Domain/Delivery/Hosting/RelayMailboxQueue.cs` and `Percolator.Domain.Tests/Delivery/RelayMailboxQueueTests.cs`.
+     - `ValueTask<DomainResult<MismatchedDeviceSet?>> EnqueueMultiDeviceAsync(PublicIdentityId targetIdentityId, DeliveryToken? presentedUak, bool authorizedByGroupToken, IReadOnlyDictionary<DeviceId, (RegistrationId RegistrationId, MailboxEnvelope Envelope)> deviceEnvelopes, uint envelopeType, long maxMailboxBytes, bool ephemeral, CancellationToken ct = default);`
+     - `ValueTask<DomainResult<MultiRecipientEnqueueOutcome>> EnqueueMultiRecipientAsync(IReadOnlyList<MultiRecipientMailboxItem> recipients, long maxMailboxBytes, bool ephemeral, CancellationToken ct = default);`
+     - Update `EnqueueAuthenticatedInitialAsync` to validate `(DeviceId, RegistrationId)` atomically as well: `ValueTask<DomainResult<MismatchedDeviceSet?>> EnqueueAuthenticatedInitialAsync(RelayDeviceAccountId account, RegistrationId expectedRegistrationId, MailboxEnvelope envelope, uint envelopeType, long maxMailboxBytes, CancellationToken ct = default);`
+  6. **Delete** `Percolator.Domain/Delivery/Hosting/RelayMailboxQueue.cs` and `Percolator.Domain.Tests/Delivery/RelayMailboxQueueTests.cs`.
 - **Acceptance Criteria**:
   - [ ] `git grep -n "RelayMailboxQueue" -- source/Percolator.Domain/ source/Percolator.Domain.Tests/` returns **0 matches** (excluding `unit-testing.md` / doc comments).
   - [ ] `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore --verbosity minimal` exits `0`.
 
 ---
 
-### Ticket `PROTO-INT-01B2` — SQLite Single-Queue Store & Invariant Tests
+### Ticket `PROTO-INT-01B2` — SQLite Single-Queue Store (Explicit Account/Device Columns, 1:1 + MRM Atomic Validation, `RegistrationId`, `EnvelopeType`, TTL) & Invariant Tests
 
 - **Dependencies**: `PROTO-INT-01B1`.
-- **Allowed Projects to Modify**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, `Percolator.Infrastructure.Windows.Tests` **ONLY** — specifically `RelayEntities.cs`, `SqliteRelayMailboxCapabilityStore.cs`, both `FakeRelayMailboxCapabilityStore.cs` files, and `SqliteRelayMailboxCapabilityStoreTests.cs`.
+- **Allowed Projects to Modify**: `Percolator.Application` (`RelayDirectoryService.cs` only — thread `binding.RegistrationId` into `MailboxTokenTriad`), `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, `Percolator.Infrastructure.Windows.Tests` **ONLY** — specifically `RelayEntities.cs`, `PercolatorDbContext.cs`, `SqliteRelayMailboxCapabilityStore.cs`, `SqliteRelayRegistrationRepository.cs`, `SqliteRelayPreKeyRepository.cs`, both `FakeRelayMailboxCapabilityStore.cs` files, and `SqliteRelayMailboxCapabilityStoreTests.cs`.
 - **Hard-Break EF Rule**: Use `IDbContextFactory<PercolatorDbContext>` — **zero EF migrations**.
 - **Concrete Changes**:
-  1. **Entity (`Persistence/Entities/RelayEntities.cs`)**: Add `public uint RegistrationId { get; set; } = 1u;` to `RelayMailboxCapabilityEntity` and `public DateTimeOffset? ExpiresAtUtc { get; set; }` to `RelayQueuedEnvelopeEntity` (if not already present).
-  2. **SQLite Store (`Persistence/Repositories/SqliteRelayMailboxCapabilityStore.cs`)**: Inject `IDateTimeProvider` (non-nullable required) alongside `IDbContextFactory<PercolatorDbContext>` and implement all 6 new `IRelayMailboxCapabilityStore` methods:
-     - `RegisterDeviceAsync`: validate `registrationId.IsValid` (`1..16383`, matching Signal's 14-bit registration ID); persist `(OwnerIdentityId, DeviceId, RegistrationId, DrainToken)` and update the account-wide `DeliveryToken` (UAK) across **all** registered device rows for `account.OwnerIdentityId` so `ProfileKey`/UAK rotation never leaves secondary devices with a stale UAK.
-     - `LinkDeviceAsync`: validate `newRegistrationId.IsValid`; register `(ownerIdentityId, newDeviceId, newRegistrationId, newDrainToken)` while **preserving** the existing account-wide UAK from the primary device (fail with `ACCOUNT_NOT_REGISTERED` if no primary device exists; never invent a random placeholder UAK).
-     - `UnlinkDeviceAsync`: removes the device's capability row and purges only that device's queued envelopes.
-     - `ListDevicesAsync`: returns all active `(DeviceId, RegistrationId)` rows for `ownerIdentityId`.
-     - `DeleteAccountAsync`: deletes all capability rows, authorized tokens, and queued envelopes for `ownerIdentityId` (matching `signal-server`'s `AccountsManager.delete` returning void).
-     - `EnqueueMultiDeviceAsync`:
-       1. Inside a **single SQLite transaction** (`BeginTransactionAsync`):
-          - Constant-time verify `presentedUak` (`CryptographicOperations.FixedTimeEquals`) against the account-wide UAK (`DELIVERY_TOKEN_INVALID`).
-          - Load registered `(DeviceId → RegistrationId)` map for `targetIdentityId` and compute `MissingDevices`, `ExtraDevices`, `StaleDevices`.
-          - If any mismatch exists, roll back / return `DomainResult<MismatchedDeviceSet?>.Success(mismatch)` with **0** database writes (atomic).
-          - If exact match and `ephemeral == false`: enforce `maxMailboxBytes` (`MAILBOX_QUOTA_EXCEEDED`), persist each device's envelope (with `ExpiresAtUtc`) to `RelayQueuedEnvelopes`, and commit the transaction.
-       2. **Post-commit live push**:
-          - When `ephemeral == true`: push via `TryWrite` to live `SubscribeMailbox` subscribers only; if offline, drop silently and return `Success(null)` (**0** SQLite writes, zero presence leak).
-          - When `ephemeral == false`: push to live `SubscribeMailbox` subscribers **only after `CommitAsync` succeeds** (preventing phantom live pushes on failed commits).
-     - `GetEnvelopesAsync`: filter out (and do not deliver) any queued envelope whose `ExpiresAtUtc <= _timeProvider.UtcNow`.
-  3. **Test Doubles**: Implement the 6 methods in `Percolator.Infrastructure.Tests/Fakes/FakeRelayMailboxCapabilityStore.cs` and `Percolator.Infrastructure.Windows.Tests/Fakes/FakeRelayMailboxCapabilityStore.cs`.
-  4. **Invariant Tests (`Percolator.Infrastructure.Tests/Persistence/SqliteRelayMailboxCapabilityStoreTests.cs`)**: Add focused tests covering: (a) drain-auth separation (UAK cannot drain; per-device `DrainToken` can), (b) atomic `MismatchedDeviceSet` rejection (missing/extra/stale → 0 rows written), (c) `LinkDeviceAsync` preserves account UAK and `RegisterDeviceAsync` UAK rotation propagates to all linked devices, (d) `ephemeral = true` drops when offline (0 rows written) and delivers when online, (e) expired-envelope TTL filtering (`ExpiresAtUtc <= UtcNow` dropped on drain — migrated from `RelayMailboxQueueTests.cs`), and (f) `DeleteAccountAsync` purges all devices and envelopes.
+  1. **Explicit Account/Device, `RegistrationId`, `EnvelopeType`, and `ExpiresAtUtc` Columns (`RelayEntities.cs` & `PercolatorDbContext.cs`)**:
+     - `RelayMailboxCapabilityEntity`: add `public Guid OwnerIdentityId { get; set; }`, `public uint DeviceId { get; set; }`, and `public uint RegistrationId { get; set; } = 1u;`. Add `entity.HasIndex(e => new { e.OwnerIdentityId, e.DeviceId });` in `PercolatorDbContext.cs` so per-account SQLite queries (`Where(c => c.OwnerIdentityId == ownerGuid)`) translate directly to indexed SQL without prefix-scanning `byte[] RoutingToken`.
+     - `RelayQueuedEnvelopeEntity`: add `public Guid OwnerIdentityId { get; set; }`, `public uint DeviceId { get; set; }`, `public uint EnvelopeType { get; set; } = 1u;`, and `public DateTimeOffset? ExpiresAtUtc { get; set; }`. Add `entity.HasIndex(e => new { e.OwnerIdentityId, e.DeviceId });` in `PercolatorDbContext.cs`.
+     - `RelayMailboxBindingEntity`: add `public uint DeviceId { get; set; } = 1u;` and `public uint RegistrationId { get; set; } = 1u;`. Update `PercolatorDbContext.cs` composite PK from `HasKey(e => new { e.RelayIdentityId, e.OwnerIdentityId })` to `HasKey(e => new { e.RelayIdentityId, e.OwnerIdentityId, e.DeviceId })`.
+     - `RelayPreKeyEntity`: add `public uint RegistrationId { get; set; } = 1u;`.
+     - Update `SqliteRelayRegistrationRepository.cs`: key `SaveAsync` by `(b.OwnerIdentityId == binding.OwnerIdentityId.Value && b.DeviceId == binding.DeviceId.Value)` and persist/rehydrate `new DeviceId(b.DeviceId)` and `new RegistrationId(b.RegistrationId)` in `MapAsync` (removing both hardcoded `DeviceId.Primary` at line 162 and `new RegistrationId(1u)` at line 164!).
+     - Update `SqliteRelayPreKeyRepository.cs`: persist `bundle.RegistrationId.Value` and rehydrate `new RegistrationId(entity.RegistrationId)` (removing hardcoded `new RegistrationId(1u)` at lines 345 and 387).
+     - Update `Percolator.Application/Delivery/RelayDirectoryService.cs` to pass `binding.RegistrationId` into `MailboxTokenTriad`.
+  2. **SQLite Single-Queue Store (`Persistence/Repositories/SqliteRelayMailboxCapabilityStore.cs`)**:
+     - **Delete** the secret-leaking debug `Console.WriteLine("[VERIFY]...")` at line 142!
+     - Inject `IDateTimeProvider` (non-nullable required, `ArgumentNullException.ThrowIfNull`) alongside `IDbContextFactory<PercolatorDbContext>` (updating DI registration and tests).
+     - `RegisterDeviceAsync`: validate `registrationId.IsValid` (`1..16383`); persist `(OwnerIdentityId, DeviceId, RegistrationId, DrainToken)` (verifying `existingDrainToken` / current `DrainToken` when updating an existing row) and propagate the account-wide `DeliveryToken` (UAK) + `RelayMailboxAuthorizedTokens` ring entry across **all** registered device rows for `account.OwnerIdentityId` so `ProfileKey`/UAK rotation never leaves linked secondary devices out of sync.
+     - `LinkDeviceAsync`: validate `newRegistrationId.IsValid`; load existing primary capability row for `ownerIdentityId` (return `ACCOUNT_NOT_REGISTERED` failure if none exists — never invent a random UAK); insert/update `(ownerIdentityId, newDeviceId, newRegistrationId, existingAccountUak, newDrainToken)`.
+     - `UnlinkDeviceAsync`: delete the device's capability row (and cascade/delete only that device's `RelayQueuedEnvelopes` and `RelayMailboxAuthorizedTokens`).
+     - `ListDevicesAsync`: query `Where(c => c.OwnerIdentityId == ownerIdentityId.Value)` ordered by `DeviceId` and return `(new DeviceId(c.DeviceId), new RegistrationId(c.RegistrationId))`.
+     - `DeleteAccountAsync`: delete all `RelayMailboxCapabilities`, `RelayMailboxAuthorizedTokens`, and `RelayQueuedEnvelopes` rows where `OwnerIdentityId == ownerIdentityId.Value`.
+     - `EnqueueMultiDeviceAsync` (mirroring `Signal-Server` `MessageController.sendSealedSenderMessage` + `MessageSender.sendMessages`):
+       1. Validate `envelopeType is 1u or 2u`.
+       2. Inside a **single SQLite transaction** (`BeginTransactionAsync`):
+          - Load all capability rows for `targetIdentityId.Value`. If `0` rows exist, roll back and return `DomainResult<MismatchedDeviceSet?>.Failure(new DomainError("MAILBOX_NOT_FOUND", ...))`.
+          - Authorization check: if `!authorizedByGroupToken`, require `presentedUak != null` and constant-time verify (`CryptographicOperations.FixedTimeEquals`) against the account's `DeliveryToken` or `RelayMailboxAuthorizedTokens` (`DELIVERY_TOKEN_INVALID` on mismatch). (When `authorizedByGroupToken == true`, the caller endpoint has already verified the single-member `GroupSendFullToken` against `targetIdentityId`.)
+          - Compare `deviceEnvelopes` `(DeviceId → RegistrationId)` against registered capability rows:
+            - Registered device missing from `deviceEnvelopes` → `MissingDevices`
+            - `deviceEnvelopes` device not registered → `ExtraDevices`
+            - Registered device with `RegistrationId != expected` → `StaleDevices`
+          - If any of `MissingDevices`, `ExtraDevices`, or `StaleDevices` is non-empty: roll back and return `DomainResult<MismatchedDeviceSet?>.Success(mismatch)` with **0** database writes.
+          - If exact match and `!ephemeral`: enforce per-device `maxMailboxBytes` (`MAILBOX_QUOTA_EXCEEDED`, summing non-expired queued bytes), insert `RelayQueuedEnvelopeEntity` rows (storing `OwnerIdentityId`, `DeviceId`, `EnvelopeType`, `EnqueuedAtUtc`, `ExpiresAtUtc = envelope.ExpiresAtUtc`), and `CommitAsync`.
+       3. **Post-commit live push**:
+          - When `ephemeral == true`: **0** SQLite writes; push `RelayQueuedEnvelopeRecord(..., envelopeType)` via `TryWrite` to live `SubscribeMailbox` subscribers only (if offline, drop silently with `Success(null)` — zero presence leak).
+          - When `ephemeral == false`: push `RelayQueuedEnvelopeRecord(..., envelopeType)` to live subscribers **only after `CommitAsync` succeeds**.
+     - `EnqueueMultiRecipientAsync` (mirroring `Signal-Server` `MessageController.sendMultiRecipientMessage` + `MessageSender.sendMultiRecipientMessage`):
+       1. Reject duplicate `(RecipientId, DeviceId)` entries across `recipients` (`DUPLICATE_MRM_RECIPIENT`).
+       2. Inside a **single SQLite transaction**: for every `item` in `recipients`, load registered capability rows for `item.RecipientId.Value`:
+          - If **0** rows exist on this relay (unregistered / deleted account): add `item.RecipientId` to `unregisteredRecipientIds` (`uuids404`) and skip device-mismatch generation (matching `Signal-Server` `MessageController.java:560-581` so one deleted account never bricks group delivery for remaining active members!).
+          - If **>= 1** rows exist: compute `MissingDevices`, `ExtraDevices`, `StaleDevices` against `item.ExpectedDevices`.
+       3. If **any** resolved account has a non-empty mismatch: roll back atomically (**0** rows written for **all** recipients) and return `MultiRecipientEnqueueOutcome(mismatches, unregisteredRecipientIds)`.
+       4. If **all** resolved accounts match: when `!ephemeral`, enforce `maxMailboxBytes`, persist `RelayQueuedEnvelopeEntity` rows (`EnvelopeType = 1u`, `ExpiresAtUtc = item.ExpiresAtUtc`) for all resolved devices, and `CommitAsync`; push post-commit to live subscribers (or push-only/drop-offline when `ephemeral`), returning `MultiRecipientEnqueueOutcome(Array.Empty<MismatchedDeviceSet>(), unregisteredRecipientIds)`.
+     - `EnqueueAuthenticatedInitialAsync`: inside a transaction, load registered rows for `account.OwnerIdentityId`; if `0` rows exist fail `MAILBOX_NOT_FOUND`; if `account.DeviceId` is missing or its `RegistrationId != expectedRegistrationId.Value`, return `MismatchedDeviceSet` with **0** writes; otherwise enforce `maxMailboxBytes`, persist (`EnvelopeType = envelopeType`, `ExpiresAtUtc = envelope.ExpiresAtUtc`), commit, and push post-commit.
+     - `GetEnvelopesAsync`: filter `Where(e => e.RoutingToken == routing && (e.ExpiresAtUtc == null || e.ExpiresAtUtc > now))` ordered by `Ordinal`, mapping `e.EnvelopeType` onto `RelayQueuedEnvelopeRecord`.
+  3. **Test Doubles & Invariant Tests**:
+     - Update `Percolator.Infrastructure.Tests/Fakes/FakeRelayMailboxCapabilityStore.cs` and `Percolator.Infrastructure.Windows.Tests/Fakes/FakeRelayMailboxCapabilityStore.cs`.
+     - Expand `Percolator.Infrastructure.Tests/Persistence/SqliteRelayMailboxCapabilityStoreTests.cs` to cover: (a) drain-auth separation, (b) atomic 1:1 `MismatchedDeviceSet` rejection (0 writes), (c) 1:1 `authorizedByGroupToken: true` enqueue without UAK, (d) atomic MRM rejection on phantom/missing/stale device across recipients (0 writes) + `UnregisteredRecipientIds` (`uuids404`) delivery to remaining resolved recipients when one account was deleted, (e) `LinkDeviceAsync` UAK preservation & `RegisterDeviceAsync` UAK rotation propagation across linked devices, (f) `ephemeral = true` offline drop (0 writes) & online live push, (g) TTL expiry filtering (`ExpiresAtUtc <= UtcNow`) & `EnvelopeType = 2u` preservation on drain, and (h) `DeleteAccountAsync`.
 - **Acceptance Criteria**:
-  - [ ] `SqliteRelayMailboxCapabilityStore.cs` and both `FakeRelayMailboxCapabilityStore.cs` compile cleanly against the updated `IRelayMailboxCapabilityStore` (full test run runs after `PROTO-INT-01B3` removes `RelayMailboxQueue` from endpoints).
+  - [ ] `SqliteRelayMailboxCapabilityStore.cs`, `SqliteRelayRegistrationRepository.cs`, `SqliteRelayPreKeyRepository.cs`, and both `FakeRelayMailboxCapabilityStore.cs` compile cleanly with zero `Console.WriteLine` or hardcoded `1u` / `DeviceId.Primary`.
 
 ---
 
-### Ticket `PROTO-INT-01B3` — Relay Endpoint Single-Queue Wiring & Anti-Shortcut Remediation
+### Ticket `PROTO-INT-01B3` — Relay Endpoints (`EnqueueMailbox` UAK/GSE Auth, MRM `409`/`410`/`uuids404`, `PublishPreKeyBundle` `RegistrationId`), Client `ILocalDeviceContext` & Rule #1 Cleanup
 
 - **Dependencies**: `PROTO-INT-01B2`.
 - **Allowed Projects to Modify**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, `Percolator.Infrastructure.Windows.Tests`, `Percolator.ApplicationIntegrationTests` **ONLY**.
 - **Anti-Shortcut Discipline Rule #1**: **Zero nullable required constructor parameters** (`Type? dep = null`). Every required dependency must be non-nullable with `ArgumentNullException.ThrowIfNull`, and all DI/test call sites updated explicitly.
 - **Concrete Changes**:
-  1. **`Transport/Endpoints/AuthenticatedRelayEndpoint.cs`**:
+  1. **Protobuf Contracts (`Protos/unauthenticated_delivery.proto`)**:
+     - Update `EnqueueMailboxRequestProto` to accept **either** 16-byte `delivery_token` (UAK) **or** single-member `group_send_token` (`GroupSendFullToken`), matching `Signal-Server` `PUT /v1/messages/{destination}`:
+       ```protobuf
+       oneof auth {
+           bytes delivery_token = 2;    // 16-byte account-wide UAK
+           bytes group_send_token = 8;  // single-member GroupSendFullToken for non-contact group co-members
+       }
+       ```
+     - Update `SendMultiRecipientMessageResponseProto` with per-recipient mismatches and `uuids404`:
+       ```protobuf
+       message RecipientMismatchedDevicesProto {
+           bytes target_identity_id = 1;
+           MismatchedDevicesProto mismatched_devices = 2;
+       }
+       message SendMultiRecipientMessageResponseProto {
+           bool success = 1;
+           string error_message = 2;
+           repeated RecipientMismatchedDevicesProto mismatched_recipients = 3;
+           repeated bytes unregistered_recipient_ids = 4; // Signal uuids404
+       }
+       ```
+  2. **`Transport/Endpoints/AuthenticatedRelayEndpoint.cs`**:
      - Remove `_mailboxQueue` field/parameter and remove the temporary static `_accountUaks` dictionary.
-     - Route `RegisterMailbox`, `LinkDevice`, `UnlinkDevice`, `ListDevices`, and `DeleteAccount` exclusively through `_capabilityStore`.
-     - In `ConnectMailboxStream`: subscribe to `_capabilityStore.SubscribeMailbox(account, liveChannel.Writer)` first, drain persisted envelopes **once** from `_capabilityStore.GetEnvelopesAsync(account)` (recording sent `QueueId`s in a `HashSet<string>`), emit `QueueEmpty = true`, and stream live pushes skipping any `QueueId` already sent during initial drain. Treat `Ack(QueueId)` for an unpersisted `ephemeral = true` envelope (`AcknowledgeEnvelopeAsync == false`) as a harmless no-op.
-  2. **`Transport/Endpoints/UnauthenticatedDeliveryEndpoint.cs`**:
+     - Route `RegisterMailbox` (`RegisterDeviceAsync`), `LinkDevice` (`LinkDeviceAsync`), `UnlinkDevice` (`UnlinkDeviceAsync` + `_preKeyRepository.DeleteAsync`), `ListDevices` (`ListDevicesAsync`), and `DeleteAccount` (`DeleteAccountAsync` + `_preKeyRepository.DeleteAsync` for all account bundles) exclusively through `_capabilityStore`.
+     - In `PublishPreKeyBundle` (`existing != null` branch): call `var updateReg = existing.UpdateRegistrationId(registrationId); if (updateReg.IsFailure) return new PublishPreKeyBundleResponse { Success = false };` before `_preKeyRepository.SaveAsync(existing, ...)` so re-registered devices never serve stale `RegistrationId`s!
+     - In `SendInitialHandshake`: validate `request.RecipientRegistrationId is >= 1 and <= 16383` (`StatusCode.InvalidArgument`), pass `new RegistrationId(request.RecipientRegistrationId)` and `envelopeType: 1u` to `_capabilityStore.EnqueueAuthenticatedInitialAsync`, and return `Success = false, ErrorMessage = "MISMATCHED_DEVICES", MismatchedDevices = ...` when a `MismatchedDeviceSet` is returned.
+     - In `ConnectMailboxStream`: subscribe to `_capabilityStore.SubscribeMailbox(account, liveChannel.Writer)` **before** calling `_capabilityStore.GetEnvelopesAsync(account)`, record drained `QueueId`s in a `HashSet<string>` so concurrent live pushes never duplicate drained items, emit `QueueEmpty = true`, map `EnvelopeType = record.EnvelopeType` in `ToProto` (eliminating hardcoded `1u`!), and treat `Ack` for unpersisted `ephemeral` items as a no-op.
+  3. **`Transport/Endpoints/UnauthenticatedDeliveryEndpoint.cs`**:
      - Remove `_mailboxQueue` field/parameter.
-     - In `EnqueueMailbox`: delegate directly to `_capabilityStore.EnqueueMultiDeviceAsync(...)` (passing `request.Ephemeral` and `policy.MaxMailboxBytes`).
-  3. **DI & Test Wiring**:
-     - Remove `RelayMailboxQueue` singleton registrations from `RelayServerServiceCollectionExtensions.cs` and `InfrastructureServiceCollectionExtensions.cs`.
-     - Remove `RelayMailboxQueue` arguments/registrations from `AuthenticatedRelayEndpointTests.cs`, `UnauthenticatedDeliveryEndpointTests.cs`, `RelayBlobClientTests.cs`, and `WindowsPeerGrpcTofuRoundTripTests.cs`.
-  4. **Anti-Shortcut Rule #1 Remediation**:
-     - Make `IPreKeyBundleProvider` non-nullable required in `TransportDispatcher` constructor; update `TransportDispatcherTests.cs` / `OutboxDispatchHostTests.cs`.
-     - Make `IRelayTransferCredentialClient` non-nullable required in `GrpcSwarmTrackerClient` and `TransferPeerTransport` constructors; update any test call sites explicitly.
+     - In `EnqueueMailbox`:
+       - Validate `uint envelopeType = request.EnvelopeType == 0u ? 1u : request.EnvelopeType;` is `1u` or `2u` (`StatusCode.InvalidArgument` otherwise).
+       - Authorize via `request.AuthCase`:
+         - `AuthOneofCase.DeliveryToken`: require 16-byte UAK and pass `presentedUak = DeliveryToken.FromSpan(request.DeliveryToken.Span), authorizedByGroupToken = false`.
+         - `AuthOneofCase.GroupSendToken`: verify `GroupSendFullTokenBytes.FromSpan(request.GroupSendToken.Span)` against `[targetIdentityId]` at `_timeProvider.UtcNow` via `_zkGroupVerifier.VerifyGroupSendFullToken` (throw `StatusCode.PermissionDenied` `"GROUP_SEND_TOKEN_INVALID"` if invalid), then pass `presentedUak = null, authorizedByGroupToken = true`.
+         - `AuthOneofCase.None`: throw `StatusCode.PermissionDenied`.
+       - Delegate directly to `_capabilityStore.EnqueueMultiDeviceAsync(...)`.
+     - In `SendMultiRecipientMessage`:
+       - Reject duplicate `(ACI, DeviceId)` entries across `slicedRecipients` (and any `deviceId == 0` or `registrationId is 0 or > 16383`) with `StatusCode.InvalidArgument` (mirroring `Signal-Server` `MessageUtil.hasDuplicateDevices`).
+       - After verifying `GroupSendFullToken` over all unique ACIs in `slicedRecipients`, build `IReadOnlyList<MultiRecipientMailboxItem>` (preserving each recipient's full `(DeviceId → RegistrationId)` map and `ExpiresAtUtc = now.Add(policy.EnvelopeTtl)`) and call `_capabilityStore.EnqueueMultiRecipientAsync(...)`.
+       - Populate `UnregisteredRecipientIds` from `outcome.UnregisteredRecipientIds`; if `outcome.MismatchedRecipients.Count > 0`, return `Success = false, ErrorMessage = "MISMATCHED_DEVICES"` with `MismatchedRecipients` (**0** envelopes persisted); otherwise return `Success = true`.
+  4. **Client Provisioning `RegistrationId`, `ILocalDeviceContext`, DI & Anti-Shortcut Rule #1 Cleanup**:
+     - `GrpcRelayMailboxProvisioner.cs`: replace hardcoded `1u` at lines 61 and 225 with `tokens.RegistrationId.Value` in both `RegisterMailbox` (including `BuildRegisterMailboxPopPayload`) and `PublishPreKeyBundle`.
+     - Inject `ILocalDeviceContext` (required non-nullable) into `PreKeyBundleProviderAdapter.cs` (replacing hardcoded `DeviceId.Primary` at lines 65 and 75; also remove hardcoded `new RegistrationId(1u)` fallback at line 112 by rejecting invalid `0`/>`16383` registration IDs) and `GrpcRelayAuthCredentialClient.cs` (replacing hardcoded `DeviceId.Primary` at line 63) and `GrpcRelayProtocolClients.cs` line 159 (reject invalid `RegistrationId` instead of falling back to `1u`).
+     - Make `IRelayTransferCredentialClient` non-nullable required in `GrpcSwarmTrackerClient` and `TransferPeerTransport` constructors; update all DI & test call sites explicitly.
+     - Remove `RelayMailboxQueue` from `RelayServerServiceCollectionExtensions.cs`, `InfrastructureServiceCollectionExtensions.cs`, `AuthenticatedRelayEndpointTests.cs`, `UnauthenticatedDeliveryEndpointTests.cs`, `RelayBlobClientTests.cs`, and `WindowsPeerGrpcTofuRoundTripTests.cs`.
+     - Update `RelayPolicyEnforcementIntegrationTests.cs` (`BuildRegisterMailboxRequestAsync`) to use `tokens.RegistrationId.Value`.
 - **Acceptance Criteria**:
   - [ ] `git grep -n "RelayMailboxQueue\|_accountUaks" -- source/Percolator.Domain/ source/Percolator.Domain.Tests/ source/Percolator.Infrastructure/ source/Percolator.Infrastructure.Tests/ source/Percolator.Infrastructure.Windows.Tests/ source/Percolator.ApplicationIntegrationTests/` returns **0 matches**.
   - [ ] All 8 Layer 1–5 test suites exit `0` with `0` failures and `0` skipped tests (including `Percolator.ApplicationIntegrationTests` 42/42).
 
 ---
 
-### Ticket `PROTO-INT-02A` — Integration Tests & Single-Queue Unification Self-Audit Gate
+### Ticket `PROTO-INT-01C1` — Persisted Peer `IdentityKey` Store, Anonymous Group Co-Member PreKey/Handshake/SKDM/Receipt Flow, & Pre-Decrypt Group Auth Order
 
-- **Dependencies**: `PROTO-INT-01`, `PROTO-INT-01B1`, `PROTO-INT-01B2`, `PROTO-INT-01B3`.
-- **Allowed Projects to Modify**: `Percolator.Domain`, `Percolator.Infrastructure*`, `Percolator.ApplicationIntegrationTests` **ONLY** (bug fixes only — if all checks below pass, make **zero code edits**).
+- **Dependencies**: `PROTO-INT-01B3`.
+- **Rationale (Signal-Android & Signal-Server Alignment)**:
+  - Signal stores peer `IdentityKey`s in `IdentityKeyStore` (keyed by ACI, independent of `PeerContact`) so MRM and 1:1 sealing never call `FetchPreKeyBundle` (zero OTPK burn) and never silently drop active group members.
+  - Group co-members who are not 1:1 contacts establish pairwise sessions (for `SKDM`s and `DecryptionErrorReceipt`s) anonymously using single-member `GroupSendFullToken`s on both `FetchPreKeyBundleAnonymous` and `EnqueueMailbox` — never leaking their social graph via authenticated RPCs and never getting quarantined as unapproved 1:1 contact requests on the receiver.
+  - Signal's `MessageContentProcessor` verifies active group membership **before** calling `decryptGroupMessage`, preventing evicted members from mutating Sender Key ratchet state.
+- **Allowed Projects to Modify**: `Percolator.Application`, `Percolator.Application.Tests`, `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests` **ONLY**.
+- **Hard-Break EF Rule**: Use `IDbContextFactory<PercolatorDbContext>` — **zero EF migrations**.
+- **Concrete Changes**:
+  1. **Persisted Peer `IdentityKey` Store (`IPeerDeviceRegistrationStore` + `PeerIdentityKeyEntity`)**:
+     - Extend `Percolator.Application/Ports/IPeerDeviceRegistrationStore.cs` with:
+       - `Task UpsertIdentityKeyAsync(PublicIdentityId peerId, IdentityKey identityKey, CancellationToken ct = default);`
+       - `Task<IdentityKey?> GetIdentityKeyAsync(PublicIdentityId peerId, CancellationToken ct = default);`
+     - Add `PeerIdentityKeyEntity` (`Guid PeerIdentityId` PK, `byte[] IdentityKey` 32B) to `RelayEntities.cs` and `PercolatorDbContext.cs`, and implement both methods in `SqlitePeerDeviceRegistrationStore.cs` (`IDbContextFactory<PercolatorDbContext>`).
+     - Call `UpsertIdentityKeyAsync` whenever a peer's `IdentityKey` is verified or TOFU-pinned: `HandshakeInitiator.InitiateHandshakeAsync`, `HandshakeResponder.ProcessActiveInvitationAsync`, `PairwiseSessionEstablishment.EnsureSessionForUnknownDeviceAsync`, and `MismatchedDeviceHealer.FetchAndVerifyBundleAsync`.
+  2. **Anonymous Group Co-Member Bootstrap, SKDM, Receipt & Zero-OTPK-Burn `TransportDispatcher`**:
+     - **Remove** `IPreKeyBundleProvider? preKeyBundleProvider = null` from `TransportDispatcher` constructor completely (eliminating both the Rule #1 violation and per-message `FetchConsumableBundleAsync` OTPK burn!).
+     - Update `TransportDispatcher.ResolveRecipientIdentityKeyAsync` to resolve from `(await _contactRepository.GetByPeerIdAsync(ownerId, peerId, ct))?.PrimaryPublicKey ?? await _deviceRegistrationStore.GetIdentityKeyAsync(peerId, ct)`.
+     - In `TransportDispatcher.SendGroupMultiRecipientAsync`: if any active non-self group member lacks a known `IdentityKey` or has empty `peerRegs` in `_deviceRegistrationStore`, **fail closed** with `RECIPIENT_IDENTITY_KEY_MISSING` / `RECIPIENT_DEVICES_MISSING` instead of silently `continue;` skipping them or inventing `(DeviceId.Primary, 1)`.
+     - In `GroupKeyDistributionService`: inject `IRelayAnonymousPreKeyClient` and `GroupSendEndorsementCoordinator` (required non-nullable); when establishing a pairwise session with a group co-member (`EnsureSenderKeyDistributedAsync` / `RedistributeSenderKeyAsync`), fetch pre-key bundles anonymously via `IRelayAnonymousPreKeyClient.FetchPreKeyBundleAnonymousAsync` authorized by `_endorsementCoordinator.BuildSingleMemberTokenAsync(group.Id, senderId, memberId, ct)` (falling back to 1:1 UAK or `IPreKeyBundleProvider` only when cached endorsements are not yet present), verifying SPK & PQSPK signatures against any existing pinned contact/identity-store `IdentityKey` (fail closed on mismatch!) and recording `UpsertAsync` + `UpsertIdentityKeyAsync`.
+     - In `PairwisePayloadSender`: when `_routingRepo.GetRouteForExchangeAsync(...)` has no 1:1 `DeliveryToken` **and** `context.ChannelId` resolves to a `GroupChannel` where both `context.SenderIdentityId` and `targetId` are active members, allow `DeliveryRoute.RelayedOneToOne(targetId, groupChannel.RelayEndpoint, targetDeliveryToken: null)` instead of failing with `NO_RELAY_ROUTE_AVAILABLE`.
+     - In `TransportDispatcher.SendMultiDeviceAsync` and `GrpcDecryptionErrorReceiptSender.SendReceiptAsync`:
+       - Resolve `recipientKey` via `contact?.PrimaryPublicKey ?? await _deviceRegistrationStore.GetIdentityKeyAsync(...)`.
+       - When 1:1 `TargetDeliveryToken == null` **and** `job.ChannelId` / `channelId` resolves to an active `GroupChannel`, build a single-member `GroupSendFullTokenBytes` via `_endorsementCoordinator.BuildSingleMemberTokenAsync(channelId, ownerId, targetId, ct)` and send unauthenticated via `EnqueueMailboxRequestProto` (`GroupSendToken` oneof arm, atomic across all target devices!) instead of falling back to authenticated `SendInitialHandshake` or failing with `MISSING_DELIVERY_TOKEN`.
+  3. **Group-Scoped Inbound Handshakes & Pre-Decrypt Group Ingress Auth Order**:
+     - Thread optional sealed `GroupId` onto `InboundHandshakeEnvelope`: add `ChannelId? GroupChannelId = null` to `InboundHandshakeEnvelope` (`InboundEnvelope.cs`, setting base `ChannelId` to `GroupChannelId ?? default`), update `ISessionWirePacker.UnpackHandshakeMessage` (optional `ChannelId? groupChannelId = null`), and pass `decrypted.GroupId is { Length: 16 } ? ChannelId.FromBytes(decrypted.GroupId) : null` in `SealedEnvelopeUnwrapper.cs` (`CiphertextTypePreKey` case).
+     - In `HandshakeResponder` (inject `IPeerDeviceRegistrationStore` and `IGroupKeyDistributionService`, required non-nullable):
+       - When `contact == null || contact.State == ContactState.PendingApproval`, check if `envelope.GroupChannelId` identifies a local `GroupChannel` where both `RecipientIdentityId` and `SenderIdentityId` are `ActiveMembers` (or if any local `GroupChannel` has both as `ActiveMembers`).
+       - If they are active group co-members: verify `envelope.SenderIdentityKey` matches any existing `_deviceRegistrationStore.GetIdentityKeyAsync(envelope.SenderIdentityId)` pin (fail closed with `IDENTITY_KEY_MISMATCH` if mismatched!), **bypass 1:1 contact-request quarantine**, derive and save the `DirectRatchetSession` + `UpsertIdentityKeyAsync` **without** creating a spurious 1:1 `DirectChannel`, and when decrypting 0-RTT `EncryptedPayload`, evaluate `_appRouter.ResolveFilter(appId)` and route `AppId.SystemControl` directly to `_groupKeyDistributionService.ProcessInboundDistributionAsync` using `envelope.GroupChannelId`!
+     - In `InboundIngressPipeline`:
+       - **`ProcessGroupAsync` (Pre-Decrypt Auth Order)**: **before** `_channelLockService.AcquireLockAsync` or `_signalGroupCipher.DecryptGroupMessageAsync`, load `groupChannel = await _channelRepository.GetGroupByIdAsync(group.ChannelId, ct)` and verify `groupChannel != null`, `groupChannel.ActiveMembers.Any(m => m.Id == group.RecipientIdentityId)`, and `groupChannel.ActiveMembers.Any(m => m.Id == group.AuthorIdentityId)`. If not, return `DomainResult.Failure(new DomainError("UNAUTHORIZED_GROUP", ...))` immediately — **zero Sender Key ratchet mutation** for evicted or non-member senders. Also verify `group.SenderCertificateIdentityKey` matches pinned contact/identity-store key when present.
+       - Update `ValidateSenderCertificatePolicyAsync`, `IsReceiptEmissionAuthorizedAsync`, and `RecoverResendableSessionAsync` (inject `GroupSendEndorsementCoordinator` + `IPeerDeviceRegistrationStore`) so group co-members without a 1:1 `PeerContact` validate against `_deviceRegistrationStore.GetIdentityKeyAsync`, emit `DecryptionErrorReceipt`s when sharing an active group, and recover resendable sessions using `GroupSendFullToken` when 1:1 UAK is absent.
+  4. **Anonymous Group Support in `MismatchedDeviceHealer.cs`**:
+     - Inject `GroupSendEndorsementCoordinator` (required non-nullable) into `MismatchedDeviceHealer`.
+     - Extend `HealAsync(PublicIdentityId ownerId, MismatchedDeviceSet mismatch, RelayEndpoint endpoint, ChannelId? groupChannelId = null, CancellationToken ct = default)`:
+       - When 1:1 `route?.DeliveryToken` is null and `groupChannelId.HasValue`: authorize `FetchPreKeyBundleAnonymousAsync` with `_endorsementCoordinator.BuildSingleMemberTokenAsync(groupChannelId.Value, ownerId, targetId, ct)`.
+       - Verify bundle identity key + SPK + PQSPK signatures against `contact?.PrimaryPublicKey ?? await _deviceStore.GetIdentityKeyAsync(targetId, ct)` — still failing closed when neither has a pinned key (relay device-injection guard preserved!).
+  5. **Tests**: Update `Percolator.Application.Tests` and `Percolator.Infrastructure.Tests` and add unit tests verifying: (a) evicted group member's message is rejected **before** `DecryptGroupMessageAsync` is invoked, (b) `TransportDispatcher` burns zero pre-keys and fails closed on missing active member keys/devices, (c) non-contact group co-member handshake bypasses 1:1 quarantine and processes 0-RTT `SKDM`, and (d) `MismatchedDeviceHealer` heals a non-contact group co-member via `GroupSendFullToken` + persisted `IdentityKey`.
+- **Acceptance Criteria**:
+  - [ ] `Percolator.Application.Tests`, `Percolator.Infrastructure.Tests`, and `Percolator.ApplicationIntegrationTests` exit `0` with `0` failures.
+
+---
+
+### Ticket `PROTO-INT-01C2` — Signal-Parity 1:1 & MRM Mismatch Re-Encryption Loop (0-RTT `PreKey`, Cached Per-Device Ciphertexts, Persisted Outbox Device IDs) & E2E Tests
+
+- **Dependencies**: `PROTO-INT-01C1`.
+- **Rationale (Signal-Android Alignment)**:
+  - In Signal (`SignalServiceMessageSender.sendMessage` + `getEncryptedMessages`), per-device encryption runs at send time with a per-message device-ciphertext cache:
+    1. When attempt 1 encrypts for `DeviceId(1)` (`Whisper` counter `N`) and the server rejects atomically with `409 MismatchedDevices { Missing = [DeviceId(2)] }` (or a transient network error occurs), attempt 2 **reuses** `DeviceId(1)`'s cached ciphertext (never double-stepping `DeviceId(1)`'s Double Ratchet or losing counter `N`!).
+    2. For newly discovered `MissingDevices` or reset `StaleDevices` that lack a session, Signal encrypts the triggering message directly inside a **0-RTT `PreKeySignalMessage`** (`HandshakeInvitationPackageProto` carrying `EncryptedPayload`, `SignalMessageTypePreKey = 3`) in the **same** atomic multi-device `EnqueueMailbox` call — never enqueuing a separate empty handshake `OutboxJob` that would cause a `Whisper`-before-`PreKey` `SESSION_NOT_FOUND` race!
+- **Allowed Projects to Modify**: `Percolator.Application`, `Percolator.Application.Tests`, `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`, `Percolator.ApplicationIntegrationTests` **ONLY**.
+- **Hard-Break EF Rule**: Use `IDbContextFactory<PercolatorDbContext>` — **zero EF migrations**.
+- **Concrete Changes**:
+  1. **Fix `OpsOutboxJobEntity` & `SqliteOutboxRepository` Device Persistence + `OutboxPayloadKind` + Cached Per-Device Ciphertexts**:
+     - Fix Anti-Shortcut Rule #1 violation in `SqliteOutboxRepository` constructor: make `IDateTimeProvider timeProvider` non-nullable required (`ArgumentNullException.ThrowIfNull`) and update DI & test call sites.
+     - Add `public enum OutboxPayloadKind { PreEncryptedEnvelope = 0, PairwisePlaintext = 1 }` on `OutboxJob` (`Percolator.Application/Delivery/OutboxJob.cs`), along with `IReadOnlyDictionary<DeviceId, (RegistrationId RegistrationId, ReadOnlyMemory<byte> WireBytes)> CachedDevicePayloads` (`SetCachedDevicePayload`, `RemoveCachedDevicePayload`, cleared on `MarkDelivered`).
+     - Add `public uint SenderDeviceId { get; set; } = 1u;`, `public uint? RecipientDeviceId { get; set; }`, `public int PayloadKind { get; set; }`, and `public byte[]? CachedDeviceEnvelopesBlob { get; set; }` to `OpsOutboxJobEntity` (`OpsEntities.cs` & `PercolatorDbContext.cs`), and persist/rehydrate all 4 fields in `SqliteOutboxRepository.cs` — **eliminating** the hardcoded `DeviceId.Primary` rehydration bug at `SqliteOutboxRepository.cs:177-179`! When `job.Status == OutboxStatus.Delivered`, scrub **both** `Payload` and `CachedDeviceEnvelopesBlob` to `Array.Empty<byte>()`.
+     - Update `PairwisePayloadSender.SendPairwisePayloadAsync`: validate recipient, bucket-pad `appId || appPayload` (`PayloadPadding.ApplyPadding`, deterministic zeroization of `innerPlaintext`), resolve `DeliveryRoute`, and persist **one** account-level `OutboxJob` with `PayloadKind = OutboxPayloadKind.PairwisePlaintext`, `RecipientDeviceId = null`, and `Payload = paddedPlaintext` (encrypted at rest by SQLCipher). Explicit standalone `HandshakeInitiator` jobs remain `OutboxPayloadKind.PreEncryptedEnvelope` with concrete `RecipientDeviceId`.
+  2. **Zero-Double-Step, Zero-Race 0-RTT Drain Encryption & 3-Attempt Mismatch Loop (`PairwiseDeviceEncryptor` + `MismatchedDeviceHealer` + `OutboxWorker` + `ITransportDispatcher`)**:
+     - Update `MismatchedDeviceHealer.HealAsync(PublicIdentityId ownerId, MismatchedDeviceSet mismatch, RelayEndpoint endpoint, ChannelId? groupChannelId = null, bool establishEmptySessionForMissing = true, CancellationToken ct = default)` → `Task<IReadOnlyDictionary<DeviceId, PreKeyBundle>>`:
+       - `ExtraDevices`: remove from `_deviceStore` and delete session.
+       - `StaleDevices` & `MissingDevices`: delete any stale session, fetch & verify `PreKeyBundle` against pinned `IdentityKey`, upsert `(device, bundle.RegistrationId)` in `_deviceStore`, and include `(device → verifiedBundle)` in the returned dictionary. Only call `_handshakeInitiator.InitiateHandshakeAsync` (empty handshake job) when `establishEmptySessionForMissing == true` (used for MRM group healing); when `establishEmptySessionForMissing == false` (used by 1:1 `PairwisePlaintext` drain loop), **do NOT enqueue a separate empty handshake `OutboxJob`** because `PairwiseDeviceEncryptor` packs the triggering message directly into a 0-RTT `PreKey` envelope!
+     - Add `Percolator.Application/Egress/PairwiseDeviceEncryptor.cs` (`IPairwiseDeviceEncryptor`, registered in `ApplicationServiceCollectionExtensions`):
+       - Under the pairwise channel lock `ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetId)`:
+       - Resolve target `(DeviceId → RegistrationId)` map from `IPeerDeviceRegistrationStore` (seeding via anonymous/authenticated default-device bundle fetch if empty).
+       - For each target `(deviceId, registrationId)`:
+         1. **Cache hit**: if `job.CachedDevicePayloads` already contains `deviceId` with matching `registrationId` (when `registrationId.IsValid`), reuse its `WireBytes` untouched (zero Double Ratchet double-step!).
+         2. **Existing session (`Whisper`)**: if `_sessionRepo.GetSessionAsync(job.OwnerIdentityId, job.SenderDeviceId, targetId, deviceId)` exists, step `StepSendingChain`, encrypt `job.Payload` (`paddedPlaintext`), save session, pack `PackDirectRatchetMessage(header, ciphertext)`, and store `(deviceId, registrationId, wireBytes)` in `job.SetCachedDevicePayload(...)`.
+         3. **No session (`0-RTT PreKey`)**: use the `PreKeyBundle` returned by `HealAsync` (or fetch & verify against pinned `IdentityKey` via `IRelayAnonymousPreKeyClient` / `IPreKeyBundleProvider`), run `X3dhAgreement.Initiate` + `DirectRatchetSession.CreateFromX3dhInitiator`, step sending chain counter `0` to encrypt `job.Payload` (`paddedPlaintext`) with `HandshakeInitiator.BuildAssociatedData(...)`, save the new `DirectRatchetSession`, upsert `(deviceId, bundle.RegistrationId)` + `UpsertIdentityKeyAsync`, pack `PackHandshakeMessage(handshakeHeader, encryptedPayload)` (`SignalMessageTypePreKey = 3`), and store `(deviceId, bundle.RegistrationId, wireBytes)` in `job.SetCachedDevicePayload(...)`!
+     - Update `ITransportDispatcher`:
+       - Add `ValueTask<DomainResult<MultiRecipientEnqueueOutcome>> SendGroupAsync(OutboxJob job, CancellationToken ct = default);` (parsing `SendMultiRecipientMessageResponseProto.MismatchedRecipients` and `UnregisteredRecipientIds`).
+       - Update `TransportDispatcher.SendMultiDeviceAsync` (or add overload accepting per-device `(DeviceId, RegistrationId, ReadOnlyMemory<byte> WireBytes)`) so `IsHandshakePackage` seals 0-RTT `PreKey` envelopes as `SignalMessageTypePreKey` (`3`) and `DirectRatchetPackage` envelopes as `SignalMessageTypeWhisper` (`2`) inside the same atomic `EnqueueMailboxRequestProto`!
+     - Update `OutboxWorker`:
+       - **For `OutboxPayloadKind.PairwisePlaintext` 1:1 jobs** (up to 3 attempts):
+         1. Encrypt any uncached target devices via `IPairwiseDeviceEncryptor` (passing any `healedBundles` from the previous mismatch iteration) and `await _repository.SaveAsync(job, ct)` before network I/O so stepped ciphertexts survive crash/offline `RpcException` retries without counter gaps!
+         2. Dispatch all target devices atomically via `_dispatcher`.
+         3. If a `MismatchedDeviceSet` is returned: remove `mismatch.ExtraDevices` and `mismatch.StaleDevices` from `job.CachedDevicePayloads`, call `healedBundles = await _healer.HealAsync(job.OwnerIdentityId, mismatch, job.Route.RelayEndpoint, groupChannelId, establishEmptySessionForMissing: false, ct)`, and **loop back** to step 1!
+         4. On acceptance (`mismatch == null`), `job.MarkDelivered(_timeProvider)` and `SaveAsync` (scrubbing plaintext and cached ciphertexts).
+       - **For `DeliveryRouteType.RelayedGroup` (MRM) jobs** (up to 3 attempts):
+         1. Call `_dispatcher.SendGroupAsync(job, ct)`.
+         2. For any `UnregisteredRecipientIds` (`uuids404`), clear their stale device entries from `IPeerDeviceRegistrationStore`.
+         3. If `MismatchedRecipients.Count > 0`: for each mismatch, heal via `_healer.HealAsync(job.OwnerIdentityId, mismatch, job.Route.RelayEndpoint, groupChannelId: job.ChannelId, establishEmptySessionForMissing: true, ct)`, redistribute `SKDM` to any newly added `MissingDevices` / `StaleDevices` via `IGroupKeyDistributionService.RedistributeSenderKeyAsync`, and **loop back** so `SendGroupAsync` re-seals the MRM against the reconciled device set and retries!
+  3. **End-to-End Integration Tests (`Percolator.ApplicationIntegrationTests/Scenarios/MultiDeviceAndSelfHealingIntegrationTests.cs`)**:
+     - Expand `MultiDevice_LinkUnlink_AtomicMismatchedDevices_And_AnonymousPreKeyFetch` to assert that when Bob links secondary `DeviceId(2)` with a real random 14-bit `RegistrationId`, Alice's **very first** 1:1 chat message triggers atomic `MismatchedDevices`, heals `DeviceId(2)` anonymously via 0-RTT `PreKey` while reusing `DeviceId(1)`'s cached `Whisper` ciphertext, and **delivers that exact triggering 1:1 message to both `DeviceId(1)` and `DeviceId(2)`** with zero duplicates and zero counter gaps (and similarly heals & delivers MRM group messages when `DeviceId(2)` is discovered during an MRM group send!).
+     - Add a non-contact 3-peer Group V2 integration test (Alice invites Bob and Charlie; Bob and Charlie have **zero** 1:1 contact/UAK): assert Bob and Charlie establish pairwise SKDM sessions via `GroupSendFullToken`, heal Charlie's linked `DeviceId(2)` anonymously, reject an evicted member's Sender Key message with `UNAUTHORIZED_GROUP` **before** Sender Key ratchet mutation, and continue delivering group messages cleanly (`uuids404`) after one member calls `DeleteAccount`.
+- **Acceptance Criteria**:
+  - [ ] All 8 Layer 1–5 test suites exit `0` with `0` failures and `0` skipped tests (including `Percolator.ApplicationIntegrationTests`).
+
+---
+
+### Ticket `PROTO-INT-02A` — Integration Tests, Single-Queue Unification & Signal-Parity Self-Audit Gate
+
+- **Dependencies**: `PROTO-INT-01`, `PROTO-INT-01B1`, `PROTO-INT-01B2`, `PROTO-INT-01B3`, `PROTO-INT-01C1`, `PROTO-INT-01C2`.
+- **Allowed Projects to Modify**: `Percolator.Domain`, `Percolator.Application`, `Percolator.Infrastructure*`, `Percolator.ApplicationIntegrationTests` **ONLY** (bug fixes only — if all checks below pass, make **zero code edits**).
 - **Must Compile & Pass Testing**: All Layer 1–5 test projects (`Percolator.Domain.Tests`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Apps.FileTransfer.Tests`, `Percolator.Infrastructure.Tests`, `Percolator.Infrastructure.Windows.Tests`, `Percolator.Domain.IntegrationTests`, `Percolator.ApplicationIntegrationTests`) **ONLY**. Do **not** build `Percolator.sln`, `Simulator`, or `Desktop*` yet.
 - **Self-Audit Checklist (Run Exact Commands & Critical Review in Order)**:
   1. Zero legacy router/token/skipped-test markers in `Percolator.ApplicationIntegrationTests`:
      - `git grep -n "DeferredAppRouter\|BlindedRoutingToken\|\[Ignore(" -- source/Percolator.ApplicationIntegrationTests/` → **0 matches**.
-  2. Zero retired `RelayMailboxQueue` or static UAK-cache remnants across all production & test code:
-     - `git grep -n "RelayMailboxQueue\|_accountUaks" -- source/Percolator.Domain/ source/Percolator.Domain.Tests/ source/Percolator.Infrastructure/ source/Percolator.Infrastructure.Tests/ source/Percolator.Infrastructure.Windows.Tests/ source/Percolator.ApplicationIntegrationTests/` → **0 matches**.
-  3. Zero Anti-Shortcut Rule #1 nullable-default required dependencies in modified Infrastructure constructors (`TransportDispatcher`, `GrpcSwarmTrackerClient`, `TransferPeerTransport`, `AuthenticatedRelayEndpoint`, `UnauthenticatedDeliveryEndpoint`).
-  4. **Critical Review of `PROTO-INT-01B1..01B3` Single-Queue Implementation** (manual code inspection against `signal-server`):
-     - Verify `SqliteRelayMailboxCapabilityStore.EnqueueMultiDeviceAsync` performs UAK verification in constant time, computes `MissingDevices`/`ExtraDevices`/`StaleDevices` atomically, writes **0** rows on any mismatch, and drops `ephemeral = true` envelopes when no live subscriber is connected (zero SQLite writes).
-     - Verify `LinkDeviceAsync` preserves the existing account-wide UAK and never overwrites it with a placeholder.
-     - Verify `AuthenticatedRelayEndpoint.ConnectMailboxStream` subscribes before draining, drains from `_capabilityStore` **once**, emits `QueueEmpty = true`, and skips overlap `QueueId`s from the live channel without ever delivering an envelope twice.
-     - Verify `DeleteAccountAsync` purges all device bindings, UAKs, and queued envelopes for the account.
-  5. Physical file hygiene (excluding `bin`/`obj`):
+  2. Zero retired `RelayMailboxQueue`, static UAK-cache remnants, or debug `Console.WriteLine` leaks across production & test code:
+     - `git grep -n "RelayMailboxQueue\|_accountUaks\|Console\.WriteLine" -- source/Percolator.Domain/ source/Percolator.Domain.Tests/ source/Percolator.Application/ source/Percolator.Infrastructure/ source/Percolator.Infrastructure.Tests/ source/Percolator.Infrastructure.Windows.Tests/` → **0 matches**.
+  3. Zero Anti-Shortcut Rule #1 nullable-default required dependencies in modified constructors (`TransportDispatcher`, `GrpcSwarmTrackerClient`, `TransferPeerTransport`, `AuthenticatedRelayEndpoint`, `UnauthenticatedDeliveryEndpoint`, `SqliteRelayMailboxCapabilityStore`, `SqliteOutboxRepository`, `PreKeyBundleProviderAdapter`, `GrpcRelayAuthCredentialClient`, `MismatchedDeviceHealer`, `HandshakeResponder`, `GroupKeyDistributionService`, `OutboxWorker`).
+  4. Zero hardcoded `RegistrationId(1u)` or hardcoded `DeviceId.Primary` in production provisioning, gRPC clients, or SQLite rehydration (`GrpcRelayMailboxProvisioner`, `PreKeyBundleProviderAdapter`, `GrpcRelayAuthCredentialClient`, `SqliteRelayRegistrationRepository`, `SqliteRelayPreKeyRepository`, `SqliteOutboxRepository`, `TransportDispatcher`).
+  5. **Critical Review of `PROTO-INT-01B1..01C2` Against `signal-server` & `Signal-Android`** (manual code inspection):
+     - `SqliteRelayMailboxCapabilityStore.EnqueueMultiDeviceAsync` (supporting both UAK and verified single-member `GroupSendFullToken`) and `EnqueueMultiRecipientAsync` (rejecting duplicate devices, returning `UnregisteredRecipientIds` / `uuids404` for deleted accounts, and validating `(DeviceId, RegistrationId)` atomically across resolved accounts) run inside a single SQLite transaction, write **0** rows on any mismatch, preserve `EnvelopeType` (`1u` vs `2u`), and push post-commit (or push-only/drop-offline when `ephemeral = true`).
+     - `LinkDeviceAsync` preserves the account-wide UAK; `RegisterDeviceAsync` propagates UAK rotation across all linked devices; `PublishPreKeyBundle` updates `existing.RegistrationId` on re-registration.
+     - `AuthenticatedRelayEndpoint.ConnectMailboxStream` subscribes before draining, drains once from `_capabilityStore`, filters expired envelopes (`ExpiresAtUtc <= UtcNow`), emits `QueueEmpty = true`, skips overlap `QueueId`s, preserves `EnvelopeType`, and treats ephemeral `Ack` as a harmless no-op.
+     - `InboundIngressPipeline.ProcessGroupAsync` verifies active group membership and pinned sender identity key **before** calling `DecryptGroupMessageAsync`; `HandshakeResponder` processes group co-member handshakes (including 0-RTT `SKDM`s carrying `GroupChannelId`) without 1:1 contact quarantine.
+     - `TransportDispatcher` resolves peer identity keys from local contact/identity store (zero `FetchConsumableBundleAsync` OTPK burn) and fails closed if any active non-deleted member lacks identity/device state.
+     - `MismatchedDeviceHealer`, `GroupKeyDistributionService`, and `GrpcDecryptionErrorReceiptSender` operate anonymously for non-contact group co-members via single-member `GroupSendFullToken` + persisted peer `IdentityKey` (failing closed against relay device-injection).
+     - `OutboxWorker` + `PairwiseDeviceEncryptor` cache already-stepped per-device ciphertexts across mismatch and outage retries (zero Double Ratchet double-step), pack newly healed sessionless `MissingDevices`/`StaleDevices` as 0-RTT `PreKey` envelopes carrying the triggering message, scrub plaintext + cached ciphertexts on delivery, and heal/retry MRM `MismatchedRecipients`.
+  6. Physical file hygiene (excluding `bin`/`obj`):
      - `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` → **0 files**.
-  6. All 8 Layer 1–5 test suites exit `0` with `0` failures and `0` skipped tests:
+  7. All 8 Layer 1–5 test suites exit `0` with `0` failures and `0` skipped tests:
      - `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --no-restore --verbosity minimal`
      - `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --no-restore --verbosity minimal`
      - `dotnet test source/Percolator.Apps.Chat.Tests/Percolator.Apps.Chat.Tests.csproj --no-restore --verbosity minimal`
@@ -749,7 +911,7 @@ flowchart TD
      - `dotnet test source/Percolator.Infrastructure.Windows.Tests/Percolator.Infrastructure.Windows.Tests.csproj --no-restore --verbosity minimal`
      - `dotnet test source/Percolator.Domain.IntegrationTests/Percolator.Domain.IntegrationTests.csproj --no-restore --verbosity minimal`
      - `dotnet test source/Percolator.ApplicationIntegrationTests/Percolator.ApplicationIntegrationTests.csproj --no-restore --verbosity minimal`
-- **Pass Rule**: If checks 1–6 all pass, record the verification counts in `PROTO-INT-02A` and stop (no refactoring or extra tests). If any check fails, fix only the failing item and re-run checks 1–6.
+- **Pass Rule**: If checks 1–7 all pass, record the verification counts in `PROTO-INT-02A` and stop (no refactoring or extra tests). If any check fails, fix only the failing item and re-run checks 1–7.
 
 ---
 
