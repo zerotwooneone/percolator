@@ -151,6 +151,7 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
                 {
                     RoutingToken = routingBytes,
                     DeviceId = bundle.DeviceId.Value,
+                    RegistrationId = bundle.RegistrationId.Value,
                     IdentityKey = idKeyBytes,
                     SignedPreKey = signedKeyBytes,
                     SignedPreKeySignature = sigBytes,
@@ -164,6 +165,7 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
             }
             else
             {
+                existing.RegistrationId = bundle.RegistrationId.Value;
                 existing.IdentityKey = idKeyBytes;
                 existing.SignedPreKey = signedKeyBytes;
                 existing.SignedPreKeySignature = sigBytes;
@@ -342,7 +344,7 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
 
             return new PreKeyBundle(
                 deviceId,
-                new RegistrationId(1u),
+                new RegistrationId(bundleHeader.RegistrationId),
                 idKey,
                 signedPreKey,
                 signedPreKeySig,
@@ -384,7 +386,7 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
 
         return RelayHostedPreKeyBundle.Rehydrate(
             account,
-            new RegistrationId(1u),
+            new RegistrationId(entity.RegistrationId),
             idKey,
             signedKey,
             sig,

@@ -13,6 +13,7 @@ public sealed class RelayPreKeyEntity
 {
     public byte[] RoutingToken { get; set; } = Array.Empty<byte>();   // 16-byte owner identity ID — PK component
     public uint DeviceId { get; set; }
+    public uint RegistrationId { get; set; } = 1u;
     public byte[] IdentityKey { get; set; } = Array.Empty<byte>();
     public byte[] SignedPreKey { get; set; } = Array.Empty<byte>();
     public byte[] SignedPreKeySignature { get; set; } = Array.Empty<byte>();
@@ -129,6 +130,8 @@ public sealed class RelayMailboxBindingEntity
 {
     public Guid RelayIdentityId { get; set; }
     public Guid OwnerIdentityId { get; set; }
+    public uint DeviceId { get; set; } = 1u;
+    public uint RegistrationId { get; set; } = 1u;
     public byte[] RoutingToken { get; set; } = Array.Empty<byte>();
     public byte[] DrainToken { get; set; } = Array.Empty<byte>();
     public byte[]? PreviousDrainToken { get; set; }
@@ -140,8 +143,11 @@ public sealed class RelayMailboxBindingEntity
 
 public sealed class RelayMailboxCapabilityEntity
 {
-    public byte[] RoutingToken { get; set; } = Array.Empty<byte>();   // PK — 16 bytes
-    public byte[] DeliveryToken { get; set; } = Array.Empty<byte>();  // 32 bytes
+    public byte[] RoutingToken { get; set; } = Array.Empty<byte>();   // PK — 20 bytes (16B OwnerIdentityId || 4B DeviceId)
+    public Guid OwnerIdentityId { get; set; }
+    public uint DeviceId { get; set; }
+    public uint RegistrationId { get; set; } = 1u;
+    public byte[] DeliveryToken { get; set; } = Array.Empty<byte>();  // 16 bytes
     public byte[] DrainToken { get; set; } = Array.Empty<byte>();     // 32 bytes
 }
 
@@ -156,7 +162,11 @@ public sealed class RelayQueuedEnvelopeEntity
 {
     public string QueueId { get; set; } = string.Empty;               // PK
     public byte[] RoutingToken { get; set; } = Array.Empty<byte>();   // FK → capability, indexed
+    public Guid OwnerIdentityId { get; set; }
+    public uint DeviceId { get; set; }
     public long Ordinal { get; set; }                                 // app-assigned enqueue order (max+1 at insert; permuted by ShuffleQueue)
     public byte[] EnvelopePayload { get; set; } = Array.Empty<byte>();
+    public uint EnvelopeType { get; set; } = 1u;
     public DateTimeOffset EnqueuedAtUtc { get; set; }
+    public DateTimeOffset? ExpiresAtUtc { get; set; }
 }

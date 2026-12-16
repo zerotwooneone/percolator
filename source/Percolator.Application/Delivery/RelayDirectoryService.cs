@@ -357,7 +357,8 @@ public sealed class RelayDirectoryService : IRelayDirectory
             ownerIdentityId,
             deviceId,
             delivery,
-            binding.DrainToken));
+            binding.DrainToken,
+            binding.RegistrationId));
     }
 
     public async Task<DomainResult> ProvisionLinkedMailboxesAsync(

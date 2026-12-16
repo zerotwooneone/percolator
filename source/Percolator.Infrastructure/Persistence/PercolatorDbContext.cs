@@ -662,7 +662,7 @@ public class PercolatorDbContext : DbContext
         modelBuilder.Entity<RelayMailboxBindingEntity>(entity =>
         {
             entity.ToTable("relay_mailbox_bindings");
-            entity.HasKey(e => new { e.RelayIdentityId, e.OwnerIdentityId });
+            entity.HasKey(e => new { e.RelayIdentityId, e.OwnerIdentityId, e.DeviceId });
             entity.HasIndex(e => e.OwnerIdentityId);
             entity.Property(e => e.RoutingToken).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
             entity.Property(e => e.DrainToken).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
@@ -678,6 +678,7 @@ public class PercolatorDbContext : DbContext
         {
             entity.ToTable("relay_mailbox_capabilities");
             entity.HasKey(e => e.RoutingToken);
+            entity.HasIndex(e => new { e.OwnerIdentityId, e.DeviceId });
             entity.Property(e => e.RoutingToken).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
             entity.Property(e => e.DeliveryToken).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
             entity.Property(e => e.DrainToken).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
@@ -697,6 +698,7 @@ public class PercolatorDbContext : DbContext
         {
             entity.ToTable("relay_queued_envelopes");
             entity.HasKey(e => e.QueueId);
+            entity.HasIndex(e => new { e.OwnerIdentityId, e.DeviceId });
             entity.Property(e => e.RoutingToken).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
             entity.Property(e => e.EnvelopePayload).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
             entity.HasIndex(e => new { e.RoutingToken, e.Ordinal }).IsUnique();

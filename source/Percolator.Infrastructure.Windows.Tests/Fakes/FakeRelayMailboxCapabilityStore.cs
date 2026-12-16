@@ -10,6 +10,8 @@ using System.Threading.Tasks;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 
 /// <summary>
 /// Minimal in-memory <see cref="IRelayMailboxCapabilityStore"/> test double keyed by
@@ -19,6 +21,7 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
 {
     private sealed class MailboxEntry
     {
+        public uint RegistrationId { get; set; } = 1u;
         public byte[] DeliveryToken { get; set; } = Array.Empty<byte>();
         public List<byte[]> AuthorizedDeliveryTokens { get; } = new();
         public byte[] DrainToken { get; set; } = Array.Empty<byte>();
@@ -185,18 +188,192 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         return DomainResult.Success();
     }
 
-    public async ValueTask<DomainResult> EnqueueAuthenticatedInitialAsync(
+    public async ValueTask<DomainResult<MismatchedDeviceSet?>> EnqueueAuthenticatedInitialAsync(
         RelayDeviceAccountId account,
+        RegistrationId expectedRegistrationId,
         MailboxEnvelope envelope,
+        uint envelopeType,
         long maxMailboxBytes,
         CancellationToken ct = default)
     {
+        if (!_mailboxes.TryGetValue(account, out var entry))
+        {
+            return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError("MAILBOX_NOT_FOUND", "Recipient mailbox not found."));
+        }
+
+        if (entry.RegistrationId != expectedRegistrationId.Value)
+        {
+            return DomainResult<MismatchedDeviceSet?>.Success(new MismatchedDeviceSet(
+                account.OwnerIdentityId, Array.Empty<DeviceId>(), Array.Empty<DeviceId>(), new[] { account.DeviceId }));
+        }
+
         var record = new RelayQueuedEnvelopeRecord(
             MailboxQueueId.Parse(Guid.NewGuid().ToString("N")),
             envelope.Ciphertext.ToArray(),
-            envelope.EnqueuedAtUtc);
+            envelope.EnqueuedAtUtc,
+            envelopeType);
         await EnqueueEnvelopeAsync(account, record, ct).ConfigureAwait(false);
-        return DomainResult.Success();
+        return DomainResult<MismatchedDeviceSet?>.Success(null);
+    }
+
+    public ValueTask<DomainResult> RegisterDeviceAsync(
+        RelayDeviceAccountId account,
+        RegistrationId registrationId,
+        DeliveryToken accountUak,
+        DrainToken drainToken,
+        DrainToken? existingDrainToken = null,
+        CancellationToken ct = default)
+    {
+        var result = RegisterVerifiedInternal(account, accountUak, drainToken, existingDrainToken);
+        if (result.IsSuccess && _mailboxes.TryGetValue(account, out var entry))
+        {
+            lock (entry.Lock)
+            {
+                entry.RegistrationId = registrationId.Value;
+            }
+        }
+        return ValueTask.FromResult(result);
+    }
+
+    public ValueTask<DomainResult> LinkDeviceAsync(
+        PublicIdentityId ownerIdentityId,
+        DeviceId newDeviceId,
+        RegistrationId newRegistrationId,
+        DrainToken newDrainToken,
+        CancellationToken ct = default)
+    {
+        var primary = _mailboxes.FirstOrDefault(kv => kv.Key.OwnerIdentityId == ownerIdentityId).Value;
+        if (primary == null || primary.DeliveryToken.Length == 0)
+        {
+            return ValueTask.FromResult(DomainResult.Failure(new DomainError("ACCOUNT_NOT_REGISTERED", "Account is not registered.")));
+        }
+
+        var uak = DeliveryToken.FromSpan(primary.DeliveryToken);
+        return RegisterDeviceAsync(new RelayDeviceAccountId(ownerIdentityId, newDeviceId), newRegistrationId, uak, newDrainToken, null, ct);
+    }
+
+    public ValueTask<DomainResult> UnlinkDeviceAsync(RelayDeviceAccountId account, CancellationToken ct = default)
+    {
+        _mailboxes.TryRemove(account, out _);
+        return ValueTask.FromResult(DomainResult.Success());
+    }
+
+    public ValueTask<IReadOnlyList<(DeviceId DeviceId, RegistrationId RegistrationId)>> ListDevicesAsync(
+        PublicIdentityId ownerIdentityId, CancellationToken ct = default)
+    {
+        IReadOnlyList<(DeviceId, RegistrationId)> list = _mailboxes
+            .Where(kv => kv.Key.OwnerIdentityId == ownerIdentityId)
+            .OrderBy(kv => kv.Key.DeviceId.Value)
+            .Select(kv => (kv.Key.DeviceId, new RegistrationId(kv.Value.RegistrationId)))
+            .ToArray();
+        return ValueTask.FromResult(list);
+    }
+
+    public ValueTask DeleteAccountAsync(PublicIdentityId ownerIdentityId, CancellationToken ct = default)
+    {
+        foreach (var key in _mailboxes.Keys.Where(k => k.OwnerIdentityId == ownerIdentityId).ToArray())
+        {
+            _mailboxes.TryRemove(key, out _);
+        }
+        return ValueTask.CompletedTask;
+    }
+
+    public async ValueTask<DomainResult<MismatchedDeviceSet?>> EnqueueMultiDeviceAsync(
+        PublicIdentityId targetIdentityId,
+        DeliveryToken? presentedUak,
+        bool authorizedByGroupToken,
+        IReadOnlyDictionary<DeviceId, (RegistrationId RegistrationId, MailboxEnvelope Envelope)> deviceEnvelopes,
+        uint envelopeType,
+        long maxMailboxBytes,
+        bool ephemeral,
+        CancellationToken ct = default)
+    {
+        var registered = _mailboxes.Where(kv => kv.Key.OwnerIdentityId == targetIdentityId).ToList();
+        if (registered.Count == 0)
+        {
+            return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError("MAILBOX_NOT_FOUND", "Recipient mailbox not found."));
+        }
+
+        if (!authorizedByGroupToken)
+        {
+            if (presentedUak == null || !await VerifyDeliveryTokenAsync(registered[0].Key, presentedUak, ct).ConfigureAwait(false))
+            {
+                return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError("DELIVERY_TOKEN_INVALID", "Invalid delivery token."));
+            }
+        }
+
+        var missing = registered.Where(r => !deviceEnvelopes.ContainsKey(r.Key.DeviceId)).Select(r => r.Key.DeviceId).ToArray();
+        var extra = deviceEnvelopes.Keys.Where(d => registered.All(r => r.Key.DeviceId != d)).ToArray();
+        var stale = registered.Where(r => deviceEnvelopes.TryGetValue(r.Key.DeviceId, out var pair) && pair.RegistrationId.Value != r.Value.RegistrationId).Select(r => r.Key.DeviceId).ToArray();
+        if (missing.Length > 0 || extra.Length > 0 || stale.Length > 0)
+        {
+            return DomainResult<MismatchedDeviceSet?>.Success(new MismatchedDeviceSet(targetIdentityId, missing, extra, stale));
+        }
+
+        foreach (var (deviceId, (_, env)) in deviceEnvelopes)
+        {
+            var account = new RelayDeviceAccountId(targetIdentityId, deviceId);
+            var record = new RelayQueuedEnvelopeRecord(MailboxQueueId.Parse(env.Id.Value.ToString("N")), env.Ciphertext.ToArray(), env.EnqueuedAtUtc, envelopeType);
+            if (!ephemeral)
+            {
+                await EnqueueEnvelopeAsync(account, record, ct).ConfigureAwait(false);
+            }
+            else if (_mailboxes.TryGetValue(account, out var entry))
+            {
+                List<ChannelWriter<RelayQueuedEnvelopeRecord>> subs;
+                lock (entry.Lock) { subs = new List<ChannelWriter<RelayQueuedEnvelopeRecord>>(entry.Subscribers); }
+                foreach (var s in subs) s.TryWrite(record);
+            }
+        }
+
+        return DomainResult<MismatchedDeviceSet?>.Success(null);
+    }
+
+    public async ValueTask<DomainResult<MultiRecipientEnqueueOutcome>> EnqueueMultiRecipientAsync(
+        IReadOnlyList<MultiRecipientMailboxItem> recipients,
+        long maxMailboxBytes,
+        bool ephemeral,
+        CancellationToken ct = default)
+    {
+        var mismatches = new List<MismatchedDeviceSet>();
+        var unregistered = new List<PublicIdentityId>();
+        foreach (var item in recipients)
+        {
+            var registered = _mailboxes.Where(kv => kv.Key.OwnerIdentityId == item.RecipientId).ToList();
+            if (registered.Count == 0)
+            {
+                unregistered.Add(item.RecipientId);
+                continue;
+            }
+
+            var missing = registered.Where(r => !item.ExpectedDevices.ContainsKey(r.Key.DeviceId)).Select(r => r.Key.DeviceId).ToArray();
+            var extra = item.ExpectedDevices.Keys.Where(d => registered.All(r => r.Key.DeviceId != d)).ToArray();
+            var stale = registered.Where(r => item.ExpectedDevices.TryGetValue(r.Key.DeviceId, out var reg) && reg.Value != r.Value.RegistrationId).Select(r => r.Key.DeviceId).ToArray();
+            if (missing.Length > 0 || extra.Length > 0 || stale.Length > 0)
+            {
+                mismatches.Add(new MismatchedDeviceSet(item.RecipientId, missing, extra, stale));
+            }
+        }
+
+        if (mismatches.Count > 0)
+        {
+            return DomainResult<MultiRecipientEnqueueOutcome>.Success(new MultiRecipientEnqueueOutcome(mismatches, unregistered));
+        }
+
+        foreach (var item in recipients.Where(i => !unregistered.Contains(i.RecipientId)))
+        {
+            foreach (var deviceId in item.ExpectedDevices.Keys)
+            {
+                var account = new RelayDeviceAccountId(item.RecipientId, deviceId);
+                var record = new RelayQueuedEnvelopeRecord(MailboxQueueId.Parse(Guid.NewGuid().ToString("N")), item.ReceivedMessageBytes.ToArray(), item.EnqueuedAtUtc, 1u);
+                if (!ephemeral)
+                {
+                    await EnqueueEnvelopeAsync(account, record, ct).ConfigureAwait(false);
+                }
+            }
+        }
+
+        return DomainResult<MultiRecipientEnqueueOutcome>.Success(new MultiRecipientEnqueueOutcome(Array.Empty<MismatchedDeviceSet>(), unregistered));
     }
 
     public ValueTask<IReadOnlyList<RelayQueuedEnvelopeRecord>> GetEnvelopesAsync(RelayDeviceAccountId account, CancellationToken ct = default)

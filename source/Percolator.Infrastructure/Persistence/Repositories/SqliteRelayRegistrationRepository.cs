@@ -105,34 +105,39 @@ public sealed class SqliteRelayRegistrationRepository : IRelayRegistrationReposi
             .ToListAsync(ct)
             .ConfigureAwait(false);
 
-        var currentOwners = registration.Bindings.Select(b => b.OwnerIdentityId.Value).ToHashSet();
-        foreach (var stale in existing.Where(b => !currentOwners.Contains(b.OwnerIdentityId)))
+        var currentKeys = registration.Bindings.Select(b => (b.OwnerIdentityId.Value, b.DeviceId.Value)).ToHashSet();
+        foreach (var stale in existing.Where(b => !currentKeys.Contains((b.OwnerIdentityId, b.DeviceId))))
         {
             db.RelayMailboxBindings.Remove(stale);
         }
 
         foreach (var binding in registration.Bindings)
         {
-            var row = existing.FirstOrDefault(b => b.OwnerIdentityId == binding.OwnerIdentityId.Value);
+            var row = existing.FirstOrDefault(b => b.OwnerIdentityId == binding.OwnerIdentityId.Value && b.DeviceId == binding.DeviceId.Value);
             if (row == null)
             {
                 db.RelayMailboxBindings.Add(new RelayMailboxBindingEntity
                 {
                     RelayIdentityId = registration.Id.Value,
                     OwnerIdentityId = binding.OwnerIdentityId.Value,
+                    DeviceId = binding.DeviceId.Value,
+                    RegistrationId = binding.RegistrationId.Value,
                     RoutingToken = binding.OwnerIdentityId.ToByteArray(),
                     DrainToken = binding.DrainToken.Span.ToArray(),
                     PreviousDrainToken = binding.PreviousDrainToken?.Span.ToArray(),
                     LinkedAtUtc = binding.LinkedAtUtc,
+                    MailboxProvisionedUtc = binding.MailboxProvisionedUtc,
                     Status = (int)binding.Status
                 });
             }
             else
             {
+                row.RegistrationId = binding.RegistrationId.Value;
                 row.RoutingToken = binding.OwnerIdentityId.ToByteArray();
                 row.DrainToken = binding.DrainToken.Span.ToArray();
                 row.PreviousDrainToken = binding.PreviousDrainToken?.Span.ToArray();
                 row.LinkedAtUtc = binding.LinkedAtUtc;
+                row.MailboxProvisionedUtc = binding.MailboxProvisionedUtc;
                 row.Status = (int)binding.Status;
             }
         }
@@ -159,9 +164,9 @@ public sealed class SqliteRelayRegistrationRepository : IRelayRegistrationReposi
 
         var bindings = bindingRows.Select(b => new RelayMailboxBinding(
             new Domain.Identities.PublicIdentityId(b.OwnerIdentityId),
-            Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
+            new Percolator.Domain.Identities.ValueObjects.DeviceId(b.DeviceId),
             DrainToken.FromSpan(b.DrainToken),
-            new Percolator.Domain.Identities.ValueObjects.RegistrationId(1u),
+            new Percolator.Domain.Identities.ValueObjects.RegistrationId(b.RegistrationId),
             b.LinkedAtUtc,
             b.PreviousDrainToken == null ? null : DrainToken.FromSpan(b.PreviousDrainToken),
             b.MailboxProvisionedUtc,
