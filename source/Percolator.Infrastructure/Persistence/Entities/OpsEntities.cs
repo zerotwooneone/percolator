@@ -7,13 +7,17 @@ public sealed class OpsOutboxJobEntity
     public long SequenceNumber { get; set; }
     public Guid Id { get; set; }
     public Guid OwnerIdentityId { get; set; }
+    public uint SenderDeviceId { get; set; } = 1u;
     public Guid ChannelId { get; set; }
     public Guid? RecipientId { get; set; }
+    public uint? RecipientDeviceId { get; set; }
+    public int PayloadKind { get; set; }
     public int DeliveryRouteType { get; set; }
     public string TargetRelayEndpoint { get; set; } = string.Empty;
     public byte[] TargetRoutingToken { get; set; } = Array.Empty<byte>();
     public byte[]? TargetDeliveryToken { get; set; }
     public byte[] Payload { get; set; } = Array.Empty<byte>();
+    public byte[]? CachedDeviceEnvelopesBlob { get; set; }
     public int Status { get; set; }
     public int RetryCount { get; set; }
     public int MaxAttempts { get; set; }

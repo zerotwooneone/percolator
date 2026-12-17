@@ -27,23 +27,38 @@ public sealed class OutboxWorkerTests
         _outboxRepo = new InMemoryOutboxRepository();
         _dispatcher = new FakeTransportDispatcher();
         _timeProvider = new TestDateTimeProvider();
+        var peerDevices = new InMemoryPeerDeviceRegistrationStore();
+        var sessionRepo = new InMemoryRatchetSessionRepository();
+        var crypto = new ApplicationTestCryptoEngine();
+        var localDevice = new FakeLocalDeviceContext(DeviceId.Primary);
         var healer = new MismatchedDeviceHealer(
-            new InMemoryPeerDeviceRegistrationStore(),
-            new InMemoryRatchetSessionRepository(),
+            peerDevices,
+            sessionRepo,
             new InMemoryPeerContactRepository(),
             new InMemoryPeerMailboxRoutingRepository(),
             new FakeRelayAnonymousPreKeyClient(),
             new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), new InMemoryChannelRepository(), _timeProvider),
             new FakeHandshakeService(),
-            new ApplicationTestCryptoEngine(),
-            new FakeLocalDeviceContext(DeviceId.Primary),
+            crypto,
+            localDevice,
             _timeProvider,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<MismatchedDeviceHealer>.Instance);
-        _worker = new OutboxWorker(_outboxRepo, _dispatcher, _timeProvider, healer);
+        var pairwiseEncryptor = new NoOpPairwiseDeviceEncryptor();
+        var groupDist = new FakeGroupKeyDistributionService();
+        _worker = new OutboxWorker(_outboxRepo, _dispatcher, _timeProvider, healer, pairwiseEncryptor, peerDevices, groupDist);
 
         _channelId = ChannelId.New();
         _aliceId = PublicIdentityId.New();
         _bobId = PublicIdentityId.New();
+    }
+
+    private sealed class NoOpPairwiseDeviceEncryptor : Percolator.Application.Egress.IPairwiseDeviceEncryptor
+    {
+        public ValueTask<Percolator.Domain.Common.DomainResult> EncryptForTargetDevicesAsync(
+            OutboxJob job,
+            IReadOnlyDictionary<DeviceId, Percolator.Domain.Identities.ValueObjects.PreKeyBundle>? healedBundles = null,
+            CancellationToken ct = default)
+            => ValueTask.FromResult(Percolator.Domain.Common.DomainResult.Success());
     }
 
     [Test]

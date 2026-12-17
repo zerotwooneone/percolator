@@ -22,7 +22,7 @@ public class SqlOutboxQueryServiceTests
     public void SetUp()
     {
         _testDb = new SqliteTestDb();
-        _repository = new SqliteOutboxRepository(_testDb.ContextFactory);
+        _repository = new SqliteOutboxRepository(_testDb.ContextFactory, new Percolator.Infrastructure.Common.SystemDateTimeProvider());
         _queryService = new SqlOutboxQueryService(_testDb.ContextFactory);
     }
 

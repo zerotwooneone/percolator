@@ -23,4 +23,12 @@ public interface ITransportDispatcher
     ValueTask<DomainResult<MismatchedDeviceSet?>> SendMultiDeviceAsync(
         IReadOnlyList<OutboxJob> deviceJobs,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Dispatches a multi-recipient group broadcast (MRM) and returns per-recipient
+    /// mismatches (zero partial writes) plus any unregistered/deleted accounts (<c>uuids404</c>).
+    /// </summary>
+    ValueTask<DomainResult<MultiRecipientEnqueueOutcome>> SendGroupAsync(
+        OutboxJob job,
+        CancellationToken ct = default);
 }

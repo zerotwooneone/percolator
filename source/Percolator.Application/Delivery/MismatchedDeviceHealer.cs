@@ -69,16 +69,18 @@ public sealed class MismatchedDeviceHealer
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
-    public async Task HealAsync(
+    public async Task<IReadOnlyDictionary<DeviceId, PreKeyBundle>> HealAsync(
         PublicIdentityId ownerId,
         MismatchedDeviceSet mismatch,
         RelayEndpoint endpoint,
         ChannelId? groupChannelId = null,
+        bool establishEmptySessionForMissing = true,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(mismatch);
         var senderDeviceId = _localDeviceContext.LocalDeviceId;
         var targetId = mismatch.TargetIdentityId;
+        var healedBundles = new Dictionary<DeviceId, PreKeyBundle>();
 
         foreach (var device in mismatch.ExtraDevices)
         {
@@ -98,6 +100,7 @@ public sealed class MismatchedDeviceHealer
                 if (bundle != null)
                 {
                     await _deviceStore.UpsertAsync(targetId, device, bundle.RegistrationId, ct).ConfigureAwait(false);
+                    healedBundles[device] = bundle;
                 }
             }).ConfigureAwait(false);
         }
@@ -113,27 +116,29 @@ public sealed class MismatchedDeviceHealer
                 }
 
                 await _deviceStore.UpsertAsync(targetId, device, bundle.RegistrationId, ct).ConfigureAwait(false);
+                healedBundles[device] = bundle;
 
-                // Establish the session so subsequent fan-out encrypts for this device.
-                // The message that triggered the mismatch is not retro-delivered — per-device
-                // ciphertext cannot be re-keyed — matching Signal's resend semantics where the
-                // application layer re-sends after healing.
-                var initiate = await _handshakeInitiator.InitiateHandshakeAsync(
-                    ownerId,
-                    senderDeviceId,
-                    targetId,
-                    endpoint,
-                    bundle,
-                    groupChannelId: groupChannelId,
-                    ct: ct).ConfigureAwait(false);
-                if (initiate.IsFailure)
+                if (establishEmptySessionForMissing)
                 {
-                    _logger.LogWarning(
-                        "Handshake initiation for missing device {DeviceId} of {TargetId} failed: {ErrorCode}",
-                        device.Value, targetId.Value, initiate.Error!.Code);
+                    var initiate = await _handshakeInitiator.InitiateHandshakeAsync(
+                        ownerId,
+                        senderDeviceId,
+                        targetId,
+                        endpoint,
+                        bundle,
+                        groupChannelId: groupChannelId,
+                        ct: ct).ConfigureAwait(false);
+                    if (initiate.IsFailure)
+                    {
+                        _logger.LogWarning(
+                            "Handshake initiation for missing device {DeviceId} of {TargetId} failed: {ErrorCode}",
+                            device.Value, targetId.Value, initiate.Error!.Code);
+                    }
                 }
             }).ConfigureAwait(false);
         }
+
+        return healedBundles;
     }
 
     /// <summary>

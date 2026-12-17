@@ -7,6 +7,12 @@ using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Application.Delivery;
 
+public enum OutboxPayloadKind
+{
+    PreEncryptedEnvelope = 0,
+    PairwisePlaintext = 1
+}
+
 public sealed class OutboxJob : AggregateRoot<Guid>
 {
     public const int DefaultMaxAttempts = 5;
@@ -18,9 +24,11 @@ public sealed class OutboxJob : AggregateRoot<Guid>
     public PublicIdentityId? RecipientIdentityId { get; }
 
     /// <summary>
-    /// Target device for per-device 1:1 fan-out jobs; <c>null</c> for group broadcasts (one MRM job).
+    /// Target device for per-device 1:1 fan-out jobs; <c>null</c> for group broadcasts (one MRM job)
+    /// and account-level <see cref="OutboxPayloadKind.PairwisePlaintext"/> jobs.
     /// </summary>
     public DeviceId? RecipientDeviceId { get; }
+    public OutboxPayloadKind PayloadKind { get; }
     public DeliveryRoute Route { get; private set; }
     public ReadOnlyMemory<byte> Payload { get; }
     public OutboxStatus Status { get; private set; }
@@ -28,6 +36,9 @@ public sealed class OutboxJob : AggregateRoot<Guid>
     public int MaxAttempts { get; }
     public DateTimeOffset CreatedAtUtc { get; }
     public DateTimeOffset? NextAttemptAtUtc { get; private set; }
+
+    private readonly Dictionary<DeviceId, (RegistrationId RegistrationId, ReadOnlyMemory<byte> WireBytes)> _cachedDevicePayloads = new();
+    public IReadOnlyDictionary<DeviceId, (RegistrationId RegistrationId, ReadOnlyMemory<byte> WireBytes)> CachedDevicePayloads => _cachedDevicePayloads;
 
     private OutboxJob(
         Guid id,
@@ -39,7 +50,8 @@ public sealed class OutboxJob : AggregateRoot<Guid>
         DeliveryRoute route,
         ReadOnlyMemory<byte> payload,
         DateTimeOffset createdAtUtc,
-        int maxAttempts = DefaultMaxAttempts)
+        int maxAttempts = DefaultMaxAttempts,
+        OutboxPayloadKind payloadKind = OutboxPayloadKind.PreEncryptedEnvelope)
     {
         Id = id;
         ChannelId = channelId;
@@ -47,6 +59,7 @@ public sealed class OutboxJob : AggregateRoot<Guid>
         SenderDeviceId = senderDeviceId;
         RecipientIdentityId = recipientIdentityId;
         RecipientDeviceId = recipientDeviceId;
+        PayloadKind = payloadKind;
         Route = route;
         Payload = payload;
         Status = OutboxStatus.Pending;
@@ -66,7 +79,8 @@ public sealed class OutboxJob : AggregateRoot<Guid>
         ReadOnlyMemory<byte> payload,
         IDateTimeProvider timeProvider,
         int maxAttempts = DefaultMaxAttempts,
-        Guid? id = null)
+        Guid? id = null,
+        OutboxPayloadKind payloadKind = OutboxPayloadKind.PreEncryptedEnvelope)
     {
         var job = new OutboxJob(
             id ?? Guid.NewGuid(),
@@ -78,7 +92,8 @@ public sealed class OutboxJob : AggregateRoot<Guid>
             route,
             payload,
             timeProvider.UtcNow,
-            maxAttempts);
+            maxAttempts,
+            payloadKind);
 
         return DomainResult<OutboxJob>.Success(job);
     }
@@ -97,7 +112,9 @@ public sealed class OutboxJob : AggregateRoot<Guid>
         int retryCount,
         int maxAttempts,
         DateTimeOffset createdAtUtc,
-        DateTimeOffset? nextAttemptAtUtc)
+        DateTimeOffset? nextAttemptAtUtc,
+        OutboxPayloadKind payloadKind = OutboxPayloadKind.PreEncryptedEnvelope,
+        IReadOnlyDictionary<DeviceId, (RegistrationId RegistrationId, ReadOnlyMemory<byte> WireBytes)>? cachedDevicePayloads = null)
     {
         if (id == Guid.Empty) throw new ArgumentException("OutboxJob ID cannot be empty.", nameof(id));
         if (!channelId.IsValid) throw new ArgumentException("ChannelId cannot be empty.", nameof(channelId));
@@ -105,13 +122,30 @@ public sealed class OutboxJob : AggregateRoot<Guid>
         if (maxAttempts <= 0) throw new ArgumentException("Max attempts must be positive.", nameof(maxAttempts));
         if (retryCount < 0) throw new ArgumentException("Retry count cannot be negative.", nameof(retryCount));
 
-        var job = new OutboxJob(id, channelId, ownerIdentityId, senderDeviceId, recipientIdentityId, recipientDeviceId, route, payload, createdAtUtc, maxAttempts)
+        var job = new OutboxJob(id, channelId, ownerIdentityId, senderDeviceId, recipientIdentityId, recipientDeviceId, route, payload, createdAtUtc, maxAttempts, payloadKind)
         {
             Status = status,
             RetryCount = retryCount,
             NextAttemptAtUtc = nextAttemptAtUtc
         };
+        if (cachedDevicePayloads != null)
+        {
+            foreach (var (deviceId, entry) in cachedDevicePayloads)
+            {
+                job._cachedDevicePayloads[deviceId] = entry;
+            }
+        }
         return job;
+    }
+
+    public void SetCachedDevicePayload(DeviceId deviceId, RegistrationId registrationId, ReadOnlyMemory<byte> wireBytes)
+    {
+        _cachedDevicePayloads[deviceId] = (registrationId, wireBytes);
+    }
+
+    public void RemoveCachedDevicePayload(DeviceId deviceId)
+    {
+        _cachedDevicePayloads.Remove(deviceId);
     }
 
     public void RebindRoute(DeliveryRoute newRoute)
@@ -149,6 +183,7 @@ public sealed class OutboxJob : AggregateRoot<Guid>
     public DomainResult MarkDelivered(IDateTimeProvider timeProvider)
     {
         Status = OutboxStatus.Delivered;
+        _cachedDevicePayloads.Clear();
         AddDomainEvent(new OutboxJobDeliveredEvent(Id, timeProvider.UtcNow));
         return DomainResult.Success();
     }

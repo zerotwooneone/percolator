@@ -240,6 +240,7 @@ public class PercolatorDbContext : DbContext
             entity.ToTable("ops_outbox_jobs");
             entity.HasKey(e => e.Id);
             entity.Property(e => e.Payload).HasColumnType("BLOB");
+            entity.Property(e => e.CachedDeviceEnvelopesBlob).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
             entity.Property(e => e.TargetRelayEndpoint).IsRequired().HasMaxLength(2048);
             entity.Property(e => e.TargetRoutingToken).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
             entity.Property(e => e.TargetDeliveryToken).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);

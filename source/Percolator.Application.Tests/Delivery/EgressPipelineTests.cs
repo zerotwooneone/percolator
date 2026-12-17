@@ -55,18 +55,12 @@ public sealed class EgressPipelineTests
         _groupKeyDistributionService = new FakeGroupKeyDistributionService();
 
         var pairwiseSender = new PairwisePayloadSender(
-            _sessionRepo,
-            _sessionWirePacker,
-            _cryptoEngine,
             _outboxRepo,
             _routingRepo,
             _channelRepo,
             _timeProvider,
-            _channelLockService,
             _eventPublisher,
-            new FakeLocalDeviceContext(DeviceId.Primary),
-            new InMemoryPeerDeviceRegistrationStore(),
-            new InMemoryPeerContactRepository());
+            new FakeLocalDeviceContext(DeviceId.Primary));
 
         _egressPipeline = new OutboundEgressPipeline(
             pairwiseSender,
@@ -148,18 +142,12 @@ public sealed class EgressPipelineTests
         var keyedLockService = new KeyedSemaphoreLockService();
         using var transportChannelLock = await keyedLockService.AcquireLockAsync(_channelId);
         var pairwiseSender = new PairwisePayloadSender(
-            _sessionRepo,
-            _sessionWirePacker,
-            _cryptoEngine,
             _outboxRepo,
             _routingRepo,
             _channelRepo,
             _timeProvider,
-            keyedLockService,
             _eventPublisher,
-            new FakeLocalDeviceContext(DeviceId.Primary),
-            new InMemoryPeerDeviceRegistrationStore(),
-            new InMemoryPeerContactRepository());
+            new FakeLocalDeviceContext(DeviceId.Primary));
 
         await SetupActiveRatchetSessionAsync();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;

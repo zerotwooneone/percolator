@@ -551,6 +551,7 @@ public sealed class FakeHandshakeInitiator : IHandshakeInitiator
         PreKeyBundle remoteBundle,
         AppId? initialAppId = null,
         ReadOnlyMemory<byte>? initialPayload = null,
+        ChannelId? groupChannelId = null,
         CancellationToken ct = default)
     {
         InitiateCount++;

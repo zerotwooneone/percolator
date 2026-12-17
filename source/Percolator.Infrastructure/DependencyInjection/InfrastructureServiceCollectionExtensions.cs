@@ -331,6 +331,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IHandshakeResponder, HandshakeResponder>();
         services.AddScoped<IInboundIngressPipeline, InboundIngressPipeline>();
         services.AddScoped<MismatchedDeviceHealer>();
+        services.AddScoped<Percolator.Application.Egress.IPairwiseDeviceEncryptor, Percolator.Application.Egress.PairwiseDeviceEncryptor>();
         services.AddScoped<OutboxWorker>();
         services.AddScoped<MailboxDrainService>();
 

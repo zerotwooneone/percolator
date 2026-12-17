@@ -157,7 +157,22 @@ public sealed class TransportDispatcher : ITransportDispatcher
                 }
 
                 case DeliveryRouteType.RelayedGroup:
-                    return await SendGroupMultiRecipientAsync(job, ct).ConfigureAwait(false);
+                {
+                    var groupResult = await SendGroupAsync(job, ct).ConfigureAwait(false);
+                    if (groupResult.IsFailure)
+                    {
+                        return DomainResult.Failure(groupResult.Error!);
+                    }
+
+                    if (groupResult.Value!.MismatchedRecipients.Count > 0)
+                    {
+                        return DomainResult.Failure(new DomainError(
+                            "MISMATCHED_DEVICES",
+                            "Relay rejected MRM group enqueue due to mismatched recipient device sets."));
+                    }
+
+                    return DomainResult.Success();
+                }
 
                 default:
                     return DomainResult.Failure(new DomainError("UNSUPPORTED_ROUTE", $"Unsupported route type: {route.Type}"));
@@ -260,21 +275,43 @@ public sealed class TransportDispatcher : ITransportDispatcher
                 }
             }
 
-            // Initial handshake path (no account-wide UAK and no group endorsement): send via authenticated RPC.
-            if (route.TargetDeliveryToken == null && singleMemberGroupToken == null)
+            // Expand per-device wire entries: account-level PairwisePlaintext jobs carry their
+            // encrypted per-device wire bytes in CachedDevicePayloads; legacy/handshake jobs carry
+            // a single pre-encrypted payload per job.
+            var deviceEntries = new List<(OutboxJob SourceJob, DeviceId DeviceId, RegistrationId RegistrationId, ReadOnlyMemory<byte> WireBytes)>();
+            foreach (var job in deviceJobs)
             {
-                foreach (var job in deviceJobs)
+                if (job.PayloadKind == OutboxPayloadKind.PairwisePlaintext && job.CachedDevicePayloads.Count > 0)
+                {
+                    foreach (var (devId, (cachedRegId, wireBytes)) in job.CachedDevicePayloads)
+                    {
+                        var regId = cachedRegId.IsValid
+                            ? cachedRegId
+                            : registrations.TryGetValue(devId, out var storedReg) ? storedReg : default;
+                        deviceEntries.Add((job, devId, regId, wireBytes));
+                    }
+                }
+                else
                 {
                     var targetDeviceId = job.RecipientDeviceId ?? DeviceId.Primary;
                     registrations.TryGetValue(targetDeviceId, out var regId);
+                    deviceEntries.Add((job, targetDeviceId, regId, job.Payload));
+                }
+            }
+
+            // Initial handshake path (no account-wide UAK and no group endorsement): send via authenticated RPC.
+            if (route.TargetDeliveryToken == null && singleMemberGroupToken == null)
+            {
+                foreach (var (job, targetDeviceId, regId, wireBytes) in deviceEntries)
+                {
                     var directChannelId = ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetIdentityId.Value, route.RelayEndpoint);
                     var groupIdBytes = job.ChannelId != directChannelId ? job.ChannelId.ToByteArray() : null;
                     var sealedBytes = SealOneToOne(
                         senderPriv.Span,
                         recipientKey.Span,
                         senderCertResult.Value!.Span,
-                        job.Payload.Span,
-                        isPreKey: IsHandshakePackage(job.Payload.Span),
+                        wireBytes.Span,
+                        isPreKey: IsHandshakePackage(wireBytes.Span),
                         groupId: groupIdBytes);
 
                     var initialRequest = new SendInitialHandshakeRequestProto
@@ -294,6 +331,19 @@ public sealed class TransportDispatcher : ITransportDispatcher
                         route.RelayEndpoint.ToUri(),
                         initialRequest,
                         ct).ConfigureAwait(false);
+
+                    if (initResponse.MismatchedDevices != null &&
+                        (initResponse.MismatchedDevices.MissingDevices.Count > 0 ||
+                         initResponse.MismatchedDevices.ExtraDevices.Count > 0 ||
+                         initResponse.MismatchedDevices.StaleDevices.Count > 0))
+                    {
+                        var initMismatch = new MismatchedDeviceSet(
+                            targetIdentityId.Value,
+                            initResponse.MismatchedDevices.MissingDevices.Select(id => new DeviceId((byte)id)).ToArray(),
+                            initResponse.MismatchedDevices.ExtraDevices.Select(id => new DeviceId((byte)id)).ToArray(),
+                            initResponse.MismatchedDevices.StaleDevices.Select(id => new DeviceId((byte)id)).ToArray());
+                        return DomainResult<MismatchedDeviceSet?>.Success(initMismatch);
+                    }
 
                     if (!initResponse.Success)
                     {
@@ -325,18 +375,16 @@ public sealed class TransportDispatcher : ITransportDispatcher
                 enqueueRequest.GroupSendToken = ByteString.CopyFrom(singleMemberGroupToken!.Span);
             }
 
-            foreach (var job in deviceJobs)
+            foreach (var (job, targetDeviceId, regId, wireBytes) in deviceEntries)
             {
-                var targetDeviceId = job.RecipientDeviceId ?? DeviceId.Primary;
-                registrations.TryGetValue(targetDeviceId, out var regId);
                 var directChannelId = ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetIdentityId.Value, route.RelayEndpoint);
                 var groupIdBytes = job.ChannelId != directChannelId ? job.ChannelId.ToByteArray() : null;
                 var sealedBytes = SealOneToOne(
                     senderPriv.Span,
                     recipientKey.Span,
                     senderCertResult.Value!.Span,
-                    job.Payload.Span,
-                    isPreKey: IsHandshakePackage(job.Payload.Span),
+                    wireBytes.Span,
+                    isPreKey: IsHandshakePackage(wireBytes.Span),
                     groupId: groupIdBytes);
 
                 enqueueRequest.DeviceEnvelopes[targetDeviceId.Value] = new DeviceEnvelopeProto
@@ -385,136 +433,171 @@ public sealed class TransportDispatcher : ITransportDispatcher
         }
     }
 
-    private async ValueTask<DomainResult> SendGroupMultiRecipientAsync(OutboxJob job, CancellationToken ct)
+    public async ValueTask<DomainResult<MultiRecipientEnqueueOutcome>> SendGroupAsync(OutboxJob job, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(job);
         var route = job.Route;
-        Uri? relayUri = route.RelayEndpoint != null
-            ? route.RelayEndpoint.ToUri()
-            : await _channelRelayResolver.ResolveRelayForChannelAsync(job.ChannelId, ct).ConfigureAwait(false);
-        if (relayUri == null)
+        try
         {
-            return DomainResult.Failure(new DomainError("MISSING_RELAY_ENDPOINT", "Relay endpoint is required for RelayedGroup route."));
-        }
-
-        var relayEndpoint = RelayEndpoint.FromUri(relayUri);
-        var groupChannel = await _channelRepository.GetGroupByIdAsync(job.ChannelId, ct).ConfigureAwait(false);
-        if (groupChannel == null)
-        {
-            return DomainResult.Failure(new DomainError("GROUP_NOT_FOUND", "Group channel was not found at drain time."));
-        }
-
-        var drainToken = await ResolveCallerDrainTokenAsync(
-            job.OwnerIdentityId,
-            job.SenderDeviceId,
-            relayEndpoint,
-            ct).ConfigureAwait(false);
-        if (drainToken.IsFailure)
-        {
-            return DomainResult.Failure(drainToken.Error!);
-        }
-
-        using var callerDrain = drainToken.Value!;
-        var senderCertResult = await _deliveryCertificateProvider.GetOrRefreshAsync(
-            relayEndpoint,
-            new RelayDeviceAccountId(job.OwnerIdentityId, job.SenderDeviceId),
-            callerDrain,
-            ct).ConfigureAwait(false);
-        if (senderCertResult.IsFailure)
-        {
-            return DomainResult.Failure(senderCertResult.Error!);
-        }
-
-        using var senderPriv = await _identityKeyStore.GetIdentityPrivateKeyAsync(job.OwnerIdentityId, ct).ConfigureAwait(false);
-        if (senderPriv == null)
-        {
-            return DomainResult.Failure(new DomainError(
-                "MISSING_SENDER_IDENTITY_KEY", "Local identity private key is required for MRM sealing."));
-        }
-
-        var mrmTargets = new List<SignalCrypto.SealedSenderRecipientTarget>();
-        var endorsedDevices = new List<RelayDeviceAccountId>();
-        foreach (var member in groupChannel.ActiveMembers)
-        {
-            if (member.Id == job.OwnerIdentityId)
+            Uri? relayUri = route.RelayEndpoint != null
+                ? route.RelayEndpoint.ToUri()
+                : await _channelRelayResolver.ResolveRelayForChannelAsync(job.ChannelId, ct).ConfigureAwait(false);
+            if (relayUri == null)
             {
-                continue;
+                return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError("MISSING_RELAY_ENDPOINT", "Relay endpoint is required for RelayedGroup route."));
             }
 
-            var recipientKey = await ResolveRecipientIdentityKeyAsync(
+            var relayEndpoint = RelayEndpoint.FromUri(relayUri);
+            var groupChannel = await _channelRepository.GetGroupByIdAsync(job.ChannelId, ct).ConfigureAwait(false);
+            if (groupChannel == null)
+            {
+                return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError("GROUP_NOT_FOUND", "Group channel was not found at drain time."));
+            }
+
+            var drainToken = await ResolveCallerDrainTokenAsync(
                 job.OwnerIdentityId,
-                member.Id,
+                job.SenderDeviceId,
+                relayEndpoint,
                 ct).ConfigureAwait(false);
-            if (recipientKey == null)
+            if (drainToken.IsFailure)
             {
-                return DomainResult.Failure(new DomainError(
-                    "RECIPIENT_IDENTITY_KEY_MISSING",
-                    $"Active group member {member.Id} has no known identity key for MRM sealing."));
+                return DomainResult<MultiRecipientEnqueueOutcome>.Failure(drainToken.Error!);
             }
 
-            var peerRegs = await _deviceRegistrationStore.GetDeviceMapAsync(member.Id, ct).ConfigureAwait(false);
-            if (peerRegs.Count == 0)
+            using var callerDrain = drainToken.Value!;
+            var senderCertResult = await _deliveryCertificateProvider.GetOrRefreshAsync(
+                relayEndpoint,
+                new RelayDeviceAccountId(job.OwnerIdentityId, job.SenderDeviceId),
+                callerDrain,
+                ct).ConfigureAwait(false);
+            if (senderCertResult.IsFailure)
             {
-                return DomainResult.Failure(new DomainError(
-                    "RECIPIENT_DEVICES_MISSING",
-                    $"Active group member {member.Id} has no known device registrations for MRM sealing."));
+                return DomainResult<MultiRecipientEnqueueOutcome>.Failure(senderCertResult.Error!);
             }
 
-            var aci16 = member.Id.ToByteArray();
-            var pubKey32 = recipientKey.Span.ToArray();
-            foreach (var (deviceId, registrationId) in peerRegs)
+            using var senderPriv = await _identityKeyStore.GetIdentityPrivateKeyAsync(job.OwnerIdentityId, ct).ConfigureAwait(false);
+            if (senderPriv == null)
             {
-                mrmTargets.Add(new SignalCrypto.SealedSenderRecipientTarget(
-                    aci16,
-                    checked((byte)deviceId.Value),
-                    checked((ushort)registrationId.Value),
-                    pubKey32));
-                endorsedDevices.Add(new RelayDeviceAccountId(member.Id, deviceId));
+                return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError(
+                    "MISSING_SENDER_IDENTITY_KEY", "Local identity private key is required for MRM sealing."));
             }
+
+            var mrmTargets = new List<SignalCrypto.SealedSenderRecipientTarget>();
+            var endorsedDevices = new List<RelayDeviceAccountId>();
+            foreach (var member in groupChannel.ActiveMembers)
+            {
+                if (member.Id == job.OwnerIdentityId)
+                {
+                    continue;
+                }
+
+                var recipientKey = await ResolveRecipientIdentityKeyAsync(
+                    job.OwnerIdentityId,
+                    member.Id,
+                    ct).ConfigureAwait(false);
+                if (recipientKey == null)
+                {
+                    return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError(
+                        "RECIPIENT_IDENTITY_KEY_MISSING",
+                        $"Active group member {member.Id} has no known identity key for MRM sealing."));
+                }
+
+                var peerRegs = await _deviceRegistrationStore.GetDeviceMapAsync(member.Id, ct).ConfigureAwait(false);
+                if (peerRegs.Count == 0)
+                {
+                    return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError(
+                        "RECIPIENT_DEVICES_MISSING",
+                        $"Active group member {member.Id} has no known device registrations for MRM sealing."));
+                }
+
+                var aci16 = member.Id.ToByteArray();
+                var pubKey32 = recipientKey.Span.ToArray();
+                foreach (var (deviceId, registrationId) in peerRegs)
+                {
+                    mrmTargets.Add(new SignalCrypto.SealedSenderRecipientTarget(
+                        aci16,
+                        checked((byte)deviceId.Value),
+                        checked((ushort)registrationId.Value),
+                        pubKey32));
+                    endorsedDevices.Add(new RelayDeviceAccountId(member.Id, deviceId));
+                }
+            }
+
+            if (mrmTargets.Count == 0)
+            {
+                return DomainResult<MultiRecipientEnqueueOutcome>.Success(
+                    new MultiRecipientEnqueueOutcome(Array.Empty<MismatchedDeviceSet>(), Array.Empty<PublicIdentityId>()));
+            }
+
+            var tokenResult = await _endorsementCoordinator.BuildCombinedTokenAsync(
+                job.ChannelId,
+                job.OwnerIdentityId,
+                endorsedDevices,
+                ct).ConfigureAwait(false);
+            if (tokenResult.IsFailure)
+            {
+                return DomainResult<MultiRecipientEnqueueOutcome>.Failure(tokenResult.Error!);
+            }
+
+            var mrmPayload = _sealedSender.MultiRecipientEncrypt(
+                senderPriv.Span,
+                mrmTargets,
+                senderCertResult.Value!.Span,
+                SignalMessageTypeSenderKey,
+                (uint)DecryptionErrorContentHint.Implicit,
+                job.Payload.Span,
+                optionalGroupId: job.ChannelId.ToByteArray());
+
+            var mrmRequest = new SendMultiRecipientMessageRequestProto
+            {
+                MrmPayload = ByteString.CopyFrom(mrmPayload),
+                Ephemeral = false,
+                Urgent = true,
+                GroupSendToken = ByteString.CopyFrom(tokenResult.Value!.Span)
+            };
+
+            var response = await _invoker.SendMultiRecipientMessageAsync(relayUri, mrmRequest, ct).ConfigureAwait(false);
+            var unregistered = response.UnregisteredRecipientIds
+                .Where(b => b.Length == 16)
+                .Select(b => PublicIdentityId.FromBytes(b.Span))
+                .ToArray();
+
+            if (response.MismatchedRecipients.Count > 0)
+            {
+                var mismatches = new List<MismatchedDeviceSet>(response.MismatchedRecipients.Count);
+                foreach (var entry in response.MismatchedRecipients)
+                {
+                    if (entry.TargetIdentityId.Length != 16 || entry.MismatchedDevices == null) continue;
+                    mismatches.Add(new MismatchedDeviceSet(
+                        PublicIdentityId.FromBytes(entry.TargetIdentityId.Span),
+                        entry.MismatchedDevices.MissingDevices.Select(id => new DeviceId((byte)id)).ToArray(),
+                        entry.MismatchedDevices.ExtraDevices.Select(id => new DeviceId((byte)id)).ToArray(),
+                        entry.MismatchedDevices.StaleDevices.Select(id => new DeviceId((byte)id)).ToArray()));
+                }
+
+                return DomainResult<MultiRecipientEnqueueOutcome>.Success(new MultiRecipientEnqueueOutcome(mismatches, unregistered));
+            }
+
+            if (!response.Success)
+            {
+                return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError(
+                    "GROUP_DISPATCH_REJECTED",
+                    string.IsNullOrWhiteSpace(response.ErrorMessage)
+                        ? "Relay rejected multi-recipient group message."
+                        : response.ErrorMessage));
+            }
+
+            return DomainResult<MultiRecipientEnqueueOutcome>.Success(
+                new MultiRecipientEnqueueOutcome(Array.Empty<MismatchedDeviceSet>(), unregistered));
         }
-
-        if (mrmTargets.Count == 0)
+        catch (RpcException rpcEx)
         {
-            return DomainResult.Success();
+            return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError("RPC_ERROR", rpcEx.Status.Detail ?? rpcEx.Message));
         }
-
-        var tokenResult = await _endorsementCoordinator.BuildCombinedTokenAsync(
-            job.ChannelId,
-            job.OwnerIdentityId,
-            endorsedDevices,
-            ct).ConfigureAwait(false);
-        if (tokenResult.IsFailure)
+        catch (Exception ex)
         {
-            return DomainResult.Failure(tokenResult.Error!);
+            return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError("TRANSPORT_ERROR", ex.Message));
         }
-
-        var mrmPayload = _sealedSender.MultiRecipientEncrypt(
-            senderPriv.Span,
-            mrmTargets,
-            senderCertResult.Value!.Span,
-            SignalMessageTypeSenderKey,
-            (uint)DecryptionErrorContentHint.Implicit,
-            job.Payload.Span,
-            optionalGroupId: job.ChannelId.ToByteArray());
-
-        var mrmRequest = new SendMultiRecipientMessageRequestProto
-        {
-            MrmPayload = ByteString.CopyFrom(mrmPayload),
-            Ephemeral = false,
-            Urgent = true,
-            GroupSendToken = ByteString.CopyFrom(tokenResult.Value!.Span)
-        };
-
-        var response = await _invoker.SendMultiRecipientMessageAsync(relayUri, mrmRequest, ct).ConfigureAwait(false);
-        if (!response.Success)
-        {
-            return DomainResult.Failure(new DomainError(
-                "GROUP_DISPATCH_REJECTED",
-                string.IsNullOrWhiteSpace(response.ErrorMessage)
-                    ? "Relay rejected multi-recipient group message."
-                    : response.ErrorMessage));
-        }
-
-        return DomainResult.Success();
     }
 
     private async Task<IdentityKey?> ResolveRecipientIdentityKeyAsync(

@@ -38,6 +38,7 @@ public static class ApplicationServiceCollectionExtensions
 
         // Egress / ingress pipelines
         services.AddScoped<IPairwisePayloadSender, PairwisePayloadSender>();
+        services.AddScoped<IPairwiseDeviceEncryptor, PairwiseDeviceEncryptor>();
         services.AddScoped<OutboundEgressPipeline>();
         services.AddScoped<IInboundIngressPipeline, InboundIngressPipeline>();
         services.AddSingleton<DecryptionErrorReceiptRateLimiter>();

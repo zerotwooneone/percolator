@@ -1,31 +1,53 @@
 using Percolator.Application.Delivery.Ports;
+using Percolator.Application.Egress;
+using Percolator.Application.Ports;
 using Percolator.Domain.Common;
+using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.Model;
 
 namespace Percolator.Application.Delivery;
 
 /// <summary>
-/// Drains due outbox jobs onto the transport. 1:1 relayed jobs are batched per
-/// (owner, recipient, relay) and dispatched atomically across the recipient's devices;
-/// a relay <c>MismatchedDeviceSet</c> triggers device-set healing and exactly one retry
-/// before the batch is failed. Group broadcasts and non-fan-out jobs dispatch individually.
+/// Drains due outbox jobs onto the transport with Signal-parity mismatch healing and retry:
+/// <list type="bullet">
+/// <item><see cref="OutboxPayloadKind.PairwisePlaintext"/> 1:1 jobs encrypt per-device at drain
+/// time via <see cref="IPairwiseDeviceEncryptor"/> (reusing cached ciphertexts for unchanged
+/// devices and packing newly discovered <c>Missing</c> or reset <c>Stale</c> devices as 0-RTT
+/// <c>PreKey</c> envelopes) across up to 3 atomic mismatch-heal attempts.</item>
+/// <item><see cref="DeliveryRouteType.RelayedGroup"/> MRM jobs heal per-recipient mismatches,
+/// redistribute SKDMs to newly added devices, and re-seal across up to 3 attempts.</item>
+/// <item>Pre-encrypted per-device 1:1 jobs (e.g. standalone handshakes) batch per
+/// (owner, recipient, relay) and dispatch atomically.</item>
+/// </list>
 /// </summary>
 public sealed class OutboxWorker
 {
+    private const int MaxMismatchAttempts = 3;
+
     private readonly IOutboxRepository _repository;
     private readonly ITransportDispatcher _dispatcher;
     private readonly IDateTimeProvider _timeProvider;
     private readonly MismatchedDeviceHealer _healer;
+    private readonly IPairwiseDeviceEncryptor _pairwiseEncryptor;
+    private readonly IPeerDeviceRegistrationStore _deviceStore;
+    private readonly IGroupKeyDistributionService _groupKeyDistributionService;
 
     public OutboxWorker(
         IOutboxRepository repository,
         ITransportDispatcher dispatcher,
         IDateTimeProvider timeProvider,
-        MismatchedDeviceHealer healer)
+        MismatchedDeviceHealer healer,
+        IPairwiseDeviceEncryptor pairwiseEncryptor,
+        IPeerDeviceRegistrationStore deviceStore,
+        IGroupKeyDistributionService groupKeyDistributionService)
     {
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _healer = healer ?? throw new ArgumentNullException(nameof(healer));
+        _pairwiseEncryptor = pairwiseEncryptor ?? throw new ArgumentNullException(nameof(pairwiseEncryptor));
+        _deviceStore = deviceStore ?? throw new ArgumentNullException(nameof(deviceStore));
+        _groupKeyDistributionService = groupKeyDistributionService ?? throw new ArgumentNullException(nameof(groupKeyDistributionService));
     }
 
     public async Task<int> ProcessBatchAsync(int batchSize = 50, CancellationToken ct = default)
@@ -33,20 +55,32 @@ public sealed class OutboxWorker
         var dueJobs = await _repository.ClaimDuePendingJobsAsync(batchSize, Guid.NewGuid().ToString("N"), TimeSpan.FromMinutes(1), ct);
         int processedCount = 0;
 
-        var oneToOneGroups = new Dictionary<(Domain.Identities.PublicIdentityId Owner, Domain.Identities.PublicIdentityId Recipient, string Relay), List<OutboxJob>>();
+        var oneToOnePreEncryptedGroups = new Dictionary<(Domain.Identities.PublicIdentityId Owner, Domain.Identities.PublicIdentityId Recipient, string Relay), List<OutboxJob>>();
+        var pairwisePlaintextJobs = new List<OutboxJob>();
+        var groupJobs = new List<OutboxJob>();
         var individualJobs = new List<OutboxJob>();
 
         foreach (var job in dueJobs)
         {
             if (job.Route.Type == DeliveryRouteType.RelayedOneToOne &&
+                job.PayloadKind == OutboxPayloadKind.PairwisePlaintext &&
+                job.RecipientIdentityId.HasValue)
+            {
+                pairwisePlaintextJobs.Add(job);
+            }
+            else if (job.Route.Type == DeliveryRouteType.RelayedGroup)
+            {
+                groupJobs.Add(job);
+            }
+            else if (job.Route.Type == DeliveryRouteType.RelayedOneToOne &&
                 job.RecipientIdentityId.HasValue &&
                 job.RecipientDeviceId.HasValue)
             {
                 var key = (job.OwnerIdentityId, job.RecipientIdentityId.Value, job.Route.RelayEndpoint.Value);
-                if (!oneToOneGroups.TryGetValue(key, out var list))
+                if (!oneToOnePreEncryptedGroups.TryGetValue(key, out var list))
                 {
                     list = [];
-                    oneToOneGroups[key] = list;
+                    oneToOnePreEncryptedGroups[key] = list;
                 }
                 list.Add(job);
             }
@@ -75,20 +109,161 @@ public sealed class OutboxWorker
             processedCount++;
         }
 
-        foreach (var group in oneToOneGroups.Values)
+        foreach (var group in oneToOnePreEncryptedGroups.Values)
         {
             if (ct.IsCancellationRequested) break;
             processedCount += await ProcessMultiDeviceGroupAsync(group, ct).ConfigureAwait(false);
         }
 
+        foreach (var job in pairwisePlaintextJobs)
+        {
+            if (ct.IsCancellationRequested) break;
+            await ProcessPairwisePlaintextJobAsync(job, ct).ConfigureAwait(false);
+            processedCount++;
+        }
+
+        foreach (var job in groupJobs)
+        {
+            if (ct.IsCancellationRequested) break;
+            await ProcessGroupMrmJobAsync(job, ct).ConfigureAwait(false);
+            processedCount++;
+        }
+
         return processedCount;
     }
 
-    /// <summary>
-    /// Dispatches one atomic round per device subset: when several jobs target the same device
-    /// only the first joins each round (the enqueue map is keyed by device), remainder jobs
-    /// dispatch in subsequent rounds after earlier ones settle.
-    /// </summary>
+    private async Task ProcessPairwisePlaintextJobAsync(OutboxJob job, CancellationToken ct)
+    {
+        IReadOnlyDictionary<DeviceId, PreKeyBundle>? healedBundles = null;
+        bool delivered = false;
+
+        for (int attempt = 0; attempt < MaxMismatchAttempts; attempt++)
+        {
+            if (ct.IsCancellationRequested) break;
+
+            var encryptResult = await _pairwiseEncryptor.EncryptForTargetDevicesAsync(job, healedBundles, ct).ConfigureAwait(false);
+            if (encryptResult.IsFailure)
+            {
+                break;
+            }
+
+            // Persist stepped per-device ciphertexts before network I/O so transient outages
+            // reuse the exact same ciphertexts without Double Ratchet counter gaps.
+            await _repository.SaveAsync(job, ct).ConfigureAwait(false);
+
+            var sendResult = await _dispatcher.SendMultiDeviceAsync(new[] { job }, ct).ConfigureAwait(false);
+            if (sendResult.IsFailure)
+            {
+                break;
+            }
+
+            var mismatch = sendResult.Value;
+            if (mismatch == null)
+            {
+                delivered = true;
+                break;
+            }
+
+            // Atomic rejection (0 writes on relay): invalidate Extra & Stale cached ciphertexts,
+            // heal device set without enqueuing separate empty handshake jobs, and loop back so
+            // Missing & Stale devices receive this triggering payload as 0-RTT PreKey envelopes.
+            foreach (var extra in mismatch.ExtraDevices)
+            {
+                job.RemoveCachedDevicePayload(extra);
+            }
+            foreach (var stale in mismatch.StaleDevices)
+            {
+                job.RemoveCachedDevicePayload(stale);
+            }
+
+            var groupChannelId = job.Route.TargetDeliveryToken == null ? (Domain.Channels.ValueObjects.ChannelId?)job.ChannelId : null;
+            healedBundles = await _healer.HealAsync(
+                job.OwnerIdentityId,
+                mismatch,
+                job.Route.RelayEndpoint,
+                groupChannelId: groupChannelId,
+                establishEmptySessionForMissing: false,
+                ct: ct).ConfigureAwait(false);
+        }
+
+        if (delivered)
+        {
+            job.MarkDelivered(_timeProvider);
+        }
+        else
+        {
+            var nextAttempt = OutboxRetryPolicy.CalculateNextAttempt(job.RetryCount, _timeProvider.UtcNow);
+            job.RecordFailure(nextAttempt);
+        }
+
+        await _repository.SaveAsync(job, ct).ConfigureAwait(false);
+    }
+
+    private async Task ProcessGroupMrmJobAsync(OutboxJob job, CancellationToken ct)
+    {
+        bool delivered = false;
+
+        for (int attempt = 0; attempt < MaxMismatchAttempts; attempt++)
+        {
+            if (ct.IsCancellationRequested) break;
+
+            var sendResult = await _dispatcher.SendGroupAsync(job, ct).ConfigureAwait(false);
+            if (sendResult.IsFailure)
+            {
+                break;
+            }
+
+            var outcome = sendResult.Value!;
+            foreach (var unregPeerId in outcome.UnregisteredRecipientIds)
+            {
+                var staleMap = await _deviceStore.GetDeviceMapAsync(unregPeerId, ct).ConfigureAwait(false);
+                foreach (var devId in staleMap.Keys)
+                {
+                    await _deviceStore.RemoveAsync(unregPeerId, devId, ct).ConfigureAwait(false);
+                }
+            }
+
+            if (outcome.MismatchedRecipients.Count == 0)
+            {
+                delivered = true;
+                break;
+            }
+
+            foreach (var mismatch in outcome.MismatchedRecipients)
+            {
+                await _healer.HealAsync(
+                    job.OwnerIdentityId,
+                    mismatch,
+                    job.Route.RelayEndpoint,
+                    groupChannelId: job.ChannelId,
+                    establishEmptySessionForMissing: false,
+                    ct: ct).ConfigureAwait(false);
+
+                foreach (var addedDevice in mismatch.MissingDevices.Concat(mismatch.StaleDevices))
+                {
+                    await _groupKeyDistributionService.RedistributeSenderKeyAsync(
+                        job.ChannelId,
+                        job.OwnerIdentityId,
+                        mismatch.TargetIdentityId,
+                        addedDevice,
+                        ct).ConfigureAwait(false);
+                }
+            }
+        }
+
+        if (delivered)
+        {
+            job.MarkDelivered(_timeProvider);
+        }
+        else
+        {
+            var nextAttempt = OutboxRetryPolicy.CalculateNextAttempt(job.RetryCount, _timeProvider.UtcNow);
+            job.RecordFailure(nextAttempt);
+        }
+
+        await _repository.SaveAsync(job, ct).ConfigureAwait(false);
+    }
+
     private async Task<int> ProcessMultiDeviceGroupAsync(List<OutboxJob> jobs, CancellationToken ct)
     {
         var processed = 0;
@@ -99,7 +274,7 @@ public sealed class OutboxWorker
             if (ct.IsCancellationRequested) break;
 
             var round = new List<OutboxJob>();
-            var seenDevices = new HashSet<Domain.Identities.ValueObjects.DeviceId>();
+            var seenDevices = new HashSet<DeviceId>();
             var deferred = new List<OutboxJob>();
             foreach (var job in remaining)
             {
@@ -119,15 +294,12 @@ public sealed class OutboxWorker
             var retiredExtraJobs = new List<OutboxJob>();
             if (sendResult.IsSuccess && mismatch != null)
             {
-                // Atomic rejection, zero partial writes: heal the device set and retry once.
                 var sample = round[0];
                 await _healer.HealAsync(sample.OwnerIdentityId, mismatch, sample.Route.RelayEndpoint, ct: ct).ConfigureAwait(false);
 
-                // Drop jobs targeting devices the relay reported as Extra (unlinked/removed)
-                // so the immediate retry does not fail again on the same removed device.
                 if (mismatch.ExtraDevices.Count > 0)
                 {
-                    var extraSet = new HashSet<Domain.Identities.ValueObjects.DeviceId>(mismatch.ExtraDevices);
+                    var extraSet = new HashSet<DeviceId>(mismatch.ExtraDevices);
                     var filtered = new List<OutboxJob>(round.Count);
                     foreach (var job in round)
                     {
@@ -180,7 +352,6 @@ public sealed class OutboxWorker
 
             if (!delivered)
             {
-                // Do not cascade deferred jobs into a failing round; they retry on their own schedule.
                 foreach (var job in deferred)
                 {
                     var nextAttempt = OutboxRetryPolicy.CalculateNextAttempt(job.RetryCount, _timeProvider.UtcNow);

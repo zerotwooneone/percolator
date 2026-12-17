@@ -58,6 +58,39 @@ public sealed class OutboxDispatchHostTests
             IReadOnlyList<OutboxJob> deviceJobs,
             CancellationToken ct = default)
             => ValueTask.FromResult(DomainResult<Percolator.Domain.Delivery.ValueObjects.MismatchedDeviceSet?>.Success(null));
+
+        public ValueTask<DomainResult<Percolator.Domain.Delivery.ValueObjects.MultiRecipientEnqueueOutcome>> SendGroupAsync(
+            OutboxJob job,
+            CancellationToken ct = default)
+            => ValueTask.FromResult(DomainResult<Percolator.Domain.Delivery.ValueObjects.MultiRecipientEnqueueOutcome>.Success(
+                new Percolator.Domain.Delivery.ValueObjects.MultiRecipientEnqueueOutcome([], [])));
+    }
+
+    private sealed class NoOpPairwiseDeviceEncryptor : Percolator.Application.Egress.IPairwiseDeviceEncryptor
+    {
+        public ValueTask<DomainResult> EncryptForTargetDevicesAsync(
+            OutboxJob job,
+            IReadOnlyDictionary<Percolator.Domain.Identities.ValueObjects.DeviceId, Percolator.Domain.Identities.ValueObjects.PreKeyBundle>? healedBundles = null,
+            CancellationToken ct = default)
+            => ValueTask.FromResult(DomainResult.Success());
+    }
+
+    private sealed class NoOpPeerDeviceRegistrationStore : Percolator.Application.Ports.IPeerDeviceRegistrationStore
+    {
+        public Task UpsertAsync(PublicIdentityId peerId, Percolator.Domain.Identities.ValueObjects.DeviceId deviceId, Percolator.Domain.Identities.ValueObjects.RegistrationId registrationId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<IReadOnlyDictionary<Percolator.Domain.Identities.ValueObjects.DeviceId, Percolator.Domain.Identities.ValueObjects.RegistrationId>> GetDeviceMapAsync(PublicIdentityId peerId, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyDictionary<Percolator.Domain.Identities.ValueObjects.DeviceId, Percolator.Domain.Identities.ValueObjects.RegistrationId>>(new Dictionary<Percolator.Domain.Identities.ValueObjects.DeviceId, Percolator.Domain.Identities.ValueObjects.RegistrationId>());
+        public Task RemoveAsync(PublicIdentityId peerId, Percolator.Domain.Identities.ValueObjects.DeviceId deviceId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task UpsertIdentityKeyAsync(PublicIdentityId peerId, Percolator.Domain.Identities.ValueObjects.IdentityKey identityKey, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<Percolator.Domain.Identities.ValueObjects.IdentityKey?> GetIdentityKeyAsync(PublicIdentityId peerId, CancellationToken ct = default) => Task.FromResult<Percolator.Domain.Identities.ValueObjects.IdentityKey?>(null);
+    }
+
+    private sealed class NoOpGroupKeyDistributionService : Percolator.Application.Ports.IGroupKeyDistributionService
+    {
+        public ValueTask<DomainResult> EnsureSenderKeyDistributedAsync(Percolator.Domain.Channels.Model.GroupChannel group, PublicIdentityId ownerId, CancellationToken ct = default) => ValueTask.FromResult(DomainResult.Success());
+        public ValueTask<DomainResult> InvalidateSenderKeyAsync(Percolator.Domain.Channels.ValueObjects.ChannelId channelId, PublicIdentityId ownerId, CancellationToken ct = default) => ValueTask.FromResult(DomainResult.Success());
+        public ValueTask<DomainResult> ProcessInboundDistributionAsync(Percolator.PluginSdk.InboundPayloadContext context, CancellationToken ct = default) => ValueTask.FromResult(DomainResult.Success());
+        public ValueTask<DomainResult> RedistributeSenderKeyAsync(Percolator.Domain.Channels.ValueObjects.ChannelId channelId, PublicIdentityId ownerId, PublicIdentityId targetMemberId, Percolator.Domain.Identities.ValueObjects.DeviceId targetDeviceId, CancellationToken ct = default) => ValueTask.FromResult(DomainResult.Success());
     }
 
     [Test]
@@ -73,7 +106,10 @@ public sealed class OutboxDispatchHostTests
             repo,
             sp.GetRequiredService<ITransportDispatcher>(),
             sp.GetRequiredService<IDateTimeProvider>(),
-            dummyHealer));
+            dummyHealer,
+            new NoOpPairwiseDeviceEncryptor(),
+            new NoOpPeerDeviceRegistrationStore(),
+            new NoOpGroupKeyDistributionService()));
 
         var sp = services.BuildServiceProvider();
         var scopeFactory = sp.GetRequiredService<IServiceScopeFactory>();

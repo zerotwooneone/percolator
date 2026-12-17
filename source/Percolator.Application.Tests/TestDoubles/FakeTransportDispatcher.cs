@@ -47,4 +47,19 @@ public sealed class FakeTransportDispatcher : ITransportDispatcher
         MismatchToReturnOnce = null;
         return ValueTask.FromResult(DomainResult<MismatchedDeviceSet?>.Success(mismatch));
     }
+
+    public ValueTask<DomainResult<MultiRecipientEnqueueOutcome>> SendGroupAsync(
+        OutboxJob job,
+        CancellationToken ct = default)
+    {
+        DispatchedJobs.Add(job);
+        if (!ShouldSucceed)
+        {
+            return ValueTask.FromResult(DomainResult<MultiRecipientEnqueueOutcome>.Failure(
+                new DomainError("TRANSPORT_ERROR", "Simulated network failure.")));
+        }
+
+        return ValueTask.FromResult(DomainResult<MultiRecipientEnqueueOutcome>.Success(
+            new MultiRecipientEnqueueOutcome([], [])));
+    }
 }

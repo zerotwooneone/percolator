@@ -74,7 +74,8 @@ public class ProfileSyncWorkflowTests
             ownerId,
             DeviceId.Primary,
             DeliveryToken.DeriveFromProfileKey(ProfileKey.Generate()),
-            DrainToken.GenerateRandom()));
+            DrainToken.GenerateRandom(),
+            RegistrationId.GenerateRandom()));
     }
 
     [Test]
