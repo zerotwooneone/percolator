@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Simulator.Features.Topology;
 
@@ -15,8 +16,8 @@ namespace Percolator.Simulator.Features.RelayedChat;
 internal sealed class SimulatorNotifyingRelayPreKeyRepositoryDecorator : IRelayPreKeyRepository
 {
     private readonly IRelayPreKeyRepository _inner;
-        private readonly SimulatedNodeId _nodeId;
-    private readonly ConcurrentDictionary<(BlindedRoutingToken, DeviceId), int> _availableOpkCounts = new();
+    private readonly SimulatedNodeId _nodeId;
+    private readonly ConcurrentDictionary<RelayDeviceAccountId, int> _availableOpkCounts = new();
 
     public SimulatorNotifyingRelayPreKeyRepositoryDecorator(
         IRelayPreKeyRepository inner,
@@ -27,35 +28,34 @@ internal sealed class SimulatorNotifyingRelayPreKeyRepositoryDecorator : IRelayP
     }
 
     public async Task<RelayHostedPreKeyBundle?> GetAsync(
-        BlindedRoutingToken routingToken,
-        DeviceId deviceId,
+        RelayDeviceAccountId account,
         CancellationToken cancellationToken = default)
     {
-        var bundle = await _inner.GetAsync(routingToken, deviceId, cancellationToken);
+        var bundle = await _inner.GetAsync(account, cancellationToken);
         if (bundle != null)
         {
-            _availableOpkCounts[(routingToken, deviceId)] = bundle.AvailableOneTimePreKeyCount;
+            _availableOpkCounts[account] = bundle.AvailableOneTimePreKeyCount;
         }
         return bundle;
     }
 
-    public async Task<IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForMailboxAsync(
-        BlindedRoutingToken routingToken,
+    public async Task<IReadOnlyList<RelayHostedPreKeyBundle>> GetAllForAccountAsync(
+        PublicIdentityId ownerIdentityId,
         CancellationToken cancellationToken = default)
     {
-        var bundles = await _inner.GetAllForMailboxAsync(routingToken, cancellationToken);
+        var bundles = await _inner.GetAllForAccountAsync(ownerIdentityId, cancellationToken);
         foreach (var bundle in bundles)
         {
-            _availableOpkCounts[(bundle.RoutingToken, bundle.DeviceId)] = bundle.AvailableOneTimePreKeyCount;
+            _availableOpkCounts[bundle.Account] = bundle.AvailableOneTimePreKeyCount;
         }
         return bundles;
     }
 
     public Task<bool> HasActivePreKeyAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         CancellationToken cancellationToken = default)
     {
-        return _inner.HasActivePreKeyAsync(routingToken, cancellationToken);
+        return _inner.HasActivePreKeyAsync(account, cancellationToken);
     }
 
     public async Task SaveAsync(
@@ -65,42 +65,39 @@ internal sealed class SimulatorNotifyingRelayPreKeyRepositoryDecorator : IRelayP
         ArgumentNullException.ThrowIfNull(bundle);
 
         await _inner.SaveAsync(bundle, cancellationToken);
-        _availableOpkCounts[(bundle.RoutingToken, bundle.DeviceId)] = bundle.AvailableOneTimePreKeyCount;
+        _availableOpkCounts[bundle.Account] = bundle.AvailableOneTimePreKeyCount;
     }
 
     public async Task DeleteAsync(
-        BlindedRoutingToken routingToken,
-        DeviceId deviceId,
+        RelayDeviceAccountId account,
         CancellationToken cancellationToken = default)
     {
-        await _inner.DeleteAsync(routingToken, deviceId, cancellationToken);
-        _availableOpkCounts.TryRemove((routingToken, deviceId), out _);
+        await _inner.DeleteAsync(account, cancellationToken);
+        _availableOpkCounts.TryRemove(account, out _);
     }
 
-    public async Task<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?> ConsumePreKeyBundleAsync(
-        BlindedRoutingToken routingToken,
-        DeviceId deviceId,
+    public async Task<PreKeyBundle?> ConsumePreKeyBundleAsync(
+        RelayDeviceAccountId account,
         CancellationToken cancellationToken = default)
     {
-        var bundle = await _inner.ConsumePreKeyBundleAsync(routingToken, deviceId, cancellationToken);
+        var bundle = await _inner.ConsumePreKeyBundleAsync(account, cancellationToken);
         if (bundle != null)
         {
-            _availableOpkCounts.AddOrUpdate((routingToken, deviceId), 0, (_, current) => Math.Max(0, current - 1));
-            var remaining = _availableOpkCounts.GetValueOrDefault((routingToken, deviceId), 0);
+            _availableOpkCounts.AddOrUpdate(account, 0, (_, current) => Math.Max(0, current - 1));
         }
         return bundle;
     }
 
-    public int GetAvailableOpkCount(BlindedRoutingToken routingToken, DeviceId deviceId)
+    public int GetAvailableOpkCount(RelayDeviceAccountId account)
     {
-        if (_availableOpkCounts.TryGetValue((routingToken, deviceId), out var count))
+        if (_availableOpkCounts.TryGetValue(account, out var count))
         {
             return count;
         }
-        var bundle = _inner.GetAsync(routingToken, deviceId).GetAwaiter().GetResult();
+        var bundle = _inner.GetAsync(account).GetAwaiter().GetResult();
         if (bundle != null)
         {
-            _availableOpkCounts[(routingToken, deviceId)] = bundle.AvailableOneTimePreKeyCount;
+            _availableOpkCounts[account] = bundle.AvailableOneTimePreKeyCount;
             return bundle.AvailableOneTimePreKeyCount;
         }
         return 0;
@@ -111,4 +108,3 @@ internal sealed class SimulatorNotifyingRelayPreKeyRepositoryDecorator : IRelayP
         return _availableOpkCounts.Values.Sum();
     }
 }
-

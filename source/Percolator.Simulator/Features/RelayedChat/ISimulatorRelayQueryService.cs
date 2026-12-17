@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Simulator.Features.RelayedChat;
@@ -31,16 +32,17 @@ public sealed record HostedGroupLedgerReadModel(
 public interface ISimulatorRelayQueryService
 {
     Task<int> GetHostedOpkCountAsync(
-        BlindedRoutingToken routingToken,
+        PublicIdentityId ownerIdentityId,
         DeviceId deviceId,
         CancellationToken ct = default);
 
     Task<bool> HasActivePreKeyAsync(
-        BlindedRoutingToken routingToken,
+        PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
         CancellationToken ct = default);
 
     Task<IReadOnlyList<SimulatorHostedPreKeyReadModel>> GetHostedOneTimePreKeysAsync(
-        BlindedRoutingToken routingToken,
+        PublicIdentityId ownerIdentityId,
         DeviceId deviceId,
         CancellationToken ct = default);
 

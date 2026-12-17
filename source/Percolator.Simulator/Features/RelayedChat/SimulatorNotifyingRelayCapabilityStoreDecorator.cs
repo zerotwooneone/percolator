@@ -10,6 +10,8 @@ using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Entities;
 using Percolator.Infrastructure.Protos;
@@ -20,7 +22,7 @@ namespace Percolator.Simulator.Features.RelayedChat;
 
 internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMailboxCapabilityStore, IRelayQueueChaosController
 {
-        private readonly SimulatedNodeId _nodeId;
+    private readonly SimulatedNodeId _nodeId;
     private readonly IRelayMailboxCapabilityStore _inner;
     private readonly IDbContextFactory<PercolatorDbContext> _contextFactory;
     private readonly Action<ExchangeDomainEvent>? _onEvent;
@@ -58,152 +60,275 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
     }
 
     public async ValueTask RegisterAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
-        DeliveryToken drainToken,
+        DrainToken drainToken,
         CancellationToken ct = default)
     {
-        await _inner.RegisterAsync(routingToken, deliveryToken, drainToken, ct).ConfigureAwait(false);
+        await _inner.RegisterAsync(account, deliveryToken, drainToken, ct).ConfigureAwait(false);
         _onEvent?.Invoke(new ExchangeMailboxRegisteredEvent(
-            new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
-            Convert.ToHexString(routingToken.ToByteArray()),
+            new PublicIdentityId(_nodeId.Value),
+            FormatAccount(account),
             DateTimeOffset.UtcNow));
     }
 
     public async ValueTask<DomainResult> RegisterVerifiedAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
-        DeliveryToken drainToken,
-        DeliveryToken? existingDrainToken = null,
+        DrainToken drainToken,
+        DrainToken? existingDrainToken = null,
         CancellationToken ct = default)
     {
         var result = await _inner.RegisterVerifiedAsync(
-            routingToken, deliveryToken, drainToken, existingDrainToken, ct).ConfigureAwait(false);
+            account, deliveryToken, drainToken, existingDrainToken, ct).ConfigureAwait(false);
 
         if (result.IsSuccess)
         {
             _onEvent?.Invoke(new ExchangeMailboxRegisteredEvent(
-                new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
-                Convert.ToHexString(routingToken.ToByteArray()),
+                new PublicIdentityId(_nodeId.Value),
+                FormatAccount(account),
                 DateTimeOffset.UtcNow));
         }
 
         return result;
     }
 
+    public async ValueTask<DomainResult> RegisterDeviceAsync(
+        RelayDeviceAccountId account,
+        RegistrationId registrationId,
+        DeliveryToken accountUak,
+        DrainToken drainToken,
+        DrainToken? existingDrainToken = null,
+        CancellationToken ct = default)
+    {
+        var result = await _inner.RegisterDeviceAsync(
+            account, registrationId, accountUak, drainToken, existingDrainToken, ct).ConfigureAwait(false);
+
+        if (result.IsSuccess)
+        {
+            _onEvent?.Invoke(new ExchangeMailboxRegisteredEvent(
+                new PublicIdentityId(_nodeId.Value),
+                FormatAccount(account),
+                DateTimeOffset.UtcNow));
+        }
+
+        return result;
+    }
+
+    public async ValueTask<DomainResult> LinkDeviceAsync(
+        PublicIdentityId ownerIdentityId,
+        DeviceId newDeviceId,
+        RegistrationId newRegistrationId,
+        DrainToken newDrainToken,
+        CancellationToken ct = default)
+    {
+        var result = await _inner.LinkDeviceAsync(
+            ownerIdentityId, newDeviceId, newRegistrationId, newDrainToken, ct).ConfigureAwait(false);
+
+        if (result.IsSuccess)
+        {
+            _onEvent?.Invoke(new ExchangeMailboxRegisteredEvent(
+                new PublicIdentityId(_nodeId.Value),
+                FormatAccount(new RelayDeviceAccountId(ownerIdentityId, newDeviceId)),
+                DateTimeOffset.UtcNow));
+        }
+
+        return result;
+    }
+
+    public ValueTask<DomainResult> UnlinkDeviceAsync(
+        RelayDeviceAccountId account,
+        CancellationToken ct = default)
+    {
+        return _inner.UnlinkDeviceAsync(account, ct);
+    }
+
+    public ValueTask<IReadOnlyList<(DeviceId DeviceId, RegistrationId RegistrationId)>> ListDevicesAsync(
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct = default)
+    {
+        return _inner.ListDevicesAsync(ownerIdentityId, ct);
+    }
+
+    public ValueTask DeleteAccountAsync(
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct = default)
+    {
+        return _inner.DeleteAccountAsync(ownerIdentityId, ct);
+    }
+
     public ValueTask<bool> VerifyDeliveryTokenAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
         CancellationToken ct = default)
     {
-        return _inner.VerifyDeliveryTokenAsync(routingToken, deliveryToken, ct);
+        return _inner.VerifyDeliveryTokenAsync(account, deliveryToken, ct);
     }
 
     public ValueTask<bool> VerifyDrainTokenAsync(
-        BlindedRoutingToken routingToken,
-        DeliveryToken drainToken,
+        RelayDeviceAccountId account,
+        DrainToken drainToken,
         CancellationToken ct = default)
     {
-        return _inner.VerifyDrainTokenAsync(routingToken, drainToken, ct);
+        return _inner.VerifyDrainTokenAsync(account, drainToken, ct);
     }
 
-    public ValueTask<DeliveryToken?> GetDrainTokenAsync(
-        BlindedRoutingToken routingToken,
+    public ValueTask<DrainToken?> GetDrainTokenAsync(
+        RelayDeviceAccountId account,
         CancellationToken ct = default)
     {
-        return _inner.GetDrainTokenAsync(routingToken, ct);
+        return _inner.GetDrainTokenAsync(account, ct);
     }
 
     public async ValueTask EnqueueEnvelopeAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         RelayQueuedEnvelopeRecord envelope,
         CancellationToken ct = default)
     {
-        await _inner.EnqueueEnvelopeAsync(routingToken, envelope, ct).ConfigureAwait(false);
+        await _inner.EnqueueEnvelopeAsync(account, envelope, ct).ConfigureAwait(false);
         _onEvent?.Invoke(new ExchangeEnvelopeEnqueuedEvent(
-            new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
-            Convert.ToHexString(routingToken.ToByteArray()),
+            new PublicIdentityId(_nodeId.Value),
+            FormatAccount(account),
             envelope.EnvelopePayload.Length,
             DateTimeOffset.UtcNow));
     }
 
     public async ValueTask<DomainResult> EnqueueEnvelopeAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
         MailboxEnvelope envelope,
         long maxMailboxBytes,
         CancellationToken ct = default)
     {
-        var result = await _inner.EnqueueEnvelopeAsync(routingToken, deliveryToken, envelope, maxMailboxBytes, ct).ConfigureAwait(false);
+        var result = await _inner.EnqueueEnvelopeAsync(account, deliveryToken, envelope, maxMailboxBytes, ct).ConfigureAwait(false);
         if (result.IsSuccess)
         {
             _onEvent?.Invoke(new ExchangeEnvelopeEnqueuedEvent(
-                new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
-                Convert.ToHexString(routingToken.ToByteArray()),
+                new PublicIdentityId(_nodeId.Value),
+                FormatAccount(account),
                 envelope.Ciphertext.Length,
                 DateTimeOffset.UtcNow));
         }
         return result;
     }
 
-    public async ValueTask<DomainResult> EnqueueAuthenticatedInitialAsync(
-        BlindedRoutingToken routingToken,
+    public async ValueTask<DomainResult<MismatchedDeviceSet?>> EnqueueAuthenticatedInitialAsync(
+        RelayDeviceAccountId account,
+        RegistrationId expectedRegistrationId,
         MailboxEnvelope envelope,
+        uint envelopeType,
         long maxMailboxBytes,
         CancellationToken ct = default)
     {
-        var result = await _inner.EnqueueAuthenticatedInitialAsync(routingToken, envelope, maxMailboxBytes, ct).ConfigureAwait(false);
-        if (result.IsSuccess)
+        var result = await _inner.EnqueueAuthenticatedInitialAsync(
+            account, expectedRegistrationId, envelope, envelopeType, maxMailboxBytes, ct).ConfigureAwait(false);
+        if (result.IsSuccess && result.Value == null)
         {
             _onEvent?.Invoke(new ExchangeEnvelopeEnqueuedEvent(
-                new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
-                Convert.ToHexString(routingToken.ToByteArray()),
+                new PublicIdentityId(_nodeId.Value),
+                FormatAccount(account),
                 envelope.Ciphertext.Length,
                 DateTimeOffset.UtcNow));
+        }
+        return result;
+    }
+
+    public async ValueTask<DomainResult<MismatchedDeviceSet?>> EnqueueMultiDeviceAsync(
+        PublicIdentityId targetIdentityId,
+        DeliveryToken? presentedUak,
+        bool authorizedByGroupToken,
+        IReadOnlyDictionary<DeviceId, (RegistrationId RegistrationId, MailboxEnvelope Envelope)> deviceEnvelopes,
+        uint envelopeType,
+        long maxMailboxBytes,
+        bool ephemeral,
+        CancellationToken ct = default)
+    {
+        var result = await _inner.EnqueueMultiDeviceAsync(
+            targetIdentityId, presentedUak, authorizedByGroupToken, deviceEnvelopes, envelopeType, maxMailboxBytes, ephemeral, ct).ConfigureAwait(false);
+        if (result.IsSuccess && result.Value == null && _onEvent != null)
+        {
+            foreach (var (devId, entry) in deviceEnvelopes)
+            {
+                _onEvent.Invoke(new ExchangeEnvelopeEnqueuedEvent(
+                    new PublicIdentityId(_nodeId.Value),
+                    FormatAccount(new RelayDeviceAccountId(targetIdentityId, devId)),
+                    entry.Envelope.Ciphertext.Length,
+                    DateTimeOffset.UtcNow));
+            }
+        }
+        return result;
+    }
+
+    public async ValueTask<DomainResult<MultiRecipientEnqueueOutcome>> EnqueueMultiRecipientAsync(
+        IReadOnlyList<MultiRecipientMailboxItem> recipients,
+        long maxMailboxBytes,
+        bool ephemeral,
+        CancellationToken ct = default)
+    {
+        var result = await _inner.EnqueueMultiRecipientAsync(recipients, maxMailboxBytes, ephemeral, ct).ConfigureAwait(false);
+        if (result.IsSuccess && result.Value!.MismatchedRecipients.Count == 0 && _onEvent != null)
+        {
+            var unreg = new HashSet<PublicIdentityId>(result.Value.UnregisteredRecipientIds);
+            foreach (var item in recipients)
+            {
+                if (unreg.Contains(item.RecipientId))
+                {
+                    continue;
+                }
+
+                foreach (var devId in item.ExpectedDevices.Keys)
+                {
+                    _onEvent.Invoke(new ExchangeEnvelopeEnqueuedEvent(
+                        new PublicIdentityId(_nodeId.Value),
+                        FormatAccount(new RelayDeviceAccountId(item.RecipientId, devId)),
+                        item.ReceivedMessageBytes.Length,
+                        DateTimeOffset.UtcNow));
+                }
+            }
         }
         return result;
     }
 
     public ValueTask<IReadOnlyList<RelayQueuedEnvelopeRecord>> GetEnvelopesAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         CancellationToken ct = default)
     {
-        return _inner.GetEnvelopesAsync(routingToken, ct);
+        return _inner.GetEnvelopesAsync(account, ct);
     }
 
     public async ValueTask<int> PurgeMailboxAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         CancellationToken ct = default)
     {
-        var purged = await _inner.PurgeMailboxAsync(routingToken, ct).ConfigureAwait(false);
+        var purged = await _inner.PurgeMailboxAsync(account, ct).ConfigureAwait(false);
         if (purged > 0)
         {
             _onEvent?.Invoke(new ExchangeEnvelopeDrainedEvent(
-                new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
-                Convert.ToHexString(routingToken.ToByteArray()),
+                new PublicIdentityId(_nodeId.Value),
+                FormatAccount(account),
                 DateTimeOffset.UtcNow));
         }
         return purged;
     }
 
     public IDisposable SubscribeMailbox(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         ChannelWriter<RelayQueuedEnvelopeRecord> writer)
     {
-        return _inner.SubscribeMailbox(routingToken, writer);
+        return _inner.SubscribeMailbox(account, writer);
     }
 
     public async ValueTask<bool> AcknowledgeEnvelopeAsync(
-        BlindedRoutingToken routingToken,
+        RelayDeviceAccountId account,
         MailboxQueueId queueId,
         CancellationToken ct = default)
     {
-        bool acknowledged = await _inner.AcknowledgeEnvelopeAsync(routingToken, queueId, ct).ConfigureAwait(false);
+        bool acknowledged = await _inner.AcknowledgeEnvelopeAsync(account, queueId, ct).ConfigureAwait(false);
         if (acknowledged)
         {
             _onEvent?.Invoke(new ExchangeEnvelopeDrainedEvent(
-                new Percolator.Domain.Identities.PublicIdentityId(_nodeId.Value),
-                Convert.ToHexString(routingToken.ToByteArray()),
+                new PublicIdentityId(_nodeId.Value),
+                FormatAccount(account),
                 DateTimeOffset.UtcNow));
         }
         return acknowledged;
@@ -223,17 +348,20 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         }
 
         var maxOrdinal = db.RelayQueuedEnvelopes
-            .Where(e => e.RoutingToken == target.RoutingToken)
+            .Where(e => e.OwnerIdentityId == target.OwnerIdentityId && e.DeviceId == target.DeviceId)
             .Select(e => (long?)e.Ordinal)
             .Max() ?? -1;
 
         db.RelayQueuedEnvelopes.Add(new RelayQueuedEnvelopeEntity
         {
             QueueId = $"{target.QueueId}-dup",
-            RoutingToken = target.RoutingToken,
+            OwnerIdentityId = target.OwnerIdentityId,
+            DeviceId = target.DeviceId,
             Ordinal = maxOrdinal + 1,
+            EnvelopeType = target.EnvelopeType,
             EnvelopePayload = target.EnvelopePayload,
-            EnqueuedAtUtc = target.EnqueuedAtUtc
+            EnqueuedAtUtc = target.EnqueuedAtUtc,
+            ExpiresAtUtc = target.ExpiresAtUtc
         });
         db.SaveChanges();
         return true;
@@ -283,16 +411,16 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
     public bool ShuffleQueue()
     {
         using var db = _contextFactory.CreateDbContext();
-        var routingTokens = db.RelayQueuedEnvelopes
-            .Select(e => e.RoutingToken)
+        var accounts = db.RelayQueuedEnvelopes
+            .Select(e => new { e.OwnerIdentityId, e.DeviceId })
             .Distinct()
             .ToList();
 
         bool shuffledAny = false;
-        foreach (var routing in routingTokens)
+        foreach (var acct in accounts)
         {
             var rows = db.RelayQueuedEnvelopes
-                .Where(e => e.RoutingToken == routing)
+                .Where(e => e.OwnerIdentityId == acct.OwnerIdentityId && e.DeviceId == acct.DeviceId)
                 .OrderBy(e => e.Ordinal)
                 .ToList();
 
@@ -325,17 +453,17 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
             shuffledAny = true;
         }
 
-        if (shuffledAny)
-        {
-        }
         return shuffledAny;
     }
+
+    private static string FormatAccount(RelayDeviceAccountId account) =>
+        $"{account.OwnerIdentityId.Value:N}:{account.DeviceId.Value}";
 
     private static QueuedSealedEnvelopeProto ToProto(RelayQueuedEnvelopeEntity entity) => new()
     {
         QueueId = entity.QueueId,
         EnvelopePayload = ByteString.CopyFrom(entity.EnvelopePayload),
-        EnqueuedAtUtc = Timestamp.FromDateTimeOffset(entity.EnqueuedAtUtc)
+        EnqueuedAtUtc = Timestamp.FromDateTimeOffset(entity.EnqueuedAtUtc),
+        EnvelopeType = entity.EnvelopeType
     };
 }
-

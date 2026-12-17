@@ -25,9 +25,9 @@ internal interface ISimulatedPersonaHost : IAsyncDisposable
     DeviceLinkProof SignedPreKeySignature { get; }
 
     EphemeralPrivateKey IdentityPrivateKey { get; }
-    BlindedRoutingToken MailboxRoutingToken { get; }
+    RegistrationId RegistrationId { get; }
     DeliveryToken MailboxDeliveryToken { get; }
-    DeliveryToken MailboxDrainToken { get; }
+    DrainToken MailboxDrainToken { get; }
     ISimulatedRelayHost? HomeRelay { get; }
 
     ProfileKey ProfileKey { get; }

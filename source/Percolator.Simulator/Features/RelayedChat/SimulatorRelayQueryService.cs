@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence;
 
@@ -39,38 +40,39 @@ internal sealed class SimulatorRelayQueryService : ISimulatorRelayQueryService
     }
 
     public async Task<int> GetHostedOpkCountAsync(
-        BlindedRoutingToken routingToken,
+        PublicIdentityId ownerIdentityId,
         DeviceId deviceId,
         CancellationToken ct = default)
     {
-        var opks = await GetHostedOneTimePreKeysAsync(routingToken, deviceId, ct);
+        var opks = await GetHostedOneTimePreKeysAsync(ownerIdentityId, deviceId, ct);
         return opks.Count;
     }
 
     public Task<bool> HasActivePreKeyAsync(
-        BlindedRoutingToken routingToken,
+        PublicIdentityId ownerIdentityId,
+        DeviceId deviceId,
         CancellationToken ct = default)
     {
-        var routingBytes = routingToken.ToByteArray();
+        var ownerBytes = ownerIdentityId.ToByteArray();
         return WithContextAsync(async dbContext =>
         {
             return await dbContext.RelayPreKeys
                 .AsNoTracking()
-                .AnyAsync(k => k.RoutingToken == routingBytes, ct);
+                .AnyAsync(k => k.OwnerIdentityId == ownerBytes && k.DeviceId == deviceId.Value, ct);
         });
     }
 
     public Task<IReadOnlyList<SimulatorHostedPreKeyReadModel>> GetHostedOneTimePreKeysAsync(
-        BlindedRoutingToken routingToken,
+        PublicIdentityId ownerIdentityId,
         DeviceId deviceId,
         CancellationToken ct = default)
     {
-        var routingBytes = routingToken.ToByteArray();
+        var ownerBytes = ownerIdentityId.ToByteArray();
         return WithContextAsync<IReadOnlyList<SimulatorHostedPreKeyReadModel>>(async dbContext =>
         {
             var opks = await dbContext.RelayOneTimePreKeys
                 .AsNoTracking()
-                .Where(k => k.OwnerRoutingToken == routingBytes && k.DeviceId == deviceId.Value)
+                .Where(k => k.OwnerIdentityId == ownerBytes && k.DeviceId == deviceId.Value)
                 .OrderBy(k => k.PreKeyId)
                 .ToListAsync(ct);
 
@@ -87,28 +89,29 @@ internal sealed class SimulatorRelayQueryService : ISimulatorRelayQueryService
             var opks = await dbContext.RelayOneTimePreKeys.AsNoTracking().ToListAsync(ct);
 
             var groupedOpks = opks
-                .GroupBy(o => Convert.ToHexString(o.OwnerRoutingToken))
+                .GroupBy(o => (Convert.ToHexString(o.OwnerIdentityId), (int)o.DeviceId))
                 .ToDictionary(g => g.Key, g => g.Count());
 
             var result = new List<HostedPreKeySummaryReadModel>();
             foreach (var pk in prekeys)
             {
-                var hex = Convert.ToHexString(pk.RoutingToken);
-                groupedOpks.TryGetValue(hex, out var count);
+                var hex = Convert.ToHexString(pk.OwnerIdentityId);
+                var devId = (int)pk.DeviceId;
+                groupedOpks.TryGetValue((hex, devId), out var count);
                 result.Add(new HostedPreKeySummaryReadModel(
                     hex,
-                    1,
+                    devId,
                     HasSignedPreKey: true,
                     count));
             }
 
-            foreach (var (hex, count) in groupedOpks)
+            foreach (var ((hex, devId), count) in groupedOpks)
             {
-                if (result.All(r => r.RoutingTokenHex != hex))
+                if (result.All(r => r.RoutingTokenHex != hex || r.DeviceId != devId))
                 {
                     result.Add(new HostedPreKeySummaryReadModel(
                         hex,
-                        1,
+                        devId,
                         HasSignedPreKey: false,
                         count));
                 }
@@ -124,15 +127,21 @@ internal sealed class SimulatorRelayQueryService : ISimulatorRelayQueryService
         return WithContextAsync<IReadOnlyList<ExchangeMailboxQueueReadModel>>(async dbContext =>
         {
             var capabilities = await dbContext.RelayMailboxCapabilities.AsNoTracking().ToListAsync(ct);
+            var envelopes = await dbContext.RelayQueuedEnvelopes.AsNoTracking().ToListAsync(ct);
+            var grouped = envelopes
+                .GroupBy(e => (Convert.ToHexString(e.OwnerIdentityId), e.DeviceId))
+                .ToDictionary(g => g.Key, g => (Count: g.Count(), Bytes: g.Sum(x => (long)x.EnvelopePayload.Length)));
+
             var list = new List<ExchangeMailboxQueueReadModel>();
             foreach (var cap in capabilities)
             {
-                var hex = Convert.ToHexString(cap.RoutingToken);
+                var hex = Convert.ToHexString(cap.OwnerIdentityId);
+                grouped.TryGetValue((hex, cap.DeviceId), out var stats);
                 list.Add(new ExchangeMailboxQueueReadModel(
-                    hex,
-                    0,
-                    0,
-                    $"[EncryptedPackage: 0 envelopes, 0 bytes]"));
+                    $"{hex}:{cap.DeviceId}",
+                    stats.Count,
+                    stats.Bytes,
+                    $"[EncryptedPackage: {stats.Count} envelopes, {stats.Bytes} bytes]"));
             }
 
             return list;

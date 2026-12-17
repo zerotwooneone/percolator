@@ -5,6 +5,7 @@ using Percolator.Application.Hosting;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Features.Topology;
 using R3;
@@ -22,6 +23,7 @@ internal interface ISimulatedRelayHost : IAsyncDisposable
     RelayHostingPolicy Policy { get; set; }
     IServiceProvider Services { get; }
     PublicIdentityId RelayIdentityId { get; }
+    IdentityKey RelaySigningPublicKey { get; }
     ReadOnlyReactiveProperty<bool> IsOnline { get; }
 
     IRelayMailboxCapabilityStore MailboxStore { get; }

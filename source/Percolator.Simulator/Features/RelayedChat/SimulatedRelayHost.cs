@@ -21,6 +21,7 @@ using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Common;
+using Percolator.Infrastructure.DependencyInjection;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Transport;
@@ -92,6 +93,8 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
     }
     public IServiceProvider Services => _app?.Services ?? throw new InvalidOperationException("Relay host not started.");
     public PublicIdentityId RelayIdentityId => new(Id.Value);
+    private IdentityKey? _relaySigningPublicKey;
+    public IdentityKey RelaySigningPublicKey => _relaySigningPublicKey ?? throw new InvalidOperationException("Relay host not started.");
 
     public IRelayMailboxCapabilityStore MailboxStore => _chaosCapabilityStore ?? throw new InvalidOperationException("Relay host not started.");
     public ISimulatorRelayQueryService QueryService => _queryService ?? throw new InvalidOperationException("Relay host not started.");
@@ -195,7 +198,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
 
         _capabilityStore = new SimulatorNotifyingRelayCapabilityStoreDecorator(
             Id,
-            new SqliteRelayMailboxCapabilityStore(contextFactory),
+            new SqliteRelayMailboxCapabilityStore(contextFactory, _virtualClock),
             contextFactory,
             evt => _events.OnNext(evt));
 
@@ -221,14 +224,21 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         // The group relay endpoint signs commit/read responses with the relay identity
         // key. Seed it once per relay database; the relay identity is stable per node.
         var identityKeyStore = new SqliteLocalIdentityKeyStore(contextFactory);
-        if (await identityKeyStore.GetIdentityPrivateKeyAsync(RelayIdentityId, ct).ConfigureAwait(false) is null)
+        var existingRelayPub = await identityKeyStore.GetIdentityPublicKeyAsync(RelayIdentityId, ct).ConfigureAwait(false);
+        if (existingRelayPub is null)
         {
             var (relayPriv, relayPub) = cryptoEngine.GenerateEphemeralKeyPair();
+            var pubKey = IdentityKey.FromSpan(relayPub.Span);
             using (relayPriv)
             {
                 await identityKeyStore.SaveIdentityKeysAsync(
-                    RelayIdentityId, relayPriv, IdentityKey.FromSpan(relayPub.Span), ProfileKey.Generate(), ct).ConfigureAwait(false);
+                    RelayIdentityId, relayPriv, pubKey, ProfileKey.Generate(), ct).ConfigureAwait(false);
             }
+            _relaySigningPublicKey = pubKey;
+        }
+        else
+        {
+            _relaySigningPublicKey = existingRelayPub;
         }
 
         // 2. Build Kestrel WebApplication with gRPC endpoints
@@ -272,27 +282,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         var rateLimiter = new InMemoryAuthenticatedMemberRateLimiter(new AuthenticatedMemberRateLimiterOptions());
         _moderationService = new ExchangeRegistrationModerationService(pendingRegistrationRepo);
 
-        var unauthEndpoint = new UnauthenticatedDeliveryEndpoint(profileRepo, chunkStore, _chaosCapabilityStore, _policyHolder);
-        var authEndpoint = new AuthenticatedRelayEndpoint(
-            _chaosCapabilityStore,
-            _preKeyRepository,
-            cryptoEngine,
-            _policyHolder,
-            localAssociationRepo,
-            pendingRegistrationRepo,
-            rateLimiter,
-            RelayIdentityId,
-            serverSecretParamsProvider,
-            aciPinStore,
-            zkEngine);
-        var timeProvider = new SystemDateTimeProvider();
-        var groupEndpoint = new AnonymousGroupRelayEndpoint(ledgerRepo, zkEngine, _chaosCapabilityStore, identityKeyStore, cryptoEngine, timeProvider, serverSecretParamsProvider, RelayIdentityId);
-        var swarmRegistry = new InMemorySwarmTrackerRegistry(timeProvider);
-        var stunProvider = new NullUdpStunEndpointProvider();
-        var swarmEndpoint = new ExchangeSwarmTrackerEndpoint(swarmRegistry, _policyHolder, stunProvider);
-        var pipeBroker = new InMemoryTransferPipeBroker();
-        var pipeEndpoint = new ExchangeTransferPipeEndpoint(pipeBroker, _policyHolder);
-
+        builder.Services.AddSingleton<Percolator.Domain.Common.IDateTimeProvider>(_virtualClock);
         builder.Services.AddSingleton<IRelayHostingPolicyProvider>(_policyHolder);
         builder.Services.AddSingleton<ILocalRelayAssociationRepository>(localAssociationRepo);
         builder.Services.AddSingleton<IPendingMailboxRegistrationRepository>(pendingRegistrationRepo);
@@ -301,12 +291,18 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         builder.Services.AddSingleton<IRelayLedgerRepository>(ledgerRepo);
         builder.Services.AddSingleton<IRelayPreKeyRepository>(_preKeyRepository);
         builder.Services.AddSingleton<IRelayMailboxCapabilityStore>(_chaosCapabilityStore);
+        builder.Services.AddSingleton<IRelayProfileRepository>(profileRepo);
+        builder.Services.AddSingleton<ILocalChunkStore>(chunkStore);
+        builder.Services.AddSingleton<Percolator.Domain.Security.Ports.ICryptoEngine>(cryptoEngine);
+        builder.Services.AddSingleton<IRelayServerSecretParamsProvider>(serverSecretParamsProvider);
+        builder.Services.AddSingleton(aciPinStore);
+        builder.Services.AddSingleton<Percolator.Domain.Identities.Ports.ILocalIdentityKeyStore>(identityKeyStore);
+        builder.Services.AddSingleton(typeof(PublicIdentityId), RelayIdentityId);
+        builder.Services.AddSingleton(typeof(PublicIdentityId?), (PublicIdentityId?)RelayIdentityId);
+        builder.Services.AddSingleton<IUdpStunEndpointProvider>(new NullUdpStunEndpointProvider());
         builder.Services.AddSingleton<IDbContextFactory<PercolatorDbContext>>(contextFactory);
-        builder.Services.AddSingleton(unauthEndpoint);
-        builder.Services.AddSingleton(authEndpoint);
-        builder.Services.AddSingleton(groupEndpoint);
-        builder.Services.AddSingleton(swarmEndpoint);
-        builder.Services.AddSingleton(pipeEndpoint);
+
+        builder.Services.AddPercolatorRelayServer(RelayIdentityId);
 
         _app = builder.Build();
 

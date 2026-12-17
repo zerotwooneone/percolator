@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
-using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Simulator.Features.Nodes;
 
@@ -23,11 +22,11 @@ internal sealed class SimulatorNotifyingPendingMailboxRegistrationRepositoryDeco
         _onEvent = onEvent;
     }
 
-    public Task<PendingMailboxRegistration?> GetByApplicantRoutingTokenAsync(
-        BlindedRoutingToken applicantRoutingToken,
+    public Task<PendingMailboxRegistration?> GetByApplicantIdentityIdAsync(
+        PublicIdentityId applicantIdentityId,
         CancellationToken ct = default)
     {
-        return _inner.GetByApplicantRoutingTokenAsync(applicantRoutingToken, ct);
+        return _inner.GetByApplicantIdentityIdAsync(applicantIdentityId, ct);
     }
 
     public Task<IReadOnlyList<PendingMailboxRegistration>> GetPendingByRelayIdAsync(
@@ -44,20 +43,20 @@ internal sealed class SimulatorNotifyingPendingMailboxRegistrationRepositoryDeco
         await _inner.SaveAsync(registration, ct).ConfigureAwait(false);
         _onEvent?.Invoke(new ExchangeRegistrationModerationChangedEvent(
             registration.RelayIdentityId,
-            Convert.ToHexString(registration.ApplicantRoutingToken.ToByteArray()),
+            Convert.ToHexString(registration.ApplicantIdentityId.ToByteArray()),
             DateTimeOffset.UtcNow));
     }
 
     public async Task UpdateStatusAsync(
         PublicIdentityId relayIdentityId,
-        BlindedRoutingToken applicantRoutingToken,
+        PublicIdentityId applicantIdentityId,
         RegistrationModerationStatus status,
         CancellationToken ct = default)
     {
-        await _inner.UpdateStatusAsync(relayIdentityId, applicantRoutingToken, status, ct).ConfigureAwait(false);
+        await _inner.UpdateStatusAsync(relayIdentityId, applicantIdentityId, status, ct).ConfigureAwait(false);
         _onEvent?.Invoke(new ExchangeRegistrationModerationChangedEvent(
             relayIdentityId,
-            Convert.ToHexString(applicantRoutingToken.ToByteArray()),
+            Convert.ToHexString(applicantIdentityId.ToByteArray()),
             DateTimeOffset.UtcNow));
     }
 }

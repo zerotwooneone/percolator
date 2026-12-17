@@ -93,9 +93,9 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
     public PqPreKeyPublicBytes PqSignedPreKeyPublic { get; }
     public DeviceLinkProof PqSignedPreKeySignature { get; }
     private readonly PqPreKeyPrivateBytes _pqSignedPreKeyPrivate;
-    public BlindedRoutingToken MailboxRoutingToken { get; }
+    public RegistrationId RegistrationId { get; }
     public DeliveryToken MailboxDeliveryToken { get; private set; }
-    public DeliveryToken MailboxDrainToken { get; }
+    public DrainToken MailboxDrainToken { get; }
     public ISimulatedRelayHost? HomeRelay { get; private set; }
     public ISimulatedRelayHost? GetPrimaryLinkedRelay() => HomeRelay;
     public ProfileKey ProfileKey { get; private set; }
@@ -162,11 +162,9 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         // ProfileKey
         ProfileKey = ProfileKey.Generate();
         // Relay tokens
-        MailboxRoutingToken = BlindedRoutingToken.New();
-        var drainBytes = new byte[32];
-        RandomNumberGenerator.Fill(drainBytes);
-        MailboxDrainToken = DeliveryToken.FromSpan(drainBytes);
-        MailboxDeliveryToken = DeliveryToken.DeriveFromProfileKey(IdentityPublicKey, ProfileKey, crypto);
+        RegistrationId = RegistrationId.GenerateRandom();
+        MailboxDrainToken = DrainToken.GenerateRandom();
+        MailboxDeliveryToken = DeliveryToken.DeriveFromProfileKey(ProfileKey);
     }
     public async ValueTask StartAsync(CancellationToken ct = default)
     {
@@ -202,7 +200,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 _chaosPolicy,
                 TimeProvider.System));
             services.AddSingleton<Percolator.Apps.FileTransfer.Ports.INetworkEndpointDiscoveryPort>(_ => new NetworkInterfaceEndpointDiscoveryPort(allowLoopback: true));
-            services.AddSingleton<IRelayMailboxCapabilityStore, SqliteRelayMailboxCapabilityStore>();
             services.AddSingleton<IDateTimeProvider>(_virtualClock);
 #if WINDOWS
             // 1b. Windows-specific infrastructure overrides (SChannel TLS 1.3 cert provider & NTFS Sparse Desktop File Store)
@@ -240,9 +237,9 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             services.AddScoped<IOutboundConnectionWorkflow, OutboundConnectionWorkflow>();
             services.AddScoped<IPeerConnectionService>(sp => new PeerConnectionService(
                 PublicIdentityId,
-                DeviceId.Primary,
+                sp.GetRequiredService<ILocalDeviceContext>(),
                 sp.GetRequiredService<IPreKeyBundleProvider>(),
-                sp.GetRequiredService<IHandshakeService>(),
+                sp.GetRequiredService<IHandshakeInitiator>(),
                 sp.GetRequiredService<IChannelRepository>(),
                 sp.GetRequiredService<IDateTimeProvider>(),
                 sp.GetRequiredService<IPeerMailboxRoutingRepository>(),
@@ -255,10 +252,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             services.AddScoped<ISimulatorRatchetQueryService, SimulatorRatchetQueryService>();
             services.AddScoped<IPeerProfileQueryService, PeerProfileQueryService>();
             // 5. Cross-Host Virtual Transport & Ingress Hooks
-            services.AddScoped<AppRouter>();
-            services.AddScoped<IAppRouter>(sp => new DeferredAppRouter(sp, sp.GetRequiredService<AppRouter>()));
-            services.AddScoped<IHandshakeService, HandshakeService>();
-            services.AddScoped<IInboundConnectionWorkflow, InboundConnectionWorkflow>();
             services.AddScoped<TransportDispatcher>();
             services.AddScoped<ITransportDispatcher>(sp => sp.GetRequiredService<TransportDispatcher>());
         });
@@ -343,7 +336,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             ProfileKey = ProfileKey.Generate();
         }
         MailboxDeliveryToken.Dispose();
-        MailboxDeliveryToken = DeliveryToken.DeriveFromProfileKey(IdentityPublicKey, ProfileKey, new SignalCryptoEngine(new CryptographyOptions()));
+        MailboxDeliveryToken = DeliveryToken.DeriveFromProfileKey(ProfileKey);
     }
     public void UpdateProfile(string newDisplayName, byte[] newIdenticonPng)
     {
@@ -388,12 +381,34 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             }
 
             var targetRelayUri = linkedRelay.Endpoint.ToUri();
-            // 2. Upload avatar blind blob via IRelayBlobClient (UploadBlindBlob over gRPC)
+            // 2. Provision mailbox first so UploadFormToken issuance succeeds
+            var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
+            var mailboxTokens = new MailboxTokenTriad(PublicIdentityId, DeviceId.Primary, MailboxDeliveryToken, MailboxDrainToken, RegistrationId);
+            var provisionResult = await provisioner.ProvisionMailboxAsync(
+                PublicIdentityId, linkedRelay.RelayIdentityId, linkedRelay.Endpoint, mailboxTokens, ct).ConfigureAwait(false);
+            if (provisionResult.IsFailure)
+            {
+                return DomainResult.Failure(provisionResult.Error);
+            }
+
+            // 2b. Request presigned UploadFormToken and upload avatar blind blob via IRelayBlobClient
+            var uploadFormClient = scope.ServiceProvider.GetRequiredService<IUploadFormClient>();
+            var uploadFormRes = await uploadFormClient.RequestUploadFormAsync(
+                linkedRelay.Endpoint,
+                new RelayDeviceAccountId(PublicIdentityId, DeviceId.Primary),
+                MailboxDrainToken,
+                ct).ConfigureAwait(false);
+            if (uploadFormRes.IsFailure)
+            {
+                return DomainResult.Failure(uploadFormRes.Error!);
+            }
+
             var uploadBlobResult = await blobClient.UploadBlobAsync(
                 targetRelayUri,
                 avatarBlobId,
                 avatarPkg.CiphertextStream,
-                default(ChannelId),
+                ChannelId.New(),
+                uploadForm: uploadFormRes.Value!,
                 ct: ct).ConfigureAwait(false);
             if (!uploadBlobResult.IsSuccess)
             {
@@ -440,14 +455,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             {
                 return DomainResult.Failure(uploadProfileResult.Error!);
             }
-            var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
-            var mailboxTokens = new MailboxTokenTriad(MailboxRoutingToken, MailboxDeliveryToken, MailboxDrainToken);
-            var provisionResult = await provisioner.ProvisionMailboxAsync(
-                PublicIdentityId, linkedRelay.RelayIdentityId, linkedRelay.Endpoint, mailboxTokens, ct).ConfigureAwait(false);
-            if (provisionResult.IsFailure)
-            {
-                return DomainResult.Failure(provisionResult.Error);
-            }
             // Also save locally in IRelayProfileRepository for direct P2P queries
             var localProfileRepo = scope.ServiceProvider.GetRequiredService<IRelayProfileRepository>();
             var localSlot = RelayHostedProfileSlot.Create(locator, writeToken, profilePkg, ProfileRevision, timeProvider.UtcNow.AddDays(30));
@@ -487,6 +494,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
     {
         return new PreKeyBundle(
             DeviceId.Primary,
+            RegistrationId,
             IdentityPublicKey,
             SignedPreKeyPublic,
             SignedPreKeySignature,
@@ -598,7 +606,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         var ingress = scope.ServiceProvider.GetRequiredService<IInboundIngressPipeline>();
         var mailboxEnvelope = new MailboxEnvelope(
             EnvelopeId.New(),
-            MailboxRoutingToken,
+            new RelayDeviceAccountId(PublicIdentityId, DeviceId.Primary),
             framedPayload,
             DateTimeOffset.UtcNow,
             DateTimeOffset.UtcNow.AddDays(7));
@@ -647,10 +655,10 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         var entries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
         if (entries.All(e => e.RelayIdentityId != relay.RelayIdentityId))
         {
-            await relayDirectory.RegisterRemoteRelayAsync(relay.RelayIdentityId, relayEndpoint, ct: ct).ConfigureAwait(false);
+            await relayDirectory.RegisterRemoteRelayAsync(relay.RelayIdentityId, relayEndpoint, relay.RelaySigningPublicKey, ct: ct).ConfigureAwait(false);
         }
         await relayDirectory.LinkIdentityAsync(
-            relay.RelayIdentityId, PublicIdentityId, MailboxRoutingToken, MailboxDrainToken, ct).ConfigureAwait(false);
+            relay.RelayIdentityId, PublicIdentityId, DeviceId.Primary, RegistrationId, MailboxDrainToken, ct).ConfigureAwait(false);
     }
     public Task StopDrainAsync(CancellationToken ct = default) => SetListeningAsync(false, ct);
     public Task ResumeDrainAsync(CancellationToken ct = default) => SetListeningAsync(true, ct);
@@ -731,64 +739,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             Id,
             "HostLifecycle",
             "Persona host stopped."));
-    }
-
-    private sealed class DeferredAppRouter : IAppRouter
-    {
-        private readonly IServiceProvider _services;
-        private readonly AppRouter _inner;
-        private readonly object _initializationGate = new();
-        private bool _initialized;
-
-        public DeferredAppRouter(IServiceProvider services, AppRouter inner)
-        {
-            _services = services ?? throw new ArgumentNullException(nameof(services));
-            _inner = inner ?? throw new ArgumentNullException(nameof(inner));
-        }
-
-        public void RegisterHandler(IAppPayloadHandler handler) => _inner.RegisterHandler(handler);
-
-        public DomainResult<IAppPayloadHandler> Resolve(AppId appId)
-        {
-            EnsureInitialized();
-            return _inner.Resolve(appId);
-        }
-
-        public void RegisterFilter(IAppIngressFilter filter) => _inner.RegisterFilter(filter);
-
-        public IAppIngressFilter? ResolveFilter(AppId appId)
-        {
-            EnsureInitialized();
-            return _inner.ResolveFilter(appId);
-        }
-
-        private void EnsureInitialized()
-        {
-            if (_initialized)
-            {
-                return;
-            }
-
-            lock (_initializationGate)
-            {
-                if (_initialized)
-                {
-                    return;
-                }
-
-                foreach (var handler in _services.GetServices<IAppPayloadHandler>())
-                {
-                    _inner.RegisterHandler(handler);
-                }
-
-                foreach (var filter in _services.GetServices<IAppIngressFilter>())
-                {
-                    _inner.RegisterFilter(filter);
-                }
-
-                _initialized = true;
-            }
-        }
     }
 
     public async ValueTask DisposeAsync()
