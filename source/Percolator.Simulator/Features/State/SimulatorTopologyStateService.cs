@@ -136,7 +136,10 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
 
             if (initialRelay != null)
             {
-                await facade.LinkExchangeAsync(initialRelay, ct).ConfigureAwait(false);
+                var relayKey = _exchangeFacades.Values
+                    .FirstOrDefault(e => e.Endpoint == initialRelay)
+                    ?.RelaySigningPublicKey;
+                await facade.LinkExchangeAsync(initialRelay, relayKey, ct).ConfigureAwait(false);
             }
 
             var summary = await CreatePersonaSummaryAsync(host, facade, ct).ConfigureAwait(false);

@@ -60,10 +60,8 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
             throw new InvalidOperationException($"Bob connect failed: {connectResult.Error.Description}");
         }
 
-        await Task.Delay(250, ct).ConfigureAwait(false);
-
-        // Alice approves Bob's inbound request
-        var approveResult = await alice.ApproveInboundRequestAsync(bob.PublicIdentityId, ct).ConfigureAwait(false);
+        // Wait for Bob's inbound handshake to arrive and approve it
+        var approveResult = await WaitAndApproveInboundRequestAsync(alice, bob.PublicIdentityId, ct).ConfigureAwait(false);
         if (!approveResult.IsSuccess)
         {
             throw new InvalidOperationException($"Alice approval failed: {approveResult.Error.Description}");
@@ -114,20 +112,18 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
         }
 
         // Link both personas to both exchanges
-        await alice.LinkExchangeAsync(relayBeta.Endpoint, ct).ConfigureAwait(false);
-        await bob.LinkExchangeAsync(relayAlpha.Endpoint, ct).ConfigureAwait(false);
+        await alice.LinkExchangeAsync(relayBeta.Endpoint, relayBeta.RelaySigningPublicKey, ct).ConfigureAwait(false);
+        await bob.LinkExchangeAsync(relayAlpha.Endpoint, relayAlpha.RelaySigningPublicKey, ct).ConfigureAwait(false);
 
         // Channel 1 over Relay-Alpha
         var invAlpha = await alice.CreateInvitationAsync(relayAlpha.Endpoint, ct).ConfigureAwait(false);
         await bob.ConnectWithInvitationAsync(invAlpha.Value, ct).ConfigureAwait(false);
-        await Task.Delay(250, ct).ConfigureAwait(false);
-        await alice.ApproveInboundRequestAsync(bob.PublicIdentityId, ct).ConfigureAwait(false);
+        await WaitAndApproveInboundRequestAsync(alice, bob.PublicIdentityId, ct).ConfigureAwait(false);
 
         // Channel 2 over Relay-Beta
         var invBeta = await bob.CreateInvitationAsync(relayBeta.Endpoint, ct).ConfigureAwait(false);
         await alice.ConnectWithInvitationAsync(invBeta.Value, ct).ConfigureAwait(false);
-        await Task.Delay(250, ct).ConfigureAwait(false);
-        await bob.ApproveInboundRequestAsync(alice.PublicIdentityId, ct).ConfigureAwait(false);
+        await WaitAndApproveInboundRequestAsync(bob, alice.PublicIdentityId, ct).ConfigureAwait(false);
 
         await Task.Delay(500, ct).ConfigureAwait(false);
         _toast.Show("Preset Complete", "Multi-Exchange Shared Mailboxes (Option 3A) established.", ToastSeverity.Success);
@@ -208,13 +204,11 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
         // Establish pairwise 1:1 channels for group key distribution
         var invBob = await alice.CreateInvitationAsync(endpoint, ct).ConfigureAwait(false);
         await bob.ConnectWithInvitationAsync(invBob.Value, ct).ConfigureAwait(false);
-        await Task.Delay(200, ct).ConfigureAwait(false);
-        await alice.ApproveInboundRequestAsync(bob.PublicIdentityId, ct).ConfigureAwait(false);
+        await WaitAndApproveInboundRequestAsync(alice, bob.PublicIdentityId, ct).ConfigureAwait(false);
 
         var invCharlie = await alice.CreateInvitationAsync(endpoint, ct).ConfigureAwait(false);
         await charlie.ConnectWithInvitationAsync(invCharlie.Value, ct).ConfigureAwait(false);
-        await Task.Delay(200, ct).ConfigureAwait(false);
-        await alice.ApproveInboundRequestAsync(charlie.PublicIdentityId, ct).ConfigureAwait(false);
+        await WaitAndApproveInboundRequestAsync(alice, charlie.PublicIdentityId, ct).ConfigureAwait(false);
 
         await Task.Delay(400, ct).ConfigureAwait(false);
 
@@ -276,5 +270,24 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
         }
 
         _toast.Show("Preset Complete", "Group V2 established and SenderKeys rotated on member eviction.", ToastSeverity.Success);
+    }
+
+    private static async Task<Percolator.Domain.Common.DomainResult> WaitAndApproveInboundRequestAsync(
+        Percolator.Simulator.Features.Nodes.IPersonaNodeFacade approver,
+        Percolator.Domain.Identities.PublicIdentityId senderId,
+        CancellationToken ct)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        Percolator.Domain.Common.DomainResult lastResult = default;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            lastResult = await approver.ApproveInboundRequestAsync(senderId, ct).ConfigureAwait(false);
+            if (lastResult.IsSuccess)
+            {
+                return lastResult;
+            }
+            await Task.Delay(100, ct).ConfigureAwait(false);
+        }
+        return lastResult;
     }
 }
