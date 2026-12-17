@@ -107,8 +107,8 @@ public sealed class RelayStateService : IRelayStateService
             {
                 var status = link.Status switch
                 {
-                    RelayLinkStatus.Enabled => RelayConnectionStatus.Connected,
-                    RelayLinkStatus.Disabled => RelayConnectionStatus.Disconnected,
+                    RelayBindingStatus.Active => RelayConnectionStatus.Connected,
+                    RelayBindingStatus.Inactive => RelayConnectionStatus.Disconnected,
                     _ => RelayConnectionStatus.Disconnected
                 };
 
@@ -182,7 +182,7 @@ public sealed class RelayStateService : IRelayStateService
         }
 
         // Ensure identity is linked
-        var linkResult = await _relayDirectory.LinkIdentityAsync(relayIdentityId, personaId, ct: ct).ConfigureAwait(false);
+        var linkResult = await _relayDirectory.LinkIdentityAsync(relayIdentityId, personaId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, ct: ct).ConfigureAwait(false);
         if (linkResult.IsFailure)
         {
             _logger.LogWarning("LinkIdentityAsync failed for relay {RelayId} and persona {PersonaId}: {Error}",
@@ -222,7 +222,7 @@ public sealed class RelayStateService : IRelayStateService
 
         try
         {
-            await _relayDirectory.UnlinkIdentityAsync(relayId, personaId, ct).ConfigureAwait(false);
+            await _relayDirectory.UnlinkIdentityAsync(relayId, personaId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

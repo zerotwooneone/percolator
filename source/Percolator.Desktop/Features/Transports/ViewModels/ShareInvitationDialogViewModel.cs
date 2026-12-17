@@ -29,7 +29,6 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
     private readonly ILogger<ShareInvitationDialogViewModel> _logger;
 
     private readonly PublicIdentityId _identityId;
-    private readonly BlindedRoutingToken _routingToken;
     private readonly DeliveryToken? _deliveryToken;
     private readonly IReadOnlyList<string> _endpointHosts;
     private readonly int _boundPort;
@@ -51,7 +50,6 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
 
         var p = dialogContext.Data ?? throw new ArgumentNullException(nameof(dialogContext.Data));
         _identityId = p.IdentityId;
-        _routingToken = p.RoutingToken;
         _deliveryToken = p.DeliveryToken;
         _endpointHosts = p.EndpointHosts ?? Array.Empty<string>();
         _boundPort = p.BoundPort;
@@ -142,8 +140,7 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
             var payload = new PeerInvitationPayload(
                 _identityId,
                 _identityKey,
-                _relayEndpoint,
-                _routingToken);
+                _relayEndpoint);
 
             InvitationUrl = _invitationCodec.Encode(payload);
             QrCodePngBytes = _qrCodeGenerator.GeneratePngBytes(InvitationUrl);

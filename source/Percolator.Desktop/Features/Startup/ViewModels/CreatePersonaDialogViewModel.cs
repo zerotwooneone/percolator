@@ -25,13 +25,13 @@ public sealed partial class PersonaRelayItemViewModel : ViewModelBase
     public string DisplayName { get; }
     public string Endpoint { get; }
     public bool IsLocalHost { get; }
-    public RelayLinkStatus InitialStatus { get; }
+    public RelayBindingStatus InitialStatus { get; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasChanged))]
     private bool _isEnabled;
 
-    public bool HasChanged => IsEnabled != (InitialStatus == RelayLinkStatus.Enabled);
+    public bool HasChanged => IsEnabled != (InitialStatus == RelayBindingStatus.Active);
 
     public PersonaRelayItemViewModel(PersonaRelayLinkReadModel model)
     {
@@ -41,7 +41,7 @@ public sealed partial class PersonaRelayItemViewModel : ViewModelBase
         Endpoint = model.Endpoint.Value;
         IsLocalHost = model.IsLocalRelayHost;
         InitialStatus = model.Status;
-        _isEnabled = model.Status == RelayLinkStatus.Enabled;
+        _isEnabled = model.Status == RelayBindingStatus.Active;
     }
 }
 
@@ -181,8 +181,8 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
         {
             foreach (var item in _connectedRelays.Where(r => r.HasChanged))
             {
-                var newStatus = item.IsEnabled ? RelayLinkStatus.Enabled : RelayLinkStatus.Disabled;
-                await _relayDirectory.SetMailboxBindingStatusAsync(item.RelayId, _candidateId, newStatus, ct).ConfigureAwait(true);
+                var newStatus = item.IsEnabled ? RelayBindingStatus.Active : RelayBindingStatus.Inactive;
+                await _relayDirectory.SetMailboxBindingStatusAsync(item.RelayId, _candidateId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, newStatus, ct).ConfigureAwait(true);
             }
         }
 

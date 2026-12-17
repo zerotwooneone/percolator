@@ -161,7 +161,7 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         CancellationToken ct = default)
     {
         var result = await _directory
-            .LinkIdentityAsync(relayIdentityId, personaId, ct: ct)
+            .LinkIdentityAsync(relayIdentityId, personaId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, ct: ct)
             .ConfigureAwait(false);
         return result.IsFailure ? DomainResult.Failure(result.Error) : DomainResult.Success();
     }
@@ -182,18 +182,18 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
             // Self-hosted exchange: the relay queue lives in this same vault — purge is
             // verifiable local deletion. Tokens must be read before the binding is removed.
             var tokensResult = await _directory
-                .GetMailboxTokensAsync(personaId, relayIdentityId, ct)
+                .GetMailboxTokensAsync(personaId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, relayIdentityId, ct)
                 .ConfigureAwait(false);
             if (tokensResult.IsSuccess && tokensResult.Value is { } tokens)
             {
                 await _capabilities
-                    .PurgeMailboxAsync(tokens.RoutingToken, ct)
+                    .PurgeMailboxAsync(new RelayDeviceAccountId(tokens.OwnerIdentityId, tokens.DeviceId), ct)
                     .ConfigureAwait(false);
             }
         }
 
         return await _directory
-            .UnlinkIdentityAsync(relayIdentityId, personaId, ct)
+            .UnlinkIdentityAsync(relayIdentityId, personaId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, ct)
             .ConfigureAwait(false);
     }
 

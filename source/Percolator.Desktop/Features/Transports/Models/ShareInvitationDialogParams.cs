@@ -9,7 +9,6 @@ namespace Percolator.Desktop.Features.Transports.Models;
 /// </summary>
 public sealed record ShareInvitationDialogParams(
     PublicIdentityId IdentityId,
-    BlindedRoutingToken RoutingToken,
     DeliveryToken? DeliveryToken = null,
     IReadOnlyList<string>? EndpointHosts = null,
     int BoundPort = 0,

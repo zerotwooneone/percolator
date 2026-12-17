@@ -77,8 +77,7 @@ public sealed class DesktopPeerConnectionServiceTests
         var invitationResult = PeerInvitation.Create(
             PublicIdentityId.New(),
             IdentityKey.FromBytes(new byte[32]),
-            RelayEndpoint.Parse("127.0.0.1:5100"),
-            BlindedRoutingToken.New());
+            RelayEndpoint.Parse("127.0.0.1:5100"));
 
         var result = await sut.ConnectWithInvitationAsync(
             default,

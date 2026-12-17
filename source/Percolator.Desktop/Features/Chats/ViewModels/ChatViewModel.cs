@@ -430,8 +430,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             Mentions: null,
             ReplyContext: null,
             LinkPreview: null,
-            Attachments: null,
-            ExpireAfterSeconds: ExpireAfterSeconds);
+            Attachments: null);
 
         try
         {

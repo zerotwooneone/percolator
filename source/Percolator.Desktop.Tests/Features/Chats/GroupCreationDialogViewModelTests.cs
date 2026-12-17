@@ -55,7 +55,7 @@ public sealed class GroupCreationDialogViewModelTests
         _relayQueryMock.Setup(r => r.GetRelayLinksForPersonaAsync(_activePersonaId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<PersonaRelayLinkReadModel>
             {
-                new PersonaRelayLinkReadModel(_relayId, "Local Relay", _relayEndpoint, false, RelayLinkStatus.Enabled)
+                new PersonaRelayLinkReadModel(_relayId, "Local Relay", _relayEndpoint, false, RelayBindingStatus.Active)
             });
 
         _conversationStateService = new FakeConversationStateService();

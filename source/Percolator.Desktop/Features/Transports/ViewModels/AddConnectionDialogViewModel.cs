@@ -301,6 +301,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
             var linkResult = await _relayDirectory.LinkIdentityAsync(
                 relayIdentityId,
                 activePersonaId,
+                DeviceId.Primary,
                 ct: cts.Token).ConfigureAwait(true);
 
             if (linkResult.IsFailure)
@@ -314,6 +315,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
             var provisionResult = await _relayDirectory.EnsureMailboxProvisionedAsync(
                 relayIdentityId,
                 activePersonaId,
+                DeviceId.Primary,
                 ct: cts.Token).ConfigureAwait(true);
 
             if (provisionResult.IsFailure)
@@ -329,6 +331,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
                 ProbeStatusText = "Publishing prekeys to relay...";
                 var tokensResult = await _relayDirectory.GetMailboxTokensAsync(
                     activePersonaId,
+                    DeviceId.Primary,
                     relayIdentityId,
                     cts.Token).ConfigureAwait(true);
 

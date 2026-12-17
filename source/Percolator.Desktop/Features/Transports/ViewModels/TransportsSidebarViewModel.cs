@@ -224,8 +224,7 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         {
             var dialogParams = new ShareInvitationDialogParams(
                 IdentityId: persona.IdentityId,
-                RoutingToken: BlindedRoutingToken.New(),
-                DeliveryToken: DeliveryToken.GenerateRandom(),
+                DeliveryToken: null,
                 EndpointHosts: new[] { "127.0.0.1" },
                 BoundPort: persona.BoundPort);
 

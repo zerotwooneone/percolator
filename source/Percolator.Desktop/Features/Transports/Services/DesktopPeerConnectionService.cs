@@ -93,9 +93,9 @@ public sealed class DesktopPeerConnectionService : IPeerConnectionService
         var sp = scope.ServiceProvider;
         return new PeerConnectionService(
             localIdentity,
-            DeviceId.Primary,
+            sp.GetRequiredService<Percolator.Application.Ports.ILocalDeviceContext>(),
             sp.GetRequiredService<IPreKeyBundleProvider>(),
-            sp.GetRequiredService<IHandshakeService>(),
+            sp.GetRequiredService<Percolator.Application.Ports.IHandshakeInitiator>(),
             sp.GetRequiredService<IChannelRepository>(),
             _timeProvider,
             sp.GetRequiredService<IPeerMailboxRoutingRepository>(),

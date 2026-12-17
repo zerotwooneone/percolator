@@ -53,8 +53,7 @@ public sealed class AddConnectionDialogViewModelTests
         _testInvitationPayload = new PeerInvitationPayload(
             PublicIdentityId.New(),
             IdentityKey.FromBytes(new byte[32]),
-            RelayEndpoint.Parse("127.0.0.1:5100"),
-            BlindedRoutingToken.New());
+            RelayEndpoint.Parse("127.0.0.1:5100"));
 
         _dialogResult = null;
         _contextMock = new Mock<IDialogContext<PublicIdentityId, AddConnectionDialogResult>>();
@@ -387,16 +386,17 @@ public sealed class AddConnectionDialogViewModelTests
             .Setup(r => r.LinkIdentityAsync(
                 It.IsAny<PublicIdentityId>(),
                 _testPersonaId,
-                null,
+                DeviceId.Primary,
                 null,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayMailboxBinding>.Success(
-                new RelayMailboxBinding(_testPersonaId, BlindedRoutingToken.New(), DeliveryToken.GenerateRandom(), DateTimeOffset.UtcNow)));
+                new RelayMailboxBinding(_testPersonaId, DeviceId.Primary, DrainToken.GenerateRandom(), RegistrationId.GenerateRandom(), DateTimeOffset.UtcNow)));
 
         _mockRelayDirectory
             .Setup(r => r.EnsureMailboxProvisionedAsync(
                 It.IsAny<PublicIdentityId>(),
                 _testPersonaId,
+                DeviceId.Primary,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult.Success());
 
@@ -424,16 +424,17 @@ public sealed class AddConnectionDialogViewModelTests
             .Setup(r => r.LinkIdentityAsync(
                 existingRelayId,
                 _testPersonaId,
-                null,
+                DeviceId.Primary,
                 null,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayMailboxBinding>.Success(
-                new RelayMailboxBinding(_testPersonaId, BlindedRoutingToken.New(), DeliveryToken.GenerateRandom(), DateTimeOffset.UtcNow)));
+                new RelayMailboxBinding(_testPersonaId, DeviceId.Primary, DrainToken.GenerateRandom(), RegistrationId.GenerateRandom(), DateTimeOffset.UtcNow)));
 
         _mockRelayDirectory
             .Setup(r => r.EnsureMailboxProvisionedAsync(
                 existingRelayId,
                 _testPersonaId,
+                DeviceId.Primary,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult.Success());
 
@@ -469,16 +470,17 @@ public sealed class AddConnectionDialogViewModelTests
             .Setup(r => r.LinkIdentityAsync(
                 It.IsAny<PublicIdentityId>(),
                 _testPersonaId,
-                null,
+                DeviceId.Primary,
                 null,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayMailboxBinding>.Success(
-                new RelayMailboxBinding(_testPersonaId, BlindedRoutingToken.New(), DeliveryToken.GenerateRandom(), DateTimeOffset.UtcNow)));
+                new RelayMailboxBinding(_testPersonaId, DeviceId.Primary, DrainToken.GenerateRandom(), RegistrationId.GenerateRandom(), DateTimeOffset.UtcNow)));
 
         _mockRelayDirectory
             .Setup(r => r.EnsureMailboxProvisionedAsync(
                 It.IsAny<PublicIdentityId>(),
                 _testPersonaId,
+                DeviceId.Primary,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult.Success());
 
@@ -503,7 +505,7 @@ public sealed class AddConnectionDialogViewModelTests
     {
         var expectedEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
         var dummyEntry = new RelayDirectoryEntry(PublicIdentityId.New(), "Relay", expectedEndpoint, false, Array.Empty<PublicIdentityId>());
-        var triad = new MailboxTokenTriad(BlindedRoutingToken.New(), DeliveryToken.GenerateRandom(), DeliveryToken.GenerateRandom());
+        var triad = new MailboxTokenTriad(_testPersonaId, DeviceId.Primary, DeliveryToken.DeriveFromProfileKey(Percolator.Domain.Security.ValueObjects.ProfileKey.Generate()), DrainToken.GenerateRandom(), RegistrationId.GenerateRandom());
 
         _mockRelayDirectory
             .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
@@ -521,22 +523,24 @@ public sealed class AddConnectionDialogViewModelTests
             .Setup(r => r.LinkIdentityAsync(
                 It.IsAny<PublicIdentityId>(),
                 _testPersonaId,
-                null,
+                DeviceId.Primary,
                 null,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayMailboxBinding>.Success(
-                new RelayMailboxBinding(_testPersonaId, BlindedRoutingToken.New(), DeliveryToken.GenerateRandom(), DateTimeOffset.UtcNow)));
+                new RelayMailboxBinding(_testPersonaId, DeviceId.Primary, DrainToken.GenerateRandom(), RegistrationId.GenerateRandom(), DateTimeOffset.UtcNow)));
 
         _mockRelayDirectory
             .Setup(r => r.EnsureMailboxProvisionedAsync(
                 It.IsAny<PublicIdentityId>(),
                 _testPersonaId,
+                DeviceId.Primary,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult.Success());
 
         _mockRelayDirectory
             .Setup(r => r.GetMailboxTokensAsync(
                 _testPersonaId,
+                DeviceId.Primary,
                 It.IsAny<PublicIdentityId>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<MailboxTokenTriad>.Success(triad));

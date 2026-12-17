@@ -57,7 +57,7 @@ public sealed class CreatePersonaDialogViewModelTests
 
         var links = new List<PersonaRelayLinkReadModel>
         {
-            new(relayId, "Primary Relay", endpoint, IsLocalRelayHost: false, RelayLinkStatus.Enabled)
+            new(relayId, "Primary Relay", endpoint, IsLocalRelayHost: false, RelayBindingStatus.Active)
         };
 
         _relayQuery
@@ -94,7 +94,7 @@ public sealed class CreatePersonaDialogViewModelTests
 
         var links = new List<PersonaRelayLinkReadModel>
         {
-            new(relayId, "Primary Relay", endpoint, IsLocalRelayHost: false, RelayLinkStatus.Enabled)
+            new(relayId, "Primary Relay", endpoint, IsLocalRelayHost: false, RelayBindingStatus.Active)
         };
 
         _relayQuery
@@ -102,7 +102,7 @@ public sealed class CreatePersonaDialogViewModelTests
             .ReturnsAsync(links);
 
         _relayDirectory
-            .Setup(d => d.SetMailboxBindingStatusAsync(relayId, personaId, RelayLinkStatus.Disabled, It.IsAny<CancellationToken>()))
+            .Setup(d => d.SetMailboxBindingStatusAsync(relayId, personaId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, RelayBindingStatus.Inactive, It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult.Success());
 
         PersonaEditorResult? savedResult = null;
@@ -127,7 +127,7 @@ public sealed class CreatePersonaDialogViewModelTests
         await vm.SaveCommand.ExecuteAsync(null);
 
         _relayDirectory.Verify(
-            d => d.SetMailboxBindingStatusAsync(relayId, personaId, RelayLinkStatus.Disabled, It.IsAny<CancellationToken>()),
+            d => d.SetMailboxBindingStatusAsync(relayId, personaId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, RelayBindingStatus.Inactive, It.IsAny<CancellationToken>()),
             Times.Once);
 
         savedResult.Should().NotBeNull();

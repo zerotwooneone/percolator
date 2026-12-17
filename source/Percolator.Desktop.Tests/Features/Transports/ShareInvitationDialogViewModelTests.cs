@@ -20,7 +20,6 @@ public sealed class ShareInvitationDialogViewModelTests
     private FakeClipboardService _fakeClipboard = null!;
     private FakeQrCodeGenerator _fakeQrGenerator = null!;
     private PublicIdentityId _testIdentityId;
-    private BlindedRoutingToken _testRoutingToken;
     private DeliveryToken _testDeliveryToken;
     private readonly string[] _testHosts = new[] { "192.168.1.100", "127.0.0.1" };
     private const int TestBoundPort = 5124;
@@ -32,8 +31,7 @@ public sealed class ShareInvitationDialogViewModelTests
         _fakeClipboard = new FakeClipboardService();
         _fakeQrGenerator = new FakeQrCodeGenerator();
         _testIdentityId = PublicIdentityId.New();
-        _testRoutingToken = BlindedRoutingToken.New();
-        _testDeliveryToken = DeliveryToken.GenerateRandom();
+        _testDeliveryToken = DeliveryToken.DeriveFromProfileKey(Percolator.Domain.Security.ValueObjects.ProfileKey.Generate());
     }
 
     [TearDown]
@@ -44,7 +42,6 @@ public sealed class ShareInvitationDialogViewModelTests
 
     private ShareInvitationDialogParams CreateParams() => new(
         _testIdentityId,
-        _testRoutingToken,
         _testDeliveryToken,
         _testHosts,
         TestBoundPort);
@@ -95,7 +92,6 @@ public sealed class ShareInvitationDialogViewModelTests
 
             _fakeCodec.LastEncodedPayload.Should().NotBeNull();
             _fakeCodec.LastEncodedPayload!.IdentityId.Should().Be(_testIdentityId);
-            _fakeCodec.LastEncodedPayload.RoutingToken.Should().Be(_testRoutingToken);
 
             vm.InvitationUrl.Should().Be("percolator://invite?test=1");
             vm.QrCodePngBytes.Should().NotBeNull();

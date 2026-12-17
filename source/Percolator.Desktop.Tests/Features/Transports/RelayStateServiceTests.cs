@@ -57,7 +57,7 @@ public sealed class RelayStateServiceTests
                 DomainResult<RelayDirectoryEntry>.Success(new RelayDirectoryEntry(id, ep.Host, ep, false, new[] { _personaId })));
 
         _directoryMock
-            .Setup(d => d.LinkIdentityAsync(It.IsAny<PublicIdentityId>(), It.IsAny<PublicIdentityId>(), It.IsAny<BlindedRoutingToken?>(), It.IsAny<DeliveryToken?>(), It.IsAny<CancellationToken>()))
+            .Setup(d => d.LinkIdentityAsync(It.IsAny<PublicIdentityId>(), It.IsAny<PublicIdentityId>(), It.IsAny<Percolator.Domain.Identities.ValueObjects.DeviceId>(), It.IsAny<DrainToken?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayMailboxBinding>.Failure(new DomainError("MOCK", "mock binding")));
     }
 
@@ -98,7 +98,7 @@ public sealed class RelayStateServiceTests
         var relayId = PublicIdentityId.New();
         var ep = RelayEndpoint.Parse("percolator://relay1.percolator.net");
         var link = new PersonaRelayLinkReadModel(
-            relayId, "Primary Post Office", ep, false, RelayLinkStatus.Enabled);
+            relayId, "Primary Post Office", ep, false, RelayBindingStatus.Active);
 
         _queryServiceMock
             .Setup(q => q.GetRelayLinksForPersonaAsync(_personaId, It.IsAny<CancellationToken>()))

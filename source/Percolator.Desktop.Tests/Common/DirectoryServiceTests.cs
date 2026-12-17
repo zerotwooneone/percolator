@@ -280,13 +280,14 @@ public sealed class DirectoryServiceTests
             .Setup(d => d.LinkIdentityAsync(
                 relayId,
                 personaId,
-                It.IsAny<BlindedRoutingToken?>(),
-                It.IsAny<DeliveryToken?>(),
+                It.IsAny<Percolator.Domain.Identities.ValueObjects.DeviceId>(),
+                It.IsAny<DrainToken?>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => DomainResult<RelayMailboxBinding>.Success(new RelayMailboxBinding(
                 personaId,
-                default,
-                DeliveryToken.GenerateRandom(),
+                Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
+                DrainToken.GenerateRandom(),
+                Percolator.Domain.Identities.ValueObjects.RegistrationId.GenerateRandom(),
                 DateTimeOffset.UtcNow)));
 
         var ok = await svc.LinkPersonaAsync(relayId, personaId);
@@ -296,8 +297,8 @@ public sealed class DirectoryServiceTests
             .Setup(d => d.LinkIdentityAsync(
                 relayId,
                 personaId,
-                It.IsAny<BlindedRoutingToken?>(),
-                It.IsAny<DeliveryToken?>(),
+                It.IsAny<Percolator.Domain.Identities.ValueObjects.DeviceId>(),
+                It.IsAny<DrainToken?>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayMailboxBinding>.Failure(
                 new DomainError("ALREADY_LINKED", "already linked")));
@@ -316,19 +317,19 @@ public sealed class DirectoryServiceTests
         var relayId = new PublicIdentityId(Guid.NewGuid());
         var personaId = new PublicIdentityId(Guid.NewGuid());
         directory
-            .Setup(d => d.UnlinkIdentityAsync(relayId, personaId, It.IsAny<CancellationToken>()))
+            .Setup(d => d.UnlinkIdentityAsync(relayId, personaId, It.IsAny<Percolator.Domain.Identities.ValueObjects.DeviceId>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult.Success());
 
         var result = await svc.UnlinkPersonaAsync(relayId, personaId, purgeQueuedEnvelopes: false);
 
         result.IsSuccess.Should().BeTrue();
         capabilities.Verify(
-            c => c.PurgeMailboxAsync(It.IsAny<BlindedRoutingToken>(), It.IsAny<CancellationToken>()),
+            c => c.PurgeMailboxAsync(It.IsAny<RelayDeviceAccountId>(), It.IsAny<CancellationToken>()),
             Times.Never,
             "a non-purge unlink is a pure binding row delete");
         directory.Verify(
             d => d.GetMailboxTokensAsync(
-                It.IsAny<PublicIdentityId>(), It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()),
+                It.IsAny<PublicIdentityId>(), It.IsAny<Percolator.Domain.Identities.ValueObjects.DeviceId>(), It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
