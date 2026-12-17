@@ -183,7 +183,7 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
                 null),
             _ => throw new InvalidOperationException($"Unsupported persistent delivery route type: {entity.DeliveryRouteType}")
         };
-        var senderDeviceId = entity.SenderDeviceId == 0u ? DeviceId.Primary : new DeviceId(entity.SenderDeviceId);
+        var senderDeviceId = new DeviceId(entity.SenderDeviceId);
         DeviceId? recipientDeviceId = entity.RecipientDeviceId.HasValue && entity.RecipientDeviceId.Value != 0u
             ? new DeviceId(entity.RecipientDeviceId.Value)
             : null;

@@ -293,7 +293,14 @@ public sealed class TransportDispatcher : ITransportDispatcher
                 }
                 else
                 {
-                    var targetDeviceId = job.RecipientDeviceId ?? DeviceId.Primary;
+                    if (!job.RecipientDeviceId.HasValue || !job.RecipientDeviceId.Value.IsValid)
+                    {
+                        return DomainResult<MismatchedDeviceSet?>.Failure(new DomainError(
+                            "MISSING_RECIPIENT_DEVICE_ID",
+                            "Pre-encrypted 1:1 outbox job is missing a valid RecipientDeviceId."));
+                    }
+
+                    var targetDeviceId = job.RecipientDeviceId.Value;
                     registrations.TryGetValue(targetDeviceId, out var regId);
                     deviceEntries.Add((job, targetDeviceId, regId, job.Payload));
                 }

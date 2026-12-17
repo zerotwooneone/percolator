@@ -93,6 +93,12 @@ public sealed class OutboxDispatchHostTests
         public ValueTask<DomainResult> RedistributeSenderKeyAsync(Percolator.Domain.Channels.ValueObjects.ChannelId channelId, PublicIdentityId ownerId, PublicIdentityId targetMemberId, Percolator.Domain.Identities.ValueObjects.DeviceId targetDeviceId, CancellationToken ct = default) => ValueTask.FromResult(DomainResult.Success());
     }
 
+    private class NoOpInterfaceProxy : System.Reflection.DispatchProxy
+    {
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args) => null;
+        public static T Create<T>() where T : class => Create<T, NoOpInterfaceProxy>();
+    }
+
     [Test]
     public async Task OutboxDispatchHost_WakesOnEnqueuedEvent_ProcessesBatch()
     {
@@ -101,14 +107,32 @@ public sealed class OutboxDispatchHostTests
         services.AddSingleton<IOutboxRepository>(repo);
         services.AddSingleton<ITransportDispatcher, NoOpTransportDispatcher>();
         services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
-        var dummyHealer = (MismatchedDeviceHealer)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(MismatchedDeviceHealer));
+        var peerDevices = new NoOpPeerDeviceRegistrationStore();
+        var timeProvider = new SystemDateTimeProvider();
+        var healer = new MismatchedDeviceHealer(
+            peerDevices,
+            NoOpInterfaceProxy.Create<Percolator.Application.Ports.IRatchetSessionRepository>(),
+            NoOpInterfaceProxy.Create<Percolator.Domain.Identities.Ports.IPeerContactRepository>(),
+            NoOpInterfaceProxy.Create<Percolator.PluginSdk.Profiles.IPeerMailboxRoutingRepository>(),
+            NoOpInterfaceProxy.Create<Percolator.Application.Delivery.Ports.IRelayAnonymousPreKeyClient>(),
+            new Percolator.Application.Services.GroupSendEndorsementCoordinator(
+                NoOpInterfaceProxy.Create<Percolator.Application.Ports.IGroupSendEndorsementStore>(),
+                NoOpInterfaceProxy.Create<Percolator.Domain.Security.Ports.IZkProofEngine>(),
+                NoOpInterfaceProxy.Create<Percolator.Domain.Security.Ports.IGroupCredentialsRepository>(),
+                NoOpInterfaceProxy.Create<Percolator.Domain.Channels.Ports.IChannelRepository>(),
+                timeProvider),
+            NoOpInterfaceProxy.Create<Percolator.Application.Ports.IHandshakeInitiator>(),
+            NoOpInterfaceProxy.Create<Percolator.Domain.Security.Ports.ICryptoEngine>(),
+            NoOpInterfaceProxy.Create<Percolator.Application.Ports.ILocalDeviceContext>(),
+            timeProvider,
+            NullLogger<MismatchedDeviceHealer>.Instance);
         services.AddScoped(sp => new OutboxWorker(
             repo,
             sp.GetRequiredService<ITransportDispatcher>(),
             sp.GetRequiredService<IDateTimeProvider>(),
-            dummyHealer,
+            healer,
             new NoOpPairwiseDeviceEncryptor(),
-            new NoOpPeerDeviceRegistrationStore(),
+            peerDevices,
             new NoOpGroupKeyDistributionService()));
 
         var sp = services.BuildServiceProvider();

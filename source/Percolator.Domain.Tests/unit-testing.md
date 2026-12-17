@@ -44,7 +44,7 @@ AI code generators frequently waste tokens writing boilerplate tests that provid
 | **Domain Invariants & Boundaries** | ✅ **MANDATORY** | E.g., Ratchet rejects skipping > 2000 keys; admin role required to advance epoch. |
 | **State Machine Transitions** | ✅ **MANDATORY** | E.g., `Active` -> `Disabled` pauses outbox, zeroes memory, and emits `IdentityDisabledEvent`. |
 | **Domain Result / Error Codes** | ✅ **MANDATORY** | E.g., Committing stale base epoch returns `DomainResult.Failure(EpochConflict)`. |
-| **Temporal Expirations & TTL** | ✅ **MANDATORY** | E.g., Envelopes past `ExpiresAtUtc` are dropped by `RelayMailboxQueue`. |
+| **Temporal Expirations & TTL** | ✅ **MANDATORY** | E.g., Envelopes past `ExpiresAtUtc` are dropped by `IRelayMailboxCapabilityStore`. |
 
 ---
 
