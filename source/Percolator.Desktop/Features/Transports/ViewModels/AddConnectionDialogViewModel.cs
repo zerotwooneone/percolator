@@ -267,7 +267,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
 
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5), _timeProvider);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30), _timeProvider);
             var relayEndpoint = RelayEndpoint.FromHostAndPort(host, port);
 
             // Deduplicate: If relay endpoint is already known, reuse its identity registration.
