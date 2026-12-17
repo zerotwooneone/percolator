@@ -188,7 +188,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             list.Add(new LinkedExchangeReadModel(
                 entry.RelayIdentityId,
                 entry.Endpoint,
-                Convert.ToHexString(_personaHost.MailboxRoutingToken.ToByteArray()),
+                $"{PublicIdentityId.Value:N}:{DeviceId.Primary.Value}",
                 IsDrainStreamActive: isBound && _personaHost.IsListening.CurrentValue,
                 PendingEnvelopeCount: 0));
         }
@@ -209,20 +209,20 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         }
 
         var linkResult = await relayDirectory.LinkIdentityAsync(
-            relayIdentityId, PublicIdentityId, _personaHost.MailboxRoutingToken, _personaHost.MailboxDrainToken, ct).ConfigureAwait(false);
+            relayIdentityId, PublicIdentityId, DeviceId.Primary, _personaHost.MailboxDrainToken, ct).ConfigureAwait(false);
         if (linkResult.IsFailure)
         {
             return DomainResult.Failure(linkResult.Error);
         }
 
-        var provResult = await relayDirectory.EnsureMailboxProvisionedAsync(relayIdentityId, PublicIdentityId, ct).ConfigureAwait(false);
+        var provResult = await relayDirectory.EnsureMailboxProvisionedAsync(relayIdentityId, PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
         if (provResult.IsFailure)
         {
             return DomainResult.Failure(provResult.Error);
         }
 
         var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
-        var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, relayIdentityId, ct).ConfigureAwait(false);
+        var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, DeviceId.Primary, relayIdentityId, ct).ConfigureAwait(false);
         if (tokensResult.IsSuccess)
         {
             await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, endpoint, tokensResult.Value!, 0u, 0u, ct).ConfigureAwait(false);
@@ -243,7 +243,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             return DomainResult.Failure(new DomainError("NOT_FOUND", "Exchange endpoint not registered in directory."));
         }
 
-        await relayDirectory.UnlinkIdentityAsync(target.RelayIdentityId, PublicIdentityId, ct).ConfigureAwait(false);
+        await relayDirectory.UnlinkIdentityAsync(target.RelayIdentityId, PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
         return DomainResult.Success();
     }
 
@@ -261,8 +261,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var payload = new PeerInvitationPayload(
             PublicIdentityId,
             _personaHost.IdentityPublicKey,
-            endpoint,
-            _personaHost.MailboxRoutingToken);
+            endpoint);
 
         var uriResult = codec.Encode(payload);
         return await Task.FromResult(DomainResult<string>.Success(uriResult));
@@ -421,13 +420,19 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             channel.RemotePeerId,
             DeviceId.Primary,
             DeliveryRoute.RelayedOneToOne,
-            text,
-            ExpireAfterSeconds: (int?)(expireAfter?.TotalSeconds));
+            text);
         var result = await chatService.SendMessageAsync(command, ct).ConfigureAwait(false);
         if (result.IsFailure) return DomainResult.Failure(result.Error);
 
         _events.OnNext(new PersonaMessageReceivedEvent(PublicIdentityId, channelId, result.Value.Value, DateTimeOffset.UtcNow));
         return DomainResult.Success();
+    }
+
+    public async Task<DomainResult> SetDisappearingTimerAsync(ChannelId channelId, uint? timerSeconds, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
+        return await chatService.SetDisappearingTimerAsync(channelId, timerSeconds, ct).ConfigureAwait(false);
     }
 
     public async Task<DomainResult> EditMessageAsync(ChannelId channelId, Guid messageId, string newText, CancellationToken ct = default)
@@ -974,7 +979,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var regs = await relayRepo.GetByOwnerIdentityAsync(PublicIdentityId, ct).ConfigureAwait(false);
         foreach (var reg in regs)
         {
-            var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, reg.Id, ct).ConfigureAwait(false);
+            var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, DeviceId.Primary, reg.Id, ct).ConfigureAwait(false);
             if (tokensResult.IsSuccess)
             {
                 await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, reg.Endpoint, tokensResult.Value!, 0u, 0u, ct).ConfigureAwait(false);
@@ -997,7 +1002,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
             foreach (var reg in regs)
             {
-                var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, reg.Id, ct).ConfigureAwait(false);
+                var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, DeviceId.Primary, reg.Id, ct).ConfigureAwait(false);
                 if (tokensResult.IsSuccess)
                 {
                     await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, reg.Endpoint, tokensResult.Value!, 25u, 25u, ct).ConfigureAwait(false);

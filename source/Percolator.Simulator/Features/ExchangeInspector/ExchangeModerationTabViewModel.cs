@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Features.Shell;
 
@@ -53,10 +54,10 @@ public sealed partial class ExchangeModerationTabViewModel : ViewModelBase
         }
     }
 
-    private static BlindedRoutingToken ParseToken(string hex)
+    private static PublicIdentityId ParseToken(string hex)
     {
         var bytes = Convert.FromHexString(hex);
-        return new BlindedRoutingToken(new Guid(bytes));
+        return new PublicIdentityId(new Guid(bytes));
     }
 
     [RelayCommand]

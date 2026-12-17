@@ -44,6 +44,7 @@ public interface IPersonaNodeFacade
     Task<DomainResult> MarkConversationReadAsync(ChannelId channelId, CancellationToken ct = default);
     Task<DomainResult> AddReactionAsync(ChannelId channelId, Guid messageId, string emoji, CancellationToken ct = default);
     Task<DomainResult> DeleteMessageAsync(ChannelId channelId, Guid messageId, CancellationToken ct = default);
+    Task<DomainResult> SetDisappearingTimerAsync(ChannelId channelId, uint? timerSeconds, CancellationToken ct = default);
     Task<DomainResult> SendAttachmentAsync(ChannelId channelId, string filePath, CancellationToken ct = default);
 
     Task SetFileTransferIngressEnabledAsync(bool enabled, CancellationToken ct = default);

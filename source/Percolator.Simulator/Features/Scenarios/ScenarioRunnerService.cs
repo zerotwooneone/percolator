@@ -288,15 +288,34 @@ internal sealed class ScenarioRunnerService
                 var disRecipient = GetPersona(ctx, s.RecipientAlias);
                 var disChannelId = await ResolveDirectChannelIdAsync(disSender, disRecipient, ct).ConfigureAwait(false);
 
+                var enableTimerRes = await disSender.SetDisappearingTimerAsync(
+                    disChannelId,
+                    (uint)s.ExpireAfterSeconds,
+                    ct).ConfigureAwait(false);
+                if (!enableTimerRes.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"Enable disappearing timer failed: {enableTimerRes.Error.Description}");
+                }
+
                 var disRes = await disSender.SendDirectMessageAsync(
                     disChannelId,
                     s.Text,
-                    expireAfter: TimeSpan.FromSeconds(s.ExpireAfterSeconds),
                     ct: ct).ConfigureAwait(false);
 
                 if (!disRes.IsSuccess)
                 {
                     throw new ScenarioExecutionException($"Send disappearing message failed: {disRes.Error.Description}");
+                }
+
+                // Disable channel timer immediately after sending so subsequent messages on this
+                // channel (e.g. tombstoned messages in Scenario 04) do not inherit the 60s expiry.
+                var disableTimerRes = await disSender.SetDisappearingTimerAsync(
+                    disChannelId,
+                    null,
+                    ct).ConfigureAwait(false);
+                if (!disableTimerRes.IsSuccess)
+                {
+                    throw new ScenarioExecutionException($"Disable disappearing timer failed: {disableTimerRes.Error.Description}");
                 }
 
                 await Task.Delay(350, ct).ConfigureAwait(false);

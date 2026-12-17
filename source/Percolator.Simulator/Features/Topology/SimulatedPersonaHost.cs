@@ -393,10 +393,11 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
 
             // 2b. Request presigned UploadFormToken and upload avatar blind blob via IRelayBlobClient
             var uploadFormClient = scope.ServiceProvider.GetRequiredService<IUploadFormClient>();
-            var uploadFormRes = await uploadFormClient.RequestUploadFormAsync(
+            var uploadFormRes = await uploadFormClient.GetUploadFormAsync(
                 linkedRelay.Endpoint,
                 new RelayDeviceAccountId(PublicIdentityId, DeviceId.Primary),
                 MailboxDrainToken,
+                Math.Max(avatarPkg.CiphertextSize, 1040L),
                 ct).ConfigureAwait(false);
             if (uploadFormRes.IsFailure)
             {
@@ -408,7 +409,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 avatarBlobId,
                 avatarPkg.CiphertextStream,
                 ChannelId.New(),
-                uploadForm: uploadFormRes.Value!,
+                uploadFormRes.Value!,
                 ct: ct).ConfigureAwait(false);
             if (!uploadBlobResult.IsSuccess)
             {
@@ -447,6 +448,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 targetRelayUri,
                 locator,
                 writeToken,
+                uploadFormRes.Value!,
                 profilePkg,
                 ProfileRevision,
                 timeProvider.UtcNow.AddDays(30),
@@ -610,7 +612,8 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             framedPayload,
             DateTimeOffset.UtcNow,
             DateTimeOffset.UtcNow.AddDays(7));
-        var unwrapResult = unwrapper.Unwrap(mailboxEnvelope, PublicIdentityId);
+        var unwrapEndpoint = HomeRelay?.Endpoint ?? RelayEndpoint.FromHostAndPort("127.0.0.1", 1);
+        var unwrapResult = unwrapper.Unwrap(mailboxEnvelope, PublicIdentityId, unwrapEndpoint);
         if (unwrapResult.IsFailure)
         {
             _logSink.Log(new SimulatorLogEntry(
@@ -655,10 +658,10 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         var entries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
         if (entries.All(e => e.RelayIdentityId != relay.RelayIdentityId))
         {
-            await relayDirectory.RegisterRemoteRelayAsync(relay.RelayIdentityId, relayEndpoint, relay.RelaySigningPublicKey, ct: ct).ConfigureAwait(false);
+            await relayDirectory.RegisterRemoteRelayAsync(relay.RelayIdentityId, relayEndpoint, ct: ct).ConfigureAwait(false);
         }
         await relayDirectory.LinkIdentityAsync(
-            relay.RelayIdentityId, PublicIdentityId, DeviceId.Primary, RegistrationId, MailboxDrainToken, ct).ConfigureAwait(false);
+            relay.RelayIdentityId, PublicIdentityId, DeviceId.Primary, MailboxDrainToken, ct).ConfigureAwait(false);
     }
     public Task StopDrainAsync(CancellationToken ct = default) => SetListeningAsync(false, ct);
     public Task ResumeDrainAsync(CancellationToken ct = default) => SetListeningAsync(true, ct);

@@ -58,7 +58,7 @@ internal sealed class SimulatorRelayQueryService : ISimulatorRelayQueryService
         {
             return await dbContext.RelayPreKeys
                 .AsNoTracking()
-                .AnyAsync(k => k.OwnerIdentityId == ownerBytes && k.DeviceId == deviceId.Value, ct);
+                .AnyAsync(k => k.RoutingToken == ownerBytes && k.DeviceId == deviceId.Value, ct);
         });
     }
 
@@ -72,7 +72,7 @@ internal sealed class SimulatorRelayQueryService : ISimulatorRelayQueryService
         {
             var opks = await dbContext.RelayOneTimePreKeys
                 .AsNoTracking()
-                .Where(k => k.OwnerIdentityId == ownerBytes && k.DeviceId == deviceId.Value)
+                .Where(k => k.OwnerRoutingToken == ownerBytes && k.DeviceId == deviceId.Value)
                 .OrderBy(k => k.PreKeyId)
                 .ToListAsync(ct);
 
@@ -89,13 +89,13 @@ internal sealed class SimulatorRelayQueryService : ISimulatorRelayQueryService
             var opks = await dbContext.RelayOneTimePreKeys.AsNoTracking().ToListAsync(ct);
 
             var groupedOpks = opks
-                .GroupBy(o => (Convert.ToHexString(o.OwnerIdentityId), (int)o.DeviceId))
+                .GroupBy(o => (Convert.ToHexString(o.OwnerRoutingToken), (int)o.DeviceId))
                 .ToDictionary(g => g.Key, g => g.Count());
 
             var result = new List<HostedPreKeySummaryReadModel>();
             foreach (var pk in prekeys)
             {
-                var hex = Convert.ToHexString(pk.OwnerIdentityId);
+                var hex = Convert.ToHexString(pk.RoutingToken);
                 var devId = (int)pk.DeviceId;
                 groupedOpks.TryGetValue((hex, devId), out var count);
                 result.Add(new HostedPreKeySummaryReadModel(
@@ -129,13 +129,13 @@ internal sealed class SimulatorRelayQueryService : ISimulatorRelayQueryService
             var capabilities = await dbContext.RelayMailboxCapabilities.AsNoTracking().ToListAsync(ct);
             var envelopes = await dbContext.RelayQueuedEnvelopes.AsNoTracking().ToListAsync(ct);
             var grouped = envelopes
-                .GroupBy(e => (Convert.ToHexString(e.OwnerIdentityId), e.DeviceId))
+                .GroupBy(e => (e.OwnerIdentityId.ToString("N"), e.DeviceId))
                 .ToDictionary(g => g.Key, g => (Count: g.Count(), Bytes: g.Sum(x => (long)x.EnvelopePayload.Length)));
 
             var list = new List<ExchangeMailboxQueueReadModel>();
             foreach (var cap in capabilities)
             {
-                var hex = Convert.ToHexString(cap.OwnerIdentityId);
+                var hex = cap.OwnerIdentityId.ToString("N");
                 grouped.TryGetValue((hex, cap.DeviceId), out var stats);
                 list.Add(new ExchangeMailboxQueueReadModel(
                     $"{hex}:{cap.DeviceId}",

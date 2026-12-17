@@ -381,27 +381,8 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         }
 
         var payloadBytes = target.EnvelopePayload.ToArray();
-        try
-        {
-            var proto = SealedEnvelopeProto.Parser.ParseFrom(payloadBytes);
-            if (!proto.EncryptedPackage.IsEmpty)
-            {
-                var pkg = proto.EncryptedPackage.ToByteArray();
-                var offset = Math.Clamp(byteOffset, 0, pkg.Length - 1);
-                pkg[offset] ^= 0x01;
-                proto.EncryptedPackage = ByteString.CopyFrom(pkg);
-                payloadBytes = proto.ToByteArray();
-            }
-            else
-            {
-                payloadBytes[0] ^= 0x01;
-            }
-        }
-        catch (InvalidProtocolBufferException)
-        {
-            var offset = Math.Clamp(byteOffset, 0, payloadBytes.Length - 1);
-            payloadBytes[offset] ^= 0x01;
-        }
+        var offset = Math.Clamp(byteOffset, 0, payloadBytes.Length - 1);
+        payloadBytes[offset] ^= 0x01;
 
         target.EnvelopePayload = payloadBytes;
         db.SaveChanges();

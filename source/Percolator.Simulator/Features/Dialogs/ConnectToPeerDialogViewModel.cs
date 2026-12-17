@@ -69,7 +69,7 @@ public sealed partial class ConnectToPeerDialogViewModel : ViewModelBase
         {
             var p = decode.Value;
             var keyHex = Convert.ToHexString(p.IdentityKey.Span);
-            PeerPreviewText = $"Peer Public ID: {p.IdentityId}\nIdentity Key: {keyHex[..16]}...{keyHex[^8..]}\nExchange Endpoint: {p.RelayEndpoint}\nBlinded Routing Token: {Convert.ToHexString(p.RoutingToken.ToByteArray())}";
+            PeerPreviewText = $"Peer Public ID: {p.IdentityId}\nIdentity Key: {keyHex[..16]}...{keyHex[^8..]}\nExchange Endpoint: {p.RelayEndpoint}";
             CanConnect = true;
         }
         else

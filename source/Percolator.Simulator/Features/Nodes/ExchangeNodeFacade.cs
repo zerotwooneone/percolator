@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Simulator.Features.RelayedChat;
 using Percolator.Simulator.Features.Topology;
 using R3;
@@ -20,6 +21,7 @@ internal sealed class ExchangeNodeFacade : IExchangeNodeFacade
 
     public SimulatedNodeId NodeId => _relayHost.Id;
     public PublicIdentityId RelayIdentityId => _relayHost.RelayIdentityId;
+    public IdentityKey RelaySigningPublicKey => _relayHost.RelaySigningPublicKey;
     public string DisplayName => _relayHost.DisplayName;
     public int BoundPort => _relayHost.BoundPort;
     public RelayEndpoint Endpoint => _relayHost.Endpoint;
@@ -61,26 +63,26 @@ internal sealed class ExchangeNodeFacade : IExchangeNodeFacade
         if (!_relayHost.IsOnline.CurrentValue) return Array.Empty<PendingRegistrationReadModel>();
         var pending = await _relayHost.ModerationService.GetPendingRegistrationsAsync(RelayIdentityId, ct).ConfigureAwait(false);
         return pending.Select(p => new PendingRegistrationReadModel(
-            Convert.ToHexString(p.ApplicantRoutingToken.ToByteArray()),
+            Convert.ToHexString(p.ApplicantIdentityId.ToByteArray()),
             p.RequestedAtUtc)).ToList();
     }
 
-    public async Task ApproveRegistrationAsync(BlindedRoutingToken token, CancellationToken ct = default)
+    public async Task ApproveRegistrationAsync(PublicIdentityId applicantIdentityId, CancellationToken ct = default)
     {
-        await _relayHost.ModerationService.ApproveAsync(RelayIdentityId, token, ct).ConfigureAwait(false);
-        _events.OnNext(new ExchangeRegistrationModerationChangedEvent(RelayIdentityId, Convert.ToHexString(token.ToByteArray()), DateTimeOffset.UtcNow));
+        await _relayHost.ModerationService.ApproveAsync(RelayIdentityId, applicantIdentityId, ct).ConfigureAwait(false);
+        _events.OnNext(new ExchangeRegistrationModerationChangedEvent(RelayIdentityId, Convert.ToHexString(applicantIdentityId.ToByteArray()), DateTimeOffset.UtcNow));
     }
 
-    public async Task RejectRegistrationAsync(BlindedRoutingToken token, CancellationToken ct = default)
+    public async Task RejectRegistrationAsync(PublicIdentityId applicantIdentityId, CancellationToken ct = default)
     {
-        await _relayHost.ModerationService.RejectAsync(RelayIdentityId, token, ct).ConfigureAwait(false);
-        _events.OnNext(new ExchangeRegistrationModerationChangedEvent(RelayIdentityId, Convert.ToHexString(token.ToByteArray()), DateTimeOffset.UtcNow));
+        await _relayHost.ModerationService.RejectAsync(RelayIdentityId, applicantIdentityId, ct).ConfigureAwait(false);
+        _events.OnNext(new ExchangeRegistrationModerationChangedEvent(RelayIdentityId, Convert.ToHexString(applicantIdentityId.ToByteArray()), DateTimeOffset.UtcNow));
     }
 
-    public async Task BlockRegistrationAsync(BlindedRoutingToken token, CancellationToken ct = default)
+    public async Task BlockRegistrationAsync(PublicIdentityId applicantIdentityId, CancellationToken ct = default)
     {
-        await _relayHost.ModerationService.BlockAsync(RelayIdentityId, token, ct).ConfigureAwait(false);
-        _events.OnNext(new ExchangeRegistrationModerationChangedEvent(RelayIdentityId, Convert.ToHexString(token.ToByteArray()), DateTimeOffset.UtcNow));
+        await _relayHost.ModerationService.BlockAsync(RelayIdentityId, applicantIdentityId, ct).ConfigureAwait(false);
+        _events.OnNext(new ExchangeRegistrationModerationChangedEvent(RelayIdentityId, Convert.ToHexString(applicantIdentityId.ToByteArray()), DateTimeOffset.UtcNow));
     }
 
     public async Task<IReadOnlyList<ExchangeMailboxQueueReadModel>> GetMailboxQueuesAsync(CancellationToken ct = default)
@@ -97,11 +99,15 @@ internal sealed class ExchangeNodeFacade : IExchangeNodeFacade
         {
             try
             {
-                var bytes = Convert.FromHexString(q.RoutingTokenHex);
+                var parts = q.RoutingTokenHex.Split(':');
+                var bytes = Convert.FromHexString(parts[0]);
+                var deviceId = parts.Length > 1 && uint.TryParse(parts[1], out var devNum)
+                    ? new DeviceId(devNum)
+                    : DeviceId.Primary;
                 if (bytes.Length == 16)
                 {
-                    var token = new BlindedRoutingToken(new Guid(bytes));
-                    await _relayHost.MailboxStore.PurgeMailboxAsync(token, ct).ConfigureAwait(false);
+                    var account = new RelayDeviceAccountId(new PublicIdentityId(new Guid(bytes)), deviceId);
+                    await _relayHost.MailboxStore.PurgeMailboxAsync(account, ct).ConfigureAwait(false);
                 }
             }
             catch (FormatException)
@@ -111,23 +117,21 @@ internal sealed class ExchangeNodeFacade : IExchangeNodeFacade
         }
     }
 
-    public Task<bool> FlipMailboxEnvelopeBitAsync(BlindedRoutingToken? token = null, int byteOffset = 0)
+    public Task<bool> FlipMailboxEnvelopeBitAsync(RelayDeviceAccountId? account = null, int byteOffset = 0)
     {
         if (!_relayHost.IsOnline.CurrentValue) return Task.FromResult(false);
-        var tokenHex = token.HasValue ? Convert.ToHexString(token.Value.ToByteArray()) : null;
-        var result = _relayHost.ChaosController.FlipBit(tokenHex, byteOffset);
+        var result = _relayHost.ChaosController.FlipBit(queueId: null, byteOffset);
         return Task.FromResult(result);
     }
 
-    public Task<bool> DuplicateMailboxEnvelopeAsync(BlindedRoutingToken? token = null)
+    public Task<bool> DuplicateMailboxEnvelopeAsync(RelayDeviceAccountId? account = null)
     {
         if (!_relayHost.IsOnline.CurrentValue) return Task.FromResult(false);
-        var tokenHex = token.HasValue ? Convert.ToHexString(token.Value.ToByteArray()) : null;
-        var result = _relayHost.ChaosController.DuplicateEnvelope(tokenHex);
+        var result = _relayHost.ChaosController.DuplicateEnvelope(queueId: null);
         return Task.FromResult(result);
     }
 
-    public Task<bool> ShuffleMailboxQueueAsync(BlindedRoutingToken? token = null)
+    public Task<bool> ShuffleMailboxQueueAsync(RelayDeviceAccountId? account = null)
     {
         if (!_relayHost.IsOnline.CurrentValue) return Task.FromResult(false);
         var result = _relayHost.ChaosController.ShuffleQueue();
