@@ -92,13 +92,9 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         if (!string.IsNullOrWhiteSpace(value))
         {
             var trimmed = value.Trim();
-            if (trimmed.StartsWith("percolator://", StringComparison.OrdinalIgnoreCase))
+            if (trimmed != value)
             {
-                var stripped = trimmed["percolator://".Length..].Trim();
-                if (stripped != value)
-                {
-                    PeerInvitationInput = stripped;
-                }
+                PeerInvitationInput = trimmed;
             }
         }
     }

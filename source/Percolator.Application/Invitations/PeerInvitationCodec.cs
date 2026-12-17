@@ -46,7 +46,7 @@ public sealed class PeerInvitationCodec : IPeerInvitationCodec
                 new DomainError("INVALID_INVITATION", "Invitation string cannot be empty."));
         }
 
-        var input = invitationString.Trim();
+        var input = invitationString.Trim().Trim('"', '\'');
         if (!input.StartsWith(SchemePrefix, StringComparison.OrdinalIgnoreCase))
         {
             return DomainResult<PeerInvitationPayload>.Failure(

@@ -162,11 +162,11 @@ public sealed class AddConnectionDialogViewModelTests
         vm.ErrorMessage.Should().BeNull();
     }
 
-    [TestCase("percolator://invite?id=123", "invite?id=123")]
-    [TestCase("  percolator://invite?id=123  ", "invite?id=123")]
-    [TestCase("PERCOLATOR://INVITE?ID=123", "INVITE?ID=123")]
+    [TestCase("percolator://invite/abc123", "percolator://invite/abc123")]
+    [TestCase("  percolator://invite/abc123  ", "percolator://invite/abc123")]
+    [TestCase("PERCOLATOR://INVITE/ABC123", "PERCOLATOR://INVITE/ABC123")]
     [TestCase("invite?id=123", "invite?id=123")]
-    public void PeerInvitationInput_CleansesPercolatorPrefix_Automatically(string input, string expected)
+    public void PeerInvitationInput_TrimsWhitespace_PreservingSchemePrefix(string input, string expected)
     {
         var vm = CreateViewModel();
 
@@ -198,7 +198,7 @@ public sealed class AddConnectionDialogViewModelTests
 
         await vm.PasteClipboardCommand.ExecuteAsync(null);
 
-        vm.PeerInvitationInput.Should().Be("invite?route=abc&deliv=def");
+        vm.PeerInvitationInput.Should().Be("percolator://invite?route=abc&deliv=def");
     }
 
     [Test]
