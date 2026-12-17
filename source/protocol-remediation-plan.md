@@ -921,32 +921,62 @@ flowchart TD
 
 ## Layer 6: `Percolator.Simulator` & `Percolator.Simulator.Tests`
 
-### Ticket `PROTO-SIM-01` — Simulator Hosts, Facades & Scenario Updates
+### Ticket `PROTO-SIM-01A` — Simulator Relay Decorators, Query Services & Host Composition Roots
 
 - **Dependencies**: `PROTO-INT-02A`.
+- **Allowed Projects to Modify**: `Percolator.Simulator` **ONLY** (`Features/RelayedChat/` and `Features/Topology/`). Do **not** edit lower layers, `Desktop*`, or `Scenarios/` in this ticket.
+- **Must Compile**: `Percolator.Simulator` is not expected to compile fully until `PROTO-SIM-01B` finishes the Facades/UI/Scenarios; ensure all files under `Features/RelayedChat/` and `Features/Topology/` are completely migrated with zero `BlindedRoutingToken`, `DeferredAppRouter`, or `RelayMailboxQueue` references.
+- **Concrete Changes**:
+  1. **Relay Decorators & Query Services (`Features/RelayedChat/`)**:
+     - `SimulatorNotifyingRelayCapabilityStoreDecorator.cs`: migrate all method signatures from `BlindedRoutingToken` to `RelayDeviceAccountId` / `PublicIdentityId` + `DeviceId`, implement all single-queue `PROTO-INT-01B1` methods (`EnqueueMultiDeviceAsync`, `EnqueueMultiRecipientAsync`, `DrainAvailableAsync`, `AcknowledgeDeliveredAsync`, `SubscribeToEnvelopes`, `GetQueueDepthAsync`, `DeleteAccountAsync`, updated `EnqueueAuthenticatedInitialAsync`), and update chaos helpers (`DuplicateEnvelope`, `FlipBit`, `ShuffleQueue`) to query `(OwnerIdentityId, DeviceId)` instead of removed `RoutingToken` on `RelayQueuedEnvelopeEntity`.
+     - `SimulatorNotifyingRelayPreKeyRepositoryDecorator.cs`: migrate from `(BlindedRoutingToken, DeviceId)` to `RelayDeviceAccountId` (`PublicIdentityId`, `DeviceId`), implementing `GetAsync`, `GetAllForAccountAsync`, `HasActivePreKeyAsync`, `DeleteAsync`, and `ConsumePreKeyBundleAsync`.
+     - `SimulatorNotifyingPendingMailboxRegistrationRepositoryDecorator.cs`: migrate from `BlindedRoutingToken` to `RelayDeviceAccountId`.
+     - `ISimulatorRelayQueryService.cs` & `SimulatorRelayQueryService.cs`: replace `BlindedRoutingToken` parameters and EF queries against removed `RoutingToken` / `OwnerRoutingToken` columns with `PublicIdentityId` + `DeviceId` (`OwnerIdentityId`, `DeviceId`).
+  2. **Relay Host Composition Root (`Features/RelayedChat/ISimulatedRelayHost.cs` & `SimulatedRelayHost.cs`)**:
+     - Expose `IdentityKey RelaySigningPublicKey` on `ISimulatedRelayHost` / `SimulatedRelayHost` (captured from the seeded relay identity key in `SqliteLocalIdentityKeyStore`) for persona relay-linking.
+     - Pass `_virtualClock` (`IDateTimeProvider`) into `new SqliteRelayMailboxCapabilityStore(contextFactory, _virtualClock)` and register `builder.Services.AddSingleton<IDateTimeProvider>(_virtualClock)` (do **not** use `SystemDateTimeProvider`, so `AdvanceVirtualTime` governs relay envelope TTLs and auth timestamps consistently).
+     - Replace manual endpoint `new` calls with `builder.Services.AddPercolatorRelayServer(RelayIdentityId)` (keeping the Simulator's decorating registrations for `IRelayMailboxCapabilityStore`, `IRelayPreKeyRepository`, `IPendingMailboxRegistrationRepository`, `IRelayHostingPolicyProvider`, `ILocalChunkStore`, `ILocalIdentityKeyStore`, `IRelayLedgerRepository`, `ILocalRelayAssociationRepository`, `IAuthenticatedMemberRateLimiter`, `IRelayServerSecretParamsProvider`, `RelayAciIdentityKeyPinStore`, `IDbContextFactory<PercolatorDbContext>`, and `SimulatorGrpcTelemetryServerInterceptor`).
+  3. **Persona Host Composition Root (`Features/Topology/ISimulatedPersonaHost.cs` & `SimulatedPersonaHost.cs`)**:
+     - Remove `BlindedRoutingToken MailboxRoutingToken` from `ISimulatedPersonaHost` and `SimulatedPersonaHost`.
+     - Add `RegistrationId RegistrationId { get; }` initialized via `RegistrationId.GenerateRandom()`, change `MailboxDrainToken` from `DeliveryToken` to `DrainToken` (`DrainToken.GenerateRandom()`), and update `MailboxDeliveryToken` derivation to `DeliveryToken.DeriveFromProfileKey(ProfileKey)` (1-arg).
+     - Keep `services.AddAuthenticatedInfrastructure(_masterKeyHandle, storageOptions)` (which already registers `IAppRouter`, `OutboxWorker`, `IPairwiseDeviceEncryptor`, `MismatchedDeviceHealer`, `TransportDispatcher`, and all SQLite/gRPC adapters — do **not** call `AddPercolatorApplication()` on top of it).
+     - **Delete `DeferredAppRouter`** (registration and nested class), delete the erroneous relay-only `services.AddSingleton<IRelayMailboxCapabilityStore, SqliteRelayMailboxCapabilityStore>()` line, delete removed `IHandshakeService` / `IInboundConnectionWorkflow` registrations, and update `PeerConnectionService` to pass `sp.GetRequiredService<ILocalDeviceContext>()` and `sp.GetRequiredService<IHandshakeInitiator>()`.
+     - Update `PublishProfileAsync`: provision the device mailbox via `IRelayMailboxProvisioner.ProvisionMailboxAsync(...)` with 5-arg `new MailboxTokenTriad(PublicIdentityId, DeviceId.Primary, MailboxDeliveryToken, MailboxDrainToken, RegistrationId)` **before** uploading the avatar blob; then fetch a presigned `UploadFormToken` via `IUploadFormClient.RequestUploadFormAsync(...)` and pass it to `IRelayBlobClient.UploadBlobAsync(...)` with a valid non-default `ChannelId` (never `default(ChannelId)`).
+     - Update `CreatePreKeyBundle` to pass `RegistrationId` as the 2nd argument, and update relay linking (`AssignHomeRelayAsync`) to pass `relay.RelaySigningPublicKey`.
+- **Acceptance Criteria**:
+  - [ ] `git grep -n "BlindedRoutingToken\|DeferredAppRouter\|RelayMailboxQueue" -- source/Percolator.Simulator/Features/RelayedChat/ source/Percolator.Simulator/Features/Topology/` → **0 matches**.
+
+---
+
+### Ticket `PROTO-SIM-01B` — Simulator Facades, Exchange Inspector UI & Scenario Runner Updates
+
+- **Dependencies**: `PROTO-SIM-01A`.
 - **Allowed Projects to Modify**: `Percolator.Simulator`, `Percolator.Simulator.Tests` **ONLY**. Do **not** edit lower layers or `Desktop*` without stopping to ask.
 - **Must Compile & Pass Testing**: `Percolator.Simulator`, `Percolator.Simulator.Tests`, and all lower layers **ONLY**. Do **not** build `Percolator.sln` or `Desktop*` yet.
 - **Concrete Changes**:
-  1. **Hosts & DI (`Features/RelayedChat/` & `Features/Topology/`)**:
-     - `Features/RelayedChat/SimulatedRelayHost.cs`: delegate relay service & gRPC endpoint registration to `services.AddPercolatorRelayServer(...)`; expose the relay's pinned `RelaySigningPublicKey` for persona linking.
-     - `Features/Topology/SimulatedPersonaHost.cs`: **delete `DeferredAppRouter`** and delegate Application service registration to `services.AddPercolatorApplication()`, wiring all Infrastructure SQLite & gRPC client adapters (including `SqlitePeerDeviceRegistrationStore`, `GrpcRelayTransferCredentialClient`, `IUploadFormClient`, `IDecryptionErrorReceiptSender`, `IRelayAnonymousPreKeyClient`, `IRelayDeliveryCertificateClient`, `IUnauthenticatedRelayClient`, `IRelayAccountManagementClient`).
-  2. **Facades & Exchange Inspector (`Features/Nodes/` & `Features/ExchangeInspector/`)**:
-     - Update `Features/Nodes/PersonaNodeFacade.cs`, `Features/Nodes/ExchangeNodeFacade.cs`, and Exchange Inspector read models to compile and display Account-ACI `(PublicIdentityId, DeviceId)`, `SenderCertificate`, `UploadFormToken`, `RelayTransferCredential`, and Sealed MRM with `GroupSendEndorsement` (removing all `BlindedRoutingToken` / `ExpireAfterSeconds` / `SubscribeGroupStream` references).
-  3. **Scenarios (`Features/Scenarios/` & `Scenarios/`)**:
-     - Update `Features/Scenarios/ScenarioRunnerService.cs` (`SendDisappearingMessageStep`) and `Scenarios/04-rich-chat-and-virtual-clock.json` to call channel-level `IChatService.SetDisappearingTimerAsync(...)` before sending messages (no per-message `ExpireAfterSeconds`).
+  1. **Exchange Facade & Inspector (`Features/Nodes/IExchangeNodeFacade.cs`, `ExchangeNodeFacade.cs`, `Features/ExchangeInspector/ExchangeModerationTabViewModel.cs`)**:
+     - Expose `IdentityKey RelaySigningPublicKey` on `IExchangeNodeFacade` / `ExchangeNodeFacade`.
+     - Replace all `BlindedRoutingToken` parameters/parsing with `RelayDeviceAccountId` (`PublicIdentityId` + `DeviceId`) across `ApproveRegistrationAsync`, `RejectRegistrationAsync`, `BlockRegistrationAsync`, `PurgeExpiredEnvelopesAsync`, `FlipMailboxEnvelopeBitAsync`, `DuplicateMailboxEnvelopeAsync`, `ShuffleMailboxQueueAsync`, and `ExchangeModerationTabViewModel`.
+  2. **Persona Facade (`Features/Nodes/PersonaNodeFacade.cs`)**:
+     - Remove `ExpireAfterSeconds` from `SendMessageCommand` in `SendDirectMessageAsync` and add `SetDisappearingTimerAsync(ChannelId channelId, uint? timerSeconds, CancellationToken ct = default)` delegating to `IChatService.SetDisappearingTimerAsync(...)`.
+     - Update mailbox registration / relay-linking calls to pass `PublicIdentityId`, `DeviceId.Primary`, `RegistrationId`, `DrainToken`, and `relay.RelaySigningPublicKey` (zero `MailboxRoutingToken` references).
+  3. **Scenarios (`Features/Scenarios/ScenarioRunnerService.cs` & `Scenarios/04-rich-chat-and-virtual-clock.json`)**:
+     - Update `SendDisappearingMessageStep` in `ScenarioRunnerService.cs`: call `disSender.SetDisappearingTimerAsync(disChannelId, (uint)s.ExpireAfterSeconds, ct)` before sending `s.Text`, and **immediately disable the timer (`SetDisappearingTimerAsync(disChannelId, null, ct)`) after sending** so subsequent messages on the same channel in `04-rich-chat-and-virtual-clock.json` (specifically `"I will delete this message"` asserted by `AssertMessageTombstoned` after `AdvanceVirtualTime(120)`) do not inherit the 60s expiry and get purged.
+     - Update any `ISimulatorRelayQueryService` call sites (e.g. Scenario 03 pre-key depletion checks) to pass `(persona.PublicIdentityId, DeviceId.Primary)` instead of `MailboxRoutingToken`.
   4. **Zero-Peeking Invariant**: Preserve all zero-peeking rules (zero `WorldState`, `_worldState`, `CreateScope(` in `Scenarios/`/`*Inspector/`, `// Passed`, `DeterministicForDirect`, or `DeferredAppRouter`).
 - **Acceptance Criteria**:
-  - [ ] `dotnet test source/Percolator.Simulator.Tests/Percolator.Simulator.Tests.csproj --no-restore` exits `0` with `0` failures.
+  - [ ] `dotnet build source/Percolator.Simulator/Percolator.Simulator.csproj --no-restore` exits `0` with `0` errors across all target frameworks.
+  - [ ] `dotnet test source/Percolator.Simulator.Tests/Percolator.Simulator.Tests.csproj --no-restore --verbosity minimal` exits `0` with `0` failures and `0` skipped tests.
 
 ---
 
 ### Ticket `PROTO-SIM-02A` — Simulator Real-Network & Zero-Peeking Gate
 
-- **Dependencies**: `PROTO-SIM-01`.
+- **Dependencies**: `PROTO-SIM-01A`, `PROTO-SIM-01B`.
 - **Allowed Projects to Modify**: `Percolator.Simulator*` **ONLY** (bug fixes only — if all checks below pass, make **zero code edits**).
 - **Must Compile & Pass Testing**: `Percolator.Simulator*` + all lower layers + all 6 headless scenarios **ONLY**. Do **not** build `Percolator.sln` or `Desktop*` yet.
 - **Self-Audit Checklist (Run Exact Commands in Order)**:
-  1. Run all 6 headless scenarios on Windows (`--framework net10.0-windows10.0.19041.0`) — confirm 100% pass:
+  1. Run all 6 headless scenarios sequentially on Windows (`--framework net10.0-windows10.0.19041.0`) — confirm 100% pass:
      ```powershell
      dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj --framework net10.0-windows10.0.19041.0 -- --replay source/Percolator.Simulator/Scenarios/02-relayed-stealth-and-chat.json
      dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj --framework net10.0-windows10.0.19041.0 -- --replay source/Percolator.Simulator/Scenarios/03-prekey-depletion.json
@@ -960,7 +990,7 @@ flowchart TD
      - `git grep -n "CreateScope(" -- source/Percolator.Simulator/Features/Scenarios/ source/Percolator.Simulator/Features/ExchangeInspector/` → **0 matches**.
   3. Physical file hygiene (excluding `bin`/`obj`):
      - `Get-ChildItem -Path source -Recurse -File | Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' -and ($_.Length -eq 0 -or $_.Name -match '\.(new|bak|tmp)$') }` → **0 files**.
-- **Pass Rule**: If checks 1–3 all pass, record the verification results in `PROTO-SIM-02A` and stop (zero code edits).
+- **Pass Rule**: If checks 1–3 all pass, report the verification results in the final summary and stop (zero code edits, no plan edits required).
 
 ---
 
