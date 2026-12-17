@@ -1,4 +1,5 @@
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Application.Ports;
@@ -35,5 +36,20 @@ public interface IPeerDeviceRegistrationStore
     Task RemoveAsync(
         PublicIdentityId peerId,
         DeviceId deviceId,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Persists or updates the peer account's verified long-term identity key (independent of
+    /// 1:1 <c>PeerContact</c> so non-contact group co-members can be sealed and healed without
+    /// burning pre-keys).
+    /// </summary>
+    Task UpsertIdentityKeyAsync(
+        PublicIdentityId peerId,
+        IdentityKey identityKey,
+        CancellationToken ct = default);
+
+    /// <summary>Returns the persisted long-term identity key for a peer account, or null if unknown.</summary>
+    Task<IdentityKey?> GetIdentityKeyAsync(
+        PublicIdentityId peerId,
         CancellationToken ct = default);
 }

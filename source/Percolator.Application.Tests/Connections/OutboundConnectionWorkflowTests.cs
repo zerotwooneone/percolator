@@ -252,9 +252,10 @@ public sealed class OutboundConnectionWorkflowTests
         var contact = await _contactRepo.GetByPeerIdAsync(_ownerId, _peerId);
         contact.Should().NotBeNull();
 
+        // Initial handshake does not fabricate a random 1:1 UAK route; the peer's real UAK
+        // arrives post-approval via ProfileCapability.
         var route = await _routingRepo.GetByPeerIdAsync(_peerId);
-        route.Should().NotBeNull();
-        route!.RelayEndpoint.Should().Be(_relayEndpoint);
+        route.Should().BeNull();
     }
 
     private sealed class FakePreKeyBundleProvider : IPreKeyBundleProvider
@@ -308,6 +309,7 @@ public sealed class OutboundConnectionWorkflowTests
             PreKeyBundle remoteBundle,
             AppId? initialAppId = null,
             ReadOnlyMemory<byte>? initialPayload = null,
+            ChannelId? groupChannelId = null,
             CancellationToken ct = default)
         {
             if (ErrorToReturn.HasValue)

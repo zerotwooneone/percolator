@@ -1,3 +1,4 @@
+using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
@@ -23,5 +24,6 @@ public interface IHandshakeInitiator
         PreKeyBundle remoteBundle,
         AppId? initialAppId = null,
         ReadOnlyMemory<byte>? initialPayload = null,
+        ChannelId? groupChannelId = null,
         CancellationToken ct = default);
 }

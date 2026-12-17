@@ -9,6 +9,12 @@ public sealed class PeerDeviceRegistrationEntity
     public uint RegistrationId { get; set; }
 }
 
+public sealed class PeerIdentityKeyEntity
+{
+    public Guid PeerIdentityId { get; set; }
+    public byte[] IdentityKey { get; set; } = Array.Empty<byte>(); // 32 bytes
+}
+
 public sealed class RelayPreKeyEntity
 {
     public byte[] RoutingToken { get; set; } = Array.Empty<byte>();   // 16-byte owner identity ID — PK component

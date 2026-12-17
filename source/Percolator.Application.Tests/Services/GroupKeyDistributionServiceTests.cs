@@ -66,7 +66,9 @@ public sealed class GroupKeyDistributionServiceTests
             new PrimaryLocalDeviceContext(),
             _contactRepo,
             _deviceRegistrationStore,
-            _cryptoEngine);
+            _cryptoEngine,
+            new FakeRelayAnonymousPreKeyClient(),
+            new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), _channelRepo, _timeProvider));
 
         _channelId = ChannelId.New();
         _senderId = PublicIdentityId.New();

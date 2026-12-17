@@ -135,6 +135,10 @@ public static class PairwiseSessionEstablishment
                 bundle.DeviceId,
                 bundle.RegistrationId,
                 ct).ConfigureAwait(false);
+            await deviceRegistrationStore.UpsertIdentityKeyAsync(
+                remotePeerId,
+                bundle.IdentityKey,
+                ct).ConfigureAwait(false);
             return DomainResult<DeviceId>.Success(bundle.DeviceId);
         }
 

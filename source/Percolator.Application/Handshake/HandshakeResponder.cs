@@ -40,6 +40,8 @@ public sealed class HandshakeResponder : IHandshakeResponder
     private readonly IEventPublisher _eventPublisher;
     private readonly IChannelRepository _channelRepo;
     private readonly ILocalDeviceContext _localDeviceContext;
+    private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
+    private readonly IGroupKeyDistributionService _groupKeyDistributionService;
 
     public HandshakeResponder(
         ILocalIdentityKeyStore identityKeyStore,
@@ -54,7 +56,9 @@ public sealed class HandshakeResponder : IHandshakeResponder
         IAppRouter appRouter,
         IEventPublisher eventPublisher,
         IChannelRepository channelRepo,
-        ILocalDeviceContext localDeviceContext)
+        ILocalDeviceContext localDeviceContext,
+        IPeerDeviceRegistrationStore deviceRegistrationStore,
+        IGroupKeyDistributionService groupKeyDistributionService)
     {
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _preKeyStore = preKeyStore ?? throw new ArgumentNullException(nameof(preKeyStore));
@@ -69,6 +73,8 @@ public sealed class HandshakeResponder : IHandshakeResponder
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
+        _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
+        _groupKeyDistributionService = groupKeyDistributionService ?? throw new ArgumentNullException(nameof(groupKeyDistributionService));
     }
 
     public async ValueTask<DomainResult> ReceiveInvitationAsync(
@@ -93,6 +99,19 @@ public sealed class HandshakeResponder : IHandshakeResponder
 
         if (contact == null || contact.State == ContactState.PendingApproval)
         {
+            if (await IsActiveGroupCoMemberAsync(envelope, ct).ConfigureAwait(false))
+            {
+                var pinnedKey = await _deviceRegistrationStore.GetIdentityKeyAsync(envelope.SenderIdentityId, ct).ConfigureAwait(false);
+                if (pinnedKey != null && !envelope.SenderIdentityKey.Equals(pinnedKey))
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "IDENTITY_KEY_MISMATCH",
+                        "Group co-member handshake identity key does not match pinned identity key."));
+                }
+
+                return await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: true, ct).ConfigureAwait(false);
+            }
+
             await _pendingHandshakeRepo.SavePendingHandshakeAsync(
                 envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope, ct);
 
@@ -112,7 +131,23 @@ public sealed class HandshakeResponder : IHandshakeResponder
         }
 
         // Active contact (Tofu or Verified) -> derive session
-        return await ProcessActiveInvitationAsync(envelope, ct);
+        return await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: false, ct);
+    }
+
+    private async Task<bool> IsActiveGroupCoMemberAsync(InboundHandshakeEnvelope envelope, CancellationToken ct)
+    {
+        if (envelope.GroupChannelId.HasValue && envelope.GroupChannelId.Value.IsValid)
+        {
+            var group = await _channelRepo.GetGroupByIdAsync(envelope.GroupChannelId.Value, ct).ConfigureAwait(false);
+            return group != null &&
+                group.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId) &&
+                group.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId);
+        }
+
+        var groups = await _channelRepo.GetAllGroupsForOwnerAsync(envelope.RecipientIdentityId, ct).ConfigureAwait(false);
+        return groups.Any(g =>
+            g.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId) &&
+            g.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId));
     }
 
     public async ValueTask<DomainResult> CompletePendingHandshakeAsync(
@@ -127,7 +162,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
                 "PENDING_HANDSHAKE_NOT_FOUND", $"No pending handshake envelope found for sender '{senderId}'."));
         }
 
-        var result = await ProcessActiveInvitationAsync(envelope, ct);
+        var result = await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: false, ct);
         if (result.IsSuccess)
         {
             await _pendingHandshakeRepo.DeletePendingHandshakeAsync(recipientId, senderId, ct);
@@ -138,6 +173,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
 
     private async ValueTask<DomainResult> ProcessActiveInvitationAsync(
         InboundHandshakeEnvelope envelope,
+        bool isGroupCoMemberOnly,
         CancellationToken ct)
     {
         var localDeviceId = envelope.RecipientDeviceId ?? _localDeviceContext.LocalDeviceId;
@@ -237,11 +273,13 @@ public sealed class HandshakeResponder : IHandshakeResponder
         // channel here does not reintroduce the ingress fabrication removed by SIM-008.
         // RelayEndpoint provenance comes from the node's own trusted drain target, never
         // from a peer-supplied field.
-        var channelId = envelope.RelayEndpoint != null
-            ? ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope.RelayEndpoint)
-            : ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId);
+        var channelId = envelope.GroupChannelId.HasValue && envelope.GroupChannelId.Value.IsValid
+            ? envelope.GroupChannelId.Value
+            : envelope.RelayEndpoint != null
+                ? ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope.RelayEndpoint)
+                : ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId);
 
-        if (envelope.RelayEndpoint != null)
+        if (!isGroupCoMemberOnly && !envelope.GroupChannelId.HasValue && envelope.RelayEndpoint != null)
         {
             var channel = await _channelRepo.GetDirectByIdAsync(channelId, ct);
             var isNew = channel == null;
@@ -339,22 +377,45 @@ public sealed class HandshakeResponder : IHandshakeResponder
                     {
                         var appId = new AppId(unpadded[0]);
                         var appPayload = unpadded.AsMemory(1);
-                        var handlerResult = _appRouter.Resolve(appId);
-                        if (handlerResult.IsSuccess)
-                        {
-                            var appContext = new InboundPayloadContext(
-                                channelId,
-                                envelope.RecipientIdentityId,
-                                envelope.SenderIdentityId,
-                                envelope.SenderDeviceId,
-                                appId,
-                                appPayload,
-                                envelope.ReceivedAtUtc);
+                        var appContext = new InboundPayloadContext(
+                            channelId,
+                            envelope.RecipientIdentityId,
+                            envelope.SenderIdentityId,
+                            envelope.SenderDeviceId,
+                            appId,
+                            appPayload,
+                            envelope.ReceivedAtUtc);
 
-                            var handleResult = await handlerResult.Value!.HandleInboundAsync(appContext, ct);
-                            if (handleResult.IsFailure)
+                        IAppIngressFilter? appFilter = _appRouter.ResolveFilter(appId);
+                        if (appFilter != null)
+                        {
+                            var decision = await appFilter.EvaluateAsync(appContext, ct).ConfigureAwait(false);
+                            if (decision == IngressDecision.DiscardSilently)
                             {
-                                return handleResult;
+                                await _sessionRepo.SaveSessionAsync(session, ct);
+                                await _deviceRegistrationStore.UpsertIdentityKeyAsync(envelope.SenderIdentityId, envelope.SenderIdentityKey, ct).ConfigureAwait(false);
+                                return DomainResult.Success();
+                            }
+                        }
+
+                        if (appId == AppId.SystemControl)
+                        {
+                            var distResult = await _groupKeyDistributionService.ProcessInboundDistributionAsync(appContext, ct).ConfigureAwait(false);
+                            if (distResult.IsFailure)
+                            {
+                                return distResult;
+                            }
+                        }
+                        else
+                        {
+                            var handlerResult = _appRouter.Resolve(appId);
+                            if (handlerResult.IsSuccess)
+                            {
+                                var handleResult = await handlerResult.Value!.HandleInboundAsync(appContext, ct);
+                                if (handleResult.IsFailure)
+                                {
+                                    return handleResult;
+                                }
                             }
                         }
                     }
@@ -368,6 +429,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
         }
 
         await _sessionRepo.SaveSessionAsync(session, ct);
+        await _deviceRegistrationStore.UpsertIdentityKeyAsync(envelope.SenderIdentityId, envelope.SenderIdentityKey, ct).ConfigureAwait(false);
         return DomainResult.Success();
     }
 }

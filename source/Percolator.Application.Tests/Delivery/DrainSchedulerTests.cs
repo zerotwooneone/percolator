@@ -572,7 +572,8 @@ public sealed class DrainSchedulerTests
                 ownerIdentityId,
                 deviceId,
                 DeliveryToken.FromBytesOwned(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)),
-                DrainToken.GenerateRandom());
+                DrainToken.GenerateRandom(),
+                new RegistrationId(1u));
             return Task.FromResult(DomainResult<MailboxTokenTriad>.Success(tokens));
         }
 

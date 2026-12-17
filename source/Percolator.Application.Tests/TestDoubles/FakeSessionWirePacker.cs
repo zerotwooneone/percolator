@@ -124,7 +124,8 @@ public sealed class FakeSessionWirePacker : ISessionWirePacker
         PublicIdentityId senderId,
         DeviceId senderDeviceId,
         ReadOnlyMemory<byte> wireBytes,
-        DateTimeOffset receivedAtUtc)
+        DateTimeOffset receivedAtUtc,
+        ChannelId? groupChannelId = null)
     {
         if (wireBytes.Length < 69)
         {
@@ -178,6 +179,7 @@ public sealed class FakeSessionWirePacker : ISessionWirePacker
             pqPreKeyId,
             pqCiphertext,
             encryptedPayload,
-            receivedAtUtc));
+            receivedAtUtc,
+            GroupChannelId: groupChannelId));
     }
 }

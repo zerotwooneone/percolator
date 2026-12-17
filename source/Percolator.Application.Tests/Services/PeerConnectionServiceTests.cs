@@ -84,6 +84,7 @@ public sealed class PeerConnectionServiceTests
             PreKeyBundle remoteBundle,
             AppId? initialAppId = null,
             ReadOnlyMemory<byte>? initialPayload = null,
+            Percolator.Domain.Channels.ValueObjects.ChannelId? groupChannelId = null,
             CancellationToken ct = default)
         {
             LastOwnerId = ownerId;

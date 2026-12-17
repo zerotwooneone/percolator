@@ -1,3 +1,4 @@
+using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.Model;
@@ -28,6 +29,8 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
     private readonly IPeerContactRepository _peerContactRepo;
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
     private readonly ICryptoEngine _cryptoEngine;
+    private readonly IRelayAnonymousPreKeyClient _anonymousPreKeyClient;
+    private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
 
     public GroupKeyDistributionService(
         ISignalGroupCipher signalGroupCipher,
@@ -41,7 +44,9 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         ILocalDeviceContext localDeviceContext,
         IPeerContactRepository peerContactRepo,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
-        ICryptoEngine cryptoEngine)
+        ICryptoEngine cryptoEngine,
+        IRelayAnonymousPreKeyClient anonymousPreKeyClient,
+        GroupSendEndorsementCoordinator endorsementCoordinator)
     {
         _signalGroupCipher = signalGroupCipher ?? throw new ArgumentNullException(nameof(signalGroupCipher));
         _distributionRepo = distributionRepo ?? throw new ArgumentNullException(nameof(distributionRepo));
@@ -56,6 +61,8 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
         ArgumentNullException.ThrowIfNull(cryptoEngine);
         _cryptoEngine = cryptoEngine;
+        _anonymousPreKeyClient = anonymousPreKeyClient ?? throw new ArgumentNullException(nameof(anonymousPreKeyClient));
+        _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
     }
 
     public async ValueTask<DomainResult> EnsureSenderKeyDistributedAsync(
@@ -101,17 +108,13 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
             var bootstrappedDevices = new HashSet<DeviceId>();
             if (devices.Count == 0)
             {
-                var bootstrap = await PairwiseSessionEstablishment.EnsureSessionForUnknownDeviceAsync(
+                var bootstrap = await EnsureGroupCoMemberSessionAsync(
+                    group.Id,
                     senderId,
                     localDeviceId,
                     member.Id,
+                    remoteDeviceId: null,
                     group.RelayEndpoint,
-                    _ratchetSessionRepo,
-                    _preKeyBundleProvider,
-                    _handshakeInitiator,
-                    _deviceRegistrationStore,
-                    _peerContactRepo,
-                    _cryptoEngine,
                     ct).ConfigureAwait(false);
                 if (bootstrap.IsFailure)
                 {
@@ -144,11 +147,17 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
             // no contact-approval ceremony is required for group co-members.
             if (!sessionReady)
             {
-                var sessionEnsure = await PairwiseSessionEstablishment.EnsureSessionAsync(
-                    senderId, localDeviceId, recipient, recipientDevice, group.RelayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, ct);
+                var sessionEnsure = await EnsureGroupCoMemberSessionAsync(
+                    group.Id,
+                    senderId,
+                    localDeviceId,
+                    recipient,
+                    recipientDevice,
+                    group.RelayEndpoint,
+                    ct).ConfigureAwait(false);
                 if (sessionEnsure.IsFailure)
                 {
-                    return sessionEnsure;
+                    return DomainResult.Failure(sessionEnsure.Error!);
                 }
             }
 
@@ -227,19 +236,17 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         }
 
         var distribution = createResult.Value!;
-        var sessionEnsure = await PairwiseSessionEstablishment.EnsureSessionAsync(
+        var sessionEnsure = await EnsureGroupCoMemberSessionAsync(
+            channelId,
             senderId,
             localDeviceId,
             requestingPeerId,
             requestingDeviceId,
             group.RelayEndpoint,
-            _ratchetSessionRepo,
-            _preKeyBundleProvider,
-            _handshakeInitiator,
             ct).ConfigureAwait(false);
         if (sessionEnsure.IsFailure)
         {
-            return sessionEnsure;
+            return DomainResult.Failure(sessionEnsure.Error!);
         }
 
         var outboundContext = new OutboundPayloadContext(
@@ -315,5 +322,93 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
             context.SenderDeviceId,
             distributionMessage,
             ct).ConfigureAwait(false);
+    }
+
+    private async Task<DomainResult<DeviceId>> EnsureGroupCoMemberSessionAsync(
+        ChannelId groupChannelId,
+        PublicIdentityId ownerId,
+        DeviceId ownerDeviceId,
+        PublicIdentityId remotePeerId,
+        DeviceId? remoteDeviceId,
+        Domain.Delivery.ValueObjects.RelayEndpoint relayEndpoint,
+        CancellationToken ct)
+    {
+        if (remoteDeviceId.HasValue)
+        {
+            var existingSession = await _ratchetSessionRepo.GetSessionAsync(
+                ownerId, ownerDeviceId, remotePeerId, remoteDeviceId.Value, ct).ConfigureAwait(false);
+            if (existingSession != null)
+            {
+                return DomainResult<DeviceId>.Success(remoteDeviceId.Value);
+            }
+        }
+
+        // Prefer anonymous pre-key fetch authorized by single-member GroupSendFullToken
+        // so non-contact group co-members never leak their social graph to the relay.
+        var gse = await _endorsementCoordinator.BuildSingleMemberTokenAsync(
+            groupChannelId, ownerId, remotePeerId, ct).ConfigureAwait(false);
+        if (gse.IsSuccess && gse.Value != null)
+        {
+            var anonFetch = await _anonymousPreKeyClient.FetchPreKeyBundleAnonymousAsync(
+                relayEndpoint,
+                remotePeerId,
+                remoteDeviceId,
+                null,
+                gse.Value,
+                ct).ConfigureAwait(false);
+            if (anonFetch.IsSuccess && anonFetch.Value != null)
+            {
+                var bundle = anonFetch.Value;
+                if (!bundle.DeviceId.IsValid || (remoteDeviceId.HasValue && bundle.DeviceId != remoteDeviceId.Value))
+                {
+                    return DomainResult<DeviceId>.Failure(new DomainError(
+                        "PREKEY_DEVICE_MISMATCH", "Relay returned a pre-key bundle for an unexpected device."));
+                }
+
+                var contact = await _peerContactRepo.GetByPeerIdAsync(ownerId, remotePeerId, ct).ConfigureAwait(false);
+                var pinnedKey = contact?.PrimaryPublicKey
+                    ?? await _deviceRegistrationStore.GetIdentityKeyAsync(remotePeerId, ct).ConfigureAwait(false);
+                if (pinnedKey != null && !bundle.IdentityKey.Equals(pinnedKey))
+                {
+                    return DomainResult<DeviceId>.Failure(new DomainError(
+                        "IDENTITY_KEY_MISMATCH", "Remote pre-key bundle identity key does not match pinned identity key."));
+                }
+
+                if (!_cryptoEngine.VerifyEd25519Signature(bundle.IdentityKey, bundle.SignedPreKey.Span, bundle.SignedPreKeySignature.Span) ||
+                    !_cryptoEngine.VerifyEd25519Signature(bundle.IdentityKey, bundle.PqPreKeyPublic.Span, bundle.PqPreKeySignature.Span))
+                {
+                    return DomainResult<DeviceId>.Failure(new DomainError(
+                        "INVALID_PREKEY_SIGNATURE", "Remote pre-key bundle failed SPK or PQSPK signature verification."));
+                }
+
+                var existingForDevice = await _ratchetSessionRepo.GetSessionAsync(
+                    ownerId, ownerDeviceId, remotePeerId, bundle.DeviceId, ct).ConfigureAwait(false);
+                if (existingForDevice != null)
+                {
+                    await _deviceRegistrationStore.UpsertAsync(remotePeerId, bundle.DeviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
+                    await _deviceRegistrationStore.UpsertIdentityKeyAsync(remotePeerId, bundle.IdentityKey, ct).ConfigureAwait(false);
+                    return DomainResult<DeviceId>.Success(bundle.DeviceId);
+                }
+
+                var hs = await _handshakeInitiator.InitiateHandshakeAsync(
+                    ownerId, ownerDeviceId, remotePeerId, relayEndpoint, bundle, groupChannelId: groupChannelId, ct: ct).ConfigureAwait(false);
+                return hs.IsFailure
+                    ? DomainResult<DeviceId>.Failure(hs.Error!)
+                    : DomainResult<DeviceId>.Success(bundle.DeviceId);
+            }
+        }
+
+        // Fallback when endorsements are not yet cached locally.
+        if (remoteDeviceId.HasValue)
+        {
+            var ensured = await PairwiseSessionEstablishment.EnsureSessionAsync(
+                ownerId, ownerDeviceId, remotePeerId, remoteDeviceId.Value, relayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, ct).ConfigureAwait(false);
+            return ensured.IsFailure
+                ? DomainResult<DeviceId>.Failure(ensured.Error!)
+                : DomainResult<DeviceId>.Success(remoteDeviceId.Value);
+        }
+
+        return await PairwiseSessionEstablishment.EnsureSessionForUnknownDeviceAsync(
+            ownerId, ownerDeviceId, remotePeerId, relayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, _deviceRegistrationStore, _peerContactRepo, _cryptoEngine, ct).ConfigureAwait(false);
     }
 }

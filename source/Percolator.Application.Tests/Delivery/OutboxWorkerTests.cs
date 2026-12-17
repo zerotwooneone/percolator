@@ -1,4 +1,5 @@
 using Percolator.Application.Delivery;
+using Percolator.Application.Services;
 using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -32,6 +33,7 @@ public sealed class OutboxWorkerTests
             new InMemoryPeerContactRepository(),
             new InMemoryPeerMailboxRoutingRepository(),
             new FakeRelayAnonymousPreKeyClient(),
+            new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), new InMemoryChannelRepository(), _timeProvider),
             new FakeHandshakeService(),
             new ApplicationTestCryptoEngine(),
             new FakeLocalDeviceContext(DeviceId.Primary),

@@ -23,6 +23,7 @@ public sealed class FakeHandshakeService : IHandshakeInitiator, IHandshakeRespon
         PreKeyBundle remoteBundle,
         AppId? initialAppId = null,
         ReadOnlyMemory<byte>? initialPayload = null,
+        Percolator.Domain.Channels.ValueObjects.ChannelId? groupChannelId = null,
         CancellationToken ct = default)
     {
         InitiateCount++;

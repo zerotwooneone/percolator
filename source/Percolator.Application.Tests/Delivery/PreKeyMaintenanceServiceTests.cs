@@ -280,7 +280,8 @@ public sealed class PreKeyMaintenanceServiceTests
                 ownerIdentityId,
                 deviceId,
                 DeliveryToken.FromBytesOwned(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)),
-                DrainToken.GenerateRandom())));
+                DrainToken.GenerateRandom(),
+                new RegistrationId(1u))));
         }
 
         public Task<IReadOnlyList<RelayDirectoryEntry>> ListAsync(CancellationToken ct = default) =>

@@ -15,5 +15,5 @@ public interface ISessionWirePacker
 
     DomainResult<InboundDirectEnvelope> UnpackDirectRatchetMessage(ChannelId channelId, PublicIdentityId recipientId, PublicIdentityId senderId, DeviceId senderDeviceId, ReadOnlyMemory<byte> wireBytes, DateTimeOffset receivedAtUtc);
     DomainResult<InboundGroupEnvelope> UnpackGroupMessage(ChannelId channelId, PublicIdentityId recipientId, PublicIdentityId authorId, DeviceId authorDeviceId, ReadOnlyMemory<byte> wireBytes, DateTimeOffset receivedAtUtc);
-    DomainResult<InboundHandshakeEnvelope> UnpackHandshakeMessage(PublicIdentityId recipientId, PublicIdentityId senderId, DeviceId senderDeviceId, ReadOnlyMemory<byte> wireBytes, DateTimeOffset receivedAtUtc);
+    DomainResult<InboundHandshakeEnvelope> UnpackHandshakeMessage(PublicIdentityId recipientId, PublicIdentityId senderId, DeviceId senderDeviceId, ReadOnlyMemory<byte> wireBytes, DateTimeOffset receivedAtUtc, ChannelId? groupChannelId = null);
 }

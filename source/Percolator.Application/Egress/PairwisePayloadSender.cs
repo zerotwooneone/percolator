@@ -180,17 +180,28 @@ public sealed class PairwisePayloadSender : IPairwisePayloadSender
             _timeProvider.UtcNow,
             ct).ConfigureAwait(false);
 
-        if (cap == null)
+        Delivery.DeliveryRoute route;
+        if (cap != null)
         {
-            return DomainResult.Failure(new DomainError(
-                "NO_RELAY_ROUTE_AVAILABLE", $"No active relay route available for peer {targetId} on {relayEndpoint.Value}."));
+            route = new Delivery.DeliveryRoute(
+                DeliveryRouteType.RelayedOneToOne,
+                targetId,
+                cap.RelayEndpoint,
+                cap.DeliveryToken);
         }
+        else
+        {
+            var groupChannel = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
+            if (groupChannel == null ||
+                !groupChannel.ActiveMembers.Any(m => m.Id == context.SenderIdentityId) ||
+                !groupChannel.ActiveMembers.Any(m => m.Id == targetId))
+            {
+                return DomainResult.Failure(new DomainError(
+                    "NO_RELAY_ROUTE_AVAILABLE", $"No active relay route available for peer {targetId} on {relayEndpoint.Value}."));
+            }
 
-        var route = new Delivery.DeliveryRoute(
-            DeliveryRouteType.RelayedOneToOne,
-            targetId,
-            cap.RelayEndpoint,
-            cap.DeliveryToken);
+            route = Delivery.DeliveryRoute.RelayedOneToOne(targetId, relayEndpoint, targetDeliveryToken: null);
+        }
 
         // Phase 4: Atomic Outbox Persistence Guarantee — one job per recipient device.
         foreach (var (device, wireBytes) in perDeviceWireBytes)

@@ -358,6 +358,8 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
     private readonly IPeerContactRepository _contactRepository;
     private readonly ILocalIdentityKeyStore _identityKeyStore;
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
+    private readonly Percolator.Application.Services.GroupSendEndorsementCoordinator _endorsementCoordinator;
+    private readonly Percolator.Domain.Channels.Ports.IChannelRepository _channelRepository;
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IDateTimeProvider _timeProvider;
 
@@ -370,6 +372,8 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
         IPeerContactRepository contactRepository,
         ILocalIdentityKeyStore identityKeyStore,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
+        Percolator.Application.Services.GroupSendEndorsementCoordinator endorsementCoordinator,
+        Percolator.Domain.Channels.Ports.IChannelRepository channelRepository,
         ILocalDeviceContext localDeviceContext,
         IDateTimeProvider timeProvider)
     {
@@ -381,6 +385,8 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
         _contactRepository = contactRepository ?? throw new ArgumentNullException(nameof(contactRepository));
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
+        _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
+        _channelRepository = channelRepository ?? throw new ArgumentNullException(nameof(channelRepository));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
@@ -425,7 +431,8 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
             }
 
             var contact = await _contactRepository.GetByPeerIdAsync(ownerId, recipientId, ct).ConfigureAwait(false);
-            var recipientKey = contact?.PrimaryPublicKey;
+            var recipientKey = contact?.PrimaryPublicKey
+                ?? await _deviceRegistrationStore.GetIdentityKeyAsync(recipientId, ct).ConfigureAwait(false);
             if (recipientKey == null)
             {
                 return DomainResult.Failure(new DomainError("MISSING_RECIPIENT_IDENTITY_KEY", "Recipient identity key unavailable for receipt."));
@@ -438,7 +445,23 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
             }
 
             var route = await _routingRepository.GetRouteForExchangeAsync(recipientId, endpoint, _timeProvider.UtcNow, ct).ConfigureAwait(false);
+            GroupSendFullTokenBytes? singleMemberGroupToken = null;
             if (route?.DeliveryToken == null)
+            {
+                var group = await _channelRepository.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+                if (group != null &&
+                    group.ActiveMembers.Any(m => m.Id == ownerId) &&
+                    group.ActiveMembers.Any(m => m.Id == recipientId))
+                {
+                    var gse = await _endorsementCoordinator.BuildSingleMemberTokenAsync(channelId, ownerId, recipientId, ct).ConfigureAwait(false);
+                    if (gse.IsSuccess)
+                    {
+                        singleMemberGroupToken = gse.Value;
+                    }
+                }
+            }
+
+            if (route?.DeliveryToken == null && singleMemberGroupToken == null)
             {
                 return DomainResult.Failure(new DomainError("MISSING_DELIVERY_TOKEN", "Recipient delivery token unavailable for receipt."));
             }
@@ -467,11 +490,18 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
             var enqueueReq = new EnqueueMailboxRequestProto
             {
                 TargetIdentityId = ByteString.CopyFrom(recipientId.ToByteArray()),
-                DeliveryToken = ByteString.CopyFrom(route.DeliveryToken.Span),
                 Ephemeral = false,
                 Urgent = true,
                 EnvelopeType = 2u // PLAINTEXT_CONTENT
             };
+            if (route?.DeliveryToken != null)
+            {
+                enqueueReq.DeliveryToken = ByteString.CopyFrom(route.DeliveryToken.Span);
+            }
+            else
+            {
+                enqueueReq.GroupSendToken = ByteString.CopyFrom(singleMemberGroupToken!.Span);
+            }
             enqueueReq.DeviceEnvelopes[recipientDeviceId.Value] = new DeviceEnvelopeProto
             {
                 RegistrationId = regId.IsValid ? regId.Value : 1u,

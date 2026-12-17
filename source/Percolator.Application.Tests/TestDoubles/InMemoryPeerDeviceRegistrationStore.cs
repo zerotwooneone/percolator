@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Percolator.Application.Ports;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Application.Tests.TestDoubles;
@@ -8,6 +9,7 @@ namespace Percolator.Application.Tests.TestDoubles;
 public sealed class InMemoryPeerDeviceRegistrationStore : IPeerDeviceRegistrationStore
 {
     private readonly ConcurrentDictionary<(PublicIdentityId, DeviceId), RegistrationId> _registrations = new();
+    private readonly ConcurrentDictionary<PublicIdentityId, IdentityKey> _identityKeys = new();
 
     public int RecordCount { get; private set; }
     public int RemoveCount { get; private set; }
@@ -41,5 +43,22 @@ public sealed class InMemoryPeerDeviceRegistrationStore : IPeerDeviceRegistratio
         RemoveCount++;
         _registrations.TryRemove((peerId, deviceId), out _);
         return Task.CompletedTask;
+    }
+
+    public Task UpsertIdentityKeyAsync(
+        PublicIdentityId peerId,
+        IdentityKey identityKey,
+        CancellationToken ct = default)
+    {
+        _identityKeys[peerId] = identityKey;
+        return Task.CompletedTask;
+    }
+
+    public Task<IdentityKey?> GetIdentityKeyAsync(
+        PublicIdentityId peerId,
+        CancellationToken ct = default)
+    {
+        _identityKeys.TryGetValue(peerId, out var key);
+        return Task.FromResult<IdentityKey?>(key);
     }
 }

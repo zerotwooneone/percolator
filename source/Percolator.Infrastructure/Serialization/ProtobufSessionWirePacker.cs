@@ -140,7 +140,8 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
         Domain.Identities.PublicIdentityId senderId,
         DeviceId senderDeviceId,
         ReadOnlyMemory<byte> wireBytes,
-        DateTimeOffset receivedAtUtc)
+        DateTimeOffset receivedAtUtc,
+        ChannelId? groupChannelId = null)
     {
         if (wireBytes.IsEmpty)
         {
@@ -178,7 +179,8 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
                 new PqPreKeyId(proto.PqPrekeyId),
                 PqKemCiphertextBytes.FromSpan(proto.PqKemCiphertext.Span),
                 encryptedPayload,
-                receivedAtUtc));
+                receivedAtUtc,
+                GroupChannelId: groupChannelId));
         }
         catch (Exception ex)
         {

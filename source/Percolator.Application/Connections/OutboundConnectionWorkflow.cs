@@ -227,7 +227,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
             fetchedBundle,
             initialAppId,
             initialPayload,
-            ct).ConfigureAwait(false);
+            ct: ct).ConfigureAwait(false);
 
         if (handshakeResult.IsFailure)
         {

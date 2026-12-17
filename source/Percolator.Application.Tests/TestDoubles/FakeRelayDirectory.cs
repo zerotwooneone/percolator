@@ -45,7 +45,8 @@ public sealed class FakeRelayDirectory : IRelayDirectory
             ownerIdentityId,
             deviceId,
             DeliveryToken.FromBytesOwned(RandomNumberGenerator.GetBytes(16)),
-            DrainToken.GenerateRandom());
+            DrainToken.GenerateRandom(),
+            new RegistrationId(1u));
         return Task.FromResult(DomainResult<MailboxTokenTriad>.Success(tokens));
     }
 

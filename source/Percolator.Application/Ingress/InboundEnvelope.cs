@@ -63,8 +63,9 @@ public sealed record InboundHandshakeEnvelope(
     PqKemCiphertextBytes PqKemCiphertext,
     ReadOnlyMemory<byte> EncryptedPayload,
     DateTimeOffset ReceivedAtUtc,
-    RelayEndpoint? RelayEndpoint = null)
-    : InboundEnvelope(new ChannelId(), RecipientIdentityId, SenderIdentityId, SenderDeviceId, ReceivedAtUtc);
+    RelayEndpoint? RelayEndpoint = null,
+    ChannelId? GroupChannelId = null)
+    : InboundEnvelope(GroupChannelId ?? new ChannelId(), RecipientIdentityId, SenderIdentityId, SenderDeviceId, ReceivedAtUtc);
 
 /// <summary>
 /// Plaintext best-effort control receipt emitted by a peer that could not decrypt one of

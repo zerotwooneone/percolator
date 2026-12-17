@@ -67,6 +67,8 @@ public sealed class TransportDispatcherTests
         public Task<IReadOnlyDictionary<DeviceId, RegistrationId>> GetDeviceMapAsync(PublicIdentityId peerId, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyDictionary<DeviceId, RegistrationId>>(new Dictionary<DeviceId, RegistrationId>());
         public Task RemoveAsync(PublicIdentityId peerId, DeviceId deviceId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task UpsertIdentityKeyAsync(PublicIdentityId peerId, IdentityKey identityKey, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<IdentityKey?> GetIdentityKeyAsync(PublicIdentityId peerId, CancellationToken ct = default) => Task.FromResult<IdentityKey?>(null);
     }
 
     private sealed class StubChannelRelayResolver : IChannelRelayResolver
@@ -186,5 +188,13 @@ public sealed class TransportDispatcherTests
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("RELAY_NOT_LINKED");
+    }
+
+    [Test]
+    public void TransportDispatcher_Constructor_HasZeroPreKeyBundleProviderDependency()
+    {
+        var ctors = typeof(TransportDispatcher).GetConstructors();
+        ctors.Should().ContainSingle();
+        ctors[0].GetParameters().Should().NotContain(p => p.ParameterType == typeof(IPreKeyBundleProvider));
     }
 }

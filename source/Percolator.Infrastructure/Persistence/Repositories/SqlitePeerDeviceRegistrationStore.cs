@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore;
 using Percolator.Application.Ports;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Persistence.Entities;
 
 /// <summary>
@@ -86,5 +87,47 @@ public sealed class SqlitePeerDeviceRegistrationStore : IPeerDeviceRegistrationS
             db.PeerDeviceRegistrations.Remove(existing);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
         }
+    }
+
+    public async Task UpsertIdentityKeyAsync(
+        PublicIdentityId peerId,
+        IdentityKey identityKey,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(identityKey);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var existing = await db.PeerIdentityKeys
+            .FirstOrDefaultAsync(e => e.PeerIdentityId == peerId.Value, ct)
+            .ConfigureAwait(false);
+
+        if (existing == null)
+        {
+            db.PeerIdentityKeys.Add(new PeerIdentityKeyEntity
+            {
+                PeerIdentityId = peerId.Value,
+                IdentityKey = identityKey.Span.ToArray()
+            });
+        }
+        else
+        {
+            existing.IdentityKey = identityKey.Span.ToArray();
+        }
+
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<IdentityKey?> GetIdentityKeyAsync(
+        PublicIdentityId peerId,
+        CancellationToken ct = default)
+    {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var existing = await db.PeerIdentityKeys
+            .AsNoTracking()
+            .FirstOrDefaultAsync(e => e.PeerIdentityId == peerId.Value, ct)
+            .ConfigureAwait(false);
+
+        return existing == null || existing.IdentityKey.Length != 32
+            ? null
+            : IdentityKey.FromSpan(existing.IdentityKey);
     }
 }

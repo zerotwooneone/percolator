@@ -71,6 +71,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         PreKeyBundle remoteBundle,
         AppId? initialAppId = null,
         ReadOnlyMemory<byte>? initialPayload = null,
+        ChannelId? groupChannelId = null,
         CancellationToken ct = default)
     {
         if (remoteBundle == null)
@@ -185,7 +186,9 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         var packed = _wirePacker.PackHandshakeMessage(header, encryptedInitialPayload ?? ReadOnlyMemory<byte>.Empty);
         var handshakePackage = packed.ToArray();
 
-        var channelId = ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayEndpoint);
+        var channelId = groupChannelId.HasValue && groupChannelId.Value.IsValid
+            ? groupChannelId.Value
+            : ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayEndpoint);
         var routeResult = await _routingCoordinator.ResolveRouteAsync(remotePeerId, relayEndpoint, ct).ConfigureAwait(false);
         var deliveryToken = routeResult.IsSuccess
             ? routeResult.Value.TargetDeliveryToken
@@ -217,6 +220,10 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             remotePeerId,
             remoteBundle.DeviceId,
             remoteBundle.RegistrationId,
+            ct).ConfigureAwait(false);
+        await _deviceRegistrationStore.UpsertIdentityKeyAsync(
+            remotePeerId,
+            remoteBundle.IdentityKey,
             ct).ConfigureAwait(false);
         await _eventPublisher.PublishAsync(
             new OutboxJobEnqueuedEvent(jobResult.Value!.Id, ownerId, _timeProvider.UtcNow), ct);

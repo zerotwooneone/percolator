@@ -121,7 +121,7 @@ public sealed class OutboxWorker
             {
                 // Atomic rejection, zero partial writes: heal the device set and retry once.
                 var sample = round[0];
-                await _healer.HealAsync(sample.OwnerIdentityId, mismatch, sample.Route.RelayEndpoint, ct).ConfigureAwait(false);
+                await _healer.HealAsync(sample.OwnerIdentityId, mismatch, sample.Route.RelayEndpoint, ct: ct).ConfigureAwait(false);
 
                 // Drop jobs targeting devices the relay reported as Extra (unlinked/removed)
                 // so the immediate retry does not fail again on the same removed device.

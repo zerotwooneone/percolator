@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Application.Security;
+using Percolator.Application.Services;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
@@ -46,6 +47,8 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
     private readonly IPeerMailboxRoutingRepository _mailboxRoutingRepository;
     private readonly IHandshakeInitiator _handshakeInitiator;
     private readonly ILocalDeviceContext _localDeviceContext;
+    private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
+    private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
 
     public InboundIngressPipeline(
         IIngressFilterService filterService,
@@ -65,7 +68,9 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         IRelayAnonymousPreKeyClient anonymousPreKeyClient,
         IPeerMailboxRoutingRepository mailboxRoutingRepository,
         IHandshakeInitiator handshakeInitiator,
-        ILocalDeviceContext localDeviceContext)
+        ILocalDeviceContext localDeviceContext,
+        IPeerDeviceRegistrationStore deviceRegistrationStore,
+        GroupSendEndorsementCoordinator endorsementCoordinator)
     {
         _filterService = filterService ?? throw new ArgumentNullException(nameof(filterService));
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
@@ -90,6 +95,8 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         _mailboxRoutingRepository = mailboxRoutingRepository;
         _handshakeInitiator = handshakeInitiator;
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
+        _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
+        _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
     }
 
     public async ValueTask<DomainResult> ProcessInboundAsync(InboundEnvelope envelope, CancellationToken ct = default)
@@ -137,6 +144,9 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
             envelope.SenderIdentityId,
             ct).ConfigureAwait(false);
 
+        var pinnedKey = contact?.PrimaryPublicKey
+            ?? await _deviceRegistrationStore.GetIdentityKeyAsync(envelope.SenderIdentityId, ct).ConfigureAwait(false);
+
         if (contact != null)
         {
             if (contact.PrimaryPublicKey == null ||
@@ -147,6 +157,12 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
             }
 
             return DomainResult.Success();
+        }
+
+        if (pinnedKey != null && !envelope.SenderCertificateIdentityKey.Equals(pinnedKey))
+        {
+            return DomainResult.Failure(new DomainError(
+                "SENDER_CERT_INVALID", "Sender certificate identity key does not match the persisted peer identity key."));
         }
 
         if (envelope is InboundHandshakeEnvelope handshake &&
@@ -235,7 +251,15 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                 group.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId);
         }
 
-        return contact != null;
+        if (contact != null)
+        {
+            return true;
+        }
+
+        var sharedGroup = await _channelRepository.GetGroupByIdAsync(envelope.ChannelId, ct).ConfigureAwait(false);
+        return sharedGroup != null &&
+            sharedGroup.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId) &&
+            sharedGroup.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId);
     }
 
     private async Task<RelayEndpoint?> ResolveChannelRelayEndpointAsync(InboundEnvelope envelope, CancellationToken ct)
@@ -289,14 +313,16 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
 
         if (envelope.Receipt.ContentHint == DecryptionErrorContentHint.Resendable)
         {
-            if (contact == null || contact.PrimaryPublicKey == null)
+            var pinnedKey = contact?.PrimaryPublicKey
+                ?? await _deviceRegistrationStore.GetIdentityKeyAsync(envelope.SenderIdentityId, ct).ConfigureAwait(false);
+            if (pinnedKey == null)
             {
                 return DomainResult.Success();
             }
 
             return await RecoverResendableSessionAsync(
                 envelope,
-                contact,
+                pinnedKey,
                 localDeviceId,
                 ct).ConfigureAwait(false);
         }
@@ -306,7 +332,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
 
     private async ValueTask<DomainResult> RecoverResendableSessionAsync(
         InboundDecryptionErrorReceiptEnvelope envelope,
-        PeerContact contact,
+        IdentityKey pinnedKey,
         DeviceId localDeviceId,
         CancellationToken ct)
     {
@@ -330,12 +356,23 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
             _timeProvider.UtcNow,
             ct).ConfigureAwait(false);
 
+        GroupSendFullTokenBytes? singleMemberGroupToken = null;
+        if (route?.DeliveryToken == null)
+        {
+            var gse = await _endorsementCoordinator.BuildSingleMemberTokenAsync(
+                envelope.ChannelId, envelope.RecipientIdentityId, envelope.SenderIdentityId, ct).ConfigureAwait(false);
+            if (gse.IsSuccess)
+            {
+                singleMemberGroupToken = gse.Value;
+            }
+        }
+
         var fetch = await _anonymousPreKeyClient.FetchPreKeyBundleAnonymousAsync(
             endpoint,
             envelope.SenderIdentityId,
             envelope.SenderDeviceId,
             route?.DeliveryToken,
-            singleMemberGroupSendToken: null,
+            singleMemberGroupToken,
             ct).ConfigureAwait(false);
         if (fetch.IsFailure)
         {
@@ -344,14 +381,13 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
 
         var bundle = fetch.Value!;
         if (bundle.DeviceId != envelope.SenderDeviceId ||
-            contact.PrimaryPublicKey == null ||
-            !bundle.IdentityKey.Equals(contact.PrimaryPublicKey) ||
+            !bundle.IdentityKey.Equals(pinnedKey) ||
             !_cryptoEngine.VerifyEd25519Signature(
-                contact.PrimaryPublicKey,
+                pinnedKey,
                 bundle.SignedPreKey.Span,
                 bundle.SignedPreKeySignature.Span) ||
             !_cryptoEngine.VerifyEd25519Signature(
-                contact.PrimaryPublicKey,
+                pinnedKey,
                 bundle.PqPreKeyPublic.Span,
                 bundle.PqPreKeySignature.Span))
         {
@@ -562,6 +598,18 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         if (!filterResult.IsSuccess)
         {
             return filterResult;
+        }
+
+        // Phase 2b: Active Group Membership & Pinned Key Verification BEFORE Sender Key decryption
+        // (Signal MessageContentProcessor order — prevents evicted/non-member senders from mutating ratchet state).
+        var groupChannel = await _channelRepository.GetGroupByIdAsync(group.ChannelId, ct).ConfigureAwait(false);
+        if (groupChannel == null ||
+            !groupChannel.ActiveMembers.Any(m => m.Id == group.RecipientIdentityId) ||
+            !groupChannel.ActiveMembers.Any(m => m.Id == group.AuthorIdentityId))
+        {
+            return DomainResult.Failure(new DomainError(
+                "UNAUTHORIZED_GROUP",
+                "Sender or recipient is not an active member of this group."));
         }
 
         byte[] plaintext;

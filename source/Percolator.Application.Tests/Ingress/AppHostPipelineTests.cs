@@ -66,6 +66,30 @@ public sealed class AppHostPipelineTests
         _channelLockService = new NoOpChannelLockService();
         _payloadSender = new FakePayloadSender();
 
+        var deviceRegStore = new InMemoryPeerDeviceRegistrationStore();
+        var endorsementCoordinator = new GroupSendEndorsementCoordinator(
+            new InMemoryGroupSendEndorsementStore(),
+            new FakeZkProofEngine(),
+            new InMemoryGroupCredentialsRepository(),
+            _channelRepo,
+            _timeProvider);
+
+        _groupKeyDistributionService = new GroupKeyDistributionService(
+            _groupCipher,
+            new InMemorySenderKeyDistributionRepository(),
+            _sessionRepo,
+            _channelRepo,
+            _payloadSender,
+            new FakePreKeyBundleProvider(),
+            new FakeHandshakeService(),
+            _timeProvider,
+            new PrimaryLocalDeviceContext(),
+            new InMemoryPeerContactRepository(),
+            deviceRegStore,
+            _cryptoEngine,
+            new FakeRelayAnonymousPreKeyClient(),
+            endorsementCoordinator);
+
         _handshakeResponder = new HandshakeResponder(
             _identityKeyStore,
             _preKeyStore,
@@ -79,21 +103,9 @@ public sealed class AppHostPipelineTests
             _appRouter,
             _eventPublisher,
             _channelRepo,
-            new FakeLocalDeviceContext(DeviceId.Primary));
-
-        _groupKeyDistributionService = new GroupKeyDistributionService(
-            _groupCipher,
-            new InMemorySenderKeyDistributionRepository(),
-            _sessionRepo,
-            _channelRepo,
-            _payloadSender,
-            new FakePreKeyBundleProvider(),
-            new FakeHandshakeService(),
-            _timeProvider,
-            new PrimaryLocalDeviceContext(),
-            new InMemoryPeerContactRepository(),
-            new InMemoryPeerDeviceRegistrationStore(),
-            _cryptoEngine);
+            new FakeLocalDeviceContext(DeviceId.Primary),
+            deviceRegStore,
+            _groupKeyDistributionService);
 
         _pipeline = new InboundIngressPipeline(
             _filterService,
@@ -113,7 +125,9 @@ public sealed class AppHostPipelineTests
             new FakeRelayAnonymousPreKeyClient(),
             new InMemoryPeerMailboxRoutingRepository(),
             new FakeHandshakeService(),
-            new PrimaryLocalDeviceContext());
+            new PrimaryLocalDeviceContext(),
+            deviceRegStore,
+            endorsementCoordinator);
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;
@@ -348,6 +362,16 @@ public sealed class AppHostPipelineTests
             _channelId, _aliceId, _aliceDeviceId, inner);
         encryptResult.IsSuccess.Should().BeTrue();
 
+        var group = Percolator.Domain.Channels.Model.GroupChannel.CreateGenesis(
+            _channelId,
+            _bobId,
+            "Test Group",
+            _timeProvider,
+            RelayEndpoint.Parse("percolator://relay.example.com"),
+            initialInvitees: new[] { _aliceId }).Value!;
+        group.PromotePendingMember(_aliceId, _timeProvider).IsSuccess.Should().BeTrue();
+        await _channelRepo.SaveGroupAsync(group);
+
         var envelope = new InboundGroupEnvelope(
             _channelId,
             _bobId,
@@ -367,6 +391,35 @@ public sealed class AppHostPipelineTests
         chatHandler.HandledContexts.Should().HaveCount(1);
         chatHandler.CopiedPayloads[0].Should().BeEquivalentTo(appContent);
         _groupCipher.DecryptCallCount.Should().Be(1);
+    }
+
+    [Test]
+    public async Task ProcessInboundAsync_GroupMessage_NonMemberOrEvictedSender_RejectedBeforeSenderKeyDecrypt()
+    {
+        var group = Percolator.Domain.Channels.Model.GroupChannel.CreateGenesis(
+            _channelId,
+            _bobId,
+            "Test Group",
+            _timeProvider,
+            RelayEndpoint.Parse("percolator://relay.example.com")).Value!;
+        await _channelRepo.SaveGroupAsync(group);
+
+        var envelope = new InboundGroupEnvelope(
+            _channelId,
+            _bobId,
+            _aliceId, // Not an active member
+            _aliceDeviceId,
+            SenderKeyMessageBytes.FromSpan(new byte[] { 1, 2, 3, 4 }),
+            _timeProvider.UtcNow)
+        {
+            SenderCertificateIdentityKey = IdentityKey.FromBytes(new byte[32])
+        };
+
+        var result = await _pipeline.ProcessInboundAsync(envelope);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("UNAUTHORIZED_GROUP");
+        _groupCipher.DecryptCallCount.Should().Be(0);
     }
 
     [Test]

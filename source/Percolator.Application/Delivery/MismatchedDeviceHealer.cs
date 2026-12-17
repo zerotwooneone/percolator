@@ -1,11 +1,14 @@
 using Microsoft.Extensions.Logging;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
+using Percolator.Application.Services;
+using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk.Profiles;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -33,6 +36,7 @@ public sealed class MismatchedDeviceHealer
     private readonly IPeerContactRepository _contactRepo;
     private readonly IPeerMailboxRoutingRepository _routingRepo;
     private readonly IRelayAnonymousPreKeyClient _preKeyClient;
+    private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IHandshakeInitiator _handshakeInitiator;
     private readonly ICryptoEngine _cryptoEngine;
     private readonly ILocalDeviceContext _localDeviceContext;
@@ -45,6 +49,7 @@ public sealed class MismatchedDeviceHealer
         IPeerContactRepository contactRepo,
         IPeerMailboxRoutingRepository routingRepo,
         IRelayAnonymousPreKeyClient preKeyClient,
+        GroupSendEndorsementCoordinator endorsementCoordinator,
         IHandshakeInitiator handshakeInitiator,
         ICryptoEngine cryptoEngine,
         ILocalDeviceContext localDeviceContext,
@@ -56,6 +61,7 @@ public sealed class MismatchedDeviceHealer
         _contactRepo = contactRepo ?? throw new ArgumentNullException(nameof(contactRepo));
         _routingRepo = routingRepo ?? throw new ArgumentNullException(nameof(routingRepo));
         _preKeyClient = preKeyClient ?? throw new ArgumentNullException(nameof(preKeyClient));
+        _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _handshakeInitiator = handshakeInitiator ?? throw new ArgumentNullException(nameof(handshakeInitiator));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
@@ -67,6 +73,7 @@ public sealed class MismatchedDeviceHealer
         PublicIdentityId ownerId,
         MismatchedDeviceSet mismatch,
         RelayEndpoint endpoint,
+        ChannelId? groupChannelId = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(mismatch);
@@ -87,7 +94,7 @@ public sealed class MismatchedDeviceHealer
             await TryStepAsync($"stale-device session reset for {targetId}:{device.Value}", async () =>
             {
                 await _sessionRepo.DeleteSessionAsync(ownerId, senderDeviceId, targetId, device, ct).ConfigureAwait(false);
-                var bundle = await FetchAndVerifyBundleAsync(ownerId, targetId, device, endpoint, ct).ConfigureAwait(false);
+                var bundle = await FetchAndVerifyBundleAsync(ownerId, targetId, device, endpoint, groupChannelId, ct).ConfigureAwait(false);
                 if (bundle != null)
                 {
                     await _deviceStore.UpsertAsync(targetId, device, bundle.RegistrationId, ct).ConfigureAwait(false);
@@ -99,7 +106,7 @@ public sealed class MismatchedDeviceHealer
         {
             await TryStepAsync($"missing-device session establishment for {targetId}:{device.Value}", async () =>
             {
-                var bundle = await FetchAndVerifyBundleAsync(ownerId, targetId, device, endpoint, ct).ConfigureAwait(false);
+                var bundle = await FetchAndVerifyBundleAsync(ownerId, targetId, device, endpoint, groupChannelId, ct).ConfigureAwait(false);
                 if (bundle == null)
                 {
                     return;
@@ -117,6 +124,7 @@ public sealed class MismatchedDeviceHealer
                     targetId,
                     endpoint,
                     bundle,
+                    groupChannelId: groupChannelId,
                     ct: ct).ConfigureAwait(false);
                 if (initiate.IsFailure)
                 {
@@ -139,14 +147,23 @@ public sealed class MismatchedDeviceHealer
         PublicIdentityId targetId,
         DeviceId device,
         RelayEndpoint endpoint,
+        ChannelId? groupChannelId,
         CancellationToken ct)
     {
-        DeliveryToken? uak = null;
         var route = await _routingRepo.GetRouteForExchangeAsync(targetId, endpoint, _timeProvider.UtcNow, ct).ConfigureAwait(false);
-        uak = route?.DeliveryToken;
+        var uak = route?.DeliveryToken;
+        GroupSendFullTokenBytes? singleMemberGroupToken = null;
+        if (uak == null && groupChannelId.HasValue)
+        {
+            var gse = await _endorsementCoordinator.BuildSingleMemberTokenAsync(groupChannelId.Value, ownerId, targetId, ct).ConfigureAwait(false);
+            if (gse.IsSuccess)
+            {
+                singleMemberGroupToken = gse.Value;
+            }
+        }
 
         var fetch = await _preKeyClient.FetchPreKeyBundleAnonymousAsync(
-            endpoint, targetId, device, uak, singleMemberGroupSendToken: null, ct).ConfigureAwait(false);
+            endpoint, targetId, device, uak, singleMemberGroupToken, ct).ConfigureAwait(false);
         if (fetch.IsFailure)
         {
             _logger.LogWarning(
@@ -165,7 +182,8 @@ public sealed class MismatchedDeviceHealer
         }
 
         var contact = await _contactRepo.GetByPeerIdAsync(ownerId, targetId, ct).ConfigureAwait(false);
-        if (contact?.PrimaryPublicKey == null)
+        var pinnedKey = contact?.PrimaryPublicKey ?? await _deviceStore.GetIdentityKeyAsync(targetId, ct).ConfigureAwait(false);
+        if (pinnedKey == null)
         {
             _logger.LogWarning(
                 "No pinned identity key for {TargetId}; cannot verify device {DeviceId} bundle — failing closed",
@@ -173,7 +191,7 @@ public sealed class MismatchedDeviceHealer
             return null;
         }
 
-        if (!bundle.IdentityKey.Equals(contact.PrimaryPublicKey))
+        if (!bundle.IdentityKey.Equals(pinnedKey))
         {
             _logger.LogWarning(
                 "Bundle identity key mismatch for {TargetId} device {DeviceId} — possible relay device-injection; rejecting",
@@ -182,9 +200,9 @@ public sealed class MismatchedDeviceHealer
         }
 
         var spkValid = _cryptoEngine.VerifyEd25519Signature(
-            contact.PrimaryPublicKey, bundle.SignedPreKey.Span, bundle.SignedPreKeySignature.Span);
+            pinnedKey, bundle.SignedPreKey.Span, bundle.SignedPreKeySignature.Span);
         var pqspkValid = _cryptoEngine.VerifyEd25519Signature(
-            contact.PrimaryPublicKey, bundle.PqPreKeyPublic.Span, bundle.PqPreKeySignature.Span);
+            pinnedKey, bundle.PqPreKeyPublic.Span, bundle.PqPreKeySignature.Span);
         if (!spkValid || !pqspkValid)
         {
             _logger.LogWarning(
@@ -193,6 +211,7 @@ public sealed class MismatchedDeviceHealer
             return null;
         }
 
+        await _deviceStore.UpsertIdentityKeyAsync(targetId, bundle.IdentityKey, ct).ConfigureAwait(false);
         return bundle;
     }
 

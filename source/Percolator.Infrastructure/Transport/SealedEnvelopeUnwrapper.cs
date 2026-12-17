@@ -110,8 +110,11 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
                     }
                     case SignalCrypto.CiphertextTypePreKey:
                     {
+                        ChannelId? groupChannelId = decrypted.GroupId is { Length: 16 }
+                            ? ChannelId.FromBytes(decrypted.GroupId)
+                            : null;
                         var unpackResult = _wirePacker.UnpackHandshakeMessage(
-                            recipientId, senderId, senderDeviceId, decrypted.InnerCiphertext, envelope.EnqueuedAtUtc);
+                            recipientId, senderId, senderDeviceId, decrypted.InnerCiphertext, envelope.EnqueuedAtUtc, groupChannelId);
                         return unpackResult.IsSuccess
                             ? DomainResult<InboundEnvelope>.Success(unpackResult.Value! with
                             {

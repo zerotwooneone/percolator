@@ -20,6 +20,7 @@ using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
 using Signal.Interop;
 
@@ -101,7 +102,6 @@ public sealed class TransportDispatcher : ITransportDispatcher
     private readonly ILocalIdentityKeyStore _identityKeyStore;
     private readonly IChannelRepository _channelRepository;
     private readonly IDateTimeProvider _timeProvider;
-    private readonly IPreKeyBundleProvider? _preKeyBundleProvider;
 
     public TransportDispatcher(
         ITransportClientInvoker invoker,
@@ -114,8 +114,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
         IPeerContactRepository contactRepository,
         ILocalIdentityKeyStore identityKeyStore,
         IChannelRepository channelRepository,
-        IDateTimeProvider timeProvider,
-        IPreKeyBundleProvider? preKeyBundleProvider = null)
+        IDateTimeProvider timeProvider)
     {
         _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
         _sealedSender = sealedSender ?? throw new ArgumentNullException(nameof(sealedSender));
@@ -128,7 +127,6 @@ public sealed class TransportDispatcher : ITransportDispatcher
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _channelRepository = channelRepository ?? throw new ArgumentNullException(nameof(channelRepository));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-        _preKeyBundleProvider = preKeyBundleProvider;
     }
 
     public async ValueTask<DomainResult> SendAsync(OutboxJob job, CancellationToken ct = default)
@@ -220,7 +218,6 @@ public sealed class TransportDispatcher : ITransportDispatcher
             var recipientKey = await ResolveRecipientIdentityKeyAsync(
                 first.OwnerIdentityId,
                 targetIdentityId.Value,
-                route.RelayEndpoint,
                 ct).ConfigureAwait(false);
             if (recipientKey == null)
             {
@@ -241,8 +238,30 @@ public sealed class TransportDispatcher : ITransportDispatcher
                 targetIdentityId.Value,
                 ct).ConfigureAwait(false);
 
-            // Initial handshake path (no account-wide UAK yet): send each device envelope via authenticated RPC.
+            // When no 1:1 UAK is present, check if this is a group-scoped pairwise send (e.g. SKDM
+            // to a non-contact group co-member) and authorize anonymously via single-member GroupSendFullToken.
+            GroupSendFullTokenBytes? singleMemberGroupToken = null;
             if (route.TargetDeliveryToken == null)
+            {
+                var groupChannel = await _channelRepository.GetGroupByIdAsync(first.ChannelId, ct).ConfigureAwait(false);
+                if (groupChannel != null &&
+                    groupChannel.ActiveMembers.Any(m => m.Id == first.OwnerIdentityId) &&
+                    groupChannel.ActiveMembers.Any(m => m.Id == targetIdentityId.Value))
+                {
+                    var gseResult = await _endorsementCoordinator.BuildSingleMemberTokenAsync(
+                        first.ChannelId,
+                        first.OwnerIdentityId,
+                        targetIdentityId.Value,
+                        ct).ConfigureAwait(false);
+                    if (gseResult.IsSuccess && gseResult.Value != null)
+                    {
+                        singleMemberGroupToken = gseResult.Value;
+                    }
+                }
+            }
+
+            // Initial handshake path (no account-wide UAK and no group endorsement): send via authenticated RPC.
+            if (route.TargetDeliveryToken == null && singleMemberGroupToken == null)
             {
                 foreach (var job in deviceJobs)
                 {
@@ -293,11 +312,18 @@ public sealed class TransportDispatcher : ITransportDispatcher
             var enqueueRequest = new EnqueueMailboxRequestProto
             {
                 TargetIdentityId = ByteString.CopyFrom(targetIdentityId.Value.ToByteArray()),
-                DeliveryToken = ByteString.CopyFrom(route.TargetDeliveryToken.Span),
                 Ephemeral = false,
                 Urgent = true,
                 EnvelopeType = EnvelopeTypeUnidentifiedSender
             };
+            if (route.TargetDeliveryToken != null)
+            {
+                enqueueRequest.DeliveryToken = ByteString.CopyFrom(route.TargetDeliveryToken.Span);
+            }
+            else
+            {
+                enqueueRequest.GroupSendToken = ByteString.CopyFrom(singleMemberGroupToken!.Span);
+            }
 
             foreach (var job in deviceJobs)
             {
@@ -417,36 +443,32 @@ public sealed class TransportDispatcher : ITransportDispatcher
             var recipientKey = await ResolveRecipientIdentityKeyAsync(
                 job.OwnerIdentityId,
                 member.Id,
-                relayEndpoint,
                 ct).ConfigureAwait(false);
             if (recipientKey == null)
             {
-                continue;
+                return DomainResult.Failure(new DomainError(
+                    "RECIPIENT_IDENTITY_KEY_MISSING",
+                    $"Active group member {member.Id} has no known identity key for MRM sealing."));
             }
 
             var peerRegs = await _deviceRegistrationStore.GetDeviceMapAsync(member.Id, ct).ConfigureAwait(false);
+            if (peerRegs.Count == 0)
+            {
+                return DomainResult.Failure(new DomainError(
+                    "RECIPIENT_DEVICES_MISSING",
+                    $"Active group member {member.Id} has no known device registrations for MRM sealing."));
+            }
+
             var aci16 = member.Id.ToByteArray();
             var pubKey32 = recipientKey.Span.ToArray();
-            if (peerRegs.Count == 0)
+            foreach (var (deviceId, registrationId) in peerRegs)
             {
                 mrmTargets.Add(new SignalCrypto.SealedSenderRecipientTarget(
                     aci16,
-                    checked((byte)DeviceId.Primary.Value),
-                    1,
+                    checked((byte)deviceId.Value),
+                    checked((ushort)registrationId.Value),
                     pubKey32));
-                endorsedDevices.Add(new RelayDeviceAccountId(member.Id, DeviceId.Primary));
-            }
-            else
-            {
-                foreach (var (deviceId, registrationId) in peerRegs)
-                {
-                    mrmTargets.Add(new SignalCrypto.SealedSenderRecipientTarget(
-                        aci16,
-                        checked((byte)deviceId.Value),
-                        checked((ushort)registrationId.Value),
-                        pubKey32));
-                    endorsedDevices.Add(new RelayDeviceAccountId(member.Id, deviceId));
-                }
+                endorsedDevices.Add(new RelayDeviceAccountId(member.Id, deviceId));
             }
         }
 
@@ -498,7 +520,6 @@ public sealed class TransportDispatcher : ITransportDispatcher
     private async Task<IdentityKey?> ResolveRecipientIdentityKeyAsync(
         PublicIdentityId ownerId,
         PublicIdentityId peerId,
-        RelayEndpoint relayEndpoint,
         CancellationToken ct)
     {
         var contact = await _contactRepository.GetByPeerIdAsync(ownerId, peerId, ct).ConfigureAwait(false);
@@ -507,17 +528,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
             return contact.PrimaryPublicKey;
         }
 
-        if (_preKeyBundleProvider != null)
-        {
-            var bundleResult = await _preKeyBundleProvider.FetchConsumableBundleAsync(
-                ownerId, peerId, DeviceId.Primary, relayEndpoint, ct).ConfigureAwait(false);
-            if (bundleResult.IsSuccess && bundleResult.Value != null)
-            {
-                return bundleResult.Value.IdentityKey;
-            }
-        }
-
-        return null;
+        return await _deviceRegistrationStore.GetIdentityKeyAsync(peerId, ct).ConfigureAwait(false);
     }
 
     private byte[] SealOneToOne(

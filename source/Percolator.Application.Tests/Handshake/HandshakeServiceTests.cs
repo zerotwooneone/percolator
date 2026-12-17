@@ -1,4 +1,5 @@
 using Percolator.Application.Handshake;
+using Percolator.Application.Services;
 using Percolator.Application.Ingress;
 using Percolator.Application.Profiles;
 using Percolator.Application.Routing;
@@ -85,6 +86,22 @@ public sealed class HandshakeServiceTests
             _deviceRegistrationStore,
             _contactRepo);
 
+        var gkd = new GroupKeyDistributionService(
+            new FakeSignalGroupCipher(),
+            new InMemorySenderKeyDistributionRepository(),
+            _sessionRepo,
+            _channelRepo,
+            new FakePayloadSender(),
+            new FakePreKeyBundleProvider(),
+            _handshakeInitiator,
+            _timeProvider,
+            _localDeviceContext,
+            _contactRepo,
+            _deviceRegistrationStore,
+            _cryptoEngine,
+            new FakeRelayAnonymousPreKeyClient(),
+            new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), _channelRepo, _timeProvider));
+
         _handshakeResponder = new HandshakeResponder(
             _identityKeyStore,
             _preKeyStore,
@@ -98,7 +115,9 @@ public sealed class HandshakeServiceTests
             _appRouter,
             _eventPublisher,
             _channelRepo,
-            _localDeviceContext);
+            _localDeviceContext,
+            _deviceRegistrationStore,
+            gkd);
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;
@@ -710,5 +729,38 @@ public sealed class HandshakeServiceTests
         result.IsSuccess.Should().BeFalse();
         result.Error!.Code.Should().Be("HANDSHAKE_DECRYPT_FAILED");
         chatHandler.HandledContexts.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_NonContactGroupCoMember_BypassesQuarantineAndSavesSessionAndIdentityKey()
+    {
+        // Arrange: Alice and Bob are NOT 1:1 contacts, but share an active GroupChannel.
+        var groupId = ChannelId.New();
+        var endpoint = RelayEndpoint.Parse("percolator://relay.example.com");
+        var group = Percolator.Domain.Channels.Model.GroupChannel.CreateGenesis(
+            groupId,
+            _bobId,
+            "Co-Member Group",
+            _timeProvider,
+            endpoint,
+            initialInvitees: new[] { _aliceId }).Value!;
+        group.PromotePendingMember(_aliceId, _timeProvider).IsSuccess.Should().BeTrue();
+        await _channelRepo.SaveGroupAsync(group);
+
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await _preKeyStore.StoreSignedPreKeyAsync(_bobId, DeviceId.Primary, bobSpkPriv, bobBundle.SignedPreKey, bobBundle.SignedPreKeySignature);
+        await _preKeyStore.StoreOneTimePreKeysAsync(_bobId, DeviceId.Primary, [new OneTimePreKeyMaterial(42, bobOpkPriv, bobBundle.OneTimePreKey!)]);
+        await _preKeyStore.StorePqOneTimePreKeysAsync(_bobId, DeviceId.Primary, [pqMaterial]);
+
+        var envelope = BuildAliceEnvelope(bobBundle, Array.Empty<byte>()) with { GroupChannelId = groupId };
+
+        // Act
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        // Assert: session established directly, no 1:1 contact-request quarantine, and Alice's IdentityKey persisted.
+        result.IsSuccess.Should().BeTrue();
+        (await _pendingHandshakeRepo.GetPendingHandshakeAsync(_bobId, _aliceId)).Should().BeNull();
+        (await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId)).Should().NotBeNull();
+        (await _deviceRegistrationStore.GetIdentityKeyAsync(_aliceId)).Should().Be(envelope.SenderIdentityKey);
     }
 }
