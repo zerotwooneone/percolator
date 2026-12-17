@@ -188,7 +188,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             list.Add(new LinkedExchangeReadModel(
                 entry.RelayIdentityId,
                 entry.Endpoint,
-                $"{PublicIdentityId.Value:N}:{DeviceId.Primary.Value}",
+                Convert.ToHexString(PublicIdentityId.ToByteArray()),
                 IsDrainStreamActive: isBound && _personaHost.IsListening.CurrentValue,
                 PendingEnvelopeCount: 0));
         }
@@ -196,9 +196,16 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         return list;
     }
 
-    public async Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default)
+    public Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default)
+        => LinkExchangeAsync(endpoint, relaySigningPublicKey: null, ct);
+
+    public async Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, IdentityKey? relaySigningPublicKey, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
+        if (relaySigningPublicKey != null)
+        {
+            _personaHost.PinRelaySigningKey(endpoint, relaySigningPublicKey);
+        }
         using var scope = _personaHost.Services.CreateScope();
         var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
         var relayIdentityId = new PublicIdentityId(Guid.NewGuid());

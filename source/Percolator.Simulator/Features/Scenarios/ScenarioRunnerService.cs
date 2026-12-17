@@ -178,7 +178,7 @@ internal sealed class ScenarioRunnerService
                 foreach (var personaAlias in s.PersonaAliases)
                 {
                     var persona = GetPersona(ctx, personaAlias);
-                    var linkRes = await persona.LinkExchangeAsync(relay.Endpoint, ct).ConfigureAwait(false);
+                    var linkRes = await persona.LinkExchangeAsync(relay.Endpoint, relay.RelaySigningPublicKey, ct).ConfigureAwait(false);
                     if (!linkRes.IsSuccess)
                     {
                         throw new ScenarioExecutionException($"Failed to link '{personaAlias}' to '{s.RelayAlias}': {linkRes.Error.Description}");

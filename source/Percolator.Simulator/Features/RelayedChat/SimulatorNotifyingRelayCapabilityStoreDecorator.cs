@@ -355,6 +355,7 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         db.RelayQueuedEnvelopes.Add(new RelayQueuedEnvelopeEntity
         {
             QueueId = $"{target.QueueId}-dup",
+            RoutingToken = target.RoutingToken,
             OwnerIdentityId = target.OwnerIdentityId,
             DeviceId = target.DeviceId,
             Ordinal = maxOrdinal + 1,

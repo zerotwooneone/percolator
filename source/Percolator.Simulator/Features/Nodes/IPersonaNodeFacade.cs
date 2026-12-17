@@ -10,6 +10,7 @@ using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Simulator.Features.Topology;
 using R3;
 
@@ -27,6 +28,7 @@ public interface IPersonaNodeFacade
     Task SetDrainActiveAsync(bool active);
     Task<IReadOnlyList<LinkedExchangeReadModel>> GetLinkedExchangesAsync(CancellationToken ct = default);
     Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default);
+    Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, IdentityKey? relaySigningPublicKey, CancellationToken ct = default);
     Task<DomainResult> UnlinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default);
     Task<DomainResult> ForceReDrainAsync(RelayEndpoint endpoint, CancellationToken ct = default);
 
