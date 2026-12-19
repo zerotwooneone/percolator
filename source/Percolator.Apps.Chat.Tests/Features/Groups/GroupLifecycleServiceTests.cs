@@ -778,4 +778,87 @@ public sealed class GroupLifecycleServiceTests
         var updated = await _invitationRepo.GetByIdAsync(invitationId);
         updated!.Status.Should().Be(GroupInvitationStatus.Expired);
     }
+
+    [Test]
+    public async Task ChangeMemberRoleAsync_CommitsModifyRole_WithoutInvalidatingSenderKey()
+    {
+        var createRes = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+        var channelId = createRes.Value;
+        var group = (await _channelRepo.GetGroupByIdAsync(channelId))!;
+        group.PromotePendingMember(_inviteeId, _timeProvider);
+        var creds = (await _credentialsRepo.GetAsync(channelId))!;
+        await _relayClient.ApplyGroupChangeAsync(new Percolator.Application.Ports.ApplyGroupChangeRelayRequest(
+            channelId,
+            _relayEndpoint,
+            EpochNumber.Genesis,
+            ZkPresentationBytes.FromSpan(new byte[96]),
+            _wireCodec.EncryptRoster(group, creds.LocalBlobKey!, group.CurrentEpoch),
+            _wireCodec.SerializeChangeActions(GroupLedgerMutationKind.PromotePending, EpochNumber.Genesis),
+            Array.Empty<UuidCiphertextBytes>(),
+            Array.Empty<UuidCiphertextBytes>(),
+            Array.Empty<UuidCiphertextBytes>()), CancellationToken.None);
+        await _channelRepo.SaveGroupAsync(group);
+        creds.UpdateEpoch(group.CurrentEpoch);
+        await _credentialsRepo.SaveAsync(creds);
+
+        var result = await _sut.ChangeMemberRoleAsync(
+            new ChangeGroupMemberRoleCommand(channelId, _creatorId, _inviteeId, ChannelRole.Admin));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        _relayClient.CommittedChanges.Should().ContainSingle(r =>
+            _wireCodec.DeserializeChangeActions(r.Actions).Value!.MutationKind == GroupLedgerMutationKind.ModifyRole);
+        _keyDistribution.InvalidateCallCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task InviteGroupMemberAsync_RequiresDirectChannel_AndCommitsAddPendingWithFanOut()
+    {
+        var createRes = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createRes.Value;
+        var newInvitee = PublicIdentityId.New();
+
+        // Pre-commit guard: no direct channel -> DIRECT_CHANNEL_REQUIRED and zero relay mutations
+        var missingDirectRes = await _sut.InviteGroupMemberAsync(
+            new InviteGroupMemberCommand(channelId, _creatorId, newInvitee));
+        missingDirectRes.IsFailure.Should().BeTrue();
+        missingDirectRes.Error.Code.Should().Be("DIRECT_CHANNEL_REQUIRED");
+        _relayClient.CommittedChanges.Should().BeEmpty();
+
+        // With direct channel -> commits AddPending and delivers GroupInvitationDto
+        var directChannel = ChatTestFactory.CreateDirectChannel(_timeProvider, ownerId: _creatorId, peerId: newInvitee);
+        await _channelRepo.SaveDirectAsync(directChannel);
+
+        var okRes = await _sut.InviteGroupMemberAsync(
+            new InviteGroupMemberCommand(channelId, _creatorId, newInvitee));
+        okRes.IsSuccess.Should().BeTrue(okRes.Error.Description);
+        _relayClient.CommittedChanges.Should().ContainSingle(r =>
+            _wireCodec.DeserializeChangeActions(r.Actions).Value!.MutationKind == GroupLedgerMutationKind.AddPending);
+        _payloadSender.SentPayloads.Should().ContainSingle(p => p.RecipientIdentityId == newInvitee);
+    }
+
+    [Test]
+    public async Task UpdateOwnMemberProfileAsync_CommitsModifyMemberProfileWithSignedCredential()
+    {
+        var (priv, pubRaw) = _cryptoEngine.GenerateEphemeralKeyPair();
+        var pub = IdentityKey.FromSpan(pubRaw.Span);
+        using var profileKey = ProfileKey.Generate();
+        await _localIdentityKeyStore.SaveIdentityKeysAsync(_creatorId, priv, pub, profileKey);
+
+        var createRes = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createRes.Value;
+
+        var result = await _sut.UpdateOwnMemberProfileAsync(new UpdateOwnGroupProfileCommand(channelId, _creatorId));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        var committed = _relayClient.CommittedChanges.Should().ContainSingle(r =>
+            _wireCodec.DeserializeChangeActions(r.Actions).Value!.MutationKind == GroupLedgerMutationKind.ModifyMemberProfile).Subject;
+        var creds = (await _credentialsRepo.GetAsync(channelId))!;
+        var roster = _wireCodec.DecryptRoster(committed.NewBlob, creds.LocalBlobKey!, channelId, committed.ResultingRevision).Value;
+        var cred = roster.Entries.Single(e => e.MemberId == _creatorId).ProfileCredential;
+        cred.Should().NotBeNull();
+        cred!.VerifySignature(channelId, _creatorId, _cryptoEngine).Should().BeTrue();
+    }
 }

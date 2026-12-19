@@ -28,6 +28,12 @@ public interface IGroupLifecycleService
 
     ValueTask<DomainResult> ApplyInboundGroupChangeAsync(ApplyInboundGroupChangeCommand command, CancellationToken ct = default);
 
+    ValueTask<DomainResult> ChangeMemberRoleAsync(ChangeGroupMemberRoleCommand command, CancellationToken ct = default);
+
+    ValueTask<DomainResult<Percolator.Apps.Chat.Features.GroupInvitations.InvitationId>> InviteGroupMemberAsync(InviteGroupMemberCommand command, CancellationToken ct = default);
+
+    ValueTask<DomainResult> UpdateOwnMemberProfileAsync(UpdateOwnGroupProfileCommand command, CancellationToken ct = default);
+
     /// <summary>
     /// Pure application-layer sweep transitioning <c>Invited</c> members past the invitation TTL
     /// to <c>Expired</c> and expiring stale inbound pending invitations. Invoked by a thin worker

@@ -8,6 +8,7 @@ namespace Percolator.Apps.Chat.Tests.TestDoubles;
 public sealed class FakeGroupLifecycleService : IGroupLifecycleService
 {
     public int ApplyInboundGroupChangeCallCount { get; private set; }
+    public int UpdateOwnProfileCallCount { get; private set; }
     public ApplyInboundGroupChangeCommand? LastInboundChangeCommand { get; private set; }
     public DomainResult ResultToReturn { get; set; } = DomainResult.Success();
 
@@ -42,4 +43,17 @@ public sealed class FakeGroupLifecycleService : IGroupLifecycleService
 
     public ValueTask<DomainResult> ExpireStaleInvitationsAsync(CancellationToken ct = default)
         => ValueTask.FromResult(DomainResult.Success());
+
+    public ValueTask<DomainResult> ChangeMemberRoleAsync(ChangeGroupMemberRoleCommand command, CancellationToken ct = default)
+        => ValueTask.FromResult(ResultToReturn);
+
+    public ValueTask<DomainResult<Percolator.Apps.Chat.Features.GroupInvitations.InvitationId>> InviteGroupMemberAsync(InviteGroupMemberCommand command, CancellationToken ct = default)
+        => ValueTask.FromResult(DomainResult<Percolator.Apps.Chat.Features.GroupInvitations.InvitationId>.Success(
+            Percolator.Apps.Chat.Features.GroupInvitations.InvitationId.New()));
+
+    public ValueTask<DomainResult> UpdateOwnMemberProfileAsync(UpdateOwnGroupProfileCommand command, CancellationToken ct = default)
+    {
+        UpdateOwnProfileCallCount++;
+        return ValueTask.FromResult(ResultToReturn);
+    }
 }

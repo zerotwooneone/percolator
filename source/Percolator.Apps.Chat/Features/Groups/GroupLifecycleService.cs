@@ -122,13 +122,15 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var material = _zkGroupCrypto.GenerateGroupMaterial();
 
         var channelId = ChannelId.New();
+        var creatorCredential = await TryBuildLocalProfileCredentialAsync(channelId, command.CreatorId, ct).ConfigureAwait(false);
         var genesisResult = GroupChannel.CreateGenesis(
             channelId,
             command.CreatorId,
             command.Title,
             _timeProvider,
             command.Relay,
-            initialInvitees: command.Invitees);
+            initialInvitees: command.Invitees,
+            creatorProfileCredential: creatorCredential);
         if (genesisResult.IsFailure)
         {
             return DomainResult<ChannelId>.Failure(genesisResult.Error);
@@ -182,6 +184,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             presentationResult.Value!.ServerPublicParams,
             ct).ConfigureAwait(false);
         await DrainDomainEventsAsync(group, ct).ConfigureAwait(false);
+        await _eventPublisher.PublishAsync(new GroupRosterSynchronizedApplicationEvent(
+            channelId, command.CreatorId, group.CurrentEpoch, _timeProvider.UtcNow), ct).ConfigureAwait(false);
 
         // 4. Send invitations over pairwise channels. Zero SKDMs are distributed.
         // Best-effort per invitee: the group is already committed on the relay and persisted
@@ -303,7 +307,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 disappearingMessageTimerSeconds);
 
             // Invitee self-promotion; no inviter involvement required (session-flow §7.2).
-            var promoteResult = group.PromotePendingMember(command.AccepterId, _timeProvider);
+            var accepterCredential = await TryBuildLocalProfileCredentialAsync(
+                invitation.TargetGroupChannelId, command.AccepterId, ct).ConfigureAwait(false);
+            var promoteResult = group.PromotePendingMember(command.AccepterId, _timeProvider, accepterCredential);
             if (promoteResult.IsFailure)
             {
                 return DomainResult.Failure(promoteResult.Error);
@@ -373,6 +379,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             ct).ConfigureAwait(false);
 
         await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
+        await _eventPublisher.PublishAsync(new GroupRosterSynchronizedApplicationEvent(
+            invitation.TargetGroupChannelId, command.AccepterId, committedGroup.CurrentEpoch, _timeProvider.UtcNow), ct).ConfigureAwait(false);
         await FanOutGroupChangeAsync(committedGroup, command.AccepterId, signedChange, ct).ConfigureAwait(false);
 
         return DomainResult.Success();
@@ -616,6 +624,129 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         return DomainResult.Success();
+    }
+
+    public async ValueTask<DomainResult> ChangeMemberRoleAsync(ChangeGroupMemberRoleCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        var commitResult = await CommitGroupMutationAsync(
+            command.ChannelId,
+            command.ActorId,
+            GroupLedgerMutationKind.ModifyRole,
+            g => g.ChangeMemberRole(command.ActorId, command.TargetMemberId, command.NewRole, _timeProvider),
+            allowNoOpWhenEpochUnchanged: true,
+            ct).ConfigureAwait(false);
+
+        if (commitResult.IsFailure)
+        {
+            return DomainResult.Failure(commitResult.Error!);
+        }
+
+        var (committedGroup, signedChange) = commitResult.Value;
+        if (signedChange is not null)
+        {
+            await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange, ct).ConfigureAwait(false);
+        }
+
+        return DomainResult.Success();
+    }
+
+    public async ValueTask<DomainResult<InvitationId>> InviteGroupMemberAsync(InviteGroupMemberCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        var credentials = await _credentialsRepo.GetAsync(command.ChannelId, ct).ConfigureAwait(false);
+        if (credentials is null || credentials.LocalBlobKey is null)
+        {
+            return DomainResult<InvitationId>.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
+        }
+
+        var directChannel = await _channelRepo.GetDirectByPeerAsync(command.ActorId, command.InviteeId, ct).ConfigureAwait(false);
+        if (directChannel is null)
+        {
+            return DomainResult<InvitationId>.Failure(new DomainError("DIRECT_CHANNEL_REQUIRED", "A pairwise direct channel with the invitee is required before inviting them to a group."));
+        }
+
+        var contact = await _peerContactRepo.GetByPeerIdAsync(command.ActorId, command.InviteeId, ct).ConfigureAwait(false);
+        if (contact?.TrustLevel == Percolator.Domain.Identities.Model.PeerTrustLevel.Blocked)
+        {
+            return DomainResult<InvitationId>.Failure(new DomainError("PEER_BLOCKED", "Cannot invite a blocked peer to the group."));
+        }
+
+        var commitResult = await CommitGroupMutationAsync(
+            command.ChannelId,
+            command.ActorId,
+            GroupLedgerMutationKind.AddPending,
+            g => g.InviteMember(command.ActorId, command.InviteeId, command.Role, _timeProvider),
+            allowNoOpWhenEpochUnchanged: false,
+            ct).ConfigureAwait(false);
+
+        if (commitResult.IsFailure)
+        {
+            return DomainResult<InvitationId>.Failure(commitResult.Error!);
+        }
+
+        var (committedGroup, signedChange) = commitResult.Value;
+        await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange!, ct).ConfigureAwait(false);
+
+        var invitationId = InvitationId.New();
+        ulong expiresAtUnixMs = (ulong)(_timeProvider.UtcNow + InvitationTtl).ToUnixTimeMilliseconds();
+        var dto = new GroupInvitationDto(
+            invitationId,
+            command.ChannelId,
+            committedGroup!.Name,
+            committedGroup.RelayEndpoint!.Value,
+            expiresAtUnixMs,
+            Members: committedGroup.Members.Where(m => m.IsActive || m.IsInvited).Select(m => m.Id).ToArray(),
+            GroupMasterKey: credentials.MasterKey.Span.ToArray(),
+            ZkGroupPublicParams: credentials.PublicParams.Span.ToArray(),
+            Revision: committedGroup.CurrentEpoch.Value);
+
+        await SendGroupInvitationPairwiseAsync(directChannel, command.ActorId, command.InviteeId, dto, ct).ConfigureAwait(false);
+        return DomainResult<InvitationId>.Success(invitationId);
+    }
+
+    public async ValueTask<DomainResult> UpdateOwnMemberProfileAsync(UpdateOwnGroupProfileCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        var cred = await TryBuildLocalProfileCredentialAsync(command.ChannelId, command.ActorId, ct).ConfigureAwait(false);
+        if (cred is null)
+        {
+            return DomainResult.Failure(new DomainError("PROFILE_KEYS_MISSING", "Identity or profile key is missing for owner."));
+        }
+
+        var commitResult = await CommitGroupMutationAsync(
+            command.ChannelId,
+            command.ActorId,
+            GroupLedgerMutationKind.ModifyMemberProfile,
+            g => g.UpdateMemberProfileCredential(command.ActorId, cred, _timeProvider),
+            allowNoOpWhenEpochUnchanged: false,
+            ct).ConfigureAwait(false);
+
+        if (commitResult.IsFailure)
+        {
+            return DomainResult.Failure(commitResult.Error!);
+        }
+
+        var (committedGroup, signedChange) = commitResult.Value;
+        await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange!, ct).ConfigureAwait(false);
+        return DomainResult.Success();
+    }
+
+    private async Task<GroupMemberProfileCredential?> TryBuildLocalProfileCredentialAsync(
+        ChannelId channelId, PublicIdentityId ownerId, CancellationToken ct)
+    {
+        using var privKey = await _localIdentityKeyStore.GetIdentityPrivateKeyAsync(ownerId, ct).ConfigureAwait(false);
+        var pubKey = await _localIdentityKeyStore.GetIdentityPublicKeyAsync(ownerId, ct).ConfigureAwait(false);
+        using var profileKey = await _localIdentityKeyStore.GetProfileKeyAsync(ownerId, ct).ConfigureAwait(false);
+        if (privKey is null || pubKey is null || profileKey is null) return null;
+
+        var profile = await _identityProfileRepo.GetByIdAsync(ownerId, ct).ConfigureAwait(false);
+        var revision = profile?.ProfileRevision ?? 1u;
+        return GroupMemberProfileCredential.CreateSigned(
+            channelId, ownerId, profileKey.Span, pubKey, privKey.Span, revision, _cryptoEngine);
     }
 
     public async ValueTask<DomainResult> ExpireStaleInvitationsAsync(CancellationToken ct = default)

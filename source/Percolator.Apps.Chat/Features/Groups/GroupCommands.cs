@@ -34,3 +34,19 @@ public sealed record ApplyInboundGroupChangeCommand(
     ChannelId ChannelId,
     PublicIdentityId LocalMemberId,
     SignedGroupChangeBytes SignedGroupChange);
+
+public sealed record ChangeGroupMemberRoleCommand(
+    ChannelId ChannelId,
+    PublicIdentityId ActorId,
+    PublicIdentityId TargetMemberId,
+    Percolator.Domain.Channels.ValueObjects.ChannelRole NewRole);
+
+public sealed record InviteGroupMemberCommand(
+    ChannelId ChannelId,
+    PublicIdentityId ActorId,
+    PublicIdentityId InviteeId,
+    Percolator.Domain.Channels.ValueObjects.ChannelRole Role = Percolator.Domain.Channels.ValueObjects.ChannelRole.Member);
+
+public sealed record UpdateOwnGroupProfileCommand(
+    ChannelId ChannelId,
+    PublicIdentityId ActorId);
