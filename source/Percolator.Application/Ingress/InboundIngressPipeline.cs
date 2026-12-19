@@ -49,6 +49,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
+    private readonly IGroupStateSynchronizer _groupStateSynchronizer;
 
     public InboundIngressPipeline(
         IIngressFilterService filterService,
@@ -70,7 +71,8 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         IHandshakeInitiator handshakeInitiator,
         ILocalDeviceContext localDeviceContext,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
-        GroupSendEndorsementCoordinator endorsementCoordinator)
+        GroupSendEndorsementCoordinator endorsementCoordinator,
+        IGroupStateSynchronizer groupStateSynchronizer)
     {
         _filterService = filterService ?? throw new ArgumentNullException(nameof(filterService));
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
@@ -97,6 +99,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
+        _groupStateSynchronizer = groupStateSynchronizer ?? throw new ArgumentNullException(nameof(groupStateSynchronizer));
     }
 
     public async ValueTask<DomainResult> ProcessInboundAsync(InboundEnvelope envelope, CancellationToken ct = default)
@@ -603,6 +606,15 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         // Phase 2b: Active Group Membership & Pinned Key Verification BEFORE Sender Key decryption
         // (Signal MessageContentProcessor order — prevents evicted/non-member senders from mutating ratchet state).
         var groupChannel = await _channelRepository.GetGroupByIdAsync(group.ChannelId, ct).ConfigureAwait(false);
+        if (groupChannel != null &&
+            groupChannel.ActiveMembers.Any(m => m.Id == group.RecipientIdentityId) &&
+            !groupChannel.ActiveMembers.Any(m => m.Id == group.AuthorIdentityId) &&
+            groupChannel.PendingMembers.Any(m => m.Id == group.AuthorIdentityId))
+        {
+            await _groupStateSynchronizer.ReconcileFromRelayAsync(group.ChannelId, group.RecipientIdentityId, ct).ConfigureAwait(false);
+            groupChannel = await _channelRepository.GetGroupByIdAsync(group.ChannelId, ct).ConfigureAwait(false);
+        }
+
         if (groupChannel == null ||
             !groupChannel.ActiveMembers.Any(m => m.Id == group.RecipientIdentityId) ||
             !groupChannel.ActiveMembers.Any(m => m.Id == group.AuthorIdentityId))

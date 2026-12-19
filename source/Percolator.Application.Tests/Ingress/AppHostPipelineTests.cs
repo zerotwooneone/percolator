@@ -37,6 +37,7 @@ public sealed class AppHostPipelineTests
     private GroupKeyDistributionService _groupKeyDistributionService = null!;
     private InMemoryChannelRepository _channelRepo = null!;
     private FakeEventPublisher _eventPublisher = null!;
+    private FakeGroupStateSynchronizer _groupStateSynchronizer = null!;
     private InboundIngressPipeline _pipeline = null!;
 
     private PublicIdentityId _aliceId;
@@ -107,6 +108,7 @@ public sealed class AppHostPipelineTests
             deviceRegStore,
             _groupKeyDistributionService);
 
+        _groupStateSynchronizer = new FakeGroupStateSynchronizer();
         _pipeline = new InboundIngressPipeline(
             _filterService,
             _sessionRepo,
@@ -127,7 +129,8 @@ public sealed class AppHostPipelineTests
             new FakeHandshakeService(),
             new PrimaryLocalDeviceContext(),
             deviceRegStore,
-            endorsementCoordinator);
+            endorsementCoordinator,
+            _groupStateSynchronizer);
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;
@@ -456,5 +459,76 @@ public sealed class AppHostPipelineTests
         // Assert: Process succeeds and the opaque native distribution message reaches the cipher port
         result.IsSuccess.Should().BeTrue();
         _groupCipher.ProcessDistributionCallCount.Should().Be(1);
+    }
+
+    [Test]
+    public async Task ProcessGroupAsync_PendingAuthor_ReconcilesFromRelayAndSucceeds_WhileUnknownAuthorSkipsReconcile()
+    {
+        var group = Percolator.Domain.Channels.Model.GroupChannel.CreateGenesis(
+            _channelId,
+            _bobId,
+            "Test Group",
+            _timeProvider,
+            RelayEndpoint.Parse("percolator://relay.example.com"),
+            initialInvitees: new[] { _aliceId }).Value!;
+        await _channelRepo.SaveGroupAsync(group);
+
+        _groupStateSynchronizer.OnReconcile = async (cid, _) =>
+        {
+            var g = await _channelRepo.GetGroupByIdAsync(cid);
+            g!.PromotePendingMember(_aliceId, _timeProvider);
+            await _channelRepo.SaveGroupAsync(g);
+            return Percolator.Domain.Common.DomainResult.Success();
+        };
+
+        var groupEnvelope = new InboundGroupEnvelope(
+            _channelId,
+            _bobId,
+            _aliceId,
+            _aliceDeviceId,
+            SenderKeyMessageBytes.FromSpan(new byte[] { 1, 2, 3, 4 }),
+            _timeProvider.UtcNow)
+        {
+            SenderCertificateIdentityKey = IdentityKey.FromBytes(new byte[32])
+        };
+
+        var result = await _pipeline.ProcessInboundAsync(groupEnvelope);
+        _groupStateSynchronizer.CallCount.Should().Be(1);
+        result.Error.Code.Should().NotBe("UNAUTHORIZED_GROUP");
+
+        // Unknown / non-pending sender -> zero reconcile calls
+        var outsiderId = PublicIdentityId.New();
+        var outsiderEnvelope = new InboundGroupEnvelope(
+            _channelId,
+            _bobId,
+            outsiderId,
+            DeviceId.Primary,
+            SenderKeyMessageBytes.FromSpan(new byte[] { 1, 2, 3, 4 }),
+            _timeProvider.UtcNow)
+        {
+            SenderCertificateIdentityKey = IdentityKey.FromBytes(new byte[32])
+        };
+
+        var outsiderResult = await _pipeline.ProcessInboundAsync(outsiderEnvelope);
+        outsiderResult.IsFailure.Should().BeTrue();
+        outsiderResult.Error!.Code.Should().Be("UNAUTHORIZED_GROUP");
+        _groupStateSynchronizer.CallCount.Should().Be(1);
+    }
+
+    private sealed class FakeGroupStateSynchronizer : Percolator.Application.Ports.IGroupStateSynchronizer
+    {
+        public Func<ChannelId, PublicIdentityId, ValueTask<Percolator.Domain.Common.DomainResult>>? OnReconcile { get; set; }
+        public int CallCount { get; private set; }
+
+        public ValueTask<Percolator.Domain.Common.DomainResult> ReconcileFromRelayAsync(
+            ChannelId channelId,
+            PublicIdentityId localOwnerId,
+            CancellationToken ct = default)
+        {
+            CallCount++;
+            return OnReconcile is not null
+                ? OnReconcile(channelId, localOwnerId)
+                : ValueTask.FromResult(Percolator.Domain.Common.DomainResult.Success());
+        }
     }
 }

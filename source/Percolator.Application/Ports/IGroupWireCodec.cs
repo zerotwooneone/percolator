@@ -30,7 +30,8 @@ public sealed record RosterEntry(
     PublicIdentityId MemberId,
     ChannelRole Role,
     RosterMembershipStatus MembershipStatus,
-    PublicIdentityId? InvitedBy = null);
+    PublicIdentityId? InvitedBy = null,
+    GroupMemberProfileCredential? ProfileCredential = null);
 
 /// <summary>
 /// Relay bookkeeping document echoed inside a signed group change: mutation kind plus the
