@@ -2,9 +2,9 @@ using Microsoft.Extensions.Logging;
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Ingress;
+using Percolator.Application.Groups;
 using Percolator.Application.Ports;
 using Percolator.Application.Services;
-using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
@@ -43,10 +43,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private readonly IPayloadSender _payloadSender;
     private readonly IPayloadSerializer _serializer;
     private readonly IGroupKeyDistributionService _keyDistributionService;
-    private readonly IRatchetSessionRepository _ratchetSessionRepo;
-    private readonly IPreKeyBundleProvider _preKeyBundleProvider;
-    private readonly IHandshakeInitiator _handshakeInitiator;
-    private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
+    private readonly ILocalIdentityKeyStore _localIdentityKeyStore;
+    private readonly IGroupStateSynchronizer _groupStateSynchronizer;
     private readonly IIdentityProfileRepository _identityProfileRepo;
     private readonly IUnknownGroupMessageCacheRepository _unknownGroupCache;
     private readonly IDateTimeProvider _timeProvider;
@@ -71,10 +69,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         IPayloadSender payloadSender,
         IPayloadSerializer serializer,
         IGroupKeyDistributionService keyDistributionService,
-        IRatchetSessionRepository ratchetSessionRepo,
-        IPreKeyBundleProvider preKeyBundleProvider,
-        IHandshakeInitiator handshakeInitiator,
-        IPeerDeviceRegistrationStore deviceRegistrationStore,
+        ILocalIdentityKeyStore localIdentityKeyStore,
+        IGroupStateSynchronizer groupStateSynchronizer,
         IIdentityProfileRepository identityProfileRepo,
         IUnknownGroupMessageCacheRepository unknownGroupCache,
         IDateTimeProvider timeProvider,
@@ -98,10 +94,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         _payloadSender = payloadSender ?? throw new ArgumentNullException(nameof(payloadSender));
         _serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));
         _keyDistributionService = keyDistributionService ?? throw new ArgumentNullException(nameof(keyDistributionService));
-        _ratchetSessionRepo = ratchetSessionRepo ?? throw new ArgumentNullException(nameof(ratchetSessionRepo));
-        _preKeyBundleProvider = preKeyBundleProvider ?? throw new ArgumentNullException(nameof(preKeyBundleProvider));
-        _handshakeInitiator = handshakeInitiator ?? throw new ArgumentNullException(nameof(handshakeInitiator));
-        _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
+        _localIdentityKeyStore = localIdentityKeyStore ?? throw new ArgumentNullException(nameof(localIdentityKeyStore));
+        _groupStateSynchronizer = groupStateSynchronizer ?? throw new ArgumentNullException(nameof(groupStateSynchronizer));
         _identityProfileRepo = identityProfileRepo ?? throw new ArgumentNullException(nameof(identityProfileRepo));
         _unknownGroupCache = unknownGroupCache ?? throw new ArgumentNullException(nameof(unknownGroupCache));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
@@ -214,67 +208,18 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 continue;
             }
 
-            var inviteeDevices = await PairwiseSessionEstablishment.ResolveRecipientDevicesAsync(
-                _peerContactRepo, command.CreatorId, invitee, ct).ConfigureAwait(false);
-            if (inviteeDevices.Count == 0)
-            {
-                // Unknown device set: relay-selected bootstrap with a null device selector
-                // (PROTO-APP-04A semantics — never a hard-coded primary device).
-                var bootstrap = await PairwiseSessionEstablishment.EnsureSessionForUnknownDeviceAsync(
-                    command.CreatorId, _localDeviceContext.LocalDeviceId, invitee, command.Relay,
-                    _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator,
-                    _deviceRegistrationStore, _peerContactRepo, _cryptoEngine, ct).ConfigureAwait(false);
-                if (bootstrap.IsFailure)
-                {
-                    _logger.LogWarning(
-                        "Group invitation for {InviteeId} skipped: device bootstrap failed with {ErrorCode}.",
-                        invitee, bootstrap.Error!.Code);
-                    continue;
-                }
+            var dto = new GroupInvitationDto(
+                InvitationId.New(),
+                channelId,
+                command.Title,
+                command.Relay.Value,
+                expiresAtUnixMs,
+                Members: command.Invitees,
+                GroupMasterKey: material.MasterKey.Span.ToArray(),
+                ZkGroupPublicParams: material.PublicParams.Span.ToArray(),
+                Revision: 0);
 
-                inviteeDevices = new[] { bootstrap.Value! };
-            }
-
-            foreach (var inviteeDevice in inviteeDevices)
-            {
-                var sessionEnsure = await EnsurePairwiseSessionAsync(command.CreatorId, invitee, inviteeDevice, command.Relay, ct).ConfigureAwait(false);
-                if (sessionEnsure.IsFailure)
-                {
-                    _logger.LogWarning(
-                        "Group invitation for {InviteeId} device {DeviceId} skipped: pairwise session establishment failed with {ErrorCode}.",
-                        invitee, inviteeDevice.Value, sessionEnsure.Error!.Code);
-                    continue;
-                }
-
-                var dto = new GroupInvitationDto(
-                    InvitationId.New(),
-                    channelId,
-                    command.Title,
-                    command.Relay.Value,
-                    expiresAtUnixMs,
-                    Members: command.Invitees,
-                    GroupMasterKey: material.MasterKey.Span.ToArray(),
-                    ZkGroupPublicParams: material.PublicParams.Span.ToArray(),
-                    Revision: 0);
-
-                var envelopeBytes = SteppedPadding.CreatePaddedEnvelopeBytes(_serializer, ChatPayloadType.GroupInvitation, dto);
-                var outboundContext = new OutboundPayloadContext(
-                    directChannel.Id,
-                    command.CreatorId,
-                    invitee,
-                    inviteeDevice,
-                    AppId.Chat,
-                    envelopeBytes,
-                    DeliveryRoute.RelayedOneToOne);
-
-                var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
-                if (sendResult.IsFailure)
-                {
-                    _logger.LogWarning(
-                        "Group invitation for {InviteeId} device {DeviceId} failed to send with {ErrorCode}: {ErrorDescription}",
-                        invitee, inviteeDevice.Value, sendResult.Error!.Code, sendResult.Error.Description);
-                }
-            }
+            await SendGroupInvitationPairwiseAsync(directChannel, command.CreatorId, invitee, dto, ct).ConfigureAwait(false);
         }
 
         return DomainResult<ChannelId>.Success(channelId);
@@ -345,7 +290,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             }
 
             var (title, entries, disappearingMessageTimerSeconds) = rosterResult.Value;
-            var members = BuildMembersFromRoster(entries, invitation.InviterId, _timeProvider);
+            var members = GroupStateSynchronizer.BuildMembersFromRoster(entries, invitation.InviterId, _timeProvider);
             var group = GroupChannel.Rehydrate(
                 invitation.TargetGroupChannelId,
                 title,
@@ -491,7 +436,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             }
 
             var (title, entries, disappearingMessageTimerSeconds) = rosterResult.Value;
-            var members = BuildMembersFromRoster(entries, invitation.InviterId, _timeProvider);
+            var members = GroupStateSynchronizer.BuildMembersFromRoster(entries, invitation.InviterId, _timeProvider);
             var group = GroupChannel.Rehydrate(
                 invitation.TargetGroupChannelId,
                 title,
@@ -568,121 +513,28 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        var credentials = await _credentialsRepo.GetAsync(command.ChannelId, ct).ConfigureAwait(false);
-        if (credentials is null || credentials.LocalBlobKey is null)
-        {
-            return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
-        }
-
-        using var masterKeyCopy = GroupMasterKey.FromSpan(credentials.MasterKey.Span);
-
-        GroupChannel? committedGroup = null;
-        SignedGroupChangeBytes? signedChange = null;
-        GroupSendEndorsementsResponseBytes? committedEndorsements = null;
-        ServerPublicParamsBytes? committedServerPublicParams = null;
-        var committed = false;
-
-        for (var attempt = 0; attempt < MaxEpochConflictRetries && !committed; attempt++)
-        {
-            // Always operate on freshly loaded committed state — never reuse a dirty aggregate.
-            // Failed attempts leave no uncommitted mutations or domain events behind.
-            var group = await _channelRepo.GetGroupByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
-            if (group is null)
-            {
-                return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
-            }
-
-            if (group.RelayEndpoint is null)
-            {
-                return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
-            }
-
-            var presentationResult = await CreatePresentationAsync(
-                group.RelayEndpoint, command.ActorId, masterKeyCopy, ct).ConfigureAwait(false);
-            if (presentationResult.IsFailure)
-            {
-                return DomainResult.Failure(presentationResult.Error);
-            }
-
-            // Validate (and tentatively apply) removal through the domain aggregate —
-            // includes the last-admin guard. Local persistence happens only after relay commit.
-            var baseEpoch = group.CurrentEpoch;
-            var removeResult = group.RemoveMember(command.ActorId, command.TargetMemberId, _timeProvider);
-            if (removeResult.IsFailure)
-            {
-                return removeResult;
-            }
-
-            var newBlob = _wireCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch);
-            var actions = _wireCodec.SerializeChangeActions(
-                GroupLedgerMutationKind.DeleteMember, baseEpoch);
-            var roleSets = BuildRoleCiphertextSets(group, masterKeyCopy);
-
-            var applyResult = await _relayClient.ApplyGroupChangeAsync(
-                new ApplyGroupChangeRelayRequest(
-                    command.ChannelId,
-                    group.RelayEndpoint,
-                    baseEpoch,
-                    presentationResult.Value!.Presentation,
-                    newBlob,
-                    actions,
-                    roleSets.Admin,
-                    roleSets.Active,
-                    roleSets.Pending),
-                ct).ConfigureAwait(false);
-
-            if (applyResult.IsFailure)
-            {
-                if (applyResult.Error.Code == "EPOCH_CONFLICT" && attempt < MaxEpochConflictRetries - 1)
-                {
-                    // Discard the dirty instance; reconcile the committed aggregate against relay truth.
-                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(command.ChannelId, credentials, presentationResult.Value!.Presentation, presentationResult.Value!.ServerPublicParams, command.ActorId, ct).ConfigureAwait(false);
-                    if (reconcileResult.IsFailure)
-                    {
-                        return reconcileResult;
-                    }
-
-                    continue;
-                }
-
-                return DomainResult.Failure(applyResult.Error);
-            }
-
-            signedChange = applyResult.Value!.SignedGroupChange;
-            committedEndorsements = applyResult.Value!.GroupSendEndorsements;
-            committedServerPublicParams = presentationResult.Value!.ServerPublicParams;
-            committedGroup = group;
-            committed = true;
-        }
-
-        if (!committed || signedChange is null || committedGroup is null)
-        {
-            return DomainResult.Failure(new DomainError("EPOCH_CONFLICT", "Failed to commit member removal after epoch conflict retries."));
-        }
-
-        // Only after relay commit succeeds: persist, invalidate sender-key state, fan out.
-        await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
-        credentials.UpdateEpoch(committedGroup.CurrentEpoch);
-        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
-        await TryIngestEndorsementsAsync(
+        var commitResult = await CommitGroupMutationAsync(
             command.ChannelId,
             command.ActorId,
-            committedEndorsements,
-            committedServerPublicParams,
+            GroupLedgerMutationKind.DeleteMember,
+            g => g.RemoveMember(command.ActorId, command.TargetMemberId, _timeProvider),
+            allowNoOpWhenEpochUnchanged: false,
             ct).ConfigureAwait(false);
-        await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
 
-        // Actor-side removal notification: the evicting admin never reconciles their own
-        // mutation through ReconcileFromRelayAsync, so the application event must be
-        // published here for local verticals (e.g. file-transfer cert revocation).
+        if (commitResult.IsFailure)
+        {
+            return DomainResult.Failure(commitResult.Error!);
+        }
+
+        var (committedGroup, signedChange) = commitResult.Value;
         await _eventPublisher.PublishAsync(new GroupMemberRemovedApplicationEvent(
             command.ChannelId,
             command.TargetMemberId,
-            committedGroup.CurrentEpoch,
+            committedGroup!.CurrentEpoch,
             _timeProvider.UtcNow), ct).ConfigureAwait(false);
 
         await _keyDistributionService.InvalidateSenderKeyAsync(command.ChannelId, command.ActorId, ct).ConfigureAwait(false);
-        await FanOutGroupChangeAsync(committedGroup, command.ActorId, signedChange, ct).ConfigureAwait(false);
+        await FanOutGroupChangeAsync(committedGroup, command.ActorId, signedChange!, ct).ConfigureAwait(false);
 
         return DomainResult.Success();
     }
@@ -691,113 +543,24 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        var credentials = await _credentialsRepo.GetAsync(command.ChannelId, ct).ConfigureAwait(false);
-        if (credentials is null || credentials.LocalBlobKey is null)
-        {
-            return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
-        }
-
-        using var masterKeyCopy = GroupMasterKey.FromSpan(credentials.MasterKey.Span);
-
-        GroupChannel? committedGroup = null;
-        SignedGroupChangeBytes? signedChange = null;
-        GroupSendEndorsementsResponseBytes? committedEndorsements = null;
-        ServerPublicParamsBytes? committedServerPublicParams = null;
-        var committed = false;
-
-        for (var attempt = 0; attempt < MaxEpochConflictRetries && !committed; attempt++)
-        {
-            // Always operate on freshly loaded committed state — never reuse a dirty aggregate.
-            // Failed attempts leave no uncommitted mutations or domain events behind.
-            var group = await _channelRepo.GetGroupByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
-            if (group is null)
-            {
-                return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
-            }
-
-            if (group.RelayEndpoint is null)
-            {
-                return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
-            }
-
-            var presentationResult = await CreatePresentationAsync(
-                group.RelayEndpoint, command.ActorId, masterKeyCopy, ct).ConfigureAwait(false);
-            if (presentationResult.IsFailure)
-            {
-                return DomainResult.Failure(presentationResult.Error);
-            }
-
-            var baseEpoch = group.CurrentEpoch;
-            var renameResult = group.RenameGroup(command.ActorId, command.NewTitle, _timeProvider);
-            if (renameResult.IsFailure)
-            {
-                return renameResult;
-            }
-
-            if (group.CurrentEpoch == baseEpoch)
-            {
-                // No-op rename against committed state; nothing to commit.
-                return DomainResult.Success();
-            }
-
-            var newBlob = _wireCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch);
-            var actions = _wireCodec.SerializeChangeActions(
-                GroupLedgerMutationKind.ModifyTitle, baseEpoch);
-            var roleSets = BuildRoleCiphertextSets(group, masterKeyCopy);
-
-            var applyResult = await _relayClient.ApplyGroupChangeAsync(
-                new ApplyGroupChangeRelayRequest(
-                    command.ChannelId,
-                    group.RelayEndpoint,
-                    baseEpoch,
-                    presentationResult.Value!.Presentation,
-                    newBlob,
-                    actions,
-                    roleSets.Admin,
-                    roleSets.Active,
-                    roleSets.Pending),
-                ct).ConfigureAwait(false);
-
-            if (applyResult.IsFailure)
-            {
-                if (applyResult.Error.Code == "EPOCH_CONFLICT" && attempt < MaxEpochConflictRetries - 1)
-                {
-                    // Discard the dirty instance; reconcile the committed aggregate against relay truth.
-                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(command.ChannelId, credentials, presentationResult.Value!.Presentation, presentationResult.Value!.ServerPublicParams, command.ActorId, ct).ConfigureAwait(false);
-                    if (reconcileResult.IsFailure)
-                    {
-                        return reconcileResult;
-                    }
-
-                    continue;
-                }
-
-                return DomainResult.Failure(applyResult.Error);
-            }
-
-            signedChange = applyResult.Value!.SignedGroupChange;
-            committedEndorsements = applyResult.Value!.GroupSendEndorsements;
-            committedServerPublicParams = presentationResult.Value!.ServerPublicParams;
-            committedGroup = group;
-            committed = true;
-        }
-
-        if (!committed || signedChange is null || committedGroup is null)
-        {
-            return DomainResult.Failure(new DomainError("EPOCH_CONFLICT", "Failed to commit rename after epoch conflict retries."));
-        }
-
-        await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
-        credentials.UpdateEpoch(committedGroup.CurrentEpoch);
-        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
-        await TryIngestEndorsementsAsync(
+        var commitResult = await CommitGroupMutationAsync(
             command.ChannelId,
             command.ActorId,
-            committedEndorsements,
-            committedServerPublicParams,
+            GroupLedgerMutationKind.ModifyTitle,
+            g => g.RenameGroup(command.ActorId, command.NewTitle, _timeProvider),
+            allowNoOpWhenEpochUnchanged: true,
             ct).ConfigureAwait(false);
-        await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
-        await FanOutGroupChangeAsync(committedGroup, command.ActorId, signedChange, ct).ConfigureAwait(false);
+
+        if (commitResult.IsFailure)
+        {
+            return DomainResult.Failure(commitResult.Error!);
+        }
+
+        var (committedGroup, signedChange) = commitResult.Value;
+        if (signedChange is not null)
+        {
+            await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange, ct).ConfigureAwait(false);
+        }
 
         return DomainResult.Success();
     }
@@ -808,110 +571,24 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         uint? timerSeconds,
         CancellationToken ct = default)
     {
-        var credentials = await _credentialsRepo.GetAsync(channelId, ct).ConfigureAwait(false);
-        if (credentials is null || credentials.LocalBlobKey is null)
-        {
-            return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
-        }
-
-        using var masterKeyCopy = GroupMasterKey.FromSpan(credentials.MasterKey.Span);
-
-        GroupChannel? committedGroup = null;
-        SignedGroupChangeBytes? signedChange = null;
-        GroupSendEndorsementsResponseBytes? committedEndorsements = null;
-        ServerPublicParamsBytes? committedServerPublicParams = null;
-        var committed = false;
-
-        for (var attempt = 0; attempt < MaxEpochConflictRetries && !committed; attempt++)
-        {
-            var group = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
-            if (group is null)
-            {
-                return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
-            }
-
-            if (group.RelayEndpoint is null)
-            {
-                return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
-            }
-
-            var presentationResult = await CreatePresentationAsync(
-                group.RelayEndpoint, actorId, masterKeyCopy, ct).ConfigureAwait(false);
-            if (presentationResult.IsFailure)
-            {
-                return DomainResult.Failure(presentationResult.Error);
-            }
-
-            var baseEpoch = group.CurrentEpoch;
-            var timerResult = group.SetDisappearingMessageTimer(actorId, timerSeconds, _timeProvider);
-            if (timerResult.IsFailure)
-            {
-                return timerResult;
-            }
-
-            if (group.CurrentEpoch == baseEpoch)
-            {
-                // No-op timer mutation against committed state; nothing to commit.
-                return DomainResult.Success();
-            }
-
-            var newBlob = _wireCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch);
-            var actions = _wireCodec.SerializeChangeActions(
-                GroupLedgerMutationKind.ModifyTimer, baseEpoch);
-            var roleSets = BuildRoleCiphertextSets(group, masterKeyCopy);
-
-            var applyResult = await _relayClient.ApplyGroupChangeAsync(
-                new ApplyGroupChangeRelayRequest(
-                    channelId,
-                    group.RelayEndpoint,
-                    baseEpoch,
-                    presentationResult.Value!.Presentation,
-                    newBlob,
-                    actions,
-                    roleSets.Admin,
-                    roleSets.Active,
-                    roleSets.Pending),
-                ct).ConfigureAwait(false);
-
-            if (applyResult.IsFailure)
-            {
-                if (applyResult.Error.Code == "EPOCH_CONFLICT" && attempt < MaxEpochConflictRetries - 1)
-                {
-                    var reconcileResult = await ReconcileCommittedStateFromRelayAsync(channelId, credentials, presentationResult.Value!.Presentation, presentationResult.Value!.ServerPublicParams, actorId, ct).ConfigureAwait(false);
-                    if (reconcileResult.IsFailure)
-                    {
-                        return reconcileResult;
-                    }
-
-                    continue;
-                }
-
-                return DomainResult.Failure(applyResult.Error);
-            }
-
-            signedChange = applyResult.Value!.SignedGroupChange;
-            committedEndorsements = applyResult.Value!.GroupSendEndorsements;
-            committedServerPublicParams = presentationResult.Value!.ServerPublicParams;
-            committedGroup = group;
-            committed = true;
-        }
-
-        if (!committed || signedChange is null || committedGroup is null)
-        {
-            return DomainResult.Failure(new DomainError("EPOCH_CONFLICT", "Failed to commit timer mutation after epoch conflict retries."));
-        }
-
-        await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
-        credentials.UpdateEpoch(committedGroup.CurrentEpoch);
-        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
-        await TryIngestEndorsementsAsync(
+        var commitResult = await CommitGroupMutationAsync(
             channelId,
             actorId,
-            committedEndorsements,
-            committedServerPublicParams,
+            GroupLedgerMutationKind.ModifyTimer,
+            g => g.SetDisappearingMessageTimer(actorId, timerSeconds, _timeProvider),
+            allowNoOpWhenEpochUnchanged: true,
             ct).ConfigureAwait(false);
-        await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
-        await FanOutGroupChangeAsync(committedGroup, actorId, signedChange, ct).ConfigureAwait(false);
+
+        if (commitResult.IsFailure)
+        {
+            return DomainResult.Failure(commitResult.Error!);
+        }
+
+        var (committedGroup, signedChange) = commitResult.Value;
+        if (signedChange is not null)
+        {
+            await FanOutGroupChangeAsync(committedGroup!, actorId, signedChange, ct).ConfigureAwait(false);
+        }
 
         return DomainResult.Success();
     }
@@ -923,33 +600,16 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var group = await _channelRepo.GetGroupByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
         if (group is null)
         {
-            // Not a local group (or not yet accepted); nothing to reconcile.
             return DomainResult.Success();
         }
 
-        var credentials = await _credentialsRepo.GetAsync(command.ChannelId, ct).ConfigureAwait(false);
-        if (credentials is null || credentials.LocalBlobKey is null || group.RelayEndpoint is null)
-        {
-            return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
-        }
-
-        using var masterKeyCopy = GroupMasterKey.FromSpan(credentials.MasterKey.Span);
-        var presentationResult = await CreatePresentationAsync(
-            group.RelayEndpoint, command.LocalMemberId, masterKeyCopy, ct).ConfigureAwait(false);
-        if (presentationResult.IsFailure)
-        {
-            return DomainResult.Failure(presentationResult.Error);
-        }
-
-        var reconcileResult = await ReconcileFromRelayAsync(group, credentials, presentationResult.Value!.Presentation, presentationResult.Value!.ServerPublicParams, command.LocalMemberId, ct).ConfigureAwait(false);
+        var reconcileResult = await _groupStateSynchronizer.ReconcileFromRelayAsync(
+            command.ChannelId, command.LocalMemberId, ct).ConfigureAwait(false);
         if (reconcileResult.IsFailure)
         {
             return reconcileResult;
         }
 
-        await DrainDomainEventsAsync(group, ct).ConfigureAwait(false);
-
-        // If a member was removed, sender-key state must be invalidated for lazy rotation.
         if (IsRemovalMutation(command.SignedGroupChange))
         {
             await _keyDistributionService.InvalidateSenderKeyAsync(command.ChannelId, command.LocalMemberId, ct).ConfigureAwait(false);
@@ -1010,149 +670,148 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     /// next retry attempt starts from accurate committed state. The domain rollback guard
     /// stays intact because the committed epoch is always at or behind the relay revision.
     /// </summary>
-    private async Task<DomainResult> ReconcileCommittedStateFromRelayAsync(
+    private async Task<DomainResult<(GroupChannel? CommittedGroup, SignedGroupChangeBytes? SignedChange)>> CommitGroupMutationAsync(
         ChannelId channelId,
-        GroupCredentials credentials,
-        ZkPresentationBytes readPresentation,
-        ServerPublicParamsBytes serverPublicParams,
-        PublicIdentityId localOwnerId,
+        PublicIdentityId actorId,
+        GroupLedgerMutationKind kind,
+        Func<GroupChannel, DomainResult> mutate,
+        bool allowNoOpWhenEpochUnchanged,
         CancellationToken ct)
     {
-        var committedGroup = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
-        if (committedGroup is null || committedGroup.RelayEndpoint is null)
+        var credentials = await _credentialsRepo.GetAsync(channelId, ct).ConfigureAwait(false);
+        if (credentials is null || credentials.LocalBlobKey is null)
         {
-            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
+            return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Failure(
+                new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
         }
 
-        var fetchResult = await _relayClient.FetchGroupStateAsync(
-            channelId, committedGroup.RelayEndpoint, readPresentation, ct).ConfigureAwait(false);
-        if (fetchResult.IsFailure)
-        {
-            return DomainResult.Failure(fetchResult.Error);
-        }
+        using var masterKeyCopy = GroupMasterKey.FromSpan(credentials.MasterKey.Span);
 
-        var snapshot = fetchResult.Value!;
-        if (snapshot.Revision.Value <= committedGroup.CurrentEpoch.Value)
+        GroupChannel? committedGroup = null;
+        SignedGroupChangeBytes? signedChange = null;
+        GroupSendEndorsementsResponseBytes? committedEndorsements = null;
+        ServerPublicParamsBytes? committedServerPublicParams = null;
+        var committed = false;
+
+        for (var attempt = 0; attempt < MaxEpochConflictRetries && !committed; attempt++)
         {
-            // Committed state is already current and persisted; endorsement ingestion is still
-            // safe because the coordinator reloads that committed state from the repositories.
-            await TryIngestEndorsementsAsync(
-                channelId,
-                localOwnerId,
-                snapshot.GroupSendEndorsements,
-                serverPublicParams,
+            var group = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+            if (group is null)
+            {
+                return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Failure(
+                    new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
+            }
+
+            if (group.RelayEndpoint is null)
+            {
+                return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Failure(
+                    new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
+            }
+
+            var presentationResult = await CreatePresentationAsync(
+                group.RelayEndpoint, actorId, masterKeyCopy, ct).ConfigureAwait(false);
+            if (presentationResult.IsFailure)
+            {
+                return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Failure(presentationResult.Error!);
+            }
+
+            var baseEpoch = group.CurrentEpoch;
+            var mutateResult = mutate(group);
+            if (mutateResult.IsFailure)
+            {
+                return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Failure(mutateResult.Error!);
+            }
+
+            if (allowNoOpWhenEpochUnchanged && group.CurrentEpoch == baseEpoch)
+            {
+                return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Success((group, null));
+            }
+
+            var newBlob = _wireCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch);
+            var actions = _wireCodec.SerializeChangeActions(kind, baseEpoch);
+            var roleSets = BuildRoleCiphertextSets(group, masterKeyCopy);
+
+            var applyResult = await _relayClient.ApplyGroupChangeAsync(
+                new ApplyGroupChangeRelayRequest(
+                    channelId,
+                    group.RelayEndpoint,
+                    baseEpoch,
+                    presentationResult.Value!.Presentation,
+                    newBlob,
+                    actions,
+                    roleSets.Admin,
+                    roleSets.Active,
+                    roleSets.Pending),
                 ct).ConfigureAwait(false);
-            return DomainResult.Success();
+
+            if (applyResult.IsFailure)
+            {
+                if (applyResult.Error.Code == "EPOCH_CONFLICT" && attempt < MaxEpochConflictRetries - 1)
+                {
+                    var reconcileResult = await _groupStateSynchronizer.ReconcileFromRelayAsync(
+                        channelId, actorId, ct).ConfigureAwait(false);
+                    if (reconcileResult.IsFailure)
+                    {
+                        return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Failure(reconcileResult.Error!);
+                    }
+
+                    continue;
+                }
+
+                return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Failure(applyResult.Error!);
+            }
+
+            signedChange = applyResult.Value!.SignedGroupChange;
+            committedEndorsements = applyResult.Value!.GroupSendEndorsements;
+            committedServerPublicParams = presentationResult.Value!.ServerPublicParams;
+            committedGroup = group;
+            committed = true;
         }
 
-        var rosterResult = _wireCodec.DecryptRoster(
-            snapshot.EncryptedStateBlob, credentials.LocalBlobKey!, channelId, snapshot.Revision);
-        if (rosterResult.IsFailure)
+        if (!committed || signedChange is null || committedGroup is null)
         {
-            return DomainResult.Failure(rosterResult.Error);
+            return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Failure(
+                new DomainError("EPOCH_CONFLICT", "Failed to commit group mutation after epoch conflict retries."));
         }
 
-        var (title, entries, disappearingMessageTimerSeconds) = rosterResult.Value;
-        var members = BuildMembersFromRoster(entries, committedGroup.Members.FirstOrDefault()?.Id ?? default, _timeProvider);
-        var rebaseResult = committedGroup.Rebase(
-            snapshot.Revision,
-            members,
-            _timeProvider,
-            title,
-            updateDisappearingTimer: true,
-            disappearingMessageTimerSeconds: disappearingMessageTimerSeconds);
-        if (rebaseResult.IsFailure)
-        {
-            return rebaseResult;
-        }
-
-        credentials.UpdateEpoch(snapshot.Revision);
-        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
         await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
+        credentials.UpdateEpoch(committedGroup.CurrentEpoch);
+        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
         await TryIngestEndorsementsAsync(
             channelId,
-            localOwnerId,
-            snapshot.GroupSendEndorsements,
-            serverPublicParams,
+            actorId,
+            committedEndorsements,
+            committedServerPublicParams,
             ct).ConfigureAwait(false);
-        return DomainResult.Success();
+        await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
+
+        return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Success((committedGroup, signedChange));
     }
 
-    private async Task<DomainResult> ReconcileFromRelayAsync(
-        GroupChannel group,
-        GroupCredentials credentials,
-        ZkPresentationBytes readPresentation,
-        ServerPublicParamsBytes serverPublicParams,
-        PublicIdentityId localOwnerId,
+    private async Task SendGroupInvitationPairwiseAsync(
+        DirectChannel directChannel,
+        PublicIdentityId inviterId,
+        PublicIdentityId inviteeId,
+        GroupInvitationDto dto,
         CancellationToken ct)
     {
-        var fetchResult = await _relayClient.FetchGroupStateAsync(
-            group.Id, group.RelayEndpoint!, readPresentation, ct).ConfigureAwait(false);
-        if (fetchResult.IsFailure)
+        var envelopeBytes = SteppedPadding.CreatePaddedEnvelopeBytes(_serializer, ChatPayloadType.GroupInvitation, dto);
+        var outboundContext = new OutboundPayloadContext(
+            directChannel.Id,
+            inviterId,
+            inviteeId,
+            default(DeviceId),
+            AppId.Chat,
+            envelopeBytes,
+            DeliveryRoute.RelayedOneToOne);
+
+        var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
+        if (sendResult.IsFailure)
         {
-            return DomainResult.Failure(fetchResult.Error);
+            _logger.LogWarning(
+                "Group invitation for {InviteeId} failed to send with {ErrorCode}: {ErrorDescription}",
+                inviteeId, sendResult.Error!.Code, sendResult.Error.Description);
         }
-
-        var snapshot = fetchResult.Value!;
-        if (snapshot.Revision.Value <= group.CurrentEpoch.Value)
-        {
-            // Committed state is already current and persisted; endorsement ingestion is still
-            // safe because the coordinator reloads that committed state from the repositories.
-            await TryIngestEndorsementsAsync(
-                group.Id,
-                localOwnerId,
-                snapshot.GroupSendEndorsements,
-                serverPublicParams,
-                ct).ConfigureAwait(false);
-            return DomainResult.Success();
-        }
-
-        // Capture pre-rebase active membership so removed members can be detected after.
-        var preRebaseActiveMemberIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
-
-        var rosterResult = _wireCodec.DecryptRoster(
-            snapshot.EncryptedStateBlob, credentials.LocalBlobKey!, group.Id, snapshot.Revision);
-        if (rosterResult.IsFailure)
-        {
-            return DomainResult.Failure(rosterResult.Error);
-        }
-
-        var (title, entries, disappearingMessageTimerSeconds) = rosterResult.Value;
-        var members = BuildMembersFromRoster(entries, group.Members.FirstOrDefault()?.Id ?? default, _timeProvider);
-        var rebaseResult = group.Rebase(
-            snapshot.Revision,
-            members,
-            _timeProvider,
-            title,
-            updateDisappearingTimer: true,
-            disappearingMessageTimerSeconds: disappearingMessageTimerSeconds);
-        if (rebaseResult.IsFailure)
-        {
-            return rebaseResult;
-        }
-
-        // Notify verticals about members who were active before the rebase but are no
-        // longer active after — e.g. file transfer must revoke their pinned credentials.
-        var postRebaseActiveMemberIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
-        foreach (var removedMemberId in preRebaseActiveMemberIds.Where(id => !postRebaseActiveMemberIds.Contains(id)))
-        {
-            await _eventPublisher.PublishAsync(new GroupMemberRemovedApplicationEvent(
-                group.Id,
-                removedMemberId,
-                snapshot.Revision,
-                _timeProvider.UtcNow), ct).ConfigureAwait(false);
-        }
-
-        credentials.UpdateEpoch(snapshot.Revision);
-        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
-        await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
-        await TryIngestEndorsementsAsync(
-            group.Id,
-            localOwnerId,
-            snapshot.GroupSendEndorsements,
-            serverPublicParams,
-            ct).ConfigureAwait(false);
-        return DomainResult.Success();
     }
 
     private async Task FanOutGroupChangeAsync(
@@ -1173,34 +832,18 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 continue;
             }
 
-            var memberDevices = await PairwiseSessionEstablishment.ResolveRecipientDevicesAsync(
-                _peerContactRepo, senderId, member.Id, ct).ConfigureAwait(false);
-            foreach (var memberDevice in memberDevices)
-            {
-                var outboundContext = new OutboundPayloadContext(
-                    group.Id,
-                    senderId,
-                    member.Id,
-                    memberDevice,
-                    AppId.Chat,
-                    payloadBytes,
-                    DeliveryRoute.RelayedOneToOne);
+            var outboundContext = new OutboundPayloadContext(
+                group.Id,
+                senderId,
+                member.Id,
+                default(DeviceId),
+                AppId.Chat,
+                payloadBytes,
+                DeliveryRoute.RelayedOneToOne);
 
-                // Best-effort per member device: a failed fan-out send does not roll back the committed mutation.
-                await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
-            }
+            // Best-effort per member account: a failed fan-out send does not roll back the committed mutation.
+            await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
         }
-    }
-
-    private Task<DomainResult> EnsurePairwiseSessionAsync(
-        PublicIdentityId ownerId,
-        PublicIdentityId remotePeerId,
-        DeviceId remoteDeviceId,
-        RelayEndpoint relayEndpoint,
-        CancellationToken ct)
-    {
-        return PairwiseSessionEstablishment.EnsureSessionAsync(
-            ownerId, _localDeviceContext.LocalDeviceId, remotePeerId, remoteDeviceId, relayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, ct);
     }
 
     private async Task TryIngestEndorsementsAsync(
@@ -1349,34 +992,6 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         IReadOnlyList<UuidCiphertextBytes> Admin,
         IReadOnlyList<UuidCiphertextBytes> Active,
         IReadOnlyList<UuidCiphertextBytes> Pending);
-
-    private static IReadOnlyList<ChannelMember> BuildMembersFromRoster(
-        IReadOnlyList<RosterEntry> entries,
-        PublicIdentityId fallbackInviterId,
-        IDateTimeProvider timeProvider)
-    {
-        var members = new List<ChannelMember>();
-        foreach (var entry in entries)
-        {
-            // JoinedAtEpoch is not recoverable from the relay roster projection; Genesis is a
-            // placeholder. The epoch is informational only — authorization depends on IsActive.
-            MembershipState? state = entry.MembershipStatus switch
-            {
-                RosterMembershipStatus.Active => new MembershipState.Active(EpochNumber.Genesis, timeProvider.UtcNow),
-                RosterMembershipStatus.Invited => new MembershipState.Invited(
-                    entry.InvitedBy ?? fallbackInviterId,
-                    timeProvider.UtcNow),
-                _ => null
-            };
-
-            if (state is not null)
-            {
-                members.Add(new ChannelMember(entry.MemberId, entry.Role, state));
-            }
-        }
-
-        return members;
-    }
 
     /// <summary>
     /// Detects member-removal mutations in a signed group change. The signed change is the

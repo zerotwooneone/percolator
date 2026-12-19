@@ -323,7 +323,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             return DomainResult.Success();
         }
 
-        var decryptResult = _profileManager.DecryptProfile(fetchResult.Value, profileKey, _cryptoEngine, dto.Revision);
+        var decryptResult = _profileManager.DecryptProfile(fetchResult.Value.Package, profileKey, _cryptoEngine, dto.Revision);
         if (decryptResult.IsFailure)
         {
             return DomainResult.Failure(decryptResult.Error);

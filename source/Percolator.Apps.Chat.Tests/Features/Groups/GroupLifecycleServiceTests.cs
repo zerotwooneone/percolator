@@ -27,10 +27,8 @@ public sealed class GroupLifecycleServiceTests
     private TestPayloadSender _payloadSender = null!;
     private TestPayloadSerializer _serializer = null!;
     private FakeGroupKeyDistributionService _keyDistribution = null!;
-    private InMemoryRatchetSessionRepository _ratchetSessionRepo = null!;
-    private FakePreKeyBundleProvider _preKeyBundleProvider = null!;
-    private FakeHandshakeInitiator _handshakeInitiator = null!;
-    private InMemoryPeerDeviceRegistrationStore _deviceRegistrationStore = null!;
+    private InMemoryLocalIdentityKeyStore _localIdentityKeyStore = null!;
+    private Percolator.Application.Groups.GroupStateSynchronizer _groupStateSynchronizer = null!;
     private InMemoryIdentityProfileRepository _identityProfileRepo = null!;
     private InMemoryUnknownGroupCache _unknownGroupCache = null!;
     private FakeDateTimeProvider _timeProvider = null!;
@@ -58,10 +56,7 @@ public sealed class GroupLifecycleServiceTests
         _payloadSender = new TestPayloadSender();
         _serializer = new TestPayloadSerializer();
         _keyDistribution = new FakeGroupKeyDistributionService();
-        _ratchetSessionRepo = new InMemoryRatchetSessionRepository();
-        _preKeyBundleProvider = new FakePreKeyBundleProvider();
-        _handshakeInitiator = new FakeHandshakeInitiator();
-        _deviceRegistrationStore = new InMemoryPeerDeviceRegistrationStore();
+        _localIdentityKeyStore = new InMemoryLocalIdentityKeyStore();
         _identityProfileRepo = new InMemoryIdentityProfileRepository();
         _unknownGroupCache = new InMemoryUnknownGroupCache();
         _timeProvider = new FakeDateTimeProvider(new DateTimeOffset(2026, 10, 10, 12, 0, 0, TimeSpan.Zero));
@@ -69,6 +64,25 @@ public sealed class GroupLifecycleServiceTests
         _authCredentialStore = new InMemoryAuthCredentialStore();
         _authCredentialClient = new FakeRelayAuthCredentialClient();
         _relayDirectory = new FakeRelayDirectory();
+
+        var endorsementCoordinator = new GroupSendEndorsementCoordinator(
+            new InMemoryGroupSendEndorsementStore(),
+            _proofEngine,
+            _credentialsRepo,
+            _channelRepo,
+            _timeProvider);
+        _groupStateSynchronizer = new Percolator.Application.Groups.GroupStateSynchronizer(
+            _channelRepo,
+            _credentialsRepo,
+            _relayClient,
+            _wireCodec,
+            _relayDirectory,
+            _authCredentialStore,
+            _authCredentialClient,
+            _proofEngine,
+            endorsementCoordinator,
+            _timeProvider,
+            _eventPublisher);
 
         _sut = new GroupLifecycleService(
             _channelRepo,
@@ -81,10 +95,8 @@ public sealed class GroupLifecycleServiceTests
             _payloadSender,
             _serializer,
             _keyDistribution,
-            _ratchetSessionRepo,
-            _preKeyBundleProvider,
-            _handshakeInitiator,
-            _deviceRegistrationStore,
+            _localIdentityKeyStore,
+            _groupStateSynchronizer,
             _identityProfileRepo,
             _unknownGroupCache,
             _timeProvider,
@@ -95,12 +107,7 @@ public sealed class GroupLifecycleServiceTests
             _authCredentialStore,
             _authCredentialClient,
             _relayDirectory,
-            new GroupSendEndorsementCoordinator(
-                new InMemoryGroupSendEndorsementStore(),
-                _proofEngine,
-                _credentialsRepo,
-                _channelRepo,
-                _timeProvider),
+            endorsementCoordinator,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupLifecycleService>.Instance);
 
         _creatorId = PublicIdentityId.New();
@@ -171,10 +178,6 @@ public sealed class GroupLifecycleServiceTests
         // invitee is skipped with a warning rather than receiving an uncorrelated envelope.
         var directChannel = ChatTestFactory.CreateDirectChannel(_timeProvider, ownerId: _creatorId, peerId: _inviteeId);
         await _channelRepo.SaveDirectAsync(directChannel);
-
-        // Unknown invitee device set: the null-selector relay bootstrap returns this bundle's device.
-        var inviteeDevice = new DeviceId(7);
-        _preKeyBundleProvider.BundleToReturn = CreateBundle(inviteeDevice);
 
         var result = await _sut.CreateGroupAsync(
             new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));

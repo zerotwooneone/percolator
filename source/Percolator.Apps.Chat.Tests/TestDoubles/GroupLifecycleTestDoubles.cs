@@ -192,6 +192,19 @@ public sealed class FakeGroupWireCodec : IGroupWireCodec
             {
                 writer.Write(false);
             }
+
+            if (member.IsActive && member.ProfileCredential is { } cred)
+            {
+                writer.Write(true);
+                writer.Write(cred.ProfileKeySpan);
+                writer.Write(cred.IdentityPublicKey.Span);
+                writer.Write(cred.ProfileRevision);
+                writer.Write(cred.CredentialSignatureSpan);
+            }
+            else
+            {
+                writer.Write(false);
+            }
         }
 
         writer.Flush();
@@ -218,7 +231,19 @@ public sealed class FakeGroupWireCodec : IGroupWireCodec
                 PublicIdentityId? invitedBy = reader.ReadBoolean()
                     ? PublicIdentityId.FromBytes(reader.ReadBytes(16))
                     : null;
-                entries.Add(new RosterEntry(memberId, role, status, invitedBy));
+                GroupMemberProfileCredential? cred = null;
+                if (reader.ReadBoolean())
+                {
+                    var pk = reader.ReadBytes(32);
+                    var ik = Percolator.Domain.Identities.ValueObjects.IdentityKey.FromSpan(reader.ReadBytes(32));
+                    var rev = reader.ReadUInt32();
+                    var sig = reader.ReadBytes(64);
+                    if (status == RosterMembershipStatus.Active)
+                    {
+                        cred = new GroupMemberProfileCredential(pk, ik, rev, sig);
+                    }
+                }
+                entries.Add(new RosterEntry(memberId, role, status, invitedBy, cred));
             }
 
             return DomainResult<(string, IReadOnlyList<RosterEntry>, uint?)>.Success((title, entries, disappearingMessageTimerSeconds));
