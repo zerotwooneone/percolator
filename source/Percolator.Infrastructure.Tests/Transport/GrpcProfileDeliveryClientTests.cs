@@ -119,7 +119,8 @@ public sealed class GrpcProfileDeliveryClientTests
         // Target B succeeded despite Target A failing
         results.Should().ContainKey(locatorB);
         results[locatorB].IsSuccess.Should().BeTrue();
-        results[locatorB].Value.Nonce.Should().Equal(validNonce);
-        results[locatorB].Value.Ciphertext.Should().Equal(validCiphertext);
+        results[locatorB].Value.Package.Nonce.Should().Equal(validNonce);
+        results[locatorB].Value.Package.Ciphertext.Should().Equal(validCiphertext);
+        results[locatorB].Value.HostedRevision.Should().Be(1);
     }
 }

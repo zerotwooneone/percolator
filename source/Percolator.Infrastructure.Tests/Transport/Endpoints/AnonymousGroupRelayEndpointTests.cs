@@ -475,4 +475,25 @@ public sealed class AnonymousGroupRelayEndpointTests
         var actInvalid = async () => await endpoint.FetchGroupState(invalidProofReq, new TestServerCallContext());
         await actInvalid.Should().ThrowAsync<RpcException>().Where(e => e.StatusCode == StatusCode.PermissionDenied);
     }
+
+    [TestCase(GroupMutationAction.ModifyRole)]
+    [TestCase(GroupMutationAction.ModifyMemberProfile)]
+    public async Task CommitRosterMutation_ModifyRoleAndModifyMemberProfile_CommitSuccessfully(GroupMutationAction action)
+    {
+        var repo = new InMemoryLedgerRepo();
+        var verifier = new TestZkGroupVerifier();
+        var timeProvider = new FixedTimeProvider();
+        var mailboxStore = new FakeRelayMailboxCapabilityStore();
+        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
+
+        var channelId = ChannelId.New();
+        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
+
+        var response = await endpoint.CommitRosterMutation(
+            BuildMutationRequest(channelId, 0, new byte[] { 4, 5, 6 }, action),
+            new TestServerCallContext());
+
+        response.Committed.Should().BeTrue();
+        response.NewRevision.Should().Be(1);
+    }
 }

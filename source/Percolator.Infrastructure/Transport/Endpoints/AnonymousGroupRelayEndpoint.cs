@@ -291,6 +291,8 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             GroupMutationAction.DeleteMember => GroupLedgerMutationKind.DeleteMember,
             GroupMutationAction.ModifyTitle => GroupLedgerMutationKind.ModifyTitle,
             GroupMutationAction.ModifyTimer => GroupLedgerMutationKind.ModifyTimer,
+            GroupMutationAction.ModifyRole => GroupLedgerMutationKind.ModifyRole,
+            GroupMutationAction.ModifyMemberProfile => GroupLedgerMutationKind.ModifyMemberProfile,
             _ => null
         };
     }

@@ -67,6 +67,13 @@ public sealed class ProtobufGroupWireCodec : IGroupWireCodec
             {
                 entry.InvitedBy = ByteString.CopyFrom(invited.InvitedBy.ToByteArray());
             }
+            if (member.IsActive && member.ProfileCredential is { } cred)
+            {
+                entry.ProfileKey = ByteString.CopyFrom(cred.ProfileKeySpan);
+                entry.IdentityPublicKey = ByteString.CopyFrom(cred.IdentityPublicKey.Span);
+                entry.ProfileRevision = cred.ProfileRevision;
+                entry.CredentialSignature = ByteString.CopyFrom(cred.CredentialSignatureSpan);
+            }
             document.Entries.Add(entry);
         }
 
@@ -120,11 +127,29 @@ public sealed class ProtobufGroupWireCodec : IGroupWireCodec
             var document = GroupRosterDocument.Parser.ParseFrom(plaintext);
 
             var entries = document.Entries
-                .Select(e => new RosterEntry(
-                    PublicIdentityId.FromBytes(e.MemberId.Span),
-                    (ChannelRole)e.Role,
-                    FromWireStatus(e.MembershipStatus),
-                    e.InvitedBy.Length == 16 ? PublicIdentityId.FromBytes(e.InvitedBy.Span) : null))
+                .Select(e =>
+                {
+                    var status = FromWireStatus(e.MembershipStatus);
+                    GroupMemberProfileCredential? cred = null;
+                    if (status == Application.Ports.RosterMembershipStatus.Active &&
+                        e.ProfileKey.Length == 32 &&
+                        e.IdentityPublicKey.Length == 32 &&
+                        e.CredentialSignature.Length == 64)
+                    {
+                        cred = new GroupMemberProfileCredential(
+                            e.ProfileKey.Span,
+                            Domain.Identities.ValueObjects.IdentityKey.FromSpan(e.IdentityPublicKey.Span),
+                            Math.Max(1u, e.ProfileRevision),
+                            e.CredentialSignature.Span);
+                    }
+
+                    return new RosterEntry(
+                        PublicIdentityId.FromBytes(e.MemberId.Span),
+                        (ChannelRole)e.Role,
+                        status,
+                        e.InvitedBy.Length == 16 ? PublicIdentityId.FromBytes(e.InvitedBy.Span) : null,
+                        cred);
+                })
                 .ToArray();
 
             uint? timerSeconds = document.HasDisappearingMessageTimerSeconds

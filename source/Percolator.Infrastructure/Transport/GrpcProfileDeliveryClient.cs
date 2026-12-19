@@ -32,7 +32,7 @@ public sealed class GrpcProfileDeliveryClient : IProfileDeliveryClient
         _directClient = directClient ?? throw new ArgumentNullException(nameof(directClient));
     }
 
-    public async ValueTask<DomainResult<ProfileCiphertextPackage>> FetchProfileAsync(
+    public async ValueTask<DomainResult<FetchedProfileSlot>> FetchProfileAsync(
         Uri? endpointUri,
         BlindedProfileLocator locator,
         CancellationToken ct = default)
@@ -44,7 +44,7 @@ public sealed class GrpcProfileDeliveryClient : IProfileDeliveryClient
             var client = GetClient(endpointUri);
             if (client == null)
             {
-                return DomainResult<ProfileCiphertextPackage>.Failure(new DomainError(
+                return DomainResult<FetchedProfileSlot>.Failure(new DomainError(
                     "ENDPOINT_REQUIRED",
                     "Endpoint URI is required when no direct client is configured."));
             }
@@ -57,7 +57,7 @@ public sealed class GrpcProfileDeliveryClient : IProfileDeliveryClient
             var response = await client.GetProfileAsync(request, cancellationToken: ct);
             if (!response.Found)
             {
-                return DomainResult<ProfileCiphertextPackage>.Failure(new DomainError(
+                return DomainResult<FetchedProfileSlot>.Failure(new DomainError(
                     "PROFILE_NOT_FOUND",
                     "Profile was not found on the remote endpoint."));
             }
@@ -66,17 +66,17 @@ public sealed class GrpcProfileDeliveryClient : IProfileDeliveryClient
                 response.Nonce.ToByteArray(),
                 response.Ciphertext.ToByteArray());
 
-            return DomainResult<ProfileCiphertextPackage>.Success(package);
+            return DomainResult<FetchedProfileSlot>.Success(new FetchedProfileSlot(package, response.Revision));
         }
         catch (RpcException ex)
         {
-            return DomainResult<ProfileCiphertextPackage>.Failure(new DomainError(
+            return DomainResult<FetchedProfileSlot>.Failure(new DomainError(
                 "PROFILE_RPC_ERROR",
                 ex.Status.Detail ?? ex.Message));
         }
         catch (Exception ex)
         {
-            return DomainResult<ProfileCiphertextPackage>.Failure(new DomainError(
+            return DomainResult<FetchedProfileSlot>.Failure(new DomainError(
                 "PROFILE_FETCH_FAILED",
                 ex.Message));
         }
@@ -190,7 +190,7 @@ public sealed class GrpcProfileDeliveryClient : IProfileDeliveryClient
         }
     }
 
-    public async Task<IReadOnlyDictionary<BlindedProfileLocator, DomainResult<ProfileCiphertextPackage>>> BatchFetchProfilesAsync(
+    public async Task<IReadOnlyDictionary<BlindedProfileLocator, DomainResult<FetchedProfileSlot>>> BatchFetchProfilesAsync(
         IEnumerable<(Uri? Endpoint, BlindedProfileLocator Locator)> targets,
         CancellationToken ct = default)
     {
@@ -205,14 +205,14 @@ public sealed class GrpcProfileDeliveryClient : IProfileDeliveryClient
             }
             catch (Exception ex)
             {
-                return (target.Locator, Result: DomainResult<ProfileCiphertextPackage>.Failure(new DomainError(
+                return (target.Locator, Result: DomainResult<FetchedProfileSlot>.Failure(new DomainError(
                     "BATCH_FETCH_FAILED",
                     ex.Message)));
             }
         });
 
         var completed = await Task.WhenAll(tasks).ConfigureAwait(false);
-        var results = new Dictionary<BlindedProfileLocator, DomainResult<ProfileCiphertextPackage>>();
+        var results = new Dictionary<BlindedProfileLocator, DomainResult<FetchedProfileSlot>>();
         foreach (var (locator, result) in completed)
         {
             results[locator] = result;

@@ -204,6 +204,8 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
             GroupLedgerMutationKind.DeleteMember => GroupMutationAction.DeleteMember,
             GroupLedgerMutationKind.ModifyTitle => GroupMutationAction.ModifyTitle,
             GroupLedgerMutationKind.ModifyTimer => GroupMutationAction.ModifyTimer,
+            GroupLedgerMutationKind.ModifyRole => GroupMutationAction.ModifyRole,
+            GroupLedgerMutationKind.ModifyMemberProfile => GroupMutationAction.ModifyMemberProfile,
             _ => null
         };
     }
