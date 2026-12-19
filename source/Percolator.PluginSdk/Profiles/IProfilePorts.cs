@@ -121,12 +121,16 @@ public interface IProfileManager
         uint? expectedRevision = null);
 }
 
+public readonly record struct FetchedProfileSlot(
+    ProfileCiphertextPackage Package,
+    uint HostedRevision);
+
 /// <summary>
 /// Delivery client port for unauthenticated profile queries and mutations against Relays.
 /// </summary>
 public interface IProfileDeliveryClient
 {
-    ValueTask<DomainResult<ProfileCiphertextPackage>> FetchProfileAsync(
+    ValueTask<DomainResult<FetchedProfileSlot>> FetchProfileAsync(
         Uri? endpointUri,
         BlindedProfileLocator locator,
         CancellationToken ct = default);

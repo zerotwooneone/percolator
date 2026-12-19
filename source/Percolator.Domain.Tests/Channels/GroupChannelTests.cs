@@ -583,4 +583,45 @@ public class GroupChannelTests
         group.PendingMembers.Should().ContainSingle(m => m.Id == invitee.Id);
         group.Members.Should().HaveCount(3);
     }
+
+    [Test]
+    public void PromotedAdmin_CanInvitePostGenesisMember_And_EvictOriginalCreator()
+    {
+        var group = CreateGroup();
+        var peer2 = PublicIdentityId.New();
+        var peer4 = PublicIdentityId.New();
+
+        group.InviteMember(_ownerId, peer2, ChannelRole.Member, _timeProvider).IsSuccess.Should().BeTrue();
+        group.PromotePendingMember(peer2, _timeProvider).IsSuccess.Should().BeTrue();
+        group.ChangeMemberRole(_ownerId, peer2, ChannelRole.Admin, _timeProvider).IsSuccess.Should().BeTrue();
+
+        group.InviteMember(peer2, peer4, ChannelRole.Member, _timeProvider).IsSuccess.Should().BeTrue();
+        group.RemoveMember(peer2, _ownerId, _timeProvider).IsSuccess.Should().BeTrue();
+
+        group.ActiveMembers.Select(m => m.Id).Should().BeEquivalentTo(new[] { peer2 });
+        group.PendingMembers.Select(m => m.Id).Should().BeEquivalentTo(new[] { peer4 });
+    }
+
+    [Test]
+    public void UpdateMemberProfileCredential_And_Rebase_PreservesCredential()
+    {
+        var cred1 = new GroupMemberProfileCredential(
+            new byte[32],
+            Percolator.Domain.Identities.ValueObjects.IdentityKey.FromSpan(new byte[32]),
+            1,
+            new byte[64]);
+        var group = GroupChannel.CreateGenesis(_channelId, _ownerId, "Security Team", _timeProvider, creatorProfileCredential: cred1).Value!;
+
+        var cred2 = new GroupMemberProfileCredential(
+            Enumerable.Repeat((byte)7, 32).ToArray(),
+            Percolator.Domain.Identities.ValueObjects.IdentityKey.FromSpan(new byte[32]),
+            2,
+            new byte[64]);
+        group.UpdateMemberProfileCredential(_ownerId, cred2, _timeProvider).IsSuccess.Should().BeTrue();
+        group.CurrentEpoch.Value.Should().Be(1);
+
+        var rebasedMemberWithoutCred = ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow);
+        group.Rebase(new EpochNumber(2), new[] { rebasedMemberWithoutCred }, _timeProvider).IsSuccess.Should().BeTrue();
+        group.ActiveMembers.Single(m => m.Id == _ownerId).ProfileCredential.Should().BeSameAs(cred2);
+    }
 }

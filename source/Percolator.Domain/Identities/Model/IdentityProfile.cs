@@ -13,6 +13,7 @@ public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
     public IdentityState State { get; private set; }
     public DateTimeOffset CreatedAtUtc { get; private set; }
     public DateTimeOffset? DisabledAtUtc { get; private set; }
+    public uint ProfileRevision { get; private set; } = 1;
 
     private IdentityProfile(
         PublicIdentityId id,
@@ -36,16 +37,19 @@ public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
         IdentityRole role,
         IdentityState state,
         DateTimeOffset createdAtUtc,
-        DateTimeOffset? disabledAtUtc = null)
+        DateTimeOffset? disabledAtUtc = null,
+        uint profileRevision = 1)
     {
         if (!id.IsValid) throw new ArgumentException("PublicIdentityId cannot be empty.", nameof(id));
         if (string.IsNullOrWhiteSpace(displayName)) throw new ArgumentException("DisplayName cannot be null or whitespace.", nameof(displayName));
         if (state == IdentityState.Disabled && !disabledAtUtc.HasValue) throw new ArgumentException("Disabled identity must have a DisabledAtUtc timestamp.", nameof(disabledAtUtc));
         if (state != IdentityState.Disabled && disabledAtUtc.HasValue) throw new ArgumentException("Non-disabled identity cannot have a DisabledAtUtc timestamp.", nameof(disabledAtUtc));
+        if (profileRevision < 1) throw new ArgumentOutOfRangeException(nameof(profileRevision));
 
         var profile = new IdentityProfile(id, displayName, role, state, createdAtUtc)
         {
-            DisabledAtUtc = disabledAtUtc
+            DisabledAtUtc = disabledAtUtc,
+            ProfileRevision = profileRevision
         };
         return profile;
     }
@@ -107,4 +111,6 @@ public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
 
         return DomainResult.Success();
     }
+
+    public uint IncrementProfileRevision() => ++ProfileRevision;
 }

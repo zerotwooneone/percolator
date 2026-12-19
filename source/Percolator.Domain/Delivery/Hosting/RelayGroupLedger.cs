@@ -153,6 +153,11 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
                 "The verified creator ciphertext must appear in both the genesis admin and active sets."));
         }
 
+        if (!adminUuidCiphertexts.All(activeUuidCiphertexts.Contains))
+        {
+            return DomainResult<RelayGroupLedger>.Failure(new DomainError("ADMIN_NOT_ACTIVE", "Every admin ciphertext must also be present in the active member set."));
+        }
+
         var ledger = new RelayGroupLedger(
             channelId,
             relayIdentityId,
@@ -258,6 +263,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             case GroupLedgerMutationKind.DeleteMember:
             case GroupLedgerMutationKind.ModifyTitle:
             case GroupLedgerMutationKind.ModifyTimer:
+            case GroupLedgerMutationKind.ModifyRole:
                 if (!AdminUuidCiphertexts.Contains(presenterAciCiphertext))
                 {
                     return DomainResult.Failure(new DomainError("UNAUTHORIZED_MUTATION", "Only an admin of this group may commit this mutation."));
@@ -273,9 +279,25 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
                     return DomainResult.Failure(new DomainError("EMPTY_ADMIN_SET", "The replacement admin set cannot be empty."));
                 }
 
+                if (!newAdminUuidCiphertexts.All(newActiveUuidCiphertexts.Contains))
+                {
+                    return DomainResult.Failure(new DomainError("ADMIN_NOT_ACTIVE", "Every admin ciphertext must also be present in the active member set."));
+                }
+
                 nextAdmin = new HashSet<UuidCiphertextBytes>(newAdminUuidCiphertexts);
                 nextActive = new HashSet<UuidCiphertextBytes>(newActiveUuidCiphertexts);
                 nextPending = new HashSet<UuidCiphertextBytes>(newPendingUuidCiphertexts);
+                break;
+
+            case GroupLedgerMutationKind.ModifyMemberProfile:
+                if (!ActiveUuidCiphertexts.Contains(presenterAciCiphertext))
+                {
+                    return DomainResult.Failure(new DomainError("UNAUTHORIZED_MUTATION", "Only an active member of this group may update their member profile."));
+                }
+
+                nextAdmin = AdminUuidCiphertexts;
+                nextActive = ActiveUuidCiphertexts;
+                nextPending = PendingUuidCiphertexts;
                 break;
 
             default:

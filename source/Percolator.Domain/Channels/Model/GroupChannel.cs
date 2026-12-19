@@ -70,7 +70,8 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         string name,
         IDateTimeProvider timeProvider,
         RelayEndpoint? relayEndpoint = null,
-        IEnumerable<PublicIdentityId>? initialInvitees = null)
+        IEnumerable<PublicIdentityId>? initialInvitees = null,
+        GroupMemberProfileCredential? creatorProfileCredential = null)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -81,7 +82,8 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         var creatorMember = new ChannelMember(
             creatorId,
             ChannelRole.Admin,
-            new MembershipState.Active(EpochNumber.Genesis, timeProvider.UtcNow));
+            new MembershipState.Active(EpochNumber.Genesis, timeProvider.UtcNow),
+            creatorProfileCredential);
         group._members.Add(creatorMember);
         group._membersById[creatorId] = creatorMember;
 
@@ -235,7 +237,8 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
     /// </summary>
     public DomainResult PromotePendingMember(
         PublicIdentityId memberId,
-        IDateTimeProvider timeProvider)
+        IDateTimeProvider timeProvider,
+        GroupMemberProfileCredential? profileCredential = null)
     {
         if (!_membersById.TryGetValue(memberId, out var member))
         {
@@ -247,6 +250,11 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         if (transition.IsFailure)
         {
             return transition;
+        }
+
+        if (profileCredential is not null)
+        {
+            member.SetProfileCredential(profileCredential);
         }
 
         CurrentEpoch = newEpoch;
@@ -448,6 +456,23 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         return DomainResult.Success();
     }
 
+    public DomainResult UpdateMemberProfileCredential(
+        PublicIdentityId actorId,
+        GroupMemberProfileCredential credential,
+        IDateTimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(credential);
+        if (!_membersById.TryGetValue(actorId, out var member) || !member.IsActive)
+        {
+            return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only active channel members can update their profile credential."));
+        }
+
+        member.SetProfileCredential(credential);
+        CurrentEpoch = CurrentEpoch.Next();
+        LastActivityUtc = timeProvider.UtcNow;
+        return DomainResult.Success();
+    }
+
     public DomainResult AppendPayload(ChannelPayload payload, IDateTimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(payload);
@@ -543,10 +568,19 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
                 $"Disappearing message timer must be null, 0, or in range 1..{DisappearingMessageTimerRules.MaxTimerSeconds} seconds."));
         }
 
+        var previousCredentials = _members
+            .Where(m => m.IsActive && m.ProfileCredential != null)
+            .ToDictionary(m => m.Id, m => m.ProfileCredential!);
+
         _members.Clear();
         _membersById.Clear();
         foreach (var member in rosterList)
         {
+            if (member.IsActive && member.ProfileCredential == null && previousCredentials.TryGetValue(member.Id, out var prevCred))
+            {
+                member.SetProfileCredential(prevCred);
+            }
+
             if (_membersById.TryAdd(member.Id, member))
             {
                 _members.Add(member);

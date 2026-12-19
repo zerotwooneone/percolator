@@ -15,5 +15,7 @@ public enum GroupLedgerMutationKind
     DeletePending = 3,
     DeleteMember = 4,
     ModifyTitle = 5,
-    ModifyTimer = 6
+    ModifyTimer = 6,
+    ModifyRole = 7,
+    ModifyMemberProfile = 8
 }

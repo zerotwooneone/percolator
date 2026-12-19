@@ -14,16 +14,22 @@ public sealed class ChannelMember : IEntity<PublicIdentityId>
     public PublicIdentityId Id { get; }
     public ChannelRole Role { get; private set; }
     public MembershipState State { get; private set; }
+    public GroupMemberProfileCredential? ProfileCredential { get; private set; }
 
     public bool IsActive => State is MembershipState.Active;
     public bool IsInvited => State is MembershipState.Invited;
 
-    public ChannelMember(PublicIdentityId id, ChannelRole role, MembershipState state)
+    public ChannelMember(
+        PublicIdentityId id,
+        ChannelRole role,
+        MembershipState state,
+        GroupMemberProfileCredential? profileCredential = null)
     {
         ArgumentNullException.ThrowIfNull(state);
         Id = id;
         Role = role;
         State = state;
+        ProfileCredential = state is MembershipState.Active ? profileCredential : null;
     }
 
     internal DomainResult Activate(EpochNumber epoch, DateTimeOffset activatedAtUtc)
@@ -45,6 +51,7 @@ public sealed class ChannelMember : IEntity<PublicIdentityId>
         }
 
         State = new MembershipState.Invited(invitedBy, invitedAtUtc);
+        ProfileCredential = null;
         return DomainResult.Success();
     }
 
@@ -56,6 +63,7 @@ public sealed class ChannelMember : IEntity<PublicIdentityId>
         }
 
         State = new MembershipState.Declined(declinedAtUtc);
+        ProfileCredential = null;
         return DomainResult.Success();
     }
 
@@ -67,6 +75,7 @@ public sealed class ChannelMember : IEntity<PublicIdentityId>
         }
 
         State = new MembershipState.Expired(expiredAtUtc);
+        ProfileCredential = null;
         return DomainResult.Success();
     }
 
@@ -78,6 +87,17 @@ public sealed class ChannelMember : IEntity<PublicIdentityId>
         }
 
         Role = newRole;
+        return DomainResult.Success();
+    }
+
+    internal DomainResult SetProfileCredential(GroupMemberProfileCredential? credential)
+    {
+        if (!IsActive)
+        {
+            return InvalidTransition(nameof(SetProfileCredential));
+        }
+
+        ProfileCredential = credential;
         return DomainResult.Success();
     }
 

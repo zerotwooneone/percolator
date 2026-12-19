@@ -555,4 +555,87 @@ public class RelayGroupLedgerTests
         ledger.VerifyDispatchAccess(_pendingProof, _serverSecretParams, _verifier, _timeProvider)
             .IsSuccess.Should().BeTrue();
     }
+
+    [Test]
+    public void CommitMutation_ModifyRole_AdminSucceeds_NonAdminAndInvalidRoleSetsFail()
+    {
+        var ledger = CreateLedger();
+
+        // Non-admin presenter -> UNAUTHORIZED_MUTATION
+        var nonAdminResult = ledger.CommitMutation(
+            EpochNumber.Genesis,
+            GroupLedgerMutationKind.ModifyRole,
+            _dummyBlob,
+            _memberProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider,
+            Set(_adminCipher, _memberCipher),
+            Set(_adminCipher, _memberCipher),
+            Set(_pendingCipher));
+        nonAdminResult.IsFailure.Should().BeTrue();
+        nonAdminResult.Error.Code.Should().Be("UNAUTHORIZED_MUTATION");
+
+        // Admin not in active set -> ADMIN_NOT_ACTIVE
+        var notActiveResult = ledger.CommitMutation(
+            EpochNumber.Genesis,
+            GroupLedgerMutationKind.ModifyRole,
+            _dummyBlob,
+            _adminProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider,
+            Set(_adminCipher, _pendingCipher),
+            Set(_adminCipher, _memberCipher),
+            Set(_pendingCipher));
+        notActiveResult.IsFailure.Should().BeTrue();
+        notActiveResult.Error.Code.Should().Be("ADMIN_NOT_ACTIVE");
+
+        // Valid admin promotion -> succeeds
+        var okResult = ledger.CommitMutation(
+            EpochNumber.Genesis,
+            GroupLedgerMutationKind.ModifyRole,
+            _dummyBlob,
+            _adminProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider,
+            Set(_adminCipher, _memberCipher),
+            Set(_adminCipher, _memberCipher),
+            Set(_pendingCipher));
+        okResult.IsSuccess.Should().BeTrue();
+        ledger.AdminUuidCiphertexts.Should().Contain(_memberCipher);
+    }
+
+    [Test]
+    public void CommitMutation_ModifyMemberProfile_ActiveMemberSucceedsAndIgnoresRoleSets_PendingFails()
+    {
+        var ledger = CreateLedger();
+
+        var pendingResult = ledger.CommitMutation(
+            EpochNumber.Genesis,
+            GroupLedgerMutationKind.ModifyMemberProfile,
+            _dummyBlob,
+            _pendingProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider);
+        pendingResult.IsFailure.Should().BeTrue();
+        pendingResult.Error.Code.Should().Be("UNAUTHORIZED_MUTATION");
+
+        var activeResult = ledger.CommitMutation(
+            EpochNumber.Genesis,
+            GroupLedgerMutationKind.ModifyMemberProfile,
+            _dummyBlob,
+            _memberProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider,
+            Set(_memberCipher),
+            Set(_memberCipher),
+            Set());
+        activeResult.IsSuccess.Should().BeTrue();
+        ledger.AdminUuidCiphertexts.Should().BeEquivalentTo(Set(_adminCipher));
+        ledger.ActiveUuidCiphertexts.Should().BeEquivalentTo(Set(_adminCipher, _memberCipher));
+    }
 }
