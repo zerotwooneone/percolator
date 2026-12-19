@@ -10,6 +10,7 @@ public sealed class IdentityProfileEntity
     public int State { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset? DisabledAtUtc { get; set; }
+    public uint ProfileRevision { get; set; } = 1;
 }
 
 public sealed class LocalDeviceEntity

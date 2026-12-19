@@ -300,10 +300,24 @@ public sealed class SqliteChannelRepository : IChannelRepository
             _ => throw new InvalidOperationException($"Unknown membership status {entity.MembershipStatus} for member {entity.MemberIdentityId}.")
         };
 
+        GroupMemberProfileCredential? cred = null;
+        if (entity.MembershipStatus == 0 &&
+            entity.MemberProfileKey is { Length: 32 } &&
+            entity.MemberIdentityPublicKey is { Length: 32 } &&
+            entity.MemberProfileSignature is { Length: 64 })
+        {
+            cred = new GroupMemberProfileCredential(
+                entity.MemberProfileKey,
+                Domain.Identities.ValueObjects.IdentityKey.FromSpan(entity.MemberIdentityPublicKey),
+                Math.Max(1u, entity.MemberProfileRevision ?? 1u),
+                entity.MemberProfileSignature);
+        }
+
         return new ChannelMember(
             new Domain.Identities.PublicIdentityId(entity.MemberIdentityId),
             (ChannelRole)entity.Role,
-            state);
+            state,
+            cred);
     }
 
     private static void MapMemberToEntity(ChannelMember member, ChatChannelMemberEntity entity)
@@ -335,6 +349,21 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 entity.InvitedByIdentityId = null;
                 entity.StateChangedAtUtc = expired.ExpiredAtUtc;
                 break;
+        }
+
+        if (member.IsActive && member.ProfileCredential is { } cred)
+        {
+            entity.MemberProfileKey = cred.ProfileKeySpan.ToArray();
+            entity.MemberIdentityPublicKey = cred.IdentityPublicKey.Span.ToArray();
+            entity.MemberProfileRevision = cred.ProfileRevision;
+            entity.MemberProfileSignature = cred.CredentialSignatureSpan.ToArray();
+        }
+        else
+        {
+            entity.MemberProfileKey = null;
+            entity.MemberIdentityPublicKey = null;
+            entity.MemberProfileRevision = null;
+            entity.MemberProfileSignature = null;
         }
     }
 

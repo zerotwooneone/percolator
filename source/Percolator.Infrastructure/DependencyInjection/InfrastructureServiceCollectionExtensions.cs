@@ -417,6 +417,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddHostedService(sp => new GroupInvitationExpiryWorker(
             sp.GetRequiredService<IServiceScopeFactory>(),
             sp.GetRequiredService<TimeProvider>()));
+        services.AddHostedService<GroupRosterProfileSyncHost>();
 
         return services;
     }

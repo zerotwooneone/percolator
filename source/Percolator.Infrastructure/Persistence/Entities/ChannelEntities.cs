@@ -26,6 +26,10 @@ public sealed class ChatChannelMemberEntity
     public Guid? InvitedByIdentityId { get; set; }
     public uint? JoinedAtEpoch { get; set; }
     public DateTimeOffset? StateChangedAtUtc { get; set; }
+    public byte[]? MemberProfileKey { get; set; }
+    public byte[]? MemberIdentityPublicKey { get; set; }
+    public uint? MemberProfileRevision { get; set; }
+    public byte[]? MemberProfileSignature { get; set; }
 }
 
 public sealed class ChatChannelPayloadEntity

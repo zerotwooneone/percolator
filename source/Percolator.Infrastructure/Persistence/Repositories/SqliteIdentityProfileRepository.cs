@@ -40,7 +40,8 @@ public sealed class SqliteIdentityProfileRepository : IIdentityProfileRepository
             (IdentityRole)entity.Role,
             (IdentityState)entity.State,
             entity.CreatedAtUtc,
-            entity.DisabledAtUtc);
+            entity.DisabledAtUtc,
+            Math.Max(1u, entity.ProfileRevision));
     }
 
     public async Task<IReadOnlyList<IdentityProfile>> GetAllAsync(CancellationToken cancellationToken = default)
@@ -56,7 +57,8 @@ public sealed class SqliteIdentityProfileRepository : IIdentityProfileRepository
             (IdentityRole)entity.Role,
             (IdentityState)entity.State,
             entity.CreatedAtUtc,
-            entity.DisabledAtUtc)).ToList();
+            entity.DisabledAtUtc,
+            Math.Max(1u, entity.ProfileRevision))).ToList();
     }
 
     public async Task SaveAsync(IdentityProfile profile, CancellationToken cancellationToken = default)
@@ -77,7 +79,8 @@ public sealed class SqliteIdentityProfileRepository : IIdentityProfileRepository
                 Role = (int)profile.Role,
                 State = (int)profile.State,
                 CreatedAtUtc = profile.CreatedAtUtc,
-                DisabledAtUtc = profile.DisabledAtUtc
+                DisabledAtUtc = profile.DisabledAtUtc,
+                ProfileRevision = profile.ProfileRevision
             };
             await db.IdentityProfiles.AddAsync(entity, cancellationToken);
         }
@@ -87,6 +90,7 @@ public sealed class SqliteIdentityProfileRepository : IIdentityProfileRepository
             existing.Role = (int)profile.Role;
             existing.State = (int)profile.State;
             existing.DisabledAtUtc = profile.DisabledAtUtc;
+            existing.ProfileRevision = profile.ProfileRevision;
         }
 
         await db.SaveChangesAsync(cancellationToken);

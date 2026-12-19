@@ -302,6 +302,9 @@ public class PercolatorDbContext : DbContext
         {
             entity.ToTable("chat_channel_members");
             entity.HasKey(e => new { e.ChannelId, e.MemberIdentityId });
+            entity.Property(e => e.MemberProfileKey).HasColumnType("BLOB");
+            entity.Property(e => e.MemberIdentityPublicKey).HasColumnType("BLOB");
+            entity.Property(e => e.MemberProfileSignature).HasColumnType("BLOB");
             entity.HasOne<ChatChannelEntity>()
                 .WithMany()
                 .HasForeignKey(e => e.ChannelId)
