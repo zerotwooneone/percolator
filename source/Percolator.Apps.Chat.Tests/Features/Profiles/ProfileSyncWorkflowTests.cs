@@ -47,6 +47,7 @@ public class ProfileSyncWorkflowTests
             _cryptoEngine,
             _chatService,
             new PrimaryLocalDeviceContext(),
+            new FakeGroupLifecycleService(),
             NullLogger<ProfileSyncWorkflow>.Instance);
     }
 

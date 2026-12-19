@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Common;
@@ -24,6 +25,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IChatService _chatService;
     private readonly ILocalDeviceContext _localDeviceContext;
+    private readonly IGroupLifecycleService _groupLifecycleService;
     private readonly ILogger<ProfileSyncWorkflow> _logger;
 
     public ProfileSyncWorkflow(
@@ -34,6 +36,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         ICryptoEngine cryptoEngine,
         IChatService chatService,
         ILocalDeviceContext localDeviceContext,
+        IGroupLifecycleService groupLifecycleService,
         ILogger<ProfileSyncWorkflow> logger)
     {
         _contactRepository = contactRepository ?? throw new ArgumentNullException(nameof(contactRepository));
@@ -43,6 +46,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _chatService = chatService ?? throw new ArgumentNullException(nameof(chatService));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
+        _groupLifecycleService = groupLifecycleService ?? throw new ArgumentNullException(nameof(groupLifecycleService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -132,6 +136,22 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
                     contact.RemotePeerId,
                     sendRes.Error.Code,
                     sendRes.Error.Description);
+            }
+        }
+
+        var groups = await _channelRepository.GetAllGroupsForOwnerAsync(ownerId, ct).ConfigureAwait(false);
+        foreach (var group in groups)
+        {
+            if (group.RelayEndpoint is null || !group.ActiveMembers.Any(m => m.Id == ownerId))
+            {
+                continue;
+            }
+
+            var groupRes = await _groupLifecycleService.UpdateOwnMemberProfileAsync(
+                new UpdateOwnGroupProfileCommand(group.Id, ownerId), ct).ConfigureAwait(false);
+            if (groupRes.IsSuccess)
+            {
+                sentCount++;
             }
         }
 

@@ -59,7 +59,7 @@ public sealed class InMemoryChannelRepository : IChannelRepository
     private static GroupChannel CopyGroup(GroupChannel source)
     {
         var members = source.Members
-            .Select(m => new ChannelMember(m.Id, m.Role, m.State))
+            .Select(m => new ChannelMember(m.Id, m.Role, m.State, m.ProfileCredential))
             .ToList();
         return GroupChannel.Rehydrate(
             source.Id,
