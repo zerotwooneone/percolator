@@ -332,21 +332,25 @@ Verification Conventions:
 - **Dependencies:** `FIX-02A`, `FIX-02B`
 - **Files:**
   - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (`CreateGroupAsync` L151-175, `AcceptGroupInvitationAsync` L276-350, `DeclineGroupInvitationAsync` L429-496, `EvictGroupMemberAsync` L520-536, `RenameGroupAsync` L550-566, `SetGroupDisappearingTimerAsync` L576-595, `ChangeMemberRoleAsync` L629-645, `InviteGroupMemberAsync` L677-689, `UpdateOwnMemberProfileAsync` L710-735, `CommitGroupMutationAsync` L804-920; delete `BuildRoleCiphertextSets` and `RoleCiphertextSets`)
-  - `Modify` `source/Percolator.Apps.Chat.Tests/TestDoubles/FakeAnonymousGroupRelayClient.cs` (use `RelayGroupLedger` in-memory to enforce real structured deltas in unit tests)
-  - `Modify` `source/Percolator.Apps.Chat.Tests/TestDoubles/GroupLifecycleTestDoubles.cs` (`FakeGroupWireCodec` implementing per-field `IGroupWireCodec` with AAD checks)
+  - `Modify` `source/Percolator.Apps.Chat.Tests/TestDoubles/FakeAnonymousGroupRelayClient.cs` (use `RelayGroupLedger` in-memory with `FakeZkGroupVerifier` + `ServerSecretParamsBytes.FromSpan(new byte[64])` to enforce real structured deltas in unit tests)
+  - `Modify` `source/Percolator.Apps.Chat.Tests/TestDoubles/GroupLifecycleTestDoubles.cs` (`FakeGroupWireCodec` implementing per-field `IGroupWireCodec` with AAD checks; update `FakeZkProofEngine` + add `FakeZkGroupVerifier : IZkGroupVerifier`)
   - `Modify` `source/Percolator.Apps.Chat.Tests/Features/Groups/GroupLifecycleServiceTests.cs`
 - **Contract / Mechanism:**
-  1. `CreateGroupAsync`: encrypts `EncryptedTitle = _wireCodec.EncryptTitle(group.Name, material.BlobKey, channelId)`, `EncryptedDisappearingTimer = _wireCodec.EncryptDisappearingTimer(group.DisappearingMessageTimerSeconds, material.BlobKey, channelId)`, optional `CreatorEncryptedProfile` (bound to `_zkGroupCrypto.EncryptAci(material.MasterKey, command.CreatorId)`), and builds `InitialPendingMembers` from `group.PendingMembers` (`(_zkGroupCrypto.EncryptAci(material.MasterKey, m.Id), m.Role)`).
-  2. `AcceptGroupInvitationAsync`: hydrates group from `FetchGroupStateAsync` via `GroupStateSynchronizer.HydrateMembersFromSnapshot`, calls `group.PromotePendingMember(...)`, encrypts only `accepterCredential` (if non-null) bound to `_zkGroupCrypto.EncryptAci(masterKey, command.AccepterId)`, and sends `new RelayMutationDelta.PromotePending(encCred)`.
-  3. `DeclineGroupInvitationAsync`: computes `selfCiphertext = _zkGroupCrypto.EncryptAci(masterKey, command.DeclinerId)` and sends `new RelayMutationDelta.DeletePending(selfCiphertext)`.
-  4. `CommitGroupMutationAsync`: change signature to accept `Func<GroupChannel, GroupMasterKey, BlobKey, DomainResult<RelayMutationDelta>> mutateAndBuildDelta`:
+  1. **Test doubles (`GroupLifecycleTestDoubles.cs` & `FakeAnonymousGroupRelayClient.cs`):**
+     - In `FakeZkProofEngine.ReceiveAuthCredential` (L95): write `aci.TryWriteBytes(bytes.AsSpan(32, 16))` (matching `FakeZkGroupCryptoOperations.EncryptAci` L57).
+     - In `FakeZkProofEngine.PresentAuthCredential` (L100-111): write `bytes[0] = 0x01`, `credential.Span.Slice(32, 16)` to `bytes[1..17]`, and `groupMasterKey.Span.Slice(0, 16)` to `bytes[17..33]` so `bytes[0..65]` matches `FakeZkGroupCryptoOperations.EncryptAci(groupMasterKey, aci)` byte-for-byte.
+     - Add `public sealed class FakeZkGroupVerifier : IZkGroupVerifier` in `GroupLifecycleTestDoubles.cs` whose `VerifyPresentation` validates `presentation.Length >= 65 && presentation.Span[0] == 0x01` and returns `UuidCiphertextBytes.FromSpan(presentation.Span.Slice(0, 65))`, and pass it with `ServerSecretParamsBytes.FromSpan(new byte[64])` to `RelayGroupLedger.CreateGenesis` / `CommitMutation` inside `FakeAnonymousGroupRelayClient`.
+  2. `CreateGroupAsync`: encrypts `EncryptedTitle = _wireCodec.EncryptTitle(group.Name, material.BlobKey, channelId)`, `EncryptedDisappearingTimer = _wireCodec.EncryptDisappearingTimer(group.DisappearingMessageTimerSeconds, material.BlobKey, channelId)`, optional `CreatorEncryptedProfile` (bound to `_zkGroupCrypto.EncryptAci(material.MasterKey, command.CreatorId)`), and builds `InitialPendingMembers` from `group.PendingMembers` (`(_zkGroupCrypto.EncryptAci(material.MasterKey, m.Id), m.Role)`).
+  3. `AcceptGroupInvitationAsync`: hydrates group from `FetchGroupStateAsync` via `GroupStateSynchronizer.HydrateMembersFromSnapshot`, calls `group.PromotePendingMember(...)`, encrypts only `accepterCredential` (if non-null) bound to `_zkGroupCrypto.EncryptAci(masterKey, command.AccepterId)`, and sends `new RelayMutationDelta.PromotePending(encCred)`.
+  4. `DeclineGroupInvitationAsync`: computes `selfCiphertext = _zkGroupCrypto.EncryptAci(masterKey, command.DeclinerId)` and sends `new RelayMutationDelta.DeletePending(selfCiphertext)`.
+  5. `CommitGroupMutationAsync`: change signature to accept `Func<GroupChannel, GroupMasterKey, BlobKey, DomainResult<RelayMutationDelta>> mutateAndBuildDelta`:
      - `EvictGroupMemberAsync` → `new RelayMutationDelta.DeleteMember(_zkGroupCrypto.EncryptAci(mk, command.TargetMemberId))`
      - `RenameGroupAsync` → `new RelayMutationDelta.SetTitle(_wireCodec.EncryptTitle(g.Name, bk, g.Id))`
      - `SetGroupDisappearingTimerAsync` → `new RelayMutationDelta.SetDisappearingTimer(_wireCodec.EncryptDisappearingTimer(g.DisappearingMessageTimerSeconds, bk, g.Id))`
      - `ChangeMemberRoleAsync` → `new RelayMutationDelta.ModifyRole(_zkGroupCrypto.EncryptAci(mk, command.TargetMemberId), command.NewRole)`
      - `InviteGroupMemberAsync` → `new RelayMutationDelta.AddPending(_zkGroupCrypto.EncryptAci(mk, command.InviteeId), command.Role)`
      - `UpdateOwnMemberProfileAsync` → `new RelayMutationDelta.SetOwnProfileCredential(_wireCodec.EncryptMemberProfile(cred, bk, g.Id, _zkGroupCrypto.EncryptAci(mk, command.ActorId)))`
-  5. **Scoped build rule:** Run `dotnet test` ONLY against `Percolator.Apps.Chat.Tests` until `FIX-02D`.
+  6. **Scoped build rule:** Run `dotnet test` ONLY against `Percolator.Apps.Chat.Tests` until `FIX-02D`.
 - **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`
 - **QMS:** `SYS-GROUP-MEMBERSHIP-LIFECYCLE`, `INV-AGGREGATE-ENCAPSULATION`
 
@@ -455,8 +459,9 @@ Verification Conventions:
        bytes group_send_endorsements_response = 7;
      }
      ```
-     - `AnonymousGroupRelayEndpoint` injects `IGroupWireCodec`, translates `CommitRosterMutationRequest` to `RelayMutationDelta` (rejecting unexpected non-empty `target_uuid_ciphertext` or `encrypted_field` for actions that do not accept them with `StatusCode.InvalidArgument`), calls `ledger.CommitMutation(...)` → `applied`, serializes `changeActions = _wireCodec.SerializeChangeActions(applied).Span.ToArray()`, signs `channelId16 || u32_le applied.NewEpoch.Value || changeActions` via `SignGroupChangeAsync`, and returns `CommitRosterMutationResponse`.
+     - `AnonymousGroupRelayEndpoint` injects `IGroupWireCodec`, translates `CommitRosterMutationRequest` to `RelayMutationDelta` (**empty-bytes mapping:** `creator_encrypted_profile.IsEmpty ? null : EncryptedFieldBytes.FromSpan(...)` in `CreateGroup`, and `encrypted_field.IsEmpty ? null : EncryptedFieldBytes.FromSpan(...)` for `PromotePending` / `ModifyMemberProfile`; require non-empty `encrypted_title`/`encrypted_disappearing_timer` on `CreateGroup` and non-empty `encrypted_field` on `ModifyTitle`/`ModifyTimer`, rejecting missing required fields or unexpected non-empty `target_uuid_ciphertext`/`encrypted_field` with `StatusCode.InvalidArgument`), calls `ledger.CommitMutation(...)` → `applied`, serializes `changeActions = _wireCodec.SerializeChangeActions(applied).Span.ToArray()`, signs `channelId16 || u32_le applied.NewEpoch.Value || changeActions` via `SignGroupChangeAsync`, and returns `CommitRosterMutationResponse`.
      - `GrpcAnonymousGroupRelayClient.ApplyGroupChangeAsync` packs `new GroupChange { Actions = response.ChangeActions, ServerSignature = response.ServerSignature }.ToByteArray()` into `SignedGroupChangeBytes` (matching existing L122-134).
+     - *(Atomic ticket note: `ProtobufGroupWireCodec`, `AnonymousGroupRelayEndpoint`, `GrpcAnonymousGroupRelayClient`, and `SqliteRelayLedgerRepository` all live in `Percolator.Infrastructure.csproj` and must update together so the assembly compiles and tests pass.)*
   4. **Relational SQLite schema (`DEC-RELATIONAL-OVER-JSON`):**
      - `RelayLedgerEpochEntity` (`relay_ledger_epochs`): replace `EncryptedRosterBlob` with `byte[] EncryptedTitle` and `byte[] EncryptedDisappearingTimer`.
      - Replace `RelayLedgerRoleCiphertextEntity` (`relay_ledger_role_ciphertexts`) with:
@@ -471,6 +476,7 @@ Verification Conventions:
 ### FIX-03 ⬜ — Domain: Verify Credential Signature, Actor Binding & Anti-Rollback on `GroupChannel`
 
 - **Addresses Findings:** `CAND-03`
+- **Dependencies:** `FIX-02B`, `FIX-02C`
 - **Files:**
   - `Modify` `source/Percolator.Domain/Channels/Model/GroupChannel.cs` (`CreateGenesis` L67-109, `PromotePendingMember` L238-266, `UpdateMemberProfileCredential` L459-474, `Rebase` L515-603)
   - `Modify` `source/Percolator.Application/Groups/GroupStateSynchronizer.cs` (`Rebase` call site — pass `_cryptoEngine`)
@@ -564,6 +570,7 @@ Verification Conventions:
 ### FIX-05 ⬜ — Domain: Emit `MemberProfileUpdatedEvent` from `GroupChannel.UpdateMemberProfileCredential`
 
 - **Addresses Findings:** `CAND-06`
+- **Dependencies:** `FIX-03`
 - **Files:**
   - `Create` `source/Percolator.Domain/Channels/Events/MemberProfileUpdatedEvent.cs`
   - `Modify` `source/Percolator.Domain/Channels/Model/GroupChannel.cs` (`UpdateMemberProfileCredential` ~L472)
@@ -588,6 +595,7 @@ Verification Conventions:
 ### FIX-06 ⬜ — Domain: Authoritative `GroupChannel.Rebase` Credentials & Duplicate-Member Rejection
 
 - **Addresses Findings:** `CAND-07`
+- **Dependencies:** `FIX-03`
 - **Files:**
   - `Modify` `source/Percolator.Domain/Channels/Model/GroupChannel.cs` (`Rebase` L537-589)
   - `Modify` `source/Percolator.Domain.Tests/Channels/GroupChannelTests.cs`
@@ -602,6 +610,7 @@ Verification Conventions:
 ### FIX-07 ⬜ — Domain: `ChannelMember` Non-Active Credential Guard & Checked `SetProfileCredential`
 
 - **Addresses Findings:** `CAND-08`
+- **Dependencies:** `FIX-03`
 - **Files:**
   - `Modify` `source/Percolator.Domain/Channels/Model/ChannelMember.cs` (ctor L22-33)
   - `Modify` `source/Percolator.Domain/Channels/Model/GroupChannel.cs` (`PromotePendingMember` L255-258, `UpdateMemberProfileCredential` L470)
@@ -1001,6 +1010,7 @@ Verification Conventions:
       Task<IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel>> GetProfilesAsync(PublicIdentityId ownerIdentityId, IEnumerable<PublicIdentityId> peerIds, CancellationToken ct = default);
   }
   ```
+  1. All current callers across the solution were grep-verified above; if any additional compile error surfaces from a newly added call site, thread `ownerIdentityId` (`localOwnerId`) from the calling workflow/context rather than defaulting.
 - **Verify:** `dotnet test source/Percolator.Application.Tests --no-restore --filter "FullyQualifiedName~ProfileSecurityAndQuery"` and `dotnet test source/Percolator.Apps.Chat.Tests --no-restore`
 - **QMS:** `SYS-ISOLATED-PERSONAS`, `INV-CQRS-SEPARATION`, `INV-AGGREGATE-ENCAPSULATION`
 
@@ -1069,11 +1079,12 @@ Verification Conventions:
      - Loads `IdentityProfile` via `_identityProfileRepo.GetByIdAsync(command.OwnerId, ct)` (fail `"PROFILE_NOT_FOUND"` if null — `IdentityProfile` is always provisioned at persona creation by `PersonaDirectoryService.CreateAsync` L74-99 and `SimulatedPersonaHost.StartAsync` L287-291).
      - Resolves all linked relays for `command.OwnerId` from `_relayDirectory.ListAsync(ct)` where `entry.LinkedOwnerIdentityIds.Contains(command.OwnerId)`. If zero linked relays exist, return `DomainResult<uint>.Failure(new DomainError("NO_LINKED_RELAY", "Cannot publish profile before linking at least one relay."))` — **without** advancing `ProfileRevision`.
      - Computes `uint targetRevision = command.AdvanceRevision ? profile.ProfileRevision + 1u : profile.ProfileRevision;` and `DateTimeOffset expiresAtUtc = _timeProvider.UtcNow.AddDays(30);`.
-     - **Preserve existing `StatusBio` / `AvatarReference` when `UpdateStatusBio == false` or `UpdateAvatar == false`:** before building `ProfileMetadata` for a relay, if `!command.UpdateStatusBio || !command.UpdateAvatar`, query `_profileDeliveryClient.FetchProfileAsync(relay.Endpoint.ToUri(), locator, ct)` and decrypt the existing hosted slot (if found) via `_profileManager.DecryptProfile(slot.Package, profileKey, _cryptoEngine, slot.HostedRevision)`:
-       - `effectiveBio = command.UpdateStatusBio ? command.StatusBio : existingDecrypted?.StatusBio;`
-       - When `command.UpdateAvatar`: if `command.AvatarPngBytes is { Length: > 0 }`, encrypt via `_blobCryptoService.EncryptAndPackageAsync` and upload via `_uploadFormClient.GetUploadFormAsync` + `_relayBlobClient.UploadBlobAsync` (`ExpiresAtUtc = expiresAtUtc`), producing new `BlobReference`; if `command.AvatarPngBytes is null`, clear `effectiveAvatarRef = null` (`effectiveAvatarBytes = null`).
-       - When `!command.UpdateAvatar`: preserve `existingDecrypted?.AvatarBytes` and `existingDecrypted?.AvatarReference`.
-     - For each linked relay: obtains `MailboxTokenTriad` via `_relayDirectory.GetMailboxTokensAsync(command.OwnerId, _localDeviceContext.LocalDeviceId, relay.RelayIdentityId, ct)`, encrypts `new ProfileMetadata(command.DisplayName.Trim(), effectiveAvatarBytes, effectiveBio, targetRevision, effectiveAvatarRef)` via `_profileManager.EncryptProfile`, acquires a single-use `UploadFormToken` (`Math.Max(profilePkg.Ciphertext.Length + 64L, 2048L)`), and uploads via `_profileDeliveryClient.UploadProfileAsync(relay.Endpoint.ToUri(), locator, writeToken, uploadFormToken, profilePkg, targetRevision, expiresAtUtc, ct)` (zeroizing `identityPrivateKey` in `finally`). If any relay upload fails, return that `DomainResult` failure before mutating `IdentityProfile.ProfileRevision`.
+     - **Per-relay self-contained profile & avatar upload (preserving `SYS-UNTRUSTED-ENDPOINT-SSRF-DENIAL` and non-destructive bio/avatar retention):** For each `relay` in `linkedRelays`:
+       1. If `!command.UpdateStatusBio || !command.UpdateAvatar`, query `_profileDeliveryClient.FetchProfileAsync(relay.Endpoint.ToUri(), locator, ct)` and decrypt that relay's existing hosted slot (if found) via `_profileManager.DecryptProfile(slot.Package, profileKey, _cryptoEngine, slot.HostedRevision)`:
+          - `effectiveBio = command.UpdateStatusBio ? command.StatusBio : existingDecrypted?.StatusBio;`
+          - When `command.UpdateAvatar`: if `command.AvatarPngBytes is { Length: > 0 }`, encrypt `command.AvatarPngBytes` per-relay via `_blobCryptoService.EncryptAndPackageAsync` (producing a distinct `BlobId` and key per relay — zero cross-relay `BlobId` correlation), upload to **`relay.Endpoint.ToUri()`** via `_uploadFormClient.GetUploadFormAsync` + `_relayBlobClient.UploadBlobAsync`, and build `effectiveAvatarRef` with `RelayEndpointUri = relay.Endpoint.ToUri().ToString()` (`ExpiresAtUtc = expiresAtUtc`) so group co-members on `relay` always fetch avatars from `relay` without failing `TrustedEndpointValidator` or leaking IPs to other relays; if `command.AvatarPngBytes is null`, clear `effectiveAvatarRef = null` (`effectiveAvatarBytes = null`).
+          - When `!command.UpdateAvatar`: preserve that relay's `existingDecrypted?.AvatarBytes` and `existingDecrypted?.AvatarReference`.
+       2. Obtain `MailboxTokenTriad` via `_relayDirectory.GetMailboxTokensAsync(command.OwnerId, _localDeviceContext.LocalDeviceId, relay.RelayIdentityId, ct)`, encrypt `new ProfileMetadata(command.DisplayName.Trim(), effectiveAvatarBytes, effectiveBio, targetRevision, effectiveAvatarRef)` via `_profileManager.EncryptProfile`, acquire a single-use `UploadFormToken` (`Math.Max(profilePkg.Ciphertext.Length + 64L, 2048L)`), and upload via `_profileDeliveryClient.UploadProfileAsync(relay.Endpoint.ToUri(), locator, writeToken, uploadFormToken, profilePkg, targetRevision, expiresAtUtc, ct)` (zeroizing `identityPrivateKey` in `finally`). If any relay upload fails, return that `DomainResult` failure before mutating `IdentityProfile.ProfileRevision`.
      - **Only after relay uploads succeed:** calls `profile.Rename(command.DisplayName)` (fail on error), calls `profile.AdvanceProfileRevision()` when `command.AdvanceRevision` is `true`, saves `profile` via `_identityProfileRepo.SaveAsync(profile, ct)`, invokes `await BroadcastProfileToActiveContactsAsync(command.OwnerId, profile.ProfileRevision, ct)`, and returns `DomainResult<uint>.Success(profile.ProfileRevision)`.
   4. In `BroadcastProfileToActiveContactsAsync`: for each active group with a `RelayEndpoint`, verify the profile slot on `group.RelayEndpoint.ToUri()` via `_profileDeliveryClient.FetchProfileAsync(group.RelayEndpoint.ToUri(), locator, ct)` has `HostedRevision >= revision` (uploading the current `ProfileMetadata` to `group.RelayEndpoint` first if missing/stale, or skipping with `_logger.LogWarning` if upload fails), then call `_groupLifecycleService.UpdateOwnMemberProfileAsync(new UpdateOwnGroupProfileCommand(group.Id, ownerId), ct)` and log `_logger.LogWarning` on failure.
 - **Verify:** `ProfileSyncWorkflowTests.cs` — `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~ProfileSyncWorkflow"`
