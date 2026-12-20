@@ -853,6 +853,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         var cred = credResult.Value!;
+        if (group.ActiveMembers.FirstOrDefault(m => m.Id == command.ActorId)?.ProfileCredential is { } existing &&
+            existing.Equals(cred))
+        {
+            cred.Zeroize();
+            return DomainResult.Success();
+        }
 
         var commitResult = await CommitGroupMutationAsync(
             command.ChannelId,

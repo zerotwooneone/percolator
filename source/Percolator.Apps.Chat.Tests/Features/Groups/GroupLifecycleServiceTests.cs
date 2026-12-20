@@ -885,6 +885,10 @@ public sealed class GroupLifecycleServiceTests
             new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
         var channelId = createRes.Value;
 
+        ownerProfile.AdvanceProfileRevision();
+        await _identityProfileRepo.SaveAsync(ownerProfile);
+        _profileDeliveryClient.HostedRevisions[locator] = 2;
+
         var result = await _sut.UpdateOwnMemberProfileAsync(new UpdateOwnGroupProfileCommand(channelId, _creatorId));
 
         result.IsSuccess.Should().BeTrue(result.Error.Description);
@@ -1045,5 +1049,31 @@ public sealed class GroupLifecycleServiceTests
 
         result.IsFailure.Should().BeTrue();
         result.Error!.Code.Should().Be("SEND_FAILED");
+    }
+
+    [Test]
+    public async Task UpdateOwnMemberProfileAsync_WhenCredentialUnchanged_SkipsRelayCommitAndFanOut()
+    {
+        var (priv, pubRaw) = _cryptoEngine.GenerateEphemeralKeyPair();
+        var pub = IdentityKey.FromSpan(pubRaw.Span);
+        using var profileKey = ProfileKey.Generate();
+        await _localIdentityKeyStore.SaveIdentityKeysAsync(_creatorId, priv, pub, profileKey);
+        var ownerProfile = IdentityProfile.Create(_creatorId, "Alice", IdentityRole.UserPersona, _timeProvider).Value!;
+        await _identityProfileRepo.SaveAsync(ownerProfile);
+        var locator = BlindedProfileLocator.Derive(pub, profileKey, _cryptoEngine);
+        _profileDeliveryClient.HostedProfiles[locator] = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
+        _profileDeliveryClient.HostedRevisions[locator] = 1;
+
+        var createRes = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createRes.Value;
+        _relayClient.CommittedChanges.Clear();
+        _payloadSender.SentPayloads.Clear();
+
+        var result = await _sut.UpdateOwnMemberProfileAsync(new UpdateOwnGroupProfileCommand(channelId, _creatorId));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        _relayClient.CommittedChanges.Should().BeEmpty();
+        _payloadSender.SentPayloads.Should().BeEmpty();
     }
 }
