@@ -539,6 +539,7 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         member.SetProfileCredential(credential);
         CurrentEpoch = CurrentEpoch.Next();
         LastActivityUtc = timeProvider.UtcNow;
+        AddDomainEvent(new MemberProfileUpdatedEvent(Id, actorId, credential.ProfileRevision, CurrentEpoch, LastActivityUtc));
         return DomainResult.Success();
     }
 

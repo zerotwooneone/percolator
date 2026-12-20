@@ -614,6 +614,12 @@ public class GroupChannelTests
         var cred2 = CreateSignedCredential(_channelId, _ownerId, Enumerable.Repeat((byte)7, 32).ToArray(), 2);
         group.UpdateMemberProfileCredential(_ownerId, cred2, _cryptoEngine, _timeProvider).IsSuccess.Should().BeTrue();
         group.CurrentEpoch.Value.Should().Be(1);
+        group.DomainEvents.Should().ContainSingle(e => e is MemberProfileUpdatedEvent);
+        var updatedEvent = (MemberProfileUpdatedEvent)group.DomainEvents.Single(e => e is MemberProfileUpdatedEvent);
+        updatedEvent.ChannelId.Should().Be(_channelId);
+        updatedEvent.MemberId.Should().Be(_ownerId);
+        updatedEvent.ProfileRevision.Should().Be(2);
+        updatedEvent.Epoch.Should().Be(new EpochNumber(1));
 
         var rebasedMemberWithoutCred = ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow);
         group.Rebase(new EpochNumber(2), new[] { rebasedMemberWithoutCred }, _cryptoEngine, _timeProvider).IsSuccess.Should().BeTrue();
