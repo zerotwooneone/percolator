@@ -384,11 +384,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         await _invitationRepo.UpdateAsync(invitation, ct).ConfigureAwait(false);
 
+        var persistedBlobKey = _zkGroupCrypto.DeriveBlobKey(masterKey);
         var credentials = new GroupCredentials(
             invitation.TargetGroupChannelId,
             GroupMasterKey.FromSpan(invitation.GroupMasterKey),
             ZkGroupPublicParams.FromSpan(invitation.ZkGroupPublicParams),
-            _zkGroupCrypto.DeriveBlobKey(GroupMasterKey.FromSpan(invitation.GroupMasterKey)),
+            persistedBlobKey,
             committedGroup.CurrentEpoch);
         await _persistenceUnit.SaveGroupAndCredentialsAsync(committedGroup, credentials, ct).ConfigureAwait(false);
         await TryIngestEndorsementsAsync(
