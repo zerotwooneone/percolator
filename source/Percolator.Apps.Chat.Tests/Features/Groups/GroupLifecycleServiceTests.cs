@@ -1013,4 +1013,37 @@ public sealed class GroupLifecycleServiceTests
         result.Error!.Code.Should().Be("PROFILE_NOT_HOSTED");
         _relayClient.CommittedChanges.Should().BeEmpty();
     }
+
+    [Test]
+    public async Task InviteGroupMemberAsync_WhenAlreadyPendingAndAdmin_ResendsInvitationWithoutRelayCommit()
+    {
+        var createRes = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+        var channelId = createRes.Value;
+        _relayClient.CommittedChanges.Clear();
+        _payloadSender.SentPayloads.Clear();
+
+        var resendRes = await _sut.InviteGroupMemberAsync(
+            new InviteGroupMemberCommand(channelId, _creatorId, _inviteeId));
+
+        resendRes.IsSuccess.Should().BeTrue(resendRes.Error.Description);
+        _relayClient.CommittedChanges.Should().BeEmpty();
+        _payloadSender.SentPayloads.Should().ContainSingle(p => p.RecipientIdentityId == _inviteeId);
+    }
+
+    [Test]
+    public async Task InviteGroupMemberAsync_WhenPairwiseSendFails_ReturnsFailure()
+    {
+        var createRes = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, new[] { _inviteeId }));
+        var channelId = createRes.Value;
+
+        _payloadSender.ResultToReturn = Percolator.Domain.Common.DomainResult.Failure(
+            new Percolator.Domain.Common.DomainError("SEND_FAILED", "Outbox failed."));
+        var result = await _sut.InviteGroupMemberAsync(
+            new InviteGroupMemberCommand(channelId, _creatorId, _inviteeId));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("SEND_FAILED");
+    }
 }

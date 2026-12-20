@@ -773,28 +773,40 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         var directChannel = consentResult.Value!;
 
-        var commitResult = await CommitGroupMutationAsync(
-            command.ChannelId,
-            command.ActorId,
-            (g, mk, _) =>
-            {
-                var r = g.InviteMember(command.ActorId, command.InviteeId, command.Role, _timeProvider);
-                return r.IsFailure
-                    ? DomainResult<RelayMutationDelta>.Failure(r.Error!)
-                    : DomainResult<RelayMutationDelta>.Success(
-                        new RelayMutationDelta.AddPending(
-                            _zkGroupCrypto.EncryptAci(mk, command.InviteeId), command.Role));
-            },
-            allowNoOpWhenEpochUnchanged: false,
-            ct).ConfigureAwait(false);
-
-        if (commitResult.IsFailure)
+        var existingGroup = await _channelRepo.GetGroupByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
+        GroupChannel? committedGroup = null;
+        if (existingGroup is not null &&
+            existingGroup.PendingMembers.Any(m => m.Id == command.InviteeId) &&
+            existingGroup.ActiveMembers.Any(m => m.Id == command.ActorId && m.Role == ChannelRole.Admin))
         {
-            return DomainResult<InvitationId>.Failure(commitResult.Error!);
+            committedGroup = existingGroup;
         }
+        else
+        {
+            var commitResult = await CommitGroupMutationAsync(
+                command.ChannelId,
+                command.ActorId,
+                (g, mk, _) =>
+                {
+                    var r = g.InviteMember(command.ActorId, command.InviteeId, command.Role, _timeProvider);
+                    return r.IsFailure
+                        ? DomainResult<RelayMutationDelta>.Failure(r.Error!)
+                        : DomainResult<RelayMutationDelta>.Success(
+                            new RelayMutationDelta.AddPending(
+                                _zkGroupCrypto.EncryptAci(mk, command.InviteeId), command.Role));
+                },
+                allowNoOpWhenEpochUnchanged: false,
+                ct).ConfigureAwait(false);
 
-        var (committedGroup, signedChange) = commitResult.Value;
-        await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange!, ct).ConfigureAwait(false);
+            if (commitResult.IsFailure)
+            {
+                return DomainResult<InvitationId>.Failure(commitResult.Error!);
+            }
+
+            committedGroup = commitResult.Value.Item1;
+            var signedChange = commitResult.Value.Item2;
+            await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange!, ct).ConfigureAwait(false);
+        }
 
         var invitationId = InvitationId.New();
         ulong expiresAtUnixMs = (ulong)(_timeProvider.UtcNow + InvitationTtl).ToUnixTimeMilliseconds();
@@ -809,7 +821,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             ZkGroupPublicParams: credentials.PublicParams.Span.ToArray(),
             Revision: committedGroup.CurrentEpoch.Value);
 
-        await SendGroupInvitationPairwiseAsync(directChannel, command.ActorId, command.InviteeId, dto, ct).ConfigureAwait(false);
+        var sendResult = await SendGroupInvitationPairwiseAsync(directChannel, command.ActorId, command.InviteeId, dto, ct).ConfigureAwait(false);
+        if (sendResult.IsFailure)
+        {
+            return DomainResult<InvitationId>.Failure(sendResult.Error!);
+        }
+
         return DomainResult<InvitationId>.Success(invitationId);
     }
 
@@ -1095,7 +1112,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         return DomainResult<DirectChannel>.Success(directChannel);
     }
 
-    private async Task SendGroupInvitationPairwiseAsync(
+    private async Task<DomainResult> SendGroupInvitationPairwiseAsync(
         DirectChannel directChannel,
         PublicIdentityId inviterId,
         PublicIdentityId inviteeId,
@@ -1121,6 +1138,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                     "Group invitation for {InviteeId} failed to send with {ErrorCode}: {ErrorDescription}",
                     inviteeId, sendResult.Error!.Code, sendResult.Error.Description);
             }
+
+            return sendResult;
         }
         finally
         {
