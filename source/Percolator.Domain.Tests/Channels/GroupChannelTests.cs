@@ -657,6 +657,20 @@ public class GroupChannelTests
     }
 
     [Test]
+    public void ChannelMember_WhenNonActiveWithCredential_ThrowsArgumentException()
+    {
+        var cred = CreateSignedCredential(_channelId, _ownerId, new byte[32], 1);
+        var act = () => new ChannelMember(
+            _ownerId,
+            ChannelRole.Member,
+            new MembershipState.Invited(PublicIdentityId.New(), _timeProvider.UtcNow),
+            cred);
+
+        act.Should().Throw<ArgumentException>()
+            .WithParameterName("profileCredential");
+    }
+
+    [Test]
     public void CredentialVerification_WhenSignatureInvalid_RejectsWithoutMutatingState()
     {
         var invalidCrypto = new DeterministicCryptoEngine { SignaturesAlwaysValid = false };

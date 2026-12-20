@@ -309,7 +309,11 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
 
         if (profileCredential is not null)
         {
-            member.SetProfileCredential(profileCredential);
+            var setCred = member.SetProfileCredential(profileCredential);
+            if (setCred.IsFailure)
+            {
+                return setCred;
+            }
         }
 
         CurrentEpoch = newEpoch;
@@ -536,7 +540,11 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
             return DomainResult.Failure(new DomainError("STALE_PROFILE_REVISION", "Cannot downgrade member profile credential revision."));
         }
 
-        member.SetProfileCredential(credential);
+        var setCred = member.SetProfileCredential(credential);
+        if (setCred.IsFailure)
+        {
+            return setCred;
+        }
         CurrentEpoch = CurrentEpoch.Next();
         LastActivityUtc = timeProvider.UtcNow;
         AddDomainEvent(new MemberProfileUpdatedEvent(Id, actorId, credential.ProfileRevision, CurrentEpoch, LastActivityUtc));

@@ -26,10 +26,15 @@ public sealed class ChannelMember : IEntity<PublicIdentityId>
         GroupMemberProfileCredential? profileCredential = null)
     {
         ArgumentNullException.ThrowIfNull(state);
+        if (profileCredential is not null && state is not MembershipState.Active)
+        {
+            throw new ArgumentException("Only active members may carry a profile credential.", nameof(profileCredential));
+        }
+
         Id = id;
         Role = role;
         State = state;
-        ProfileCredential = state is MembershipState.Active ? profileCredential : null;
+        ProfileCredential = profileCredential;
     }
 
     internal DomainResult Activate(EpochNumber epoch, DateTimeOffset activatedAtUtc)
