@@ -226,17 +226,6 @@ No production types are introduced during Phase 1 (`AUDIT-01` .. `AUDIT-09`). Ty
 
 ---
 
-### AUDIT-09 ⬜ — Critical Review of `1fa560f7` (`remove implemented plan`: Cross-Cutting Plan Retirement, QMS Drift & Holistic Completeness Audit)
-
-- **Target Commit:** `1fa560f7ccf4b4396fd96dd95a6d14610acc54bd` (retiring `source/missing-features.md` added in `1e32bae511fd8e44fe825a5b649abfb6f42dc237`)
-- **Files in Commit / Cross-Cutting Scope:**
-  - `source/missing-features.md` (deleted — compare `git show 1e32bae5:source/missing-features.md` against shipped `fd112044..8fd281e3`)
-  - `source/plan-refactor.md` (downstream consumer referencing `missing-features.md` at line 3 and depending on all 3 shipped features)
-  - `<Project>/Requirements.md` and `<Project>/Design.md` across `Domain`, `PluginSdk`, `Application`, `Apps.Chat`, and `Infrastructure`
-- **Execution Prompt:**
-  > Critically review commit `1fa560f7ccf4b4396fd96dd95a6d14610acc54bd` (`remove implemented plan`) and perform the cross-cutting synthesis across `1e32bae5..1fa560f7`. Compare every deliverable and test item specified in `git show 1e32bae5:source/missing-features.md` and every assumption in `source/plan-refactor.md` against what was actually shipped on disk: (1) identify any silently skipped deliverables, missing tests, or unfulfilled downstream expectations in `plan-refactor.md` (including broken links to deleted `missing-features.md` and whether Journey 1's non-contact avatar/profile sync, `ChangeMemberRoleAsync`, creator eviction by promoted admin, and post-genesis `InviteGroupMemberAsync` have any end-to-end gaps), (2) run QMS 4-Question Rubric gap check (`qms-implementation-review-cycle` Step 1 / Workflow B3) across `SystemRequirements.md`, `RiskRegister.md`, `Requirements.md`, and `Design.md` (e.g., whether `Percolator.Infrastructure` referencing `Percolator.Apps.Chat` violates `DEP-INFRA-SEGREGATION-ROLE` or `Design.md` boundaries, or whether any new public port in `Application`/`PluginSdk` lacks `DEP-*`/`Design.md` alignment), and (3) deduplicate, prioritize, and finalize all `FIX-*` remediation tickets in Section 3 (populating the `## Architecture` table, exact `Files:` lists, compilable C# contracts, `**Verify:**` commands, and `**QMS:**` tags per `spec/implementation-plan.spec.md`) so Phase 2 is 100% turnkey. **Do NOT fix any C# code in this ticket.**
-- **Verify:** `pwsh -File source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1`; `git status --porcelain` shows only `source/fix-implementation.md` modified; Section 2 and Section 3 (`FIX-*` tickets) finalized for human review gate before Phase 2 code edits.
-- **QMS:** `DEP-INFRA-SEGREGATION-ROLE`, `SYS-GROUP-MEMBERSHIP-LIFECYCLE`, `SYS-GROUP-REMOVAL-KEY-ROTATION`
 
 ---
 
