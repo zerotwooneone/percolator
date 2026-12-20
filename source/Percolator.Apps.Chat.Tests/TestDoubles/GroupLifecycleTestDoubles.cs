@@ -92,7 +92,7 @@ public sealed class FakeZkProofEngine : IZkProofEngine
 
         var bytes = new byte[64];
         response.Span[..Math.Min(response.Length, 32)].CopyTo(bytes);
-        aci.Value.ToByteArray().CopyTo(bytes.AsSpan(32, 16));
+        aci.TryWriteBytes(bytes.AsSpan(32, 16));
         BitConverter.TryWriteBytes(bytes.AsSpan(48, 8), redemptionTimeEpochSeconds);
         return DomainResult<AuthCredentialBytes>.Success(AuthCredentialBytes.FromSpan(bytes));
     }
@@ -104,9 +104,10 @@ public sealed class FakeZkProofEngine : IZkProofEngine
     {
         PresentCount++;
         var bytes = new byte[96];
-        credential.Span[..Math.Min(credential.Length, 32)].CopyTo(bytes);
-        serverPublicParams.Span[..Math.Min(serverPublicParams.Length, 32)].CopyTo(bytes.AsSpan(32));
-        groupMasterKey.Span.CopyTo(bytes.AsSpan(64, 32));
+        bytes[0] = 0x01;
+        credential.Span.Slice(32, 16).CopyTo(bytes.AsSpan(1, 16));
+        groupMasterKey.Span.Slice(0, 16).CopyTo(bytes.AsSpan(17, 16));
+        serverPublicParams.Span[..Math.Min(serverPublicParams.Length, 31)].CopyTo(bytes.AsSpan(65, 31));
         return ZkPresentationBytes.FromSpan(bytes);
     }
 
@@ -155,131 +156,216 @@ public sealed class FakeZkProofEngine : IZkProofEngine
     }
 }
 
+public sealed class FakeZkGroupVerifier : IZkGroupVerifier
+{
+    public DomainResult<UuidCiphertextBytes> VerifyPresentation(
+        ZkPresentationBytes presentation,
+        ServerSecretParamsBytes serverSecretParams,
+        ZkGroupPublicParams groupPublicParams,
+        DateTimeOffset utcNow)
+    {
+        if (presentation.Length < 65 || presentation.Span[0] != 0x01)
+        {
+            return DomainResult<UuidCiphertextBytes>.Failure(new DomainError(
+                "INVALID_ZK_PROOF", "Fake ZK presentation is malformed."));
+        }
+
+        return DomainResult<UuidCiphertextBytes>.Success(
+            UuidCiphertextBytes.FromSpan(presentation.Span.Slice(0, 65)));
+    }
+
+    public ulong GetDefaultGroupSendEndorsementExpiration(DateTimeOffset utcNow) => ulong.MaxValue;
+
+    public DomainResult<GroupSendEndorsementsResponseBytes> IssueGroupSendEndorsements(
+        ServerSecretParamsBytes serverSecretParams,
+        IReadOnlyList<UuidCiphertextBytes> memberUuidCiphertexts,
+        ulong expirationEpochSeconds) =>
+        DomainResult<GroupSendEndorsementsResponseBytes>.Success(
+            GroupSendEndorsementsResponseBytes.FromSpan(new byte[32]));
+
+    public bool VerifyGroupSendFullToken(
+        GroupSendFullTokenBytes fullToken,
+        IReadOnlyList<PublicIdentityId> recipientAcis,
+        DateTimeOffset utcNow,
+        ServerSecretParamsBytes serverSecretParams) => true;
+}
+
 /// <summary>
 /// Wire-format-agnostic fake for <see cref="IGroupWireCodec"/>. Uses a trivial symmetric
-/// binary encoding (length-prefixed fields, no crypto) so lifecycle tests exercise the
-/// service's port interactions without coupling to the infrastructure protobuf format.
+/// binary encoding with slot-bound AAD checks so lifecycle tests exercise per-field
+/// encryption without coupling to the infrastructure protobuf format.
 /// </summary>
 public sealed class FakeGroupWireCodec : IGroupWireCodec
 {
-    public EncryptedEntriesBlob EncryptRoster(GroupChannel group, BlobKey blobKey, EpochNumber targetEpoch)
+    public EncryptedFieldBytes EncryptTitle(string title, BlobKey blobKey, ChannelId channelId)
     {
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
-        writer.Write(group.Name);
-        writer.Write(group.DisappearingMessageTimerSeconds ?? 0u);
-        var projected = group.Members.Where(m => m.IsActive || m.IsInvited).ToList();
-        writer.Write(projected.Count);
-        foreach (var member in projected)
-        {
-            writer.Write(member.Id.ToByteArray());
-            writer.Write((byte)member.Role);
-            var status = member.State switch
-            {
-                MembershipState.Active => RosterMembershipStatus.Active,
-                MembershipState.Invited => RosterMembershipStatus.Invited,
-                MembershipState.Declined => RosterMembershipStatus.Declined,
-                MembershipState.Expired => RosterMembershipStatus.Expired,
-                _ => RosterMembershipStatus.Unknown
-            };
-            writer.Write((byte)status);
-            if (member.State is MembershipState.Invited invited)
-            {
-                writer.Write(true);
-                writer.Write(invited.InvitedBy.ToByteArray());
-            }
-            else
-            {
-                writer.Write(false);
-            }
-
-            if (member.IsActive && member.ProfileCredential is { } cred)
-            {
-                writer.Write(true);
-                writer.Write(cred.ProfileKeySpan);
-                writer.Write(cred.IdentityPublicKey.Span);
-                writer.Write(cred.ProfileRevision);
-                writer.Write(cred.CredentialSignatureSpan);
-            }
-            else
-            {
-                writer.Write(false);
-            }
-        }
-
+        writer.Write((byte)0x01);
+        writer.Write(channelId.ToByteArray());
+        writer.Write(title);
         writer.Flush();
-        return EncryptedEntriesBlob.FromSpan(stream.ToArray());
+        return EncryptedFieldBytes.FromSpan(stream.ToArray());
     }
 
-    public DomainResult<(string Title, IReadOnlyList<RosterEntry> Entries, uint? DisappearingMessageTimerSeconds)> DecryptRoster(
-        EncryptedEntriesBlob blob, BlobKey blobKey, ChannelId channelId, EpochNumber epoch)
+    public DomainResult<string> DecryptTitle(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId)
     {
         try
         {
-            using var stream = new MemoryStream(blob.ToArray());
+            using var stream = new MemoryStream(ciphertext.Span.ToArray());
             using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
-            var title = reader.ReadString();
-            var encodedTimer = reader.ReadUInt32();
-            uint? disappearingMessageTimerSeconds = encodedTimer == 0 ? null : encodedTimer;
-            var count = reader.ReadInt32();
-            var entries = new List<RosterEntry>();
-            for (var i = 0; i < count; i++)
+            if (reader.ReadByte() != 0x01 || ChannelId.FromBytes(reader.ReadBytes(16)) != channelId)
             {
-                var memberId = PublicIdentityId.FromBytes(reader.ReadBytes(16));
-                var role = (ChannelRole)reader.ReadByte();
-                var status = (RosterMembershipStatus)reader.ReadByte();
-                PublicIdentityId? invitedBy = reader.ReadBoolean()
-                    ? PublicIdentityId.FromBytes(reader.ReadBytes(16))
-                    : null;
-                GroupMemberProfileCredential? cred = null;
-                if (reader.ReadBoolean())
-                {
-                    var pk = reader.ReadBytes(32);
-                    var ik = Percolator.Domain.Identities.ValueObjects.IdentityKey.FromSpan(reader.ReadBytes(32));
-                    var rev = reader.ReadUInt32();
-                    var sig = reader.ReadBytes(64);
-                    if (status == RosterMembershipStatus.Active)
-                    {
-                        cred = new GroupMemberProfileCredential(pk, ik, rev, sig);
-                    }
-                }
-                entries.Add(new RosterEntry(memberId, role, status, invitedBy, cred));
+                return DomainResult<string>.Failure(new DomainError("TITLE_DECODE_FAILED", "Title AAD mismatch."));
             }
 
-            return DomainResult<(string, IReadOnlyList<RosterEntry>, uint?)>.Success((title, entries, disappearingMessageTimerSeconds));
+            return DomainResult<string>.Success(reader.ReadString());
         }
         catch (Exception ex)
         {
-            return DomainResult<(string, IReadOnlyList<RosterEntry>, uint?)>.Failure(
-                new DomainError("ROSTER_DECODE_FAILED", ex.Message));
+            return DomainResult<string>.Failure(new DomainError("TITLE_DECODE_FAILED", ex.Message));
         }
     }
 
-    public GroupChangeActionsBytes SerializeChangeActions(GroupLedgerMutationKind kind, EpochNumber baseRevision)
+    public EncryptedFieldBytes EncryptDisappearingTimer(uint? timerSeconds, BlobKey blobKey, ChannelId channelId)
     {
-        var bytes = new byte[8];
-        BitConverter.TryWriteBytes(bytes.AsSpan(0, 4), (int)kind);
-        BitConverter.TryWriteBytes(bytes.AsSpan(4, 4), baseRevision.Value);
-        return GroupChangeActionsBytes.FromSpan(bytes);
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+        writer.Write((byte)0x02);
+        writer.Write(channelId.ToByteArray());
+        writer.Write(timerSeconds.HasValue);
+        writer.Write(timerSeconds ?? 0u);
+        writer.Flush();
+        return EncryptedFieldBytes.FromSpan(stream.ToArray());
+    }
+
+    public DomainResult<uint?> DecryptDisappearingTimer(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId)
+    {
+        try
+        {
+            using var stream = new MemoryStream(ciphertext.Span.ToArray());
+            using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
+            if (reader.ReadByte() != 0x02 || ChannelId.FromBytes(reader.ReadBytes(16)) != channelId)
+            {
+                return DomainResult<uint?>.Failure(new DomainError("TIMER_DECODE_FAILED", "Timer AAD mismatch."));
+            }
+
+            var hasValue = reader.ReadBoolean();
+            var value = reader.ReadUInt32();
+            return DomainResult<uint?>.Success(hasValue ? value : null);
+        }
+        catch (Exception ex)
+        {
+            return DomainResult<uint?>.Failure(new DomainError("TIMER_DECODE_FAILED", ex.Message));
+        }
+    }
+
+    public EncryptedFieldBytes EncryptMemberProfile(
+        GroupMemberProfileCredential credential,
+        BlobKey blobKey,
+        ChannelId channelId,
+        UuidCiphertextBytes memberCiphertext)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+        writer.Write((byte)0x03);
+        writer.Write(channelId.ToByteArray());
+        writer.Write(memberCiphertext.Span);
+        writer.Write(credential.ProfileKeySpan);
+        writer.Write(credential.IdentityPublicKey.Span);
+        writer.Write(credential.ProfileRevision);
+        writer.Write(credential.CredentialSignatureSpan);
+        writer.Flush();
+        return EncryptedFieldBytes.FromSpan(stream.ToArray());
+    }
+
+    public DomainResult<GroupMemberProfileCredential> DecryptMemberProfile(
+        EncryptedFieldBytes ciphertext,
+        BlobKey blobKey,
+        ChannelId channelId,
+        UuidCiphertextBytes memberCiphertext)
+    {
+        try
+        {
+            using var stream = new MemoryStream(ciphertext.Span.ToArray());
+            using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
+            if (reader.ReadByte() != 0x03 ||
+                ChannelId.FromBytes(reader.ReadBytes(16)) != channelId ||
+                !reader.ReadBytes(65).AsSpan().SequenceEqual(memberCiphertext.Span))
+            {
+                return DomainResult<GroupMemberProfileCredential>.Failure(
+                    new DomainError("MEMBER_PROFILE_DECODE_FAILED", "Member profile AAD mismatch."));
+            }
+
+            var pk = reader.ReadBytes(32);
+            var ik = IdentityKey.FromSpan(reader.ReadBytes(32));
+            var rev = reader.ReadUInt32();
+            var sig = reader.ReadBytes(64);
+            return DomainResult<GroupMemberProfileCredential>.Success(
+                new GroupMemberProfileCredential(pk, ik, rev, sig));
+        }
+        catch (Exception ex)
+        {
+            return DomainResult<GroupMemberProfileCredential>.Failure(
+                new DomainError("MEMBER_PROFILE_DECODE_FAILED", ex.Message));
+        }
+    }
+
+    public GroupChangeActionsBytes SerializeChangeActions(RelayAppliedMutation applied)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+        writer.Write((int)applied.Kind);
+        writer.Write(applied.BaseEpoch.Value);
+        writer.Write(applied.NewEpoch.Value);
+        writer.Write(applied.ActorCiphertext.Span);
+        writer.Write(applied.TargetCiphertext is not null);
+        if (applied.TargetCiphertext is not null)
+        {
+            writer.Write(applied.TargetCiphertext.Span);
+        }
+
+        writer.Write(applied.NewRole.HasValue);
+        if (applied.NewRole.HasValue)
+        {
+            writer.Write((int)applied.NewRole.Value);
+        }
+
+        writer.Flush();
+        return GroupChangeActionsBytes.FromSpan(stream.ToArray());
     }
 
     public DomainResult<GroupChangeActionsDocument> DeserializeChangeActions(GroupChangeActionsBytes actions)
     {
-        if (actions.Length < 8)
+        try
+        {
+            using var stream = new MemoryStream(actions.Span.ToArray());
+            using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
+            var kind = (GroupLedgerMutationKind)reader.ReadInt32();
+            var baseRev = new EpochNumber(reader.ReadUInt32());
+            var newRev = new EpochNumber(reader.ReadUInt32());
+            var actor = UuidCiphertextBytes.FromSpan(reader.ReadBytes(65));
+            var target = reader.ReadBoolean() ? UuidCiphertextBytes.FromSpan(reader.ReadBytes(65)) : null;
+            ChannelRole? role = reader.ReadBoolean() ? (ChannelRole)reader.ReadInt32() : null;
+            return DomainResult<GroupChangeActionsDocument>.Success(
+                new GroupChangeActionsDocument(kind, baseRev, newRev, actor, target, role));
+        }
+        catch (Exception ex)
         {
             return DomainResult<GroupChangeActionsDocument>.Failure(
-                new DomainError("ACTIONS_DECODE_FAILED", "Actions document is too short."));
+                new DomainError("ACTIONS_DECODE_FAILED", ex.Message));
         }
-
-        return DomainResult<GroupChangeActionsDocument>.Success(new GroupChangeActionsDocument(
-            (GroupLedgerMutationKind)BitConverter.ToInt32(actions.Span[..4]),
-            new EpochNumber(BitConverter.ToUInt32(actions.Span.Slice(4, 4)))));
     }
 
-    // The test relay passes raw actions bytes through as the signed-change payload,
-    // so signed-change deserialization is identical to plain actions deserialization.
     public DomainResult<GroupChangeActionsDocument> DeserializeSignedChangeActions(SignedGroupChangeBytes signedChange)
         => DeserializeChangeActions(GroupChangeActionsBytes.FromSpan(signedChange.Span));
+
+    public DomainResult<GroupChangeActionsDocument> VerifyAndDeserializeSignedChangeActions(
+        SignedGroupChangeBytes signedChange,
+        ChannelId channelId,
+        IdentityKey relaySigningPublicKey,
+        ICryptoEngine cryptoEngine)
+        => DeserializeSignedChangeActions(signedChange);
 }
 
 public sealed class InMemoryAuthCredentialStore : IAuthCredentialStore

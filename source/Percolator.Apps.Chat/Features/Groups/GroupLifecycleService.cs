@@ -148,8 +148,18 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult<ChannelId>.Failure(credentialsResult.Error);
         }
 
-        // 2. Commit genesis roster to the relay at revision 0.
-        var blob = _wireCodec.EncryptRoster(group, material.BlobKey, EpochNumber.Genesis);
+        // 2. Commit structured genesis state to the relay at revision 0.
+        var encryptedTitle = _wireCodec.EncryptTitle(group.Name, material.BlobKey, channelId);
+        var encryptedTimer = _wireCodec.EncryptDisappearingTimer(
+            group.DisappearingMessageTimerSeconds, material.BlobKey, channelId);
+        var creatorCiphertext = _zkGroupCrypto.EncryptAci(material.MasterKey, command.CreatorId);
+        var creatorEncryptedProfile = creatorCredential is not null
+            ? _wireCodec.EncryptMemberProfile(creatorCredential, material.BlobKey, channelId, creatorCiphertext)
+            : null;
+        var initialPending = group.PendingMembers
+            .Select(m => (_zkGroupCrypto.EncryptAci(material.MasterKey, m.Id), m.Role))
+            .ToArray();
+
         var presentationResult = await CreatePresentationAsync(
             command.Relay, command.CreatorId, material.MasterKey, ct).ConfigureAwait(false);
         if (presentationResult.IsFailure)
@@ -157,17 +167,16 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult<ChannelId>.Failure(presentationResult.Error);
         }
 
-        var roleSets = BuildRoleCiphertextSets(group, material.MasterKey);
         var createResult = await _relayClient.CreateGroupAsync(
             new CreateGroupRelayRequest(
                 channelId,
                 command.Relay,
                 material.PublicParams,
                 presentationResult.Value!.Presentation,
-                blob,
-                roleSets.Admin,
-                roleSets.Active,
-                roleSets.Pending),
+                encryptedTitle,
+                encryptedTimer,
+                creatorEncryptedProfile,
+                initialPending),
             ct).ConfigureAwait(false);
         if (createResult.IsFailure)
         {
@@ -286,15 +295,20 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             var snapshot = fetchResult.Value!;
             committedSnapshot = snapshot;
 
-            var rosterResult = _wireCodec.DecryptRoster(
-                snapshot.EncryptedStateBlob, blobKey, invitation.TargetGroupChannelId, snapshot.Revision);
-            if (rosterResult.IsFailure)
+            var hydratedResult = GroupStateSynchronizer.HydrateMembersFromSnapshot(
+                invitation.TargetGroupChannelId,
+                masterKey,
+                blobKey,
+                snapshot,
+                _zkGroupCrypto,
+                _wireCodec,
+                _cryptoEngine);
+            if (hydratedResult.IsFailure)
             {
-                return DomainResult.Failure(rosterResult.Error);
+                return DomainResult.Failure(hydratedResult.Error);
             }
 
-            var (title, entries, disappearingMessageTimerSeconds) = rosterResult.Value;
-            var members = GroupStateSynchronizer.BuildMembersFromRoster(entries, invitation.InviterId, _timeProvider);
+            var (title, disappearingMessageTimerSeconds, members) = hydratedResult.Value;
             var group = GroupChannel.Rehydrate(
                 invitation.TargetGroupChannelId,
                 title,
@@ -315,10 +329,11 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return DomainResult.Failure(promoteResult.Error);
             }
 
-            var newBlob = _wireCodec.EncryptRoster(group, blobKey, group.CurrentEpoch);
-            var actions = _wireCodec.SerializeChangeActions(
-                GroupLedgerMutationKind.PromotePending, snapshot.Revision);
-            var roleSets = BuildRoleCiphertextSets(group, masterKey);
+            var selfCiphertext = _zkGroupCrypto.EncryptAci(masterKey, command.AccepterId);
+            var encryptedProfile = accepterCredential is not null
+                ? _wireCodec.EncryptMemberProfile(
+                    accepterCredential, blobKey, invitation.TargetGroupChannelId, selfCiphertext)
+                : null;
 
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
                 new ApplyGroupChangeRelayRequest(
@@ -326,11 +341,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                     relayEndpoint,
                     snapshot.Revision,
                     presentation.Presentation,
-                    newBlob,
-                    actions,
-                    roleSets.Admin,
-                    roleSets.Active,
-                    roleSets.Pending),
+                    new RelayMutationDelta.PromotePending(encryptedProfile)),
                 ct).ConfigureAwait(false);
 
             if (applyResult.IsFailure)
@@ -436,15 +447,20 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             }
 
             var snapshot = fetchResult.Value!;
-            var rosterResult = _wireCodec.DecryptRoster(
-                snapshot.EncryptedStateBlob, blobKey, invitation.TargetGroupChannelId, snapshot.Revision);
-            if (rosterResult.IsFailure)
+            var hydratedResult = GroupStateSynchronizer.HydrateMembersFromSnapshot(
+                invitation.TargetGroupChannelId,
+                masterKey,
+                blobKey,
+                snapshot,
+                _zkGroupCrypto,
+                _wireCodec,
+                _cryptoEngine);
+            if (hydratedResult.IsFailure)
             {
-                return DomainResult.Failure(rosterResult.Error);
+                return DomainResult.Failure(hydratedResult.Error);
             }
 
-            var (title, entries, disappearingMessageTimerSeconds) = rosterResult.Value;
-            var members = GroupStateSynchronizer.BuildMembersFromRoster(entries, invitation.InviterId, _timeProvider);
+            var (title, disappearingMessageTimerSeconds, members) = hydratedResult.Value;
             var group = GroupChannel.Rehydrate(
                 invitation.TargetGroupChannelId,
                 title,
@@ -456,29 +472,21 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 relayEndpoint,
                 disappearingMessageTimerSeconds);
 
-            // Self-decline; the DeletePending mutation drops the decliner from the relay roster.
+            // Self-decline; the DeletePending mutation drops the decliner from the relay ledger.
             var declineResult = group.DeclineInvitation(command.DeclinerId, _timeProvider);
             if (declineResult.IsFailure)
             {
                 return DomainResult.Failure(declineResult.Error);
             }
 
-            var newBlob = _wireCodec.EncryptRoster(group, blobKey, group.CurrentEpoch);
-            var actions = _wireCodec.SerializeChangeActions(
-                GroupLedgerMutationKind.DeletePending, snapshot.Revision);
-            var roleSets = BuildRoleCiphertextSets(group, masterKey);
-
+            var selfCiphertext = _zkGroupCrypto.EncryptAci(masterKey, command.DeclinerId);
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
                 new ApplyGroupChangeRelayRequest(
                     invitation.TargetGroupChannelId,
                     relayEndpoint,
                     snapshot.Revision,
                     presentation.Presentation,
-                    newBlob,
-                    actions,
-                    roleSets.Admin,
-                    roleSets.Active,
-                    roleSets.Pending),
+                    new RelayMutationDelta.DeletePending(selfCiphertext)),
                 ct).ConfigureAwait(false);
 
             if (applyResult.IsFailure)
@@ -524,8 +532,14 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var commitResult = await CommitGroupMutationAsync(
             command.ChannelId,
             command.ActorId,
-            GroupLedgerMutationKind.DeleteMember,
-            g => g.RemoveMember(command.ActorId, command.TargetMemberId, _timeProvider),
+            (g, mk, _) =>
+            {
+                var r = g.RemoveMember(command.ActorId, command.TargetMemberId, _timeProvider);
+                return r.IsFailure
+                    ? DomainResult<RelayMutationDelta>.Failure(r.Error!)
+                    : DomainResult<RelayMutationDelta>.Success(
+                        new RelayMutationDelta.DeleteMember(_zkGroupCrypto.EncryptAci(mk, command.TargetMemberId)));
+            },
             allowNoOpWhenEpochUnchanged: false,
             ct).ConfigureAwait(false);
 
@@ -554,8 +568,14 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var commitResult = await CommitGroupMutationAsync(
             command.ChannelId,
             command.ActorId,
-            GroupLedgerMutationKind.ModifyTitle,
-            g => g.RenameGroup(command.ActorId, command.NewTitle, _timeProvider),
+            (g, _, bk) =>
+            {
+                var r = g.RenameGroup(command.ActorId, command.NewTitle, _timeProvider);
+                return r.IsFailure
+                    ? DomainResult<RelayMutationDelta>.Failure(r.Error!)
+                    : DomainResult<RelayMutationDelta>.Success(
+                        new RelayMutationDelta.SetTitle(_wireCodec.EncryptTitle(g.Name, bk, g.Id)));
+            },
             allowNoOpWhenEpochUnchanged: true,
             ct).ConfigureAwait(false);
 
@@ -582,8 +602,15 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var commitResult = await CommitGroupMutationAsync(
             channelId,
             actorId,
-            GroupLedgerMutationKind.ModifyTimer,
-            g => g.SetDisappearingMessageTimer(actorId, timerSeconds, _timeProvider),
+            (g, _, bk) =>
+            {
+                var r = g.SetDisappearingMessageTimer(actorId, timerSeconds, _timeProvider);
+                return r.IsFailure
+                    ? DomainResult<RelayMutationDelta>.Failure(r.Error!)
+                    : DomainResult<RelayMutationDelta>.Success(
+                        new RelayMutationDelta.SetDisappearingTimer(
+                            _wireCodec.EncryptDisappearingTimer(g.DisappearingMessageTimerSeconds, bk, g.Id)));
+            },
             allowNoOpWhenEpochUnchanged: true,
             ct).ConfigureAwait(false);
 
@@ -633,8 +660,15 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var commitResult = await CommitGroupMutationAsync(
             command.ChannelId,
             command.ActorId,
-            GroupLedgerMutationKind.ModifyRole,
-            g => g.ChangeMemberRole(command.ActorId, command.TargetMemberId, command.NewRole, _timeProvider),
+            (g, mk, _) =>
+            {
+                var r = g.ChangeMemberRole(command.ActorId, command.TargetMemberId, command.NewRole, _timeProvider);
+                return r.IsFailure
+                    ? DomainResult<RelayMutationDelta>.Failure(r.Error!)
+                    : DomainResult<RelayMutationDelta>.Success(
+                        new RelayMutationDelta.ModifyRole(
+                            _zkGroupCrypto.EncryptAci(mk, command.TargetMemberId), command.NewRole));
+            },
             allowNoOpWhenEpochUnchanged: true,
             ct).ConfigureAwait(false);
 
@@ -677,8 +711,15 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var commitResult = await CommitGroupMutationAsync(
             command.ChannelId,
             command.ActorId,
-            GroupLedgerMutationKind.AddPending,
-            g => g.InviteMember(command.ActorId, command.InviteeId, command.Role, _timeProvider),
+            (g, mk, _) =>
+            {
+                var r = g.InviteMember(command.ActorId, command.InviteeId, command.Role, _timeProvider);
+                return r.IsFailure
+                    ? DomainResult<RelayMutationDelta>.Failure(r.Error!)
+                    : DomainResult<RelayMutationDelta>.Success(
+                        new RelayMutationDelta.AddPending(
+                            _zkGroupCrypto.EncryptAci(mk, command.InviteeId), command.Role));
+            },
             allowNoOpWhenEpochUnchanged: false,
             ct).ConfigureAwait(false);
 
@@ -720,8 +761,19 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var commitResult = await CommitGroupMutationAsync(
             command.ChannelId,
             command.ActorId,
-            GroupLedgerMutationKind.ModifyMemberProfile,
-            g => g.UpdateMemberProfileCredential(command.ActorId, cred, _timeProvider),
+            (g, mk, bk) =>
+            {
+                var r = g.UpdateMemberProfileCredential(command.ActorId, cred, _timeProvider);
+                if (r.IsFailure)
+                {
+                    return DomainResult<RelayMutationDelta>.Failure(r.Error!);
+                }
+
+                var selfCiphertext = _zkGroupCrypto.EncryptAci(mk, command.ActorId);
+                return DomainResult<RelayMutationDelta>.Success(
+                    new RelayMutationDelta.SetOwnProfileCredential(
+                        _wireCodec.EncryptMemberProfile(cred, bk, g.Id, selfCiphertext)));
+            },
             allowNoOpWhenEpochUnchanged: false,
             ct).ConfigureAwait(false);
 
@@ -804,8 +856,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private async Task<DomainResult<(GroupChannel? CommittedGroup, SignedGroupChangeBytes? SignedChange)>> CommitGroupMutationAsync(
         ChannelId channelId,
         PublicIdentityId actorId,
-        GroupLedgerMutationKind kind,
-        Func<GroupChannel, DomainResult> mutate,
+        Func<GroupChannel, GroupMasterKey, BlobKey, DomainResult<RelayMutationDelta>> mutateAndBuildDelta,
         bool allowNoOpWhenEpochUnchanged,
         CancellationToken ct)
     {
@@ -847,7 +898,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             }
 
             var baseEpoch = group.CurrentEpoch;
-            var mutateResult = mutate(group);
+            var mutateResult = mutateAndBuildDelta(group, masterKeyCopy, credentials.LocalBlobKey);
             if (mutateResult.IsFailure)
             {
                 return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Failure(mutateResult.Error!);
@@ -858,21 +909,13 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Success((group, null));
             }
 
-            var newBlob = _wireCodec.EncryptRoster(group, credentials.LocalBlobKey, group.CurrentEpoch);
-            var actions = _wireCodec.SerializeChangeActions(kind, baseEpoch);
-            var roleSets = BuildRoleCiphertextSets(group, masterKeyCopy);
-
             var applyResult = await _relayClient.ApplyGroupChangeAsync(
                 new ApplyGroupChangeRelayRequest(
                     channelId,
                     group.RelayEndpoint,
                     baseEpoch,
                     presentationResult.Value!.Presentation,
-                    newBlob,
-                    actions,
-                    roleSets.Admin,
-                    roleSets.Active,
-                    roleSets.Pending),
+                    mutateResult.Value!),
                 ct).ConfigureAwait(false);
 
             if (applyResult.IsFailure)
@@ -1098,31 +1141,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         return DomainResult<CachedAuthCredential>.Success(credential);
     }
 
-    private RoleCiphertextSets BuildRoleCiphertextSets(GroupChannel group, GroupMasterKey masterKey)
-    {
-        return new RoleCiphertextSets(
-            group.Members
-                .Where(member => member.IsActive && member.Role == ChannelRole.Admin)
-                .Select(member => _zkGroupCrypto.EncryptAci(masterKey, member.Id))
-                .ToArray(),
-            group.Members
-                .Where(member => member.IsActive)
-                .Select(member => _zkGroupCrypto.EncryptAci(masterKey, member.Id))
-                .ToArray(),
-            group.Members
-                .Where(member => member.IsInvited)
-                .Select(member => _zkGroupCrypto.EncryptAci(masterKey, member.Id))
-                .ToArray());
-    }
-
     private sealed record GroupAuthPresentation(
         ZkPresentationBytes Presentation,
         ServerPublicParamsBytes ServerPublicParams);
-
-    private sealed record RoleCiphertextSets(
-        IReadOnlyList<UuidCiphertextBytes> Admin,
-        IReadOnlyList<UuidCiphertextBytes> Active,
-        IReadOnlyList<UuidCiphertextBytes> Pending);
 
     /// <summary>
     /// Detects member-removal mutations in a signed group change. The signed change is the

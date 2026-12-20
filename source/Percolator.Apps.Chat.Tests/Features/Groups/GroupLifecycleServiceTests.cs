@@ -80,6 +80,8 @@ public sealed class GroupLifecycleServiceTests
             _authCredentialStore,
             _authCredentialClient,
             _proofEngine,
+            _zkCrypto,
+            _cryptoEngine,
             endorsementCoordinator,
             _timeProvider,
             _eventPublisher);
@@ -208,16 +210,11 @@ public sealed class GroupLifecycleServiceTests
 
         var request = _relayClient.CreateRequests.Should().ContainSingle().Subject;
         request.AuthPresentation.Length.Should().Be(96);
-        request.AdminUuidCiphertexts.Should().HaveCount(1);
-        request.ActiveUuidCiphertexts.Should().HaveCount(1);
-        request.PendingUuidCiphertexts.Should().HaveCount(1);
-        request.AdminUuidCiphertexts.Concat(request.ActiveUuidCiphertexts).Concat(request.PendingUuidCiphertexts)
-            .Should().OnlyContain(ciphertext => ciphertext.Length == 65);
+        request.InitialPendingMembers.Should().HaveCount(1);
+        request.InitialPendingMembers[0].InviteeCiphertext.Length.Should().Be(65);
 
         var material = _zkCrypto.GenerateGroupMaterial();
-        _zkCrypto.DecryptAci(material.MasterKey, request.AdminUuidCiphertexts[0]).Value.Should().Be(_creatorId);
-        _zkCrypto.DecryptAci(material.MasterKey, request.ActiveUuidCiphertexts[0]).Value.Should().Be(_creatorId);
-        _zkCrypto.DecryptAci(material.MasterKey, request.PendingUuidCiphertexts[0]).Value.Should().Be(_inviteeId);
+        _zkCrypto.DecryptAci(material.MasterKey, request.InitialPendingMembers[0].InviteeCiphertext).Value.Should().Be(_inviteeId);
     }
 
     [Test]
@@ -338,13 +335,10 @@ public sealed class GroupLifecycleServiceTests
 
         evictResult.IsSuccess.Should().BeTrue(evictResult.Error.Description);
         var committed = _relayClient.CommittedChanges.Last();
-        committed.AdminUuidCiphertexts.Should().HaveCount(1);
-        committed.ActiveUuidCiphertexts.Should().HaveCount(1);
-        committed.PendingUuidCiphertexts.Should().BeEmpty();
+        var deleteDelta = committed.Delta.Should().BeOfType<Percolator.Domain.Delivery.Hosting.RelayMutationDelta.DeleteMember>().Subject;
 
         var material = _zkCrypto.GenerateGroupMaterial();
-        _zkCrypto.DecryptAci(material.MasterKey, committed.AdminUuidCiphertexts[0]).Value.Should().Be(_creatorId);
-        _zkCrypto.DecryptAci(material.MasterKey, committed.ActiveUuidCiphertexts[0]).Value.Should().Be(_creatorId);
+        _zkCrypto.DecryptAci(material.MasterKey, deleteDelta.TargetCiphertext).Value.Should().Be(_inviteeId);
     }
 
     [Test]
@@ -468,10 +462,14 @@ public sealed class GroupLifecycleServiceTests
         relayGroup.CurrentEpoch.Value.Should().Be(2, "the dirty copy represents relay truth one revision ahead of committed local state");
 
         var credentials = await _credentialsRepo.GetAsync(channelId);
-        var relayRosterBlob = _wireCodec.EncryptRoster(relayGroup, credentials!.LocalBlobKey!, new EpochNumber(2));
-        _relayClient.SeedGroup(channelId, new EpochNumber(2), relayRosterBlob);
+        using var mk = GroupMasterKey.FromSpan(credentials!.MasterKey.Span);
+        _relayClient.SeedGroup(relayGroup, mk, credentials.LocalBlobKey!, _zkCrypto, _wireCodec, new EpochNumber(2));
 
-        var actions = _wireCodec.SerializeChangeActions(GroupLedgerMutationKind.ModifyTimer, new EpochNumber(1));
+        var actions = _wireCodec.SerializeChangeActions(new Percolator.Domain.Delivery.Hosting.RelayAppliedMutation(
+            GroupLedgerMutationKind.ModifyTimer,
+            new EpochNumber(1),
+            new EpochNumber(2),
+            _zkCrypto.EncryptAci(mk, _creatorId)));
         var signedChange = SignedGroupChangeBytes.FromSpan(actions.Span);
 
         var result = await _sut.ApplyInboundGroupChangeAsync(
@@ -708,10 +706,15 @@ public sealed class GroupLifecycleServiceTests
         var localGroup = await _channelRepo.GetGroupByIdAsync(channelId);
         localGroup!.RemoveMember(_creatorId, _inviteeId, _timeProvider).IsSuccess.Should().BeTrue();
         var credentials = await _credentialsRepo.GetAsync(channelId);
-        var evictedRosterBlob = _wireCodec.EncryptRoster(localGroup, credentials!.LocalBlobKey!, new EpochNumber(2));
-        _relayClient.SeedGroup(channelId, new EpochNumber(2), evictedRosterBlob);
+        using var mk = GroupMasterKey.FromSpan(credentials!.MasterKey.Span);
+        _relayClient.SeedGroup(localGroup, mk, credentials.LocalBlobKey!, _zkCrypto, _wireCodec, new EpochNumber(2));
 
-        var actions = _wireCodec.SerializeChangeActions(GroupLedgerMutationKind.DeleteMember, new EpochNumber(1));
+        var actions = _wireCodec.SerializeChangeActions(new Percolator.Domain.Delivery.Hosting.RelayAppliedMutation(
+            GroupLedgerMutationKind.DeleteMember,
+            new EpochNumber(1),
+            new EpochNumber(2),
+            _zkCrypto.EncryptAci(mk, _creatorId),
+            _zkCrypto.EncryptAci(mk, _inviteeId)));
         var signedChange = SignedGroupChangeBytes.FromSpan(actions.Span);
 
         // Act: the inbound group change triggers reconciliation against relay truth.
@@ -741,10 +744,14 @@ public sealed class GroupLifecycleServiceTests
 
         var localGroup = await _channelRepo.GetGroupByIdAsync(channelId);
         var credentials = await _credentialsRepo.GetAsync(channelId);
-        var unchangedRosterBlob = _wireCodec.EncryptRoster(localGroup!, credentials!.LocalBlobKey!, new EpochNumber(2));
-        _relayClient.SeedGroup(channelId, new EpochNumber(2), unchangedRosterBlob);
+        using var mk = GroupMasterKey.FromSpan(credentials!.MasterKey.Span);
+        _relayClient.SeedGroup(localGroup!, mk, credentials.LocalBlobKey!, _zkCrypto, _wireCodec, new EpochNumber(2));
 
-        var actions = _wireCodec.SerializeChangeActions(GroupLedgerMutationKind.ModifyTitle, new EpochNumber(1));
+        var actions = _wireCodec.SerializeChangeActions(new Percolator.Domain.Delivery.Hosting.RelayAppliedMutation(
+            GroupLedgerMutationKind.ModifyTitle,
+            new EpochNumber(1),
+            new EpochNumber(2),
+            _zkCrypto.EncryptAci(mk, _creatorId)));
         var signedChange = SignedGroupChangeBytes.FromSpan(actions.Span);
 
         var result = await _sut.ApplyInboundGroupChangeAsync(
@@ -788,16 +795,17 @@ public sealed class GroupLifecycleServiceTests
         var group = (await _channelRepo.GetGroupByIdAsync(channelId))!;
         group.PromotePendingMember(_inviteeId, _timeProvider);
         var creds = (await _credentialsRepo.GetAsync(channelId))!;
+        using var mk = GroupMasterKey.FromSpan(creds.MasterKey.Span);
+        var inviteeProof = new byte[96];
+        inviteeProof[0] = 0x01;
+        _inviteeId.TryWriteBytes(inviteeProof.AsSpan(1, 16));
+        mk.Span.Slice(0, 16).CopyTo(inviteeProof.AsSpan(17, 16));
         await _relayClient.ApplyGroupChangeAsync(new Percolator.Application.Ports.ApplyGroupChangeRelayRequest(
             channelId,
             _relayEndpoint,
             EpochNumber.Genesis,
-            ZkPresentationBytes.FromSpan(new byte[96]),
-            _wireCodec.EncryptRoster(group, creds.LocalBlobKey!, group.CurrentEpoch),
-            _wireCodec.SerializeChangeActions(GroupLedgerMutationKind.PromotePending, EpochNumber.Genesis),
-            Array.Empty<UuidCiphertextBytes>(),
-            Array.Empty<UuidCiphertextBytes>(),
-            Array.Empty<UuidCiphertextBytes>()), CancellationToken.None);
+            ZkPresentationBytes.FromSpan(inviteeProof),
+            new Percolator.Domain.Delivery.Hosting.RelayMutationDelta.PromotePending(null)), CancellationToken.None);
         await _channelRepo.SaveGroupAsync(group);
         creds.UpdateEpoch(group.CurrentEpoch);
         await _credentialsRepo.SaveAsync(creds);
@@ -856,8 +864,13 @@ public sealed class GroupLifecycleServiceTests
         var committed = _relayClient.CommittedChanges.Should().ContainSingle(r =>
             _wireCodec.DeserializeChangeActions(r.Actions).Value!.MutationKind == GroupLedgerMutationKind.ModifyMemberProfile).Subject;
         var creds = (await _credentialsRepo.GetAsync(channelId))!;
-        var roster = _wireCodec.DecryptRoster(committed.NewBlob, creds.LocalBlobKey!, channelId, committed.ResultingRevision).Value;
-        var cred = roster.Entries.Single(e => e.MemberId == _creatorId).ProfileCredential;
+        using var mk = GroupMasterKey.FromSpan(creds.MasterKey.Span);
+        var setProfile = (Percolator.Domain.Delivery.Hosting.RelayMutationDelta.SetOwnProfileCredential)committed.Delta;
+        var cred = _wireCodec.DecryptMemberProfile(
+            setProfile.EncryptedProfileCredential!,
+            creds.LocalBlobKey!,
+            channelId,
+            _zkCrypto.EncryptAci(mk, _creatorId)).Value;
         cred.Should().NotBeNull();
         cred!.VerifySignature(channelId, _creatorId, _cryptoEngine).Should().BeTrue();
     }
