@@ -19,7 +19,7 @@ public class GroupRosterProfileSyncServiceTests
     private InMemoryChannelRepository _channelRepo = null!;
     private FakeRelayDirectory _relayDirectory = null!;
     private InMemoryPeerContactRepository _contactRepo = null!;
-    private InMemoryPeerDeviceRegistrationStore _deviceStore = null!;
+    private InMemoryPeerIdentityKeyPinStore _pinStore = null!;
     private InMemoryPeerProfileRepository _profileRepo = null!;
     private FakeProfileDeliveryClient _deliveryClient = null!;
     private FakeProfileManager _profileManager = null!;
@@ -39,7 +39,7 @@ public class GroupRosterProfileSyncServiceTests
         _channelRepo = new InMemoryChannelRepository();
         _relayDirectory = new FakeRelayDirectory();
         _contactRepo = new InMemoryPeerContactRepository();
-        _deviceStore = new InMemoryPeerDeviceRegistrationStore();
+        _pinStore = new InMemoryPeerIdentityKeyPinStore();
         _profileRepo = new InMemoryPeerProfileRepository();
         _deliveryClient = new FakeProfileDeliveryClient();
         _profileManager = new FakeProfileManager();
@@ -57,7 +57,7 @@ public class GroupRosterProfileSyncServiceTests
             _channelRepo,
             _relayDirectory,
             _contactRepo,
-            _deviceStore,
+            _pinStore,
             _profileRepo,
             _deliveryClient,
             _profileManager,
@@ -135,7 +135,7 @@ public class GroupRosterProfileSyncServiceTests
             _channelRepo,
             _relayDirectory,
             _contactRepo,
-            _deviceStore,
+            _pinStore,
             _profileRepo,
             _deliveryClient,
             _profileManager,
@@ -173,7 +173,7 @@ public class GroupRosterProfileSyncServiceTests
         var (priv, pubRaw) = _cryptoEngine.GenerateEphemeralKeyPair();
         var pub = IdentityKey.FromSpan(pubRaw.Span);
         var (_, otherPubRaw) = _cryptoEngine.GenerateEphemeralKeyPair();
-        await _deviceStore.UpsertIdentityKeyAsync(_coMemberId, IdentityKey.FromSpan(otherPubRaw.Span));
+        await _pinStore.VerifyOrPinAsync(_localOwnerId, _coMemberId, IdentityKey.FromSpan(otherPubRaw.Span), _timeProvider.UtcNow);
 
         using var profileKey = ProfileKey.Generate();
         var cred = GroupMemberProfileCredential.CreateSigned(
@@ -210,5 +210,55 @@ public class GroupRosterProfileSyncServiceTests
 
         _deliveryClient.FetchCallCount.Should().Be(1);
         (await _profileRepo.GetByPeerIdAsync(_coMemberId)).Should().BeNull();
+    }
+
+    [Test]
+    public async Task SyncGroupMemberProfilesAsync_TofuPinsAreIsolatedPerPersona_AndFailedFetchHonorsCooldown()
+    {
+        var (priv, pubRaw) = _cryptoEngine.GenerateEphemeralKeyPair();
+        var pub = IdentityKey.FromSpan(pubRaw.Span);
+        var (_, otherPubRaw) = _cryptoEngine.GenerateEphemeralKeyPair();
+        var otherOwnerId = PublicIdentityId.New();
+
+        // Pin a different key under otherOwnerId; _localOwnerId must remain unaffected.
+        await _pinStore.VerifyOrPinAsync(otherOwnerId, _coMemberId, IdentityKey.FromSpan(otherPubRaw.Span), _timeProvider.UtcNow);
+
+        using var profileKey = ProfileKey.Generate();
+        var cred = GroupMemberProfileCredential.CreateSigned(
+            _groupId, _coMemberId, profileKey.Span, pub, priv.Span, 1, _cryptoEngine);
+        var group = GroupChannel.CreateGenesis(_groupId, _localOwnerId, "Core", _timeProvider, _relayEndpoint, new[] { _coMemberId }).Value!;
+        group.PromotePendingMember(_coMemberId, cred, _cryptoEngine, _timeProvider);
+        await _channelRepo.SaveGroupAsync(group);
+
+        // First sync fails fetch (nothing hosted) -> records 30s cooldown
+        await _sut.SyncGroupMemberProfilesAsync(_groupId, _localOwnerId);
+        _deliveryClient.FetchCallCount.Should().Be(1);
+
+        // Immediate second sync within 30s must be suppressed by cooldown
+        await _sut.SyncGroupMemberProfilesAsync(_groupId, _localOwnerId);
+        _deliveryClient.FetchCallCount.Should().Be(1);
+    }
+
+    private sealed class InMemoryPeerIdentityKeyPinStore : Percolator.Application.Ports.IPeerIdentityKeyPinStore
+    {
+        private readonly Dictionary<(PublicIdentityId Owner, PublicIdentityId Peer), IdentityKey> _pins = new();
+
+        public Task<Percolator.Application.Ports.IdentityPinOutcome> VerifyOrPinAsync(
+            PublicIdentityId localOwnerId,
+            PublicIdentityId peerId,
+            IdentityKey observedKey,
+            DateTimeOffset observedAtUtc,
+            CancellationToken ct = default)
+        {
+            if (!_pins.TryGetValue((localOwnerId, peerId), out var existing))
+            {
+                _pins[(localOwnerId, peerId)] = observedKey;
+                return Task.FromResult(Percolator.Application.Ports.IdentityPinOutcome.PinnedFirstUse);
+            }
+
+            return Task.FromResult(existing.Equals(observedKey)
+                ? Percolator.Application.Ports.IdentityPinOutcome.MatchedExisting
+                : Percolator.Application.Ports.IdentityPinOutcome.KeyMismatch);
+        }
     }
 }

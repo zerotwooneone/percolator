@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using Percolator.Application.Ports;
 using Percolator.Domain.Channels.Ports;
@@ -24,10 +25,13 @@ public interface IGroupRosterProfileSyncService
 
 public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncService
 {
+    private const int MaxConcurrentProfileFetches = 4;
+    private static readonly TimeSpan FailedFetchCooldown = TimeSpan.FromSeconds(30);
+
     private readonly IChannelRepository _channelRepo;
     private readonly IRelayDirectory _relayDirectory;
     private readonly IPeerContactRepository _peerContactRepo;
-    private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
+    private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
     private readonly IPeerProfileRepository _peerProfileRepo;
     private readonly IProfileDeliveryClient _profileDeliveryClient;
     private readonly IProfileManager _profileManager;
@@ -35,12 +39,13 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IDateTimeProvider _timeProvider;
     private readonly ILogger<GroupRosterProfileSyncService> _logger;
+    private readonly ConcurrentDictionary<(PublicIdentityId OwnerId, PublicIdentityId MemberId, uint Revision), DateTimeOffset> _failedFetchCooldowns = new();
 
     public GroupRosterProfileSyncService(
         IChannelRepository channelRepo,
         IRelayDirectory relayDirectory,
         IPeerContactRepository peerContactRepo,
-        IPeerDeviceRegistrationStore deviceRegistrationStore,
+        IPeerIdentityKeyPinStore identityKeyPinStore,
         IPeerProfileRepository peerProfileRepo,
         IProfileDeliveryClient profileDeliveryClient,
         IProfileManager profileManager,
@@ -52,7 +57,7 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _peerContactRepo = peerContactRepo ?? throw new ArgumentNullException(nameof(peerContactRepo));
-        _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
+        _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
         _peerProfileRepo = peerProfileRepo ?? throw new ArgumentNullException(nameof(peerProfileRepo));
         _profileDeliveryClient = profileDeliveryClient ?? throw new ArgumentNullException(nameof(profileDeliveryClient));
         _profileManager = profileManager ?? throw new ArgumentNullException(nameof(profileManager));
@@ -86,39 +91,68 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
 
         var relayUri = group.RelayEndpoint.ToUri();
 
-        foreach (var member in group.ActiveMembers)
+        var parallelOptions = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = MaxConcurrentProfileFetches,
+            CancellationToken = ct
+        };
+
+        await Parallel.ForEachAsync(group.ActiveMembers, parallelOptions, async (member, token) =>
         {
             if (member.Id == localOwnerId || member.ProfileCredential is not { } cred)
             {
-                continue;
+                return;
             }
 
             if (!cred.VerifySignature(group.Id, member.Id, _cryptoEngine))
             {
                 _logger.LogWarning("Rejected group member profile credential for {MemberId} in {ChannelId}: invalid signature.", member.Id, channelId);
-                continue;
+                return;
             }
 
-            var pinnedKey = (await _peerContactRepo.GetByPeerIdAsync(localOwnerId, member.Id, ct).ConfigureAwait(false))?.PrimaryPublicKey
-                ?? await _deviceRegistrationStore.GetIdentityKeyAsync(member.Id, ct).ConfigureAwait(false);
-            if (pinnedKey is not null && !pinnedKey.Equals(cred.IdentityPublicKey))
+            var contact = await _peerContactRepo.GetByPeerIdAsync(localOwnerId, member.Id, token).ConfigureAwait(false);
+            if (contact?.PrimaryPublicKey is { } contactKey)
             {
-                _logger.LogWarning("Rejected group member profile credential for {MemberId} in {ChannelId}: identity key mismatch.", member.Id, channelId);
-                continue;
+                if (!contactKey.Equals(cred.IdentityPublicKey))
+                {
+                    _logger.LogWarning("Rejected group member profile credential for {MemberId} in {ChannelId}: contact identity key mismatch.", member.Id, channelId);
+                    return;
+                }
+
+                await _identityKeyPinStore.VerifyOrPinAsync(
+                    localOwnerId, member.Id, contactKey, _timeProvider.UtcNow, token).ConfigureAwait(false);
+            }
+            else
+            {
+                var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+                    localOwnerId, member.Id, cred.IdentityPublicKey, _timeProvider.UtcNow, token).ConfigureAwait(false);
+                if (pinOutcome == IdentityPinOutcome.KeyMismatch)
+                {
+                    _logger.LogWarning("Rejected group member profile credential for {MemberId} in {ChannelId}: TOFU identity key mismatch.", member.Id, channelId);
+                    return;
+                }
             }
 
-            var cached = await _peerProfileRepo.GetByPeerIdAsync(member.Id, ct).ConfigureAwait(false);
+            var cached = await _peerProfileRepo.GetByPeerIdAsync(member.Id, token).ConfigureAwait(false);
             if (cached is not null && cached.Revision >= cred.ProfileRevision)
             {
-                continue;
+                return;
+            }
+
+            var cooldownKey = (localOwnerId, member.Id, cred.ProfileRevision);
+            if (_failedFetchCooldowns.TryGetValue(cooldownKey, out var failedAtUtc) &&
+                _timeProvider.UtcNow < failedAtUtc + FailedFetchCooldown)
+            {
+                return;
             }
 
             using var profileKey = cred.CopyProfileKey();
             var locator = BlindedProfileLocator.Derive(cred.IdentityPublicKey, profileKey, _cryptoEngine);
-            var fetchResult = await _profileDeliveryClient.FetchProfileAsync(relayUri, locator, ct).ConfigureAwait(false);
+            var fetchResult = await _profileDeliveryClient.FetchProfileAsync(relayUri, locator, token).ConfigureAwait(false);
             if (fetchResult.IsFailure)
             {
-                continue;
+                _failedFetchCooldowns[cooldownKey] = _timeProvider.UtcNow;
+                return;
             }
 
             uint minRevision = Math.Max(cached?.Revision ?? 0u, cred.ProfileRevision);
@@ -126,7 +160,7 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
             if (hostedRevision < minRevision)
             {
                 _logger.LogWarning("Rejected profile rollback for {MemberId} in {ChannelId}: hosted {HostedRevision} < {MinRevision}.", member.Id, channelId, hostedRevision, minRevision);
-                continue;
+                return;
             }
 
             var decryptResult = _profileManager.DecryptProfile(
@@ -134,7 +168,7 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
             if (decryptResult.IsFailure || decryptResult.Value.Revision != hostedRevision)
             {
                 _logger.LogWarning("Failed to decrypt profile for {MemberId} in {ChannelId}.", member.Id, channelId);
-                continue;
+                return;
             }
 
             var decrypted = decryptResult.Value;
@@ -144,7 +178,7 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
                 decrypted.StatusBio,
                 decrypted.AvatarReference,
                 hostedRevision,
-                _timeProvider.UtcNow), ct).ConfigureAwait(false);
+                _timeProvider.UtcNow), token).ConfigureAwait(false);
 
             await _peerProfileRepo.SaveSourceSnapshotAsync(new PeerProfileSourceSnapshot(
                 member.Id,
@@ -152,7 +186,7 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
                 ProfileSourceType.Relay,
                 decrypted,
                 locator,
-                _timeProvider.UtcNow), ct: ct).ConfigureAwait(false);
+                _timeProvider.UtcNow), ct: token).ConfigureAwait(false);
 
             if (decrypted.AvatarReference is { } avatarRef &&
                 (string.IsNullOrWhiteSpace(avatarRef.RelayEndpointUri) ||
@@ -160,12 +194,12 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
             {
                 try
                 {
-                    await _blobStorage.DownloadBlobAsync(new BlobDownloadRequest(avatarRef), ct: ct).ConfigureAwait(false);
+                    await _blobStorage.DownloadBlobAsync(new BlobDownloadRequest(avatarRef), ct: token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                 }
             }
-        }
+        }).ConfigureAwait(false);
     }
 }

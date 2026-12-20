@@ -33,6 +33,7 @@ public class PercolatorDbContext : DbContext
     public DbSet<OpsOutboxJobEntity> OpsOutboxJobs => Set<OpsOutboxJobEntity>();
     public DbSet<OpsPendingIngressEnvelopeEntity> OpsPendingIngressEnvelopes => Set<OpsPendingIngressEnvelopeEntity>();
     public DbSet<PeerContactEntity> PeerContacts => Set<PeerContactEntity>();
+    public DbSet<PeerIdentityKeyPinEntity> PeerIdentityKeyPins => Set<PeerIdentityKeyPinEntity>();
     public DbSet<PeerContactDeviceEntity> PeerContactDevices => Set<PeerContactDeviceEntity>();
     public DbSet<ChatChannelEntity> ChatChannels => Set<ChatChannelEntity>();
     public DbSet<ChatChannelMemberEntity> ChatChannelMembers => Set<ChatChannelMemberEntity>();
@@ -275,6 +276,12 @@ public class PercolatorDbContext : DbContext
             entity.Property(e => e.PrimaryPublicKey).HasColumnType("BLOB");
             entity.HasIndex(e => new { e.OwnerIdentityId, e.Nickname })
                 .HasDatabaseName("ix_peer_contact_nickname");
+        });
+        modelBuilder.Entity<PeerIdentityKeyPinEntity>(entity =>
+        {
+            entity.ToTable("peer_identity_key_pins");
+            entity.HasKey(e => new { e.OwnerIdentityId, e.PeerIdentityId });
+            entity.Property(e => e.IdentityPublicKey).HasColumnType("BLOB").IsRequired();
         });
         // 15. Peer Contact Devices
         modelBuilder.Entity<PeerContactDeviceEntity>(entity =>
