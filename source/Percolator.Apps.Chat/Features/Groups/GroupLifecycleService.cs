@@ -56,6 +56,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private readonly IRelayAuthCredentialClient _authCredentialClient;
     private readonly IRelayDirectory _relayDirectory;
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
+    private readonly IGroupStatePersistenceUnit _persistenceUnit;
     private readonly ILogger<GroupLifecycleService> _logger;
 
     public GroupLifecycleService(
@@ -82,6 +83,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         IRelayAuthCredentialClient authCredentialClient,
         IRelayDirectory relayDirectory,
         GroupSendEndorsementCoordinator endorsementCoordinator,
+        IGroupStatePersistenceUnit persistenceUnit,
         ILogger<GroupLifecycleService> logger)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
@@ -107,6 +109,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         _authCredentialClient = authCredentialClient ?? throw new ArgumentNullException(nameof(authCredentialClient));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
+        _persistenceUnit = persistenceUnit ?? throw new ArgumentNullException(nameof(persistenceUnit));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -193,8 +196,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         // 3. Persist local state only after relay commit succeeds.
-        await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
-        await _credentialsRepo.SaveAsync(credentialsResult.Value!, ct).ConfigureAwait(false);
+        await _persistenceUnit.SaveGroupAndCredentialsAsync(group, credentialsResult.Value!, ct).ConfigureAwait(false);
         await TryIngestEndorsementsAsync(
             channelId,
             command.CreatorId,
@@ -384,7 +386,6 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         await _invitationRepo.UpdateAsync(invitation, ct).ConfigureAwait(false);
-        await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
 
         var credentials = new GroupCredentials(
             invitation.TargetGroupChannelId,
@@ -392,7 +393,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             ZkGroupPublicParams.FromSpan(invitation.ZkGroupPublicParams),
             _zkGroupCrypto.DeriveBlobKey(GroupMasterKey.FromSpan(invitation.GroupMasterKey)),
             committedGroup.CurrentEpoch);
-        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
+        await _persistenceUnit.SaveGroupAndCredentialsAsync(committedGroup, credentials, ct).ConfigureAwait(false);
         await TryIngestEndorsementsAsync(
             invitation.TargetGroupChannelId,
             command.AccepterId,
@@ -959,9 +960,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 new DomainError("EPOCH_CONFLICT", "Failed to commit group mutation after epoch conflict retries."));
         }
 
-        await _channelRepo.SaveGroupAsync(committedGroup, ct).ConfigureAwait(false);
         credentials.UpdateEpoch(committedGroup.CurrentEpoch);
-        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
+        await _persistenceUnit.SaveGroupAndCredentialsAsync(committedGroup, credentials, ct).ConfigureAwait(false);
         await TryIngestEndorsementsAsync(
             channelId,
             actorId,

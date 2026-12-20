@@ -202,13 +202,18 @@ public sealed class SqliteChannelRepository : IChannelRepository
         }
 
         await SyncPayloadsAsync(db, channelIdGuid, channel.Payloads, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
     }
 
     public async Task SaveGroupAsync(GroupChannel channel, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(channel);
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await UpsertGroupAsync(db, channel, cancellationToken).ConfigureAwait(false);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task UpsertGroupAsync(PercolatorDbContext db, GroupChannel channel, CancellationToken cancellationToken)
+    {
 
         var channelIdGuid = channel.Id.Value;
 
@@ -279,7 +284,6 @@ public sealed class SqliteChannelRepository : IChannelRepository
         }
 
         await SyncPayloadsAsync(db, channelIdGuid, channel.Payloads, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
     }
 
     internal static ChannelMember MapMemberToDomain(ChatChannelMemberEntity entity)

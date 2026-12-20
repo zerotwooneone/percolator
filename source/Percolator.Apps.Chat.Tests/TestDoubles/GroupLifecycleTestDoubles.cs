@@ -737,3 +737,33 @@ public sealed class InMemoryIdentityProfileRepository : Percolator.Domain.Identi
         return Task.CompletedTask;
     }
 }
+
+internal sealed class InMemoryGroupStatePersistenceUnit : Percolator.Application.Ports.IGroupStatePersistenceUnit
+{
+    private readonly Percolator.Domain.Channels.Ports.IChannelRepository _channelRepo;
+    private readonly Percolator.Domain.Security.Ports.IGroupCredentialsRepository _credentialsRepo;
+
+    public InMemoryGroupStatePersistenceUnit(
+        Percolator.Domain.Channels.Ports.IChannelRepository channelRepo,
+        Percolator.Domain.Security.Ports.IGroupCredentialsRepository credentialsRepo)
+    {
+        _channelRepo = channelRepo;
+        _credentialsRepo = credentialsRepo;
+    }
+
+    public async Task SaveGroupAndCredentialsAsync(
+        Percolator.Domain.Channels.Model.GroupChannel group,
+        Percolator.Domain.Security.Model.GroupCredentials credentials,
+        CancellationToken ct = default)
+    {
+        await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
+        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
+    }
+}
+
+internal sealed class NoOpChannelLockService : Percolator.Application.Ports.IChannelLockService
+{
+    private sealed class NoOpReleaser : IDisposable { public void Dispose() { } }
+    public ValueTask<IDisposable> AcquireLockAsync(Percolator.Domain.Channels.ValueObjects.ChannelId channelId, CancellationToken ct = default)
+        => ValueTask.FromResult<IDisposable>(new NoOpReleaser());
+}

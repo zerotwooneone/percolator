@@ -71,6 +71,7 @@ public sealed class GroupLifecycleServiceTests
             _credentialsRepo,
             _channelRepo,
             _timeProvider);
+        var persistenceUnit = new InMemoryGroupStatePersistenceUnit(_channelRepo, _credentialsRepo);
         _groupStateSynchronizer = new Percolator.Application.Groups.GroupStateSynchronizer(
             _channelRepo,
             _credentialsRepo,
@@ -84,7 +85,10 @@ public sealed class GroupLifecycleServiceTests
             _cryptoEngine,
             endorsementCoordinator,
             _timeProvider,
-            _eventPublisher);
+            _eventPublisher,
+            new NoOpChannelLockService(),
+            persistenceUnit,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Application.Groups.GroupStateSynchronizer>.Instance);
 
         _sut = new GroupLifecycleService(
             _channelRepo,
@@ -110,6 +114,7 @@ public sealed class GroupLifecycleServiceTests
             _authCredentialClient,
             _relayDirectory,
             endorsementCoordinator,
+            persistenceUnit,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupLifecycleService>.Instance);
 
         _creatorId = PublicIdentityId.New();

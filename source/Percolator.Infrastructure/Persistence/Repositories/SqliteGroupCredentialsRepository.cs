@@ -48,6 +48,12 @@ public sealed class SqliteGroupCredentialsRepository : IGroupCredentialsReposito
     {
         ArgumentNullException.ThrowIfNull(credentials);
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await UpsertCredentialsAsync(db, credentials, cancellationToken).ConfigureAwait(false);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task UpsertCredentialsAsync(PercolatorDbContext db, GroupCredentials credentials, CancellationToken cancellationToken)
+    {
 
         var channelIdGuid = credentials.Id.Value;
         var masterBytes = credentials.MasterKey.Span.ToArray();
@@ -79,8 +85,6 @@ public sealed class SqliteGroupCredentialsRepository : IGroupCredentialsReposito
             existing.LocalBlobKey = blobKeyBytes;
             existing.UpdatedAtUtc = DateTimeOffset.UtcNow;
         }
-
-        await db.SaveChangesAsync(cancellationToken);
     }
 
     public async Task DeleteAsync(ChannelId channelId, CancellationToken cancellationToken = default)

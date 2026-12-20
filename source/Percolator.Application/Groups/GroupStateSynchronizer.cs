@@ -31,6 +31,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
     private readonly IDateTimeProvider _timeProvider;
     private readonly IEventPublisher _eventPublisher;
     private readonly IChannelLockService _channelLockService;
+    private readonly IGroupStatePersistenceUnit _persistenceUnit;
     private readonly ILogger<GroupStateSynchronizer> _logger;
 
     public GroupStateSynchronizer(
@@ -48,6 +49,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         IDateTimeProvider timeProvider,
         IEventPublisher eventPublisher,
         IChannelLockService channelLockService,
+        IGroupStatePersistenceUnit persistenceUnit,
         ILogger<GroupStateSynchronizer> logger)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
@@ -64,6 +66,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
+        _persistenceUnit = persistenceUnit ?? throw new ArgumentNullException(nameof(persistenceUnit));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -162,7 +165,18 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
             }
 
             var postRebaseActiveMemberIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
-            foreach (var removedMemberId in preRebaseActiveMemberIds.Where(id => !postRebaseActiveMemberIds.Contains(id)))
+            var removedMemberIds = preRebaseActiveMemberIds.Where(id => !postRebaseActiveMemberIds.Contains(id)).ToArray();
+
+            credentials.UpdateEpoch(snapshot.Revision);
+            await _persistenceUnit.SaveGroupAndCredentialsAsync(group, credentials, ct).ConfigureAwait(false);
+            await TryIngestEndorsementsAsync(
+                channelId,
+                localOwnerId,
+                snapshot.GroupSendEndorsements,
+                cachedCredential.ServerPublicParams,
+                ct).ConfigureAwait(false);
+
+            foreach (var removedMemberId in removedMemberIds)
             {
                 await _eventPublisher.PublishAsync(new GroupMemberRemovedApplicationEvent(
                     channelId,
@@ -170,16 +184,6 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
                     snapshot.Revision,
                     _timeProvider.UtcNow), ct).ConfigureAwait(false);
             }
-
-            credentials.UpdateEpoch(snapshot.Revision);
-            await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
-            await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
-            await TryIngestEndorsementsAsync(
-                channelId,
-                localOwnerId,
-                snapshot.GroupSendEndorsements,
-                cachedCredential.ServerPublicParams,
-                ct).ConfigureAwait(false);
 
             await _eventPublisher.PublishAsync(new GroupRosterSynchronizedApplicationEvent(
                 channelId,
