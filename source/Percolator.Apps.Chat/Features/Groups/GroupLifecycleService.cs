@@ -648,6 +648,13 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult.Success();
         }
 
+        var preActiveIds = group.ActiveMembers.Select(m => m.Id).ToHashSet();
+        var relaySigningKey = group.RelayEndpoint is null
+            ? null
+            : (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+                .FirstOrDefault(r => r.Endpoint == group.RelayEndpoint)
+                ?.RelaySigningPublicKey;
+
         var reconcileResult = await _groupStateSynchronizer.ReconcileFromRelayAsync(
             command.ChannelId, command.LocalMemberId, ct).ConfigureAwait(false);
         if (reconcileResult.IsFailure)
@@ -655,7 +662,11 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return reconcileResult;
         }
 
-        if (IsRemovalMutation(command.SignedGroupChange))
+        var updatedGroup = await _channelRepo.GetGroupByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
+        bool memberRemoved = updatedGroup is null ||
+            preActiveIds.Any(id => !updatedGroup.ActiveMembers.Any(m => m.Id == id));
+
+        if (memberRemoved || IsRemovalOrUnverifiedMutation(command.SignedGroupChange, command.ChannelId, relaySigningKey))
         {
             await _keyDistributionService.InvalidateSenderKeyAsync(command.ChannelId, command.LocalMemberId, ct).ConfigureAwait(false);
         }
@@ -1175,11 +1186,25 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     /// treated as non-removal — worst case a stale sender key survives until the next
     /// membership change.
     /// </summary>
-    private bool IsRemovalMutation(SignedGroupChangeBytes signedChange)
+    private bool IsRemovalOrUnverifiedMutation(
+        SignedGroupChangeBytes signedChange,
+        ChannelId channelId,
+        IdentityKey? relaySigningKey)
     {
-        var actionsResult = _wireCodec.DeserializeSignedChangeActions(signedChange);
-        return actionsResult.IsSuccess &&
-               actionsResult.Value!.MutationKind == GroupLedgerMutationKind.DeleteMember;
+        var actionsResult = relaySigningKey is not null
+            ? _wireCodec.VerifyAndDeserializeSignedChangeActions(signedChange, channelId, relaySigningKey, _cryptoEngine)
+            : _wireCodec.DeserializeSignedChangeActions(signedChange);
+
+        if (actionsResult.IsFailure)
+        {
+            _logger.LogWarning(
+                "SignedGroupChange failed relay notary verification for channel {ChannelId} ({ErrorCode}); rotating sender key defensively.",
+                channelId,
+                actionsResult.Error!.Code);
+            return true;
+        }
+
+        return actionsResult.Value!.MutationKind == GroupLedgerMutationKind.DeleteMember;
     }
 
     private async Task DrainDomainEventsAsync(GroupChannel group, CancellationToken ct)

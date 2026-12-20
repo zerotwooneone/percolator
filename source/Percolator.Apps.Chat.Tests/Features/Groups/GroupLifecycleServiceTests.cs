@@ -890,4 +890,17 @@ public sealed class GroupLifecycleServiceTests
 
         _payloadSender.SentPayloads.Select(p => p.RecipientIdentityId).Should().Contain(_inviteeId);
     }
+
+    [Test]
+    public async Task ApplyInboundGroupChangeAsync_WhenSignedChangeMalformed_InvalidatesSenderKeyFailClosed()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+        var invalidChange = SignedGroupChangeBytes.FromSpan(new byte[] { 0xFF, 0x00, 0x01 });
+
+        var result = await _sut.ApplyInboundGroupChangeAsync(
+            new ApplyInboundGroupChangeCommand(channelId, _creatorId, invalidChange));
+
+        result.IsSuccess.Should().BeTrue();
+        _keyDistribution.InvalidateCallCount.Should().BeGreaterThan(0);
+    }
 }
