@@ -148,7 +148,9 @@ No production types are introduced during Phase 1 (`AUDIT-01` .. `AUDIT-09`). Ty
 
 ---
 
-### AUDIT-05 ⬜ — Critical Review of `f5d7872f` (`FEAT-CHAT-02`: `GroupRosterProfileSyncService` & `ProfileSyncWorkflow` Group Update)
+### AUDIT-05 ✅ — Critical Review of `f5d7872f` (`FEAT-CHAT-02`: `GroupRosterProfileSyncService` & `ProfileSyncWorkflow` Group Update)
+
+**Verified:** `git show f5d7872f` (6 files, +397/−1, full 486-line diff) + `ProfileSyncWorkflow.cs` (161 lines) + cross-verification against `IPeerProfileRepository`/`IBlobStorageService`/`BlobStorageService` ports and `GroupRosterProfileSyncHost` call site. 7 candidates recorded (`CAND-36`..`CAND-42`: 6 accepted → `FIX-25`..`FIX-28`; `CAND-42` dismissed as layer-unverifiable, cross-ref `AUDIT-07`). Only `fix-implementation.md` modified.
 
 - **Target Commit:** `f5d7872f1b2998ba5a84c958932703428c31339f`
 - **Files in Commit:**
@@ -275,6 +277,13 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
 | `CAND-33` | `AUDIT-04` (`01532e70`) | — | `Security/Privacy` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:861` | Whether existing members' `ProfileCredential`s survive `ModifyRole`/`AddPending`/`DeleteMember`/`ModifyMemberProfile` commits | `Dismissed` — `EncryptRoster` serializes the in-memory mutated aggregate which retains all member credentials; fake codec round-trip test confirms shape. Real wire-codec fidelity is `AUDIT-06` scope |
 | `CAND-34` | `AUDIT-04` (`01532e70`) | — | `Security/Privacy` | `GroupChannel.cs:352-390`; `RelayGroupLedger.cs:262-290` | `ChangeMemberRoleAsync` authorization parity: promoted admin promoting/demoting, sole-admin self-demotion, pending-member targets | `Dismissed` — domain guards `LAST_ADMIN_CANNOT_BE_DEMOTED` and requires actor-admin; relay `ModifyRole`/`AddPending` require admin presenter — both layers agree, admin-parity is intended |
 | `CAND-35` | `AUDIT-04` (`01532e70`) | **Low** | `Tests/QMS` | `Percolator.Apps.Chat.Tests/Features/Groups/GroupLifecycleServiceTests.cs:781-864` | New tests cover ModifyRole commit, direct-channel-required guard, AddPending+fan-out, and credential signature — but no coverage for `PendingAcceptance`-channel or non-`Active` contact invites (`CAND-28`), cred-less owner degradation (`CAND-30`), or `HostedRevision` mismatch (`CAND-21`) | `Accepted -> FIX-20` (consent tests) / per-ticket coverage in `FIX-21`..`FIX-24` |
+| `CAND-36` | `AUDIT-05` (`f5d7872f`) | **High** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Profiles/GroupRosterProfileSyncService.cs:360-366` | Non-contact co-member credentials are accepted with **no pinning anchor**: `pinnedKey = contact?.PrimaryPublicKey ?? _deviceRegistrationStore.GetIdentityKeyAsync(member.Id)` — when both are null (the normal case for group-only co-members), the `pinnedKey is not null` guard skips the check and `cred.IdentityPublicKey` is trusted purely from the roster. Signature verification is self-referential (verifies against the cred's own key), so a roster-writer (admin, or any active member via `CAND-02`'s blob acceptance) can inject a `GroupMemberProfileCredential` claiming `member.Id` signed under an attacker identity+profile key → `PeerProfileRecord[member.Id]` mints attacker-controlled profile data. `HAZ-KEY-SUBSTITUTION-MITM` | `Accepted -> FIX-25` |
+| `CAND-37` | `AUDIT-05` (`f5d7872f`) | **Medium** | `DDD/Hex` | `Percolator.Apps.Chat/Features/Profiles/GroupRosterProfileSyncService.cs:399-413`; `Percolator.PluginSdk/Profiles/IProfilePorts.cs:43-50` | `IPeerProfileRepository` is keyed **only by `peerId`** — no `localOwnerId` scoping. The new service writes `PeerProfileRecord`/`PeerProfileSourceSnapshot` for non-contact co-members global to all personas: persona A's roster sync poisons/reads-through persona B's profile cache (and `GroupRosterProfileSyncService`'s `cached` check at :368-372 cross-reads records another persona wrote). Violates `SYS-ISOLATED-PERSONAS` | `Accepted -> FIX-26` |
+| `CAND-38` | `AUDIT-05` (`f5d7872f`) | **Low** | `Lazy-AI` | `Percolator.Apps.Chat/Features/Profiles/GroupRosterProfileSyncService.cs:415-425`; `Percolator.Application/Services/BlobStorageService.cs:206-211` | Avatar-fetch guard is **dead defense**: `string.IsNullOrWhiteSpace(avatarRef.RelayEndpointUri)` unconditionally passes into `DownloadBlobAsync`, which itself fails `INVALID_RELAY_URI` on empty URIs (no endpoint contacted — no SSRF, but the branch is dead). `BlobDownloadResult` `DomainResult` is discarded, and `catch (Exception)` has an **empty body** (same anti-shortcut pattern as `CAND-13`) — download failures are invisible | `Accepted -> FIX-27` |
+| `CAND-39` | `AUDIT-05` (`f5d7872f`) | **Medium** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Profiles/ProfileSyncWorkflow.cs:142-156` | Group fan-out commits `ModifyMemberProfile` credentials to **every group relay** with the same `ProfileKey`+`IdentityId` → identical `BlindedProfileLocator` across all relays → cross-relay correlation of the persona (`HAZ-CROSS-RELAY-IDENTITY-CORRELATION`; likely inherent to single-profile-per-persona design — needs protocol-level decision). Also the workflow **never uploads the profile package** to the group relays before publishing credentials (amplifies `CAND-29` — peers' sync fetches find no hosted slot), and group-commit failures are silently skipped (no log — inconsistent with contact-loop logging at :134-138) | `Accepted -> FIX-28` (cross-ref `FIX-21`) |
+| `CAND-40` | `AUDIT-05` (`f5d7872f`) | **Low** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Profiles/GroupRosterProfileSyncService.cs:360-361` | `_deviceRegistrationStore.GetIdentityKeyAsync(member.Id)` is an unscoped single-arg lookup — no `localOwnerId`; device-registration keys are a weak TOFU anchor whose provenance is network-observed (prekey bundles/handshakes), and the store is shared across personas | `Accepted -> FIX-25` (pinning anchor redesign covers provenance/scoping) |
+| `CAND-41` | `AUDIT-05` (`f5d7872f`) | **Low** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Profiles/GroupRosterProfileSyncService.cs:347-427` | Per-sync unbounded fan-out: every roster-sync trigger iterates all cred-bearing members → per-member `FetchProfileAsync` + decrypt + possible avatar download, no throttle/cooldown/dedup. A large group (or a roster writer injecting credentials via `CAND-02`) forces N outbound relay trips per trigger | `Accepted -> FIX-25` (hardening in same service) |
+| `CAND-42` | `AUDIT-05` (`f5d7872f`) | — | `Security/Privacy` | `Percolator.Apps.Chat/Features/Profiles/GroupRosterProfileSyncService.cs:376`; `Percolator.Application/Services/BlobStorageService.cs:213` | Whether `FetchProfileAsync`/`RelayBlobClient.DownloadBlobAsync` reveal the fetching member's identity to the relay (authenticated channel vs blinded fetch — `HAZ-RELAY-HEADER-CORRELATION`) | `Dismissed as unverifiable-at-layer` — the calls carry only `relayUri`/`locator`/`blobId` args; whether the underlying gRPC channel attaches auth is Infrastructure-adapter scope (`AUDIT-07`); note the locator itself is blinded |
 
 ---
 
@@ -624,6 +633,66 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
   1. Before calling `CommitGroupMutationAsync`, compare the rebuilt credential against the member's existing `ProfileCredential` (profile key + identity key + revision + signature); when identical, return `Success` early without a relay commit — avoids epoch burn and peer re-sync noise. (Equality semantics need a comparison on `GroupMemberProfileCredential` — add only if absent.)
 - **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`; regression: identical profile update → zero relay commits.
 - **QMS:** `DEC-RESULT-ORIENTED-HOTPATH`, `SYS-GROUP-MEMBERSHIP-LIFECYCLE`
+
+---
+
+### FIX-25 ⬜ — Apps.Chat: Identity-Key Pinning Anchor for Non-Contact Co-Member Credentials
+
+- **Addresses Findings:** `CAND-36`, `CAND-40`, `CAND-41`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Profiles/GroupRosterProfileSyncService.cs` (~L360-366, sync loop ~L347-427)
+  - `Review` `source/Percolator.Application/Ports/IPeerDeviceRegistrationStore.cs` (whether `GetIdentityKeyAsync` should be owner-scoped)
+  - `Modify` `source/Percolator.Apps.Chat.Tests/Features/Profiles/GroupRosterProfileSyncServiceTests.cs`
+- **Contract / Mechanism:**
+  1. `pinnedKey == null` must not mean "accept": when no trusted anchor exists (no contact `PrimaryPublicKey`, no owner-scoped device-registration key), **do not consume the credential's identity key as authentic**. Options: (a) skip the member with a warning (fail-closed — profiles only synced for anchored co-members), or (b) persist the first-seen `cred.IdentityPublicKey` as an explicit TOFU record keyed `(localOwnerId, memberId)` and pin subsequent observations to it — a true TOFU write, not silent acceptance. Pick (a) unless the protocol explicitly wants per-group TOFU pinning.
+  2. Scope/provenance for the device-store fallback: `GetIdentityKeyAsync(member.Id)` is unscoped — either add `localOwnerId` to the port or restrict the fallback to keys recorded from authenticated pairwise sessions (not arbitrary network observation).
+  3. Throttle the member loop (`CAND-41`): bound per-sync fetch concurrency/cooldown per member so each trigger can't force N unbounded relay round-trips.
+  4. Tests: non-contact member with no anchor → credential not consumed (fail-closed) or TOFU-pinned then mismatch-rejected; pinning via tainted device-store key impossible.
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupRosterProfileSync"`.
+- **QMS:** `HAZ-KEY-SUBSTITUTION-MITM`, `SYS-ISOLATED-PERSONAS`, `SYS-RESULT-DRIVEN-INGRESS`
+
+---
+
+### FIX-26 ⬜ — PluginSdk/Application: Owner-Scope `IPeerProfileRepository` Writes & Reads
+
+- **Addresses Findings:** `CAND-37`
+- **Files:**
+  - `Modify` `source/Percolator.PluginSdk/Profiles/IProfilePorts.cs` (`IPeerProfileRepository` signatures ~L43-50)
+  - `Modify` `source/Percolator.Infrastructure/Persistence/Repositories/SqlitePeerProfileRepository.cs` (schema/indices)
+  - `Modify` all call sites (`GroupRosterProfileSyncService`, `ChatPayloadHandler`, `PeerProfileQueryService`, test doubles)
+- **Contract / Mechanism:**
+  1. Add `localOwnerId` (or `(ownerId, peerId)` composite key) to `SaveAsync`/`GetByPeerIdAsync` and snapshot methods — profile records become persona-scoped, preventing cross-persona read-through and write-poisoning.
+  2. Migration: existing rows need owner attribution (default to the identity that created them or a migration pass per `PercolatorDbContext` conventions).
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore` + `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~PeerProfile"`.
+- **QMS:** `SYS-ISOLATED-PERSONAS`, `INV-AGGREGATE-ENCAPSULATION`
+
+---
+
+### FIX-27 ⬜ — Apps.Chat: Observable Avatar Download & Remove Dead Endpoint Branch
+
+- **Addresses Findings:** `CAND-38`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Profiles/GroupRosterProfileSyncService.cs` (~L415-425)
+- **Contract / Mechanism:**
+  1. Remove or restructure the `string.IsNullOrWhiteSpace(avatarRef.RelayEndpointUri)` unconditional pass — when the URI is empty either skip with a debug log or rely on `BlobStorageService`'s own `INVALID_RELAY_URI` rejection *while checking the `DomainResult`*; either way the dead-guard intent must be explicit.
+  2. Check `DownloadBlobAsync`'s `DomainResult` and `LogWarning` on failure; replace the empty `catch` with logged catch (same fix shape as `FIX-11`).
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupRosterProfileSync"`.
+- **QMS:** `anti-shortcut-discipline` (explicit error signaling), `SYS-RESULT-DRIVEN-INGRESS`
+
+---
+
+### FIX-28 ⬜ — Apps.Chat: Gate Group-Profile Broadcast on Per-Relay Upload & Observe Failures
+
+- **Addresses Findings:** `CAND-39`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Profiles/ProfileSyncWorkflow.cs` (`BroadcastProfileToActiveContactsAsync` ~L142-156)
+  - `Review` the profile-upload path (`ShareProfileWithPeerAsync`/profile-update flow) — where the `ProfileCiphertextPackage` gets hosted per relay
+- **Contract / Mechanism:**
+  1. Before `UpdateOwnMemberProfileAsync` per group, ensure the profile package for the advertised `ProfileRevision` is actually hosted on **that group's `RelayEndpoint`** (upload if absent — coordinate with `FIX-21`'s authoritative-revision decision). A credential must never reference a revision with no hosted slot on the relay its group uses.
+  2. Log group-commit failures symmetrically with the contact loop (`LogWarning` with `group.Id` + error code) — group sends are currently silent.
+  3. Decide & document the cross-relay correlation posture: one `ProfileKey`/`BlindedProfileLocator` advertised on every relay lets colluding relays link the persona — if the protocol requires per-relay key diversity, that is a Domain/ProtocolSdk change beyond this ticket; at minimum document the accepted hazard in `fix-implementation.md`/`plan-refactor.md`.
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~ProfileSyncWorkflow"`.
+- **QMS:** `HAZ-CROSS-RELAY-IDENTITY-CORRELATION`, `HAZ-KEY-SUBSTITUTION-MITM`, `SYS-RESULT-DRIVEN-INGRESS`
 
 ---
 
