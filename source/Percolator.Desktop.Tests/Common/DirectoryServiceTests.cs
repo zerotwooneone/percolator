@@ -36,7 +36,9 @@ public sealed class DirectoryServiceTests
             name,
             role,
             IdentityState.Active,
-            DateTimeOffset.UtcNow.AddDays(-1));
+            DateTimeOffset.UtcNow.AddDays(-1),
+            disabledAtUtc: null,
+            profileRevision: 1);
 
     // ---- PersonaDirectoryService ----
 

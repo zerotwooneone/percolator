@@ -122,11 +122,13 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         var existing = await _profiles.GetByIdAsync(identityId, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException("Persona no longer exists.");
 
-        // IdentityProfile has no rename member; rehydrate preserves id/role/state/dates.
-        var renamed = IdentityProfile.Rehydrate(
-            existing.Id, trimmed, existing.Role, existing.State,
-            existing.CreatedAtUtc, existing.DisabledAtUtc);
-        await _profiles.SaveAsync(renamed, ct).ConfigureAwait(false);
+        var renameResult = existing.Rename(trimmed);
+        if (renameResult.IsFailure)
+        {
+            throw new InvalidOperationException(renameResult.Error!.Description);
+        }
+
+        await _profiles.SaveAsync(existing, ct).ConfigureAwait(false);
     }
 
     public async Task ShredAndDeleteAsync(

@@ -379,7 +379,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             {
                 while (domainIdentityProfile.ProfileRevision < ProfileRevision)
                 {
-                    domainIdentityProfile.IncrementProfileRevision();
+                    domainIdentityProfile.AdvanceProfileRevision();
                 }
                 await identityProfileRepo.SaveAsync(domainIdentityProfile, ct).ConfigureAwait(false);
             }

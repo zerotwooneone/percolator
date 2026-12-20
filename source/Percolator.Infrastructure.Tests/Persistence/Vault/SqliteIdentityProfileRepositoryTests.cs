@@ -45,8 +45,8 @@ public class SqliteIdentityProfileRepositoryTests
         var profile = IdentityProfile.Create(id, "Alice", IdentityRole.UserPersona, new FixedTimeProvider()).Value!;
         await _sut.SaveAsync(profile);
 
-        profile.IncrementProfileRevision();
-        profile.IncrementProfileRevision();
+        profile.AdvanceProfileRevision();
+        profile.AdvanceProfileRevision();
         await _sut.SaveAsync(profile);
 
         var loaded = await _sut.GetByIdAsync(id);

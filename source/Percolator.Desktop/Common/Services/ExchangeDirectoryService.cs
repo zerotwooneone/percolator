@@ -138,11 +138,13 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
                 "RELAY_NOT_SELF_HOSTED", "Only self-hosted exchanges have an editable profile."));
         }
 
-        // IdentityProfile has no rename member; rehydrate preserves id/role/state/dates.
-        var renamed = IdentityProfile.Rehydrate(
-            existing.Id, trimmed, existing.Role, existing.State,
-            existing.CreatedAtUtc, existing.DisabledAtUtc);
-        await _profiles.SaveAsync(renamed, ct).ConfigureAwait(false);
+        var renameResult = existing.Rename(trimmed);
+        if (renameResult.IsFailure)
+        {
+            return renameResult;
+        }
+
+        await _profiles.SaveAsync(existing, ct).ConfigureAwait(false);
 
         var settingsEntity = await _settings.GetAsync(relayIdentityId.Value, ct).ConfigureAwait(false)
             ?? new IdentityLaunchSettings(preferredPort, null, false, 0);

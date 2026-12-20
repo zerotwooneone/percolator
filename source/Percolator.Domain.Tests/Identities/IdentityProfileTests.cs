@@ -92,4 +92,30 @@ public class IdentityProfileTests
         profile.DisabledAtUtc.Should().BeNull();
         profile.DomainEvents.Should().BeEmpty();
     }
+
+    [Test]
+    public void Rename_WhenValid_TrimsDisplayNameAndPreservesProfileRevision()
+    {
+        var profile = IdentityProfile.Create(PublicIdentityId.New(), "Work", IdentityRole.UserPersona, _timeProvider).Value;
+        profile.AdvanceProfileRevision();
+        profile.ProfileRevision.Should().Be(2);
+
+        var result = profile.Rename("  Personal  ");
+
+        result.IsSuccess.Should().BeTrue();
+        profile.DisplayName.Should().Be("Personal");
+        profile.ProfileRevision.Should().Be(2);
+    }
+
+    [Test]
+    public void Rename_WhenNullOrWhitespace_ReturnsInvalidDisplayName()
+    {
+        var profile = IdentityProfile.Create(PublicIdentityId.New(), "Work", IdentityRole.UserPersona, _timeProvider).Value;
+
+        var result = profile.Rename("   ");
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("INVALID_DISPLAY_NAME");
+        profile.DisplayName.Should().Be("Work");
+    }
 }

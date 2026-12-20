@@ -81,19 +81,19 @@ public sealed class ArchitectureBoundaryTests
         var now = DateTimeOffset.UtcNow;
 
         // Empty ID throws
-        Action actEmptyId = () => IdentityProfile.Rehydrate(new Domain.Identities.PublicIdentityId(Guid.Empty), "Alice", IdentityRole.UserPersona, IdentityState.Active, now);
+        Action actEmptyId = () => IdentityProfile.Rehydrate(new Domain.Identities.PublicIdentityId(Guid.Empty), "Alice", IdentityRole.UserPersona, IdentityState.Active, now, disabledAtUtc: null, profileRevision: 1);
         actEmptyId.Should().Throw<ArgumentException>();
 
         // Empty display name throws
-        Action actEmptyName = () => IdentityProfile.Rehydrate(validId, "   ", IdentityRole.UserPersona, IdentityState.Active, now);
+        Action actEmptyName = () => IdentityProfile.Rehydrate(validId, "   ", IdentityRole.UserPersona, IdentityState.Active, now, disabledAtUtc: null, profileRevision: 1);
         actEmptyName.Should().Throw<ArgumentException>();
 
         // Disabled state without DisabledAtUtc throws
-        Action actDisabledNoTimestamp = () => IdentityProfile.Rehydrate(validId, "Alice", IdentityRole.UserPersona, IdentityState.Disabled, now, disabledAtUtc: null);
+        Action actDisabledNoTimestamp = () => IdentityProfile.Rehydrate(validId, "Alice", IdentityRole.UserPersona, IdentityState.Disabled, now, disabledAtUtc: null, profileRevision: 1);
         actDisabledNoTimestamp.Should().Throw<ArgumentException>();
 
         // Active state with DisabledAtUtc throws
-        Action actActiveWithTimestamp = () => IdentityProfile.Rehydrate(validId, "Alice", IdentityRole.UserPersona, IdentityState.Active, now, disabledAtUtc: now);
+        Action actActiveWithTimestamp = () => IdentityProfile.Rehydrate(validId, "Alice", IdentityRole.UserPersona, IdentityState.Active, now, disabledAtUtc: now, profileRevision: 1);
         actActiveWithTimestamp.Should().Throw<ArgumentException>();
     }
 

@@ -37,8 +37,8 @@ public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
         IdentityRole role,
         IdentityState state,
         DateTimeOffset createdAtUtc,
-        DateTimeOffset? disabledAtUtc = null,
-        uint profileRevision = 1)
+        DateTimeOffset? disabledAtUtc,
+        uint profileRevision)
     {
         if (!id.IsValid) throw new ArgumentException("PublicIdentityId cannot be empty.", nameof(id));
         if (string.IsNullOrWhiteSpace(displayName)) throw new ArgumentException("DisplayName cannot be null or whitespace.", nameof(displayName));
@@ -112,5 +112,16 @@ public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
         return DomainResult.Success();
     }
 
-    public uint IncrementProfileRevision() => ++ProfileRevision;
+    public DomainResult Rename(string newDisplayName)
+    {
+        if (string.IsNullOrWhiteSpace(newDisplayName))
+        {
+            return DomainResult.Failure(new DomainError("INVALID_DISPLAY_NAME", "DisplayName cannot be empty."));
+        }
+
+        DisplayName = newDisplayName.Trim();
+        return DomainResult.Success();
+    }
+
+    public uint AdvanceProfileRevision() => ++ProfileRevision;
 }
