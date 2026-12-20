@@ -130,7 +130,9 @@ public sealed class AppHostPipelineTests
             new PrimaryLocalDeviceContext(),
             deviceRegStore,
             endorsementCoordinator,
-            _groupStateSynchronizer);
+            _groupStateSynchronizer,
+            new Percolator.Application.Groups.GroupReconcileGate(_timeProvider),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<InboundIngressPipeline>.Instance);
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;
@@ -512,6 +514,43 @@ public sealed class AppHostPipelineTests
         var outsiderResult = await _pipeline.ProcessInboundAsync(outsiderEnvelope);
         outsiderResult.IsFailure.Should().BeTrue();
         outsiderResult.Error!.Code.Should().Be("UNAUTHORIZED_GROUP");
+        _groupStateSynchronizer.CallCount.Should().Be(1);
+    }
+
+    [Test]
+    public async Task ProcessGroupAsync_PendingAuthorReconcileFails_EnforcesCooldownAndRejectsUnauthorizedGroup()
+    {
+        var group = Percolator.Domain.Channels.Model.GroupChannel.CreateGenesis(
+            _channelId,
+            _aliceId,
+            "Test Group",
+            _timeProvider,
+            initialInvitees: [_bobId]).Value!;
+        await _channelRepo.SaveGroupAsync(group);
+
+        _groupStateSynchronizer.OnReconcile = (_, _) =>
+            ValueTask.FromResult(Percolator.Domain.Common.DomainResult.Failure(
+                new Percolator.Domain.Common.DomainError("RELAY_UNREACHABLE", "Relay down.")));
+
+        var frame = new InboundGroupEnvelope(
+            _channelId,
+            _aliceId,
+            _bobId,
+            new DeviceId(1),
+            Percolator.Domain.Security.ValueObjects.SenderKeyMessageBytes.FromSpan(new byte[] { 1, 2, 3 }),
+            _timeProvider.UtcNow)
+        {
+            SenderCertificateIdentityKey = Percolator.Domain.Identities.ValueObjects.IdentityKey.FromBytes(new byte[32])
+        };
+
+        var first = await _pipeline.ProcessInboundAsync(frame);
+        first.IsFailure.Should().BeTrue();
+        first.Error!.Code.Should().Be("UNAUTHORIZED_GROUP");
+        _groupStateSynchronizer.CallCount.Should().Be(1);
+
+        var second = await _pipeline.ProcessInboundAsync(frame);
+        second.IsFailure.Should().BeTrue();
+        second.Error!.Code.Should().Be("UNAUTHORIZED_GROUP");
         _groupStateSynchronizer.CallCount.Should().Be(1);
     }
 

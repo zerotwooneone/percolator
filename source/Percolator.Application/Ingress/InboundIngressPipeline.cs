@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
+using Microsoft.Extensions.Logging;
 using Percolator.Application.Delivery.Ports;
+using Percolator.Application.Groups;
 using Percolator.Application.Ports;
 using Percolator.Application.Security;
 using Percolator.Application.Services;
@@ -50,6 +52,8 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IGroupStateSynchronizer _groupStateSynchronizer;
+    private readonly IGroupReconcileGate _groupReconcileGate;
+    private readonly ILogger<InboundIngressPipeline> _logger;
 
     public InboundIngressPipeline(
         IIngressFilterService filterService,
@@ -72,7 +76,9 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         ILocalDeviceContext localDeviceContext,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
         GroupSendEndorsementCoordinator endorsementCoordinator,
-        IGroupStateSynchronizer groupStateSynchronizer)
+        IGroupStateSynchronizer groupStateSynchronizer,
+        IGroupReconcileGate groupReconcileGate,
+        ILogger<InboundIngressPipeline> logger)
     {
         _filterService = filterService ?? throw new ArgumentNullException(nameof(filterService));
         _sessionRepository = sessionRepository ?? throw new ArgumentNullException(nameof(sessionRepository));
@@ -100,6 +106,8 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _groupStateSynchronizer = groupStateSynchronizer ?? throw new ArgumentNullException(nameof(groupStateSynchronizer));
+        _groupReconcileGate = groupReconcileGate ?? throw new ArgumentNullException(nameof(groupReconcileGate));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public async ValueTask<DomainResult> ProcessInboundAsync(InboundEnvelope envelope, CancellationToken ct = default)
@@ -611,8 +619,24 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
             !groupChannel.ActiveMembers.Any(m => m.Id == group.AuthorIdentityId) &&
             groupChannel.PendingMembers.Any(m => m.Id == group.AuthorIdentityId))
         {
-            await _groupStateSynchronizer.ReconcileFromRelayAsync(group.ChannelId, group.RecipientIdentityId, ct).ConfigureAwait(false);
-            groupChannel = await _channelRepository.GetGroupByIdAsync(group.ChannelId, ct).ConfigureAwait(false);
+            var reconcileResult = await _groupReconcileGate.ExecuteCoalescedAsync(
+                group.ChannelId,
+                group.RecipientIdentityId,
+                token => _groupStateSynchronizer.ReconcileFromRelayAsync(group.ChannelId, group.RecipientIdentityId, token),
+                ct).ConfigureAwait(false);
+            if (reconcileResult.IsFailure && reconcileResult.Error.Code != "RECONCILE_COOLDOWN_ACTIVE")
+            {
+                _logger.LogWarning(
+                    "Pending-author group reconcile failed for channel {ChannelId}: {ErrorCode} - {ErrorDescription}",
+                    group.ChannelId,
+                    reconcileResult.Error.Code,
+                    reconcileResult.Error.Description);
+            }
+
+            if (reconcileResult.IsSuccess)
+            {
+                groupChannel = await _channelRepository.GetGroupByIdAsync(group.ChannelId, ct).ConfigureAwait(false);
+            }
         }
 
         if (groupChannel == null ||
