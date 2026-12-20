@@ -112,7 +112,9 @@ No production types are introduced during Phase 1 (`AUDIT-01` .. `AUDIT-09`). Ty
 
 ---
 
-### AUDIT-03 ⬜ — Critical Review of `5523f198` (`FEAT-CHAT-01A`: `FetchedProfileSlot` Alignment, `CommitGroupMutationAsync` & Non-Contact Fan-Out Fix)
+### AUDIT-03 ✅ — Critical Review of `5523f198` (`FEAT-CHAT-01A`: `FetchedProfileSlot` Alignment, `CommitGroupMutationAsync` & Non-Contact Fan-Out Fix)
+
+**Verified:** `git show 5523f198` (5 files, +245/−599) + full reads of `GroupLifecycleService` (1159 lines) and `ChatPayloadHandler` (key sections), all touched test doubles, and `PairwiseSessionEstablishment`/`_localDeviceContext` usage greps. 9 candidates recorded (`CAND-19`..`CAND-27`: 6 accepted → `FIX-14`..`FIX-19` + `FIX-12`/`FIX-13` scope extensions; `CAND-26`/`CAND-27` dismissed). Only `fix-implementation.md` modified.
 
 - **Target Commit:** `5523f198d5d94c170873b0e1ddcc6451c20a447b`
 - **Files in Commit:**
@@ -254,6 +256,15 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
 | `CAND-16` | `AUDIT-02` (`d73f7dd9`) | **Medium** | `Lazy-AI` | `Percolator.Application/Ingress/InboundIngressPipeline.cs:614` | `ReconcileFromRelayAsync`'s `DomainResult` is **discarded** — reconcile failures (relay down, `CREDENTIALS_NOT_FOUND`, decrypt failure) produce no log/metric; the legit pending member's frame then fails `UNAUTHORIZED_GROUP` with no diagnostic trail, and retries forever per frame (compounds `CAND-11`) | `Accepted -> FIX-09` (folded into catch-up redesign) |
 | `CAND-17` | `AUDIT-02` (`d73f7dd9`) | — | `Lazy-AI` | `Percolator.Application/Ingress/InboundIngressPipeline.cs:54-103` | 21-parameter constructor (now 22 with `IGroupStateSynchronizer`) | `Dismissed` — pre-existing growing-ctor pattern across the pipeline; single added param follows convention. Track as separate cohesion refactor if desired |
 | `CAND-18` | `AUDIT-02` (`d73f7dd9`) | **Low** | `Tests/QMS` | `Percolator.Application.Tests/Ingress/AppHostPipelineTests.cs:464-531` | New test covers only the happy-path reconcile trigger + skip-for-outsider; no coverage of reconcile-failure path (result discarded — `CAND-16`), no assertion that reconcile failure still drops the frame, no in-flight dedup/rate-limit test (`CAND-11`). `result.Error.Code.Should().NotBe("UNAUTHORIZED_GROUP")` asserts on a *failure* code loosely rather than the intended outcome | `Accepted -> FIX-09` (tests land with the redesign) |
+| `CAND-19` | `AUDIT-03` (`5523f198`) | **Medium** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:908-910`; `Percolator.Application/Groups/GroupStateSynchronizer.cs:139-141` | `CommitGroupMutationAsync` persists `SaveGroupAsync` **then** `credentials.SaveAsync` — the **opposite ordering** of `GroupStateSynchronizer.ReconcileFromRelayAsync` (credentials→group, `CAND-14`). Two independent repo saves with no shared transaction means one ordering is provably wrong under crash: group epoch advanced w/o credentials (commit path) or credentials epoch advanced w/o group (reconcile path). Violates `SYS-ATOMIC-STATE-PERSISTENCE`, `HAZ-CRASH-STATE-DESYNC` | `Accepted -> FIX-12` (extended to unify ordering + atomicity across both writers) |
+| `CAND-20` | `AUDIT-03` (`5523f198`) | **Medium** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:948-978` | `FanOutGroupChangeAsync` ignores `SendPayloadAsync`'s `DomainResult` entirely — no log, no metric (inconsistent: `SendGroupInvitationPairwiseAsync` logs failures at :939-945). `SignedGroupChange` fan-out has **no durable outbox** — a dropped send is permanently lost. Additionally the loop iterates post-mutation `ActiveMembers`, so an **evicted member is never sent their own removal notice** (pre-existing), and delivery to non-contact members now depends on the egress `RelayedOneToOne`/`default(DeviceId)` account-resolution path — unverifiable within this diff. Violates `DEC-OUTBOX-FIRST`, `HAZ-REMOVED-MEMBER-EAVESDROPPING` | `Accepted -> FIX-14` |
+| `CAND-21` | `AUDIT-03` (`5523f198`) | **Medium** | `Security/Privacy` | `Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs:310-339` | `FetchedProfileSlot.HostedRevision` is **never read** — the fetch-decision, decrypt binding, and `PeerProfileRecord.Revision` all use sender-claimed `dto.Revision` only. The relay-authoritative slot revision added in `FEAT-DOM-01` is dead at its primary consumer: a relay serving a stale slot, or a `HostedRevision`≠`dto.Revision` mismatch (tamper/rollback signal), goes undetected and unrecorded | `Accepted -> FIX-15` |
+| `CAND-22` | `AUDIT-03` (`5523f198`) | **Low** | `Lazy-AI` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:52,78,103` | `_localDeviceContext` is a dead injected dependency after `EnsurePairwiseSessionAsync` removal — field assigned, ctor param retained, zero usages | `Accepted -> FIX-16` |
+| `CAND-23` | `AUDIT-03` (`5523f198`) | **Low** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:367-373` | `AcceptGroupInvitationAsync` constructs `GroupCredentials` with a second `GroupMasterKey.FromSpan(invitation.GroupMasterKey)` temporary passed inline to `DeriveBlobKey` — abandoned unzeroized heap copy of the group master key (the outer `using var masterKey` at :259 is disposed; this inner one is not). Violates `SYS-DETERMINISTIC-ZEROIZATION` | `Accepted -> FIX-17` |
+| `CAND-24` | `AUDIT-03` (`5523f198`) | **Low** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:1134-1139` | `IsRemovalMutation` **fails open**: undecodable `SignedGroupChange` actions → treated as non-removal → sender keys left un-invalidated after a reconcile that may have removed members. Worst-case comment acknowledges staleness but no log/metric marks the event. Weakens `SYS-GROUP-REMOVAL-KEY-ROTATION`, `HAZ-REMOVED-MEMBER-EAVESDROPPING` | `Accepted -> FIX-18` |
+| `CAND-25` | `AUDIT-03` (`5523f198`) | **Low** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:215-226,695-706` | `GroupInvitationDto` carries `GroupMasterKey`/`ZkGroupPublicParams` as heap `byte[]` (`material.MasterKey.Span.ToArray()`) serialized into padded envelope bytes — neither the DTO arrays nor the padded buffer are zeroized after send. Secret material survives in GC memory. Violates `SYS-DETERMINISTIC-ZEROIZATION` | `Accepted -> FIX-19` |
+| `CAND-26` | `AUDIT-03` (`5523f198`) | — | `Lazy-AI` | `Percolator.Application/Sessions/PairwiseSessionEstablishment.cs` | Suspected orphaned helper after `GroupLifecycleService` dropped all call sites | `Dismissed` — still used by `GroupKeyDistributionService`; not dead code |
+| `CAND-27` | `AUDIT-03` (`5523f198`) | — | `Security/Privacy` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:966-976` | Non-contact fan-out via `RelayedOneToOne` + `default(DeviceId)` may still fail to reach members with no pairwise channel/session (delivery depends on egress account-level/GSE-token resolution outside this diff) | `Dismissed as unverifiable-in-diff` — intent is egress-side account resolution; delivery correctness folded into `FIX-14` verification (integration coverage required) |
 
 ---
 
@@ -425,13 +436,15 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
 
 ### FIX-12 ⬜ — Application: Persist-Then-Publish Ordering & Atomic Epoch Save in `ReconcileFromRelayAsync`
 
-- **Addresses Findings:** `CAND-14`
+- **Addresses Findings:** `CAND-14`, `CAND-19`
 - **Files:**
   - `Modify` `source/Percolator.Application/Groups/GroupStateSynchronizer.cs` (~L129-153)
+  - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (`CommitGroupMutationAsync` ~L908-910 — opposite save ordering)
   - `Modify` `source/Percolator.Application/Ports/` repository port(s) — only if a combined save unit is required (see step 2)
 - **Contract / Mechanism:**
   1. Move `GroupMemberRemovedApplicationEvent` publication to **after** both saves complete (align with `GroupRosterSynchronizedApplicationEvent` already-post-save ordering): compute `removedMemberIds` pre-save, publish post-save.
   2. Collapse `credentials.UpdateEpoch` + `SaveAsync(credentials)` + `SaveGroupAsync(group)` into a single transactional unit: if both repos share the `PercolatorDbContext`, save through one `SaveChangesAsync` path (or an `IChannelStateStore.SaveRebaseAsync(group, credentials)` combined port) so a crash cannot persist an advanced credentials epoch with a stale group epoch.
+  3. **Unify the dual-save ordering across both writers** (`CAND-19`): `CommitGroupMutationAsync` currently saves group→credentials while `ReconcileFromRelayAsync` saves credentials→group. Route both through the same combined save unit from step 2 so there is exactly one persist path for `(group, credentials)` epoch pairs.
 - **Verify:** `dotnet test source/Percolator.Application.Tests --no-restore`; ordering test: publisher must observe removed-event only after both save fakes recorded success.
 - **QMS:** `DEC-OUTBOX-FIRST`, `SYS-ATOMIC-STATE-PERSISTENCE`, `HAZ-CRASH-STATE-DESYNC`
 
@@ -442,12 +455,97 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
 - **Addresses Findings:** `CAND-15`
 - **Files:**
   - `Modify` `source/Percolator.Application/Groups/GroupStateSynchronizer.cs` (`ReconcileFromRelayAsync` ~L116, `BuildMembersFromRoster` ~L158-186)
+  - `Review` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (`AcceptGroupInvitationAsync` ~L297, `DeclineGroupInvitationAsync` ~L447 — both call `GroupStateSynchronizer.BuildMembersFromRoster` with `invitation.InviterId` fallback; they inherit whatever sentinel/provenance semantics steps 1-2 choose and need no separate change unless the signature changes)
 - **Contract / Mechanism:**
   1. Drop the `group.Members.FirstOrDefault()?.Id ?? default` sentinel: for `Invited` entries missing `InvitedBy`, either (a) fail the reconcile with `DomainError("ROSTER_INCOMPLETE", "Invited roster entry is missing InvitedBy.")`, or (b) attribute to an active admin from the *roster itself* (the roster should carry inviter per entry — if the wire cannot express it, option (a) is correct). No `default` `PublicIdentityId` may reach `MembershipState.Invited`.
   2. Preserve provenance across rebase: pass the current group's existing members into `BuildMembersFromRoster` so returning members keep their original `MembershipState.Active(JoinedAtEpoch, JoinedAtUtc)` / `Invited(InvitedAtUtc)`; only genuinely-new members get `UtcNow` timestamps. (Alternatively extend `Rebase` to carry over state for unchanged members — pick the minimal-diff option during FIX.)
   3. Decide & document the intended treatment of `Declined`/`Expired`/`Unknown` entries (`_ => null` skip) — either assert the roster never carries them (`Unknown` → reconcile failure is safest against malformed blobs) or document deliberate dropping.
 - **Verify:** `dotnet test source/Percolator.Application.Tests --no-restore --filter "FullyQualifiedName~GroupStateSynchronizer"`; regression: rebase twice → member `JoinedAtUtc` unchanged.
 - **QMS:** `SYS-GROUP-MEMBERSHIP-LIFECYCLE`, `INV-AGGREGATE-ENCAPSULATION`
+
+---
+
+### FIX-14 ⬜ — Apps.Chat: Durable & Observable `SignedGroupChange` Fan-Out
+
+- **Addresses Findings:** `CAND-20`, `CAND-27` (verification)
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (`FanOutGroupChangeAsync` ~L948-978)
+  - `Modify` `source/Percolator.Application/Ports/` + outbox implementation — if a durable fan-out queue is required (see step 2)
+  - `Modify` `source/Percolator.Apps.Chat.Tests/Features/Groups/GroupLifecycleServiceTests.cs`
+- **Contract / Mechanism:**
+  1. Capture `SendPayloadAsync`'s `DomainResult` inside the fan-out loop; on failure log `_logger.LogWarning` with `member.Id`, `group.Id`, `Error.Code` — consistent with `SendGroupInvitationPairwiseAsync`.
+  2. Durability: enqueue the `SignedGroupChange` per-member into the existing outbound durable queue (the same path `IPayloadSender` uses for retries, if it persists — verify; otherwise a persisted `IGroupChangeOutbox` drained by a worker) so a dropped send is retried, not lost.
+  3. Removal-notice gap (pre-existing, verify before expanding scope): decide whether an evicted member should receive a final `SignedGroupChange`/removal notice at their last-known membership before exclusion — today the fan-out set is post-mutation `ActiveMembers` only. If yes, include the removed target in the fan-out set for `DeleteMember` kinds.
+  4. Verify `RelayedOneToOne` + `default(DeviceId)` actually reaches non-contact members (account-level/GSE-token resolution in egress) — add an integration test covering a non-contact member receiving a `GroupChange`.
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`.
+- **QMS:** `DEC-OUTBOX-FIRST`, `SYS-BLINDED-RELAY-ENVELOPES`, `HAZ-REMOVED-MEMBER-EAVESDROPPING`
+
+---
+
+### FIX-15 ⬜ — Apps.Chat: Enforce `FetchedProfileSlot.HostedRevision` Rollback Check
+
+- **Addresses Findings:** `CAND-21`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs` (`HandleProfileCapabilityAsync` ~L310-341)
+  - `Modify` `source/Percolator.Apps.Chat.Tests/TestDoubles/FakeProfileDeliveryClient.cs` (already carries `HostedRevisions` — seed mismatches in tests)
+  - `Modify` `source/Percolator.Apps.Chat.Tests/Ingress/ChatPayloadHandlerTests.cs`
+- **Contract / Mechanism:**
+  1. After `FetchProfileAsync` succeeds, compare `fetchResult.Value.HostedRevision` against `dto.Revision`: when `HostedRevision < dto.Revision` (relay serving a stale slot vs the sender-claimed revision) treat as rollback — reject/skip ingestion and log a warning (possible tamper or stale-relay signal). When `HostedRevision > dto.Revision`, record the slot's hosted revision on the `PeerProfileRecord`/snapshot rather than blindly trusting `dto.Revision`.
+  2. Decide whether `PeerProfileRecord.Revision` should store `HostedRevision` (relay-authoritative) vs `dto.Revision` (sender-claimed) — document the choice; the inner `ProfileMetadata.Revision` remains bound by `DecryptProfile`.
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~ChatPayloadHandler"`; regression: `HostedRevision < dto.Revision` → profile not saved, warning logged.
+- **QMS:** `HAZ-KEY-SUBSTITUTION-MITM`, `SYS-RESULT-DRIVEN-INGRESS`
+
+---
+
+### FIX-16 ⬜ — Apps.Chat: Remove Dead `_localDeviceContext` Dependency from `GroupLifecycleService`
+
+- **Addresses Findings:** `CAND-22`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (field ~L52, ctor param ~L78, assignment ~L103)
+  - `Modify` `source/Percolator.Apps.Chat.Tests/Features/Groups/GroupLifecycleServiceTests.cs` / `GroupLifecycleTestDoubles.cs` (ctor call site)
+- **Contract / Mechanism:**
+  1. Remove the unused `ILocalDeviceContext _localDeviceContext` field, ctor parameter, and assignment; update DI/test call sites.
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`.
+- **QMS:** `anti-shortcut-discipline` (no dead dependencies)
+
+---
+
+### FIX-17 ⬜ — Apps.Chat: Zeroize Abandoned `GroupMasterKey` Temporary in `AcceptGroupInvitationAsync`
+
+- **Addresses Findings:** `CAND-23`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (~L367-373)
+- **Contract / Mechanism:**
+  1. Materialize the inline `GroupMasterKey.FromSpan(invitation.GroupMasterKey)` used for `DeriveBlobKey` into a `using var` before the `GroupCredentials` constructor call (e.g., `using var derivedSourceKey = GroupMasterKey.FromSpan(invitation.GroupMasterKey);` then `DeriveBlobKey(derivedSourceKey)`) so the heap copy is zeroized on scope exit. Audit the same file for other inline `FromSpan` temporaries feeding crypto derivations.
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`.
+- **QMS:** `SYS-DETERMINISTIC-ZEROIZATION`, `INV-SECRET-ZEROIZATION`
+
+---
+
+### FIX-18 ⬜ — Apps.Chat: Fail-Closed Removal Detection & Sender-Key Invalidation
+
+- **Addresses Findings:** `CAND-24`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (`IsRemovalMutation` ~L1134-1139, call site ~L621-624)
+- **Contract / Mechanism:**
+  1. Change `IsRemovalMutation` semantics: when `DeserializeSignedChangeActions` fails, treat the change as **potentially-removal** (invalidate sender keys — cheap, self-healing) instead of silently skipping; alternatively compare pre/post-reconcile active membership (the synchronizer already computes removed IDs internally — expose them or recompute from the reloaded group) as the authoritative signal rather than trusting the mutation-kind hint.
+  2. Log the undecodable-actions case via `_logger.LogWarning`.
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`; test: malformed signed change + removal reconcile → `InvalidateSenderKeyAsync` still called.
+- **QMS:** `SYS-GROUP-REMOVAL-KEY-ROTATION`, `HAZ-REMOVED-MEMBER-EAVESDROPPING`
+
+---
+
+### FIX-19 ⬜ — Apps.Chat: Zeroize Group-Master-Key Material in Invitation Payload Path
+
+- **Addresses Findings:** `CAND-25`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (`CreateGroupAsync` ~L215-226, `InviteGroupMemberAsync` ~L695-706)
+  - `Review` `source/Percolator.Apps.Chat/Features/GroupInvitations/GroupInvitationDto.cs` (whether the DTO can carry `Memory<byte>`/disposable wrappers vs raw `byte[]`)
+- **Contract / Mechanism:**
+  1. After `SendGroupInvitationPairwiseAsync`, zeroize the `GroupMasterKey`/`ZkGroupPublicParams` `byte[]` copies (`CryptographicOperations.ZeroMemory`) and, where feasible, the serialized padded envelope buffer. If the serializer contract forces long-lived `byte[]` retention on the DTO, wrap key fields in a disposable secret type or document the residual-exposure exception.
+  2. Note dependency: the padded-envelope bytes produced by `SteppedPadding.CreatePaddedEnvelopeBytes` may be retained inside `OutboundPayloadContext` through egress — verify whether egress clones/zeroizes; scope to what's provably owned by this call path.
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`.
+- **QMS:** `SYS-DETERMINISTIC-ZEROIZATION`, `INV-SECRET-ZEROIZATION`
 
 ---
 
