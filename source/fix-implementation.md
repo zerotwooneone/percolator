@@ -189,7 +189,9 @@ No production types are introduced during Phase 1 (`AUDIT-01` .. `AUDIT-09`). Ty
 
 ---
 
-### AUDIT-07 ⬜ — Critical Review of `bdeae42c` + `bdb459b5` (`FEAT-INFRA-02`: SQLite Columns, Repositories & `GroupRosterProfileSyncHost`)
+### AUDIT-07 ✅ — Critical Review of `bdeae42c` + `bdb459b5` (`FEAT-INFRA-02`: SQLite Columns, Repositories & `GroupRosterProfileSyncHost`)
+
+**Verified:** `git show` on both commits (8 files, +151/−4) + full reads of `SqliteChannelRepository` member mapping, `GroupRosterProfileSyncHost.cs`, `SqliteDatabaseMigrator.cs` (no EF migrations → `CREATE IF NOT EXISTS` no-op confirmed), `SqlCipherSchemaMigrator.cs`, and `SqliteIdentityProfileRepository` clamps; test-coverage grep confirmed missing `ProfileCredential` round-trip. 5 candidates recorded (`CAND-51`..`CAND-55`: 4 accepted → `FIX-34`/`FIX-35` + `FIX-30`/`FIX-33` extensions; `CAND-54` dismissed — purge verified). Only `fix-implementation.md` modified.
 
 - **Target Commits (Combined into Single Ticket):**
   - `bdeae42c9ea98758828a5f3d3cffdab2ffa0195f` (`FEAT-INFRA-02 — Infrastructure Persistence & Event Worker: SQLite Columns & GroupRosterProfileSyncHost`)
@@ -294,6 +296,11 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
 | `CAND-48` | `AUDIT-06` (`6a589fdb`) | **Medium** | `Tests/QMS` | `Percolator.Infrastructure.Tests/Serialization/ProtobufGroupWireCodecTests.cs` | New `group_wire.proto` credential fields (5-8) got **zero round-trip tests** — no coverage for `ProfileCredential` serialization, malformed-length skip behavior, or `ProfileRevision=0` clamp; the commit stat confirms no test file touched (plan-promised codec tests missing). Endpoint tests add happy-path `CommitRosterMutation` for ModifyRole/ModifyMemberProfile but no authorization-failure cases (non-admin ModifyRole → denied, non-member ModifyMemberProfile → denied, oversized blob) | `Accepted -> FIX-33` |
 | `CAND-49` | `AUDIT-06` (`6a589fdb`) | — | `Security/Privacy` | `Percolator.Infrastructure/Transport/Endpoints/AnonymousGroupRelayEndpoint.cs:207-231`; `RelayGroupLedger.cs:292-300` | Whether an active non-admin's `ModifyMemberProfile` can hijack role sets / admin-only fields on the relay | `Dismissed` — `RelayGroupLedger` ignores supplied role sets for `ModifyMemberProfile` (keeps current Admin/Active/Pending) and requires active-presenter; blob-swap risk is `CAND-02`/`FIX-02` scope |
 | `CAND-50` | `AUDIT-06` (`6a589fdb`) | — | `DDD/Hex` | `Percolator.Infrastructure/DependencyInjection/InfrastructureServiceCollectionExtensions.cs:333` | `IGroupStateSynchronizer` registered `AddScoped` — whether lifetime is correct | `Dismissed` — scoped matches sibling registrations (`IInboundIngressPipeline`, `HandshakeInitiator`) and per-scope DbContext usage |
+| `CAND-51` | `AUDIT-07` (`bdeae42c`+`bdb459b5`) | **Medium** | `Lazy-AI` | `Percolator.Infrastructure/Transport/Workers/GroupRosterProfileSyncHost.cs:36-54` | `GroupRosterProfileSyncHost` resolves `IGroupRosterProfileSyncService` via service-locator `scope.ServiceProvider.GetService<>()` — when unregistered (missing `AddChatApp` / DI ordering), events are **silently dropped forever** (`if (sync is not null)` — no log, no error). `OnEventAsync` has no try/catch: any sync exception propagates into `IEventSubscriber` dispatch, potentially poisoning the bus or the subscription. `anti-shortcut-discipline` Rule 9 (service locator is a latent-failure pattern here) | `Accepted -> FIX-34` |
+| `CAND-52` | `AUDIT-07` (`bdeae42c`+`bdb459b5`) | **Medium** | `Lazy-AI` | `Percolator.Infrastructure/Persistence/Repositories/SqliteChannelRepository.cs:303-311`; `SqliteIdentityProfileRepository.cs:43,60` | Persisted-credential silent-drop + sentinel clamps: `MapMemberToDomain` requires all-4 nullable columns well-formed else `cred = null` — a partial/corrupt row (e.g. signature truncated, revision missing) hydrates a cred-less member **silently** (same shape as `CAND-44` wire-side). `Math.Max(1u, ...)` clamps appear twice: `MemberProfileRevision ?? 1u`→≥1 and `entity.ProfileRevision`→≥1 — corrupt persisted revisions are masked instead of surfaced | `Accepted -> FIX-30` (extended to persistence mappers — same fail-loud policy at every hydration boundary) |
+| `CAND-53` | `AUDIT-07` (`bdeae42c`+`bdb459b5`) | **High** | `DDD/Hex` | `Percolator.Infrastructure/Persistence/SqliteDatabaseMigrator.cs:31-48`; `ChannelEntities.cs:26-33`; `IdentityProfileEntities.cs:13` | Schema-evolution gap: commit adds 4 columns to `chat_channel_members` + `ProfileRevision` to `identity_profiles`, but `SqliteDatabaseMigrator` only runs `GetMigrations()`/`MigrateAsync` (no EF migrations exist — verified) or `GenerateCreateScript` + `CREATE ... IF NOT EXISTS` — a **no-op on existing tables**. An existing vault upgraded to this build gets `no such column: MemberProfileKey` on every `GetGroupByIdAsync`/`GetByIdAsync`/`GetAllAsync` — **total vault breakage** post-upgrade | `Accepted -> FIX-35` |
+| `CAND-54` | `AUDIT-07` (`bdeae42c`+`bdb459b5`) | — | `Security/Privacy` | `Percolator.Infrastructure/Persistence/Repositories/SqliteChannelRepository.cs:272-279,352-367` | Retention/tombstone scrubbing of `MemberProfileKey`+signature on member removal/demotion (`SYS-RETENTION-PURGE`) | `Dismissed` — verified clean: `SaveGroupAsync` deletes dropped member rows outright (:272-279) and `MapMemberToEntity` nulls the whole credential quartet for non-active/cred-less members (:352-367). Vault is SQLCipher-keyed so plaintext BLOBs are at-rest-protected |
+| `CAND-55` | `AUDIT-07` (`bdeae42c`+`bdb459b5`) | **Low** | `Tests/QMS` | `Percolator.Infrastructure.Tests/Persistence/Vault/` | Promised `SqliteChannelRepositoryTests` `ChannelMember.ProfileCredential` round-trip test **absent** — only `SqliteIdentityProfileRepositoryTests` (ProfileRevision) was added; no partial-column hydration test, no demotion→null-quartet test | `Accepted -> FIX-33` (extended to persistence round-trip coverage) |
 
 ---
 
@@ -719,14 +726,18 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
 
 ---
 
-### FIX-30 ⬜ — Infrastructure: Fail-Loud Malformed Roster Credentials in `DecryptRoster`
+### FIX-30 ⬜ — Infrastructure: Fail-Loud Malformed Credentials at Every Hydration Boundary
 
-- **Addresses Findings:** `CAND-44`
+- **Addresses Findings:** `CAND-44`, `CAND-52`
 - **Files:**
   - `Modify` `source/Percolator.Infrastructure/Serialization/ProtobufGroupWireCodec.cs` (`DecryptRoster` ~L134-144)
+  - `Modify` `source/Percolator.Infrastructure/Persistence/Repositories/SqliteChannelRepository.cs` (`MapMemberToDomain` ~L303-311)
+  - `Modify` `source/Percolator.Infrastructure/Persistence/Repositories/SqliteIdentityProfileRepository.cs` (~L43,60)
 - **Contract / Mechanism:**
-  1. When an `Active` entry carries **any** credential field (`ProfileKey`/`IdentityPublicKey`/`ProfileRevision`/`CredentialSignature` non-empty), require all lengths valid **and** `ProfileRevision >= 1` — otherwise return `ROSTER_DECODE_FAILED` for the blob (a malformed roster must not parse "successfully" with silently dropped credentials). Entries with all fields empty remain credential-free. Remove `Math.Max(1u, …)` — no clamps on wire data.
-- **Verify:** `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~ProtobufGroupWireCodec"`; regression: `profile_revision=0` + valid lengths → `ROSTER_DECODE_FAILED`.
+  1. Wire side (`CAND-44`): when an `Active` entry carries **any** credential field (`ProfileKey`/`IdentityPublicKey`/`ProfileRevision`/`CredentialSignature` non-empty), require all lengths valid **and** `ProfileRevision >= 1` — otherwise return `ROSTER_DECODE_FAILED` for the blob (a malformed roster must not parse "successfully" with silently dropped credentials). Entries with all fields empty remain credential-free. Remove `Math.Max(1u, …)` — no clamps on wire data.
+  2. Persistence side (`CAND-52`): same fail-loud policy in `MapMemberToDomain` — a partially-populated credential quartet (any column set but incomplete/malformed) throws `InvalidOperationException` with member+channel id rather than hydrating a silently cred-less member; drop `Math.Max(1u, entity.MemberProfileRevision ?? 1u)` (null revision when keys present → corrupt; revision present without keys → corrupt).
+  3. `SqliteIdentityProfileRepository`: replace `Math.Max(1u, entity.ProfileRevision)` — persisted `ProfileRevision < 1` is corrupt; either throw or surface an explicit error path, not a clamp (the entity default `= 1` already covers fresh rows).
+- **Verify:** `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~ProtobufGroupWireCodec|FullyQualifiedName~SqliteChannelRepository"`; regression: `profile_revision=0` + valid lengths → `ROSTER_DECODE_FAILED`; partial credential row → hydration error, not silent `cred=null`.
 - **QMS:** `DEC-RESULT-ORIENTED-HOTPATH`, `SYS-RESULT-DRIVEN-INGRESS`
 
 ---
@@ -759,17 +770,48 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
 
 ---
 
-### FIX-33 ⬜ — Infrastructure.Tests: Codec Credential Round-Trip & Endpoint Authz Coverage
+### FIX-33 ⬜ — Infrastructure.Tests: Codec + Persistence Credential Round-Trip & Endpoint Authz Coverage
 
-- **Addresses Findings:** `CAND-48`
+- **Addresses Findings:** `CAND-48`, `CAND-55`
 - **Files:**
   - `Modify` `source/Percolator.Infrastructure.Tests/Serialization/ProtobufGroupWireCodecTests.cs`
+  - `Modify` `source/Percolator.Infrastructure.Tests/Persistence/Vault/` (`SqliteChannelRepositoryTests.cs` — create if absent)
   - `Modify` `source/Percolator.Infrastructure.Tests/Transport/Endpoints/AnonymousGroupRelayEndpointTests.cs`
 - **Contract / Mechanism:**
   1. Codec: round-trip a group whose active member has a `ProfileCredential` → assert `ProfileKey`/`IdentityPublicKey`/`ProfileRevision`/`CredentialSignature` survive; malformed field lengths → `ROSTER_DECODE_FAILED` (post-`FIX-30` semantics); credential-free active member → `cred is null`.
-  2. Endpoint: non-admin attempting `ModifyRole` → `PermissionDenied`; non-active attempting `ModifyMemberProfile` → `PermissionDenied`; oversized `NewRosterBlob` → `ResourceExhausted` (post-`FIX-32`); `ChangeActions`/`MutationAction` mismatch → signature covers committed kind (post-`FIX-31`).
+  2. Persistence (`CAND-55`): `SaveGroupAsync`/`GetGroupByIdAsync` round-trip preserves `ChannelMember.ProfileCredential`; demotion (`Active`→`Invited`/removal) nulls the credential quartet in the row; partial-column row → hydration error (post-`FIX-30` semantics).
+  3. Endpoint: non-admin attempting `ModifyRole` → `PermissionDenied`; non-active attempting `ModifyMemberProfile` → `PermissionDenied`; oversized `NewRosterBlob` → `ResourceExhausted` (post-`FIX-32`); `ChangeActions`/`MutationAction` mismatch → signature covers committed kind (post-`FIX-31`).
 - **Verify:** `dotnet test source/Percolator.Infrastructure.Tests --no-restore`.
 - **QMS:** `qms-implementation-review-cycle` (test-first remediation), `SYS-GROUP-MEMBERSHIP-LIFECYCLE`
+
+---
+
+### FIX-34 ⬜ — Infrastructure: `GroupRosterProfileSyncHost` Fail-Loud Resolution & Isolated Fault Handling
+
+- **Addresses Findings:** `CAND-51`
+- **Files:**
+  - `Modify` `source/Percolator.Infrastructure/Transport/Workers/GroupRosterProfileSyncHost.cs` (~L36-54)
+- **Contract / Mechanism:**
+  1. Replace `GetService<>()` + silent-null skip with `GetRequiredService<IGroupRosterProfileSyncService>()` (or log a warning when null if optional resolution is intentional — decide once). An unregistered sync service must surface, not swallow events.
+  2. Wrap `OnEventAsync` body in try/catch → `ILogger<GroupRosterProfileSyncHost>.LogError` (add the `ILogger` ctor dep) so a sync fault never propagates into `IEventSubscriber` dispatch.
+  3. Verify `INV-STAGE2-HOST-ISOLATION` in the fix: confirm `AddChatInfrastructure` (where `AddHostedService<GroupRosterProfileSyncHost>` was registered) only executes inside the Stage-2 post-unlock host — documented in `Stage2HostFactory`/`BaselineStage2HostFactory`.
+- **Verify:** `dotnet test source/Percolator.Infrastructure.Tests --no-restore`; new test: unregistered service → observable failure/log, sync exception → subscription survives.
+- **QMS:** `anti-shortcut-discipline` Rule 9, `SYS-RESULT-DRIVEN-INGRESS`, `INV-STAGE2-HOST-ISOLATION`
+
+---
+
+### FIX-35 ⬜ — Infrastructure: Schema Evolution for Added Credential Columns
+
+- **Addresses Findings:** `CAND-53`
+- **Files:**
+  - `Modify` `source/Percolator.Infrastructure/Persistence/SqliteDatabaseMigrator.cs` (~L31-48)
+  - `Review` `source/Percolator.Infrastructure/Persistence/PercolatorDbContext.cs` (all column additions since baseline schema)
+- **Contract / Mechanism:**
+  1. `CREATE ... IF NOT EXISTS` only covers new tables — it does nothing for **columns added to existing tables**. Add an idempotent column-migration pass: after the create-script, run `PRAGMA table_info(<table>)` checks and `ALTER TABLE ... ADD COLUMN` for each column the model declares but the table lacks (start with `chat_channel_members` credential quartet + `identity_profiles.ProfileRevision` — both nullable/default-tolerant so `ALTER` is safe).
+  2. Alternative: introduce real EF migrations (`dotnet ef migrations add`) and drop the `GenerateCreateScript` fallback — a bigger change; pick the `PRAGMA`+`ALTER` approach unless the team wants true migration versioning.
+  3. Regression test: create a vault at the old schema (table without the new columns), run `MigrateAsync`, then hydrate a group with credentials — must succeed.
+- **Verify:** `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~Migrat|FullyQualifiedName~Vault"`.
+- **QMS:** `SYS-ATOMIC-STATE-PERSISTENCE`, `DEC-RELATIONAL-OVER-JSON`, `INV-ADAPTER-HYDRATION-BOUNDARY`
 
 ---
 
