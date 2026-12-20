@@ -212,7 +212,9 @@ No production types are introduced during Phase 1 (`AUDIT-01` .. `AUDIT-09`). Ty
 
 ---
 
-### AUDIT-08 ⬜ — Critical Review of `8fd281e3` (`FEAT-GATE-01`: Simulator Surface Alignment & Full-Solution Gate)
+### AUDIT-08 ✅ — Critical Review of `8fd281e3` (`FEAT-GATE-01`: Simulator Surface Alignment & Full-Solution Gate)
+
+**Verified:** `git show 8fd281e3` (3 files, +52) + full read of `SimulatedPersonaHost.cs` (869 lines) + `PersonaNodeFacade.cs` facade region + grep-verified `IncrementProfileRevision`/`BroadcastProfileToActiveContactsAsync` have **zero production callers** (tests + simulator only). 4 candidates recorded (`CAND-56`..`CAND-59`: 3 accepted → `FIX-36`/`FIX-37`; `CAND-59` dismissed — matches existing `EvictGroupMemberAsync` convention). Only `fix-implementation.md` modified.
 
 - **Target Commit:** `8fd281e39520ec7ddca67f2d39a9fde606d254a8`
 - **Files in Commit:**
@@ -290,6 +292,10 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
 | `CAND-53` | `AUDIT-07` (`bdeae42c`+`bdb459b5`) | **High** | `DDD/Hex` | `Percolator.Infrastructure/Persistence/SqliteDatabaseMigrator.cs:31-48`; `ChannelEntities.cs:26-33`; `IdentityProfileEntities.cs:13` | Schema-evolution gap: commit adds 4 columns to `chat_channel_members` + `ProfileRevision` to `identity_profiles`, but `SqliteDatabaseMigrator` only runs `GetMigrations()`/`MigrateAsync` (no EF migrations exist — verified) or `GenerateCreateScript` + `CREATE ... IF NOT EXISTS` — a **no-op on existing tables**. An existing vault upgraded to this build gets `no such column: MemberProfileKey` on every `GetGroupByIdAsync`/`GetByIdAsync`/`GetAllAsync` — **total vault breakage** post-upgrade | `Accepted -> FIX-35` |
 | `CAND-54` | `AUDIT-07` (`bdeae42c`+`bdb459b5`) | — | `Security/Privacy` | `Percolator.Infrastructure/Persistence/Repositories/SqliteChannelRepository.cs:272-279,352-367` | Retention/tombstone scrubbing of `MemberProfileKey`+signature on member removal/demotion (`SYS-RETENTION-PURGE`) | `Dismissed` — verified clean: `SaveGroupAsync` deletes dropped member rows outright (:272-279) and `MapMemberToEntity` nulls the whole credential quartet for non-active/cred-less members (:352-367). Vault is SQLCipher-keyed so plaintext BLOBs are at-rest-protected |
 | `CAND-55` | `AUDIT-07` (`bdeae42c`+`bdb459b5`) | **Low** | `Tests/QMS` | `Percolator.Infrastructure.Tests/Persistence/Vault/` | Promised `SqliteChannelRepositoryTests` `ChannelMember.ProfileCredential` round-trip test **absent** — only `SqliteIdentityProfileRepositoryTests` (ProfileRevision) was added; no partial-column hydration test, no demotion→null-quartet test | `Accepted -> FIX-33` (extended to persistence round-trip coverage) |
+| `CAND-56` | `AUDIT-08` (`8fd281e3`) | **High** | `Lazy-AI` | `Percolator.Simulator/Features/Topology/SimulatedPersonaHost.cs:502-507` (and `:378-385`) | `PublishProfileAsync` **clobbers `ProfileRevision`**: the new `:378-385` catch-up loop syncs `domainIdentityProfile` to the host counter, then `:502-507` calls `IdentityProfile.Create(...)` (fresh `ProfileRevision = 1`) + `SaveAsync` — resetting the persisted revision to 1 on every publish. Net effect: `TryBuildLocalProfileCredentialAsync` always reads rev 1 → every group credential advertises `ProfileRevision=1` → peers' `GroupRosterProfileSyncService` skip check (`cached.Revision >= cred.ProfileRevision`) **never refetches** updated group profiles — profile updates silently dead-end in group sync | `Accepted -> FIX-36` |
+| `CAND-57` | `AUDIT-08` (`8fd281e3`) | **High** | `Lazy-AI` | `Percolator.Apps.Chat/Features/Profiles/ProfileSyncWorkflow.cs`; `Percolator.Domain/Identities/Model/IdentityProfile.cs`; `Percolator.Simulator/Features/Topology/SimulatedPersonaHost.cs:354-385` | **No production profile-update path exists**: `IncrementProfileRevision` and `BroadcastProfileToActiveContactsAsync` have zero production callers (grep confirms — only tests + simulator). Nothing in `Desktop`/Application increments `IdentityProfile.ProfileRevision`, re-uploads the profile package, or triggers `UpdateOwnMemberProfileAsync` when a user edits their profile — the whole chain (rev bump → upload → capability broadcast → group credential commit) is library code exercised only because `SimulatedPersonaHost` hand-increments its own counter and backdoor-catches-up the repo. The simulator **masks** the missing production workflow | `Accepted -> FIX-37` |
+| `CAND-58` | `AUDIT-08` (`8fd281e3`) | — | `DDD/Hex` | `Percolator.Simulator/Features/Topology/SimulatedPersonaHost.cs:378-385` | The while-loop `IncrementProfileRevision` + `SaveAsync` itself is a coordinator backdoor — simulator host mutates domain profile state directly instead of driving the production profile-update workflow | `Accepted -> FIX-37` (subsumed: with a real workflow, the sim calls *it* and the catch-up disappears) |
+| `CAND-59` | `AUDIT-08` (`8fd281e3`) | — | `Lazy-AI` | `Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs:843-880` | New facade methods (`ChangeGroupMemberRoleAsync`, `InviteGroupMemberAsync`, `UpdateOwnGroupProfileAsync`) emit no failure log/event — silent-failure concern per Rules 6/9 | `Dismissed` — identical shape to existing `EvictGroupMemberAsync` (:827-841): `DomainResult` propagates to the caller (UI/scenario), event emitted only on success — established convention, no observability regression |
 
 ---
 
@@ -801,6 +807,35 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
   3. Regression test: create a vault at the old schema (table without the new columns), run `MigrateAsync`, then hydrate a group with credentials — must succeed.
 - **Verify:** `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~Migrat|FullyQualifiedName~Vault"`.
 - **QMS:** `SYS-ATOMIC-STATE-PERSISTENCE`, `DEC-RELATIONAL-OVER-JSON`, `INV-ADAPTER-HYDRATION-BOUNDARY`
+
+---
+
+### FIX-36 ⬜ — Simulator: Stop `PublishProfileAsync` from Clobbering `IdentityProfile.ProfileRevision`
+
+- **Addresses Findings:** `CAND-56`
+- **Files:**
+  - `Modify` `source/Percolator.Simulator/Features/Topology/SimulatedPersonaHost.cs` (`PublishProfileAsync` ~L502-507)
+- **Contract / Mechanism:**
+  1. Replace the `IdentityProfile.Create(...)` + `SaveAsync` at the end of `PublishProfileAsync` with a **load-modify-save**: `GetByIdAsync(PublicIdentityId)` → mutate display-name/revision fields as needed → `SaveAsync`. A fresh `Create` produces `ProfileRevision = 1`, undoing the `:378-385` catch-up on every publish — the persisted revision must be monotonic. (If `FIX-37` lands first and owns revision progression, this step becomes redundant — mark it absorbed.)
+- **Verify:** `dotnet test source/Percolator.Simulator*` — or manual: publish twice, then `UpdateOwnGroupProfileAsync` → credential advertises rev N, not 1.
+- **QMS:** `SYS-ATOMIC-STATE-PERSISTENCE`, `anti-shortcut-discipline` Rule 3
+
+---
+
+### FIX-37 ⬜ — Apps.Chat/Application: Production-Owned Profile-Update Workflow
+
+- **Addresses Findings:** `CAND-57`, `CAND-58`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Profiles/ProfileSyncWorkflow.cs` (add an `UpdateOwnProfileAsync`-style entry point, or a new `ProfileUpdateWorkflow`)
+  - `Review` `source/Percolator.Desktop/` profile-edit flows — wire the new entry point to the real UI path
+  - `Modify` `source/Percolator.Simulator/Features/Topology/SimulatedPersonaHost.cs` (~L354-385 — replace host-counter + repo catch-up with a call to the same workflow)
+- **Contract / Mechanism:**
+  1. Introduce a single production entry point for "my profile changed": `IncrementProfileRevision` (domain-owned) → encrypt+upload `ProfileCiphertextPackage` to the profile host relay(s) → `BroadcastProfileToActiveContactsAsync` (which already fans out `UpdateOwnMemberProfileAsync` to groups). No layer may bump `ProfileRevision` outside this workflow — that is the only valid revision-progression owner.
+  2. `SimulatedPersonaHost.UpdateProfile`/`PublishProfileAsync` must call this workflow instead of hand-incrementing a private counter and backdoor-catching-up the repository; the host's `ProfileRevision` property should read the domain profile, not shadow it.
+  3. Wire the Desktop profile-edit flow to the same entry point — today nothing calls `BroadcastProfileToActiveContactsAsync` in production (grep-verified), so contact+group propagation is simulator-only.
+  4. Coordinate with `FIX-28` (per-relay upload gating) — this workflow owns the "upload before advertise" ordering.
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~ProfileSync"`; end-to-end: profile edit → peers see new revision (relay hosted revision == advertised credential revision).
+- **QMS:** `anti-shortcut-discipline` Rules 3/9, `SYS-RESULT-DRIVEN-INGRESS`, `HAZ-CROSS-RELAY-IDENTITY-CORRELATION`
 
 ---
 
