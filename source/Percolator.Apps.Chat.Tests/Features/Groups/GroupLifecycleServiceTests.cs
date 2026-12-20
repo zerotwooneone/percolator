@@ -107,7 +107,6 @@ public sealed class GroupLifecycleServiceTests
             _unknownGroupCache,
             _timeProvider,
             _eventPublisher,
-            new PrimaryLocalDeviceContext(),
             new InMemoryPeerContactRepository(),
             _wireCodec,
             _authCredentialStore,

@@ -49,7 +49,6 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private readonly IUnknownGroupMessageCacheRepository _unknownGroupCache;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IEventPublisher _eventPublisher;
-    private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IPeerContactRepository _peerContactRepo;
     private readonly IGroupWireCodec _wireCodec;
     private readonly IAuthCredentialStore _authCredentialStore;
@@ -76,7 +75,6 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         IUnknownGroupMessageCacheRepository unknownGroupCache,
         IDateTimeProvider timeProvider,
         IEventPublisher eventPublisher,
-        ILocalDeviceContext localDeviceContext,
         IPeerContactRepository peerContactRepo,
         IGroupWireCodec wireCodec,
         IAuthCredentialStore authCredentialStore,
@@ -102,7 +100,6 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         _unknownGroupCache = unknownGroupCache ?? throw new ArgumentNullException(nameof(unknownGroupCache));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
-        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _peerContactRepo = peerContactRepo ?? throw new ArgumentNullException(nameof(peerContactRepo));
         _wireCodec = wireCodec ?? throw new ArgumentNullException(nameof(wireCodec));
         _authCredentialStore = authCredentialStore ?? throw new ArgumentNullException(nameof(authCredentialStore));
