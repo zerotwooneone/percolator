@@ -118,6 +118,27 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult<ChannelId>.Failure(new DomainError("INVALID_NAME", "Group title cannot be empty."));
         }
 
+        var consentedInvitees = new List<PublicIdentityId>();
+        if (command.Invitees is not null)
+        {
+            foreach (var inviteeId in command.Invitees)
+            {
+                var consentResult = await ValidateInviteeConsentAsync(command.CreatorId, inviteeId, ct).ConfigureAwait(false);
+                if (consentResult.IsFailure)
+                {
+                    _logger.LogWarning(
+                        "Skipping initial group invitee {InviteeId} for creator {CreatorId}: {ErrorCode} - {ErrorDescription}",
+                        inviteeId,
+                        command.CreatorId,
+                        consentResult.Error!.Code,
+                        consentResult.Error.Description);
+                    continue;
+                }
+
+                consentedInvitees.Add(inviteeId);
+            }
+        }
+
         // 1. Key material generation/derivation via the ZKGroup crypto port.
         var material = _zkGroupCrypto.GenerateGroupMaterial();
 
@@ -132,14 +153,14 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 _cryptoEngine,
                 _timeProvider,
                 command.Relay,
-                initialInvitees: command.Invitees)
+                initialInvitees: consentedInvitees)
             : GroupChannel.CreateGenesis(
                 channelId,
                 command.CreatorId,
                 command.Title,
                 _timeProvider,
                 command.Relay,
-                initialInvitees: command.Invitees);
+                initialInvitees: consentedInvitees);
         if (genesisResult.IsFailure)
         {
             return DomainResult<ChannelId>.Failure(genesisResult.Error);
@@ -717,17 +738,13 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult<InvitationId>.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
         }
 
-        var directChannel = await _channelRepo.GetDirectByPeerAsync(command.ActorId, command.InviteeId, ct).ConfigureAwait(false);
-        if (directChannel is null)
+        var consentResult = await ValidateInviteeConsentAsync(command.ActorId, command.InviteeId, ct).ConfigureAwait(false);
+        if (consentResult.IsFailure)
         {
-            return DomainResult<InvitationId>.Failure(new DomainError("DIRECT_CHANNEL_REQUIRED", "A pairwise direct channel with the invitee is required before inviting them to a group."));
+            return DomainResult<InvitationId>.Failure(consentResult.Error!);
         }
 
-        var contact = await _peerContactRepo.GetByPeerIdAsync(command.ActorId, command.InviteeId, ct).ConfigureAwait(false);
-        if (contact?.TrustLevel == Percolator.Domain.Identities.Model.PeerTrustLevel.Blocked)
-        {
-            return DomainResult<InvitationId>.Failure(new DomainError("PEER_BLOCKED", "Cannot invite a blocked peer to the group."));
-        }
+        var directChannel = consentResult.Value!;
 
         var commitResult = await CommitGroupMutationAsync(
             command.ChannelId,
@@ -980,6 +997,40 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         await DrainDomainEventsAsync(committedGroup, ct).ConfigureAwait(false);
 
         return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Success((committedGroup, signedChange));
+    }
+
+    private async Task<DomainResult<DirectChannel>> ValidateInviteeConsentAsync(
+        PublicIdentityId inviterId,
+        PublicIdentityId inviteeId,
+        CancellationToken ct)
+    {
+        var contact = await _peerContactRepo.GetByPeerIdAsync(inviterId, inviteeId, ct).ConfigureAwait(false);
+        if (contact?.TrustLevel == Percolator.Domain.Identities.Model.PeerTrustLevel.Blocked)
+        {
+            return DomainResult<DirectChannel>.Failure(
+                new DomainError("PEER_BLOCKED", "Cannot invite a blocked peer to the group."));
+        }
+
+        if (contact is null || contact.State != Percolator.Domain.Identities.Model.ContactState.Active)
+        {
+            return DomainResult<DirectChannel>.Failure(
+                new DomainError("CONTACT_NOT_ACTIVE", "An active, mutually approved contact is required before inviting a peer to a group."));
+        }
+
+        var directChannel = await _channelRepo.GetDirectByPeerAsync(inviterId, inviteeId, ct).ConfigureAwait(false);
+        if (directChannel is null)
+        {
+            return DomainResult<DirectChannel>.Failure(
+                new DomainError("DIRECT_CHANNEL_REQUIRED", "A pairwise direct channel with the invitee is required."));
+        }
+
+        if (directChannel.Status != DirectChannelStatus.Active)
+        {
+            return DomainResult<DirectChannel>.Failure(
+                new DomainError("CHANNEL_NOT_ACTIVE", "Pairwise direct channel must be active before sending a group invitation."));
+        }
+
+        return DomainResult<DirectChannel>.Success(directChannel);
     }
 
     private async Task SendGroupInvitationPairwiseAsync(

@@ -1,5 +1,7 @@
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Groups;
+using Percolator.Domain.Channels.Model;
+using Percolator.Domain.Identities.Model;
 using Percolator.Apps.Chat.Tests.TestDoubles;
 using Percolator.Application.Services;
 using Percolator.Application.Sessions;
@@ -38,12 +40,14 @@ public sealed class GroupLifecycleServiceTests
     private FakeRelayDirectory _relayDirectory = null!;
     private GroupLifecycleService _sut = null!;
 
+    private InMemoryPeerContactRepository _contactRepo = null!;
+
     private PublicIdentityId _creatorId;
     private PublicIdentityId _inviteeId;
     private RelayEndpoint _relayEndpoint;
 
     [SetUp]
-    public void SetUp()
+    public async Task SetUp()
     {
         _channelRepo = new InMemoryChannelRepository();
         _invitationRepo = new InMemoryGroupInvitationRepository();
@@ -107,7 +111,7 @@ public sealed class GroupLifecycleServiceTests
             _unknownGroupCache,
             _timeProvider,
             _eventPublisher,
-            new InMemoryPeerContactRepository(),
+            _contactRepo = new InMemoryPeerContactRepository(),
             _wireCodec,
             _authCredentialStore,
             _authCredentialClient,
@@ -121,6 +125,14 @@ public sealed class GroupLifecycleServiceTests
         _relayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com");
         _relayDirectory.SeedLink(_relayEndpoint, _creatorId);
         _relayDirectory.SeedLink(_relayEndpoint, _inviteeId);
+
+        var activeContact = PeerContact.CreateOutboundRequest(
+            _creatorId, _inviteeId, IdentityKey.FromSpan(new byte[32]), _timeProvider).Value!;
+        activeContact.Approve(PeerTrustLevel.Verified, _timeProvider);
+        await _contactRepo.SaveAsync(activeContact);
+
+        var activeDirect = ChatTestFactory.CreateDirectChannel(_timeProvider, ownerId: _creatorId, peerId: _inviteeId);
+        await _channelRepo.SaveDirectAsync(activeDirect);
     }
 
     private static PreKeyBundle CreateBundle(DeviceId deviceId)
@@ -830,6 +842,10 @@ public sealed class GroupLifecycleServiceTests
             new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
         var channelId = createRes.Value;
         var newInvitee = PublicIdentityId.New();
+        var newContact = PeerContact.CreateOutboundRequest(
+            _creatorId, newInvitee, IdentityKey.FromSpan(new byte[32]), _timeProvider).Value!;
+        newContact.Approve(PeerTrustLevel.Verified, _timeProvider);
+        await _contactRepo.SaveAsync(newContact);
 
         // Pre-commit guard: no direct channel -> DIRECT_CHANNEL_REQUIRED and zero relay mutations
         var missingDirectRes = await _sut.InviteGroupMemberAsync(
@@ -902,5 +918,50 @@ public sealed class GroupLifecycleServiceTests
 
         result.IsSuccess.Should().BeTrue();
         _keyDistribution.InvalidateCallCount.Should().BeGreaterThan(0);
+    }
+
+    [TestCase("MissingContact", "CONTACT_NOT_ACTIVE")]
+    [TestCase("PendingApprovalContact", "CONTACT_NOT_ACTIVE")]
+    [TestCase("BlockedContact", "PEER_BLOCKED")]
+    [TestCase("PendingAcceptanceChannel", "CHANNEL_NOT_ACTIVE")]
+    public async Task InviteGroupMemberAsync_WhenConsentNotActive_RejectsWithoutRelayMutation(string scenario, string expectedCode)
+    {
+        var createRes = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createRes.Value;
+        var peerId = PublicIdentityId.New();
+
+        if (scenario == "PendingApprovalContact")
+        {
+            var c = PeerContact.CreateInboundRequest(
+                _creatorId, peerId, IdentityKey.FromSpan(new byte[32]), "Peer", _timeProvider).Value!;
+            await _contactRepo.SaveAsync(c);
+        }
+        else if (scenario == "BlockedContact")
+        {
+            var c = PeerContact.CreateOutboundRequest(
+                _creatorId, peerId, IdentityKey.FromSpan(new byte[32]), _timeProvider).Value!;
+            c.Approve(PeerTrustLevel.Verified, _timeProvider);
+            c.Block();
+            await _contactRepo.SaveAsync(c);
+        }
+        else if (scenario == "PendingAcceptanceChannel")
+        {
+            var c = PeerContact.CreateOutboundRequest(
+                _creatorId, peerId, IdentityKey.FromSpan(new byte[32]), _timeProvider).Value!;
+            c.Approve(PeerTrustLevel.Verified, _timeProvider);
+            await _contactRepo.SaveAsync(c);
+
+            var pendingDirect = DirectChannel.Rehydrate(
+                ChannelId.New(), _creatorId, peerId, _timeProvider.UtcNow, _timeProvider.UtcNow, status: DirectChannelStatus.PendingAcceptance);
+            await _channelRepo.SaveDirectAsync(pendingDirect);
+        }
+
+        var result = await _sut.InviteGroupMemberAsync(
+            new InviteGroupMemberCommand(channelId, _creatorId, peerId));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be(expectedCode);
+        _relayClient.CommittedChanges.Should().BeEmpty();
     }
 }
