@@ -83,21 +83,35 @@ public sealed class RelayLedgerEpochEntity
     public Guid ChannelId { get; set; }
     public Guid RelayIdentityId { get; set; }
     public uint CurrentEpoch { get; set; }
-    public byte[] EncryptedRosterBlob { get; set; } = Array.Empty<byte>();
+    public byte[] EncryptedTitle { get; set; } = Array.Empty<byte>();
+    public byte[] EncryptedDisappearingTimer { get; set; } = Array.Empty<byte>();
     public byte[] ZkPublicParams { get; set; } = Array.Empty<byte>();
     public DateTimeOffset UpdatedAtUtc { get; set; }
 }
 
 /// <summary>
-/// One encrypted-UUID role-set entry for a hosted group ledger. Equality of these
-/// deterministic 65-byte <c>UuidCiphertext</c>s is equality of members — zero plaintext
-/// identities are ever persisted on the blind relay.
+/// Active group member entry persisted on the blind relay, keyed by (ChannelId, UuidCiphertext).
 /// </summary>
-public sealed class RelayLedgerRoleCiphertextEntity
+public sealed class RelayLedgerActiveMemberEntity
 {
     public Guid ChannelId { get; set; }
-    public int RoleKind { get; set; }              // 1 = Admin, 2 = Active, 3 = Pending
-    public byte[] UuidCiphertext { get; set; } = Array.Empty<byte>();  // 65 bytes
+    public byte[] UuidCiphertext { get; set; } = Array.Empty<byte>(); // 65 bytes
+    public int Role { get; set; }
+    public uint JoinedAtEpoch { get; set; }
+    public DateTimeOffset JoinedAtUtc { get; set; }
+    public byte[]? EncryptedProfileCredential { get; set; }
+}
+
+/// <summary>
+/// Pending group member entry persisted on the blind relay, keyed by (ChannelId, UuidCiphertext).
+/// </summary>
+public sealed class RelayLedgerPendingMemberEntity
+{
+    public Guid ChannelId { get; set; }
+    public byte[] UuidCiphertext { get; set; } = Array.Empty<byte>(); // 65 bytes
+    public int Role { get; set; }
+    public byte[] AddedByCiphertext { get; set; } = Array.Empty<byte>(); // 65 bytes
+    public DateTimeOffset InvitedAtUtc { get; set; }
 }
 
 /// <summary>

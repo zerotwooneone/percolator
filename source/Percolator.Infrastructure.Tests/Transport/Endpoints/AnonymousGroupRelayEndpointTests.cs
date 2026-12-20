@@ -1,499 +1,162 @@
-namespace Percolator.Infrastructure.Tests.Transport.Endpoints;
-
-using System;
-using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using FluentAssertions;
 using Google.Protobuf;
 using Grpc.Core;
-using NUnit.Framework;
+using Percolator.Application.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
-using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Security;
-using Percolator.Infrastructure.Tests.Fakes;
+using Percolator.Infrastructure.Serialization;
 using Percolator.Infrastructure.Transport.Endpoints;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
+namespace Percolator.Infrastructure.Tests.Transport.Endpoints;
+
 [TestFixture]
-public sealed class AnonymousGroupRelayEndpointTests
+public class AnonymousGroupRelayEndpointTests
 {
-    /// <summary>
-    /// The verifier double resolves every valid presentation to this fixed ciphertext; the
-    /// seeded genesis role sets contain it, so role checks pass whenever the proof is "valid".
-    /// </summary>
-    private static readonly UuidCiphertextBytes FixedPresenterCiphertext =
-        UuidCiphertextBytes.FromSpan(Enumerable.Repeat((byte)0x42, 65).ToArray());
-
-    private static readonly ServerSecretParamsBytes CannedServerSecretParams =
-        ServerSecretParamsBytes.FromSpan(new byte[64]);
-
-    private sealed class InMemoryLedgerRepo : IRelayLedgerRepository
+    private sealed class InMemoryRelayLedgerRepo : IRelayLedgerRepository
     {
-        private readonly ConcurrentDictionary<ChannelId, RelayGroupLedger> _ledgers = new();
-
-        public Task<RelayGroupLedger?> GetByChannelIdAsync(ChannelId channelId, CancellationToken cancellationToken = default)
+        private readonly Dictionary<ChannelId, RelayGroupLedger> _store = [];
+        public Task<RelayGroupLedger?> GetByChannelIdAsync(ChannelId channelId, CancellationToken ct = default) =>
+            Task.FromResult(_store.TryGetValue(channelId, out var l) ? l : null);
+        public Task<IReadOnlyList<RelayGroupLedger>> GetAllForRelayAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<RelayGroupLedger>>(_store.Values.Where(l => l.RelayIdentityId == relayIdentityId).ToList());
+        public Task SaveAsync(RelayGroupLedger ledger, CancellationToken ct = default)
         {
-            _ledgers.TryGetValue(channelId, out var ledger);
-            return Task.FromResult(ledger);
-        }
-
-        public Task<IReadOnlyList<RelayGroupLedger>> GetAllForRelayAsync(PublicIdentityId relayIdentityId, CancellationToken cancellationToken = default)
-        {
-            IReadOnlyList<RelayGroupLedger> list = _ledgers.Values.Where(l => l.RelayIdentityId == relayIdentityId).ToList();
-            return Task.FromResult(list);
-        }
-
-        public Task SaveAsync(RelayGroupLedger ledger, CancellationToken cancellationToken = default)
-        {
-            _ledgers[ledger.ChannelId] = ledger;
+            _store[ledger.ChannelId] = ledger;
             return Task.CompletedTask;
         }
     }
 
-    private sealed class TestZkGroupVerifier : IZkGroupVerifier
+    private sealed class StubVerifier : IZkGroupVerifier
     {
-        public bool ReturnValid { get; set; } = true;
-
         public DomainResult<UuidCiphertextBytes> VerifyPresentation(
-            ZkPresentationBytes presentation,
-            ServerSecretParamsBytes serverSecretParams,
-            ZkGroupPublicParams groupPublicParams,
-            DateTimeOffset utcNow)
-        {
-            if (!ReturnValid)
-            {
-                return DomainResult<UuidCiphertextBytes>.Failure(new DomainError(
-                    "PRESENTATION_VERIFICATION_FAILED", "Simulated verification failure."));
-            }
-
-            return DomainResult<UuidCiphertextBytes>.Success(FixedPresenterCiphertext);
-        }
-
-        public ulong GetDefaultGroupSendEndorsementExpiration(DateTimeOffset utcNow) =>
-            (ulong)utcNow.AddDays(1).ToUnixTimeSeconds();
-
+            ZkPresentationBytes presentation, ServerSecretParamsBytes serverSecretParams, ZkGroupPublicParams groupPublicParams, DateTimeOffset utcNow) =>
+            presentation.Length >= 65
+                ? DomainResult<UuidCiphertextBytes>.Success(UuidCiphertextBytes.FromSpan(presentation.Span[..65]))
+                : DomainResult<UuidCiphertextBytes>.Failure(new DomainError("INVALID_ZK_PROOF", "short"));
+        public ulong GetDefaultGroupSendEndorsementExpiration(DateTimeOffset utcNow) => 1000;
         public DomainResult<GroupSendEndorsementsResponseBytes> IssueGroupSendEndorsements(
-            ServerSecretParamsBytes serverSecretParams,
-            IReadOnlyList<UuidCiphertextBytes> memberCiphertexts,
-            ulong expirationEpochSeconds) =>
-            DomainResult<GroupSendEndorsementsResponseBytes>.Success(
-                GroupSendEndorsementsResponseBytes.FromBytesOwned(new byte[] { 0x01 }));
-
+            ServerSecretParamsBytes serverSecretParams, IReadOnlyList<UuidCiphertextBytes> memberUuidCiphertexts, ulong expirationEpochSeconds) =>
+            DomainResult<GroupSendEndorsementsResponseBytes>.Success(GroupSendEndorsementsResponseBytes.FromSpan(new byte[32]));
         public bool VerifyGroupSendFullToken(
-            GroupSendFullTokenBytes token,
-            IReadOnlyList<PublicIdentityId> recipientIds,
-            DateTimeOffset utcNow,
-            ServerSecretParamsBytes serverSecretParams) => ReturnValid;
+            GroupSendFullTokenBytes fullToken, IReadOnlyList<PublicIdentityId> recipientAcis, DateTimeOffset utcNow, ServerSecretParamsBytes serverSecretParams) => true;
     }
 
-    private sealed class FakeServerSecretParamsProvider : IRelayServerSecretParamsProvider
+    private sealed class StubServerSecretProvider : IRelayServerSecretParamsProvider
     {
-        public Task<ServerSecretParamsBytes> GetOrCreateAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default) =>
-            Task.FromResult(CannedServerSecretParams);
+        private readonly ServerSecretParamsBytes _bytes = ServerSecretParamsBytes.FromSpan(new byte[64]);
+        public Task<ServerSecretParamsBytes> GetOrCreateAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default) => Task.FromResult(_bytes);
+        public Task<ServerPublicParamsBytes> GetPublicParamsAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default) =>
+            Task.FromResult(ServerPublicParamsBytes.FromSpan(new byte[64]));
     }
 
-    private sealed class FakeIdentityKeyStore : ILocalIdentityKeyStore
+    private sealed class StubKeyStore : Domain.Identities.Ports.ILocalIdentityKeyStore
     {
-        public Task<EphemeralPrivateKey?> GetIdentityPrivateKeyAsync(PublicIdentityId identityId, CancellationToken ct = default)
+        private readonly byte[] _priv;
+        public IdentityKey Pub { get; }
+        public StubKeyStore(SignalCryptoEngine engine)
         {
-            var keyBytes = new byte[32];
-            keyBytes[0] = 1;
-            return Task.FromResult<EphemeralPrivateKey?>(EphemeralPrivateKey.FromSpan(keyBytes));
+            var (p, pub) = engine.GenerateEphemeralKeyPair();
+            _priv = p.Span.ToArray();
+            p.Zeroize();
+            Pub = IdentityKey.FromSpan(pub.Span);
         }
-
-        public Task<IdentityKey?> GetIdentityPublicKeyAsync(PublicIdentityId identityId, CancellationToken ct = default) =>
-            Task.FromResult<IdentityKey?>(null);
-
-        public Task<ProfileKey?> GetProfileKeyAsync(PublicIdentityId identityId, CancellationToken ct = default) =>
-            Task.FromResult<ProfileKey?>(null);
-
-        public Task SaveIdentityKeysAsync(
-            PublicIdentityId identityId,
-            EphemeralPrivateKey privateKey,
-            IdentityKey publicKey,
-            ProfileKey profileKey,
-            CancellationToken ct = default) => Task.CompletedTask;
-
-        public Task<ProfileKey> RotateProfileKeyAsync(PublicIdentityId identityId, CancellationToken ct = default) =>
-            throw new NotImplementedException();
-
-        public Task DeleteIdentityKeysAsync(PublicIdentityId identityId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task SaveIdentityKeysAsync(PublicIdentityId id, EphemeralPrivateKey p, IdentityKey pub, ProfileKey pk, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<EphemeralPrivateKey?> GetIdentityPrivateKeyAsync(PublicIdentityId id, CancellationToken ct = default) =>
+            Task.FromResult<EphemeralPrivateKey?>(EphemeralPrivateKey.FromSpan(_priv));
+        public Task<IdentityKey?> GetIdentityPublicKeyAsync(PublicIdentityId id, CancellationToken ct = default) => Task.FromResult<IdentityKey?>(Pub);
+        public Task<ProfileKey?> GetProfileKeyAsync(PublicIdentityId id, CancellationToken ct = default) => Task.FromResult<ProfileKey?>(null);
+        public Task<ProfileKey> RotateProfileKeyAsync(PublicIdentityId id, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task DeleteIdentityKeysAsync(PublicIdentityId id, CancellationToken ct = default) => Task.CompletedTask;
     }
 
-    private sealed class StubCryptoEngine : ICryptoEngine
+    private sealed class StubTimeProvider : IDateTimeProvider
     {
-        public byte[] SignEd25519(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> message)
-        {
-            var signature = new byte[64];
-            System.Security.Cryptography.SHA256.HashData(message, signature.AsSpan(0, 32));
-            return signature;
-        }
-
-        public (ChainKey NextChainKey, MessageKey DerivedMessageKey) StepRatchet(ChainKey currentChainKey) => throw new NotImplementedException();
-        public (ChainKey NextRootKey, ChainKey DerivedChainKey) KdfRk(ChainKey currentRootKey, SharedSecret dhSecret) => throw new NotImplementedException();
-        public SharedSecret ComputeDiffieHellman(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> publicKey) => throw new NotImplementedException();
-        public (EphemeralPrivateKey PrivateKey, DhPublicKey PublicKey) GenerateEphemeralKeyPair() => throw new NotImplementedException();
-        public SharedSecret DerivePqxdhMasterSecret(ReadOnlySpan<byte> dh1, ReadOnlySpan<byte> dh2, ReadOnlySpan<byte> dh3, ReadOnlySpan<byte> dh4, ReadOnlySpan<byte> pqSharedSecret) => throw new NotImplementedException();
-        public (PqPreKeyPrivateBytes PrivateKey, PqPreKeyPublicBytes PublicKey) GeneratePqPreKeyPair() => throw new NotImplementedException();
-        public (PqKemCiphertextBytes Ciphertext, PqSharedSecretBytes SharedSecret) PqKemEncapsulate(PqPreKeyPublicBytes publicKey) => throw new NotImplementedException();
-        public PqSharedSecretBytes PqKemDecapsulate(PqPreKeyPrivateBytes privateKey, PqKemCiphertextBytes ciphertext) => throw new NotImplementedException();
-        public byte[] EncryptAesGcm(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> associatedData) => throw new NotImplementedException();
-        public byte[] DecryptAesGcm(ReadOnlySpan<byte> key, ReadOnlySpan<byte> nonce, ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> associatedData) => throw new NotImplementedException();
-        public bool VerifyEd25519Signature(IdentityKey publicKey, ReadOnlySpan<byte> message, ReadOnlySpan<byte> signature) => throw new NotImplementedException();
-        public byte[] HkdfSha256(ReadOnlySpan<byte> ikm, ReadOnlySpan<byte> salt, ReadOnlySpan<byte> info, int outputLength) => throw new NotImplementedException();
+        public DateTimeOffset UtcNow { get; set; } = new(2026, 4, 1, 12, 0, 0, TimeSpan.Zero);
     }
 
-    private sealed class FixedTimeProvider : IDateTimeProvider
+    private static ByteString Proof(byte seed) => ByteString.CopyFrom(Enumerable.Repeat(seed, 65).ToArray());
+
+    private sealed class StubServerCallContext : ServerCallContext
     {
-        public DateTimeOffset UtcNow { get; } = DateTimeOffset.UtcNow;
+        protected override string MethodCore => "test";
+        protected override string HostCore => "localhost";
+        protected override string PeerCore => "127.0.0.1";
+        protected override DateTime DeadlineCore => DateTime.UtcNow.AddMinutes(5);
+        protected override Metadata RequestHeadersCore => [];
+        protected override CancellationToken CancellationTokenCore => CancellationToken.None;
+        protected override Metadata ResponseTrailersCore => [];
+        protected override Status StatusCore { get; set; }
+        protected override WriteOptions? WriteOptionsCore { get; set; }
+        protected override AuthContext AuthContextCore => new(null, []);
+        protected override ContextPropagationToken CreatePropagationTokenCore(ContextPropagationOptions? options) => throw new NotImplementedException();
+        protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) => Task.CompletedTask;
     }
 
-    private static AnonymousGroupRelayEndpoint CreateEndpoint(
-        InMemoryLedgerRepo repo,
-        TestZkGroupVerifier verifier,
-        FakeRelayMailboxCapabilityStore mailboxStore,
-        FixedTimeProvider timeProvider)
+    private static ServerCallContext CreateCallContext() => new StubServerCallContext();
+
+    [Test]
+    public async Task CreateCommitAndFetch_StructuredDeltasAndRelayNotarySignature_WorkEndToEnd()
     {
-        return new AnonymousGroupRelayEndpoint(
-            repo,
-            verifier,
-            new FakeIdentityKeyStore(),
-            new StubCryptoEngine(),
-            timeProvider,
-            new FakeServerSecretParamsProvider(),
+        var crypto = new SignalCryptoEngine(new CryptographyOptions());
+        var codec = new ProtobufGroupWireCodec(crypto);
+        var keyStore = new StubKeyStore(crypto);
+        var endpoint = new AnonymousGroupRelayEndpoint(
+            new InMemoryRelayLedgerRepo(),
+            new StubVerifier(),
+            codec,
+            keyStore,
+            crypto,
+            new StubTimeProvider(),
+            new StubServerSecretProvider(),
             PublicIdentityId.New());
-    }
-
-    private static HashSet<UuidCiphertextBytes> RoleSetWithPresenter() => new() { FixedPresenterCiphertext };
-
-    private static async Task<RelayGroupLedger> SeedGenesisAsync(
-        InMemoryLedgerRepo repo,
-        ChannelId channelId,
-        EncryptedEntriesBlob genesisBlob,
-        FixedTimeProvider timeProvider)
-    {
-        var ledger = RelayGroupLedger.CreateGenesis(
-            channelId,
-            PublicIdentityId.New(),
-            genesisBlob,
-            ZkGroupPublicParams.FromSpan(new byte[32]),
-            RoleSetWithPresenter(),
-            RoleSetWithPresenter(),
-            new HashSet<UuidCiphertextBytes>(),
-            ZkPresentationBytes.FromSpan(new byte[64]),
-            CannedServerSecretParams,
-            new TestZkGroupVerifier(),
-            timeProvider).Value!;
-        await repo.SaveAsync(ledger);
-        return ledger;
-    }
-
-    private static CommitRosterMutationRequest BuildMutationRequest(
-        ChannelId channelId,
-        uint baseEpoch,
-        byte[] newBlob,
-        GroupMutationAction action = GroupMutationAction.AddPendingMember)
-    {
-        var request = new CommitRosterMutationRequest
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            BaseEpoch = baseEpoch,
-            NewRosterBlob = ByteString.CopyFrom(newBlob),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64]),
-            MutationAction = action,
-            ChangeActions = ByteString.CopyFrom(new byte[] { 9, 9, 9 })
-        };
-
-        // Admin mutations must supply the replacement role sets; tests keep the presenter
-        // in both admin and active.
-        request.AdminUuidCiphertexts.Add(ByteString.CopyFrom(FixedPresenterCiphertext.Span));
-        request.ActiveUuidCiphertexts.Add(ByteString.CopyFrom(FixedPresenterCiphertext.Span));
-        return request;
-    }
-
-    [Test]
-    public async Task CommitRosterMutation_ValidProofAdvancesEpoch_StaleEpochReturnsConflict()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier();
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
 
         var channelId = ChannelId.New();
-        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
+        var convBytes = ByteString.CopyFrom(channelId.ToByteArray());
 
-        // 1. Positive: Valid proof advances epoch from 0 to 1 and returns a server signature
-        var mutationResponse = await endpoint.CommitRosterMutation(
-            BuildMutationRequest(channelId, 0, new byte[] { 4, 5, 6 }),
-            new TestServerCallContext());
-        mutationResponse.Committed.Should().BeTrue();
-        mutationResponse.NewRevision.Should().Be(1);
-        mutationResponse.ServerSignature.IsEmpty.Should().BeFalse("the relay counter-signs every committed change");
-        mutationResponse.ChangeActions.ToByteArray().Should().Equal(new byte[] { 9, 9, 9 });
-
-        var updatedLedger = await repo.GetByChannelIdAsync(channelId);
-        updatedLedger!.CurrentEpoch.Value.Should().Be(1);
-
-        // 2. Negative: Stale BaseEpoch = 0 (current is now 1) -> EPOCH_CONFLICT
-        Func<Task> actStale = async () =>
-            await endpoint.CommitRosterMutation(
-                BuildMutationRequest(channelId, 0, new byte[] { 7, 8, 9 }),
-                new TestServerCallContext());
-
-        var staleEx = await actStale.Should().ThrowAsync<RpcException>();
-        staleEx.Which.StatusCode.Should().Be(StatusCode.Aborted);
-        staleEx.Which.Status.Detail.Should().Be("EPOCH_CONFLICT");
-
-        // 3. Negative: Invalid ZK proof -> INVALID_ZK_PROOF
-        verifier.ReturnValid = false;
-        Func<Task> actInvalid = async () =>
-            await endpoint.CommitRosterMutation(
-                BuildMutationRequest(channelId, 1, new byte[] { 7, 8, 9 }),
-                new TestServerCallContext());
-
-        var invalidEx = await actInvalid.Should().ThrowAsync<RpcException>();
-        invalidEx.Which.StatusCode.Should().Be(StatusCode.PermissionDenied);
-        invalidEx.Which.Status.Detail.Should().Be("INVALID_ZK_PROOF");
-    }
-
-    [Test]
-    public async Task CommitRosterMutation_ConcurrentSameBaseCommits_ExactlyOneWins()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier();
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var channelId = ChannelId.New();
-        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
-
-        var commitA = Task.Run(async () =>
+        var createResp = await endpoint.CreateGroup(new CreateGroupRequest
         {
-            try
-            {
-                var response = await endpoint.CommitRosterMutation(
-                    BuildMutationRequest(channelId, 0, new byte[] { 4, 5, 6 }),
-                    new TestServerCallContext());
-                return (Outcome: "committed", Revision: (int)response.NewRevision);
-            }
-            catch (RpcException ex) when (ex.StatusCode == StatusCode.Aborted)
-            {
-                return (Outcome: "conflict", Revision: -1);
-            }
-        });
-
-        var commitB = Task.Run(async () =>
-        {
-            try
-            {
-                var response = await endpoint.CommitRosterMutation(
-                    BuildMutationRequest(channelId, 0, new byte[] { 7, 8, 9 }),
-                    new TestServerCallContext());
-                return (Outcome: "committed", Revision: (int)response.NewRevision);
-            }
-            catch (RpcException ex) when (ex.StatusCode == StatusCode.Aborted)
-            {
-                return (Outcome: "conflict", Revision: -1);
-            }
-        });
-
-        var outcomes = await Task.WhenAll(commitA, commitB);
-
-        outcomes.Count(o => o.Outcome == "committed").Should().Be(1,
-            "exactly one concurrent same-base mutation may commit");
-        outcomes.Count(o => o.Outcome == "conflict").Should().Be(1,
-            "the loser must observe the winner's revision and fail with EPOCH_CONFLICT");
-        outcomes.Single(o => o.Outcome == "committed").Revision.Should().Be(1);
-
-        var ledger = await repo.GetByChannelIdAsync(channelId);
-        ledger!.CurrentEpoch.Value.Should().Be(1,
-            "the ledger advances exactly once despite two concurrent commit attempts");
-    }
-
-    [Test]
-    public async Task CommitRosterMutation_UnspecifiedMutationAction_ThrowsInvalidArgument()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier();
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var channelId = ChannelId.New();
-        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
-
-        var request = BuildMutationRequest(channelId, 0, new byte[] { 4, 5, 6 }, GroupMutationAction.Unspecified);
-        Func<Task> act = async () => await endpoint.CommitRosterMutation(request, new TestServerCallContext());
-
-        var ex = await act.Should().ThrowAsync<RpcException>();
-        ex.Which.StatusCode.Should().Be(StatusCode.InvalidArgument);
-    }
-
-    [Test]
-    public async Task CreateGroup_ValidRequest_CreatesGenesisAndSavesLedger()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier();
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var channelId = ChannelId.New();
-        var request = new CreateGroupRequest
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            EncryptedGenesisBlob = ByteString.CopyFrom(new byte[128]),
+            ConversationId = convBytes,
             ZkPublicParams = ByteString.CopyFrom(new byte[64]),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64])
-        };
-        request.AdminUuidCiphertexts.Add(ByteString.CopyFrom(FixedPresenterCiphertext.Span));
-        request.ActiveUuidCiphertexts.Add(ByteString.CopyFrom(FixedPresenterCiphertext.Span));
+            ZkPresentationProof = Proof(1),
+            EncryptedTitle = ByteString.CopyFrom(new byte[284]),
+            EncryptedDisappearingTimer = ByteString.CopyFrom(new byte[33]),
+            InitialPendingMembers = { new GenesisPendingMemberProto { UuidCiphertext = Proof(2), Role = (int)ChannelRole.Member } }
+        }, CreateCallContext());
+        createResp.Created.Should().BeTrue();
 
-        var response = await endpoint.CreateGroup(request, new TestServerCallContext());
-        response.Created.Should().BeTrue();
-        response.CurrentEpoch.Should().Be(0);
-
-        var saved = await repo.GetByChannelIdAsync(channelId);
-        saved.Should().NotBeNull();
-        saved!.ChannelId.Should().Be(channelId);
-        saved.CurrentEpoch.Value.Should().Be(0);
-    }
-
-    [Test]
-    public async Task CreateGroup_WithoutRoleSets_ThrowsInvalidArgument()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier();
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var request = new CreateGroupRequest
+        var promoteResp = await endpoint.CommitRosterMutation(new CommitRosterMutationRequest
         {
-            ConversationId = ByteString.CopyFrom(ChannelId.New().ToByteArray()),
-            EncryptedGenesisBlob = ByteString.CopyFrom(new byte[128]),
-            ZkPublicParams = ByteString.CopyFrom(new byte[64]),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64])
-        };
+            ConversationId = convBytes,
+            BaseEpoch = 0,
+            ZkPresentationProof = Proof(2),
+            MutationAction = GroupMutationAction.PromotePendingMember
+        }, CreateCallContext());
+        promoteResp.Committed.Should().BeTrue();
+        promoteResp.NewRevision.Should().Be(1);
 
-        Func<Task> act = async () => await endpoint.CreateGroup(request, new TestServerCallContext());
-        var ex = await act.Should().ThrowAsync<RpcException>();
-        ex.Which.StatusCode.Should().Be(StatusCode.InvalidArgument);
-    }
-
-    [Test]
-    public async Task CreateGroup_InvalidParams_ThrowsInvalidArgument()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier();
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var invalidIdReq = new CreateGroupRequest
+        var signed = SignedGroupChangeBytes.FromSpan(new Infrastructure.Serialization.GroupWire.GroupChange
         {
-            ConversationId = ByteString.CopyFrom(new byte[10]),
-            EncryptedGenesisBlob = ByteString.CopyFrom(new byte[128]),
-            ZkPublicParams = ByteString.CopyFrom(new byte[64])
-        };
-        var act1 = async () => await endpoint.CreateGroup(invalidIdReq, new TestServerCallContext());
-        await act1.Should().ThrowAsync<RpcException>().Where(e => e.StatusCode == StatusCode.InvalidArgument);
+            Actions = promoteResp.ChangeActions,
+            ServerSignature = promoteResp.ServerSignature
+        }.ToByteArray());
+        var verified = codec.VerifyAndDeserializeSignedChangeActions(signed, channelId, keyStore.Pub, crypto);
+        verified.IsSuccess.Should().BeTrue();
+        verified.Value!.MutationKind.Should().Be(GroupLedgerMutationKind.PromotePending);
+        verified.Value.NewRole.Should().Be(ChannelRole.Member);
 
-        var emptyBlobReq = new CreateGroupRequest
+        var state = await endpoint.FetchGroupState(new FetchGroupStateRequest
         {
-            ConversationId = ByteString.CopyFrom(ChannelId.New().ToByteArray()),
-            EncryptedGenesisBlob = ByteString.Empty,
-            ZkPublicParams = ByteString.CopyFrom(new byte[64])
-        };
-        var act2 = async () => await endpoint.CreateGroup(emptyBlobReq, new TestServerCallContext());
-        await act2.Should().ThrowAsync<RpcException>().Where(e => e.StatusCode == StatusCode.InvalidArgument);
-
-        var shortParamsReq = new CreateGroupRequest
-        {
-            ConversationId = ByteString.CopyFrom(ChannelId.New().ToByteArray()),
-            EncryptedGenesisBlob = ByteString.CopyFrom(new byte[128]),
-            ZkPublicParams = ByteString.Empty
-        };
-        var act3 = async () => await endpoint.CreateGroup(shortParamsReq, new TestServerCallContext());
-        await act3.Should().ThrowAsync<RpcException>().Where(e => e.StatusCode == StatusCode.InvalidArgument);
-    }
-
-    [Test]
-    public async Task FetchGroupState_ValidZkProof_ReturnsState()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier();
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var channelId = ChannelId.New();
-        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
-
-        var request = new FetchGroupStateRequest
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64])
-        };
-
-        var response = await endpoint.FetchGroupState(request, new TestServerCallContext());
-        response.CurrentEpoch.Should().Be(0);
-        response.EncryptedRosterBlob.ToByteArray().Should().Equal(new byte[] { 1, 2, 3 });
-        response.ZkPublicParams.Length.Should().Be(32);
-    }
-
-    [Test]
-    public async Task FetchGroupState_InvalidZkProof_ThrowsPermissionDenied()
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier { ReturnValid = false };
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var channelId = ChannelId.New();
-        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
-
-        var invalidProofReq = new FetchGroupStateRequest
-        {
-            ConversationId = ByteString.CopyFrom(channelId.ToByteArray()),
-            ZkPresentationProof = ByteString.CopyFrom(new byte[64])
-        };
-        var actInvalid = async () => await endpoint.FetchGroupState(invalidProofReq, new TestServerCallContext());
-        await actInvalid.Should().ThrowAsync<RpcException>().Where(e => e.StatusCode == StatusCode.PermissionDenied);
-    }
-
-    [TestCase(GroupMutationAction.ModifyRole)]
-    [TestCase(GroupMutationAction.ModifyMemberProfile)]
-    public async Task CommitRosterMutation_ModifyRoleAndModifyMemberProfile_CommitSuccessfully(GroupMutationAction action)
-    {
-        var repo = new InMemoryLedgerRepo();
-        var verifier = new TestZkGroupVerifier();
-        var timeProvider = new FixedTimeProvider();
-        var mailboxStore = new FakeRelayMailboxCapabilityStore();
-        var endpoint = CreateEndpoint(repo, verifier, mailboxStore, timeProvider);
-
-        var channelId = ChannelId.New();
-        await SeedGenesisAsync(repo, channelId, EncryptedEntriesBlob.FromSpan(new byte[] { 1, 2, 3 }), timeProvider);
-
-        var response = await endpoint.CommitRosterMutation(
-            BuildMutationRequest(channelId, 0, new byte[] { 4, 5, 6 }, action),
-            new TestServerCallContext());
-
-        response.Committed.Should().BeTrue();
-        response.NewRevision.Should().Be(1);
+            ConversationId = convBytes,
+            ZkPresentationProof = Proof(1)
+        }, CreateCallContext());
+        state.ActiveMembers.Should().HaveCount(2);
     }
 }

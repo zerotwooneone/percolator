@@ -15,10 +15,7 @@ using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
 
 /// <summary>
-/// gRPC implementation of the anonymous group relay driven port. All operations are
-/// unauthenticated: authorization is carried exclusively by ZK presentations. The client
-/// never transmits plaintext member identities, titles, or routing tables — roster state
-/// travels only inside the opaque encrypted blob (session-flow §6, §7).
+/// gRPC implementation of the anonymous group relay driven port.
 /// </summary>
 public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
 {
@@ -42,11 +39,23 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
         var grpcRequest = new CreateGroupRequest
         {
             ConversationId = ByteString.CopyFrom(request.ChannelId.ToByteArray()),
-            EncryptedGenesisBlob = ByteString.CopyFrom(request.InitialStateBlob.Span),
             ZkPublicParams = ByteString.CopyFrom(request.PublicParams.Span),
-            ZkPresentationProof = ByteString.CopyFrom(request.AuthPresentation.Span)
+            ZkPresentationProof = ByteString.CopyFrom(request.AuthPresentation.Span),
+            EncryptedTitle = ByteString.CopyFrom(request.EncryptedTitle.Span),
+            EncryptedDisappearingTimer = ByteString.CopyFrom(request.EncryptedDisappearingTimer.Span),
+            CreatorEncryptedProfile = request.CreatorEncryptedProfile is not null
+                ? ByteString.CopyFrom(request.CreatorEncryptedProfile.Span)
+                : ByteString.Empty
         };
-        AddRoleSets(request, grpcRequest.AdminUuidCiphertexts, grpcRequest.ActiveUuidCiphertexts, grpcRequest.PendingUuidCiphertexts);
+
+        foreach (var (inviteeCiphertext, role) in request.InitialPendingMembers)
+        {
+            grpcRequest.InitialPendingMembers.Add(new GenesisPendingMemberProto
+            {
+                UuidCiphertext = ByteString.CopyFrom(inviteeCiphertext.Span),
+                Role = (int)role
+            });
+        }
 
         try
         {
@@ -76,37 +85,49 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        // The mutation kind is declared inside the change actions document; mapping it onto
-        // the wire enum keeps the relay's proof-class enforcement aligned with what the
-        // presenter actually signed.
-        int mutationKind;
-        try
-        {
-            mutationKind = Serialization.GroupWire.GroupChangeActions.Parser.ParseFrom(request.ChangeActions.Span).MutationKind;
-        }
-        catch (Exception ex)
-        {
-            return DomainResult<GroupChangeRelayResult>.Failure(
-                new DomainError("ACTIONS_DECODE_FAILED", $"Failed to decode group change actions: {ex.Message}"));
-        }
-
-        var mutationAction = MapMutationKind((GroupLedgerMutationKind)mutationKind);
-        if (mutationAction == null)
-        {
-            return DomainResult<GroupChangeRelayResult>.Failure(
-                new DomainError("INVALID_MUTATION_KIND", $"Unknown mutation kind {mutationKind}."));
-        }
-
         var grpcRequest = new CommitRosterMutationRequest
         {
             ConversationId = ByteString.CopyFrom(request.ChannelId.ToByteArray()),
             BaseEpoch = request.ExpectedRevision.Value,
-            NewRosterBlob = ByteString.CopyFrom(request.NewStateBlob.Span),
             ZkPresentationProof = ByteString.CopyFrom(request.AuthPresentation.Span),
-            MutationAction = mutationAction.Value,
-            ChangeActions = ByteString.CopyFrom(request.ChangeActions.Span)
+            MutationAction = MapMutationKind(request.Delta.Kind)
         };
-        AddRoleSets(request, grpcRequest.AdminUuidCiphertexts, grpcRequest.ActiveUuidCiphertexts, grpcRequest.PendingUuidCiphertexts);
+
+        switch (request.Delta)
+        {
+            case RelayMutationDelta.AddPending addPending:
+                grpcRequest.TargetUuidCiphertext = ByteString.CopyFrom(addPending.TargetCiphertext.Span);
+                grpcRequest.Role = (int)addPending.Role;
+                break;
+            case RelayMutationDelta.PromotePending promotePending:
+                if (promotePending.EncryptedProfileCredential is not null)
+                {
+                    grpcRequest.EncryptedField = ByteString.CopyFrom(promotePending.EncryptedProfileCredential.Span);
+                }
+                break;
+            case RelayMutationDelta.DeletePending deletePending:
+                grpcRequest.TargetUuidCiphertext = ByteString.CopyFrom(deletePending.TargetCiphertext.Span);
+                break;
+            case RelayMutationDelta.DeleteMember deleteMember:
+                grpcRequest.TargetUuidCiphertext = ByteString.CopyFrom(deleteMember.TargetCiphertext.Span);
+                break;
+            case RelayMutationDelta.ModifyRole modifyRole:
+                grpcRequest.TargetUuidCiphertext = ByteString.CopyFrom(modifyRole.TargetCiphertext.Span);
+                grpcRequest.Role = (int)modifyRole.NewRole;
+                break;
+            case RelayMutationDelta.SetTitle setTitle:
+                grpcRequest.EncryptedField = ByteString.CopyFrom(setTitle.EncryptedTitle.Span);
+                break;
+            case RelayMutationDelta.SetDisappearingTimer setTimer:
+                grpcRequest.EncryptedField = ByteString.CopyFrom(setTimer.EncryptedDisappearingTimer.Span);
+                break;
+            case RelayMutationDelta.SetOwnProfileCredential setProfile:
+                if (setProfile.EncryptedProfileCredential is not null)
+                {
+                    grpcRequest.EncryptedField = ByteString.CopyFrom(setProfile.EncryptedProfileCredential.Span);
+                }
+                break;
+        }
 
         try
         {
@@ -118,7 +139,6 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
                     new DomainError("GROUP_CHANGE_REJECTED", "Relay rejected the group change."));
             }
 
-            // Assemble the server-signed GroupChange envelope fanned out to active members.
             var signedChange = new Serialization.GroupWire.GroupChange
             {
                 Actions = response.ChangeActions,
@@ -160,10 +180,32 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
                 ? null
                 : GroupSendEndorsementsResponseBytes.FromSpan(response.GroupSendEndorsementsResponse.Span);
 
+            var active = response.ActiveMembers
+                .Select(m => new RelayMemberEntry(
+                    UuidCiphertextBytes.FromSpan(m.UuidCiphertext.Span),
+                    (ChannelRole)m.Role,
+                    new EpochNumber(m.JoinedAtEpoch),
+                    DateTimeOffset.FromUnixTimeMilliseconds(m.JoinedAtUnixMs),
+                    m.EncryptedProfileCredential.IsEmpty
+                        ? null
+                        : EncryptedFieldBytes.FromSpan(m.EncryptedProfileCredential.Span)))
+                .ToArray();
+
+            var pending = response.PendingMembers
+                .Select(p => new RelayPendingMemberEntry(
+                    UuidCiphertextBytes.FromSpan(p.UuidCiphertext.Span),
+                    (ChannelRole)p.Role,
+                    UuidCiphertextBytes.FromSpan(p.AddedByUuidCiphertext.Span),
+                    DateTimeOffset.FromUnixTimeMilliseconds(p.InvitedAtUnixMs)))
+                .ToArray();
+
             return DomainResult<GroupStateRelaySnapshot>.Success(new GroupStateRelaySnapshot(
                 new EpochNumber(response.CurrentEpoch),
                 ZkGroupPublicParams.FromSpan(response.ZkPublicParams.Span),
-                EncryptedEntriesBlob.FromSpan(response.EncryptedRosterBlob.Span),
+                EncryptedFieldBytes.FromSpan(response.EncryptedTitle.Span),
+                EncryptedFieldBytes.FromSpan(response.EncryptedDisappearingTimer.Span),
+                active,
+                pending,
                 gse));
         }
         catch (RpcException rpcEx)
@@ -172,29 +214,7 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
         }
     }
 
-    private static void AddRoleSets(
-        CreateGroupRelayRequest request,
-        Google.Protobuf.Collections.RepeatedField<ByteString> admin,
-        Google.Protobuf.Collections.RepeatedField<ByteString> active,
-        Google.Protobuf.Collections.RepeatedField<ByteString> pending)
-    {
-        admin.AddRange(request.AdminUuidCiphertexts.Select(c => ByteString.CopyFrom(c.Span)));
-        active.AddRange(request.ActiveUuidCiphertexts.Select(c => ByteString.CopyFrom(c.Span)));
-        pending.AddRange(request.PendingUuidCiphertexts.Select(c => ByteString.CopyFrom(c.Span)));
-    }
-
-    private static void AddRoleSets(
-        ApplyGroupChangeRelayRequest request,
-        Google.Protobuf.Collections.RepeatedField<ByteString> admin,
-        Google.Protobuf.Collections.RepeatedField<ByteString> active,
-        Google.Protobuf.Collections.RepeatedField<ByteString> pending)
-    {
-        admin.AddRange(request.AdminUuidCiphertexts.Select(c => ByteString.CopyFrom(c.Span)));
-        active.AddRange(request.ActiveUuidCiphertexts.Select(c => ByteString.CopyFrom(c.Span)));
-        pending.AddRange(request.PendingUuidCiphertexts.Select(c => ByteString.CopyFrom(c.Span)));
-    }
-
-    private static GroupMutationAction? MapMutationKind(GroupLedgerMutationKind kind)
+    private static GroupMutationAction MapMutationKind(GroupLedgerMutationKind kind)
     {
         return kind switch
         {
@@ -206,27 +226,19 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
             GroupLedgerMutationKind.ModifyTimer => GroupMutationAction.ModifyTimer,
             GroupLedgerMutationKind.ModifyRole => GroupMutationAction.ModifyRole,
             GroupLedgerMutationKind.ModifyMemberProfile => GroupMutationAction.ModifyMemberProfile,
-            _ => null
+            _ => GroupMutationAction.Unspecified
         };
     }
 
-    private static DomainError MapRpcError(RpcException rpcEx)
+    private static DomainError MapRpcError(RpcException ex)
     {
-        if (rpcEx.StatusCode == StatusCode.Aborted && rpcEx.Status.Detail.Contains("EPOCH_CONFLICT"))
+        return ex.StatusCode switch
         {
-            return new DomainError("EPOCH_CONFLICT", "Relay epoch has moved on; rebase and retry.");
-        }
-
-        if (rpcEx.StatusCode == StatusCode.PermissionDenied)
-        {
-            return new DomainError("INVALID_ZK_PROOF", rpcEx.Status.Detail);
-        }
-
-        if (rpcEx.StatusCode == StatusCode.NotFound)
-        {
-            return new DomainError("GROUP_NOT_FOUND", rpcEx.Status.Detail);
-        }
-
-        return new DomainError("RELAY_ERROR", rpcEx.Status.Detail ?? rpcEx.Message);
+            StatusCode.Aborted => new DomainError("EPOCH_CONFLICT", ex.Status.Detail),
+            StatusCode.PermissionDenied => new DomainError("INVALID_ZK_PROOF", ex.Status.Detail),
+            StatusCode.NotFound => new DomainError("GROUP_NOT_FOUND", ex.Status.Detail),
+            StatusCode.InvalidArgument => new DomainError("INVALID_ARGUMENT", ex.Status.Detail),
+            _ => new DomainError("RELAY_RPC_ERROR", $"{ex.StatusCode}: {ex.Status.Detail}")
+        };
     }
 }

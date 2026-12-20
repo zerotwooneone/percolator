@@ -1,3 +1,5 @@
+using Percolator.Infrastructure.Security;
+
 namespace Percolator.Infrastructure.Transport.Endpoints;
 
 using System;
@@ -9,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
+using Percolator.Application.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
@@ -18,18 +21,15 @@ using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
-using Percolator.Infrastructure.Security;
 
 /// <summary>
-/// Blind relay endpoint for Signal Groups V2. The relay persists only the opaque encrypted
-/// roster blob, the current revision, and the group public params — zero roster contents,
-/// zero routing tables. Roster mutations are authorized through <see cref="IZkGroupVerifier"/>
-/// proof classes and return fresh <c>GroupSendEndorsementsResponse</c> bytes for MRM dispatch.
+/// Blind relay endpoint for Signal Groups V2 structured state.
 /// </summary>
 public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.AnonymousGroupRelayServiceBase
 {
     private readonly IRelayLedgerRepository _ledgerRepository;
     private readonly IZkGroupVerifier _zkGroupVerifier;
+    private readonly IGroupWireCodec _wireCodec;
     private readonly ILocalIdentityKeyStore _identityKeyStore;
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IDateTimeProvider _timeProvider;
@@ -41,6 +41,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
     public AnonymousGroupRelayEndpoint(
         IRelayLedgerRepository ledgerRepository,
         IZkGroupVerifier zkGroupVerifier,
+        IGroupWireCodec wireCodec,
         ILocalIdentityKeyStore identityKeyStore,
         ICryptoEngine cryptoEngine,
         IDateTimeProvider timeProvider,
@@ -49,6 +50,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
     {
         _ledgerRepository = ledgerRepository ?? throw new ArgumentNullException(nameof(ledgerRepository));
         _zkGroupVerifier = zkGroupVerifier ?? throw new ArgumentNullException(nameof(zkGroupVerifier));
+        _wireCodec = wireCodec ?? throw new ArgumentNullException(nameof(wireCodec));
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
@@ -56,10 +58,8 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         _relayIdentityId = relayIdentityId ?? Domain.Identities.PublicIdentityId.New();
     }
 
-    private static ChannelId ParseConversationId(ByteString conversationId)
-    {
-        return ChannelId.FromBytes(conversationId.Span);
-    }
+    private static ChannelId ParseConversationId(ByteString conversationId) =>
+        ChannelId.FromBytes(conversationId.Span);
 
     public override async Task<CreateGroupResponse> CreateGroup(CreateGroupRequest request, ServerCallContext context)
     {
@@ -68,9 +68,9 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Conversation ID must be 16 bytes."));
         }
 
-        if (request.EncryptedGenesisBlob.IsEmpty)
+        if (request.EncryptedTitle.IsEmpty || request.EncryptedDisappearingTimer.IsEmpty)
         {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted genesis blob cannot be empty."));
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted title and disappearing timer cannot be empty."));
         }
 
         if (request.ZkPublicParams.Length < 1 || request.ZkPublicParams.Length > 500)
@@ -78,30 +78,32 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             throw new RpcException(new Status(StatusCode.InvalidArgument, "ZkPublicParams must be between 1 and 500 bytes."));
         }
 
-        var channelId = ParseConversationId(request.ConversationId);
-        var genesisBlob = EncryptedEntriesBlob.FromSpan(request.EncryptedGenesisBlob.Span);
-        var publicParams = ZkGroupPublicParams.FromSpan(request.ZkPublicParams.Span);
-
-        if (request.AdminUuidCiphertexts.Count == 0 || request.AdminUuidCiphertexts.Any(c => c.Length != 65))
+        if (request.InitialPendingMembers.Any(p => p.UuidCiphertext.Length != 65))
         {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, "Genesis admin set must contain 65-byte encrypted UUID ciphertexts."));
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Pending member ciphertexts must be 65 bytes."));
         }
 
-        var adminCiphertexts = request.AdminUuidCiphertexts.Select(c => UuidCiphertextBytes.FromSpan(c.Span)).ToHashSet();
-        var activeCiphertexts = request.ActiveUuidCiphertexts.Select(c => UuidCiphertextBytes.FromSpan(c.Span)).ToHashSet();
-        var pendingCiphertexts = request.PendingUuidCiphertexts.Select(c => UuidCiphertextBytes.FromSpan(c.Span)).ToHashSet();
-
+        var channelId = ParseConversationId(request.ConversationId);
+        var encryptedTitle = EncryptedFieldBytes.FromSpan(request.EncryptedTitle.Span);
+        var encryptedTimer = EncryptedFieldBytes.FromSpan(request.EncryptedDisappearingTimer.Span);
+        var creatorProfile = request.CreatorEncryptedProfile.IsEmpty
+            ? null
+            : EncryptedFieldBytes.FromSpan(request.CreatorEncryptedProfile.Span);
+        var initialPending = request.InitialPendingMembers
+            .Select(p => (UuidCiphertextBytes.FromSpan(p.UuidCiphertext.Span), (ChannelRole)p.Role))
+            .ToArray();
+        var publicParams = ZkGroupPublicParams.FromSpan(request.ZkPublicParams.Span);
         var creatorPresentation = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
         var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
 
         var createResult = RelayGroupLedger.CreateGenesis(
             channelId,
             _relayIdentityId,
-            genesisBlob,
+            encryptedTitle,
+            encryptedTimer,
+            creatorProfile,
+            initialPending,
             publicParams,
-            adminCiphertexts,
-            activeCiphertexts,
-            pendingCiphertexts,
             creatorPresentation,
             serverSecretParams,
             _zkGroupVerifier,
@@ -109,7 +111,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
 
         if (createResult.IsFailure)
         {
-            var statusCode = createResult.Error!.Code is "INVALID_ZK_PROOF" or "CREATOR_NOT_IN_ROLE_SETS"
+            var statusCode = createResult.Error!.Code is "INVALID_ZK_PROOF" or "CREATOR_CANNOT_BE_PENDING"
                 ? StatusCode.PermissionDenied
                 : StatusCode.InvalidArgument;
             throw new RpcException(new Status(statusCode, createResult.Error!.Description));
@@ -119,7 +121,6 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         await _ledgerRepository.SaveAsync(ledger, context.CancellationToken);
 
         var gseBytes = IssueEndorsements(ledger, serverSecretParams);
-
         return new CreateGroupResponse
         {
             Created = true,
@@ -156,14 +157,41 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
 
         var gseBytes = IssueEndorsements(ledger, serverSecretParams);
-
-        return new FetchGroupStateResponse
+        var response = new FetchGroupStateResponse
         {
             CurrentEpoch = ledger.CurrentEpoch.Value,
-            EncryptedRosterBlob = ByteString.CopyFrom(ledger.EncryptedRosterBlob.Span),
             ZkPublicParams = ByteString.CopyFrom(ledger.PublicParams.Span),
+            EncryptedTitle = ByteString.CopyFrom(ledger.EncryptedTitle.Span),
+            EncryptedDisappearingTimer = ByteString.CopyFrom(ledger.EncryptedDisappearingTimer.Span),
             GroupSendEndorsementsResponse = gseBytes
         };
+
+        foreach (var member in ledger.ActiveMembers.Values)
+        {
+            response.ActiveMembers.Add(new ActiveMemberProto
+            {
+                UuidCiphertext = ByteString.CopyFrom(member.UuidCiphertext.Span),
+                Role = (int)member.Role,
+                JoinedAtEpoch = member.JoinedAtEpoch.Value,
+                JoinedAtUnixMs = member.JoinedAtUtc.ToUnixTimeMilliseconds(),
+                EncryptedProfileCredential = member.EncryptedProfileCredential is not null
+                    ? ByteString.CopyFrom(member.EncryptedProfileCredential.Span)
+                    : ByteString.Empty
+            });
+        }
+
+        foreach (var pending in ledger.PendingMembers.Values)
+        {
+            response.PendingMembers.Add(new PendingMemberProto
+            {
+                UuidCiphertext = ByteString.CopyFrom(pending.UuidCiphertext.Span),
+                Role = (int)pending.Role,
+                AddedByUuidCiphertext = ByteString.CopyFrom(pending.AddedByCiphertext.Span),
+                InvitedAtUnixMs = pending.InvitedAtUtc.ToUnixTimeMilliseconds()
+            });
+        }
+
+        return response;
     }
 
     public override async Task<CommitRosterMutationResponse> CommitRosterMutation(CommitRosterMutationRequest request, ServerCallContext context)
@@ -173,17 +201,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Conversation ID must be 16 bytes."));
         }
 
-        var mutationKind = MapMutationAction(request.MutationAction);
-        if (mutationKind == null)
-        {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, "Unknown or unspecified mutation action."));
-        }
-
-        if (request.NewRosterBlob.IsEmpty)
-        {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, "New roster blob cannot be empty."));
-        }
-
+        var delta = TranslateDelta(request);
         var channelId = ParseConversationId(request.ConversationId);
         var mutationLock = MutationLocks.GetOrAdd(channelId, _ => new SemaphoreSlim(1, 1));
         await mutationLock.WaitAsync(context.CancellationToken);
@@ -195,63 +213,41 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
                 throw new RpcException(new Status(StatusCode.NotFound, "Group not found."));
             }
 
-            var newBlob = EncryptedEntriesBlob.FromSpan(request.NewRosterBlob.Span);
             var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
             var baseEpoch = new EpochNumber(request.BaseEpoch);
-
             var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
-
-            HashSet<UuidCiphertextBytes>? newAdmin = null;
-            HashSet<UuidCiphertextBytes>? newActive = null;
-            HashSet<UuidCiphertextBytes>? newPending = null;
-            if (request.AdminUuidCiphertexts.Count > 0 || request.ActiveUuidCiphertexts.Count > 0 || request.PendingUuidCiphertexts.Count > 0)
-            {
-                if (request.AdminUuidCiphertexts.Any(c => c.Length != 65) ||
-                    request.ActiveUuidCiphertexts.Any(c => c.Length != 65) ||
-                    request.PendingUuidCiphertexts.Any(c => c.Length != 65))
-                {
-                    throw new RpcException(new Status(StatusCode.InvalidArgument, "Role-set ciphertexts must be exactly 65 bytes."));
-                }
-
-                newAdmin = request.AdminUuidCiphertexts.Select(c => UuidCiphertextBytes.FromSpan(c.Span)).ToHashSet();
-                newActive = request.ActiveUuidCiphertexts.Select(c => UuidCiphertextBytes.FromSpan(c.Span)).ToHashSet();
-                newPending = request.PendingUuidCiphertexts.Select(c => UuidCiphertextBytes.FromSpan(c.Span)).ToHashSet();
-            }
 
             var result = ledger.CommitMutation(
                 baseEpoch,
-                mutationKind.Value,
-                newBlob,
+                delta,
                 proof,
                 serverSecretParams,
                 _zkGroupVerifier,
-                _timeProvider,
-                newAdmin,
-                newActive,
-                newPending);
+                _timeProvider);
             if (result.IsFailure)
             {
                 if (result.Error!.Code == "EPOCH_CONFLICT")
                 {
                     throw new RpcException(new Status(StatusCode.Aborted, "EPOCH_CONFLICT"));
                 }
-                if (result.Error.Code == "INVALID_ZK_PROOF")
+                if (result.Error.Code is "INVALID_ZK_PROOF" or "UNAUTHORIZED_MUTATION")
                 {
-                    throw new RpcException(new Status(StatusCode.PermissionDenied, "INVALID_ZK_PROOF"));
+                    throw new RpcException(new Status(StatusCode.PermissionDenied, result.Error.Code));
                 }
                 throw new RpcException(new Status(StatusCode.InvalidArgument, result.Error.Description));
             }
 
             await _ledgerRepository.SaveAsync(ledger, context.CancellationToken);
 
-            var changeActions = request.ChangeActions.ToByteArray();
-            var serverSignature = await SignGroupChangeAsync(channelId, ledger.CurrentEpoch, changeActions, context.CancellationToken);
+            var applied = result.Value!;
+            var changeActions = _wireCodec.SerializeChangeActions(applied).Span.ToArray();
+            var serverSignature = await SignGroupChangeAsync(channelId, applied.NewEpoch, changeActions, context.CancellationToken);
             var gseBytes = IssueEndorsements(ledger, serverSecretParams);
 
             return new CommitRosterMutationResponse
             {
                 Committed = true,
-                NewRevision = ledger.CurrentEpoch.Value,
+                NewRevision = applied.NewEpoch.Value,
                 ChangeActions = ByteString.CopyFrom(changeActions),
                 ServerSignature = ByteString.CopyFrom(serverSignature),
                 GroupSendEndorsementsResponse = gseBytes
@@ -260,6 +256,95 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         finally
         {
             mutationLock.Release();
+        }
+    }
+
+    private static RelayMutationDelta TranslateDelta(CommitRosterMutationRequest request)
+    {
+        switch (request.MutationAction)
+        {
+            case GroupMutationAction.AddPendingMember:
+                RequireTarget(request);
+                RejectField(request);
+                return new RelayMutationDelta.AddPending(
+                    UuidCiphertextBytes.FromSpan(request.TargetUuidCiphertext.Span),
+                    (ChannelRole)request.Role);
+
+            case GroupMutationAction.PromotePendingMember:
+                RejectTarget(request);
+                return new RelayMutationDelta.PromotePending(
+                    request.EncryptedField.IsEmpty ? null : EncryptedFieldBytes.FromSpan(request.EncryptedField.Span));
+
+            case GroupMutationAction.DeletePendingMember:
+                RequireTarget(request);
+                RejectField(request);
+                return new RelayMutationDelta.DeletePending(
+                    UuidCiphertextBytes.FromSpan(request.TargetUuidCiphertext.Span));
+
+            case GroupMutationAction.DeleteMember:
+                RequireTarget(request);
+                RejectField(request);
+                return new RelayMutationDelta.DeleteMember(
+                    UuidCiphertextBytes.FromSpan(request.TargetUuidCiphertext.Span));
+
+            case GroupMutationAction.ModifyRole:
+                RequireTarget(request);
+                RejectField(request);
+                return new RelayMutationDelta.ModifyRole(
+                    UuidCiphertextBytes.FromSpan(request.TargetUuidCiphertext.Span),
+                    (ChannelRole)request.Role);
+
+            case GroupMutationAction.ModifyTitle:
+                RejectTarget(request);
+                RequireField(request);
+                return new RelayMutationDelta.SetTitle(
+                    EncryptedFieldBytes.FromSpan(request.EncryptedField.Span));
+
+            case GroupMutationAction.ModifyTimer:
+                RejectTarget(request);
+                RequireField(request);
+                return new RelayMutationDelta.SetDisappearingTimer(
+                    EncryptedFieldBytes.FromSpan(request.EncryptedField.Span));
+
+            case GroupMutationAction.ModifyMemberProfile:
+                RejectTarget(request);
+                return new RelayMutationDelta.SetOwnProfileCredential(
+                    request.EncryptedField.IsEmpty ? null : EncryptedFieldBytes.FromSpan(request.EncryptedField.Span));
+
+            default:
+                throw new RpcException(new Status(StatusCode.InvalidArgument, "Unknown or unspecified mutation action."));
+        }
+    }
+
+    private static void RequireTarget(CommitRosterMutationRequest request)
+    {
+        if (request.TargetUuidCiphertext.Length != 65)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Target UUID ciphertext must be 65 bytes."));
+        }
+    }
+
+    private static void RejectTarget(CommitRosterMutationRequest request)
+    {
+        if (!request.TargetUuidCiphertext.IsEmpty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Target UUID ciphertext is not valid for this mutation action."));
+        }
+    }
+
+    private static void RequireField(CommitRosterMutationRequest request)
+    {
+        if (request.EncryptedField.IsEmpty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted field payload cannot be empty."));
+        }
+    }
+
+    private static void RejectField(CommitRosterMutationRequest request)
+    {
+        if (!request.EncryptedField.IsEmpty)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted field payload is not valid for this mutation action."));
         }
     }
 
@@ -279,22 +364,6 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
 
         return ByteString.CopyFrom(issued.Value!.Span);
-    }
-
-    private static GroupLedgerMutationKind? MapMutationAction(GroupMutationAction action)
-    {
-        return action switch
-        {
-            GroupMutationAction.AddPendingMember => GroupLedgerMutationKind.AddPending,
-            GroupMutationAction.PromotePendingMember => GroupLedgerMutationKind.PromotePending,
-            GroupMutationAction.DeletePendingMember => GroupLedgerMutationKind.DeletePending,
-            GroupMutationAction.DeleteMember => GroupLedgerMutationKind.DeleteMember,
-            GroupMutationAction.ModifyTitle => GroupLedgerMutationKind.ModifyTitle,
-            GroupMutationAction.ModifyTimer => GroupLedgerMutationKind.ModifyTimer,
-            GroupMutationAction.ModifyRole => GroupLedgerMutationKind.ModifyRole,
-            GroupMutationAction.ModifyMemberProfile => GroupLedgerMutationKind.ModifyMemberProfile,
-            _ => null
-        };
     }
 
     private async Task<byte[]> SignGroupChangeAsync(

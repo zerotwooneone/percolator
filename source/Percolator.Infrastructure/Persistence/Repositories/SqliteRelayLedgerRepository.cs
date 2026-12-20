@@ -45,48 +45,52 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
                 return null;
             }
 
-            var rosterBlob = EncryptedEntriesBlob.FromSpan(entity.EncryptedRosterBlob);
-            var publicParams = ZkGroupPublicParams.FromSpan(entity.ZkPublicParams);
-            var roleSets = await LoadRoleSetsAsync(dbContext, channelIdGuid, cancellationToken);
+            var (active, pending) = await LoadMembersAsync(dbContext, channelIdGuid, cancellationToken);
 
             return RelayGroupLedger.Rehydrate(
                 channelId,
                 new Domain.Identities.PublicIdentityId(entity.RelayIdentityId),
                 new EpochNumber(entity.CurrentEpoch),
-                rosterBlob,
-                publicParams,
-                roleSets.Admin,
-                roleSets.Active,
-                roleSets.Pending,
+                EncryptedFieldBytes.FromSpan(entity.EncryptedTitle),
+                EncryptedFieldBytes.FromSpan(entity.EncryptedDisappearingTimer),
+                ZkGroupPublicParams.FromSpan(entity.ZkPublicParams),
+                active,
+                pending,
                 entity.UpdatedAtUtc);
         });
     }
 
-    private static async Task<(HashSet<UuidCiphertextBytes> Admin, HashSet<UuidCiphertextBytes> Active, HashSet<UuidCiphertextBytes> Pending)> LoadRoleSetsAsync(
+    private static async Task<(IReadOnlyList<RelayMemberEntry> Active, IReadOnlyList<RelayPendingMemberEntry> Pending)> LoadMembersAsync(
         PercolatorDbContext dbContext,
         Guid channelIdGuid,
         CancellationToken cancellationToken)
     {
-        var rows = await dbContext.RelayLedgerRoleCiphertexts
+        var activeRows = await dbContext.RelayLedgerActiveMembers
             .AsNoTracking()
             .Where(r => r.ChannelId == channelIdGuid)
             .ToListAsync(cancellationToken);
 
-        var admin = new HashSet<UuidCiphertextBytes>();
-        var active = new HashSet<UuidCiphertextBytes>();
-        var pending = new HashSet<UuidCiphertextBytes>();
-        foreach (var row in rows)
-        {
-            var ciphertext = UuidCiphertextBytes.FromSpan(row.UuidCiphertext);
-            switch (row.RoleKind)
-            {
-                case 1: admin.Add(ciphertext); break;
-                case 2: active.Add(ciphertext); break;
-                default: pending.Add(ciphertext); break;
-            }
-        }
+        var pendingRows = await dbContext.RelayLedgerPendingMembers
+            .AsNoTracking()
+            .Where(r => r.ChannelId == channelIdGuid)
+            .ToListAsync(cancellationToken);
 
-        return (admin, active, pending);
+        var active = activeRows.Select(r => new RelayMemberEntry(
+            UuidCiphertextBytes.FromSpan(r.UuidCiphertext),
+            (ChannelRole)r.Role,
+            new EpochNumber(r.JoinedAtEpoch),
+            r.JoinedAtUtc,
+            r.EncryptedProfileCredential is { Length: > 0 }
+                ? EncryptedFieldBytes.FromSpan(r.EncryptedProfileCredential)
+                : null)).ToArray();
+
+        var pending = pendingRows.Select(r => new RelayPendingMemberEntry(
+            UuidCiphertextBytes.FromSpan(r.UuidCiphertext),
+            (ChannelRole)r.Role,
+            UuidCiphertextBytes.FromSpan(r.AddedByCiphertext),
+            r.InvitedAtUtc)).ToArray();
+
+        return (active, pending);
     }
 
     public Task<IReadOnlyList<RelayGroupLedger>> GetAllForRelayAsync(Domain.Identities.PublicIdentityId relayIdentityId, CancellationToken cancellationToken = default)
@@ -103,19 +107,17 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
             var result = new List<RelayGroupLedger>(entities.Count);
             foreach (var entity in entities)
             {
-                var rosterBlob = EncryptedEntriesBlob.FromSpan(entity.EncryptedRosterBlob);
-                var publicParams = ZkGroupPublicParams.FromSpan(entity.ZkPublicParams);
-                var roleSets = await LoadRoleSetsAsync(dbContext, entity.ChannelId, cancellationToken);
+                var (active, pending) = await LoadMembersAsync(dbContext, entity.ChannelId, cancellationToken);
 
                 result.Add(RelayGroupLedger.Rehydrate(
                     new ChannelId(entity.ChannelId),
                     relayIdentityId,
                     new EpochNumber(entity.CurrentEpoch),
-                    rosterBlob,
-                    publicParams,
-                    roleSets.Admin,
-                    roleSets.Active,
-                    roleSets.Pending,
+                    EncryptedFieldBytes.FromSpan(entity.EncryptedTitle),
+                    EncryptedFieldBytes.FromSpan(entity.EncryptedDisappearingTimer),
+                    ZkGroupPublicParams.FromSpan(entity.ZkPublicParams),
+                    active,
+                    pending,
                     entity.UpdatedAtUtc));
             }
 
@@ -129,7 +131,8 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
 
         var channelIdGuid = ledger.ChannelId.Value;
         var relayGuid = ledger.RelayIdentityId.Value;
-        var rosterBytes = ledger.EncryptedRosterBlob.Span.ToArray();
+        var titleBytes = ledger.EncryptedTitle.Span.ToArray();
+        var timerBytes = ledger.EncryptedDisappearingTimer.Span.ToArray();
         var paramsBytes = ledger.PublicParams.Span.ToArray();
         var now = DateTimeOffset.UtcNow;
 
@@ -140,59 +143,62 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
 
             if (existing == null)
             {
-                var entity = new RelayLedgerEpochEntity
+                dbContext.RelayLedgerEpochs.Add(new RelayLedgerEpochEntity
                 {
                     ChannelId = channelIdGuid,
                     RelayIdentityId = relayGuid,
                     CurrentEpoch = ledger.CurrentEpoch.Value,
-                    EncryptedRosterBlob = rosterBytes,
+                    EncryptedTitle = titleBytes,
+                    EncryptedDisappearingTimer = timerBytes,
                     ZkPublicParams = paramsBytes,
                     UpdatedAtUtc = now
-                };
-                await dbContext.RelayLedgerEpochs.AddAsync(entity, cancellationToken);
+                });
             }
             else
             {
-                existing.RelayIdentityId = relayGuid;
                 existing.CurrentEpoch = ledger.CurrentEpoch.Value;
-                existing.EncryptedRosterBlob = rosterBytes;
-                existing.ZkPublicParams = paramsBytes;
+                existing.EncryptedTitle = titleBytes;
+                existing.EncryptedDisappearingTimer = timerBytes;
                 existing.UpdatedAtUtc = now;
             }
 
-            await PersistRoleSetsAsync(dbContext, channelIdGuid, ledger, cancellationToken);
+            var existingActive = await dbContext.RelayLedgerActiveMembers
+                .Where(r => r.ChannelId == channelIdGuid)
+                .ToListAsync(cancellationToken);
+            dbContext.RelayLedgerActiveMembers.RemoveRange(existingActive);
+
+            var existingPending = await dbContext.RelayLedgerPendingMembers
+                .Where(r => r.ChannelId == channelIdGuid)
+                .ToListAsync(cancellationToken);
+            dbContext.RelayLedgerPendingMembers.RemoveRange(existingPending);
+
+            foreach (var member in ledger.ActiveMembers.Values)
+            {
+                dbContext.RelayLedgerActiveMembers.Add(new RelayLedgerActiveMemberEntity
+                {
+                    ChannelId = channelIdGuid,
+                    UuidCiphertext = member.UuidCiphertext.Span.ToArray(),
+                    Role = (int)member.Role,
+                    JoinedAtEpoch = member.JoinedAtEpoch.Value,
+                    JoinedAtUtc = member.JoinedAtUtc,
+                    EncryptedProfileCredential = member.EncryptedProfileCredential?.Span.ToArray()
+                });
+            }
+
+            foreach (var pending in ledger.PendingMembers.Values)
+            {
+                dbContext.RelayLedgerPendingMembers.Add(new RelayLedgerPendingMemberEntity
+                {
+                    ChannelId = channelIdGuid,
+                    UuidCiphertext = pending.UuidCiphertext.Span.ToArray(),
+                    Role = (int)pending.Role,
+                    AddedByCiphertext = pending.AddedByCiphertext.Span.ToArray(),
+                    InvitedAtUtc = pending.InvitedAtUtc
+                });
+            }
+
             await dbContext.SaveChangesAsync(cancellationToken);
             return true;
         });
-    }
-
-    private static async Task PersistRoleSetsAsync(
-        PercolatorDbContext dbContext,
-        Guid channelIdGuid,
-        RelayGroupLedger ledger,
-        CancellationToken cancellationToken)
-    {
-        var existingRows = await dbContext.RelayLedgerRoleCiphertexts
-            .Where(r => r.ChannelId == channelIdGuid)
-            .ToListAsync(cancellationToken);
-
-        dbContext.RelayLedgerRoleCiphertexts.RemoveRange(existingRows);
-
-        void AddRows(IReadOnlySet<UuidCiphertextBytes> ciphertexts, int roleKind)
-        {
-            foreach (var ciphertext in ciphertexts)
-            {
-                dbContext.RelayLedgerRoleCiphertexts.Add(new RelayLedgerRoleCiphertextEntity
-                {
-                    ChannelId = channelIdGuid,
-                    RoleKind = roleKind,
-                    UuidCiphertext = ciphertext.Span.ToArray()
-                });
-            }
-        }
-
-        AddRows(ledger.AdminUuidCiphertexts, 1);
-        AddRows(ledger.ActiveUuidCiphertexts, 2);
-        AddRows(ledger.PendingUuidCiphertexts, 3);
     }
 }

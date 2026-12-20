@@ -44,7 +44,8 @@ public class PercolatorDbContext : DbContext
     public DbSet<LocalRelayAssociationEntity> LocalRelayAssociations => Set<LocalRelayAssociationEntity>();
     public DbSet<RelayProfileSlotEntity> RelayProfileSlots => Set<RelayProfileSlotEntity>();
     public DbSet<RelayLedgerEpochEntity> RelayLedgerEpochs => Set<RelayLedgerEpochEntity>();
-    public DbSet<RelayLedgerRoleCiphertextEntity> RelayLedgerRoleCiphertexts => Set<RelayLedgerRoleCiphertextEntity>();
+    public DbSet<RelayLedgerActiveMemberEntity> RelayLedgerActiveMembers => Set<RelayLedgerActiveMemberEntity>();
+    public DbSet<RelayLedgerPendingMemberEntity> RelayLedgerPendingMembers => Set<RelayLedgerPendingMemberEntity>();
     public DbSet<RelayServerSecretParamsEntity> RelayServerSecretParams => Set<RelayServerSecretParamsEntity>();
     public DbSet<RelayAciIdentityKeyPinEntity> RelayAciIdentityKeyPins => Set<RelayAciIdentityKeyPinEntity>();
     public DbSet<VaultSenderKeyDistributionEntity> VaultSenderKeyDistributions => Set<VaultSenderKeyDistributionEntity>();
@@ -383,17 +384,30 @@ public class PercolatorDbContext : DbContext
         {
             entity.ToTable("relay_ledger_epochs");
             entity.HasKey(e => e.ChannelId);
-            entity.Property(e => e.EncryptedRosterBlob).HasColumnType("BLOB");
+            entity.Property(e => e.EncryptedTitle).HasColumnType("BLOB");
+            entity.Property(e => e.EncryptedDisappearingTimer).HasColumnType("BLOB");
             entity.Property(e => e.ZkPublicParams).HasColumnType("BLOB");
             entity.HasIndex(e => e.RelayIdentityId)
                 .HasDatabaseName("ix_relay_ledger_relay");
         });
-        // 21a. Relay Ledger Role Ciphertexts (encrypted-UUID role sets)
-        modelBuilder.Entity<RelayLedgerRoleCiphertextEntity>(entity =>
+        // 21a. Relay Ledger Active & Pending Members
+        modelBuilder.Entity<RelayLedgerActiveMemberEntity>(entity =>
         {
-            entity.ToTable("relay_ledger_role_ciphertexts");
-            entity.HasKey(e => new { e.ChannelId, e.RoleKind, e.UuidCiphertext });
+            entity.ToTable("relay_ledger_active_members");
+            entity.HasKey(e => new { e.ChannelId, e.UuidCiphertext });
             entity.Property(e => e.UuidCiphertext).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
+            entity.Property(e => e.EncryptedProfileCredential).HasColumnType("BLOB");
+            entity.HasOne<RelayLedgerEpochEntity>()
+                .WithMany()
+                .HasForeignKey(e => e.ChannelId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<RelayLedgerPendingMemberEntity>(entity =>
+        {
+            entity.ToTable("relay_ledger_pending_members");
+            entity.HasKey(e => new { e.ChannelId, e.UuidCiphertext });
+            entity.Property(e => e.UuidCiphertext).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
+            entity.Property(e => e.AddedByCiphertext).HasColumnType("BLOB");
             entity.HasOne<RelayLedgerEpochEntity>()
                 .WithMany()
                 .HasForeignKey(e => e.ChannelId)

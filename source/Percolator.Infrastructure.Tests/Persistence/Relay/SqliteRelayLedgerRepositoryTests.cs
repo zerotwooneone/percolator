@@ -1,106 +1,82 @@
-namespace Percolator.Infrastructure.Tests.Persistence.Relay;
-
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading.Tasks;
 using FluentAssertions;
-using NUnit.Framework;
+using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
+using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Repositories;
-using Percolator.Infrastructure.Tests.Persistence.TestSupport;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
+
+namespace Percolator.Infrastructure.Tests.Persistence.Relay;
 
 [TestFixture]
 public class SqliteRelayLedgerRepositoryTests
 {
-    private SqliteTestDb _testDb = null!;
-    private SqliteRelayLedgerRepository _repository = null!;
-
-    [SetUp]
-    public void SetUp()
+    private sealed class StubVerifier : Domain.Delivery.Ports.IZkGroupVerifier
     {
-        _testDb = new SqliteTestDb();
-        _repository = new SqliteRelayLedgerRepository(_testDb.ContextFactory);
+        public DomainResult<UuidCiphertextBytes> VerifyPresentation(
+            ZkPresentationBytes presentation, ServerSecretParamsBytes serverSecretParams, ZkGroupPublicParams groupPublicParams, DateTimeOffset utcNow) =>
+            DomainResult<UuidCiphertextBytes>.Success(UuidCiphertextBytes.FromSpan(presentation.Span[..65]));
+        public ulong GetDefaultGroupSendEndorsementExpiration(DateTimeOffset utcNow) => 1000;
+        public DomainResult<GroupSendEndorsementsResponseBytes> IssueGroupSendEndorsements(
+            ServerSecretParamsBytes serverSecretParams, IReadOnlyList<UuidCiphertextBytes> memberUuidCiphertexts, ulong expirationEpochSeconds) =>
+            DomainResult<GroupSendEndorsementsResponseBytes>.Success(GroupSendEndorsementsResponseBytes.FromSpan(new byte[32]));
+        public bool VerifyGroupSendFullToken(
+            GroupSendFullTokenBytes fullToken, IReadOnlyList<PublicIdentityId> recipientAcis, DateTimeOffset utcNow, ServerSecretParamsBytes serverSecretParams) => true;
     }
 
-    [TearDown]
-    public void TearDown()
+    private sealed class StubTimeProvider : IDateTimeProvider
     {
-        _testDb.Dispose();
+        public DateTimeOffset UtcNow { get; set; } = new(2026, 4, 1, 12, 0, 0, TimeSpan.Zero);
+    }
+
+    private sealed class TestDbFactory(DbContextOptions<PercolatorDbContext> options) : IDbContextFactory<PercolatorDbContext>
+    {
+        public PercolatorDbContext CreateDbContext() => new(options);
     }
 
     [Test]
-    public async Task SaveAndLoadLedger_PreservesEpochRosterAndPublicParams()
+    public async Task SaveAndLoad_StructuredMembersAndPendingProvenance_RoundTrips()
     {
-        // Arrange — the blind relay persists zero routing tokens; only the opaque
-        // roster blob, epoch, and public params round-trip (session-flow §8.3).
-        var channelId = ChannelId.New();
-        var relayId = Domain.Identities.PublicIdentityId.New();
-        var epoch = new EpochNumber(1);
-        var rosterBytes = new byte[64];
-        rosterBytes[0] = 0x42;
-        var rosterBlob = EncryptedEntriesBlob.FromSpan(rosterBytes);
-        var paramBytes = new byte[32];
-        paramBytes[0] = 0x07;
-        var publicParams = ZkGroupPublicParams.FromSpan(paramBytes);
-        var roleSets = new HashSet<UuidCiphertextBytes>
-        {
-            UuidCiphertextBytes.FromSpan(Enumerable.Repeat((byte)0x42, 65).ToArray())
-        };
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<PercolatorDbContext>()
+            .UseSqlite(connection)
+            .Options;
+        await using var keepAlive = new PercolatorDbContext(options);
+        await keepAlive.Database.EnsureCreatedAsync();
 
-        var ledger = RelayGroupLedger.Rehydrate(
+        var repo = new SqliteRelayLedgerRepository(new TestDbFactory(options));
+        var channelId = ChannelId.New();
+        var relayId = PublicIdentityId.New();
+        var adminProof = ZkPresentationBytes.FromSpan(Enumerable.Repeat((byte)1, 65).ToArray());
+        var pendingCipher = UuidCiphertextBytes.FromSpan(Enumerable.Repeat((byte)2, 65).ToArray());
+        var title = EncryptedFieldBytes.FromSpan(new byte[] { 10, 20 });
+        var timer = EncryptedFieldBytes.FromSpan(new byte[] { 30, 40 });
+        var cred = EncryptedFieldBytes.FromSpan(new byte[] { 50, 60 });
+
+        var ledger = RelayGroupLedger.CreateGenesis(
             channelId,
             relayId,
-            epoch,
-            rosterBlob,
-            publicParams,
-            new HashSet<UuidCiphertextBytes>(roleSets),
-            new HashSet<UuidCiphertextBytes>(roleSets),
-            new HashSet<UuidCiphertextBytes>(),
-            DateTimeOffset.UtcNow);
+            title,
+            timer,
+            cred,
+            new[] { (pendingCipher, ChannelRole.Member) },
+            ZkGroupPublicParams.FromSpan(new byte[64]),
+            adminProof,
+            ServerSecretParamsBytes.FromSpan(new byte[64]),
+            new StubVerifier(),
+            new StubTimeProvider()).Value!;
 
-        // Act - Save genesis ledger
-        await _repository.SaveAsync(ledger);
-
-        // Assert - Reload through factory-created contexts
-        var newRepo = new SqliteRelayLedgerRepository(_testDb.ContextFactory);
-        var loaded = await newRepo.GetByChannelIdAsync(channelId);
+        await repo.SaveAsync(ledger);
+        var loaded = await repo.GetByChannelIdAsync(channelId);
 
         loaded.Should().NotBeNull();
-        loaded!.ChannelId.Should().Be(channelId);
-        loaded.RelayIdentityId.Should().Be(relayId);
-        loaded.CurrentEpoch.Value.Should().Be(1);
-        loaded.EncryptedRosterBlob.Span.ToArray().Should().Equal(rosterBytes);
-        loaded.PublicParams.Span.ToArray().Should().Equal(paramBytes);
-
-        // Act - Mutate epoch and roster, re-save
-        var newRosterBytes = new byte[80];
-        newRosterBytes[0] = 0x99;
-        var updatedLedger = RelayGroupLedger.Rehydrate(
-            channelId,
-            relayId,
-            new EpochNumber(2),
-            EncryptedEntriesBlob.FromSpan(newRosterBytes),
-            publicParams,
-            new HashSet<UuidCiphertextBytes>(roleSets),
-            new HashSet<UuidCiphertextBytes>(roleSets),
-            new HashSet<UuidCiphertextBytes>(),
-            DateTimeOffset.UtcNow);
-
-        await newRepo.SaveAsync(updatedLedger);
-
-        // Assert - Reload and verify the update round-trips
-        var thirdRepo = new SqliteRelayLedgerRepository(_testDb.ContextFactory);
-        var reloaded = await thirdRepo.GetByChannelIdAsync(channelId);
-
-        reloaded.Should().NotBeNull();
-        reloaded!.CurrentEpoch.Value.Should().Be(2);
-        reloaded.EncryptedRosterBlob.Span.ToArray().Should().Equal(newRosterBytes);
-        reloaded.AdminUuidCiphertexts.Should().Equal(roleSets);
-        reloaded.ActiveUuidCiphertexts.Should().Equal(roleSets);
-        reloaded.PendingUuidCiphertexts.Should().BeEmpty();
+        loaded!.EncryptedTitle.Should().Be(title);
+        loaded.EncryptedDisappearingTimer.Should().Be(timer);
+        loaded.ActiveMembers.Should().HaveCount(1);
+        loaded.PendingMembers.Should().ContainKey(pendingCipher);
     }
 }

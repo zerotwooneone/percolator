@@ -6,43 +6,19 @@ option csharp_namespace = "Percolator.Infrastructure.Serialization.GroupWire";
 
 // ---------------------------------------------------------------------------
 // Group V2 client-side wire contracts (session-flow §7.5).
-// These documents are NEVER visible to the blind relay in plaintext:
-//  - GroupRosterDocument lives exclusively inside the AES-GCM encrypted roster blob.
-//  - GroupChangeActions is opaque relay bookkeeping echoed inside the signed GroupChange.
-//  - GroupChange is the relay-signed mutation receipt fanned out to active members.
 // ---------------------------------------------------------------------------
-
-enum RosterMembershipStatus {
-  ROSTER_MEMBERSHIP_STATUS_UNKNOWN = 0;
-  ROSTER_MEMBERSHIP_STATUS_ACTIVE = 1;
-  ROSTER_MEMBERSHIP_STATUS_INVITED = 2;
-  ROSTER_MEMBERSHIP_STATUS_DECLINED = 3;
-  ROSTER_MEMBERSHIP_STATUS_EXPIRED = 4;
-}
-
-message GroupRosterEntry {
-  bytes member_id = 1;
-  int32 role = 2;
-  RosterMembershipStatus membership_status = 3;
-  bytes invited_by = 4; // empty unless INVITED
-  bytes profile_key = 5; // 32 bytes when ACTIVE and available; empty otherwise
-  bytes identity_public_key = 6; // 32 bytes when ACTIVE and available; empty otherwise
-  uint32 profile_revision = 7; // monotonic revision floor (>= 1) when profile_key is present
-  bytes credential_signature = 8; // 64-byte XEd25519 self-signature binding channel+member+profile_key+revision
-}
-
-message GroupRosterDocument {
-  string title = 1;
-  repeated GroupRosterEntry entries = 2;
-  optional uint32 disappearing_message_timer_seconds = 3;
-}
 
 message GroupChangeActions {
   int32 mutation_kind = 1;
   uint32 base_revision = 2;
+  uint32 new_revision = 3;
+  bytes actor_uuid_ciphertext = 4;  // 65 bytes
+  bytes target_uuid_ciphertext = 5; // 65 bytes when TargetCiphertext != null, else empty
+  int32 new_role = 6;               // (int)NewRole when has_new_role is true, else 0
+  bool has_new_role = 7;
 }
 
 message GroupChange {
   bytes actions = 1;          // serialized GroupChangeActions
-  bytes server_signature = 2; // relay signature binding actions + channel + revision
+  bytes server_signature = 2; // 64-byte Relay Ed25519 signature over (channelId16 || u32_le new_revision || actions)
 }
