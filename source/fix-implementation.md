@@ -1,0 +1,388 @@
+# Missing Features Critical Review & Remediation Plan (`fix-implementation.md`)
+
+Spec: [implementation-plan-spec](spec/implementation-plan.spec.md) — read this spec before modifying this document.
+
+Status: `✅ done` · `🚧 in progress` · `⬜ not started`
+
+**Scope & Execution Rules:**
+- **Phase 1 (`AUDIT-01` .. `AUDIT-09`) — Read-Only Critical Investigation:** Inspect each commit from the `missing-features` implementation (`fd112044` through `1fa560f7` — 10 commits across 9 review tickets, combining both `FEAT-INFRA-02` commits into `AUDIT-07`). **Do NOT modify production or test C# code during Phase 1.** Each `AUDIT-*` ticket records concrete candidate findings in Section 2 (`## Candidate Findings Ledger`) and synthesizes/updates concrete executable remediation tickets in Section 3 (`## Remediation Tickets`).
+- **Forward Propagation Rule:** Any candidate finding or architectural impact discovered during an `AUDIT-*` ticket **MUST** be written immediately into Section 2 and reflected in the affected `FIX-*` tickets in Section 3 before marking that `AUDIT-*` ticket `✅`.
+- **Phase 2 (`FIX-*`) — Ordered Remediation & Verification Gate:** Execute only after all `AUDIT-01` .. `AUDIT-09` tickets are `✅` and reviewed. Any `FIX-*` ticket touching `Percolator.Simulator` **MUST** run `dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj --framework net10.0-windows10.0.19041.0 -- --replay Scenarios` before completion.
+
+```mermaid
+flowchart LR
+    subgraph P1["Phase 1: Commit-by-Commit Read-Only Critical Audit (Zero Code Edits)"]
+        A1["AUDIT-01<br/>fd112044 (FEAT-DOM-01)"]
+        A2["AUDIT-02<br/>d73f7dd9 (FEAT-APP-01)"]
+        A3["AUDIT-03<br/>5523f198 (FEAT-CHAT-01A)"]
+        A4["AUDIT-04<br/>01532e70 (FEAT-CHAT-01B)"]
+        A5["AUDIT-05<br/>f5d7872f (FEAT-CHAT-02)"]
+        A6["AUDIT-06<br/>6a589fdb (FEAT-INFRA-01)"]
+        A7["AUDIT-07<br/>bdeae42c + bdb459b5 (FEAT-INFRA-02)"]
+        A8["AUDIT-08<br/>8fd281e3 (FEAT-GATE-01)"]
+        A9["AUDIT-09<br/>1fa560f7 (Plan Retirement & QMS Drift)"]
+        A1 --> A2 --> A3 --> A4 --> A5 --> A6 --> A7 --> A8 --> A9
+    end
+    subgraph P2["Phase 2: Remediation & Gate"]
+        F0["FIX-01..FIX-NN<br/>Synthesized Remediation Slices"]
+        FG["FIX-GATE-01<br/>Full-Solution, Simulator & QMS Gate"]
+        F0 --> FG
+    end
+    P1 --> P2
+```
+
+---
+
+## Standard Critical Review Rubric (Applied by Every `AUDIT-*` Prompt)
+
+Every `AUDIT-*` ticket evaluates both the commit diff (`git show <sha>`) **and** the full surrounding files on disk (to catch hidden coupling, duplicate paths, or broken invariants outside diff hunks) across four strict lenses:
+
+1. **Strict DDD & Hexagonal / Onion Architecture (`implementation-plan.spec.md` §4):**
+   - Dependency direction (`Domain` $\leftarrow$ `PluginSdk` / `Application` $\leftarrow$ `Apps.*` $\leftarrow$ `Infrastructure` $\leftarrow$ `Desktop` / `Simulator`); zero outward references or feature-plugin types leaked into inner layers or shared infrastructure adapters where an inner port belongs.
+   - Aggregate encapsulation (`INV-AGGREGATE-ENCAPSULATION`, `INV-INTERNAL-REHYDRATION`): no public `Rehydrate` or anemic state mutation; domain invariants enforced inside aggregate roots; child collections exposed read-only.
+   - Pure ports & boundary mapping (`INV-PURE-DOMAIN-PORTS`, `INV-ADAPTER-HYDRATION-BOUNDARY`): zero Protobuf, EF Core, or transport DTO leakage across port signatures.
+   - CQRS separation (`INV-CQRS-SEPARATION`, `INV-CHAT-CQRS-AUTHORITY`): zero write-side aggregate repository hydration on read-only paths; per-channel concurrency serialization (`INV-CHANNEL-SERIALIZATION-GATE`) respected around state read-modify-write flows.
+   - Identity as call parameter (never captured in shared service state).
+2. **Lazy-AI & Anti-Shortcut Patterns (`implementation-plan.spec.md` §3 & `anti-shortcut-discipline` Rules 1–16):**
+   - Primitive obsession (`byte[]`, `Guid`, `string`, `uint`, or raw tuples crossing domain/port boundaries where `[ByteArray]` / `[GuidId]` / domain VOs belong) and sentinel ambiguity (`default`, `(0, 0)`, nullable doublets, boolean control flags).
+   - Nullable required constructor parameters (`= null`), service-locator usage (`IServiceProvider` / `GetService<T>()`), or captive scope facades.
+   - Silent error swallowing (`catch { }` without logging/telemetry), thrown exceptions on predictable validation hot paths instead of `DomainResult<T>` (`DEC-RESULT-ORIENTED-HOTPATH`), or direct network dispatch bypassing durable `OutboxJob` staging (`DEC-OUTBOX-FIRST`).
+   - Duplicate logic left behind after refactors, unanchored reactive subscriptions, or coordinator/harness state backdoors (`SimulatePersonaHost` mutating repositories directly instead of calling domain/application workflows).
+3. **Security, Cryptography & Privacy Posture (`RiskRegister.md` & `SystemRequirements.md`):**
+   - **Memory zeroization (`SYS-DETERMINISTIC-ZEROIZATION`, `INV-SECRET-ZEROIZATION`):** zero unzeroized heap `byte[]` copies of `ProfileKey`, `IdentityPrivateKey`, `GroupMasterKey`, or signing buffers; `CryptographicOperations.ZeroMemory` on all transient secret spans/buffers; `IDisposable` secret ownership.
+   - **Group V2 & Relay Privacy (`SYS-GROUP-REMOVAL-KEY-ROTATION`, `SYS-BLINDED-RELAY-ENVELOPES`, `HAZ-REMOVED-MEMBER-EAVESDROPPING`, `HAZ-KEY-SUBSTITUTION-MITM`):** cryptographic binding of `GroupMemberProfileCredential` (domain separation, channel binding, member ID binding, key-substitution / TOFU / pinned `IdentityKey` checks, monotonic revision rollback defense, admin-subset-of-active ledger invariant, pending-vs-active authorization boundaries, evicted-member exclusion).
+   - **SSRF & Untrusted Endpoint Protection (`SYS-UNTRUSTED-ENDPOINT-SSRF-DENIAL`, `SYS-UNTRUSTED-ENDPOINT-CONSENT`, `HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`):** strict validation of `RelayEndpointUri` / avatar blob endpoints (including empty/null URI fallbacks, scheme/host matching against trusted conversation relays, and relay-only cloaking).
+   - **Pre-crypto & DoS bounds (`SYS-PRE-CRYPTO-INGRESS-PROTECTION`, `HAZ-INGRESS-RESOURCE-EXHAUSTION`):** bounded ingress catch-up (cannot trigger repeated relay fetches per spoofed/replayed packet), bounded wire field lengths before allocation.
+4. **Unit Test Quality (`unit-testing.md`) & QMS Alignment (`qms-spec.md`):**
+   - High-value behavioral/invariant tests (`[TestCase]` matrices, black-box assertions, deterministic time) vs. banned low-value constructor/getter/mock-wiring bloat; zero in-code QMS tags (`// Implements ...`).
+
+---
+
+## Architecture
+
+No production types are introduced during Phase 1 (`AUDIT-01` .. `AUDIT-09`). Types, ports, or relocations required to resolve accepted findings are cataloged below as `AUDIT-*` tickets populate Phase 2:
+
+| Layer | Type | Location | Lifetime / Action |
+| :--- | :--- | :--- | :--- |
+| *Pending Phase 1 Audit* | *Populated by `AUDIT-01` .. `AUDIT-09`* | *Exact repo-relative path* | *Modify / Move / Create / Delete* |
+
+---
+
+## Phase 1 Tickets — Commit-by-Commit Critical Review (Locate Candidates Only)
+
+### AUDIT-01 ✅ — Critical Review of `fd112044` (`FEAT-DOM-01`: Domain & `PluginSdk` Ledger Mutations, `GroupMemberProfileCredential`, `IdentityProfile.ProfileRevision` & `FetchedProfileSlot`)
+
+**Verified:** `git show fd112044` (10 files, +309/−8) + full file reads of `GroupMemberProfileCredential`, `GroupChannel`, `ChannelMember`, `IdentityProfile`, `RelayGroupLedger`, `MembershipState`, `ICryptoEngine`, `ProfileKey`, `IProfilePorts`, `GuidIdGenerator` (endianness check). 10 candidates recorded (`CAND-01`..`CAND-10`: 7 accepted → `FIX-01`..`FIX-08`; `CAND-04` + `CAND-09` dismissed with rationale). Only `fix-implementation.md` modified.
+
+- **Target Commit:** `fd112044aca4ce5267ac63cb7fe18349f75f88a6`
+- **Files in Commit:**
+  - `source/Percolator.Domain/Channels/Model/ChannelMember.cs`
+  - `source/Percolator.Domain/Channels/Model/GroupChannel.cs`
+  - `source/Percolator.Domain/Channels/ValueObjects/GroupMemberProfileCredential.cs`
+  - `source/Percolator.Domain/Delivery/Hosting/GroupLedgerMutationKind.cs`
+  - `source/Percolator.Domain/Delivery/Hosting/RelayGroupLedger.cs`
+  - `source/Percolator.Domain/Identities/Model/IdentityProfile.cs`
+  - `source/Percolator.PluginSdk/Events/GroupRosterSynchronizedApplicationEvent.cs`
+  - `source/Percolator.PluginSdk/Profiles/IProfilePorts.cs`
+  - `source/Percolator.Domain.Tests/Channels/GroupChannelTests.cs`
+  - `source/Percolator.Domain.Tests/Delivery/RelayGroupLedgerTests.cs`
+- **Execution Prompt:**
+  > Critically review commit `fd112044aca4ce5267ac63cb7fe18349f75f88a6` (`FEAT-DOM-01`) by inspecting `git show fd112044aca4ce5267ac63cb7fe18349f75f88a6` and reading the full current contents of every touched file. Look for violations of our strict DDD hexagonal architecture, lazy AI patterns, and any potential weakening or bypassing of our security or privacy features — specifically checking: (1) secret zeroization and raw `byte[]` retention inside `GroupMemberProfileCredential` (`_profileKeyBytes`, `BuildSigningPayload` heap allocations, missing `IDisposable` or VO encapsulation, `TryWriteBytes` endianness consistency vs `ToByteArray()`), (2) `IdentityProfile.Rehydrate` visibility (`public` vs `internal` per `INV-INTERNAL-REHYDRATION`) and primitive `uint` revision usage, (3) `GroupChannel` role/invite/profile mutation invariants (e.g., `ModifyMemberProfile` authorization, demoting the last admin, `Invited` member credential stripping, `Rebase` validation), (4) `RelayGroupLedger` authorization invariants for `ModifyRole` and `ModifyMemberProfile` (e.g., whether an active non-admin `ModifyMemberProfile` commit could alter `EncryptedStateBlob`, `Title`, timer, or epoch metadata unchecked on the relay), and (5) `PluginSdk` port/event purity and `unit-testing.md` compliance. **Do NOT fix any code.** Record every candidate issue with exact `file:line` citations, severity, and violated rule/QMS ID in Section 2 (`## Candidate Findings Ledger`), and draft/update corresponding `FIX-*` tickets in Section 3.
+- **Verify:** `git status --porcelain` shows only `source/fix-implementation.md` modified; candidate findings for `AUDIT-01` recorded in Section 2.
+- **QMS:** `INV-AGGREGATE-ENCAPSULATION`, `INV-INTERNAL-REHYDRATION`, `INV-PURE-DOMAIN-PORTS`, `INV-SECRET-ZEROIZATION`, `SYS-DETERMINISTIC-ZEROIZATION`, `SYS-GROUP-MEMBERSHIP-LIFECYCLE`, `SYS-GROUP-REMOVAL-KEY-ROTATION`, `HAZ-REMOVED-MEMBER-EAVESDROPPING`, `HAZ-KEY-SUBSTITUTION-MITM`
+
+---
+
+### AUDIT-02 ⬜ — Critical Review of `d73f7dd9` (`FEAT-APP-01`: `RosterEntry` Credential, `GroupStateSynchronizer` & Ingress Pending-Author Catch-Up)
+
+- **Target Commit:** `d73f7dd942a90d7b2129d404733b71bcfcf94155`
+- **Files in Commit:**
+  - `source/Percolator.Application/DependencyInjection/ApplicationServiceCollectionExtensions.cs`
+  - `source/Percolator.Application/Groups/GroupStateSynchronizer.cs`
+  - `source/Percolator.Application/Ingress/InboundIngressPipeline.cs`
+  - `source/Percolator.Application/Ports/IGroupStateSynchronizer.cs`
+  - `source/Percolator.Application/Ports/IGroupWireCodec.cs`
+  - `source/Percolator.Application.Tests/Ingress/AppHostPipelineTests.cs`
+- **Execution Prompt:**
+  > Critically review commit `d73f7dd942a90d7b2129d404733b71bcfcf94155` (`FEAT-APP-01`) by inspecting `git show d73f7dd942a90d7b2129d404733b71bcfcf94155` and reading the full current contents of every touched file. Look for violations of our strict DDD hexagonal architecture, lazy AI patterns, and any potential weakening or bypassing of our security or privacy features — specifically checking: (1) concurrency serialization (`INV-CHANNEL-SERIALIZATION-GATE`) when `GroupStateSynchronizer.ReconcileFromRelayAsync` reads, rebases, and saves `GroupChannel` + `GroupCredentials` (and whether `InboundIngressPipeline.ProcessGroupAsync` already holds or deadlocks on the channel lock), (2) silent exception swallowing (`catch (Exception)` in `TryIngestEndorsementsAsync`), sentinel fallbacks (`group.Members.FirstOrDefault()?.Id ?? default` in `BuildMembersFromRoster`, resetting `MembershipState.Active` joined-at/epoch to `EpochNumber.Genesis` + `UtcNow` on every rebase), (3) remote DoS / amplification risk in `InboundIngressPipeline.ProcessGroupAsync` if a pending or spoofed sender triggers unthrottled relay `FetchGroupStateAsync` network round-trips on every inbound frame, (4) `InboundIngressPipeline`'s 21-parameter constructor bloat and responsibility boundaries, and (5) `RosterEntry` optional `null` defaults and `AppHostPipelineTests` test quality. **Do NOT fix any code.** Record every candidate issue with exact `file:line` citations, severity, and violated rule/QMS ID in Section 2, and draft/update corresponding `FIX-*` tickets in Section 3.
+- **Verify:** `git status --porcelain` shows only `source/fix-implementation.md` modified; candidate findings for `AUDIT-02` recorded in Section 2.
+- **QMS:** `INV-CHANNEL-SERIALIZATION-GATE`, `INV-PAYLOAD-OPACITY`, `INV-APP-EVENT-BUS-DECOUPLING`, `DEC-RESULT-ORIENTED-HOTPATH`, `SYS-PRE-CRYPTO-INGRESS-PROTECTION`, `SYS-GROUP-REMOVAL-KEY-ROTATION`, `HAZ-INGRESS-RESOURCE-EXHAUSTION`, `HAZ-REMOVED-MEMBER-EAVESDROPPING`
+
+---
+
+### AUDIT-03 ⬜ — Critical Review of `5523f198` (`FEAT-CHAT-01A`: `FetchedProfileSlot` Alignment, `CommitGroupMutationAsync` & Non-Contact Fan-Out Fix)
+
+- **Target Commit:** `5523f198d5d94c170873b0e1ddcc6451c20a447b`
+- **Files in Commit:**
+  - `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs`
+  - `source/Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs`
+  - `source/Percolator.Apps.Chat.Tests/Features/Groups/GroupLifecycleServiceTests.cs`
+  - `source/Percolator.Apps.Chat.Tests/TestDoubles/FakeProfileDeliveryClient.cs`
+  - `source/Percolator.Apps.Chat.Tests/TestDoubles/GroupLifecycleTestDoubles.cs`
+- **Execution Prompt:**
+  > Critically review commit `5523f198d5d94c170873b0e1ddcc6451c20a447b` (`FEAT-CHAT-01A`) by inspecting `git show 5523f198d5d94c170873b0e1ddcc6451c20a447b` and reading the full current contents of every touched file. Look for violations of our strict DDD hexagonal architecture, lazy AI patterns, and any potential weakening or bypassing of our security or privacy features — specifically checking: (1) `CommitGroupMutationAsync` atomicity and crash-safety (`SYS-ATOMIC-STATE-PERSISTENCE`, `DEC-OUTBOX-FIRST`) between relay ledger commit, local `GroupChannel`/`GroupCredentials` persistence, SenderKey invalidation, and `SignedGroupChange` MRM / pairwise outbox fan-out, (2) non-contact fan-out privacy and routing (`SYS-BLINDED-RELAY-ENVELOPES`, `GroupSendFullToken` / MRM `0x23` vs pairwise fallback, ensuring non-contacts do not fail silently or leak metadata), (3) whether refactoring to `IGroupStateSynchronizer` dropped any subtle authorization, epoch-regression, `SignedGroupChange` signature/author validation (`INV-CHAT-SENDER-AUTH`), or SenderKey rotation guarantees previously present in `GroupLifecycleService`, (4) `FetchedProfileSlot` revision handling in `ChatPayloadHandler` (rollback checks against `HostedRevision` vs inner encrypted `ProfileMetadata.Revision`), and (5) leftover dead helpers or shortcut test doubles. **Do NOT fix any code.** Record every candidate issue with exact `file:line` citations, severity, and violated rule/QMS ID in Section 2, and draft/update corresponding `FIX-*` tickets in Section 3.
+- **Verify:** `git status --porcelain` shows only `source/fix-implementation.md` modified; candidate findings for `AUDIT-03` recorded in Section 2.
+- **QMS:** `INV-CHAT-CQRS-AUTHORITY`, `INV-CHAT-SENDER-AUTH`, `DEC-OUTBOX-FIRST`, `SYS-ATOMIC-STATE-PERSISTENCE`, `SYS-BLINDED-RELAY-ENVELOPES`, `SYS-GROUP-REMOVAL-KEY-ROTATION`, `HAZ-CRASH-STATE-DESYNC`, `HAZ-REMOVED-MEMBER-EAVESDROPPING`, `HAZ-RELAY-HEADER-CORRELATION`
+
+---
+
+### AUDIT-04 ⬜ — Critical Review of `01532e70` (`FEAT-CHAT-01B`: `ChangeMemberRoleAsync`, `InviteGroupMemberAsync`, `UpdateOwnMemberProfileAsync` & Credential Signing)
+
+- **Target Commit:** `01532e70736c4324bdb86f803c8447aabc7308e1`
+- **Files in Commit:**
+  - `source/Percolator.Apps.Chat/Features/Groups/GroupCommands.cs`
+  - `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs`
+  - `source/Percolator.Apps.Chat/Features/Groups/IGroupLifecycleService.cs`
+  - `source/Percolator.Apps.Chat.Tests/Features/Groups/GroupLifecycleServiceTests.cs`
+  - `source/Percolator.Apps.Chat.Tests/TestDoubles/FakeGroupLifecycleService.cs`
+- **Execution Prompt:**
+  > Critically review commit `01532e70736c4324bdb86f803c8447aabc7308e1` (`FEAT-CHAT-01B`) by inspecting `git show 01532e70736c4324bdb86f803c8447aabc7308e1` and reading the full current contents of every touched file. Look for violations of our strict DDD hexagonal architecture, lazy AI patterns, and any potential weakening or bypassing of our security or privacy features — specifically checking: (1) private identity key and `ProfileKey` zeroization during `GroupMemberProfileCredential.CreateSigned` inside `CreateGroupAsync`, `AcceptGroupInvitationAsync`, and `UpdateOwnMemberProfileAsync` (`SYS-DETERMINISTIC-ZEROIZATION`), (2) `InviteGroupMemberAsync` security & consent gates (`DEC-PAIRWISE-GROUP-INVITES`, `SYS-CONTACT-CONSENT-GATE` — verifying an active 1:1 `DirectChannel` on the **same** relay exists before adding `Pending` to the relay ledger and transmitting `GroupInvitationDto`, handling re-invites or inviting blocked/unapproved peers, and SenderKey / epoch impact), (3) `ChangeMemberRoleAsync` authorization & edge cases (promoted admin promoting/demoting others, self-demotion of sole admin, pending member target rejection, `AdminUuidCiphertexts` parity with `GroupChannel` roles), (4) whether existing members' `ProfileCredential`s are preserved losslessly when any member commits a roster mutation (`ModifyRole`, `AddPending`, `PromotePending`, `DeleteMember`, `ModifyMemberProfile`), and (5) `UpdateOwnMemberProfileAsync` revision consistency when no profile has been uploaded to the group's relay yet. **Do NOT fix any code.** Record every candidate issue with exact `file:line` citations, severity, and violated rule/QMS ID in Section 2, and draft/update corresponding `FIX-*` tickets in Section 3.
+- **Verify:** `git status --porcelain` shows only `source/fix-implementation.md` modified; candidate findings for `AUDIT-04` recorded in Section 2.
+- **QMS:** `DEC-PAIRWISE-GROUP-INVITES`, `DEC-OUTBOX-FIRST`, `SYS-GROUP-MEMBERSHIP-LIFECYCLE`, `SYS-CONTACT-CONSENT-GATE`, `SYS-DETERMINISTIC-ZEROIZATION`, `HAZ-KEY-SUBSTITUTION-MITM`, `HAZ-REMOVED-MEMBER-EAVESDROPPING`
+
+---
+
+### AUDIT-05 ⬜ — Critical Review of `f5d7872f` (`FEAT-CHAT-02`: `GroupRosterProfileSyncService` & `ProfileSyncWorkflow` Group Update)
+
+- **Target Commit:** `f5d7872f1b2998ba5a84c958932703428c31339f`
+- **Files in Commit:**
+  - `source/Percolator.Apps.Chat/DependencyInjection/ServiceCollectionExtensions.cs`
+  - `source/Percolator.Apps.Chat/Features/Profiles/GroupRosterProfileSyncService.cs`
+  - `source/Percolator.Apps.Chat/Features/Profiles/ProfileSyncWorkflow.cs`
+  - `source/Percolator.Apps.Chat.Tests/Features/Profiles/GroupRosterProfileSyncServiceTests.cs`
+  - `source/Percolator.Apps.Chat.Tests/Features/Profiles/ProfileSyncWorkflowTests.cs`
+  - `source/Percolator.Apps.Chat.Tests/TestDoubles/InMemoryChannelRepository.cs`
+- **Execution Prompt:**
+  > Critically review commit `f5d7872f1b2998ba5a84c958932703428c31339f` (`FEAT-CHAT-02`) by inspecting `git show f5d7872f1b2998ba5a84c958932703428c31339f` and reading the full current contents of every touched file (plus `IBlobStorageService` / `IPeerProfileRepository` implementations for context). Look for violations of our strict DDD hexagonal architecture, lazy AI patterns, and any potential weakening or bypassing of our security or privacy features — specifically checking: (1) **Identity-key pinning & cross-persona / non-contact spoofing (`HAZ-KEY-SUBSTITUTION-MITM`):** in `GroupRosterProfileSyncService`, when `pinnedKey` is `null` for a non-contact co-member, does accepting `cred.IdentityPublicKey` self-signed inside the group roster allow a malicious group admin/member to overwrite `IPeerProfileRepository` (keyed only by `member.Id` without `localOwnerId`?) or poison identity trust across personas/groups?, (2) **Multi-persona tenant isolation (`SYS-ISOLATED-PERSONAS`):** check whether `IPeerProfileRepository.GetByPeerIdAsync(member.Id)` / `SaveAsync` and `_deviceRegistrationStore.GetIdentityKeyAsync(member.Id)` are scoped to `localOwnerId` or leak profile/key state across isolated local personas in the same vault, (3) **SSRF & untrusted avatar endpoint validation (`SYS-UNTRUSTED-ENDPOINT-SSRF-DENIAL`, `SYS-UNTRUSTED-ENDPOINT-CONSENT`, `HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`):** inspect lines 157–167 where `string.IsNullOrWhiteSpace(avatarRef.RelayEndpointUri)` unconditionally passes into `_blobStorage.DownloadBlobAsync(new BlobDownloadRequest(avatarRef))` (what endpoint does `DownloadBlobAsync` contact when `RelayEndpointUri` is empty, or does `linkedRelays` allow cross-relay correlation?), plus silent `catch (Exception)` swallowing on line 165, (4) **Authenticated vs unauthenticated profile/avatar fetch privacy (`HAZ-RELAY-HEADER-CORRELATION`):** verify whether `FetchProfileAsync` and `DownloadBlobAsync` reveal the fetching member's identity to the relay, and (5) **`ProfileSyncWorkflow` group fan-out:** check whether updating a local profile automatically uploads to every group relay and rotates/commits `UpdateOwnMemberProfileAsync` across active groups or risks cross-relay `ProfileKey` / `IdentityId` correlation (`HAZ-CROSS-RELAY-IDENTITY-CORRELATION`). **Do NOT fix any code.** Record every candidate issue with exact `file:line` citations, severity, and violated rule/QMS ID in Section 2, and draft/update corresponding `FIX-*` tickets in Section 3.
+- **Verify:** `git status --porcelain` shows only `source/fix-implementation.md` modified; candidate findings for `AUDIT-05` recorded in Section 2.
+- **QMS:** `SYS-ISOLATED-PERSONAS`, `SYS-UNTRUSTED-ENDPOINT-SSRF-DENIAL`, `SYS-UNTRUSTED-ENDPOINT-CONSENT`, `SYS-BLINDED-RELAY-ENVELOPES`, `HAZ-KEY-SUBSTITUTION-MITM`, `HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`, `HAZ-CROSS-RELAY-IDENTITY-CORRELATION`, `HAZ-RELAY-HEADER-CORRELATION`
+
+---
+
+### AUDIT-06 ⬜ — Critical Review of `6a589fdb` (`FEAT-INFRA-01`: Protos, `ProtobufGroupWireCodec`, `GrpcProfileDeliveryClient` & Transport DI)
+
+- **Target Commit:** `6a589fdb37a61032ed5a2f8cb7c92ca42def2d17`
+- **Files in Commit:**
+  - `source/Percolator.Infrastructure/DependencyInjection/InfrastructureServiceCollectionExtensions.cs`
+  - `source/Percolator.Infrastructure/Protos/anonymous_group.proto`
+  - `source/Percolator.Infrastructure/Protos/group_wire.proto`
+  - `source/Percolator.Infrastructure/Serialization/ProtobufGroupWireCodec.cs`
+  - `source/Percolator.Infrastructure/Transport/Endpoints/AnonymousGroupRelayEndpoint.cs`
+  - `source/Percolator.Infrastructure/Transport/GrpcAnonymousGroupRelayClient.cs`
+  - `source/Percolator.Infrastructure/Transport/GrpcProfileDeliveryClient.cs`
+  - `source/Percolator.Infrastructure.Tests/Transport/Endpoints/AnonymousGroupRelayEndpointTests.cs`
+  - `source/Percolator.Infrastructure.Tests/Transport/GrpcProfileDeliveryClientTests.cs`
+- **Execution Prompt:**
+  > Critically review commit `6a589fdb37a61032ed5a2f8cb7c92ca42def2d17` (`FEAT-INFRA-01`) by inspecting `git show 6a589fdb37a61032ed5a2f8cb7c92ca42def2d17` and reading the full current contents of every touched file (plus `ProtobufGroupWireCodecTests.cs`). Look for violations of our strict DDD hexagonal architecture, lazy AI patterns, and any potential weakening or bypassing of our security or privacy features — specifically checking: (1) `ProtobufGroupWireCodec` bounds validation before allocation (`DEC-RESULT-ORIENTED-HOTPATH` — malformed `IdentityKey` / 32-byte `ProfileKey` / 64-byte `Signature` / `ProfileRevision == 0` in `group_wire.proto` throwing exceptions instead of returning `DomainResult.Failure`, and zeroization of decrypted roster plaintext & `ProfileKey` bytes), (2) `AnonymousGroupRelayEndpoint` handling of `ModifyRole` and `ModifyMemberProfile` (verifying ZK presentation, rate limiting, frame size ceilings, and ensuring an active non-admin calling `ModifyMemberProfile` cannot hijack group state or bypass admin-only fields on the relay), (3) `GrpcProfileDeliveryClient.FetchProfileAsync` (`HostedRevision` validation when `0`, SSRF/scheme validation, unauthenticated vs bearer channel usage, exception-to-`DomainResult` mapping), (4) DI lifetime correctness in `InfrastructureServiceCollectionExtensions`, and (5) whether `ProtobufGroupWireCodecTests.cs` actually received the round-trip tests promised by `missing-features.md` (note its absence from `git show --stat 6a589fdb`!). **Do NOT fix any code.** Record every candidate issue with exact `file:line` citations, severity, and violated rule/QMS ID in Section 2, and draft/update corresponding `FIX-*` tickets in Section 3.
+- **Verify:** `git status --porcelain` shows only `source/fix-implementation.md` modified; candidate findings for `AUDIT-06` recorded in Section 2.
+- **QMS:** `INV-ADAPTER-HYDRATION-BOUNDARY`, `DEC-RESULT-ORIENTED-HOTPATH`, `SYS-RESULT-DRIVEN-INGRESS`, `SYS-PRE-CRYPTO-INGRESS-PROTECTION`, `SYS-DETERMINISTIC-ZEROIZATION`, `HAZ-INGRESS-RESOURCE-EXHAUSTION`
+
+---
+
+### AUDIT-07 ⬜ — Critical Review of `bdeae42c` + `bdb459b5` (`FEAT-INFRA-02`: SQLite Columns, Repositories & `GroupRosterProfileSyncHost`)
+
+- **Target Commits (Combined into Single Ticket):**
+  - `bdeae42c9ea98758828a5f3d3cffdab2ffa0195f` (`FEAT-INFRA-02 — Infrastructure Persistence & Event Worker: SQLite Columns & GroupRosterProfileSyncHost`)
+  - `bdb459b5f6b27cc2d089272c9763724e0858c541` (`more FEAT-INFRA-02 — Infrastructure Persistence & Event Worker: SQLite Columns & GroupRosterProfileSyncHost`)
+- **Files Across Both Commits:**
+  - `source/Percolator.Infrastructure/DependencyInjection/InfrastructureServiceCollectionExtensions.cs`
+  - `source/Percolator.Infrastructure/Persistence/Entities/ChannelEntities.cs`
+  - `source/Percolator.Infrastructure/Persistence/Entities/IdentityProfileEntities.cs`
+  - `source/Percolator.Infrastructure/Persistence/PercolatorDbContext.cs`
+  - `source/Percolator.Infrastructure/Persistence/Repositories/SqliteChannelRepository.cs`
+  - `source/Percolator.Infrastructure/Persistence/Repositories/SqliteIdentityProfileRepository.cs`
+  - `source/Percolator.Infrastructure/Transport/Workers/GroupRosterProfileSyncHost.cs`
+  - `source/Percolator.Infrastructure.Tests/Persistence/Vault/SqliteIdentityProfileRepositoryTests.cs`
+- **Execution Prompt:**
+  > Critically review commits `bdeae42c9ea98758828a5f3d3cffdab2ffa0195f` and `bdb459b5f6b27cc2d089272c9763724e0858c541` (`FEAT-INFRA-02`) together by inspecting `git show bdeae42c9ea98758828a5f3d3cffdab2ffa0195f bdb459b5f6b27cc2d089272c9763724e0858c541` and reading the full current contents of every touched file (plus `Percolator.Infrastructure.csproj` and `SqliteChannelRepositoryTests.cs`). Look for violations of our strict DDD hexagonal architecture, lazy AI patterns, and any potential weakening or bypassing of our security or privacy features — specifically checking: (1) **Hexagonal / Layering violation in `GroupRosterProfileSyncHost.cs`:** verify why `Percolator.Infrastructure` directly imports `using Percolator.Apps.Chat.Features.Profiles;` (`IGroupRosterProfileSyncService`) and uses service-locator `scope.ServiceProvider.GetService<IGroupRosterProfileSyncService>()` (`anti-shortcut-discipline` Rule 9) instead of hosting the subscriber in `Apps.Chat` or behind an inner `PluginSdk`/`Application` port, plus check `INV-STAGE2-HOST-ISOLATION` (ensuring `GroupRosterProfileSyncHost` is never started pre-unlock and tears down cleanly on vault lock), (2) **Nullable quartet / sentinel clamping in SQLite persistence:** check the 4 nullable columns on `ChatChannelMemberEntity` (`MemberProfileKey`, `MemberIdentityPublicKey`, `MemberProfileRevision`, `MemberProfileSignature`), partial/corrupt column silent drop vs detection in `SqliteChannelRepository.MapMemberToDomain`, and `Math.Max(1u, ...)` clamping in `SqliteChannelRepository` / `SqliteIdentityProfileRepository`, (3) **Retention & Tombstone Scrubbing (`SYS-RETENTION-PURGE`):** verify that when a member leaves/is evicted or a group/persona is deleted, `MemberProfileKey` and signature blobs are purged from `chat_channel_members`, and (4) **Missing promised round-trip test:** check whether `SqliteChannelRepositoryTests.cs` actually received the `ChannelMember.ProfileCredential` round-trip test required by `missing-features.md` (note its absence from both commits!). **Do NOT fix any code.** Record every candidate issue with exact `file:line` citations, severity, and violated rule/QMS ID in Section 2, and draft/update corresponding `FIX-*` tickets in Section 3.
+- **Verify:** `git status --porcelain` shows only `source/fix-implementation.md` modified; candidate findings for `AUDIT-07` recorded in Section 2.
+- **QMS:** `DEP-INFRA-SEGREGATION-ROLE`, `INV-STAGE2-HOST-ISOLATION`, `INV-ADAPTER-HYDRATION-BOUNDARY`, `DEC-NO-DOUBLE-ENCRYPTION`, `DEC-RELATIONAL-OVER-JSON`, `SYS-RETENTION-PURGE`, `SYS-LOCK-TEARDOWN-AND-ZEROIZATION`
+
+---
+
+### AUDIT-08 ⬜ — Critical Review of `8fd281e3` (`FEAT-GATE-01`: Simulator Surface Alignment & Full-Solution Gate)
+
+- **Target Commit:** `8fd281e39520ec7ddca67f2d39a9fde606d254a8`
+- **Files in Commit:**
+  - `source/Percolator.Simulator/Features/Nodes/IPersonaNodeFacade.cs`
+  - `source/Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs`
+  - `source/Percolator.Simulator/Features/Topology/SimulatedPersonaHost.cs`
+- **Execution Prompt:**
+  > Critically review commit `8fd281e39520ec7ddca67f2d39a9fde606d254a8` (`FEAT-GATE-01`) by inspecting `git show 8fd281e39520ec7ddca67f2d39a9fde606d254a8` and reading the full current contents of every touched file (plus checking `Percolator.Desktop` for parity). Look for violations of our strict DDD hexagonal architecture, lazy AI patterns, and any potential weakening or bypassing of our security or privacy features — specifically checking: (1) **Coordinator / Harness State Backdoor (`anti-shortcut-discipline` Rules 3, 9, 14):** inspect `SimulatedPersonaHost.PublishProfileAsync` (`while (identityProfile.ProfileRevision < ProfileRevision) identityProfile.IncrementProfileRevision();` mutating `IIdentityProfileRepository` directly from the simulator host instead of the production profile-upload workflow owning `IdentityProfile.ProfileRevision` progression — which would mean `Percolator.Desktop` or real clients never increment `IdentityProfile.ProfileRevision`!), (2) **`PersonaNodeFacade` scope/service-locator & observability (`anti-shortcut-discipline` Rules 6 & 9):** inspect `ChangeGroupMemberRoleAsync`, `InviteGroupMemberAsync`, and `UpdateOwnGroupProfileAsync` for failure logging/signaling on `ISimulatorLogSink` / `ISimulatorStateBus`, (3) **Desktop / Production Parity:** verify whether real production callers (`ProfileSyncWorkflow` or `Percolator.Desktop` profile edit flows) actually increment `IdentityProfile.ProfileRevision` and call `UpdateOwnMemberProfileAsync` when a user updates their display name, bio, or avatar, or if the feature only works when `SimulatedPersonaHost` manually bumps it. **Do NOT fix any code.** Record every candidate issue with exact `file:line` citations, severity, and violated rule/QMS ID in Section 2, and draft/update corresponding `FIX-*` tickets in Section 3.
+- **Verify:** `git status --porcelain` shows only `source/fix-implementation.md` modified; candidate findings for `AUDIT-08` recorded in Section 2.
+- **QMS:** `SYS-GROUP-MEMBERSHIP-LIFECYCLE`, `INV-AGGREGATE-ENCAPSULATION`
+
+---
+
+### AUDIT-09 ⬜ — Critical Review of `1fa560f7` (`remove implemented plan`: Cross-Cutting Plan Retirement, QMS Drift & Holistic Completeness Audit)
+
+- **Target Commit:** `1fa560f7ccf4b4396fd96dd95a6d14610acc54bd` (retiring `source/missing-features.md` added in `1e32bae511fd8e44fe825a5b649abfb6f42dc237`)
+- **Files in Commit / Cross-Cutting Scope:**
+  - `source/missing-features.md` (deleted — compare `git show 1e32bae5:source/missing-features.md` against shipped `fd112044..8fd281e3`)
+  - `source/plan-refactor.md` (downstream consumer referencing `missing-features.md` at line 3 and depending on all 3 shipped features)
+  - `<Project>/Requirements.md` and `<Project>/Design.md` across `Domain`, `PluginSdk`, `Application`, `Apps.Chat`, and `Infrastructure`
+- **Execution Prompt:**
+  > Critically review commit `1fa560f7ccf4b4396fd96dd95a6d14610acc54bd` (`remove implemented plan`) and perform the cross-cutting synthesis across `1e32bae5..1fa560f7`. Compare every deliverable and test item specified in `git show 1e32bae5:source/missing-features.md` and every assumption in `source/plan-refactor.md` against what was actually shipped on disk: (1) identify any silently skipped deliverables, missing tests, or unfulfilled downstream expectations in `plan-refactor.md` (including broken links to deleted `missing-features.md` and whether Journey 1's non-contact avatar/profile sync, `ChangeMemberRoleAsync`, creator eviction by promoted admin, and post-genesis `InviteGroupMemberAsync` have any end-to-end gaps), (2) run QMS 4-Question Rubric gap check (`qms-implementation-review-cycle` Step 1 / Workflow B3) across `SystemRequirements.md`, `RiskRegister.md`, `Requirements.md`, and `Design.md` (e.g., whether `Percolator.Infrastructure` referencing `Percolator.Apps.Chat` violates `DEP-INFRA-SEGREGATION-ROLE` or `Design.md` boundaries, or whether any new public port in `Application`/`PluginSdk` lacks `DEP-*`/`Design.md` alignment), and (3) deduplicate, prioritize, and finalize all `FIX-*` remediation tickets in Section 3 (populating the `## Architecture` table, exact `Files:` lists, compilable C# contracts, `**Verify:**` commands, and `**QMS:**` tags per `spec/implementation-plan.spec.md`) so Phase 2 is 100% turnkey. **Do NOT fix any C# code in this ticket.**
+- **Verify:** `pwsh -File source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1`; `git status --porcelain` shows only `source/fix-implementation.md` modified; Section 2 and Section 3 (`FIX-*` tickets) finalized for human review gate before Phase 2 code edits.
+- **QMS:** `DEP-INFRA-SEGREGATION-ROLE`, `SYS-GROUP-MEMBERSHIP-LIFECYCLE`, `SYS-GROUP-REMOVAL-KEY-ROTATION`
+
+---
+
+## Candidate Findings Ledger (Populated During `AUDIT-01` .. `AUDIT-09`)
+
+Each candidate located during Phase 1 MUST be appended to this table immediately upon completing its `AUDIT-*` ticket. Do **not** delete rejected candidates — mark their disposition (`Accepted -> FIX-NN` or `Dismissed (rationale)`).
+
+| Finding ID | Source Ticket (`Commit`) | Severity (`Critical` / `High` / `Medium` / `Low`) | Category (`DDD/Hex` · `Lazy-AI` · `Security/Privacy` · `Tests/QMS`) | Exact Location (`path:lines`) | Candidate Issue & Violated Invariant / Hazard | Disposition / Target `FIX-*` |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `CAND-01` | `AUDIT-01` (`fd112044`) | **High** | `Security/Privacy` | `Percolator.Domain/Channels/ValueObjects/GroupMemberProfileCredential.cs:12-34,39-68` | `ProfileKey`-grade secret material retained as plain `byte[] _profileKeyBytes` with no `IDisposable`/zeroization (peer VO `ProfileKey` implements `ISensitiveSecret` + `Zeroize()` — the credential holds equivalent capability); `BuildSigningPayload` heap buffer (contains 32B `profileKey32`) abandoned unzeroized in both `CreateSigned` and `VerifySignature`. Violates `SYS-DETERMINISTIC-ZEROIZATION`, `INV-SECRET-ZEROIZATION` | `Accepted -> FIX-01` |
+| `CAND-02` | `AUDIT-01` (`fd112044`) | **High** | `Security/Privacy` | `Percolator.Domain/Delivery/Hosting/RelayGroupLedger.cs:209-212,292-301,307` | `CommitMutation` accepts caller-supplied `EncryptedEntriesBlob` for non-admin self-service mutations (`ModifyMemberProfile`; also pre-existing `PromotePending`/`DeletePending`). The blob is opaque to the relay, so **any active member can commit `ModifyMemberProfile` with a fully rewritten roster** — title, timer, and rendered member entries/roles — while ledger role ciphertext sets stay intact. Client-side `GroupChannel.Rebase` consumes that roster, so admin-only invariants are bypassable in the member-visible view. Weakens `SYS-GROUP-MEMBERSHIP-LIFECYCLE`, `SYS-GROUP-REMOVAL-KEY-ROTATION`, `HAZ-REMOVED-MEMBER-EAVESDROPPING` | `Accepted -> FIX-02` (architectural; `DEC-*` change-control gate) |
+| `CAND-03` | `AUDIT-01` (`fd112044`) | **Medium** | `Security/Privacy` | `Percolator.Domain/Channels/Model/GroupChannel.cs:459-474,67-108,238-266` | `UpdateMemberProfileCredential`, `CreateGenesis` (`creatorProfileCredential`), and `PromotePendingMember` (`profileCredential`) store credentials without verifying the signature or binding the credential to the actor (`VerifySignature` requires `ICryptoEngine`, available as a domain port). Readers verify downstream so integrity holds at read path, but the aggregate persists/propagates unverifiable material. Weakens `HAZ-KEY-SUBSTITUTION-MITM` defense-in-depth | `Accepted -> FIX-03` |
+| `CAND-04` | `AUDIT-01` (`fd112044`) | — | `DDD/Hex` | `Percolator.Domain/Identities/Model/IdentityProfile.cs:33-55` | `Rehydrate` is `public` vs `INV-INTERNAL-REHYDRATION` (`internal` + `[InternalsVisibleTo]`) | `Dismissed` — pre-existing repo-wide convention (`GroupChannel.Rehydrate`, `RelayGroupLedger.Rehydrate` are also `public` + `[EditorBrowsable(Never)]`); not introduced by this commit. Track as separate design-drift remediation, not here |
+| `CAND-05` | `AUDIT-01` (`fd112044`) | **Low** | `Lazy-AI` | `Percolator.Domain/Identities/Model/IdentityProfile.cs:16,41,115` | `ProfileRevision` is bare `uint` (primitive obsession, consistent w/ `ProfileMetadata.Revision` convention → noted only); `Rehydrate` default `profileRevision = 1` silently masks an unpersisted column (revision silently rolls back to 1); `IncrementProfileRevision()` is a public unguarded mutator callable outside any profile-upload flow — enables harness-side spoofing (see `AUDIT-08`) | `Accepted -> FIX-04` (required param + mutator discipline) |
+| `CAND-06` | `AUDIT-01` (`fd112044`) | **Low** | `DDD/Hex` | `Percolator.Domain/Channels/Model/GroupChannel.cs:459-474` | `UpdateMemberProfileCredential` bumps `CurrentEpoch` but emits **no domain event**, unlike every sibling mutation (`MemberInvitedEvent`, `MemberJoinedEvent`, `ChannelMemberRoleChangedEvent`, `GroupRenamedEvent`) — event-driven projections/consumers cannot observe the credential change | `Accepted -> FIX-05` |
+| `CAND-07` | `AUDIT-01` (`fd112044`) | **Medium** | `Security/Privacy` | `Percolator.Domain/Channels/Model/GroupChannel.cs:571-588` | `Rebase` silently restores the previous credential when a rebased active member lacks one — masks deliberate credential removal/replacement, propagates stale `ProfileRevision`/`IdentityPublicKey` forward indefinitely, and silently dedups duplicate member IDs (`TryAdd` skip) instead of failing | `Accepted -> FIX-06` |
+| `CAND-08` | `AUDIT-01` (`fd112044`) | **Low** | `Lazy-AI` | `Percolator.Domain/Channels/Model/ChannelMember.cs:32`; `GroupChannel.cs:255-258,470` | `ChannelMember` ctor silently drops `profileCredential` for non-`Active` states (silent data loss on bad input); `SetProfileCredential`'s `DomainResult` ignored at both call sites (benign today — guarded `IsActive` — but brittle under future precondition changes) | `Accepted -> FIX-07` |
+| `CAND-09` | `AUDIT-01` (`fd112044`) | — | `Security/Privacy` | `Percolator.Domain/Channels/ValueObjects/GroupMemberProfileCredential.cs:48-49` | Suspected `channelId.TryWriteBytes` vs `memberId.ToByteArray()` endianness mismatch in signing payload | `Dismissed` — `GuidIdGenerator.cs:227-229` emits `bigEndian: true` for both; payload layout is consistent and self-verifying |
+| `CAND-10` | `AUDIT-01` (`fd112044`) | **Medium** | `Tests/QMS` | `Percolator.Domain.Tests/Channels/GroupChannelTests.cs:586-627`; `Percolator.Domain.Tests/Delivery/RelayGroupLedgerTests.cs:558-638` | Plan-required tests missing: `GroupMemberProfileCredential.CreateSigned`→`VerifySignature` tamper rejection (wrong `channelId`/`memberId`/`profileKey`/signature → `false`) and `CreateGenesis` `ADMIN_NOT_ACTIVE` disjoint-set update | `Accepted -> FIX-08` |
+
+---
+
+## Phase 2 Tickets — Remediation of Located Issues (Execute Only After Phase 1 Sign-Off)
+
+> **Human Review Gate (`qms-implementation-review-cycle` Principle 8):** Pause after `AUDIT-09` completes so the user can review the Candidate Findings Ledger and approve the synthesized `FIX-*` tickets below before touching production code. Each `FIX-*` ticket MUST follow `spec/implementation-plan.spec.md` §8 (`Files:`, exact C# contracts, numbered steps, `**Verify:**`, and `**QMS:**`), ordered strictly inward-out (`Domain`/`PluginSdk` $\rightarrow$ `Application` $\rightarrow$ `Apps.Chat` $\rightarrow$ `Infrastructure` $\rightarrow$ `Desktop`/`Simulator` $\rightarrow$ `FIX-GATE-01`).
+
+### FIX-01 ⬜ — Domain: `GroupMemberProfileCredential` Secret Zeroization & Disposable Ownership
+
+- **Addresses Findings:** `CAND-01`
+- **Files:**
+  - `Modify` `source/Percolator.Domain/Channels/ValueObjects/GroupMemberProfileCredential.cs` (entire type)
+  - `Modify` `source/Percolator.Domain/Channels/Model/ChannelMember.cs` (`MarkDeclined`/`MarkExpired`/credential replacement: dispose prior credential if owned)
+  - `Modify` every constructor/call site of `GroupMemberProfileCredential` and `ProfileKeySpan`/`CredentialSignatureSpan` consumers (`GroupChannel.cs`, `GroupStateSynchronizer.cs`, `GroupLifecycleService.cs`, `GroupRosterProfileSyncService.cs`, `ProtobufGroupWireCodec.cs`, `SqliteChannelRepository.cs`, test doubles)
+- **Contract / Mechanism:**
+  1. Re-model the credential as a `sealed` type holding a `ProfileKey` VO (already `ISensitiveSecret`) or implementing `IDisposable` + `Zeroize()` over `_profileKeyBytes`; decide ownership semantics (`ChannelMember` disposes on `MarkDeclined`/`MarkExpired`/removal/`Rebase` overwrite) and document it in the type's XML doc.
+  2. `BuildSigningPayload` must not return a heap buffer containing `profileKey32`: accept `Span<byte>` destination or return `void` writing into a caller `stackalloc`/`ArrayPool` buffer that the caller zeroizes (`CryptographicOperations.ZeroMemory`) inside `CreateSigned`/`VerifySignature` `finally` blocks.
+  3. Zero trailing call sites that copy `ProfileKeySpan` to unmanaged/heap targets without subsequent zeroization.
+- **Verify:** `dotnet test source/Percolator.Domain.Tests --no-restore --filter "FullyQualifiedName~GroupMemberProfileCredential|FullyQualifiedName~GroupChannel"`; `dotnet test source/Percolator.sln --no-restore` green.
+- **QMS:** `SYS-DETERMINISTIC-ZEROIZATION`, `INV-SECRET-ZEROIZATION`, `HAZ-POST-LOCK-MEMORY-RESIDUE`
+
+---
+
+### FIX-02 ⬜ — Domain & Design: Close Non-Admin Roster-Blob Rewrite on `RelayGroupLedger.CommitMutation`
+
+- **Addresses Findings:** `CAND-02`
+- **Files:**
+  - `Modify` `source/Percolator.Domain/Delivery/Hosting/RelayGroupLedger.cs` (`CommitMutation` ~L190-318)
+  - `Modify` `source/Percolator.Infrastructure/Transport/Endpoints/AnonymousGroupRelayEndpoint.cs` + `GrpcAnonymousGroupRelayClient.cs` + `.proto` (if wire shape changes)
+  - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (`CommitGroupMutationAsync` caller contract)
+  - `Modify` `source/DecisionRegister.md` + affected `<Project>/Design.md` (QMS change control — human approval before code)
+- **Contract / Mechanism:**
+  1. **DECISION REQUIRED (genuine architectural alternatives — `DEC-*` gate):**
+     - **Option A — Hash-bound title/timer:** relay keeps separate `RosterTitleHash`/`TimerHash` columns; non-admin mutations must supply `previousTitleHash == stored`; blob rewriting title/timer without admin proof is rejected cheaply at relay.
+     - **Option B — Client-side authority re-derivation:** relay keeps accepting opaque blobs but clients ignore admin-only fields (title/timer/roles) in snapshots whose last-mutation kind was `ModifyMemberProfile`; requires `GroupStateSnapshot` to carry `LastMutationKind` + presenter-proof metadata and `GroupStateSynchronizer` to filter roster fields by mutation kind.
+     - **Option C — Per-member-entry signed roster:** each roster entry carries a signature binding memberId+role+status; relay verifies a constant set of valid entries — largest crypto/design surface.
+  2. Whichever option: `CommitMutation(ModifyMemberProfile)` must not let a non-admin overwrite title/timer/role-rendered fields consumed by `GroupChannel.Rebase`; `PromotePending`/`DeletePending` must not let a pending member rewrite the full blob either (pending member may only append their own active entry — or the blob is not updated at all for those kinds, with entries derived from role-set deltas).
+- **Verify:** `dotnet test source/Percolator.Domain.Tests --no-restore --filter "FullyQualifiedName~RelayGroupLedger"` + full `dotnet test source/Percolator.sln --no-restore`.
+- **QMS:** `SYS-GROUP-MEMBERSHIP-LIFECYCLE`, `SYS-GROUP-REMOVAL-KEY-ROTATION`, `HAZ-REMOVED-MEMBER-EAVESDROPPING`, pending `DEC-*` record
+
+---
+
+### FIX-03 ⬜ — Domain: Verify Credential Signature & Actor Binding at Aggregate Write Path
+
+- **Addresses Findings:** `CAND-03`
+- **Files:**
+  - `Modify` `source/Percolator.Domain/Channels/Model/GroupChannel.cs` (`UpdateMemberProfileCredential` ~L459, `PromotePendingMember` ~L238, `CreateGenesis` ~L67)
+  - `Modify` all callers passing credentials (`GroupStateSynchronizer.BuildMembersFromRoster` path, `GroupLifecycleService`, tests)
+- **Contract / Mechanism:**
+  1. Add `ICryptoEngine` parameter to `UpdateMemberProfileCredential`/`PromotePendingMember`/credential-carrying `CreateGenesis` overloads; call `credential.VerifySignature(Id, actorId-or-memberId, engine)` and return `DomainResult.Failure(new DomainError("INVALID_CREDENTIAL", "..."))` on failure — credentials that don't verify never enter the aggregate.
+  2. `UpdateMemberProfileCredential` must also reject `credential.ProfileRevision <= existing.ProfileRevision` (monotonic rollback guard) with `DomainError("STALE_PROFILE_REVISION", ...)`.
+  3. Update all call sites (`GroupLifecycleService` already has `ICryptoEngine` in scope).
+- **Verify:** `dotnet test source/Percolator.Domain.Tests --no-restore --filter "FullyQualifiedName~GroupChannel"`; existing credential tests updated for the new engine param.
+- **QMS:** `HAZ-KEY-SUBSTITUTION-MITM`, `SYS-GROUP-MEMBERSHIP-LIFECYCLE`
+
+---
+
+### FIX-04 ⬜ — Domain: `IdentityProfile.ProfileRevision` Mutator Discipline
+
+- **Addresses Findings:** `CAND-05`
+- **Files:**
+  - `Modify` `source/Percolator.Domain/Identities/Model/IdentityProfile.cs` (~L16, ~L34-55, ~L115)
+  - `Modify` all `Rehydrate` call sites (`SqliteIdentityProfileRepository`, tests) to pass persisted `profileRevision` explicitly
+  - `Modify` `SimulatedPersonaHost` / `ProfileSyncWorkflow` call sites for the mutator rename (see `AUDIT-08` for ownership root cause)
+- **Contract / Mechanism:**
+  1. `Rehydrate`: make `profileRevision` a **required** parameter (drop `= 1` default) so persistence adapters cannot silently roll back.
+  2. Rename `IncrementProfileRevision()` → `AdvanceProfileRevisionForUpload()` (or equivalent intention-revealing name) to reflect it is only called by the profile-upload flow — narrow who legitimately calls it; consider folding the increment into the same command that produces the upload so an unbound public mutator isn't left standing.
+- **Verify:** `dotnet test source/Percolator.Domain.Tests --no-restore --filter "FullyQualifiedName~IdentityProfile"`; `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~IdentityProfileRepository"`.
+- **QMS:** `INV-AGGREGATE-ENCAPSULATION`
+
+---
+
+### FIX-05 ⬜ — Domain: Emit `MemberProfileUpdatedEvent` from `UpdateMemberProfileCredential`
+
+- **Addresses Findings:** `CAND-06`
+- **Files:**
+  - `Create` `source/Percolator.Domain/Channels/Events/MemberProfileUpdatedEvent.cs` (mirroring `ChannelMemberRoleChangedEvent` shape)
+  - `Modify` `source/Percolator.Domain/Channels/Model/GroupChannel.cs` (`UpdateMemberProfileCredential` ~L459: `AddDomainEvent(new MemberProfileUpdatedEvent(Id, actorId, CurrentEpoch, LastActivityUtc))`)
+- **Contract / Mechanism:**
+  1. `public sealed record MemberProfileUpdatedEvent(ChannelId ChannelId, PublicIdentityId MemberId, EpochNumber Epoch, DateTimeOffset OccurredOnUtc) : IDomainEvent;` — match sibling event record conventions exactly.
+- **Verify:** `dotnet test source/Percolator.Domain.Tests --no-restore --filter "FullyQualifiedName~GroupChannel"`.
+- **QMS:** `INV-AGGREGATE-ENCAPSULATION`
+
+---
+
+### FIX-06 ⬜ — Domain: `Rebase` Credential Preservation Must Not Mask Removals or Dedup Silently
+
+- **Addresses Findings:** `CAND-07`
+- **Files:**
+  - `Modify` `source/Percolator.Domain/Channels/Model/GroupChannel.cs` (`Rebase` ~L571-588)
+- **Contract / Mechanism:**
+  1. Replace silent prev-credential restoration with monotonic comparison: preserve `prevCred` only when `prevCred.ProfileRevision` is **greater** than any interpretation of the incoming entry (i.e., incoming has no credential) **and** `prevCred` still verifies against the incoming member's identity — OR simpler: stop preserving entirely and make the roster authoritative (relay roster entries always carry credentials per `FEAT-INFRA-01` `RosterEntry.ProfileCredential`; a missing credential in a snapshot **is** a removal). Choose during FIX — roster-authoritative is the minimal-trust rule.
+  2. Duplicate member IDs in `rosterList` must return `DomainResult.Failure(new DomainError("DUPLICATE_MEMBER", ...))` instead of `TryAdd`-skipping.
+- **Verify:** `dotnet test source/Percolator.Domain.Tests --no-restore --filter "FullyQualifiedName~GroupChannel"`; update `UpdateMemberProfileCredential_And_Rebase_PreservesCredential` to match the new rule.
+- **QMS:** `HAZ-REMOVED-MEMBER-EAVESDROPPING`, `SYS-GROUP-MEMBERSHIP-LIFECYCLE`
+
+---
+
+### FIX-07 ⬜ — Domain: `ChannelMember` Silent Credential Drop & Ignored `DomainResult`
+
+- **Addresses Findings:** `CAND-08`
+- **Files:**
+  - `Modify` `source/Percolator.Domain/Channels/Model/ChannelMember.cs` (ctor ~L32, `SetProfileCredential` ~L93)
+  - `Modify` `source/Percolator.Domain/Channels/Model/GroupChannel.cs` (`PromotePendingMember` ~L255, `UpdateMemberProfileCredential` ~L470)
+- **Contract / Mechanism:**
+  1. `ChannelMember` ctor: `throw new ArgumentException` (programmer error, not domain failure) when `profileCredential != null && state is not Active` — converting silent data loss into a defect signal.
+  2. `GroupChannel`: propagate `SetProfileCredential`'s `DomainResult` (return it on failure) in both call sites rather than discarding.
+- **Verify:** `dotnet test source/Percolator.Domain.Tests --no-restore --filter "FullyQualifiedName~GroupChannel"`.
+- **QMS:** `INV-AGGREGATE-ENCAPSULATION`
+
+---
+
+### FIX-08 ⬜ — Domain Tests: `GroupMemberProfileCredential` Tamper Matrix + `CreateGenesis` `ADMIN_NOT_ACTIVE`
+
+- **Addresses Findings:** `CAND-10`
+- **Files:**
+  - `Create` `source/Percolator.Domain.Tests/Channels/GroupMemberProfileCredentialTests.cs`
+  - `Modify` `source/Percolator.Domain.Tests/Delivery/RelayGroupLedgerTests.cs` (add genesis `ADMIN_NOT_ACTIVE` `[TestCase]`)
+- **Contract / Mechanism:**
+  1. `CreateSigned` → `VerifySignature` happy path `true`; `[TestCase]`-matrix tamper cases → `false`: wrong `channelId`, wrong `memberId`, mutated `profileKey32` byte, mutated signature byte, `profileRevision` mismatch. Use the deterministic in-repo `ICryptoEngine` double or real `SignalCryptoEngine` — whichever the domain test suite already injects.
+  2. `RelayGroupLedgerTests`: `[TestCase]` where genesis `adminUuidCiphertexts` is disjoint from `activeUuidCiphertexts` → `ADMIN_NOT_ACTIVE` failure.
+- **Verify:** `dotnet test source/Percolator.Domain.Tests --no-restore --filter "FullyQualifiedName~GroupMemberProfileCredential|FullyQualifiedName~RelayGroupLedger"` — all green.
+- **QMS:** `HAZ-KEY-SUBSTITUTION-MITM`, `SYS-GROUP-MEMBERSHIP-LIFECYCLE`
+
+---
+
+### FIX-GATE-01 ⬜ — Full-Solution Test Suite, Simulator Replay & QMS Compliance Gate
+
+- **Dependencies:** All `FIX-01` .. `FIX-NN` remediation tickets `✅`.
+- **Files:**
+  - `Modify` `source/plan-refactor.md` (~L3: update prerequisite note if `missing-features.md` reference or helper contracts changed during `FIX-*`).
+- **Verification Steps:**
+  1. Build the entire solution with zero warnings or errors:
+     `dotnet build source/Percolator.sln --no-restore`
+  2. Execute all unit, contract, and integration test suites across the solution:
+     `dotnet test source/Percolator.sln --no-build --verbosity minimal`
+  3. Execute the full `Percolator.Simulator` scripted scenario replay suite (mandatory whenever Simulator, Application, Chat, or Infrastructure DI/workflows change):
+     `dotnet run --project source/Percolator.Simulator/Percolator.Simulator.csproj --framework net10.0-windows10.0.19041.0 -- --replay Scenarios`
+  4. Execute the automated QMS traceability and boundary compliance validator:
+     `pwsh -File source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1`
+- **Verify:** All 4 commands exit `0` (`0` build warnings/errors, `0` failed tests, `0` skipped tests, all Simulator scenarios pass, QMS audit green).
+- **QMS:** `SYS-GROUP-MEMBERSHIP-LIFECYCLE`, `SYS-GROUP-REMOVAL-KEY-ROTATION`, `SYS-DETERMINISTIC-ZEROIZATION`, `SYS-UNTRUSTED-ENDPOINT-SSRF-DENIAL`, `SYS-ISOLATED-PERSONAS`, `DEP-INFRA-SEGREGATION-ROLE`
