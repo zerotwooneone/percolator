@@ -623,7 +623,37 @@ public class GroupChannelTests
 
         var rebasedMemberWithoutCred = ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow);
         group.Rebase(new EpochNumber(2), new[] { rebasedMemberWithoutCred }, _cryptoEngine, _timeProvider).IsSuccess.Should().BeTrue();
-        group.ActiveMembers.Single(m => m.Id == _ownerId).ProfileCredential.Should().BeSameAs(cred2);
+        group.ActiveMembers.Single(m => m.Id == _ownerId).ProfileCredential.Should().BeNull();
+        cred2.IsDisposed.Should().BeTrue();
+    }
+
+    [Test]
+    public void Rebase_WhenDuplicateMemberOrExceedsCapacity_ReturnsFailureWithoutMutatingState()
+    {
+        var group = CreateGroup();
+
+        var duplicateResult = group.Rebase(
+            new EpochNumber(1),
+            [
+                ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow),
+                ActiveMember(_ownerId, ChannelRole.Member, _timeProvider.UtcNow)
+            ],
+            _cryptoEngine,
+            _timeProvider);
+        duplicateResult.IsFailure.Should().BeTrue();
+        duplicateResult.Error.Code.Should().Be("DUPLICATE_MEMBER");
+        group.CurrentEpoch.Should().Be(EpochNumber.Genesis);
+
+        var oversized = new List<ChannelMember> { ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow) };
+        for (int i = 0; i < GroupChannel.MaxGroupMembers; i++)
+        {
+            oversized.Add(ActiveMember(PublicIdentityId.New(), ChannelRole.Member, _timeProvider.UtcNow));
+        }
+
+        var capacityResult = group.Rebase(new EpochNumber(1), oversized, _cryptoEngine, _timeProvider);
+        capacityResult.IsFailure.Should().BeTrue();
+        capacityResult.Error.Code.Should().Be("MAX_GROUP_CAPACITY_EXCEEDED");
+        group.CurrentEpoch.Should().Be(EpochNumber.Genesis);
     }
 
     [Test]

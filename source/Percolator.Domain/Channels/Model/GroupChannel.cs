@@ -630,9 +630,24 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
                 "Rebased channel roster must contain at least one active administrator."));
         }
 
+        if (rosterList.Count > MaxGroupMembers)
+        {
+            return DomainResult.Failure(new DomainError(
+                "MAX_GROUP_CAPACITY_EXCEEDED",
+                $"Rebased channel roster cannot exceed {MaxGroupMembers} members."));
+        }
+
         ArgumentNullException.ThrowIfNull(cryptoEngine);
+        var seenIds = new HashSet<PublicIdentityId>(rosterList.Count);
         foreach (var member in rosterList)
         {
+            if (!seenIds.Add(member.Id))
+            {
+                return DomainResult.Failure(new DomainError(
+                    "DUPLICATE_MEMBER",
+                    $"Duplicate member {member.Id} in rebased roster."));
+            }
+
             if (member.ProfileCredential is not null && !member.ProfileCredential.VerifySignature(Id, member.Id, cryptoEngine))
             {
                 return DomainResult.Failure(new DomainError(
@@ -650,23 +665,25 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
                 $"Disappearing message timer must be null, 0, or in range 1..{DisappearingMessageTimerRules.MaxTimerSeconds} seconds."));
         }
 
-        var previousCredentials = _members
-            .Where(m => m.IsActive && m.ProfileCredential != null)
+        var incomingCredByMember = rosterList
+            .Where(m => m.ProfileCredential is not null)
             .ToDictionary(m => m.Id, m => m.ProfileCredential!);
+
+        foreach (var existingMember in _members)
+        {
+            if (existingMember.ProfileCredential is { } oldCred &&
+                (!incomingCredByMember.TryGetValue(existingMember.Id, out var newCred) || !ReferenceEquals(oldCred, newCred)))
+            {
+                oldCred.Dispose();
+            }
+        }
 
         _members.Clear();
         _membersById.Clear();
         foreach (var member in rosterList)
         {
-            if (member.IsActive && member.ProfileCredential == null && previousCredentials.TryGetValue(member.Id, out var prevCred))
-            {
-                member.SetProfileCredential(prevCred);
-            }
-
-            if (_membersById.TryAdd(member.Id, member))
-            {
-                _members.Add(member);
-            }
+            _membersById.Add(member.Id, member);
+            _members.Add(member);
         }
 
         CurrentEpoch = newEpoch;
