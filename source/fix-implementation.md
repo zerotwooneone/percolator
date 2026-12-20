@@ -130,7 +130,9 @@ No production types are introduced during Phase 1 (`AUDIT-01` .. `AUDIT-09`). Ty
 
 ---
 
-### AUDIT-04 ⬜ — Critical Review of `01532e70` (`FEAT-CHAT-01B`: `ChangeMemberRoleAsync`, `InviteGroupMemberAsync`, `UpdateOwnMemberProfileAsync` & Credential Signing)
+### AUDIT-04 ✅ — Critical Review of `01532e70` (`FEAT-CHAT-01B`: `ChangeMemberRoleAsync`, `InviteGroupMemberAsync`, `UpdateOwnMemberProfileAsync` & Credential Signing)
+
+**Verified:** `git show 01532e70` (5 files, +252/−2) + cross-verification against `GroupChannel.InviteMember`/`ChangeMemberRole`/`PromotePendingMember` domain guards, `RelayGroupLedger` admin/member mutation rules, `DirectChannelStatus`, and `PeerContact` trust/state enums. 8 candidates recorded (`CAND-28`..`CAND-35`: 5 accepted → `FIX-20`..`FIX-24`; `CAND-33`/`CAND-34` dismissed). Only `fix-implementation.md` modified.
 
 - **Target Commit:** `01532e70736c4324bdb86f803c8447aabc7308e1`
 - **Files in Commit:**
@@ -265,6 +267,14 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
 | `CAND-25` | `AUDIT-03` (`5523f198`) | **Low** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:215-226,695-706` | `GroupInvitationDto` carries `GroupMasterKey`/`ZkGroupPublicParams` as heap `byte[]` (`material.MasterKey.Span.ToArray()`) serialized into padded envelope bytes — neither the DTO arrays nor the padded buffer are zeroized after send. Secret material survives in GC memory. Violates `SYS-DETERMINISTIC-ZEROIZATION` | `Accepted -> FIX-19` |
 | `CAND-26` | `AUDIT-03` (`5523f198`) | — | `Lazy-AI` | `Percolator.Application/Sessions/PairwiseSessionEstablishment.cs` | Suspected orphaned helper after `GroupLifecycleService` dropped all call sites | `Dismissed` — still used by `GroupKeyDistributionService`; not dead code |
 | `CAND-27` | `AUDIT-03` (`5523f198`) | — | `Security/Privacy` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:966-976` | Non-contact fan-out via `RelayedOneToOne` + `default(DeviceId)` may still fail to reach members with no pairwise channel/session (delivery depends on egress account-level/GSE-token resolution outside this diff) | `Dismissed as unverifiable-in-diff` — intent is egress-side account resolution; delivery correctness folded into `FIX-14` verification (integration coverage required) |
+| `CAND-28` | `AUDIT-04` (`01532e70`) | **High** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:206-213,665-675` | Consent gate checks only channel **existence**, not `DirectChannelStatus == Active` (`PendingAcceptance` channels pass), and only `contact.TrustLevel == Blocked` — a `PendingApproval`/`PendingOutbound`/`Rejected`/non-existent contact is still invitable. `GroupInvitationDto` carries the `GroupMasterKey`, so group key material can be delivered to a peer who has not accepted a pairwise contact. Applies to both `InviteGroupMemberAsync` and the `CreateGroupAsync` invite loop. Violates `SYS-CONTACT-CONSENT-GATE`, `DEC-PAIRWISE-GROUP-INVITES` | `Accepted -> FIX-20` |
+| `CAND-29` | `AUDIT-04` (`01532e70`) | **Medium** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:741-749,710-735` | `TryBuildLocalProfileCredentialAsync` signs `revision = profile?.ProfileRevision ?? 1u` with no hosted-revision consultation: when no `IdentityProfile` exists or the profile was never uploaded to the group's relay, `UpdateOwnMemberProfileAsync` publishes a credential advertising `ProfileRevision=1` for a nonexistent/stale hosted slot — peers fetch nothing or hit a `HostedRevision`/metadata mismatch. Credential revision and hosted slot revision are two unsynchronized counters | `Accepted -> FIX-21` |
+| `CAND-30` | `AUDIT-04` (`01532e70`) | **Low** | `Lazy-AI` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:125,310-312,714-718` | Inconsistent handling when `TryBuildLocalProfileCredentialAsync` returns `null`: `CreateGroupAsync` and `AcceptGroupInvitationAsync` silently proceed cred-less (member joins without profile credential — invisible degradation), while `UpdateOwnMemberProfileAsync` fails `PROFILE_KEYS_MISSING`. No log distinguishes "keys absent" from "credential omitted intentionally" | `Accepted -> FIX-22` |
+| `CAND-31` | `AUDIT-04` (`01532e70`) | **Medium** | `Lazy-AI` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:690-707,922-946` | `InviteGroupMemberAsync` never persists an outbound invitation record — if `SendGroupInvitationPairwiseAsync` fails (logged + swallowed), the invitee is `Pending` on the relay with no resend path: `InviteMember` rejects already-`Invited` targets, so the member is stuck for the 7-day TTL until `ExpireStaleInvitationsAsync` sweeps. New `InvitationId` per call also means the DTO's id can't be reconciled with anything local | `Accepted -> FIX-23` |
+| `CAND-32` | `AUDIT-04` (`01532e70`) | **Low** | `Lazy-AI` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:720-726` | `UpdateOwnMemberProfileAsync` uses `allowNoOpWhenEpochUnchanged: false` — every call commits `ModifyMemberProfile` (epoch bump + full roster re-encrypt + fan-out) even when the rebuilt credential is byte-identical; repeated calls burn epochs and trigger unnecessary peer re-sync | `Accepted -> FIX-24` |
+| `CAND-33` | `AUDIT-04` (`01532e70`) | — | `Security/Privacy` | `Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs:861` | Whether existing members' `ProfileCredential`s survive `ModifyRole`/`AddPending`/`DeleteMember`/`ModifyMemberProfile` commits | `Dismissed` — `EncryptRoster` serializes the in-memory mutated aggregate which retains all member credentials; fake codec round-trip test confirms shape. Real wire-codec fidelity is `AUDIT-06` scope |
+| `CAND-34` | `AUDIT-04` (`01532e70`) | — | `Security/Privacy` | `GroupChannel.cs:352-390`; `RelayGroupLedger.cs:262-290` | `ChangeMemberRoleAsync` authorization parity: promoted admin promoting/demoting, sole-admin self-demotion, pending-member targets | `Dismissed` — domain guards `LAST_ADMIN_CANNOT_BE_DEMOTED` and requires actor-admin; relay `ModifyRole`/`AddPending` require admin presenter — both layers agree, admin-parity is intended |
+| `CAND-35` | `AUDIT-04` (`01532e70`) | **Low** | `Tests/QMS` | `Percolator.Apps.Chat.Tests/Features/Groups/GroupLifecycleServiceTests.cs:781-864` | New tests cover ModifyRole commit, direct-channel-required guard, AddPending+fan-out, and credential signature — but no coverage for `PendingAcceptance`-channel or non-`Active` contact invites (`CAND-28`), cred-less owner degradation (`CAND-30`), or `HostedRevision` mismatch (`CAND-21`) | `Accepted -> FIX-20` (consent tests) / per-ticket coverage in `FIX-21`..`FIX-24` |
 
 ---
 
@@ -546,6 +556,74 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
   2. Note dependency: the padded-envelope bytes produced by `SteppedPadding.CreatePaddedEnvelopeBytes` may be retained inside `OutboundPayloadContext` through egress — verify whether egress clones/zeroizes; scope to what's provably owned by this call path.
 - **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`.
 - **QMS:** `SYS-DETERMINISTIC-ZEROIZATION`, `INV-SECRET-ZEROIZATION`
+
+---
+
+### FIX-20 ⬜ — Apps.Chat: Enforce Consent Gate — Active Channel + Active Contact for Group Invites
+
+- **Addresses Findings:** `CAND-28`, `CAND-35` (test coverage)
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (`InviteGroupMemberAsync` ~L665-675, `CreateGroupAsync` invite loop ~L206-213)
+  - `Modify` `source/Percolator.Apps.Chat.Tests/Features/Groups/GroupLifecycleServiceTests.cs`
+- **Contract / Mechanism:**
+  1. In `InviteGroupMemberAsync`, require `directChannel.Status == DirectChannelStatus.Active` (not just non-null) **and** `directChannel.RelayEndpoint == group.RelayEndpoint` (same-relay parity per plan — fetch the group's endpoint before the guard, inside the pre-commit section) — return `DIRECT_CHANNEL_REQUIRED`/`CHANNEL_NOT_ACTIVE`/`RELAY_MISMATCH` otherwise so a `PendingAcceptance` or cross-relay channel cannot carry key material.
+  2. Require `contact?.State == ContactState.Active` (not just `TrustLevel != Blocked`) — `PendingApproval`, `PendingOutbound`, `Rejected`, and absent contacts are all non-consenting. Decide whether `Tofu`-vs-`Untrusted` trust levels gate invites or whether `Active` state alone is the consent signal; document the choice.
+  3. Apply the same `Status == Active` check in the `CreateGroupAsync` invite loop (currently silently skips non-existent channels; extend to skip non-active ones, ideally with the same warning log).
+  4. Tests: `PendingAcceptance` channel + `PendingApproval`/`PendingOutbound`/missing contact → invite rejected with zero relay mutations; happy-path preserved (`CAND-35` coverage).
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`.
+- **QMS:** `SYS-CONTACT-CONSENT-GATE`, `DEC-PAIRWISE-GROUP-INVITES`, `HAZ-KEY-SUBSTITUTION-MITM`
+
+---
+
+### FIX-21 ⬜ — Apps.Chat: Align Credential `ProfileRevision` With Hosted Slot Revision
+
+- **Addresses Findings:** `CAND-29`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (`TryBuildLocalProfileCredentialAsync` ~L738-750, `UpdateOwnMemberProfileAsync` ~L710-735)
+  - `Review` `source/Percolator.Apps.Chat/Features/Profiles/ProfileSyncWorkflow.cs` (profile-upload path that owns `IdentityProfile.ProfileRevision` progression — see `AUDIT-08` cross-ref)
+- **Contract / Mechanism:**
+  1. Decide the authoritative revision source for the group credential: (a) `IdentityProfile.ProfileRevision` only when the profile has been successfully uploaded to **this group's relay** (needs per-relay hosted-revision tracking), or (b) sign revision `0`/omit until first upload. The `?? 1u` fallback must go — a missing `IdentityProfile` should either fail credential build or produce an explicitly "unpublished" credential, not a fabricated revision.
+  2. `UpdateOwnMemberProfileAsync` should fail (or skip with log) when the local profile has never been uploaded to the group's `RelayEndpoint` — peers cannot satisfy a credential whose revision has no hosted slot.
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`; regression: no `IdentityProfile` → credential build fails/skips, not `revision=1`.
+- **QMS:** `HAZ-KEY-SUBSTITUTION-MITM`, `SYS-GROUP-MEMBERSHIP-LIFECYCLE`
+
+---
+
+### FIX-22 ⬜ — Apps.Chat: Consistent Cred-Less Handling for Credential Build Failures
+
+- **Addresses Findings:** `CAND-30`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (`CreateGroupAsync` ~L125, `AcceptGroupInvitationAsync` ~L310, `UpdateOwnMemberProfileAsync` ~L714)
+- **Contract / Mechanism:**
+  1. Pick one policy for `TryBuildLocalProfileCredentialAsync` returning `null`: either fail all three flows with `PROFILE_KEYS_MISSING` (strongest — every active member must carry a credential), or allow cred-less join but log a warning + emit a domain-visible signal so the missing credential is observable rather than silent. Document the chosen invariant in `GroupChannel`'s member-credential contract.
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`.
+- **QMS:** `anti-shortcut-discipline` (explicit error signaling), `SYS-GROUP-MEMBERSHIP-LIFECYCLE`
+
+---
+
+### FIX-23 ⬜ — Apps.Chat: Persist Outbound Invitation for Resend/Tracking
+
+- **Addresses Findings:** `CAND-31`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (`InviteGroupMemberAsync` ~L690-707)
+  - `Review` `source/Percolator.Apps.Chat/Features/GroupInvitations/` + `IGroupInvitationRepository` (whether a sender-side invitation record type/port exists or must be added)
+- **Contract / Mechanism:**
+  1. Persist an outbound invitation record (invitation id, invitee, channel, expiry, send status) before/with the pairwise send so a failed send can be retried with the **same** `InvitationId` — avoids the new-id-per-attempt drift and gives the UI a trackable pending invite.
+  2. Resend path: `InviteMember` rejects already-`Invited` targets, so retry must reuse the persisted record + resend the DTO without re-committing `AddPending` — model the command as "resend existing invite" vs "create new invite".
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`; test: send failure → retry resends same `InvitationId`, no second `AddPending` commit.
+- **QMS:** `DEC-PAIRWISE-GROUP-INVITES`, `SYS-GROUP-MEMBERSHIP-LIFECYCLE`
+
+---
+
+### FIX-24 ⬜ — Apps.Chat: Skip No-Op `ModifyMemberProfile` Commits
+
+- **Addresses Findings:** `CAND-32`
+- **Files:**
+  - `Modify` `source/Percolator.Apps.Chat/Features/Groups/GroupLifecycleService.cs` (`UpdateOwnMemberProfileAsync` ~L720-726)
+- **Contract / Mechanism:**
+  1. Before calling `CommitGroupMutationAsync`, compare the rebuilt credential against the member's existing `ProfileCredential` (profile key + identity key + revision + signature); when identical, return `Success` early without a relay commit — avoids epoch burn and peer re-sync noise. (Equality semantics need a comparison on `GroupMemberProfileCredential` — add only if absent.)
+- **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~GroupLifecycle"`; regression: identical profile update → zero relay commits.
+- **QMS:** `DEC-RESULT-ORIENTED-HOTPATH`, `SYS-GROUP-MEMBERSHIP-LIFECYCLE`
 
 ---
 
