@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Percolator.PluginSdk.Profiles;
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Ingress;
@@ -56,6 +57,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private readonly IRelayDirectory _relayDirectory;
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IGroupStatePersistenceUnit _persistenceUnit;
+    private readonly IProfileDeliveryClient _profileDeliveryClient;
     private readonly ILogger<GroupLifecycleService> _logger;
 
     public GroupLifecycleService(
@@ -82,6 +84,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         IRelayDirectory relayDirectory,
         GroupSendEndorsementCoordinator endorsementCoordinator,
         IGroupStatePersistenceUnit persistenceUnit,
+        IProfileDeliveryClient profileDeliveryClient,
         ILogger<GroupLifecycleService> logger)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
@@ -107,6 +110,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _persistenceUnit = persistenceUnit ?? throw new ArgumentNullException(nameof(persistenceUnit));
+        _profileDeliveryClient = profileDeliveryClient ?? throw new ArgumentNullException(nameof(profileDeliveryClient));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -143,7 +147,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var material = _zkGroupCrypto.GenerateGroupMaterial();
 
         var channelId = ChannelId.New();
-        var creatorCredential = await TryBuildLocalProfileCredentialAsync(channelId, command.CreatorId, ct).ConfigureAwait(false);
+        var creatorCredentialResult = await TryBuildLocalProfileCredentialAsync(
+            channelId, command.Relay, command.CreatorId, ct).ConfigureAwait(false);
+        var creatorCredential = creatorCredentialResult.IsSuccess ? creatorCredentialResult.Value : null;
         var genesisResult = creatorCredential is not null
             ? GroupChannel.CreateGenesis(
                 channelId,
@@ -350,8 +356,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 disappearingMessageTimerSeconds);
 
             // Invitee self-promotion; no inviter involvement required (session-flow §7.2).
-            var accepterCredential = await TryBuildLocalProfileCredentialAsync(
-                invitation.TargetGroupChannelId, command.AccepterId, ct).ConfigureAwait(false);
+            var accepterCredentialResult = await TryBuildLocalProfileCredentialAsync(
+                invitation.TargetGroupChannelId, relayEndpoint, command.AccepterId, ct).ConfigureAwait(false);
+            var accepterCredential = accepterCredentialResult.IsSuccess ? accepterCredentialResult.Value : null;
             var promoteResult = accepterCredential is not null
                 ? group.PromotePendingMember(command.AccepterId, accepterCredential, _cryptoEngine, _timeProvider)
                 : group.PromotePendingMember(command.AccepterId, _timeProvider);
@@ -790,11 +797,25 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        var cred = await TryBuildLocalProfileCredentialAsync(command.ChannelId, command.ActorId, ct).ConfigureAwait(false);
-        if (cred is null)
+        var group = await _channelRepo.GetGroupByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
+        if (group is null)
         {
-            return DomainResult.Failure(new DomainError("PROFILE_KEYS_MISSING", "Identity or profile key is missing for owner."));
+            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
         }
+
+        if (group.RelayEndpoint is null)
+        {
+            return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group channel has no relay endpoint."));
+        }
+
+        var credResult = await TryBuildLocalProfileCredentialAsync(
+            command.ChannelId, group.RelayEndpoint, command.ActorId, ct).ConfigureAwait(false);
+        if (credResult.IsFailure)
+        {
+            return DomainResult.Failure(credResult.Error!);
+        }
+
+        var cred = credResult.Value!;
 
         var commitResult = await CommitGroupMutationAsync(
             command.ChannelId,
@@ -825,18 +846,39 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         return DomainResult.Success();
     }
 
-    private async Task<GroupMemberProfileCredential?> TryBuildLocalProfileCredentialAsync(
-        ChannelId channelId, PublicIdentityId ownerId, CancellationToken ct)
+    private async Task<DomainResult<GroupMemberProfileCredential>> TryBuildLocalProfileCredentialAsync(
+        ChannelId channelId, RelayEndpoint groupRelayEndpoint, PublicIdentityId ownerId, CancellationToken ct)
     {
         using var privKey = await _localIdentityKeyStore.GetIdentityPrivateKeyAsync(ownerId, ct).ConfigureAwait(false);
         var pubKey = await _localIdentityKeyStore.GetIdentityPublicKeyAsync(ownerId, ct).ConfigureAwait(false);
         using var profileKey = await _localIdentityKeyStore.GetProfileKeyAsync(ownerId, ct).ConfigureAwait(false);
-        if (privKey is null || pubKey is null || profileKey is null) return null;
+        if (privKey is null || pubKey is null || profileKey is null)
+        {
+            return DomainResult<GroupMemberProfileCredential>.Failure(
+                new DomainError("PROFILE_KEYS_MISSING", "Identity or profile key is missing for owner."));
+        }
 
         var profile = await _identityProfileRepo.GetByIdAsync(ownerId, ct).ConfigureAwait(false);
-        var revision = profile?.ProfileRevision ?? 1u;
-        return GroupMemberProfileCredential.CreateSigned(
-            channelId, ownerId, profileKey.Span, pubKey, privKey.Span, revision, _cryptoEngine);
+        if (profile is null)
+        {
+            return DomainResult<GroupMemberProfileCredential>.Failure(
+                new DomainError("PROFILE_NOT_INITIALIZED", "Owner identity profile has not been initialized."));
+        }
+
+        var locator = BlindedProfileLocator.Derive(pubKey, profileKey, _cryptoEngine);
+        var fetchResult = await _profileDeliveryClient.FetchProfileAsync(
+            groupRelayEndpoint.ToUri(), locator, ct).ConfigureAwait(false);
+        if (fetchResult.IsFailure || fetchResult.Value.HostedRevision < profile.ProfileRevision)
+        {
+            return DomainResult<GroupMemberProfileCredential>.Failure(
+                new DomainError(
+                    "PROFILE_NOT_HOSTED",
+                    $"Owner profile revision {profile.ProfileRevision} is not yet hosted on relay {groupRelayEndpoint.Value}."));
+        }
+
+        return DomainResult<GroupMemberProfileCredential>.Success(
+            GroupMemberProfileCredential.CreateSigned(
+                channelId, ownerId, profileKey.Span, pubKey, privKey.Span, fetchResult.Value.HostedRevision, _cryptoEngine));
     }
 
     public async ValueTask<DomainResult> ExpireStaleInvitationsAsync(CancellationToken ct = default)

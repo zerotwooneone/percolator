@@ -41,6 +41,7 @@ public sealed class GroupLifecycleServiceTests
     private GroupLifecycleService _sut = null!;
 
     private InMemoryPeerContactRepository _contactRepo = null!;
+    private FakeProfileDeliveryClient _profileDeliveryClient = null!;
 
     private PublicIdentityId _creatorId;
     private PublicIdentityId _inviteeId;
@@ -118,6 +119,7 @@ public sealed class GroupLifecycleServiceTests
             _relayDirectory,
             endorsementCoordinator,
             persistenceUnit,
+            _profileDeliveryClient = new FakeProfileDeliveryClient(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupLifecycleService>.Instance);
 
         _creatorId = PublicIdentityId.New();
@@ -873,6 +875,11 @@ public sealed class GroupLifecycleServiceTests
         var pub = IdentityKey.FromSpan(pubRaw.Span);
         using var profileKey = ProfileKey.Generate();
         await _localIdentityKeyStore.SaveIdentityKeysAsync(_creatorId, priv, pub, profileKey);
+        var ownerProfile = IdentityProfile.Create(_creatorId, "Alice", IdentityRole.UserPersona, _timeProvider).Value!;
+        await _identityProfileRepo.SaveAsync(ownerProfile);
+        var locator = BlindedProfileLocator.Derive(pub, profileKey, _cryptoEngine);
+        _profileDeliveryClient.HostedProfiles[locator] = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
+        _profileDeliveryClient.HostedRevisions[locator] = 1;
 
         var createRes = await _sut.CreateGroupAsync(
             new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
@@ -962,6 +969,48 @@ public sealed class GroupLifecycleServiceTests
 
         result.IsFailure.Should().BeTrue();
         result.Error!.Code.Should().Be(expectedCode);
+        _relayClient.CommittedChanges.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task UpdateOwnMemberProfileAsync_WhenProfileNotInitialized_FailsWithZeroRelayCommits()
+    {
+        var (priv, pubRaw) = _cryptoEngine.GenerateEphemeralKeyPair();
+        var pub = IdentityKey.FromSpan(pubRaw.Span);
+        using var profileKey = ProfileKey.Generate();
+        await _localIdentityKeyStore.SaveIdentityKeysAsync(_creatorId, priv, pub, profileKey);
+
+        var createRes = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createRes.Value;
+        _relayClient.CommittedChanges.Clear();
+
+        var result = await _sut.UpdateOwnMemberProfileAsync(new UpdateOwnGroupProfileCommand(channelId, _creatorId));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("PROFILE_NOT_INITIALIZED");
+        _relayClient.CommittedChanges.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task UpdateOwnMemberProfileAsync_WhenProfileNotHosted_FailsWithZeroRelayCommits()
+    {
+        var (priv, pubRaw) = _cryptoEngine.GenerateEphemeralKeyPair();
+        var pub = IdentityKey.FromSpan(pubRaw.Span);
+        using var profileKey = ProfileKey.Generate();
+        await _localIdentityKeyStore.SaveIdentityKeysAsync(_creatorId, priv, pub, profileKey);
+        var ownerProfile = IdentityProfile.Create(_creatorId, "Alice", IdentityRole.UserPersona, _timeProvider).Value!;
+        await _identityProfileRepo.SaveAsync(ownerProfile);
+
+        var createRes = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createRes.Value;
+        _relayClient.CommittedChanges.Clear();
+
+        var result = await _sut.UpdateOwnMemberProfileAsync(new UpdateOwnGroupProfileCommand(channelId, _creatorId));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("PROFILE_NOT_HOSTED");
         _relayClient.CommittedChanges.Should().BeEmpty();
     }
 }
