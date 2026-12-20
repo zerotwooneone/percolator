@@ -77,7 +77,7 @@ public class GroupRosterProfileSyncServiceTests
             _groupId, _coMemberId, profileKey.Span, pub, priv.Span, 2, _cryptoEngine);
 
         var group = GroupChannel.CreateGenesis(_groupId, _localOwnerId, "Core", _timeProvider, _relayEndpoint, new[] { _coMemberId }).Value!;
-        group.PromotePendingMember(_coMemberId, _timeProvider, cred);
+        group.PromotePendingMember(_coMemberId, cred, _cryptoEngine, _timeProvider);
         await _channelRepo.SaveGroupAsync(group);
 
         var locator = BlindedProfileLocator.Derive(pub, profileKey, _cryptoEngine);
@@ -116,8 +116,19 @@ public class GroupRosterProfileSyncServiceTests
         using var profileKey = ProfileKey.Generate();
         var forgedCred = new GroupMemberProfileCredential(profileKey.Span, pub, 1, new byte[64]);
 
-        var group = GroupChannel.CreateGenesis(_groupId, _localOwnerId, "Core", _timeProvider, _relayEndpoint, new[] { _coMemberId }).Value!;
-        group.PromotePendingMember(_coMemberId, _timeProvider, forgedCred);
+        var group = GroupChannel.Rehydrate(
+            _groupId,
+            "Core",
+            new EpochNumber(1),
+            _timeProvider.UtcNow,
+            _timeProvider.UtcNow,
+            new[]
+            {
+                new ChannelMember(_localOwnerId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, _timeProvider.UtcNow)),
+                new ChannelMember(_coMemberId, ChannelRole.Member, new MembershipState.Active(new EpochNumber(1), _timeProvider.UtcNow), forgedCred)
+            },
+            payloads: null,
+            _relayEndpoint);
         await _channelRepo.SaveGroupAsync(group);
 
         var sutWithStrictVerify = new GroupRosterProfileSyncService(
@@ -169,7 +180,7 @@ public class GroupRosterProfileSyncServiceTests
             _groupId, _coMemberId, profileKey.Span, pub, priv.Span, 1, _cryptoEngine);
 
         var group = GroupChannel.CreateGenesis(_groupId, _localOwnerId, "Core", _timeProvider, _relayEndpoint, new[] { _coMemberId }).Value!;
-        group.PromotePendingMember(_coMemberId, _timeProvider, cred);
+        group.PromotePendingMember(_coMemberId, cred, _cryptoEngine, _timeProvider);
         await _channelRepo.SaveGroupAsync(group);
 
         await _sut.SyncGroupMemberProfilesAsync(_groupId, _localOwnerId);
@@ -188,7 +199,7 @@ public class GroupRosterProfileSyncServiceTests
             _groupId, _coMemberId, profileKey.Span, pub, priv.Span, 5, _cryptoEngine);
 
         var group = GroupChannel.CreateGenesis(_groupId, _localOwnerId, "Core", _timeProvider, _relayEndpoint, new[] { _coMemberId }).Value!;
-        group.PromotePendingMember(_coMemberId, _timeProvider, cred);
+        group.PromotePendingMember(_coMemberId, cred, _cryptoEngine, _timeProvider);
         await _channelRepo.SaveGroupAsync(group);
 
         var locator = BlindedProfileLocator.Derive(pub, profileKey, _cryptoEngine);

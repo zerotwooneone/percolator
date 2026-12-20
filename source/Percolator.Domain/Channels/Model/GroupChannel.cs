@@ -2,6 +2,7 @@ using System.ComponentModel;
 using Percolator.Domain.Channels.Events;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -70,8 +71,39 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         string name,
         IDateTimeProvider timeProvider,
         RelayEndpoint? relayEndpoint = null,
-        IEnumerable<PublicIdentityId>? initialInvitees = null,
-        GroupMemberProfileCredential? creatorProfileCredential = null)
+        IEnumerable<PublicIdentityId>? initialInvitees = null)
+        => CreateGenesisInternal(id, creatorId, name, timeProvider, relayEndpoint, initialInvitees, creatorProfileCredential: null);
+
+    public static DomainResult<GroupChannel> CreateGenesis(
+        ChannelId id,
+        PublicIdentityId creatorId,
+        string name,
+        GroupMemberProfileCredential creatorProfileCredential,
+        ICryptoEngine cryptoEngine,
+        IDateTimeProvider timeProvider,
+        RelayEndpoint? relayEndpoint = null,
+        IEnumerable<PublicIdentityId>? initialInvitees = null)
+    {
+        ArgumentNullException.ThrowIfNull(creatorProfileCredential);
+        ArgumentNullException.ThrowIfNull(cryptoEngine);
+
+        if (!creatorProfileCredential.VerifySignature(id, creatorId, cryptoEngine))
+        {
+            return DomainResult<GroupChannel>.Failure(
+                new DomainError("INVALID_CREDENTIAL_SIGNATURE", "Member profile credential signature verification failed."));
+        }
+
+        return CreateGenesisInternal(id, creatorId, name, timeProvider, relayEndpoint, initialInvitees, creatorProfileCredential);
+    }
+
+    private static DomainResult<GroupChannel> CreateGenesisInternal(
+        ChannelId id,
+        PublicIdentityId creatorId,
+        string name,
+        IDateTimeProvider timeProvider,
+        RelayEndpoint? relayEndpoint,
+        IEnumerable<PublicIdentityId>? initialInvitees,
+        GroupMemberProfileCredential? creatorProfileCredential)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -237,8 +269,31 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
     /// </summary>
     public DomainResult PromotePendingMember(
         PublicIdentityId memberId,
+        IDateTimeProvider timeProvider)
+        => PromotePendingMemberInternal(memberId, timeProvider, profileCredential: null);
+
+    public DomainResult PromotePendingMember(
+        PublicIdentityId memberId,
+        GroupMemberProfileCredential profileCredential,
+        ICryptoEngine cryptoEngine,
+        IDateTimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(profileCredential);
+        ArgumentNullException.ThrowIfNull(cryptoEngine);
+
+        if (!profileCredential.VerifySignature(Id, memberId, cryptoEngine))
+        {
+            return DomainResult.Failure(
+                new DomainError("INVALID_CREDENTIAL_SIGNATURE", "Member profile credential signature verification failed."));
+        }
+
+        return PromotePendingMemberInternal(memberId, timeProvider, profileCredential);
+    }
+
+    private DomainResult PromotePendingMemberInternal(
+        PublicIdentityId memberId,
         IDateTimeProvider timeProvider,
-        GroupMemberProfileCredential? profileCredential = null)
+        GroupMemberProfileCredential? profileCredential)
     {
         if (!_membersById.TryGetValue(memberId, out var member))
         {
@@ -460,12 +515,25 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
     public DomainResult UpdateMemberProfileCredential(
         PublicIdentityId actorId,
         GroupMemberProfileCredential credential,
+        ICryptoEngine cryptoEngine,
         IDateTimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(credential);
+        ArgumentNullException.ThrowIfNull(cryptoEngine);
+
         if (!_membersById.TryGetValue(actorId, out var member) || !member.IsActive)
         {
             return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only active channel members can update their profile credential."));
+        }
+
+        if (!credential.VerifySignature(Id, actorId, cryptoEngine))
+        {
+            return DomainResult.Failure(new DomainError("INVALID_CREDENTIAL_SIGNATURE", "Member profile credential signature verification failed."));
+        }
+
+        if (member.ProfileCredential is { } existing && credential.ProfileRevision < existing.ProfileRevision)
+        {
+            return DomainResult.Failure(new DomainError("STALE_PROFILE_REVISION", "Cannot downgrade member profile credential revision."));
         }
 
         member.SetProfileCredential(credential);
@@ -516,6 +584,7 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
     public DomainResult Rebase(
         EpochNumber newEpoch,
         IEnumerable<ChannelMember> currentMembers,
+        ICryptoEngine cryptoEngine,
         IDateTimeProvider timeProvider,
         string? title = null,
         bool updateDisappearingTimer = false,
@@ -558,6 +627,17 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
             return DomainResult.Failure(new DomainError(
                 "NO_ADMIN_IN_ROSTER",
                 "Rebased channel roster must contain at least one active administrator."));
+        }
+
+        ArgumentNullException.ThrowIfNull(cryptoEngine);
+        foreach (var member in rosterList)
+        {
+            if (member.ProfileCredential is not null && !member.ProfileCredential.VerifySignature(Id, member.Id, cryptoEngine))
+            {
+                return DomainResult.Failure(new DomainError(
+                    "INVALID_CREDENTIAL_SIGNATURE",
+                    "Member profile credential signature verification failed."));
+            }
         }
 
         uint? normalizedTimer = DisappearingMessageTimerSeconds;

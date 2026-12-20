@@ -128,6 +128,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         var rebaseResult = group.Rebase(
             snapshot.Revision,
             members,
+            _cryptoEngine,
             _timeProvider,
             title,
             updateDisappearingTimer: true,

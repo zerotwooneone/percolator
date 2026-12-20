@@ -123,14 +123,23 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         var channelId = ChannelId.New();
         var creatorCredential = await TryBuildLocalProfileCredentialAsync(channelId, command.CreatorId, ct).ConfigureAwait(false);
-        var genesisResult = GroupChannel.CreateGenesis(
-            channelId,
-            command.CreatorId,
-            command.Title,
-            _timeProvider,
-            command.Relay,
-            initialInvitees: command.Invitees,
-            creatorProfileCredential: creatorCredential);
+        var genesisResult = creatorCredential is not null
+            ? GroupChannel.CreateGenesis(
+                channelId,
+                command.CreatorId,
+                command.Title,
+                creatorCredential,
+                _cryptoEngine,
+                _timeProvider,
+                command.Relay,
+                initialInvitees: command.Invitees)
+            : GroupChannel.CreateGenesis(
+                channelId,
+                command.CreatorId,
+                command.Title,
+                _timeProvider,
+                command.Relay,
+                initialInvitees: command.Invitees);
         if (genesisResult.IsFailure)
         {
             return DomainResult<ChannelId>.Failure(genesisResult.Error);
@@ -323,7 +332,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             // Invitee self-promotion; no inviter involvement required (session-flow §7.2).
             var accepterCredential = await TryBuildLocalProfileCredentialAsync(
                 invitation.TargetGroupChannelId, command.AccepterId, ct).ConfigureAwait(false);
-            var promoteResult = group.PromotePendingMember(command.AccepterId, _timeProvider, accepterCredential);
+            var promoteResult = accepterCredential is not null
+                ? group.PromotePendingMember(command.AccepterId, accepterCredential, _cryptoEngine, _timeProvider)
+                : group.PromotePendingMember(command.AccepterId, _timeProvider);
             if (promoteResult.IsFailure)
             {
                 return DomainResult.Failure(promoteResult.Error);
@@ -763,7 +774,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             command.ActorId,
             (g, mk, bk) =>
             {
-                var r = g.UpdateMemberProfileCredential(command.ActorId, cred, _timeProvider);
+                var r = g.UpdateMemberProfileCredential(command.ActorId, cred, _cryptoEngine, _timeProvider);
                 if (r.IsFailure)
                 {
                     return DomainResult<RelayMutationDelta>.Failure(r.Error!);

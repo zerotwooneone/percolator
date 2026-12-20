@@ -2,6 +2,7 @@ using Percolator.Domain.Channels.Events;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Tests.TestDoubles;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -11,6 +12,7 @@ namespace Percolator.Domain.Tests.Channels;
 public class GroupChannelTests
 {
     private FakeDateTimeProvider _timeProvider = null!;
+    private ICryptoEngine _cryptoEngine = null!;
     private PublicIdentityId _ownerId;
     private ChannelId _channelId;
 
@@ -18,6 +20,7 @@ public class GroupChannelTests
     public void SetUp()
     {
         _timeProvider = new FakeDateTimeProvider(new DateTimeOffset(2026, 3, 1, 10, 0, 0, TimeSpan.Zero));
+        _cryptoEngine = new DeterministicCryptoEngine();
         _ownerId = PublicIdentityId.New();
         _channelId = ChannelId.New();
     }
@@ -523,7 +526,7 @@ public class GroupChannelTests
         var remoteMember = ActiveMember(PublicIdentityId.New(), ChannelRole.Member, _timeProvider.UtcNow);
         var latestEpoch = new EpochNumber(5);
 
-        var rebaseResult = group.Rebase(latestEpoch, [ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow), remoteMember], _timeProvider);
+        var rebaseResult = group.Rebase(latestEpoch, [ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow), remoteMember], _cryptoEngine, _timeProvider);
 
         rebaseResult.IsSuccess.Should().BeTrue();
         group.CurrentEpoch.Should().Be(latestEpoch);
@@ -538,12 +541,12 @@ public class GroupChannelTests
         group.RenameGroup(_ownerId, "Updated", _timeProvider);
         group.CurrentEpoch.Value.Should().Be(1);
 
-        var rollbackResult = group.Rebase(EpochNumber.Genesis, [ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow)], _timeProvider);
+        var rollbackResult = group.Rebase(EpochNumber.Genesis, [ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow)], _cryptoEngine, _timeProvider);
         rollbackResult.IsFailure.Should().BeTrue();
         rollbackResult.Error.Code.Should().Be("EPOCH_ROLLBACK_NOT_ALLOWED");
 
         var invitedAdmin = new ChannelMember(_ownerId, ChannelRole.Admin, new MembershipState.Invited(PublicIdentityId.New(), _timeProvider.UtcNow));
-        var noAdminResult = group.Rebase(new EpochNumber(2), [invitedAdmin], _timeProvider);
+        var noAdminResult = group.Rebase(new EpochNumber(2), [invitedAdmin], _cryptoEngine, _timeProvider);
         noAdminResult.IsFailure.Should().BeTrue();
         noAdminResult.Error.Code.Should().Be("NO_ADMIN_IN_ROSTER");
     }
@@ -605,23 +608,76 @@ public class GroupChannelTests
     [Test]
     public void UpdateMemberProfileCredential_And_Rebase_PreservesCredential()
     {
-        var cred1 = new GroupMemberProfileCredential(
-            new byte[32],
-            Percolator.Domain.Identities.ValueObjects.IdentityKey.FromSpan(new byte[32]),
-            1,
-            new byte[64]);
-        var group = GroupChannel.CreateGenesis(_channelId, _ownerId, "Security Team", _timeProvider, creatorProfileCredential: cred1).Value!;
+        var cred1 = CreateSignedCredential(_channelId, _ownerId, new byte[32], 1);
+        var group = GroupChannel.CreateGenesis(_channelId, _ownerId, "Security Team", cred1, _cryptoEngine, _timeProvider).Value!;
 
-        var cred2 = new GroupMemberProfileCredential(
-            Enumerable.Repeat((byte)7, 32).ToArray(),
-            Percolator.Domain.Identities.ValueObjects.IdentityKey.FromSpan(new byte[32]),
-            2,
-            new byte[64]);
-        group.UpdateMemberProfileCredential(_ownerId, cred2, _timeProvider).IsSuccess.Should().BeTrue();
+        var cred2 = CreateSignedCredential(_channelId, _ownerId, Enumerable.Repeat((byte)7, 32).ToArray(), 2);
+        group.UpdateMemberProfileCredential(_ownerId, cred2, _cryptoEngine, _timeProvider).IsSuccess.Should().BeTrue();
         group.CurrentEpoch.Value.Should().Be(1);
 
         var rebasedMemberWithoutCred = ActiveMember(_ownerId, ChannelRole.Admin, _timeProvider.UtcNow);
-        group.Rebase(new EpochNumber(2), new[] { rebasedMemberWithoutCred }, _timeProvider).IsSuccess.Should().BeTrue();
+        group.Rebase(new EpochNumber(2), new[] { rebasedMemberWithoutCred }, _cryptoEngine, _timeProvider).IsSuccess.Should().BeTrue();
         group.ActiveMembers.Single(m => m.Id == _ownerId).ProfileCredential.Should().BeSameAs(cred2);
+    }
+
+    [Test]
+    public void CredentialVerification_WhenSignatureInvalid_RejectsWithoutMutatingState()
+    {
+        var invalidCrypto = new DeterministicCryptoEngine { SignaturesAlwaysValid = false };
+        var cred = CreateSignedCredential(ChannelId.New(), _ownerId, new byte[32], 1);
+
+        var genesisResult = GroupChannel.CreateGenesis(_channelId, _ownerId, "Security Team", cred, invalidCrypto, _timeProvider);
+        genesisResult.IsFailure.Should().BeTrue();
+        genesisResult.Error.Code.Should().Be("INVALID_CREDENTIAL_SIGNATURE");
+
+        var inviteeId = PublicIdentityId.New();
+        var group = CreateGroup(inviteeId);
+        var promoteResult = group.PromotePendingMember(inviteeId, cred, invalidCrypto, _timeProvider);
+        promoteResult.IsFailure.Should().BeTrue();
+        promoteResult.Error.Code.Should().Be("INVALID_CREDENTIAL_SIGNATURE");
+        group.Members.Single(m => m.Id == inviteeId).IsInvited.Should().BeTrue();
+
+        var updateResult = group.UpdateMemberProfileCredential(_ownerId, cred, invalidCrypto, _timeProvider);
+        updateResult.IsFailure.Should().BeTrue();
+        updateResult.Error.Code.Should().Be("INVALID_CREDENTIAL_SIGNATURE");
+        group.CurrentEpoch.Should().Be(EpochNumber.Genesis);
+
+        var memberWithBadCred = new ChannelMember(_ownerId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, _timeProvider.UtcNow), cred);
+        var rebaseResult = group.Rebase(new EpochNumber(2), [memberWithBadCred], invalidCrypto, _timeProvider);
+        rebaseResult.IsFailure.Should().BeTrue();
+        rebaseResult.Error.Code.Should().Be("INVALID_CREDENTIAL_SIGNATURE");
+        group.CurrentEpoch.Should().Be(EpochNumber.Genesis);
+    }
+
+    [Test]
+    public void UpdateMemberProfileCredential_WhenRevisionDowngraded_ReturnsStaleProfileRevision()
+    {
+        var cred2 = CreateSignedCredential(_channelId, _ownerId, new byte[32], 2);
+        var group = GroupChannel.CreateGenesis(_channelId, _ownerId, "Security Team", cred2, _cryptoEngine, _timeProvider).Value!;
+
+        var cred1 = CreateSignedCredential(_channelId, _ownerId, Enumerable.Repeat((byte)7, 32).ToArray(), 1);
+        var result = group.UpdateMemberProfileCredential(_ownerId, cred1, _cryptoEngine, _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("STALE_PROFILE_REVISION");
+        group.ActiveMembers.Single(m => m.Id == _ownerId).ProfileCredential.Should().BeSameAs(cred2);
+    }
+
+    private GroupMemberProfileCredential CreateSignedCredential(
+        ChannelId channelId,
+        PublicIdentityId memberId,
+        byte[] profileKey,
+        uint revision)
+    {
+        var (privateKey, publicKey) = _cryptoEngine.GenerateEphemeralKeyPair();
+        var identityKey = Percolator.Domain.Identities.ValueObjects.IdentityKey.FromSpan(publicKey.Span);
+        return GroupMemberProfileCredential.CreateSigned(
+            channelId,
+            memberId,
+            profileKey,
+            identityKey,
+            privateKey.Span,
+            revision,
+            _cryptoEngine);
     }
 }
