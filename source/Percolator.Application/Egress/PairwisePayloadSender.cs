@@ -4,6 +4,7 @@ using Percolator.Application.Delivery.Events;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Application.Security;
+using Percolator.Application.Services;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
@@ -33,6 +34,7 @@ public sealed class PairwisePayloadSender : IPairwisePayloadSender
     private readonly IDateTimeProvider _timeProvider;
     private readonly IEventPublisher _eventPublisher;
     private readonly ILocalDeviceContext _localDeviceContext;
+    private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
 
     public PairwisePayloadSender(
         IOutboxRepository outboxRepo,
@@ -40,7 +42,8 @@ public sealed class PairwisePayloadSender : IPairwisePayloadSender
         IChannelRepository channelRepo,
         IDateTimeProvider timeProvider,
         IEventPublisher eventPublisher,
-        ILocalDeviceContext localDeviceContext)
+        ILocalDeviceContext localDeviceContext,
+        GroupSendEndorsementCoordinator endorsementCoordinator)
     {
         _outboxRepo = outboxRepo ?? throw new ArgumentNullException(nameof(outboxRepo));
         _routingRepo = routingRepo ?? throw new ArgumentNullException(nameof(routingRepo));
@@ -48,6 +51,7 @@ public sealed class PairwisePayloadSender : IPairwisePayloadSender
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
+        _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
     }
 
     public async ValueTask<DomainResult> SendPairwisePayloadAsync(OutboundPayloadContext context, CancellationToken ct = default)
@@ -97,7 +101,8 @@ public sealed class PairwisePayloadSender : IPairwisePayloadSender
             var groupChannel = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
             if (groupChannel == null ||
                 !groupChannel.ActiveMembers.Any(m => m.Id == context.SenderIdentityId) ||
-                !groupChannel.ActiveMembers.Any(m => m.Id == targetId))
+                (!groupChannel.ActiveMembers.Any(m => m.Id == targetId) &&
+                 !_endorsementCoordinator.HasValidSingleMemberEndorsement(context.ChannelId, context.SenderIdentityId, targetId)))
             {
                 return DomainResult.Failure(new DomainError(
                     "NO_RELAY_ROUTE_AVAILABLE", $"No active relay route available for peer {targetId} on {relayEndpoint.Value}."));

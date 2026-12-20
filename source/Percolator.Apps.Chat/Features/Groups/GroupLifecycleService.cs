@@ -568,7 +568,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             _timeProvider.UtcNow), ct).ConfigureAwait(false);
 
         await _keyDistributionService.InvalidateSenderKeyAsync(command.ChannelId, command.ActorId, ct).ConfigureAwait(false);
-        await FanOutGroupChangeAsync(committedGroup, command.ActorId, signedChange!, ct).ConfigureAwait(false);
+        await FanOutGroupChangeAsync(committedGroup, command.ActorId, signedChange!, ct, command.TargetMemberId).ConfigureAwait(false);
 
         return DomainResult.Success();
     }
@@ -1003,31 +1003,45 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         GroupChannel group,
         PublicIdentityId senderId,
         SignedGroupChangeBytes signedChange,
-        CancellationToken ct)
+        CancellationToken ct,
+        PublicIdentityId? removedMemberId = null)
     {
         var payloadBytes = SteppedPadding.CreatePaddedEnvelopeBytes(
             _serializer,
             ChatPayloadType.GroupChange,
             new GroupChangeDto(group.Id, signedChange.Span.ToArray()));
 
-        foreach (var member in group.ActiveMembers)
+        var targets = group.ActiveMembers
+            .Select(m => m.Id)
+            .Where(id => id != senderId)
+            .ToList();
+        if (removedMemberId is { } removedId && removedId != senderId && !targets.Contains(removedId))
         {
-            if (member.Id == senderId)
-            {
-                continue;
-            }
+            targets.Add(removedId);
+        }
 
+        foreach (var targetId in targets)
+        {
             var outboundContext = new OutboundPayloadContext(
                 group.Id,
                 senderId,
-                member.Id,
+                targetId,
                 default(DeviceId),
                 AppId.Chat,
                 payloadBytes,
                 DeliveryRoute.RelayedOneToOne);
 
             // Best-effort per member account: a failed fan-out send does not roll back the committed mutation.
-            await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
+            var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
+            if (sendResult.IsFailure)
+            {
+                _logger.LogWarning(
+                    "Group change fan-out for group {ChannelId} to {TargetMemberId} failed with {ErrorCode}: {ErrorDescription}",
+                    group.Id,
+                    targetId,
+                    sendResult.Error!.Code,
+                    sendResult.Error.Description);
+            }
         }
     }
 

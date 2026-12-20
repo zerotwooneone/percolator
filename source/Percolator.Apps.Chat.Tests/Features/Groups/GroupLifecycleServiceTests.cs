@@ -879,4 +879,16 @@ public sealed class GroupLifecycleServiceTests
         cred.Should().NotBeNull();
         cred!.VerifySignature(channelId, _creatorId, _cryptoEngine).Should().BeTrue();
     }
+
+    [Test]
+    public async Task EvictGroupMemberAsync_StagesGroupChangeToActiveAndEvictedMembersAndInvalidatesSenderKey()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+        _payloadSender.SentPayloads.Clear();
+
+        var evictRes = await _sut.EvictGroupMemberAsync(new EvictGroupMemberCommand(channelId, _creatorId, _inviteeId));
+        evictRes.IsSuccess.Should().BeTrue(evictRes.Error.Description);
+
+        _payloadSender.SentPayloads.Select(p => p.RecipientIdentityId).Should().Contain(_inviteeId);
+    }
 }

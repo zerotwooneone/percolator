@@ -54,13 +54,21 @@ public sealed class EgressPipelineTests
 
         _groupKeyDistributionService = new FakeGroupKeyDistributionService();
 
+        var endorsementCoordinator = new Percolator.Application.Services.GroupSendEndorsementCoordinator(
+            new Percolator.Application.Services.InMemoryGroupSendEndorsementStore(),
+            new FakeZkProofEngine(),
+            new InMemoryGroupCredentialsRepository(),
+            _channelRepo,
+            _timeProvider);
+
         var pairwiseSender = new PairwisePayloadSender(
             _outboxRepo,
             _routingRepo,
             _channelRepo,
             _timeProvider,
             _eventPublisher,
-            new FakeLocalDeviceContext(DeviceId.Primary));
+            new FakeLocalDeviceContext(DeviceId.Primary),
+            endorsementCoordinator);
 
         _egressPipeline = new OutboundEgressPipeline(
             pairwiseSender,
@@ -141,13 +149,21 @@ public sealed class EgressPipelineTests
         // must use the pairwise session lock instead of reacquiring this group channel lock.
         var keyedLockService = new KeyedSemaphoreLockService();
         using var transportChannelLock = await keyedLockService.AcquireLockAsync(_channelId);
+        var endorsementCoordinator = new Percolator.Application.Services.GroupSendEndorsementCoordinator(
+            new Percolator.Application.Services.InMemoryGroupSendEndorsementStore(),
+            new FakeZkProofEngine(),
+            new InMemoryGroupCredentialsRepository(),
+            _channelRepo,
+            _timeProvider);
+
         var pairwiseSender = new PairwisePayloadSender(
             _outboxRepo,
             _routingRepo,
             _channelRepo,
             _timeProvider,
             _eventPublisher,
-            new FakeLocalDeviceContext(DeviceId.Primary));
+            new FakeLocalDeviceContext(DeviceId.Primary),
+            endorsementCoordinator);
 
         await SetupActiveRatchetSessionAsync();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;

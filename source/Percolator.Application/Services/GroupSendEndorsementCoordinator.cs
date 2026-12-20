@@ -1,6 +1,8 @@
 namespace Percolator.Application.Services;
 
+using System.Collections.Concurrent;
 using Percolator.Application.Ports;
+using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
@@ -21,6 +23,7 @@ public sealed class GroupSendEndorsementCoordinator
     private readonly IGroupCredentialsRepository _credentialsRepository;
     private readonly IChannelRepository _channelRepository;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly ConcurrentDictionary<(ChannelId, PublicIdentityId), Dictionary<PublicIdentityId, (GroupSendEndorsementBytes Endorsement, ulong ExpirationEpochSeconds)>> _removedMemberEndorsements = new();
 
     public GroupSendEndorsementCoordinator(
         IGroupSendEndorsementStore store,
@@ -105,6 +108,35 @@ public sealed class GroupSendEndorsementCoordinator
             perMember[activeMemberIds[index]] = received.Value[index];
         }
 
+        var nowEpochSeconds = checked((ulong)_timeProvider.UtcNow.ToUnixTimeSeconds());
+        var removedMap = _removedMemberEndorsements.GetOrAdd(
+            (channelId, localOwnerId),
+            static _ => new Dictionary<PublicIdentityId, (GroupSendEndorsementBytes, ulong)>());
+        lock (removedMap)
+        {
+            PruneRemovedEndorsements(removedMap, nowEpochSeconds);
+            if (_store.TryGet(channelId, localOwnerId, out var prevEntry) &&
+                prevEntry != null &&
+                prevEntry.ExpirationEpochSeconds > nowEpochSeconds)
+            {
+                foreach (var (prevMemberId, prevEndorsement) in prevEntry.PerMember)
+                {
+                    if (!perMember.ContainsKey(prevMemberId))
+                    {
+                        removedMap[prevMemberId] = (prevEndorsement, prevEntry.ExpirationEpochSeconds);
+                    }
+                }
+            }
+
+            while (removedMap.Count > GroupChannel.MaxGroupMembers)
+            {
+                var earliestKey = removedMap
+                    .OrderBy(kvp => kvp.Value.ExpirationEpochSeconds)
+                    .First().Key;
+                removedMap.Remove(earliestKey);
+            }
+        }
+
         _store.Set(
             channelId,
             localOwnerId,
@@ -161,9 +193,39 @@ public sealed class GroupSendEndorsementCoordinator
         return _zkProofEngine.CreateGroupSendFullToken(endorsement, masterKey, expirationEpochSeconds);
     }
 
+    public bool HasValidSingleMemberEndorsement(
+        ChannelId channelId,
+        PublicIdentityId localOwnerId,
+        PublicIdentityId memberId)
+    {
+        var nowEpochSeconds = checked((ulong)_timeProvider.UtcNow.ToUnixTimeSeconds());
+        if (_store.TryGet(channelId, localOwnerId, out var entry) &&
+            entry != null &&
+            entry.ExpirationEpochSeconds > nowEpochSeconds &&
+            entry.PerMember.ContainsKey(memberId))
+        {
+            return true;
+        }
+
+        if (_removedMemberEndorsements.TryGetValue((channelId, localOwnerId), out var removedMap))
+        {
+            lock (removedMap)
+            {
+                PruneRemovedEndorsements(removedMap, nowEpochSeconds);
+                if (removedMap.TryGetValue(memberId, out var retained) &&
+                    retained.ExpirationEpochSeconds > nowEpochSeconds)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>
     /// Builds a single-member full token authorizing an anonymous pre-key fetch for one
-    /// active group member.
+    /// active group member (or a recently removed member with a valid retained endorsement).
     /// </summary>
     public async Task<DomainResult<GroupSendFullTokenBytes>> BuildSingleMemberTokenAsync(
         ChannelId channelId,
@@ -172,13 +234,39 @@ public sealed class GroupSendEndorsementCoordinator
         CancellationToken ct = default)
     {
         var prepared = await PrepareEndorsementsAsync(channelId, localOwnerId, new[] { memberId }, ct).ConfigureAwait(false);
-        if (prepared.IsFailure)
+        if (prepared.IsSuccess)
         {
-            return DomainResult<GroupSendFullTokenBytes>.Failure(prepared.Error!);
+            var (endorsements, masterKey, expirationEpochSeconds) = prepared.Value;
+            return _zkProofEngine.CreateGroupSendFullToken(endorsements[0], masterKey, expirationEpochSeconds);
         }
 
-        var (endorsements, masterKey, expirationEpochSeconds) = prepared.Value;
-        return _zkProofEngine.CreateGroupSendFullToken(endorsements[0], masterKey, expirationEpochSeconds);
+        if (prepared.Error!.Code == "GROUP_SEND_ENDORSEMENT_MISSING" &&
+            _removedMemberEndorsements.TryGetValue((channelId, localOwnerId), out var removedMap))
+        {
+            var nowEpochSeconds = checked((ulong)_timeProvider.UtcNow.ToUnixTimeSeconds());
+            (GroupSendEndorsementBytes Endorsement, ulong ExpirationEpochSeconds) retained = default;
+            var found = false;
+            lock (removedMap)
+            {
+                PruneRemovedEndorsements(removedMap, nowEpochSeconds);
+                found = removedMap.TryGetValue(memberId, out retained) && retained.ExpirationEpochSeconds > nowEpochSeconds;
+            }
+
+            if (found)
+            {
+                var credentials = await _credentialsRepository.GetAsync(channelId, ct).ConfigureAwait(false);
+                if (credentials == null)
+                {
+                    return DomainResult<GroupSendFullTokenBytes>.Failure(
+                        new DomainError("GROUP_CREDENTIALS_NOT_FOUND", "Group credentials are required to create a group-send token."));
+                }
+
+                return _zkProofEngine.CreateGroupSendFullToken(
+                    retained.Endorsement, credentials.MasterKey, retained.ExpirationEpochSeconds);
+            }
+        }
+
+        return DomainResult<GroupSendFullTokenBytes>.Failure(prepared.Error!);
     }
 
     private async Task<DomainResult<(IReadOnlyList<GroupSendEndorsementBytes> Endorsements, GroupMasterKey MasterKey, ulong ExpirationEpochSeconds)>> PrepareEndorsementsAsync(
@@ -194,6 +282,14 @@ public sealed class GroupSendEndorsementCoordinator
         }
 
         var nowEpochSeconds = checked((ulong)_timeProvider.UtcNow.ToUnixTimeSeconds());
+        if (_removedMemberEndorsements.TryGetValue((channelId, localOwnerId), out var removedMap))
+        {
+            lock (removedMap)
+            {
+                PruneRemovedEndorsements(removedMap, nowEpochSeconds);
+            }
+        }
+
         if (entry.ExpirationEpochSeconds <= nowEpochSeconds)
         {
             _store.Remove(channelId, localOwnerId);
@@ -222,5 +318,24 @@ public sealed class GroupSendEndorsementCoordinator
 
         return DomainResult<(IReadOnlyList<GroupSendEndorsementBytes>, GroupMasterKey, ulong)>.Success(
             (endorsements, credentials.MasterKey, entry.ExpirationEpochSeconds));
+    }
+
+    private static void PruneRemovedEndorsements(
+        Dictionary<PublicIdentityId, (GroupSendEndorsementBytes Endorsement, ulong ExpirationEpochSeconds)> map,
+        ulong nowEpochSeconds)
+    {
+        if (map.Count == 0)
+        {
+            return;
+        }
+
+        var expired = map
+            .Where(kvp => kvp.Value.ExpirationEpochSeconds <= nowEpochSeconds)
+            .Select(kvp => kvp.Key)
+            .ToArray();
+        foreach (var key in expired)
+        {
+            map.Remove(key);
+        }
     }
 }
