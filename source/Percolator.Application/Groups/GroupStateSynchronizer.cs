@@ -29,6 +29,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IEventPublisher _eventPublisher;
+    private readonly IChannelLockService _channelLockService;
 
     public GroupStateSynchronizer(
         IChannelRepository channelRepo,
@@ -43,7 +44,8 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         ICryptoEngine cryptoEngine,
         GroupSendEndorsementCoordinator endorsementCoordinator,
         IDateTimeProvider timeProvider,
-        IEventPublisher eventPublisher)
+        IEventPublisher eventPublisher,
+        IChannelLockService channelLockService)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _credentialsRepo = credentialsRepo ?? throw new ArgumentNullException(nameof(credentialsRepo));
@@ -58,6 +60,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
+        _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
     }
 
     public async ValueTask<DomainResult> ReconcileFromRelayAsync(
@@ -98,73 +101,90 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         }
 
         var snapshot = fetchResult.Value!;
-        if (snapshot.Revision.Value <= group.CurrentEpoch.Value)
+
+        using (await _channelLockService.AcquireLockAsync(channelId, ct).ConfigureAwait(false))
         {
+            group = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+            if (group is null)
+            {
+                return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
+            }
+
+            credentials = await _credentialsRepo.GetAsync(channelId, ct).ConfigureAwait(false);
+            if (credentials is null || credentials.LocalBlobKey is null)
+            {
+                return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
+            }
+
+            if (snapshot.Revision.Value <= group.CurrentEpoch.Value)
+            {
+                await TryIngestEndorsementsAsync(
+                    channelId,
+                    localOwnerId,
+                    snapshot.GroupSendEndorsements,
+                    cachedCredential.ServerPublicParams,
+                    ct).ConfigureAwait(false);
+                return DomainResult.Success();
+            }
+
+            var preRebaseActiveMemberIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
+
+            using var lockedMasterKeyCopy = GroupMasterKey.FromSpan(credentials.MasterKey.Span);
+            var hydratedResult = HydrateMembersFromSnapshot(
+                channelId,
+                lockedMasterKeyCopy,
+                credentials.LocalBlobKey,
+                snapshot,
+                _zkGroupCrypto,
+                _wireCodec,
+                _cryptoEngine);
+            if (hydratedResult.IsFailure)
+            {
+                return DomainResult.Failure(hydratedResult.Error!);
+            }
+
+            var (title, disappearingMessageTimerSeconds, members) = hydratedResult.Value;
+            var rebaseResult = group.Rebase(
+                snapshot.Revision,
+                members,
+                _cryptoEngine,
+                _timeProvider,
+                title,
+                updateDisappearingTimer: true,
+                disappearingMessageTimerSeconds: disappearingMessageTimerSeconds);
+            if (rebaseResult.IsFailure)
+            {
+                return rebaseResult;
+            }
+
+            var postRebaseActiveMemberIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
+            foreach (var removedMemberId in preRebaseActiveMemberIds.Where(id => !postRebaseActiveMemberIds.Contains(id)))
+            {
+                await _eventPublisher.PublishAsync(new GroupMemberRemovedApplicationEvent(
+                    channelId,
+                    removedMemberId,
+                    snapshot.Revision,
+                    _timeProvider.UtcNow), ct).ConfigureAwait(false);
+            }
+
+            credentials.UpdateEpoch(snapshot.Revision);
+            await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
+            await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
             await TryIngestEndorsementsAsync(
                 channelId,
                 localOwnerId,
                 snapshot.GroupSendEndorsements,
                 cachedCredential.ServerPublicParams,
                 ct).ConfigureAwait(false);
-            return DomainResult.Success();
-        }
 
-        var preRebaseActiveMemberIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
-
-        var hydratedResult = HydrateMembersFromSnapshot(
-            channelId,
-            masterKeyCopy,
-            credentials.LocalBlobKey,
-            snapshot,
-            _zkGroupCrypto,
-            _wireCodec,
-            _cryptoEngine);
-        if (hydratedResult.IsFailure)
-        {
-            return DomainResult.Failure(hydratedResult.Error!);
-        }
-
-        var (title, disappearingMessageTimerSeconds, members) = hydratedResult.Value;
-        var rebaseResult = group.Rebase(
-            snapshot.Revision,
-            members,
-            _cryptoEngine,
-            _timeProvider,
-            title,
-            updateDisappearingTimer: true,
-            disappearingMessageTimerSeconds: disappearingMessageTimerSeconds);
-        if (rebaseResult.IsFailure)
-        {
-            return rebaseResult;
-        }
-
-        var postRebaseActiveMemberIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
-        foreach (var removedMemberId in preRebaseActiveMemberIds.Where(id => !postRebaseActiveMemberIds.Contains(id)))
-        {
-            await _eventPublisher.PublishAsync(new GroupMemberRemovedApplicationEvent(
+            await _eventPublisher.PublishAsync(new GroupRosterSynchronizedApplicationEvent(
                 channelId,
-                removedMemberId,
+                localOwnerId,
                 snapshot.Revision,
                 _timeProvider.UtcNow), ct).ConfigureAwait(false);
+
+            return DomainResult.Success();
         }
-
-        credentials.UpdateEpoch(snapshot.Revision);
-        await _credentialsRepo.SaveAsync(credentials, ct).ConfigureAwait(false);
-        await _channelRepo.SaveGroupAsync(group, ct).ConfigureAwait(false);
-        await TryIngestEndorsementsAsync(
-            channelId,
-            localOwnerId,
-            snapshot.GroupSendEndorsements,
-            cachedCredential.ServerPublicParams,
-            ct).ConfigureAwait(false);
-
-        await _eventPublisher.PublishAsync(new GroupRosterSynchronizedApplicationEvent(
-            channelId,
-            localOwnerId,
-            snapshot.Revision,
-            _timeProvider.UtcNow), ct).ConfigureAwait(false);
-
-        return DomainResult.Success();
     }
 
     public static DomainResult<(string Title, uint? TimerSeconds, IReadOnlyList<ChannelMember> Members)> HydrateMembersFromSnapshot(
