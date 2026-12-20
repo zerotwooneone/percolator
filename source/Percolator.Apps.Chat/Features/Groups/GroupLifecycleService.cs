@@ -999,12 +999,26 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             envelopeBytes,
             DeliveryRoute.RelayedOneToOne);
 
-        var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
-        if (sendResult.IsFailure)
+        try
         {
-            _logger.LogWarning(
-                "Group invitation for {InviteeId} failed to send with {ErrorCode}: {ErrorDescription}",
-                inviteeId, sendResult.Error!.Code, sendResult.Error.Description);
+            var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
+            if (sendResult.IsFailure)
+            {
+                _logger.LogWarning(
+                    "Group invitation for {InviteeId} failed to send with {ErrorCode}: {ErrorDescription}",
+                    inviteeId, sendResult.Error!.Code, sendResult.Error.Description);
+            }
+        }
+        finally
+        {
+            if (System.Runtime.InteropServices.MemoryMarshal.TryGetArray(envelopeBytes, out var segment) && segment.Array is not null)
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(segment.AsSpan());
+            }
+            if (dto.GroupMasterKey is not null)
+            {
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(dto.GroupMasterKey);
+            }
         }
     }
 
