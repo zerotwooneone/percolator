@@ -149,6 +149,16 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var channelId = ChannelId.New();
         var creatorCredentialResult = await TryBuildLocalProfileCredentialAsync(
             channelId, command.Relay, command.CreatorId, ct).ConfigureAwait(false);
+        if (creatorCredentialResult.IsFailure)
+        {
+            _logger.LogWarning(
+                "Proceeding without group profile credential for {OwnerId} in {ChannelId}: {ErrorCode} - {ErrorDescription}",
+                command.CreatorId,
+                channelId,
+                creatorCredentialResult.Error!.Code,
+                creatorCredentialResult.Error.Description);
+        }
+
         var creatorCredential = creatorCredentialResult.IsSuccess ? creatorCredentialResult.Value : null;
         var genesisResult = creatorCredential is not null
             ? GroupChannel.CreateGenesis(
@@ -358,6 +368,16 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             // Invitee self-promotion; no inviter involvement required (session-flow §7.2).
             var accepterCredentialResult = await TryBuildLocalProfileCredentialAsync(
                 invitation.TargetGroupChannelId, relayEndpoint, command.AccepterId, ct).ConfigureAwait(false);
+            if (accepterCredentialResult.IsFailure)
+            {
+                _logger.LogWarning(
+                    "Proceeding without group profile credential for {OwnerId} in {ChannelId}: {ErrorCode} - {ErrorDescription}",
+                    command.AccepterId,
+                    invitation.TargetGroupChannelId,
+                    accepterCredentialResult.Error!.Code,
+                    accepterCredentialResult.Error.Description);
+            }
+
             var accepterCredential = accepterCredentialResult.IsSuccess ? accepterCredentialResult.Value : null;
             var promoteResult = accepterCredential is not null
                 ? group.PromotePendingMember(command.AccepterId, accepterCredential, _cryptoEngine, _timeProvider)
