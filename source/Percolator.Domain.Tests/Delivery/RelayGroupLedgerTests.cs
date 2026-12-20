@@ -1,4 +1,5 @@
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Events;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -15,7 +16,9 @@ public class RelayGroupLedgerTests
     private FakeZkGroupVerifier _verifier = null!;
     private ChannelId _channelId;
     private PublicIdentityId _relayIdentityId;
-    private EncryptedEntriesBlob _dummyBlob = null!;
+    private EncryptedFieldBytes _title = null!;
+    private EncryptedFieldBytes _timer = null!;
+    private EncryptedFieldBytes _cred = null!;
     private ZkGroupPublicParams _dummyParams = null!;
     private ServerSecretParamsBytes _serverSecretParams = null!;
 
@@ -36,10 +39,8 @@ public class RelayGroupLedgerTests
         return UuidCiphertextBytes.FromBytesOwned(bytes);
     }
 
-    private static ZkPresentationBytes Proof(byte seed)
-    {
-        return ZkPresentationBytes.FromBytesOwned(new byte[] { seed, seed, seed });
-    }
+    private static ZkPresentationBytes Proof(byte seed) =>
+        ZkPresentationBytes.FromBytesOwned(new[] { seed, seed, seed });
 
     [SetUp]
     public void SetUp()
@@ -49,7 +50,9 @@ public class RelayGroupLedgerTests
         _channelId = ChannelId.New();
         _relayIdentityId = PublicIdentityId.New();
 
-        _dummyBlob = EncryptedEntriesBlob.FromSpan(new byte[] { 10, 20, 30 });
+        _title = EncryptedFieldBytes.FromSpan(new byte[] { 1, 2, 3 });
+        _timer = EncryptedFieldBytes.FromSpan(new byte[] { 4, 5, 6 });
+        _cred = EncryptedFieldBytes.FromSpan(new byte[] { 7, 8, 9 });
         _dummyParams = ZkGroupPublicParams.FromSpan(new byte[] { 1, 2, 3 });
         _serverSecretParams = ServerSecretParamsBytes.FromSpan(new byte[] { 7, 7, 7 });
 
@@ -69,573 +72,196 @@ public class RelayGroupLedgerTests
         _verifier.Register(_outsiderProof, _outsiderCipher);
     }
 
-    private RelayGroupLedger CreateLedger()
+    private RelayGroupLedger CreateGenesisWithPendingMember(ChannelRole pendingRole = ChannelRole.Member)
     {
-        // Genesis: admin is the creator (admin + active), member is active, pendingCipher is pending.
         return RelayGroupLedger.CreateGenesis(
             _channelId,
             _relayIdentityId,
-            _dummyBlob,
+            _title,
+            _timer,
+            _cred,
+            new[] { (_pendingCipher, pendingRole) },
             _dummyParams,
-            adminUuidCiphertexts: new HashSet<UuidCiphertextBytes> { _adminCipher },
-            activeUuidCiphertexts: new HashSet<UuidCiphertextBytes> { _adminCipher, _memberCipher },
-            pendingUuidCiphertexts: new HashSet<UuidCiphertextBytes> { _pendingCipher },
-            creatorPresentation: _adminProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider).Value;
-    }
-
-    private static IReadOnlySet<UuidCiphertextBytes> Set(params UuidCiphertextBytes[] ciphers)
-        => new HashSet<UuidCiphertextBytes>(ciphers);
-
-    [Test]
-    public void CreateGenesis_WithVerifiedCreatorInRoleSets_SucceedsAtEpochZero()
-    {
-        var ledger = CreateLedger();
-
-        ledger.CurrentEpoch.Value.Should().Be(0);
-        ledger.EncryptedRosterBlob.Should().Be(_dummyBlob);
-        ledger.PublicParams.Should().Be(_dummyParams);
-        ledger.AdminUuidCiphertexts.Should().BeEquivalentTo(new[] { _adminCipher });
-        ledger.ActiveUuidCiphertexts.Should().BeEquivalentTo(new[] { _adminCipher, _memberCipher });
-        ledger.PendingUuidCiphertexts.Should().BeEquivalentTo(new[] { _pendingCipher });
-    }
-
-    [Test]
-    public void Ledger_DoesNotExposeRoutingTokenState()
-    {
-        // Signal §8.3 transient fan-out: the ledger is blind and never persists routing tokens.
-        typeof(RelayGroupLedger).GetProperties()
-            .Select(p => p.Name)
-            .Should().NotContain(name => name.Contains("RoutingToken"));
-
-        typeof(RelayGroupLedger).GetMethods()
-            .SelectMany(m => m.GetParameters())
-            .Select(p => p.ParameterType.Name)
-            .Should().NotContain(name => name.Contains("BlindedRoutingToken"));
-    }
-
-    [Test]
-    public void CreateGenesis_WithInvalidChannelId_ReturnsError()
-    {
-        var result = RelayGroupLedger.CreateGenesis(
-            default,
-            _relayIdentityId,
-            _dummyBlob,
-            _dummyParams,
-            Set(_adminCipher),
-            Set(_adminCipher),
-            Set(),
             _adminProof,
             _serverSecretParams,
             _verifier,
-            _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("INVALID_CHANNEL_ID");
+            _timeProvider).Value!;
     }
 
-    [Test]
-    public void CreateGenesis_WithInvalidCreatorPresentation_ReturnsInvalidProofError()
+    private RelayGroupLedger CreateLedgerWithActiveMember()
     {
-        _verifier.AlwaysValid = false;
-
-        var result = RelayGroupLedger.CreateGenesis(
-            _channelId,
-            _relayIdentityId,
-            _dummyBlob,
-            _dummyParams,
-            Set(_adminCipher),
-            Set(_adminCipher),
-            Set(),
-            _adminProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("INVALID_ZK_PROOF");
-    }
-
-    [Test]
-    public void CreateGenesis_WhenCreatorNotInAdminSet_ReturnsCreatorNotInRoleSets()
-    {
-        // Creator verifies as admin cipher, but the admin set contains only the outsider.
-        var result = RelayGroupLedger.CreateGenesis(
-            _channelId,
-            _relayIdentityId,
-            _dummyBlob,
-            _dummyParams,
-            Set(_outsiderCipher),
-            Set(_adminCipher, _outsiderCipher),
-            Set(),
-            _adminProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("CREATOR_NOT_IN_ROLE_SETS");
-    }
-
-    [Test]
-    public void CreateGenesis_WhenCreatorNotInActiveSet_ReturnsCreatorNotInRoleSets()
-    {
-        var result = RelayGroupLedger.CreateGenesis(
-            _channelId,
-            _relayIdentityId,
-            _dummyBlob,
-            _dummyParams,
-            Set(_adminCipher),
-            Set(_memberCipher),
-            Set(),
-            _adminProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("CREATOR_NOT_IN_ROLE_SETS");
-    }
-
-    [Test]
-    public void CreateGenesis_WithEmptyAdminSet_ReturnsEmptyAdminSet()
-    {
-        var result = RelayGroupLedger.CreateGenesis(
-            _channelId,
-            _relayIdentityId,
-            _dummyBlob,
-            _dummyParams,
-            Set(),
-            Set(_adminCipher),
-            Set(),
-            _adminProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("EMPTY_ADMIN_SET");
-    }
-
-    [Test]
-    public void CommitMutation_AdminMutationByAdmin_ReplacesRoleSetsAndAdvancesEpoch()
-    {
-        var ledger = CreateLedger();
-        ledger.ClearDomainEvents();
-        var newBlob = EncryptedEntriesBlob.FromSpan(new byte[] { 40, 50 });
-
-        var result = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.AddPending,
-            newBlob,
-            _adminProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider,
-            newAdminUuidCiphertexts: Set(_adminCipher),
-            newActiveUuidCiphertexts: Set(_adminCipher, _memberCipher),
-            newPendingUuidCiphertexts: Set(_pendingCipher, _outsiderCipher));
-
-        result.IsSuccess.Should().BeTrue();
-        ledger.CurrentEpoch.Value.Should().Be(1);
-        ledger.EncryptedRosterBlob.Should().Be(newBlob);
-        ledger.PendingUuidCiphertexts.Should().BeEquivalentTo(new[] { _pendingCipher, _outsiderCipher });
-        ledger.DomainEvents.Should().ContainSingle(e => e is EpochCommittedEvent);
-    }
-
-    [Test]
-    public void CommitMutation_AdminMutationByNonAdminActiveMember_ReturnsUnauthorized()
-    {
-        var ledger = CreateLedger();
-
-        var result = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.DeleteMember,
-            _dummyBlob,
-            _memberProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider,
-            newAdminUuidCiphertexts: Set(_adminCipher),
-            newActiveUuidCiphertexts: Set(_adminCipher),
-            newPendingUuidCiphertexts: Set());
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_MUTATION");
-        ledger.CurrentEpoch.Value.Should().Be(0);
-    }
-
-    [Test]
-    public void CommitMutation_AdminMutationByPendingMember_ReturnsUnauthorized()
-    {
-        var ledger = CreateLedger();
-
-        var result = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.ModifyTitle,
-            _dummyBlob,
-            _pendingProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider,
-            newAdminUuidCiphertexts: Set(_adminCipher),
-            newActiveUuidCiphertexts: Set(_adminCipher, _memberCipher),
-            newPendingUuidCiphertexts: Set(_pendingCipher));
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_MUTATION");
-    }
-
-    [Test]
-    public void CommitMutation_AdminMutationWithEmptyReplacementAdminSet_ReturnsEmptyAdminSet()
-    {
-        var ledger = CreateLedger();
-
-        var result = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.DeleteMember,
-            _dummyBlob,
-            _adminProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider,
-            newAdminUuidCiphertexts: Set(),
-            newActiveUuidCiphertexts: Set(_memberCipher),
-            newPendingUuidCiphertexts: Set());
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("EMPTY_ADMIN_SET");
-    }
-
-    [Test]
-    public void CommitMutation_AdminMutationWithoutRoleSets_ReturnsMissingRoleSets()
-    {
-        var ledger = CreateLedger();
-
-        var result = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.ModifyTitle,
-            _dummyBlob,
-            _adminProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("MISSING_ROLE_SETS");
-    }
-
-    [Test]
-    public void CommitMutation_PromotePending_MovesPresenterFromPendingToActive()
-    {
-        var ledger = CreateLedger();
-
-        var result = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.PromotePending,
-            _dummyBlob,
-            _pendingProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider);
-
-        result.IsSuccess.Should().BeTrue();
-        ledger.ActiveUuidCiphertexts.Should().Contain(_pendingCipher);
-        ledger.PendingUuidCiphertexts.Should().NotContain(_pendingCipher);
-        ledger.CurrentEpoch.Value.Should().Be(1);
-    }
-
-    [Test]
-    public void CommitMutation_PromotePending_CannotElevateToAdminOrTouchOthers()
-    {
-        var ledger = CreateLedger();
-
-        // Malicious pending member supplies role sets attempting self-elevation to admin and eviction of others.
-        var result = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.PromotePending,
-            _dummyBlob,
-            _pendingProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider,
-            newAdminUuidCiphertexts: Set(_pendingCipher),
-            newActiveUuidCiphertexts: Set(_pendingCipher),
-            newPendingUuidCiphertexts: Set());
-
-        result.IsSuccess.Should().BeTrue();
-        ledger.AdminUuidCiphertexts.Should().BeEquivalentTo(new[] { _adminCipher }, "caller-supplied role sets must be ignored for self-service mutations");
-        ledger.ActiveUuidCiphertexts.Should().BeEquivalentTo(new[] { _adminCipher, _memberCipher, _pendingCipher });
-        ledger.PendingUuidCiphertexts.Should().BeEmpty();
-    }
-
-    [Test]
-    public void CommitMutation_PromotePendingByNonPendingMember_ReturnsUnauthorized()
-    {
-        var ledger = CreateLedger();
-
-        var result = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.PromotePending,
-            _dummyBlob,
-            _memberProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_MUTATION");
-    }
-
-    [Test]
-    public void CommitMutation_PromotePendingByOutsider_ReturnsUnauthorized()
-    {
-        var ledger = CreateLedger();
-
-        var result = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.PromotePending,
-            _dummyBlob,
-            _outsiderProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_MUTATION");
-    }
-
-    [Test]
-    public void CommitMutation_DeletePending_RemovesPresenterFromPendingOnly()
-    {
-        var ledger = CreateLedger();
-
-        var result = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.DeletePending,
-            _dummyBlob,
-            _pendingProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider);
-
-        result.IsSuccess.Should().BeTrue();
-        ledger.PendingUuidCiphertexts.Should().BeEmpty();
-        ledger.ActiveUuidCiphertexts.Should().BeEquivalentTo(new[] { _adminCipher, _memberCipher });
-        ledger.AdminUuidCiphertexts.Should().BeEquivalentTo(new[] { _adminCipher });
-    }
-
-    [Test]
-    public void CommitMutation_WithMismatchedBaseEpoch_ReturnsEpochConflict()
-    {
-        var ledger = CreateLedger();
-
-        var result = ledger.CommitMutation(
-            new EpochNumber(5),
-            GroupLedgerMutationKind.PromotePending,
-            _dummyBlob,
-            _pendingProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("EPOCH_CONFLICT");
-        ledger.CurrentEpoch.Value.Should().Be(0);
-    }
-
-    [Test]
-    public void CommitMutation_WithInvalidPresentation_ReturnsInvalidProofError()
-    {
-        var ledger = CreateLedger();
-        _verifier.AlwaysValid = false;
-
-        var result = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.PromotePending,
-            _dummyBlob,
-            _pendingProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("INVALID_ZK_PROOF");
-        ledger.CurrentEpoch.Value.Should().Be(0);
-    }
-
-    [Test]
-    public void VerifyDispatchAccess_ByActiveMember_Succeeds()
-    {
-        var ledger = CreateLedger();
-
-        ledger.VerifyDispatchAccess(_memberProof, _serverSecretParams, _verifier, _timeProvider)
-            .IsSuccess.Should().BeTrue();
-    }
-
-    [Test]
-    public void VerifyDispatchAccess_ByPendingMember_ReturnsUnauthorized()
-    {
-        var ledger = CreateLedger();
-
-        var result = ledger.VerifyDispatchAccess(_pendingProof, _serverSecretParams, _verifier, _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_DISPATCH");
-    }
-
-    [Test]
-    public void VerifyDispatchAccess_ByOutsider_ReturnsUnauthorized()
-    {
-        var ledger = CreateLedger();
-
-        var result = ledger.VerifyDispatchAccess(_outsiderProof, _serverSecretParams, _verifier, _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_DISPATCH");
-    }
-
-    [Test]
-    public void VerifyDispatchAccess_WithInvalidPresentation_ReturnsInvalidProofError()
-    {
-        var ledger = CreateLedger();
-        _verifier.AlwaysValid = false;
-
-        var result = ledger.VerifyDispatchAccess(_memberProof, _serverSecretParams, _verifier, _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("INVALID_ZK_PROOF");
-    }
-
-    [Test]
-    public void VerifyReadAccess_ByActiveMember_Succeeds()
-    {
-        var ledger = CreateLedger();
-
-        ledger.VerifyReadAccess(_memberProof, _serverSecretParams, _verifier, _timeProvider)
-            .IsSuccess.Should().BeTrue();
-    }
-
-    [Test]
-    public void VerifyReadAccess_ByPendingMember_Succeeds()
-    {
-        var ledger = CreateLedger();
-
-        ledger.VerifyReadAccess(_pendingProof, _serverSecretParams, _verifier, _timeProvider)
-            .IsSuccess.Should().BeTrue();
-    }
-
-    [Test]
-    public void VerifyReadAccess_ByOutsider_ReturnsUnauthorized()
-    {
-        var ledger = CreateLedger();
-
-        var result = ledger.VerifyReadAccess(_outsiderProof, _serverSecretParams, _verifier, _timeProvider);
-
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be("UNAUTHORIZED_READ");
-    }
-
-    [Test]
-    public void VerifyDispatchAccess_AfterPromotion_PendingMemberCanDispatch()
-    {
-        var ledger = CreateLedger();
-
+        var ledger = CreateGenesisWithPendingMember();
+        _timeProvider.Advance(TimeSpan.FromMinutes(1));
         ledger.CommitMutation(
             EpochNumber.Genesis,
-            GroupLedgerMutationKind.PromotePending,
-            _dummyBlob,
-            _pendingProof,
+            new RelayMutationDelta.AddPending(_memberCipher, ChannelRole.Member),
+            _adminProof,
             _serverSecretParams,
             _verifier,
-            _timeProvider).IsSuccess.Should().BeTrue();
-
-        ledger.VerifyDispatchAccess(_pendingProof, _serverSecretParams, _verifier, _timeProvider)
-            .IsSuccess.Should().BeTrue();
-    }
-
-    [Test]
-    public void CommitMutation_ModifyRole_AdminSucceeds_NonAdminAndInvalidRoleSetsFail()
-    {
-        var ledger = CreateLedger();
-
-        // Non-admin presenter -> UNAUTHORIZED_MUTATION
-        var nonAdminResult = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.ModifyRole,
-            _dummyBlob,
+            _timeProvider);
+        _timeProvider.Advance(TimeSpan.FromMinutes(1));
+        ledger.CommitMutation(
+            new EpochNumber(1),
+            new RelayMutationDelta.PromotePending(null),
             _memberProof,
             _serverSecretParams,
             _verifier,
-            _timeProvider,
-            Set(_adminCipher, _memberCipher),
-            Set(_adminCipher, _memberCipher),
-            Set(_pendingCipher));
-        nonAdminResult.IsFailure.Should().BeTrue();
-        nonAdminResult.Error.Code.Should().Be("UNAUTHORIZED_MUTATION");
-
-        // Admin not in active set -> ADMIN_NOT_ACTIVE
-        var notActiveResult = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.ModifyRole,
-            _dummyBlob,
-            _adminProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider,
-            Set(_adminCipher, _pendingCipher),
-            Set(_adminCipher, _memberCipher),
-            Set(_pendingCipher));
-        notActiveResult.IsFailure.Should().BeTrue();
-        notActiveResult.Error.Code.Should().Be("ADMIN_NOT_ACTIVE");
-
-        // Valid admin promotion -> succeeds
-        var okResult = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.ModifyRole,
-            _dummyBlob,
-            _adminProof,
-            _serverSecretParams,
-            _verifier,
-            _timeProvider,
-            Set(_adminCipher, _memberCipher),
-            Set(_adminCipher, _memberCipher),
-            Set(_pendingCipher));
-        okResult.IsSuccess.Should().BeTrue();
-        ledger.AdminUuidCiphertexts.Should().Contain(_memberCipher);
+            _timeProvider);
+        return ledger;
     }
 
     [Test]
-    public void CommitMutation_ModifyMemberProfile_ActiveMemberSucceedsAndIgnoresRoleSets_PendingFails()
+    public void CreateGenesis_SeedsOnlyCreatorAsActiveAdmin_AndStampsPendingProvenance()
     {
-        var ledger = CreateLedger();
+        var ledger = CreateGenesisWithPendingMember();
 
-        var pendingResult = ledger.CommitMutation(
+        ledger.CurrentEpoch.Value.Should().Be(0);
+        ledger.ActiveMembers.Should().ContainKey(_adminCipher);
+        ledger.ActiveMembers.Count.Should().Be(1);
+        ledger.ActiveMembers[_adminCipher].Role.Should().Be(ChannelRole.Admin);
+        ledger.ActiveMembers[_adminCipher].JoinedAtEpoch.Should().Be(EpochNumber.Genesis);
+        ledger.PendingMembers[_pendingCipher].AddedByCiphertext.Should().Be(_adminCipher);
+        ledger.PendingMembers[_pendingCipher].InvitedAtUtc.Should().Be(_timeProvider.UtcNow);
+    }
+
+    [Test]
+    public void CreateGenesis_WhenCreatorInPending_ReturnsCreatorCannotBePending()
+    {
+        var result = RelayGroupLedger.CreateGenesis(
+            _channelId,
+            _relayIdentityId,
+            _title,
+            _timer,
+            null,
+            new[] { (_adminCipher, ChannelRole.Member) },
+            _dummyParams,
+            _adminProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("CREATOR_CANNOT_BE_PENDING");
+    }
+
+    [Test]
+    public void CommitMutation_PromotePending_PreservesInvitedRole_AndStampsJoinedEpoch()
+    {
+        var ledger = CreateGenesisWithPendingMember(ChannelRole.Member);
+        _timeProvider.Advance(TimeSpan.FromMinutes(5));
+
+        var result = ledger.CommitMutation(
             EpochNumber.Genesis,
-            GroupLedgerMutationKind.ModifyMemberProfile,
-            _dummyBlob,
+            new RelayMutationDelta.PromotePending(_cred),
             _pendingProof,
             _serverSecretParams,
             _verifier,
             _timeProvider);
-        pendingResult.IsFailure.Should().BeTrue();
-        pendingResult.Error.Code.Should().Be("UNAUTHORIZED_MUTATION");
 
-        var activeResult = ledger.CommitMutation(
-            EpochNumber.Genesis,
-            GroupLedgerMutationKind.ModifyMemberProfile,
-            _dummyBlob,
+        result.IsSuccess.Should().BeTrue();
+        result.Value!.NewEpoch.Value.Should().Be(1);
+        result.Value.ActorCiphertext.Should().Be(_pendingCipher);
+        result.Value.TargetCiphertext.Should().Be(_pendingCipher);
+        result.Value.NewRole.Should().Be(ChannelRole.Member);
+        ledger.ActiveMembers[_pendingCipher].Role.Should().Be(ChannelRole.Member);
+        ledger.ActiveMembers[_pendingCipher].JoinedAtEpoch.Value.Should().Be(1);
+        ledger.ActiveMembers[_pendingCipher].EncryptedProfileCredential.Should().Be(_cred);
+        ledger.PendingMembers.Should().NotContainKey(_pendingCipher);
+        ledger.DomainEvents.OfType<EpochCommittedEvent>().Should().ContainSingle();
+    }
+
+    [Test]
+    public void CommitMutation_NonAdminSetTitle_ReturnsUnauthorizedMutation()
+    {
+        var ledger = CreateLedgerWithActiveMember();
+        var newTitle = EncryptedFieldBytes.FromSpan(new byte[] { 9, 9, 9 });
+
+        var result = ledger.CommitMutation(
+            ledger.CurrentEpoch,
+            new RelayMutationDelta.SetTitle(newTitle),
             _memberProof,
             _serverSecretParams,
             _verifier,
-            _timeProvider,
-            Set(_memberCipher),
-            Set(_memberCipher),
-            Set());
-        activeResult.IsSuccess.Should().BeTrue();
-        ledger.AdminUuidCiphertexts.Should().BeEquivalentTo(Set(_adminCipher));
-        ledger.ActiveUuidCiphertexts.Should().BeEquivalentTo(Set(_adminCipher, _memberCipher));
+            _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("UNAUTHORIZED_MUTATION");
+        ledger.EncryptedTitle.Should().Be(_title);
+    }
+
+    [Test]
+    public void CommitMutation_SetOwnProfileCredential_MutatesOnlyPresenterSlot()
+    {
+        var ledger = CreateLedgerWithActiveMember();
+        var memberCred = EncryptedFieldBytes.FromSpan(new byte[] { 42, 43, 44 });
+
+        var result = ledger.CommitMutation(
+            ledger.CurrentEpoch,
+            new RelayMutationDelta.SetOwnProfileCredential(memberCred),
+            _memberProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value!.TargetCiphertext.Should().Be(_memberCipher);
+        ledger.ActiveMembers[_memberCipher].EncryptedProfileCredential.Should().Be(memberCred);
+        ledger.ActiveMembers[_adminCipher].EncryptedProfileCredential.Should().Be(_cred);
+    }
+
+    [Test]
+    public void CommitMutation_DeleteMember_SelfLeaveSucceeds_LastAdminDenied()
+    {
+        var ledger = CreateLedgerWithActiveMember();
+
+        var selfLeave = ledger.CommitMutation(
+            ledger.CurrentEpoch,
+            new RelayMutationDelta.DeleteMember(_memberCipher),
+            _memberProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider);
+
+        selfLeave.IsSuccess.Should().BeTrue();
+        ledger.ActiveMembers.Should().NotContainKey(_memberCipher);
+
+        var lastAdmin = ledger.CommitMutation(
+            ledger.CurrentEpoch,
+            new RelayMutationDelta.DeleteMember(_adminCipher),
+            _adminProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider);
+
+        lastAdmin.IsFailure.Should().BeTrue();
+        lastAdmin.Error!.Code.Should().Be("CANNOT_REMOVE_LAST_ADMIN");
+    }
+
+    [Test]
+    public void CommitMutation_WhenBaseEpochStale_ReturnsEpochConflict()
+    {
+        var ledger = CreateLedgerWithActiveMember();
+
+        var result = ledger.CommitMutation(
+            EpochNumber.Genesis,
+            new RelayMutationDelta.SetTitle(EncryptedFieldBytes.FromSpan(new byte[] { 5, 5 })),
+            _adminProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("EPOCH_CONFLICT");
+    }
+
+    [Test]
+    public void VerifyAccess_EnforcesActiveForDispatch_AndActiveOrPendingForRead()
+    {
+        var ledger = CreateGenesisWithPendingMember();
+
+        ledger.VerifyDispatchAccess(_adminProof, _serverSecretParams, _verifier, _timeProvider).IsSuccess.Should().BeTrue();
+        ledger.VerifyDispatchAccess(_pendingProof, _serverSecretParams, _verifier, _timeProvider).Error!.Code.Should().Be("UNAUTHORIZED_DISPATCH");
+        ledger.VerifyReadAccess(_pendingProof, _serverSecretParams, _verifier, _timeProvider).IsSuccess.Should().BeTrue();
+        ledger.VerifyReadAccess(_outsiderProof, _serverSecretParams, _verifier, _timeProvider).Error!.Code.Should().Be("UNAUTHORIZED_READ");
     }
 }

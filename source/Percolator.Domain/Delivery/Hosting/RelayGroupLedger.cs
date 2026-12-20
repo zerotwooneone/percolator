@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Events;
@@ -10,48 +11,59 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 namespace Percolator.Domain.Delivery.Hosting;
 
 /// <summary>
-/// Blind relay-side ledger for a group channel, aligned with Signal's Private Group System.
-/// The relay persists only the opaque encrypted roster blob, the current epoch, the group
-/// public parameters, and the encrypted-UUID role sets (<see cref="UuidCiphertextBytes"/> —
-/// zero plaintext identities). No routing tokens are stored: fan-out targets are provided
-/// transiently by the sender per dispatch (session-flow §8.3). Authorization is enforced by
-/// verifying the presenter's zkgroup <c>AuthCredentialWithPniPresentation</c> through the
-/// <see cref="IZkGroupVerifier"/> port and checking the verified presenter ciphertext against
-/// the encrypted-UUID role sets.
+/// Blind relay-side ledger for a group channel, aligned with Signal's Private Group System (Groups V2).
+/// The relay persists structured encrypted fields (<see cref="EncryptedTitle"/>,
+/// <see cref="EncryptedDisappearingTimer"/>), per-member records keyed by deterministic 65-byte
+/// <see cref="UuidCiphertextBytes"/>, the current epoch, and the group public parameters — zero
+/// plaintext identities, zero routing tables. Authorization is enforced by verifying the presenter's
+/// zkgroup <c>AuthCredentialWithPniPresentation</c> through <see cref="IZkGroupVerifier"/> and
+/// applying only the authorized <see cref="RelayMutationDelta"/>.
 /// </summary>
 public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
 {
+    private readonly Dictionary<UuidCiphertextBytes, RelayMemberEntry> _activeMembers;
+    private readonly Dictionary<UuidCiphertextBytes, RelayPendingMemberEntry> _pendingMembers;
+
     public override ChannelId Id => ChannelId;
     public ChannelId ChannelId { get; }
     public PublicIdentityId RelayIdentityId { get; }
     public EpochNumber CurrentEpoch { get; private set; }
-    public EncryptedEntriesBlob EncryptedRosterBlob { get; private set; }
+    public EncryptedFieldBytes EncryptedTitle { get; private set; }
+    public EncryptedFieldBytes EncryptedDisappearingTimer { get; private set; }
     public ZkGroupPublicParams PublicParams { get; }
-    public IReadOnlySet<UuidCiphertextBytes> AdminUuidCiphertexts { get; private set; }
-    public IReadOnlySet<UuidCiphertextBytes> ActiveUuidCiphertexts { get; private set; }
-    public IReadOnlySet<UuidCiphertextBytes> PendingUuidCiphertexts { get; private set; }
+    public IReadOnlyDictionary<UuidCiphertextBytes, RelayMemberEntry> ActiveMembers => _activeMembers;
+    public IReadOnlyDictionary<UuidCiphertextBytes, RelayPendingMemberEntry> PendingMembers => _pendingMembers;
     public DateTimeOffset LastUpdatedUtc { get; private set; }
+
+    public IReadOnlySet<UuidCiphertextBytes> AdminUuidCiphertexts =>
+        _activeMembers.Values.Where(m => m.Role == ChannelRole.Admin).Select(m => m.UuidCiphertext).ToHashSet();
+
+    public IReadOnlySet<UuidCiphertextBytes> ActiveUuidCiphertexts =>
+        _activeMembers.Keys.ToHashSet();
+
+    public IReadOnlySet<UuidCiphertextBytes> PendingUuidCiphertexts =>
+        _pendingMembers.Keys.ToHashSet();
 
     private RelayGroupLedger(
         ChannelId channelId,
         PublicIdentityId relayIdentityId,
         EpochNumber initialEpoch,
-        EncryptedEntriesBlob initialBlob,
+        EncryptedFieldBytes encryptedTitle,
+        EncryptedFieldBytes encryptedDisappearingTimer,
         ZkGroupPublicParams publicParams,
-        IReadOnlySet<UuidCiphertextBytes> adminUuidCiphertexts,
-        IReadOnlySet<UuidCiphertextBytes> activeUuidCiphertexts,
-        IReadOnlySet<UuidCiphertextBytes> pendingUuidCiphertexts,
-        DateTimeOffset createdAtUtc)
+        Dictionary<UuidCiphertextBytes, RelayMemberEntry> activeMembers,
+        Dictionary<UuidCiphertextBytes, RelayPendingMemberEntry> pendingMembers,
+        DateTimeOffset lastUpdatedUtc)
     {
         ChannelId = channelId;
         RelayIdentityId = relayIdentityId;
         CurrentEpoch = initialEpoch;
-        EncryptedRosterBlob = initialBlob;
+        EncryptedTitle = encryptedTitle;
+        EncryptedDisappearingTimer = encryptedDisappearingTimer;
         PublicParams = publicParams;
-        AdminUuidCiphertexts = adminUuidCiphertexts;
-        ActiveUuidCiphertexts = activeUuidCiphertexts;
-        PendingUuidCiphertexts = pendingUuidCiphertexts;
-        LastUpdatedUtc = createdAtUtc;
+        _activeMembers = activeMembers;
+        _pendingMembers = pendingMembers;
+        LastUpdatedUtc = lastUpdatedUtc;
     }
 
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -59,66 +71,92 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         ChannelId channelId,
         PublicIdentityId relayIdentityId,
         EpochNumber epoch,
-        EncryptedEntriesBlob rosterBlob,
+        EncryptedFieldBytes encryptedTitle,
+        EncryptedFieldBytes encryptedDisappearingTimer,
         ZkGroupPublicParams publicParams,
-        IReadOnlySet<UuidCiphertextBytes> adminUuidCiphertexts,
-        IReadOnlySet<UuidCiphertextBytes> activeUuidCiphertexts,
-        IReadOnlySet<UuidCiphertextBytes> pendingUuidCiphertexts,
+        IEnumerable<RelayMemberEntry> activeMembers,
+        IEnumerable<RelayPendingMemberEntry> pendingMembers,
         DateTimeOffset lastUpdatedUtc)
     {
         if (!channelId.IsValid) throw new ArgumentException("ChannelId cannot be empty.", nameof(channelId));
         if (!relayIdentityId.IsValid) throw new ArgumentException("RelayIdentityId cannot be empty.", nameof(relayIdentityId));
-        ArgumentNullException.ThrowIfNull(rosterBlob);
+        ArgumentNullException.ThrowIfNull(encryptedTitle);
+        ArgumentNullException.ThrowIfNull(encryptedDisappearingTimer);
         ArgumentNullException.ThrowIfNull(publicParams);
-        ArgumentNullException.ThrowIfNull(adminUuidCiphertexts);
-        ArgumentNullException.ThrowIfNull(activeUuidCiphertexts);
-        ArgumentNullException.ThrowIfNull(pendingUuidCiphertexts);
+        ArgumentNullException.ThrowIfNull(activeMembers);
+        ArgumentNullException.ThrowIfNull(pendingMembers);
 
-        if (rosterBlob.Length == 0)
+        var activeMap = new Dictionary<UuidCiphertextBytes, RelayMemberEntry>();
+        foreach (var entry in activeMembers)
         {
-            throw new ArgumentException("Encrypted roster blob cannot be empty.", nameof(rosterBlob));
+            ArgumentNullException.ThrowIfNull(entry);
+            if (!activeMap.TryAdd(entry.UuidCiphertext, entry))
+            {
+                throw new ArgumentException("Duplicate active member ciphertext in rehydrated ledger.", nameof(activeMembers));
+            }
+        }
+
+        if (!activeMap.Values.Any(m => m.Role == ChannelRole.Admin))
+        {
+            throw new ArgumentException("Rehydrated ledger must contain at least one active admin.", nameof(activeMembers));
+        }
+
+        var pendingMap = new Dictionary<UuidCiphertextBytes, RelayPendingMemberEntry>();
+        foreach (var entry in pendingMembers)
+        {
+            ArgumentNullException.ThrowIfNull(entry);
+            if (activeMap.ContainsKey(entry.UuidCiphertext))
+            {
+                throw new ArgumentException("Member ciphertext cannot be both active and pending.", nameof(pendingMembers));
+            }
+            if (!pendingMap.TryAdd(entry.UuidCiphertext, entry))
+            {
+                throw new ArgumentException("Duplicate pending member ciphertext in rehydrated ledger.", nameof(pendingMembers));
+            }
         }
 
         return new RelayGroupLedger(
             channelId,
             relayIdentityId,
             epoch,
-            rosterBlob,
+            encryptedTitle,
+            encryptedDisappearingTimer,
             publicParams,
-            adminUuidCiphertexts,
-            activeUuidCiphertexts,
-            pendingUuidCiphertexts,
+            activeMap,
+            pendingMap,
             lastUpdatedUtc);
     }
 
-    /// <summary>
-    /// Creates the genesis ledger for a new group. The creator's presentation is verified and
-    /// the verified creator ciphertext must appear in both the admin and active sets, preventing
-    /// unauthenticated group-creation spam and guaranteeing the creator is in the initial admin set.
-    /// </summary>
     public static DomainResult<RelayGroupLedger> CreateGenesis(
         ChannelId channelId,
         PublicIdentityId relayIdentityId,
-        EncryptedEntriesBlob genesisBlob,
+        EncryptedFieldBytes encryptedTitle,
+        EncryptedFieldBytes encryptedDisappearingTimer,
+        EncryptedFieldBytes? creatorEncryptedProfile,
+        IReadOnlyList<(UuidCiphertextBytes InviteeCiphertext, ChannelRole Role)> initialPendingMembers,
         ZkGroupPublicParams publicParams,
-        IReadOnlySet<UuidCiphertextBytes> adminUuidCiphertexts,
-        IReadOnlySet<UuidCiphertextBytes> activeUuidCiphertexts,
-        IReadOnlySet<UuidCiphertextBytes> pendingUuidCiphertexts,
         ZkPresentationBytes creatorPresentation,
         ServerSecretParamsBytes serverSecretParams,
         IZkGroupVerifier zkVerifier,
         IDateTimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(zkVerifier);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(initialPendingMembers);
 
         if (!channelId.IsValid)
         {
             return DomainResult<RelayGroupLedger>.Failure(new DomainError("INVALID_CHANNEL_ID", "ChannelId cannot be empty."));
         }
 
-        if (genesisBlob == null || genesisBlob.Length == 0)
+        if (encryptedTitle == null)
         {
-            return DomainResult<RelayGroupLedger>.Failure(new DomainError("EMPTY_ROSTER", "Group genesis roster blob cannot be empty."));
+            return DomainResult<RelayGroupLedger>.Failure(new DomainError("EMPTY_TITLE", "Group genesis encrypted title cannot be null."));
+        }
+
+        if (encryptedDisappearingTimer == null)
+        {
+            return DomainResult<RelayGroupLedger>.Failure(new DomainError("EMPTY_TIMER", "Group genesis encrypted disappearing timer cannot be null."));
         }
 
         if (publicParams == null || publicParams.Length == 0)
@@ -126,17 +164,16 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             return DomainResult<RelayGroupLedger>.Failure(new DomainError("INVALID_PUBLIC_PARAMS", "Group public parameters cannot be empty."));
         }
 
-        if (adminUuidCiphertexts == null || adminUuidCiphertexts.Count == 0)
-        {
-            return DomainResult<RelayGroupLedger>.Failure(new DomainError("EMPTY_ADMIN_SET", "Genesis admin set cannot be empty."));
-        }
-
-        ArgumentNullException.ThrowIfNull(activeUuidCiphertexts);
-        ArgumentNullException.ThrowIfNull(pendingUuidCiphertexts);
-
         if (creatorPresentation == null)
         {
             return DomainResult<RelayGroupLedger>.Failure(new DomainError("INVALID_ZK_PROOF", "Creator ZK presentation cannot be null."));
+        }
+
+        if (1 + initialPendingMembers.Count > GroupChannel.MaxGroupMembers)
+        {
+            return DomainResult<RelayGroupLedger>.Failure(new DomainError(
+                "MAX_GROUP_CAPACITY_EXCEEDED",
+                $"Group size cannot exceed {GroupChannel.MaxGroupMembers} members."));
         }
 
         var verification = zkVerifier.VerifyPresentation(creatorPresentation, serverSecretParams, publicParams, timeProvider.UtcNow);
@@ -145,183 +182,268 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             return DomainResult<RelayGroupLedger>.Failure(new DomainError("INVALID_ZK_PROOF", "The creator ZK presentation is invalid for group genesis."));
         }
 
-        var creatorAciCiphertext = verification.Value;
-        if (!adminUuidCiphertexts.Contains(creatorAciCiphertext) || !activeUuidCiphertexts.Contains(creatorAciCiphertext))
-        {
-            return DomainResult<RelayGroupLedger>.Failure(new DomainError(
-                "CREATOR_NOT_IN_ROLE_SETS",
-                "The verified creator ciphertext must appear in both the genesis admin and active sets."));
-        }
+        var creatorAciCiphertext = verification.Value!;
+        var now = timeProvider.UtcNow;
 
-        if (!adminUuidCiphertexts.All(activeUuidCiphertexts.Contains))
+        var activeMap = new Dictionary<UuidCiphertextBytes, RelayMemberEntry>
         {
-            return DomainResult<RelayGroupLedger>.Failure(new DomainError("ADMIN_NOT_ACTIVE", "Every admin ciphertext must also be present in the active member set."));
+            [creatorAciCiphertext] = new RelayMemberEntry(
+                creatorAciCiphertext,
+                ChannelRole.Admin,
+                EpochNumber.Genesis,
+                now,
+                creatorEncryptedProfile)
+        };
+
+        var pendingMap = new Dictionary<UuidCiphertextBytes, RelayPendingMemberEntry>();
+        foreach (var (inviteeCiphertext, role) in initialPendingMembers)
+        {
+            if (inviteeCiphertext.Equals(creatorAciCiphertext))
+            {
+                return DomainResult<RelayGroupLedger>.Failure(new DomainError(
+                    "CREATOR_CANNOT_BE_PENDING",
+                    "The group creator cannot also appear in the initial pending member set."));
+            }
+
+            if (!pendingMap.TryAdd(
+                    inviteeCiphertext,
+                    new RelayPendingMemberEntry(inviteeCiphertext, role, creatorAciCiphertext, now)))
+            {
+                return DomainResult<RelayGroupLedger>.Failure(new DomainError(
+                    "DUPLICATE_PENDING_MEMBER",
+                    "Duplicate invitee ciphertext in initial pending member set."));
+            }
         }
 
         var ledger = new RelayGroupLedger(
             channelId,
             relayIdentityId,
             EpochNumber.Genesis,
-            genesisBlob,
+            encryptedTitle,
+            encryptedDisappearingTimer,
             publicParams,
-            new HashSet<UuidCiphertextBytes>(adminUuidCiphertexts),
-            new HashSet<UuidCiphertextBytes>(activeUuidCiphertexts),
-            new HashSet<UuidCiphertextBytes>(pendingUuidCiphertexts),
-            timeProvider.UtcNow);
+            activeMap,
+            pendingMap,
+            now);
 
         return DomainResult<RelayGroupLedger>.Success(ledger);
     }
 
-    /// <summary>
-    /// Atomically commits a roster mutation after verifying the presenter's zkgroup presentation
-    /// and enforcing role authorization against the encrypted-UUID role sets:
-    /// <list type="bullet">
-    /// <item><c>PromotePending</c>: the ledger itself moves the presenter ciphertext from
-    /// <c>PendingUuidCiphertexts</c> to <c>ActiveUuidCiphertexts</c> (caller-supplied role sets are
-    /// ignored so a pending invitee cannot elevate themselves to admin or touch other members).</item>
-    /// <item><c>DeletePending</c>: the ledger itself removes the presenter ciphertext from
-    /// <c>PendingUuidCiphertexts</c> (leaving admin and active untouched).</item>
-    /// <item>Admin mutations (<c>AddPending</c>, <c>DeleteMember</c>, <c>ModifyTitle</c>): require the
-    /// presenter in <c>AdminUuidCiphertexts</c> and accept the admin-supplied replacement role sets,
-    /// enforcing a non-empty admin set.</item>
-    /// </list>
-    /// Mutations are replay-protected by the monotonic <c>baseEpoch == CurrentEpoch</c> check.
-    /// </summary>
-    public DomainResult CommitMutation(
+    public DomainResult<RelayAppliedMutation> CommitMutation(
         EpochNumber baseEpoch,
-        GroupLedgerMutationKind mutationKind,
-        EncryptedEntriesBlob newRosterBlob,
+        RelayMutationDelta delta,
         ZkPresentationBytes presentation,
         ServerSecretParamsBytes serverSecretParams,
         IZkGroupVerifier zkVerifier,
-        IDateTimeProvider timeProvider,
-        IReadOnlySet<UuidCiphertextBytes>? newAdminUuidCiphertexts = null,
-        IReadOnlySet<UuidCiphertextBytes>? newActiveUuidCiphertexts = null,
-        IReadOnlySet<UuidCiphertextBytes>? newPendingUuidCiphertexts = null)
+        IDateTimeProvider timeProvider)
     {
+        ArgumentNullException.ThrowIfNull(delta);
         ArgumentNullException.ThrowIfNull(zkVerifier);
+        ArgumentNullException.ThrowIfNull(timeProvider);
 
         if (baseEpoch != CurrentEpoch)
         {
-            return DomainResult.Failure(new DomainError("EPOCH_CONFLICT", $"Base epoch {baseEpoch.Value} does not match ledger current epoch {CurrentEpoch.Value}. Rebase required."));
-        }
-
-        if (newRosterBlob == null || newRosterBlob.Length == 0)
-        {
-            return DomainResult.Failure(new DomainError("EMPTY_ROSTER", "Group mutation roster blob cannot be empty."));
+            return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                "EPOCH_CONFLICT",
+                $"Base epoch {baseEpoch.Value} does not match ledger current epoch {CurrentEpoch.Value}. Rebase required."));
         }
 
         if (presentation == null)
         {
-            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation cannot be null."));
+            return DomainResult<RelayAppliedMutation>.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation cannot be null."));
         }
 
         var verification = zkVerifier.VerifyPresentation(presentation, serverSecretParams, PublicParams, timeProvider.UtcNow);
         if (verification.IsFailure)
         {
-            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK presentation is invalid for this mutation."));
+            return DomainResult<RelayAppliedMutation>.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK presentation is invalid for this mutation."));
         }
 
-        var presenterAciCiphertext = verification.Value;
+        var presenter = verification.Value!;
+        var nextEpoch = CurrentEpoch.Next();
+        var now = timeProvider.UtcNow;
 
-        IReadOnlySet<UuidCiphertextBytes> nextAdmin;
-        IReadOnlySet<UuidCiphertextBytes> nextActive;
-        IReadOnlySet<UuidCiphertextBytes> nextPending;
+        UuidCiphertextBytes? targetCiphertext = null;
+        ChannelRole? newRole = null;
 
-        switch (mutationKind)
+        switch (delta)
         {
-            case GroupLedgerMutationKind.PromotePending:
-                if (!PendingUuidCiphertexts.Contains(presenterAciCiphertext))
+            case RelayMutationDelta.AddPending addPending:
+                if (!IsActiveAdmin(presenter))
                 {
-                    return DomainResult.Failure(new DomainError("UNAUTHORIZED_MUTATION", "Only a pending member of this group may promote themselves."));
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "UNAUTHORIZED_MUTATION",
+                        "Only an admin of this group may add pending members."));
                 }
 
-                var promotedActive = new HashSet<UuidCiphertextBytes>(ActiveUuidCiphertexts) { presenterAciCiphertext };
-                var promotedPending = new HashSet<UuidCiphertextBytes>(PendingUuidCiphertexts);
-                promotedPending.Remove(presenterAciCiphertext);
+                if (_activeMembers.ContainsKey(addPending.TargetCiphertext) || _pendingMembers.ContainsKey(addPending.TargetCiphertext))
+                {
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "MEMBER_ALREADY_EXISTS",
+                        "Target member is already active or pending in this group."));
+                }
 
-                nextAdmin = AdminUuidCiphertexts;
-                nextActive = promotedActive;
-                nextPending = promotedPending;
+                if (_activeMembers.Count + _pendingMembers.Count >= GroupChannel.MaxGroupMembers)
+                {
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "MAX_GROUP_CAPACITY_EXCEEDED",
+                        $"Group size cannot exceed {GroupChannel.MaxGroupMembers} members."));
+                }
+
+                _pendingMembers[addPending.TargetCiphertext] = new RelayPendingMemberEntry(
+                    addPending.TargetCiphertext,
+                    addPending.Role,
+                    presenter,
+                    now);
+                targetCiphertext = addPending.TargetCiphertext;
+                newRole = addPending.Role;
                 break;
 
-            case GroupLedgerMutationKind.DeletePending:
-                if (!PendingUuidCiphertexts.Contains(presenterAciCiphertext))
+            case RelayMutationDelta.PromotePending promotePending:
+                if (!_pendingMembers.TryGetValue(presenter, out var pendingEntry))
                 {
-                    return DomainResult.Failure(new DomainError("UNAUTHORIZED_MUTATION", "Only a pending member of this group may withdraw themselves."));
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "UNAUTHORIZED_MUTATION",
+                        "Only a pending member of this group may promote themselves."));
                 }
 
-                var withdrawnPending = new HashSet<UuidCiphertextBytes>(PendingUuidCiphertexts);
-                withdrawnPending.Remove(presenterAciCiphertext);
-
-                nextAdmin = AdminUuidCiphertexts;
-                nextActive = ActiveUuidCiphertexts;
-                nextPending = withdrawnPending;
+                _pendingMembers.Remove(presenter);
+                _activeMembers[presenter] = new RelayMemberEntry(
+                    presenter,
+                    pendingEntry.Role,
+                    nextEpoch,
+                    now,
+                    promotePending.EncryptedProfileCredential);
+                targetCiphertext = presenter;
+                newRole = pendingEntry.Role;
                 break;
 
-            case GroupLedgerMutationKind.AddPending:
-            case GroupLedgerMutationKind.DeleteMember:
-            case GroupLedgerMutationKind.ModifyTitle:
-            case GroupLedgerMutationKind.ModifyTimer:
-            case GroupLedgerMutationKind.ModifyRole:
-                if (!AdminUuidCiphertexts.Contains(presenterAciCiphertext))
+            case RelayMutationDelta.DeletePending deletePending:
+                if (!_pendingMembers.ContainsKey(deletePending.TargetCiphertext))
                 {
-                    return DomainResult.Failure(new DomainError("UNAUTHORIZED_MUTATION", "Only an admin of this group may commit this mutation."));
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "MEMBER_NOT_FOUND",
+                        "Target pending member does not exist in this group."));
                 }
 
-                if (newAdminUuidCiphertexts == null || newActiveUuidCiphertexts == null || newPendingUuidCiphertexts == null)
+                if (!deletePending.TargetCiphertext.Equals(presenter) && !IsActiveAdmin(presenter))
                 {
-                    return DomainResult.Failure(new DomainError("MISSING_ROLE_SETS", "Admin mutations must supply the replacement admin, active, and pending role sets."));
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "UNAUTHORIZED_MUTATION",
+                        "Only the pending member themselves or an admin may remove a pending member."));
                 }
 
-                if (newAdminUuidCiphertexts.Count == 0)
-                {
-                    return DomainResult.Failure(new DomainError("EMPTY_ADMIN_SET", "The replacement admin set cannot be empty."));
-                }
-
-                if (!newAdminUuidCiphertexts.All(newActiveUuidCiphertexts.Contains))
-                {
-                    return DomainResult.Failure(new DomainError("ADMIN_NOT_ACTIVE", "Every admin ciphertext must also be present in the active member set."));
-                }
-
-                nextAdmin = new HashSet<UuidCiphertextBytes>(newAdminUuidCiphertexts);
-                nextActive = new HashSet<UuidCiphertextBytes>(newActiveUuidCiphertexts);
-                nextPending = new HashSet<UuidCiphertextBytes>(newPendingUuidCiphertexts);
+                _pendingMembers.Remove(deletePending.TargetCiphertext);
+                targetCiphertext = deletePending.TargetCiphertext;
                 break;
 
-            case GroupLedgerMutationKind.ModifyMemberProfile:
-                if (!ActiveUuidCiphertexts.Contains(presenterAciCiphertext))
+            case RelayMutationDelta.DeleteMember deleteMember:
+                if (!_activeMembers.TryGetValue(deleteMember.TargetCiphertext, out var victim))
                 {
-                    return DomainResult.Failure(new DomainError("UNAUTHORIZED_MUTATION", "Only an active member of this group may update their member profile."));
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "MEMBER_NOT_FOUND",
+                        "Target active member does not exist in this group."));
                 }
 
-                nextAdmin = AdminUuidCiphertexts;
-                nextActive = ActiveUuidCiphertexts;
-                nextPending = PendingUuidCiphertexts;
+                if (!deleteMember.TargetCiphertext.Equals(presenter) && !IsActiveAdmin(presenter))
+                {
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "UNAUTHORIZED_MUTATION",
+                        "Only the member themselves or an admin may remove an active member."));
+                }
+
+                if (victim.Role == ChannelRole.Admin && CountActiveAdmins() <= 1)
+                {
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "CANNOT_REMOVE_LAST_ADMIN",
+                        "Cannot remove the last remaining active admin from the group."));
+                }
+
+                _activeMembers.Remove(deleteMember.TargetCiphertext);
+                targetCiphertext = deleteMember.TargetCiphertext;
+                break;
+
+            case RelayMutationDelta.ModifyRole modifyRole:
+                if (!IsActiveAdmin(presenter))
+                {
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "UNAUTHORIZED_MUTATION",
+                        "Only an admin of this group may modify member roles."));
+                }
+
+                if (!_activeMembers.TryGetValue(modifyRole.TargetCiphertext, out var targetMember))
+                {
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "MEMBER_NOT_ACTIVE",
+                        "Only active members can have their role changed."));
+                }
+
+                if (targetMember.Role == ChannelRole.Admin && modifyRole.NewRole != ChannelRole.Admin && CountActiveAdmins() <= 1)
+                {
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "LAST_ADMIN_CANNOT_BE_DEMOTED",
+                        "Cannot demote the last remaining active admin in the group."));
+                }
+
+                _activeMembers[modifyRole.TargetCiphertext] = targetMember with { Role = modifyRole.NewRole };
+                targetCiphertext = modifyRole.TargetCiphertext;
+                newRole = modifyRole.NewRole;
+                break;
+
+            case RelayMutationDelta.SetTitle setTitle:
+                if (!IsActiveAdmin(presenter))
+                {
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "UNAUTHORIZED_MUTATION",
+                        "Only an admin of this group may modify the group title."));
+                }
+
+                EncryptedTitle = setTitle.EncryptedTitle;
+                break;
+
+            case RelayMutationDelta.SetDisappearingTimer setTimer:
+                if (!IsActiveAdmin(presenter))
+                {
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "UNAUTHORIZED_MUTATION",
+                        "Only an admin of this group may modify the disappearing message timer."));
+                }
+
+                EncryptedDisappearingTimer = setTimer.EncryptedDisappearingTimer;
+                break;
+
+            case RelayMutationDelta.SetOwnProfileCredential setProfile:
+                if (!_activeMembers.TryGetValue(presenter, out var ownEntry))
+                {
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        "UNAUTHORIZED_MUTATION",
+                        "Only an active member of this group may update their member profile."));
+                }
+
+                _activeMembers[presenter] = ownEntry with { EncryptedProfileCredential = setProfile.EncryptedProfileCredential };
+                targetCiphertext = presenter;
                 break;
 
             default:
-                return DomainResult.Failure(new DomainError("UNKNOWN_MUTATION_KIND", $"Unsupported mutation kind '{mutationKind}'."));
+                return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                    "UNKNOWN_MUTATION_KIND",
+                    $"Unsupported mutation delta '{delta.GetType().Name}'."));
         }
 
-        EncryptedRosterBlob = newRosterBlob;
-        AdminUuidCiphertexts = nextAdmin;
-        ActiveUuidCiphertexts = nextActive;
-        PendingUuidCiphertexts = nextPending;
-
-        CurrentEpoch = CurrentEpoch.Next();
-        LastUpdatedUtc = timeProvider.UtcNow;
+        CurrentEpoch = nextEpoch;
+        LastUpdatedUtc = now;
 
         AddDomainEvent(new EpochCommittedEvent(ChannelId, CurrentEpoch, LastUpdatedUtc));
 
-        return DomainResult.Success();
+        return DomainResult<RelayAppliedMutation>.Success(new RelayAppliedMutation(
+            delta.Kind,
+            baseEpoch,
+            nextEpoch,
+            presenter,
+            targetCiphertext,
+            newRole));
     }
 
-    /// <summary>
-    /// Verifies the presenter is authorized to dispatch group messages: the verified presenter
-    /// ciphertext must be in <c>ActiveUuidCiphertexts</c>. Group message replay protection is
-    /// enforced client-side by Sender Key counters, not by this ledger.
-    /// </summary>
     public DomainResult VerifyDispatchAccess(
         ZkPresentationBytes presentation,
         ServerSecretParamsBytes serverSecretParams,
@@ -340,7 +462,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK presentation is invalid for group message dispatch."));
         }
 
-        if (!ActiveUuidCiphertexts.Contains(verification.Value))
+        if (!_activeMembers.ContainsKey(verification.Value!))
         {
             return DomainResult.Failure(new DomainError("UNAUTHORIZED_DISPATCH", "Only an active member of this group may dispatch messages."));
         }
@@ -348,11 +470,6 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         return DomainResult.Success();
     }
 
-    /// <summary>
-    /// Verifies the presenter is authorized to read group state: the verified presenter ciphertext
-    /// must be in <c>ActiveUuidCiphertexts</c> or <c>PendingUuidCiphertexts</c> (pending members may
-    /// read so they can decide whether to accept the invitation).
-    /// </summary>
     public DomainResult VerifyReadAccess(
         ZkPresentationBytes presentation,
         ServerSecretParamsBytes serverSecretParams,
@@ -371,12 +488,18 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK presentation is invalid for group state read."));
         }
 
-        var presenterAciCiphertext = verification.Value;
-        if (!ActiveUuidCiphertexts.Contains(presenterAciCiphertext) && !PendingUuidCiphertexts.Contains(presenterAciCiphertext))
+        var presenterAciCiphertext = verification.Value!;
+        if (!_activeMembers.ContainsKey(presenterAciCiphertext) && !_pendingMembers.ContainsKey(presenterAciCiphertext))
         {
             return DomainResult.Failure(new DomainError("UNAUTHORIZED_READ", "Only an active or pending member of this group may read group state."));
         }
 
         return DomainResult.Success();
     }
+
+    private bool IsActiveAdmin(UuidCiphertextBytes ciphertext) =>
+        _activeMembers.TryGetValue(ciphertext, out var entry) && entry.Role == ChannelRole.Admin;
+
+    private int CountActiveAdmins() =>
+        _activeMembers.Values.Count(m => m.Role == ChannelRole.Admin);
 }
