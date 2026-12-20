@@ -93,7 +93,9 @@ No production types are introduced during Phase 1 (`AUDIT-01` .. `AUDIT-09`). Ty
 
 ---
 
-### AUDIT-02 ⬜ — Critical Review of `d73f7dd9` (`FEAT-APP-01`: `RosterEntry` Credential, `GroupStateSynchronizer` & Ingress Pending-Author Catch-Up)
+### AUDIT-02 ✅ — Critical Review of `d73f7dd9` (`FEAT-APP-01`: `RosterEntry` Credential, `GroupStateSynchronizer` & Ingress Pending-Author Catch-Up)
+
+**Verified:** `git show d73f7dd9` (6 files, +368/−3) + full reads of `GroupStateSynchronizer` (265 lines), `InboundIngressPipeline` (726 lines), `IGroupWireCodec`, `IGroupStateSynchronizer`, `IChannelLockService`, `KeyedSemaphoreLockService` refs, and `AppHostPipelineTests` diff. 8 candidates recorded (`CAND-11`..`CAND-18`: 6 accepted → `FIX-09`..`FIX-13`; `CAND-17` dismissed — pre-existing ctor pattern). Only `fix-implementation.md` modified.
 
 - **Target Commit:** `d73f7dd942a90d7b2129d404733b71bcfcf94155`
 - **Files in Commit:**
@@ -244,6 +246,14 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
 | `CAND-08` | `AUDIT-01` (`fd112044`) | **Low** | `Lazy-AI` | `Percolator.Domain/Channels/Model/ChannelMember.cs:32`; `GroupChannel.cs:255-258,470` | `ChannelMember` ctor silently drops `profileCredential` for non-`Active` states (silent data loss on bad input); `SetProfileCredential`'s `DomainResult` ignored at both call sites (benign today — guarded `IsActive` — but brittle under future precondition changes) | `Accepted -> FIX-07` |
 | `CAND-09` | `AUDIT-01` (`fd112044`) | — | `Security/Privacy` | `Percolator.Domain/Channels/ValueObjects/GroupMemberProfileCredential.cs:48-49` | Suspected `channelId.TryWriteBytes` vs `memberId.ToByteArray()` endianness mismatch in signing payload | `Dismissed` — `GuidIdGenerator.cs:227-229` emits `bigEndian: true` for both; payload layout is consistent and self-verifying |
 | `CAND-10` | `AUDIT-01` (`fd112044`) | **Medium** | `Tests/QMS` | `Percolator.Domain.Tests/Channels/GroupChannelTests.cs:586-627`; `Percolator.Domain.Tests/Delivery/RelayGroupLedgerTests.cs:558-638` | Plan-required tests missing: `GroupMemberProfileCredential.CreateSigned`→`VerifySignature` tamper rejection (wrong `channelId`/`memberId`/`profileKey`/signature → `false`) and `CreateGenesis` `ADMIN_NOT_ACTIVE` disjoint-set update | `Accepted -> FIX-08` |
+| `CAND-11` | `AUDIT-02` (`d73f7dd9`) | **High** | `Security/Privacy` | `Percolator.Application/Ingress/InboundIngressPipeline.cs:609-616` | Pending-author catch-up fires `_groupStateSynchronizer.ReconcileFromRelayAsync` (auth-credential issuance + `FetchGroupStateAsync` round-trip + roster decrypt + rebase + saves + events) **on every inbound frame** whose author is `Pending` — no rate-limit, no dedup/in-flight coalescing, no per-channel cooldown. A pending member (or spoofed author reaching this branch pre-decryption) can force repeated outbound network trips + DB writes per inbound frame; if reconcile fails, *every* subsequent frame retries. Violates `SYS-PRE-CRYPTO-INGRESS-PROTECTION`, `HAZ-INGRESS-RESOURCE-EXHAUSTION` | `Accepted -> FIX-09` |
+| `CAND-12` | `AUDIT-02` (`d73f7dd9`) | **High** | `DDD/Hex` | `Percolator.Application/Groups/GroupStateSynchronizer.cs:57-156`; `Percolator.Application/Ingress/InboundIngressPipeline.cs:614,630` | `ReconcileFromRelayAsync` reads `GroupChannel`, rebases it, and saves `GroupCredentials`+`GroupChannel` **without acquiring `IChannelLockService`** — concurrent reconciles (two pending-author frames) or a local `GroupChannel` mutation can interleave read/rebase/save → lost updates / stale rebase. (`ProcessGroupAsync` at :614 correctly calls it *before* taking the lock at :630, so no deadlock — but the reconcile itself is unguarded.) Violates `INV-CHANNEL-SERIALIZATION-GATE` | `Accepted -> FIX-10` |
+| `CAND-13` | `AUDIT-02` (`d73f7dd9`) | **Medium** | `Lazy-AI` | `Percolator.Application/Groups/GroupStateSynchronizer.cs:251-262` | `catch (Exception) when (ex is not OperationCanceledException) {}` — **empty body, no logging**. Best-effort endorsement ingestion failures are invisible (no counter, no log, no `DomainResult` propagation). Violates `anti-shortcut-discipline` explicit-error-signaling rule | `Accepted -> FIX-11` |
+| `CAND-14` | `AUDIT-02` (`d73f7dd9`) | **Medium** | `Security/Privacy` | `Percolator.Application/Groups/GroupStateSynchronizer.cs:129-153` | `GroupMemberRemovedApplicationEvent` is published **before** `credentials.SaveAsync`/`SaveGroupAsync` — a crash/failure between publish and persist emits a member-removal event for state that was never saved (`DEC-OUTBOX-FIRST` ordering violated; note `GroupRosterSynchronizedApplicationEvent` *is* published after saves — inconsistent ordering within one method). Also two independent repo saves (`_credentialsRepo.SaveAsync` then `_channelRepo.SaveGroupAsync`) are non-atomic → `credentials.Epoch` can advance past the persisted group epoch. Violates `SYS-ATOMIC-STATE-PERSISTENCE`, `HAZ-CRASH-STATE-DESYNC` | `Accepted -> FIX-12` |
+| `CAND-15` | `AUDIT-02` (`d73f7dd9`) | **Medium** | `Lazy-AI` | `Percolator.Application/Groups/GroupStateSynchronizer.cs:116,166-173` | `BuildMembersFromRoster` uses `group.Members.FirstOrDefault()?.Id ?? default` as `fallbackInviterId` — attributes `Invited` entries lacking `InvitedBy` to an **arbitrary first member** (or an invalid `default` `PublicIdentityId`); and rebuilds `MembershipState.Active`/`Invited` with `EpochNumber.Genesis` + `UtcNow` on **every** rebase, destroying real `JoinedAtEpoch`/`InvitedAtUtc` provenance (members appear to "re-join" at each sync). Also `_ => null` silently drops `Declined`/`Expired`/`Unknown` entries from the member list | `Accepted -> FIX-13` |
+| `CAND-16` | `AUDIT-02` (`d73f7dd9`) | **Medium** | `Lazy-AI` | `Percolator.Application/Ingress/InboundIngressPipeline.cs:614` | `ReconcileFromRelayAsync`'s `DomainResult` is **discarded** — reconcile failures (relay down, `CREDENTIALS_NOT_FOUND`, decrypt failure) produce no log/metric; the legit pending member's frame then fails `UNAUTHORIZED_GROUP` with no diagnostic trail, and retries forever per frame (compounds `CAND-11`) | `Accepted -> FIX-09` (folded into catch-up redesign) |
+| `CAND-17` | `AUDIT-02` (`d73f7dd9`) | — | `Lazy-AI` | `Percolator.Application/Ingress/InboundIngressPipeline.cs:54-103` | 21-parameter constructor (now 22 with `IGroupStateSynchronizer`) | `Dismissed` — pre-existing growing-ctor pattern across the pipeline; single added param follows convention. Track as separate cohesion refactor if desired |
+| `CAND-18` | `AUDIT-02` (`d73f7dd9`) | **Low** | `Tests/QMS` | `Percolator.Application.Tests/Ingress/AppHostPipelineTests.cs:464-531` | New test covers only the happy-path reconcile trigger + skip-for-outsider; no coverage of reconcile-failure path (result discarded — `CAND-16`), no assertion that reconcile failure still drops the frame, no in-flight dedup/rate-limit test (`CAND-11`). `result.Error.Code.Should().NotBe("UNAUTHORIZED_GROUP")` asserts on a *failure* code loosely rather than the intended outcome | `Accepted -> FIX-09` (tests land with the redesign) |
 
 ---
 
@@ -367,6 +377,77 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
   2. `RelayGroupLedgerTests`: `[TestCase]` where genesis `adminUuidCiphertexts` is disjoint from `activeUuidCiphertexts` → `ADMIN_NOT_ACTIVE` failure.
 - **Verify:** `dotnet test source/Percolator.Domain.Tests --no-restore --filter "FullyQualifiedName~GroupMemberProfileCredential|FullyQualifiedName~RelayGroupLedger"` — all green.
 - **QMS:** `HAZ-KEY-SUBSTITUTION-MITM`, `SYS-GROUP-MEMBERSHIP-LIFECYCLE`
+
+---
+
+### FIX-09 ⬜ — Application: Bound & Observe Pending-Author Relay Catch-Up in `ProcessGroupAsync`
+
+- **Addresses Findings:** `CAND-11`, `CAND-16`, `CAND-18`
+- **Files:**
+  - `Modify` `source/Percolator.Application/Ingress/InboundIngressPipeline.cs` (`ProcessGroupAsync` ~L608-616)
+  - `Create` `source/Percolator.Application/Groups/GroupReconcileGate.cs` (or extend `IChannelLockService`-adjacent service — see step 1)
+  - `Modify` `source/Percolator.Application/DependencyInjection/ApplicationServiceCollectionExtensions.cs` (register the gate)
+  - `Modify` `source/Percolator.Application.Tests/Ingress/AppHostPipelineTests.cs`
+- **Contract / Mechanism:**
+  1. Introduce per-channel coalescing + cooldown for the pending-author reconcile branch: a keyed in-flight map (`ConcurrentDictionary<ChannelId, Task>`) so concurrent frames share one reconcile, plus a short monotonic backoff (e.g., `TimeProvider`-driven last-attempt stamp; skip reconcile if attempted within `T`) so failed reconciles don't retry per frame.
+  2. Capture `ReconcileFromRelayAsync`'s `DomainResult`: on failure, log via an injected `ILogger`-style port (or emit an application-level diagnostic event) with the `DomainError.Code` — no silent discard.
+  3. Tests: (a) pending author + reconcile failure → frame still fails `UNAUTHORIZED_GROUP` and failure is observable; (b) two pending-author frames during cooldown → synchronizer called once; (c) happy path preserved.
+- **Verify:** `dotnet test source/Percolator.Application.Tests --no-restore --filter "FullyQualifiedName~AppHostPipeline"`.
+- **QMS:** `SYS-PRE-CRYPTO-INGRESS-PROTECTION`, `HAZ-INGRESS-RESOURCE-EXHAUSTION`, `DEC-RESULT-ORIENTED-HOTPATH`
+
+---
+
+### FIX-10 ⬜ — Application: Serialize `ReconcileFromRelayAsync` Under `IChannelLockService`
+
+- **Addresses Findings:** `CAND-12`
+- **Files:**
+  - `Modify` `source/Percolator.Application/Groups/GroupStateSynchronizer.cs` (`ReconcileFromRelayAsync` ~L57-156; ctor +`IChannelLockService`)
+  - `Modify` `source/Percolator.Application.Tests` fake/`FakeGroupStateSynchronizer` call sites if ctor changes surface in tests
+- **Contract / Mechanism:**
+  1. Inject `IChannelLockService` and wrap the aggregate read→rebase→save region (`GetGroupByIdAsync` through `SaveGroupAsync`) in `using (await _channelLockService.AcquireLockAsync(channelId, ct))` — the relay network fetch may occur before the lock to shorten hold time, but the re-fetched `group`, `Rebase`, credential epoch update, and both saves must execute inside the lock so concurrent reconciles/local mutations cannot interleave.
+  2. Callers holding the same channel lock while invoking reconcile must be audited: `ProcessGroupAsync` calls reconcile *before* `AcquireLockAsync` (safe today); document the lock-ordering rule (`reconcile-lock → channel-lock` is the only legal order) in `Percolator.Application/Design.md`.
+- **Verify:** `dotnet test source/Percolator.Application.Tests --no-restore`; add a two-concurrent-reconcile regression test if feasible with `KeyedSemaphoreLockService`.
+- **QMS:** `INV-CHANNEL-SERIALIZATION-GATE`, `SYS-ATOMIC-STATE-PERSISTENCE`
+
+---
+
+### FIX-11 ⬜ — Application: Surface Endorsement-Ingestion Failures
+
+- **Addresses Findings:** `CAND-13`
+- **Files:**
+  - `Modify` `source/Percolator.Application/Groups/GroupStateSynchronizer.cs` (`TryIngestEndorsementsAsync` ~L251-262)
+- **Contract / Mechanism:**
+  1. Replace the empty `catch` body with structured logging (`ILogger<GroupStateSynchronizer>` or the app's diagnostic port) including `channelId`, `ex.GetType().Name`, and `ex.Message` — keep the non-fatal semantics but make failures observable. If the codebase convention is a logging abstraction port, match the port used by sibling services rather than `Microsoft.Extensions.Logging` directly.
+- **Verify:** `dotnet test source/Percolator.Application.Tests --no-restore --filter "FullyQualifiedName~GroupStateSynchronizer|FullyQualifiedName~AppHostPipeline"`.
+- **QMS:** `anti-shortcut-discipline` Rule (explicit error signaling), `SYS-RESULT-DRIVEN-INGRESS`
+
+---
+
+### FIX-12 ⬜ — Application: Persist-Then-Publish Ordering & Atomic Epoch Save in `ReconcileFromRelayAsync`
+
+- **Addresses Findings:** `CAND-14`
+- **Files:**
+  - `Modify` `source/Percolator.Application/Groups/GroupStateSynchronizer.cs` (~L129-153)
+  - `Modify` `source/Percolator.Application/Ports/` repository port(s) — only if a combined save unit is required (see step 2)
+- **Contract / Mechanism:**
+  1. Move `GroupMemberRemovedApplicationEvent` publication to **after** both saves complete (align with `GroupRosterSynchronizedApplicationEvent` already-post-save ordering): compute `removedMemberIds` pre-save, publish post-save.
+  2. Collapse `credentials.UpdateEpoch` + `SaveAsync(credentials)` + `SaveGroupAsync(group)` into a single transactional unit: if both repos share the `PercolatorDbContext`, save through one `SaveChangesAsync` path (or an `IChannelStateStore.SaveRebaseAsync(group, credentials)` combined port) so a crash cannot persist an advanced credentials epoch with a stale group epoch.
+- **Verify:** `dotnet test source/Percolator.Application.Tests --no-restore`; ordering test: publisher must observe removed-event only after both save fakes recorded success.
+- **QMS:** `DEC-OUTBOX-FIRST`, `SYS-ATOMIC-STATE-PERSISTENCE`, `HAZ-CRASH-STATE-DESYNC`
+
+---
+
+### FIX-13 ⬜ — Application: Roster-Member Provenance — No Sentinel Inviter, Preserve Join Metadata
+
+- **Addresses Findings:** `CAND-15`
+- **Files:**
+  - `Modify` `source/Percolator.Application/Groups/GroupStateSynchronizer.cs` (`ReconcileFromRelayAsync` ~L116, `BuildMembersFromRoster` ~L158-186)
+- **Contract / Mechanism:**
+  1. Drop the `group.Members.FirstOrDefault()?.Id ?? default` sentinel: for `Invited` entries missing `InvitedBy`, either (a) fail the reconcile with `DomainError("ROSTER_INCOMPLETE", "Invited roster entry is missing InvitedBy.")`, or (b) attribute to an active admin from the *roster itself* (the roster should carry inviter per entry — if the wire cannot express it, option (a) is correct). No `default` `PublicIdentityId` may reach `MembershipState.Invited`.
+  2. Preserve provenance across rebase: pass the current group's existing members into `BuildMembersFromRoster` so returning members keep their original `MembershipState.Active(JoinedAtEpoch, JoinedAtUtc)` / `Invited(InvitedAtUtc)`; only genuinely-new members get `UtcNow` timestamps. (Alternatively extend `Rebase` to carry over state for unchanged members — pick the minimal-diff option during FIX.)
+  3. Decide & document the intended treatment of `Declined`/`Expired`/`Unknown` entries (`_ => null` skip) — either assert the roster never carries them (`Unknown` → reconcile failure is safest against malformed blobs) or document deliberate dropping.
+- **Verify:** `dotnet test source/Percolator.Application.Tests --no-restore --filter "FullyQualifiedName~GroupStateSynchronizer"`; regression: rebase twice → member `JoinedAtUtc` unchanged.
+- **QMS:** `SYS-GROUP-MEMBERSHIP-LIFECYCLE`, `INV-AGGREGATE-ENCAPSULATION`
 
 ---
 
