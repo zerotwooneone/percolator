@@ -373,6 +373,16 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             var cryptoEngine = scope.ServiceProvider.GetRequiredService<ICryptoEngine>();
             var profileDeliveryClient = scope.ServiceProvider.GetRequiredService<IProfileDeliveryClient>();
             var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
+            var identityProfileRepo = scope.ServiceProvider.GetRequiredService<IIdentityProfileRepository>();
+            var domainIdentityProfile = await identityProfileRepo.GetByIdAsync(PublicIdentityId, ct).ConfigureAwait(false);
+            if (domainIdentityProfile is not null && domainIdentityProfile.ProfileRevision < ProfileRevision)
+            {
+                while (domainIdentityProfile.ProfileRevision < ProfileRevision)
+                {
+                    domainIdentityProfile.IncrementProfileRevision();
+                }
+                await identityProfileRepo.SaveAsync(domainIdentityProfile, ct).ConfigureAwait(false);
+            }
             // 1. Encrypt persona's 64x64 Identicon PNG via IBlobCryptoService
             using var pngStream = new MemoryStream(IdenticonPng);
             var encAvatarResult = await cryptoService.EncryptAndPackageAsync(pngStream, "image/png", ct).ConfigureAwait(false);

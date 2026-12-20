@@ -840,6 +840,45 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         return result;
     }
 
+    public async Task<DomainResult> ChangeGroupMemberRoleAsync(ChannelId channelId, PublicIdentityId targetMemberId, Percolator.Domain.Channels.ValueObjects.ChannelRole newRole, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var lifecycle = scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>();
+        var result = await lifecycle.ChangeMemberRoleAsync(
+            new ChangeGroupMemberRoleCommand(channelId, PublicIdentityId, targetMemberId, newRole), ct).ConfigureAwait(false);
+        if (result.IsSuccess)
+        {
+            _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, channelId, DateTimeOffset.UtcNow));
+        }
+        return result;
+    }
+
+    public async Task<DomainResult<Percolator.Apps.Chat.Features.GroupInvitations.InvitationId>> InviteGroupMemberAsync(ChannelId channelId, PublicIdentityId inviteeId, Percolator.Domain.Channels.ValueObjects.ChannelRole role = Percolator.Domain.Channels.ValueObjects.ChannelRole.Member, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var lifecycle = scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>();
+        var result = await lifecycle.InviteGroupMemberAsync(
+            new InviteGroupMemberCommand(channelId, PublicIdentityId, inviteeId, role), ct).ConfigureAwait(false);
+        if (result.IsSuccess)
+        {
+            _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, channelId, DateTimeOffset.UtcNow));
+        }
+        return result;
+    }
+
+    public async Task<DomainResult> UpdateOwnGroupProfileAsync(ChannelId channelId, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var lifecycle = scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>();
+        var result = await lifecycle.UpdateOwnMemberProfileAsync(
+            new UpdateOwnGroupProfileCommand(channelId, PublicIdentityId), ct).ConfigureAwait(false);
+        if (result.IsSuccess)
+        {
+            _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, channelId, DateTimeOffset.UtcNow));
+        }
+        return result;
+    }
+
     public async Task<DomainResult> RenameGroupAsync(ChannelId channelId, string newTitle, CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();

@@ -94,4 +94,7 @@ public interface IPersonaNodeFacade
     Task<PersonaCryptoStateReadModel> GetCryptoStateAsync(CancellationToken ct = default);
     Task<DomainResult> RotateSignedPreKeyAsync(CancellationToken ct = default);
     Task<DomainResult> ReplenishOneTimePreKeysAsync(CancellationToken ct = default);
+    Task<DomainResult> ChangeGroupMemberRoleAsync(ChannelId channelId, PublicIdentityId targetMemberId, Percolator.Domain.Channels.ValueObjects.ChannelRole newRole, CancellationToken ct = default);
+    Task<DomainResult<Percolator.Apps.Chat.Features.GroupInvitations.InvitationId>> InviteGroupMemberAsync(ChannelId channelId, PublicIdentityId inviteeId, Percolator.Domain.Channels.ValueObjects.ChannelRole role = Percolator.Domain.Channels.ValueObjects.ChannelRole.Member, CancellationToken ct = default);
+    Task<DomainResult> UpdateOwnGroupProfileAsync(ChannelId channelId, CancellationToken ct = default);
 }
