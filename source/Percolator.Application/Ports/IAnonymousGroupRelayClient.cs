@@ -1,5 +1,6 @@
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 
@@ -10,21 +11,17 @@ public sealed record CreateGroupRelayRequest(
     RelayEndpoint RelayEndpoint,
     ZkGroupPublicParams PublicParams,
     ZkPresentationBytes AuthPresentation,
-    EncryptedEntriesBlob InitialStateBlob,
-    IReadOnlyList<UuidCiphertextBytes> AdminUuidCiphertexts,
-    IReadOnlyList<UuidCiphertextBytes> ActiveUuidCiphertexts,
-    IReadOnlyList<UuidCiphertextBytes> PendingUuidCiphertexts);
+    EncryptedFieldBytes EncryptedTitle,
+    EncryptedFieldBytes EncryptedDisappearingTimer,
+    EncryptedFieldBytes? CreatorEncryptedProfile,
+    IReadOnlyList<(UuidCiphertextBytes InviteeCiphertext, ChannelRole Role)> InitialPendingMembers);
 
 public sealed record ApplyGroupChangeRelayRequest(
     ChannelId ChannelId,
     RelayEndpoint RelayEndpoint,
     EpochNumber ExpectedRevision,
     ZkPresentationBytes AuthPresentation,
-    EncryptedEntriesBlob NewStateBlob,
-    GroupChangeActionsBytes ChangeActions,
-    IReadOnlyList<UuidCiphertextBytes> AdminUuidCiphertexts,
-    IReadOnlyList<UuidCiphertextBytes> ActiveUuidCiphertexts,
-    IReadOnlyList<UuidCiphertextBytes> PendingUuidCiphertexts);
+    RelayMutationDelta Delta);
 
 public sealed record CreateGroupRelayResult(
     EpochNumber Revision,
@@ -38,12 +35,14 @@ public sealed record GroupChangeRelayResult(
 public sealed record GroupStateRelaySnapshot(
     EpochNumber Revision,
     ZkGroupPublicParams PublicParams,
-    EncryptedEntriesBlob EncryptedStateBlob,
+    EncryptedFieldBytes EncryptedTitle,
+    EncryptedFieldBytes EncryptedDisappearingTimer,
+    IReadOnlyList<RelayMemberEntry> ActiveMembers,
+    IReadOnlyList<RelayPendingMemberEntry> PendingMembers,
     GroupSendEndorsementsResponseBytes? GroupSendEndorsements);
 
 /// <summary>
 /// Driven port for the anonymous group relay operations used by clients.
-/// Implemented by Infrastructure (SIM-009) or test harnesses.
 /// All operations are unauthenticated: authorization is carried exclusively by ZK presentations.
 /// </summary>
 public interface IAnonymousGroupRelayClient

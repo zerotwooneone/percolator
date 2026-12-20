@@ -24,6 +24,8 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
     private readonly IAuthCredentialStore _authCredentialStore;
     private readonly IRelayAuthCredentialClient _authCredentialClient;
     private readonly IZkProofEngine _proofEngine;
+    private readonly IZkGroupCryptoOperations _zkGroupCrypto;
+    private readonly ICryptoEngine _cryptoEngine;
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IEventPublisher _eventPublisher;
@@ -37,6 +39,8 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         IAuthCredentialStore authCredentialStore,
         IRelayAuthCredentialClient authCredentialClient,
         IZkProofEngine proofEngine,
+        IZkGroupCryptoOperations zkGroupCrypto,
+        ICryptoEngine cryptoEngine,
         GroupSendEndorsementCoordinator endorsementCoordinator,
         IDateTimeProvider timeProvider,
         IEventPublisher eventPublisher)
@@ -49,6 +53,8 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         _authCredentialStore = authCredentialStore ?? throw new ArgumentNullException(nameof(authCredentialStore));
         _authCredentialClient = authCredentialClient ?? throw new ArgumentNullException(nameof(authCredentialClient));
         _proofEngine = proofEngine ?? throw new ArgumentNullException(nameof(proofEngine));
+        _zkGroupCrypto = zkGroupCrypto ?? throw new ArgumentNullException(nameof(zkGroupCrypto));
+        _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
@@ -105,15 +111,20 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
 
         var preRebaseActiveMemberIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
 
-        var rosterResult = _wireCodec.DecryptRoster(
-            snapshot.EncryptedStateBlob, credentials.LocalBlobKey, channelId, snapshot.Revision);
-        if (rosterResult.IsFailure)
+        var hydratedResult = HydrateMembersFromSnapshot(
+            channelId,
+            masterKeyCopy,
+            credentials.LocalBlobKey,
+            snapshot,
+            _zkGroupCrypto,
+            _wireCodec,
+            _cryptoEngine);
+        if (hydratedResult.IsFailure)
         {
-            return DomainResult.Failure(rosterResult.Error!);
+            return DomainResult.Failure(hydratedResult.Error!);
         }
 
-        var (title, entries, disappearingMessageTimerSeconds) = rosterResult.Value;
-        var members = BuildMembersFromRoster(entries, group.Members.FirstOrDefault()?.Id ?? default, _timeProvider);
+        var (title, disappearingMessageTimerSeconds, members) = hydratedResult.Value;
         var rebaseResult = group.Rebase(
             snapshot.Revision,
             members,
@@ -155,34 +166,96 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         return DomainResult.Success();
     }
 
-    public static IReadOnlyList<ChannelMember> BuildMembersFromRoster(
-        IReadOnlyList<RosterEntry> entries,
-        PublicIdentityId fallbackInviterId,
-        IDateTimeProvider timeProvider)
+    public static DomainResult<(string Title, uint? TimerSeconds, IReadOnlyList<ChannelMember> Members)> HydrateMembersFromSnapshot(
+        ChannelId channelId,
+        GroupMasterKey masterKey,
+        BlobKey blobKey,
+        GroupStateRelaySnapshot snapshot,
+        IZkGroupCryptoOperations zkGroupCrypto,
+        IGroupWireCodec wireCodec,
+        ICryptoEngine cryptoEngine)
     {
-        var members = new List<ChannelMember>();
-        foreach (var entry in entries)
-        {
-            MembershipState? state = entry.MembershipStatus switch
-            {
-                RosterMembershipStatus.Active => new MembershipState.Active(EpochNumber.Genesis, timeProvider.UtcNow),
-                RosterMembershipStatus.Invited => new MembershipState.Invited(
-                    entry.InvitedBy ?? fallbackInviterId,
-                    timeProvider.UtcNow),
-                _ => null
-            };
+        ArgumentNullException.ThrowIfNull(masterKey);
+        ArgumentNullException.ThrowIfNull(blobKey);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(zkGroupCrypto);
+        ArgumentNullException.ThrowIfNull(wireCodec);
+        ArgumentNullException.ThrowIfNull(cryptoEngine);
 
-            if (state is not null)
-            {
-                members.Add(new ChannelMember(
-                    entry.MemberId,
-                    entry.Role,
-                    state,
-                    entry.MembershipStatus == RosterMembershipStatus.Active ? entry.ProfileCredential : null));
-            }
+        var titleResult = wireCodec.DecryptTitle(snapshot.EncryptedTitle, blobKey, channelId);
+        if (titleResult.IsFailure)
+        {
+            return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(titleResult.Error!);
         }
 
-        return members;
+        var timerResult = wireCodec.DecryptDisappearingTimer(snapshot.EncryptedDisappearingTimer, blobKey, channelId);
+        if (timerResult.IsFailure)
+        {
+            return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(timerResult.Error!);
+        }
+
+        var members = new List<ChannelMember>(snapshot.ActiveMembers.Count + snapshot.PendingMembers.Count);
+
+        foreach (var entry in snapshot.ActiveMembers)
+        {
+            var memberIdResult = zkGroupCrypto.DecryptAci(masterKey, entry.UuidCiphertext);
+            if (memberIdResult.IsFailure)
+            {
+                return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(memberIdResult.Error!);
+            }
+
+            var memberId = memberIdResult.Value;
+            GroupMemberProfileCredential? cred = null;
+            if (entry.EncryptedProfileCredential is not null)
+            {
+                var credResult = wireCodec.DecryptMemberProfile(
+                    entry.EncryptedProfileCredential, blobKey, channelId, entry.UuidCiphertext);
+                if (credResult.IsFailure)
+                {
+                    return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(credResult.Error!);
+                }
+
+                cred = credResult.Value!;
+                if (!cred.VerifySignature(channelId, memberId, cryptoEngine))
+                {
+                    cred.Zeroize();
+                    return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(new DomainError(
+                        "INVALID_MEMBER_CREDENTIAL",
+                        $"Member {memberId} profile credential signature verification failed."));
+                }
+            }
+
+            members.Add(new ChannelMember(
+                memberId,
+                entry.Role,
+                new MembershipState.Active(entry.JoinedAtEpoch, entry.JoinedAtUtc),
+                cred));
+        }
+
+        foreach (var pending in snapshot.PendingMembers)
+        {
+            var inviteeResult = zkGroupCrypto.DecryptAci(masterKey, pending.UuidCiphertext);
+            if (inviteeResult.IsFailure)
+            {
+                return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(inviteeResult.Error!);
+            }
+
+            var inviterResult = zkGroupCrypto.DecryptAci(masterKey, pending.AddedByCiphertext);
+            if (inviterResult.IsFailure || !inviterResult.Value.IsValid)
+            {
+                return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(new DomainError(
+                    "INVALID_INVITER_ID",
+                    "Pending member inviter ciphertext could not be decrypted to a valid identity."));
+            }
+
+            members.Add(new ChannelMember(
+                inviteeResult.Value,
+                pending.Role,
+                new MembershipState.Invited(inviterResult.Value, pending.InvitedAtUtc)));
+        }
+
+        return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Success(
+            (titleResult.Value!, timerResult.Value, members));
     }
 
     private async Task<DomainResult<CachedAuthCredential>> AcquireAuthCredentialAsync(
