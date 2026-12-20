@@ -62,6 +62,13 @@ public sealed class GrpcProfileDeliveryClient : IProfileDeliveryClient
                     "Profile was not found on the remote endpoint."));
             }
 
+            if (response.Revision < 1)
+            {
+                return DomainResult<FetchedProfileSlot>.Failure(new DomainError(
+                    "INVALID_PROFILE_REVISION",
+                    "Hosted profile slot reported invalid revision 0."));
+            }
+
             var package = new ProfileCiphertextPackage(
                 response.Nonce.ToByteArray(),
                 response.Ciphertext.ToByteArray());

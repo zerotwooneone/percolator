@@ -323,19 +323,38 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             return DomainResult.Success();
         }
 
-        var decryptResult = _profileManager.DecryptProfile(fetchResult.Value.Package, profileKey, _cryptoEngine, dto.Revision);
+        var minRevision = Math.Max(cached?.Revision ?? 0u, dto.Revision);
+        var hostedRevision = fetchResult.Value.HostedRevision;
+        if (hostedRevision < minRevision)
+        {
+            _logger.LogWarning(
+                "Rejected profile rollback for {PeerId}: hosted revision {HostedRevision} < minimum expected {MinRevision}.",
+                context.SenderIdentityId,
+                hostedRevision,
+                minRevision);
+            return DomainResult.Success();
+        }
+
+        var decryptResult = _profileManager.DecryptProfile(fetchResult.Value.Package, profileKey, _cryptoEngine, hostedRevision);
         if (decryptResult.IsFailure)
         {
             return DomainResult.Failure(decryptResult.Error);
         }
 
         var decrypted = decryptResult.Value;
+        if (decrypted.Revision != hostedRevision)
+        {
+            return DomainResult.Failure(new DomainError(
+                "PROFILE_REVISION_MISMATCH",
+                $"Decrypted profile revision {decrypted.Revision} does not match hosted revision {hostedRevision}."));
+        }
+
         var record = new PeerProfileRecord(
             context.SenderIdentityId,
             decrypted.DisplayName,
             decrypted.StatusBio,
             decrypted.AvatarReference,
-            dto.Revision,
+            hostedRevision,
             _timeProvider.UtcNow);
 
         await _peerProfileRepo.SaveAsync(record, ct).ConfigureAwait(false);

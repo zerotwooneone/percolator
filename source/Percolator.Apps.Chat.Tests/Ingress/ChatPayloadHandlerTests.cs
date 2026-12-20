@@ -807,6 +807,7 @@ public class ChatPayloadHandlerTests
         // Host ciphertext in delivery client
         var fakePackage = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
         _profileDeliveryClient.HostedProfiles[locator] = fakePackage;
+        _profileDeliveryClient.HostedRevisions[locator] = 5;
 
         _profileManager.OnDecryptProfile = (pkg, key, engine, rev) =>
             DomainResult<ProfileMetadata>.Success(new ProfileMetadata("Bob Updated", null, "New status bio", rev ?? 5));
@@ -836,6 +837,39 @@ public class ChatPayloadHandlerTests
         persisted!.DisplayName.Should().Be("Bob Updated");
         persisted.StatusBio.Should().Be("New status bio");
         persisted.Revision.Should().Be(5);
+    }
+
+    [Test]
+    public async Task HandleInboundAsync_ProfileCapability_HostedRevisionRollback_SkipsOverwrite()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var profileKey = ProfileKey.Generate();
+        var locator = BlindedProfileLocator.FromBytes(new byte[32]);
+
+        _profileDeliveryClient.HostedProfiles[locator] = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
+        _profileDeliveryClient.HostedRevisions[locator] = 3; // < dto.Revision (5)
+
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value!;
+        _relayDirectory.SeedLink(relayEndpoint, channel.OwnerIdentityId);
+
+        var dto = new ProfileCapabilityDto(
+            channel.Id,
+            channel.RemotePeerId,
+            profileKey.ToArray(),
+            locator.ToArray(),
+            Revision: 5,
+            _timeProvider.UtcNowUnixMs,
+            SourceEndpoint: relayEndpoint.Value);
+
+        var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.ProfileCapability, _serializer.Serialize(dto), Array.Empty<byte>());
+        var context = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(envelope), _timeProvider.UtcNow);
+
+        var result = await _sut.HandleInboundAsync(context);
+
+        result.IsSuccess.Should().BeTrue();
+        (await _peerProfileRepo.GetByPeerIdAsync(channel.RemotePeerId)).Should().BeNull();
     }
 
     [Test]
