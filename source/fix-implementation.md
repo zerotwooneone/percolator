@@ -167,7 +167,9 @@ No production types are introduced during Phase 1 (`AUDIT-01` .. `AUDIT-09`). Ty
 
 ---
 
-### AUDIT-06 ⬜ — Critical Review of `6a589fdb` (`FEAT-INFRA-01`: Protos, `ProtobufGroupWireCodec`, `GrpcProfileDeliveryClient` & Transport DI)
+### AUDIT-06 ✅ — Critical Review of `6a589fdb` (`FEAT-INFRA-01`: Protos, `ProtobufGroupWireCodec`, `GrpcProfileDeliveryClient` & Transport DI)
+
+**Verified:** `git show 6a589fdb` (9 files, +74/−16) + full reads of `ProtobufGroupWireCodec.cs` (249 lines), `AnonymousGroupRelayEndpoint.cs` (327 lines), `GrpcProfileDeliveryClient.cs` (240 lines), `ProtobufGroupWireCodecTests.cs` (179 lines — no credential round-trip coverage confirmed), `profile.proto`, `group_wire.proto`, `anonymous_group.proto`, and `RelayGroupLedger` ModifyMemberProfile role-set semantics. 8 candidates recorded (`CAND-43`..`CAND-50`: 6 accepted → `FIX-29`..`FIX-33` + `FIX-15` extension; `CAND-49`/`CAND-50` dismissed). Only `fix-implementation.md` modified.
 
 - **Target Commit:** `6a589fdb37a61032ed5a2f8cb7c92ca42def2d17`
 - **Files in Commit:**
@@ -284,6 +286,14 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
 | `CAND-40` | `AUDIT-05` (`f5d7872f`) | **Low** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Profiles/GroupRosterProfileSyncService.cs:360-361` | `_deviceRegistrationStore.GetIdentityKeyAsync(member.Id)` is an unscoped single-arg lookup — no `localOwnerId`; device-registration keys are a weak TOFU anchor whose provenance is network-observed (prekey bundles/handshakes), and the store is shared across personas | `Accepted -> FIX-25` (pinning anchor redesign covers provenance/scoping) |
 | `CAND-41` | `AUDIT-05` (`f5d7872f`) | **Low** | `Security/Privacy` | `Percolator.Apps.Chat/Features/Profiles/GroupRosterProfileSyncService.cs:347-427` | Per-sync unbounded fan-out: every roster-sync trigger iterates all cred-bearing members → per-member `FetchProfileAsync` + decrypt + possible avatar download, no throttle/cooldown/dedup. A large group (or a roster writer injecting credentials via `CAND-02`) forces N outbound relay trips per trigger | `Accepted -> FIX-25` (hardening in same service) |
 | `CAND-42` | `AUDIT-05` (`f5d7872f`) | — | `Security/Privacy` | `Percolator.Apps.Chat/Features/Profiles/GroupRosterProfileSyncService.cs:376`; `Percolator.Application/Services/BlobStorageService.cs:213` | Whether `FetchProfileAsync`/`RelayBlobClient.DownloadBlobAsync` reveal the fetching member's identity to the relay (authenticated channel vs blinded fetch — `HAZ-RELAY-HEADER-CORRELATION`) | `Dismissed as unverifiable-at-layer` — the calls carry only `relayUri`/`locator`/`blobId` args; whether the underlying gRPC channel attaches auth is Infrastructure-adapter scope (`AUDIT-07`); note the locator itself is blinded |
+| `CAND-43` | `AUDIT-06` (`6a589fdb`) | **Medium** | `Security/Privacy` | `Percolator.Infrastructure/Serialization/ProtobufGroupWireCodec.cs:80,122-127` | Roster plaintext `byte[]` never zeroized: `EncryptRoster` builds `document.ToByteArray()` (all members' `ProfileKey`s + identities) and `DecryptRoster`'s `DecryptAesGcm` result — both abandoned in GC memory after use. Violates `SYS-DETERMINISTIC-ZEROIZATION` | `Accepted -> FIX-29` |
+| `CAND-44` | `AUDIT-06` (`6a589fdb`) | **Medium** | `Lazy-AI` | `Percolator.Infrastructure/Serialization/ProtobufGroupWireCodec.cs:134-144` | Malformed wire silently tolerated: `Math.Max(1u, e.ProfileRevision)` clamps `profile_revision=0` (violates the `>= 1` contract declared in `group_wire.proto:87`) instead of failing; length mismatches on `ProfileKey`/`IdentityPublicKey`/`CredentialSignature` silently drop the member's credential rather than rejecting the entry/blob — a malformed roster parses "successfully" with hidden data loss | `Accepted -> FIX-30` |
+| `CAND-45` | `AUDIT-06` (`6a589fdb`) | **High** | `Security/Privacy` | `Percolator.Infrastructure/Transport/Endpoints/AnonymousGroupRelayEndpoint.cs:221-256` | Relay signs **caller-supplied** `request.ChangeActions` verbatim (`:247-256`) while ledger authorization keys off `request.MutationAction` (`:176,221`) — the two can diverge: an admin commits `DeleteMember` but the signed actions claim `ModifyTitle`. Fan-out consumers (`IsRemovalMutation`, `GroupLifecycleService.cs:1134-1139`) read the *signed* mutation kind to decide sender-key invalidation → a mislabeled signed change suppresses key rotation for a real removal. The relay's signature must attest what it actually committed (derive `ChangeActions` from `mutationKind` + `baseEpoch`), not echo request bytes. `SYS-GROUP-REMOVAL-KEY-ROTATION`, `HAZ-REMOVED-MEMBER-EAVESDROPPING`, `INV-CHAT-SENDER-AUTH` | `Accepted -> FIX-31` |
+| `CAND-46` | `AUDIT-06` (`6a589fdb`) | **Medium** | `Security/Privacy` | `Percolator.Infrastructure/Transport/Endpoints/AnonymousGroupRelayEndpoint.cs:171-198,39` | `CommitRosterMutation` hardening gaps: `NewRosterBlob` has **no size ceiling** (only `IsEmpty` — stored + served to all members → storage/bandwidth amplification on a blind relay); `ZkPresentationProof` lacks the `<64` length check `FetchGroupState` has (`FromSpan` may throw unmapped); `request.BaseEpoch`/`ChangeActions` unbounded/unvalidated; `MutationLocks` static `ConcurrentDictionary` never evicts → unbounded growth per channel. `SYS-PRE-CRYPTO-INGRESS-PROTECTION`, `HAZ-INGRESS-RESOURCE-EXHAUSTION` | `Accepted -> FIX-32` |
+| `CAND-47` | `AUDIT-06` (`6a589fdb`) | **Low** | `Lazy-AI` | `Percolator.Infrastructure/Transport/GrpcProfileDeliveryClient.cs:69` | `response.Revision` passed to `FetchedProfileSlot` with no floor/sanity — a `0` (or negative if `int32` wraps to huge `uint`) propagates; downstream rollback checks defend only where `minRevision >= 1` is enforced (`CAND-21` consumer gap remains) | `Accepted -> FIX-15` (producer-side floor added to ticket) |
+| `CAND-48` | `AUDIT-06` (`6a589fdb`) | **Medium** | `Tests/QMS` | `Percolator.Infrastructure.Tests/Serialization/ProtobufGroupWireCodecTests.cs` | New `group_wire.proto` credential fields (5-8) got **zero round-trip tests** — no coverage for `ProfileCredential` serialization, malformed-length skip behavior, or `ProfileRevision=0` clamp; the commit stat confirms no test file touched (plan-promised codec tests missing). Endpoint tests add happy-path `CommitRosterMutation` for ModifyRole/ModifyMemberProfile but no authorization-failure cases (non-admin ModifyRole → denied, non-member ModifyMemberProfile → denied, oversized blob) | `Accepted -> FIX-33` |
+| `CAND-49` | `AUDIT-06` (`6a589fdb`) | — | `Security/Privacy` | `Percolator.Infrastructure/Transport/Endpoints/AnonymousGroupRelayEndpoint.cs:207-231`; `RelayGroupLedger.cs:292-300` | Whether an active non-admin's `ModifyMemberProfile` can hijack role sets / admin-only fields on the relay | `Dismissed` — `RelayGroupLedger` ignores supplied role sets for `ModifyMemberProfile` (keeps current Admin/Active/Pending) and requires active-presenter; blob-swap risk is `CAND-02`/`FIX-02` scope |
+| `CAND-50` | `AUDIT-06` (`6a589fdb`) | — | `DDD/Hex` | `Percolator.Infrastructure/DependencyInjection/InfrastructureServiceCollectionExtensions.cs:333` | `IGroupStateSynchronizer` registered `AddScoped` — whether lifetime is correct | `Dismissed` — scoped matches sibling registrations (`IInboundIngressPipeline`, `HandshakeInitiator`) and per-scope DbContext usage |
 
 ---
 
@@ -511,6 +521,7 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
 - **Contract / Mechanism:**
   1. After `FetchProfileAsync` succeeds, compare `fetchResult.Value.HostedRevision` against `dto.Revision`: when `HostedRevision < dto.Revision` (relay serving a stale slot vs the sender-claimed revision) treat as rollback — reject/skip ingestion and log a warning (possible tamper or stale-relay signal). When `HostedRevision > dto.Revision`, record the slot's hosted revision on the `PeerProfileRecord`/snapshot rather than blindly trusting `dto.Revision`.
   2. Decide whether `PeerProfileRecord.Revision` should store `HostedRevision` (relay-authoritative) vs `dto.Revision` (sender-claimed) — document the choice; the inner `ProfileMetadata.Revision` remains bound by `DecryptProfile`.
+  3. Producer-side floor (`CAND-47`): in `GrpcProfileDeliveryClient.FetchProfileAsync`, reject `response.Revision == 0` (return `PROFILE_FETCH_FAILED`/invalid response) before constructing `FetchedProfileSlot` — a hosted slot can never legitimately carry revision 0.
 - **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~ChatPayloadHandler"`; regression: `HostedRevision < dto.Revision` → profile not saved, warning logged.
 - **QMS:** `HAZ-KEY-SUBSTITUTION-MITM`, `SYS-RESULT-DRIVEN-INGRESS`
 
@@ -693,6 +704,72 @@ Each candidate located during Phase 1 MUST be appended to this table immediately
   3. Decide & document the cross-relay correlation posture: one `ProfileKey`/`BlindedProfileLocator` advertised on every relay lets colluding relays link the persona — if the protocol requires per-relay key diversity, that is a Domain/ProtocolSdk change beyond this ticket; at minimum document the accepted hazard in `fix-implementation.md`/`plan-refactor.md`.
 - **Verify:** `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --filter "FullyQualifiedName~ProfileSyncWorkflow"`.
 - **QMS:** `HAZ-CROSS-RELAY-IDENTITY-CORRELATION`, `HAZ-KEY-SUBSTITUTION-MITM`, `SYS-RESULT-DRIVEN-INGRESS`
+
+---
+
+### FIX-29 ⬜ — Infrastructure: Zeroize Roster Plaintext in `ProtobufGroupWireCodec`
+
+- **Addresses Findings:** `CAND-43`
+- **Files:**
+  - `Modify` `source/Percolator.Infrastructure/Serialization/ProtobufGroupWireCodec.cs` (`EncryptRoster` ~L80, `DecryptRoster` ~L122-127)
+- **Contract / Mechanism:**
+  1. Wrap both plaintext buffers in `try/finally { CryptographicOperations.ZeroMemory(plaintext); }` — `EncryptRoster`'s `document.ToByteArray()` and `DecryptRoster`'s `DecryptAesGcm` output. Roster plaintext contains every member's `ProfileKey` + identity keys — the highest-value secret material in this codec.
+- **Verify:** `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~ProtobufGroupWireCodec"`.
+- **QMS:** `SYS-DETERMINISTIC-ZEROIZATION`, `INV-SECRET-ZEROIZATION`
+
+---
+
+### FIX-30 ⬜ — Infrastructure: Fail-Loud Malformed Roster Credentials in `DecryptRoster`
+
+- **Addresses Findings:** `CAND-44`
+- **Files:**
+  - `Modify` `source/Percolator.Infrastructure/Serialization/ProtobufGroupWireCodec.cs` (`DecryptRoster` ~L134-144)
+- **Contract / Mechanism:**
+  1. When an `Active` entry carries **any** credential field (`ProfileKey`/`IdentityPublicKey`/`ProfileRevision`/`CredentialSignature` non-empty), require all lengths valid **and** `ProfileRevision >= 1` — otherwise return `ROSTER_DECODE_FAILED` for the blob (a malformed roster must not parse "successfully" with silently dropped credentials). Entries with all fields empty remain credential-free. Remove `Math.Max(1u, …)` — no clamps on wire data.
+- **Verify:** `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~ProtobufGroupWireCodec"`; regression: `profile_revision=0` + valid lengths → `ROSTER_DECODE_FAILED`.
+- **QMS:** `DEC-RESULT-ORIENTED-HOTPATH`, `SYS-RESULT-DRIVEN-INGRESS`
+
+---
+
+### FIX-31 ⬜ — Infrastructure: Relay Signs What It Committed, Not Caller Bytes
+
+- **Addresses Findings:** `CAND-45`
+- **Files:**
+  - `Modify` `source/Percolator.Infrastructure/Transport/Endpoints/AnonymousGroupRelayEndpoint.cs` (`CommitRosterMutation` ~L247-256)
+  - `Modify` `source/Percolator.Infrastructure.Tests/Transport/Endpoints/AnonymousGroupRelayEndpointTests.cs`
+- **Contract / Mechanism:**
+  1. Replace `var changeActions = request.ChangeActions.ToByteArray()` with server-derived actions: serialize `new GroupChangeActions { MutationKind = (int)mutationKind.Value, BaseRevision = request.BaseEpoch }` (or reuse the codec's `SerializeChangeActions`) so the relay's signature attests the mutation it actually authorized and committed — the `ChangeActions` request field becomes unnecessary (mark ignored/removed per proto-compat rules).
+  2. Test: request commits `DeleteMember` while `ChangeActions` claims `ModifyTitle` → `ServerSignature` must cover the *committed* kind (`DeserializeSignedChangeActions` on the response yields `DeleteMember`).
+- **Verify:** `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~AnonymousGroupRelayEndpoint"`.
+- **QMS:** `SYS-GROUP-REMOVAL-KEY-ROTATION`, `HAZ-REMOVED-MEMBER-EAVESDROPPING`, `INV-CHAT-SENDER-AUTH`
+
+---
+
+### FIX-32 ⬜ — Infrastructure: `CommitRosterMutation` Bounds & Lock-Table Hygiene
+
+- **Addresses Findings:** `CAND-46`
+- **Files:**
+  - `Modify` `source/Percolator.Infrastructure/Transport/Endpoints/AnonymousGroupRelayEndpoint.cs` (~L171-198, ~L39)
+- **Contract / Mechanism:**
+  1. Add a `NewRosterBlob` ceiling (e.g., group-size-bound, ~64 KiB or a documented roster-size constant) → `ResourceExhausted` above it; apply the same ceiling to `EncryptedGenesisBlob` in `CreateGroup`. Bound `ChangeActions` length too.
+  2. Add the same `ZkPresentationProof.Length >= 64` style validation `FetchGroupState` uses (or validate via `ZkPresentationBytes` ctor contract mapped to `InvalidArgument`) so `FromSpan` can't throw unmapped.
+  3. Bound `MutationLocks`: evict idle per-channel semaphores (e.g., `TryRemove` after release when no waiter, or a bounded `ConcurrentDictionary` size) so arbitrary `ChannelId`s can't grow the table forever.
+- **Verify:** `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~AnonymousGroupRelayEndpoint"`.
+- **QMS:** `SYS-PRE-CRYPTO-INGRESS-PROTECTION`, `HAZ-INGRESS-RESOURCE-EXHAUSTION`
+
+---
+
+### FIX-33 ⬜ — Infrastructure.Tests: Codec Credential Round-Trip & Endpoint Authz Coverage
+
+- **Addresses Findings:** `CAND-48`
+- **Files:**
+  - `Modify` `source/Percolator.Infrastructure.Tests/Serialization/ProtobufGroupWireCodecTests.cs`
+  - `Modify` `source/Percolator.Infrastructure.Tests/Transport/Endpoints/AnonymousGroupRelayEndpointTests.cs`
+- **Contract / Mechanism:**
+  1. Codec: round-trip a group whose active member has a `ProfileCredential` → assert `ProfileKey`/`IdentityPublicKey`/`ProfileRevision`/`CredentialSignature` survive; malformed field lengths → `ROSTER_DECODE_FAILED` (post-`FIX-30` semantics); credential-free active member → `cred is null`.
+  2. Endpoint: non-admin attempting `ModifyRole` → `PermissionDenied`; non-active attempting `ModifyMemberProfile` → `PermissionDenied`; oversized `NewRosterBlob` → `ResourceExhausted` (post-`FIX-32`); `ChangeActions`/`MutationAction` mismatch → signature covers committed kind (post-`FIX-31`).
+- **Verify:** `dotnet test source/Percolator.Infrastructure.Tests --no-restore`.
+- **QMS:** `qms-implementation-review-cycle` (test-first remediation), `SYS-GROUP-MEMBERSHIP-LIFECYCLE`
 
 ---
 
