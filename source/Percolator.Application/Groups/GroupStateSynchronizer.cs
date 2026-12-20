@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Percolator.Application.Ports;
 using Percolator.Application.Services;
 using Percolator.Domain.Channels.Model;
@@ -30,6 +31,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
     private readonly IDateTimeProvider _timeProvider;
     private readonly IEventPublisher _eventPublisher;
     private readonly IChannelLockService _channelLockService;
+    private readonly ILogger<GroupStateSynchronizer> _logger;
 
     public GroupStateSynchronizer(
         IChannelRepository channelRepo,
@@ -45,7 +47,8 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         GroupSendEndorsementCoordinator endorsementCoordinator,
         IDateTimeProvider timeProvider,
         IEventPublisher eventPublisher,
-        IChannelLockService channelLockService)
+        IChannelLockService channelLockService,
+        ILogger<GroupStateSynchronizer> logger)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _credentialsRepo = credentialsRepo ?? throw new ArgumentNullException(nameof(credentialsRepo));
@@ -61,6 +64,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public async ValueTask<DomainResult> ReconcileFromRelayAsync(
@@ -344,15 +348,24 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
 
         try
         {
-            await _endorsementCoordinator.IngestEndorsementsAsync(
+            var ingestResult = await _endorsementCoordinator.IngestEndorsementsAsync(
                 groupId,
                 localOwnerId,
                 endorsements,
                 serverPublicParams,
                 ct).ConfigureAwait(false);
+            if (ingestResult.IsFailure)
+            {
+                _logger.LogWarning(
+                    "Group-send endorsement ingestion for group {ChannelId} failed with {ErrorCode}: {ErrorDescription}",
+                    groupId,
+                    ingestResult.Error.Code,
+                    ingestResult.Error.Description);
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            _logger.LogWarning(ex, "Group-send endorsement ingestion for group {ChannelId} threw an exception.", groupId);
         }
     }
 }
