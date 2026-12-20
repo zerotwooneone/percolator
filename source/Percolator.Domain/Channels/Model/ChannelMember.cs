@@ -51,6 +51,11 @@ public sealed class ChannelMember : IEntity<PublicIdentityId>
         }
 
         State = new MembershipState.Invited(invitedBy, invitedAtUtc);
+        if (ProfileCredential is not null)
+        {
+            ProfileCredential.Zeroize();
+        }
+
         ProfileCredential = null;
         return DomainResult.Success();
     }
@@ -63,6 +68,11 @@ public sealed class ChannelMember : IEntity<PublicIdentityId>
         }
 
         State = new MembershipState.Declined(declinedAtUtc);
+        if (ProfileCredential is not null)
+        {
+            ProfileCredential.Zeroize();
+        }
+
         ProfileCredential = null;
         return DomainResult.Success();
     }
@@ -75,6 +85,11 @@ public sealed class ChannelMember : IEntity<PublicIdentityId>
         }
 
         State = new MembershipState.Expired(expiredAtUtc);
+        if (ProfileCredential is not null)
+        {
+            ProfileCredential.Zeroize();
+        }
+
         ProfileCredential = null;
         return DomainResult.Success();
     }
@@ -95,6 +110,11 @@ public sealed class ChannelMember : IEntity<PublicIdentityId>
         if (!IsActive)
         {
             return InvalidTransition(nameof(SetProfileCredential));
+        }
+
+        if (ProfileCredential is not null && !ReferenceEquals(ProfileCredential, credential))
+        {
+            ProfileCredential.Zeroize();
         }
 
         ProfileCredential = credential;

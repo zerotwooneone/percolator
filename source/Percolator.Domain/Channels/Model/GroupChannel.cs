@@ -338,6 +338,7 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
             return DomainResult.Failure(new DomainError("CANNOT_REMOVE_LAST_ADMIN", "Cannot remove the last remaining active admin from the channel."));
         }
 
+        memberToRemove.ProfileCredential?.Zeroize();
         _members.Remove(memberToRemove);
         _membersById.Remove(targetMemberId);
 

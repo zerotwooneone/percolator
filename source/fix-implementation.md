@@ -104,7 +104,7 @@ Verification Conventions:
 
 ## Tickets
 
-### FIX-01 ⬜ — Domain: `GroupMemberProfileCredential` Secret Zeroization, Stack Signing & Fixed-Time Equality
+### FIX-01 ✅ — Domain: `GroupMemberProfileCredential` Secret Zeroization, Stack Signing & Fixed-Time Equality
 
 - **Addresses Findings:** `CAND-01`
 - **Files:**
@@ -143,6 +143,7 @@ Verification Conventions:
   1. Remove heap-allocating `BuildSigningPayload`; in `CreateSigned` and `VerifySignature`, allocate `Span<byte> payload = stackalloc byte[SigningPayloadLength];` and clear `CryptographicOperations.ZeroMemory(payload)` inside a `finally` block. Also zeroize the 16-byte `memberIdBytes` temporary (`Span<byte> memberBytes = stackalloc byte[16]` via `memberId.TryWriteBytes(memberBytes)`).
   2. In `ChannelMember.SetProfileCredential`, `MarkInvited`, `MarkDeclined`, and `MarkExpired`, if `ProfileCredential is not null && !ReferenceEquals(ProfileCredential, next)`, call `ProfileCredential.Zeroize()` before assigning `next` (`null` or replacement). In `GroupChannel.RemoveMember`, call `memberToRemove.ProfileCredential?.Zeroize()`.
 - **Verify:** `dotnet test source/Percolator.Domain.Tests --no-restore --filter "FullyQualifiedName~GroupChannel"`
+- **Verified:** `dotnet test source/Percolator.Domain.Tests --no-restore --filter "FullyQualifiedName~GroupChannel"` — Passed: 42, Failed: 0, Skipped: 0.
 - **QMS:** `SYS-DETERMINISTIC-ZEROIZATION`, `INV-SECRET-ZEROIZATION`, `HAZ-POST-LOCK-MEMORY-RESIDUE`
 
 ---
