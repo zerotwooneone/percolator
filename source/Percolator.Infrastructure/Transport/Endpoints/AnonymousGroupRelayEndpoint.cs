@@ -36,7 +36,22 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
     private readonly IRelayServerSecretParamsProvider _serverSecretParamsProvider;
     private readonly Domain.Identities.PublicIdentityId _relayIdentityId;
 
-    private static readonly ConcurrentDictionary<ChannelId, SemaphoreSlim> MutationLocks = new();
+    private const int MinEncryptedTitleBytes = 284;
+    private const int MaxEncryptedTitleBytes = 2076;
+    private const int ExactEncryptedTimerBytes = 33;
+    private const int ExactEncryptedProfileBytes = 160;
+    private const int MaxGroupMembers = Domain.Channels.Model.GroupChannel.MaxGroupMembers;
+    private const int MinZkProofBytes = 64;
+    private const int MaxZkProofBytes = 4096;
+
+    private sealed class RefCountedLock
+    {
+        public readonly SemaphoreSlim Semaphore = new(1, 1);
+        public int RefCount;
+    }
+
+    private static readonly Dictionary<ChannelId, RefCountedLock> MutationLocks = new();
+    private static readonly object MutationLocksSync = new();
 
     public AnonymousGroupRelayEndpoint(
         IRelayLedgerRepository ledgerRepository,
@@ -76,6 +91,29 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         if (request.ZkPublicParams.Length < 1 || request.ZkPublicParams.Length > 500)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "ZkPublicParams must be between 1 and 500 bytes."));
+        }
+
+        ValidateZkProof(request.ZkPresentationProof);
+
+        if (request.EncryptedTitle.Length > MaxEncryptedTitleBytes)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Encrypted title exceeds maximum size."));
+        }
+        if (request.EncryptedTitle.Length < MinEncryptedTitleBytes)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted title is below minimum size."));
+        }
+        if (request.EncryptedDisappearingTimer.Length != ExactEncryptedTimerBytes)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted disappearing timer must be 33 bytes."));
+        }
+        if (!request.CreatorEncryptedProfile.IsEmpty && request.CreatorEncryptedProfile.Length != ExactEncryptedProfileBytes)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Creator encrypted profile must be empty or 160 bytes."));
+        }
+        if (request.InitialPendingMembers.Count + 1 > MaxGroupMembers)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Group member count exceeds maximum."));
         }
 
         if (request.InitialPendingMembers.Any(p => p.UuidCiphertext.Length != 65))
@@ -148,6 +186,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             throw new RpcException(new Status(StatusCode.NotFound, "Group not found."));
         }
 
+        ValidateZkProof(request.ZkPresentationProof);
         var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
         var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
         var verifyResult = ledger.VerifyReadAccess(proof, serverSecretParams, _zkGroupVerifier, _timeProvider);
@@ -201,10 +240,12 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Conversation ID must be 16 bytes."));
         }
 
+        ValidateZkProof(request.ZkPresentationProof);
+        ValidateMutationPayloadBounds(request);
+
         var delta = TranslateDelta(request);
         var channelId = ParseConversationId(request.ConversationId);
-        var mutationLock = MutationLocks.GetOrAdd(channelId, _ => new SemaphoreSlim(1, 1));
-        await mutationLock.WaitAsync(context.CancellationToken);
+        var mutationLock = await AcquireMutationLockAsync(channelId, context.CancellationToken);
         try
         {
             var ledger = await _ledgerRepository.GetByChannelIdAsync(channelId, context.CancellationToken);
@@ -213,7 +254,8 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
                 throw new RpcException(new Status(StatusCode.NotFound, "Group not found."));
             }
 
-            var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
+            ValidateZkProof(request.ZkPresentationProof);
+        var proof = ZkPresentationBytes.FromSpan(request.ZkPresentationProof.Span);
             var baseEpoch = new EpochNumber(request.BaseEpoch);
             var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
 
@@ -255,7 +297,90 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
         finally
         {
-            mutationLock.Release();
+            ReleaseMutationLock(channelId, mutationLock);
+        }
+    }
+
+    private static void ValidateZkProof(ByteString zkPresentationProof)
+    {
+        if (zkPresentationProof.Length < MinZkProofBytes || zkPresentationProof.Length > MaxZkProofBytes)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "INVALID_ZK_PROOF"));
+        }
+    }
+
+    private static void ValidateMutationPayloadBounds(CommitRosterMutationRequest request)
+    {
+        switch (request.MutationAction)
+        {
+            case GroupMutationAction.ModifyTitle:
+                if (request.EncryptedField.Length > MaxEncryptedTitleBytes)
+                {
+                    throw new RpcException(new Status(StatusCode.ResourceExhausted, "Encrypted title exceeds maximum size."));
+                }
+                if (request.EncryptedField.Length < MinEncryptedTitleBytes)
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted title is below minimum size."));
+                }
+                break;
+
+            case GroupMutationAction.ModifyTimer:
+                if (request.EncryptedField.Length != ExactEncryptedTimerBytes)
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted disappearing timer must be 33 bytes."));
+                }
+                break;
+
+            case GroupMutationAction.PromotePendingMember:
+            case GroupMutationAction.ModifyMemberProfile:
+                if (!request.EncryptedField.IsEmpty && request.EncryptedField.Length != ExactEncryptedProfileBytes)
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted profile must be empty or 160 bytes."));
+                }
+                break;
+        }
+    }
+
+    private static async Task<RefCountedLock> AcquireMutationLockAsync(ChannelId channelId, CancellationToken ct)
+    {
+        RefCountedLock entry;
+        lock (MutationLocksSync)
+        {
+            if (!MutationLocks.TryGetValue(channelId, out entry!))
+            {
+                entry = new RefCountedLock();
+                MutationLocks[channelId] = entry;
+            }
+            entry.RefCount++;
+        }
+
+        try
+        {
+            await entry.Semaphore.WaitAsync(ct).ConfigureAwait(false);
+            return entry;
+        }
+        catch
+        {
+            lock (MutationLocksSync)
+            {
+                if (--entry.RefCount == 0 && MutationLocks.TryGetValue(channelId, out var current) && ReferenceEquals(current, entry))
+                {
+                    MutationLocks.Remove(channelId);
+                }
+            }
+            throw;
+        }
+    }
+
+    private static void ReleaseMutationLock(ChannelId channelId, RefCountedLock entry)
+    {
+        entry.Semaphore.Release();
+        lock (MutationLocksSync)
+        {
+            if (--entry.RefCount == 0 && MutationLocks.TryGetValue(channelId, out var current) && ReferenceEquals(current, entry))
+            {
+                MutationLocks.Remove(channelId);
+            }
         }
     }
 
