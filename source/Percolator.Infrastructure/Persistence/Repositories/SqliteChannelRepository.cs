@@ -202,6 +202,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
         }
 
         await SyncPayloadsAsync(db, channelIdGuid, channel.Payloads, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task SaveGroupAsync(GroupChannel channel, CancellationToken cancellationToken = default)
@@ -284,6 +285,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
         }
 
         await SyncPayloadsAsync(db, channelIdGuid, channel.Payloads, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     internal static ChannelMember MapMemberToDomain(ChatChannelMemberEntity entity)
