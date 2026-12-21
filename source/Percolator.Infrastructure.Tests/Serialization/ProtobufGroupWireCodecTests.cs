@@ -112,4 +112,68 @@ public class ProtobufGroupWireCodecTests
             wrongChannel.Error!.Code.Should().Be("INVALID_SERVER_SIGNATURE");
         }
     }
+
+    [Test]
+    public void EncryptTitle_PaddingBucketInvariance_ProducesIdenticalCiphertextLengths()
+    {
+        var enc1 = _codec.EncryptTitle("a", _blobKey, _channelId);
+        var enc2 = _codec.EncryptTitle("hello world", _blobKey, _channelId);
+
+        enc1.Length.Should().Be(enc2.Length);
+        enc1.Length.Should().Be(284);
+    }
+
+    [TestCase("WrongChannel")]
+    [TestCase("TitleToTimer")]
+    [TestCase("ProfileSwappedMember")]
+    public void Decrypt_WhenAadCrossContext_Fails(string mode)
+    {
+        if (mode == "WrongChannel")
+        {
+            var enc = _codec.EncryptTitle("Secret", _blobKey, _channelId);
+            _codec.DecryptTitle(enc, _blobKey, ChannelId.New()).IsFailure.Should().BeTrue();
+        }
+        else if (mode == "TitleToTimer")
+        {
+            var enc = _codec.EncryptTitle("Secret", _blobKey, _channelId);
+            _codec.DecryptDisappearingTimer(enc, _blobKey, _channelId).IsFailure.Should().BeTrue();
+        }
+        else
+        {
+            var memberId = PublicIdentityId.New();
+            var memberCipher = UuidCiphertextBytes.FromSpan(Enumerable.Repeat((byte)0x11, 65).ToArray());
+            var otherCipher = UuidCiphertextBytes.FromSpan(Enumerable.Repeat((byte)0x22, 65).ToArray());
+            var (priv, pubRaw) = _cryptoEngine.GenerateEphemeralKeyPair();
+            using (priv)
+            {
+                var cred = GroupMemberProfileCredential.CreateSigned(
+                    _channelId, memberId, Enumerable.Repeat((byte)0x44, 32).ToArray(),
+                    IdentityKey.FromSpan(pubRaw.Span), priv.Span, 1, _cryptoEngine);
+                var enc = _codec.EncryptMemberProfile(cred, _blobKey, _channelId, memberCipher);
+                _codec.DecryptMemberProfile(enc, _blobKey, _channelId, otherCipher).IsFailure.Should().BeTrue();
+            }
+        }
+    }
+
+    [Test]
+    public void DecryptMemberProfile_WhenProfileRevisionZero_ReturnsDecodeFailed()
+    {
+        var memberCipher = UuidCiphertextBytes.FromSpan(Enumerable.Repeat((byte)0x11, 65).ToArray());
+        var plaintext = new byte[132];
+        // profileRevision at offset 64..68 is 0 (big-endian)
+        var nonce = new byte[12];
+        var aad = new byte[16 + 14 + 65];
+        _channelId.TryWriteBytes(aad.AsSpan(0, 16));
+        "member-profile"u8.CopyTo(aad.AsSpan(16, 14));
+        memberCipher.Span.CopyTo(aad.AsSpan(30, 65));
+
+        var ciphertext = _cryptoEngine.EncryptAesGcm(_blobKey.Span, nonce, plaintext, aad);
+        var packed = new byte[12 + ciphertext.Length];
+        nonce.CopyTo(packed, 0);
+        ciphertext.CopyTo(packed, 12);
+
+        var result = _codec.DecryptMemberProfile(EncryptedFieldBytes.FromSpan(packed), _blobKey, _channelId, memberCipher);
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("MEMBER_PROFILE_DECODE_FAILED");
+    }
 }

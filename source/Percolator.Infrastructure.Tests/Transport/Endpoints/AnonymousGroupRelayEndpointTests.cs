@@ -159,4 +159,92 @@ public class AnonymousGroupRelayEndpointTests
         }, CreateCallContext());
         state.ActiveMembers.Should().HaveCount(2);
     }
+
+    [TestCase(GroupMutationAction.ModifyRole)]
+    [TestCase(GroupMutationAction.ModifyTitle)]
+    [TestCase(GroupMutationAction.DeleteMember)]
+    public async Task CommitRosterMutation_WhenNonAdmin_ReturnsPermissionDenied(GroupMutationAction action)
+    {
+        var crypto = new SignalCryptoEngine(new CryptographyOptions());
+        var codec = new ProtobufGroupWireCodec(crypto);
+        var keyStore = new StubKeyStore(crypto);
+        var ledgerRepo = new InMemoryRelayLedgerRepo();
+        var endpoint = new AnonymousGroupRelayEndpoint(
+            ledgerRepo, new StubVerifier(), codec, keyStore, crypto,
+            new StubTimeProvider(), new StubServerSecretProvider(), PublicIdentityId.New());
+
+        var channelId = ChannelId.New();
+        var convBytes = ByteString.CopyFrom(channelId.ToByteArray());
+        var memberCipher = ByteString.CopyFrom(Enumerable.Repeat((byte)2, 65).ToArray());
+
+        await endpoint.CreateGroup(new CreateGroupRequest
+        {
+            ConversationId = convBytes,
+            EncryptedTitle = ByteString.CopyFrom(new byte[284]),
+            EncryptedDisappearingTimer = ByteString.CopyFrom(new byte[33]),
+            ZkPublicParams = ByteString.CopyFrom(new byte[64]),
+            ZkPresentationProof = Proof(1),
+            InitialPendingMembers = { new GenesisPendingMemberProto { UuidCiphertext = memberCipher, Role = 0 } }
+        }, CreateCallContext());
+
+        await endpoint.CommitRosterMutation(new CommitRosterMutationRequest
+        {
+            ConversationId = convBytes,
+            BaseEpoch = 0,
+            ZkPresentationProof = Proof(2),
+            MutationAction = GroupMutationAction.PromotePendingMember
+        }, CreateCallContext());
+
+        var req = new CommitRosterMutationRequest
+        {
+            ConversationId = convBytes,
+            BaseEpoch = 1,
+            ZkPresentationProof = Proof(2),
+            MutationAction = action
+        };
+        if (action == GroupMutationAction.ModifyTitle)
+        {
+            req.EncryptedField = ByteString.CopyFrom(new byte[284]);
+        }
+        else
+        {
+            req.TargetUuidCiphertext = ByteString.CopyFrom(Enumerable.Repeat((byte)1, 65).ToArray());
+        }
+
+        Func<Task> act = () => endpoint.CommitRosterMutation(req, CreateCallContext());
+        var ex = await act.Should().ThrowAsync<RpcException>();
+        ex.Which.StatusCode.Should().Be(StatusCode.PermissionDenied);
+    }
+
+    [Test]
+    public async Task Endpoint_WhenOversizedTitleOrShortProof_RejectsPreCrypto()
+    {
+        var crypto = new SignalCryptoEngine(new CryptographyOptions());
+        var codec = new ProtobufGroupWireCodec(crypto);
+        var endpoint = new AnonymousGroupRelayEndpoint(
+            new InMemoryRelayLedgerRepo(), new StubVerifier(), codec, new StubKeyStore(crypto), crypto,
+            new StubTimeProvider(), new StubServerSecretProvider(), PublicIdentityId.New());
+
+        var convBytes = ByteString.CopyFrom(ChannelId.New().ToByteArray());
+
+        Func<Task> shortProofAct = () => endpoint.CreateGroup(new CreateGroupRequest
+        {
+            ConversationId = convBytes,
+            EncryptedTitle = ByteString.CopyFrom(new byte[284]),
+            EncryptedDisappearingTimer = ByteString.CopyFrom(new byte[33]),
+            ZkPublicParams = ByteString.CopyFrom(new byte[64]),
+            ZkPresentationProof = ByteString.CopyFrom(new byte[63])
+        }, CreateCallContext());
+        (await shortProofAct.Should().ThrowAsync<RpcException>()).Which.StatusCode.Should().Be(StatusCode.PermissionDenied);
+
+        Func<Task> oversizedTitleAct = () => endpoint.CreateGroup(new CreateGroupRequest
+        {
+            ConversationId = convBytes,
+            EncryptedTitle = ByteString.CopyFrom(new byte[2077]),
+            EncryptedDisappearingTimer = ByteString.CopyFrom(new byte[33]),
+            ZkPublicParams = ByteString.CopyFrom(new byte[64]),
+            ZkPresentationProof = Proof(1)
+        }, CreateCallContext());
+        (await oversizedTitleAct.Should().ThrowAsync<RpcException>()).Which.StatusCode.Should().Be(StatusCode.ResourceExhausted);
+    }
 }
