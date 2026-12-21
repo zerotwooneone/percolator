@@ -24,6 +24,8 @@ public class ProfileSyncWorkflowTests
     private ChatTestCryptoEngine _cryptoEngine = null!;
     private RecordingChatService _chatService = null!;
     private FakeDateTimeProvider _timeProvider = null!;
+    private InMemoryIdentityProfileRepository _identityProfileRepo = null!;
+    private FakeProfileDeliveryClient _profileDeliveryClient = null!;
     private ProfileSyncWorkflow _sut = null!;
 
     private static readonly RelayEndpoint Endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5300);
@@ -39,6 +41,9 @@ public class ProfileSyncWorkflowTests
         _chatService = new RecordingChatService();
         _timeProvider = new FakeDateTimeProvider(new DateTimeOffset(2026, 10, 10, 12, 0, 0, TimeSpan.Zero));
 
+        _identityProfileRepo = new InMemoryIdentityProfileRepository();
+        _profileDeliveryClient = new FakeProfileDeliveryClient();
+
         _sut = new ProfileSyncWorkflow(
             _contactRepo,
             _channelRepo,
@@ -48,6 +53,13 @@ public class ProfileSyncWorkflowTests
             _chatService,
             new PrimaryLocalDeviceContext(),
             new FakeGroupLifecycleService(),
+            _identityProfileRepo,
+            new StubBlobCryptoService(),
+            new StubRelayBlobClient(),
+            new StubUploadFormClient(),
+            new FakeProfileManager(),
+            _profileDeliveryClient,
+            _timeProvider,
             NullLogger<ProfileSyncWorkflow>.Instance);
     }
 
@@ -146,4 +158,48 @@ public class ProfileSyncWorkflowTests
         _chatService.ShareProfileCommands.Should().HaveCount(1);
         _chatService.ShareProfileCommands[0].RecipientIdentityId.Should().Be(activePeer);
     }
+}
+
+internal sealed class StubBlobCryptoService : Percolator.Application.Ports.IBlobCryptoService
+{
+    public ValueTask<Percolator.Domain.Common.DomainResult<Percolator.Application.Ports.EncryptedBlobPackage>> EncryptAndPackageAsync(
+        Stream plaintextStream, string mimeType, CancellationToken ct = default)
+        => ValueTask.FromResult(Percolator.Domain.Common.DomainResult<Percolator.Application.Ports.EncryptedBlobPackage>.Failure(
+            new Percolator.Domain.Common.DomainError("NOT_IMPLEMENTED", "Stub")));
+
+    public ValueTask<Percolator.Domain.Common.DomainResult<Stream>> DecryptStreamAsync(
+        Stream ciphertextStream, byte[] key, byte[] baseNonce, long expectedPlaintextSize, CancellationToken ct = default)
+        => ValueTask.FromResult(Percolator.Domain.Common.DomainResult<Stream>.Failure(
+            new Percolator.Domain.Common.DomainError("NOT_IMPLEMENTED", "Stub")));
+}
+
+internal sealed class StubRelayBlobClient : Percolator.Application.Ports.IRelayBlobClient
+{
+    public ValueTask<Percolator.Domain.Common.DomainResult<string>> UploadBlobAsync(
+        Uri relayEndpoint, Percolator.PluginSdk.BlobId blobId, Stream ciphertextStream,
+        Percolator.Domain.Channels.ValueObjects.ChannelId channelId, Percolator.Domain.Delivery.ValueObjects.UploadFormToken uploadFormToken,
+        IProgress<Percolator.PluginSdk.TransferProgress>? progress = null, CancellationToken ct = default)
+        => ValueTask.FromResult(Percolator.Domain.Common.DomainResult<string>.Success("receipt"));
+
+    public ValueTask<Percolator.Domain.Common.DomainResult<Stream>> DownloadBlobAsync(
+        Uri relayEndpoint, Percolator.PluginSdk.BlobId blobId,
+        IProgress<Percolator.PluginSdk.TransferProgress>? progress = null, CancellationToken ct = default)
+        => ValueTask.FromResult(Percolator.Domain.Common.DomainResult<Stream>.Failure(
+            new Percolator.Domain.Common.DomainError("NOT_FOUND", "Stub")));
+
+    public ValueTask<Percolator.Domain.Common.DomainResult> DeleteBlobAsync(
+        Uri relayEndpoint, Percolator.PluginSdk.BlobId blobId, CancellationToken ct = default)
+        => ValueTask.FromResult(Percolator.Domain.Common.DomainResult.Success());
+}
+
+internal sealed class StubUploadFormClient : Percolator.Application.Delivery.Ports.IUploadFormClient
+{
+    public Task<Percolator.Domain.Common.DomainResult<Percolator.Domain.Delivery.ValueObjects.UploadFormToken>> GetUploadFormAsync(
+        Percolator.Domain.Delivery.ValueObjects.RelayEndpoint endpoint,
+        Percolator.Domain.Delivery.ValueObjects.RelayDeviceAccountId accountId,
+        Percolator.Domain.Delivery.ValueObjects.DrainToken drainToken,
+        long contentLength,
+        CancellationToken ct = default)
+        => Task.FromResult(Percolator.Domain.Common.DomainResult<Percolator.Domain.Delivery.ValueObjects.UploadFormToken>.Failure(
+            new Percolator.Domain.Common.DomainError("NOT_IMPLEMENTED", "Stub")));
 }
