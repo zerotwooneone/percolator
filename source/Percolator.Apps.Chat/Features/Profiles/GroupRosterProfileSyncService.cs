@@ -190,16 +190,42 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
                 locator,
                 _timeProvider.UtcNow), ct: token).ConfigureAwait(false);
 
-            if (decrypted.AvatarReference is { } avatarRef &&
-                (string.IsNullOrWhiteSpace(avatarRef.RelayEndpointUri) ||
-                 TrustedEndpointValidator.Validate(avatarRef.RelayEndpointUri, group.RelayEndpoint, linkedRelays) == EndpointValidationResult.AllowedTrusted))
+            if (decrypted.AvatarReference is { } avatarRef)
             {
-                try
+                if (string.IsNullOrWhiteSpace(avatarRef.RelayEndpointUri))
                 {
-                    await _blobStorage.DownloadBlobAsync(new BlobDownloadRequest(avatarRef), ct: token).ConfigureAwait(false);
+                    _logger.LogWarning(
+                        "Skipped avatar download for {MemberId} in {ChannelId}: avatar RelayEndpointUri was empty.",
+                        member.Id,
+                        channelId);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                else if (TrustedEndpointValidator.Validate(avatarRef.RelayEndpointUri, group.RelayEndpoint, linkedRelays) != EndpointValidationResult.AllowedTrusted)
                 {
+                    _logger.LogWarning(
+                        "Skipped avatar download for {MemberId} in {ChannelId}: avatar RelayEndpointUri {Endpoint} is not trusted.",
+                        member.Id,
+                        channelId,
+                        avatarRef.RelayEndpointUri);
+                }
+                else
+                {
+                    try
+                    {
+                        var downloadResult = await _blobStorage.DownloadBlobAsync(new BlobDownloadRequest(avatarRef), ct: token).ConfigureAwait(false);
+                        if (downloadResult.IsFailure)
+                        {
+                            _logger.LogWarning(
+                                "Avatar download failed for {MemberId} in {ChannelId}: {ErrorCode} - {ErrorDescription}",
+                                member.Id,
+                                channelId,
+                                downloadResult.Error!.Code,
+                                downloadResult.Error.Description);
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _logger.LogWarning(ex, "Avatar download threw unexpectedly for {MemberId} in {ChannelId}.", member.Id, channelId);
+                    }
                 }
             }
         }).ConfigureAwait(false);
