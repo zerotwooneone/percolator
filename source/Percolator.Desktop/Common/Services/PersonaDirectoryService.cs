@@ -1,7 +1,9 @@
 using Percolator.Application.Ports;
+using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
@@ -27,6 +29,8 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
     private readonly ICryptoEngine _crypto;
     private readonly IDateTimeProvider _time;
     private readonly IDesktopSettingsRepository _settings;
+    private readonly IProfileSyncWorkflow _profileSyncWorkflow;
+    private readonly IRelayDirectory _relayDirectory;
 
     public PersonaDirectoryService(
         IIdentityProfileRepository profiles,
@@ -34,7 +38,9 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         IPrivatePreKeyStore preKeys,
         ICryptoEngine crypto,
         IDateTimeProvider time,
-        IDesktopSettingsRepository settings)
+        IDesktopSettingsRepository settings,
+        IProfileSyncWorkflow profileSyncWorkflow,
+        IRelayDirectory relayDirectory)
     {
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
         _keys = keys ?? throw new ArgumentNullException(nameof(keys));
@@ -42,6 +48,8 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         _crypto = crypto ?? throw new ArgumentNullException(nameof(crypto));
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _profileSyncWorkflow = profileSyncWorkflow ?? throw new ArgumentNullException(nameof(profileSyncWorkflow));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
     }
 
     public async Task<IReadOnlyList<PersonaDirectoryEntry>> ListAsync(
@@ -117,6 +125,25 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         if (trimmed.Length == 0)
         {
             throw new ArgumentException("Display name cannot be whitespace.", nameof(displayName));
+        }
+
+        var relays = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+        if (relays.Any(r => r.LinkedOwnerIdentityIds.Contains(identityId)))
+        {
+            var publishRes = await _profileSyncWorkflow.PublishOwnProfileAsync(
+                new PublishOwnProfileCommand(
+                    identityId,
+                    trimmed,
+                    UpdateStatusBio: false,
+                    UpdateAvatar: false,
+                    AdvanceRevision: true),
+                ct).ConfigureAwait(false);
+            if (publishRes.IsFailure)
+            {
+                throw new InvalidOperationException(publishRes.Error!.Description);
+            }
+
+            return;
         }
 
         var existing = await _profiles.GetByIdAsync(identityId, ct).ConfigureAwait(false)

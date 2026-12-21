@@ -958,18 +958,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         var targetName = newDisplayName ?? DisplayName;
         _personaHost.UpdateProfile(targetName, IdenticonPng);
-        var res = await _personaHost.PublishProfileAsync(ct).ConfigureAwait(false);
-        if (res.IsSuccess)
-        {
-            using var scope = _personaHost.Services.CreateScope();
-            var profileSync = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
-            var broadcastRes = await profileSync.BroadcastProfileToActiveContactsAsync(PublicIdentityId, _personaHost.ProfileRevision, ct).ConfigureAwait(false);
-            if (!broadcastRes.IsSuccess)
-            {
-                return DomainResult.Failure(broadcastRes.Error);
-            }
-        }
-
+        var res = await _personaHost.PublishProfileAsync(advanceRevision: true, ct).ConfigureAwait(false);
         _events.OnNext(new PersonaProfileUpdatedEvent(PublicIdentityId, targetName, IdenticonPng, DateTimeOffset.UtcNow));
         return res;
     }

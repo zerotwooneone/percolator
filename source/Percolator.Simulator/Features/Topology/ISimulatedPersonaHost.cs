@@ -44,6 +44,7 @@ internal interface ISimulatedPersonaHost : IAsyncDisposable
     void RotateProfileKey();
     void UpdateProfile(string newDisplayName, byte[] newIdenticonPng);
     Task<DomainResult> PublishProfileAsync(CancellationToken ct = default);
+    Task<DomainResult> PublishProfileAsync(bool advanceRevision, CancellationToken ct = default);
 
     ReadOnlyReactiveProperty<bool> IsListening { get; }
     Task SetListeningAsync(bool isListening, CancellationToken ct = default);

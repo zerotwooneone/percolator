@@ -322,7 +322,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         var ftFilter = _host.Services.GetRequiredService<FileTransferIngressFilter>();
         ftFilter.IsEnabled = _allowFileTransfers;
         // 3a. Publish initial profile (revision 1) and avatar blind blob
-        await PublishProfileAsync(ct);
+        await PublishProfileAsync(advanceRevision: false, ct);
         _logSink.Log(new SimulatorLogEntry(
             DateTimeOffset.UtcNow,
             LogLevel.Information,
@@ -355,10 +355,12 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
     {
         DisplayName = newDisplayName ?? throw new ArgumentNullException(nameof(newDisplayName));
         IdenticonPng = newIdenticonPng ?? throw new ArgumentNullException(nameof(newIdenticonPng));
-        ProfileRevision++;
         RotateProfileKey();
     }
-    public async Task<DomainResult> PublishProfileAsync(CancellationToken ct = default)
+    public Task<DomainResult> PublishProfileAsync(CancellationToken ct)
+        => PublishProfileAsync(advanceRevision: false, ct);
+
+    public async Task<DomainResult> PublishProfileAsync(bool advanceRevision = false, CancellationToken ct = default)
     {
         if (_host is null)
         {
@@ -366,6 +368,52 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         }
         try
         {
+            using var scope = _host.Services.CreateScope();
+            var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
+            var relayEntries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
+            var linkedRelay = relayEntries.FirstOrDefault(e => e.LinkedOwnerIdentityIds.Contains(PublicIdentityId));
+            if (linkedRelay == null)
+            {
+                return DomainResult.Failure(new DomainError("NO_RELAY", "No relay available for profile publication."));
+            }
+
+            var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
+            var mailboxTokens = new MailboxTokenTriad(PublicIdentityId, DeviceId.Primary, MailboxDeliveryToken, MailboxDrainToken, RegistrationId);
+            var provisionResult = await provisioner.ProvisionMailboxAsync(
+                PublicIdentityId, linkedRelay.RelayIdentityId, linkedRelay.Endpoint, mailboxTokens, ct).ConfigureAwait(false);
+            if (provisionResult.IsFailure)
+            {
+                return DomainResult.Failure(provisionResult.Error);
+            }
+
+            var profileSync = scope.ServiceProvider.GetRequiredService<Percolator.Apps.Chat.Features.Profiles.IProfileSyncWorkflow>();
+            var publishResult = await profileSync.PublishOwnProfileAsync(
+                new Percolator.Apps.Chat.Features.Profiles.PublishOwnProfileCommand(
+                    PublicIdentityId,
+                    DisplayName,
+                    UpdateStatusBio: true,
+                    StatusBio: $"Status bio for {DisplayName}",
+                    UpdateAvatar: true,
+                    AvatarPngBytes: IdenticonPng,
+                    AdvanceRevision: advanceRevision),
+                ct).ConfigureAwait(false);
+            if (publishResult.IsFailure)
+            {
+                return DomainResult.Failure(publishResult.Error!);
+            }
+
+            ProfileRevision = publishResult.Value;
+
+            _logSink.Log(new SimulatorLogEntry(
+                DateTimeOffset.UtcNow,
+                LogLevel.Information,
+                DisplayName,
+                Id,
+                "ProfileSync",
+                $"Published profile revision {ProfileRevision} to {linkedRelay.Endpoint.ToUri()}"));
+            return DomainResult.Success();
+        }
+        /*
             using var scope = _host.Services.CreateScope();
             var cryptoService = scope.ServiceProvider.GetRequiredService<IBlobCryptoService>();
             var blobClient = scope.ServiceProvider.GetRequiredService<IRelayBlobClient>();
@@ -514,6 +562,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 $"Published profile revision {ProfileRevision} with locator {Convert.ToHexString(locator.Span)[..8]} and avatar blob {avatarBlobId} to {targetRelayUri}"));
             return DomainResult.Success();
         }
+        */
         catch (Exception ex)
         {
             _logSink.Log(new SimulatorLogEntry(
