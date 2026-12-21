@@ -18,6 +18,7 @@ public enum ProfileSourceType
 /// Domain model record representing a cached decrypted profile of a remote peer.
 /// </summary>
 public sealed record PeerProfileRecord(
+    PublicIdentityId OwnerIdentityId,
     PublicIdentityId PeerId,
     string DisplayName,
     string? StatusBio,
@@ -30,6 +31,7 @@ public sealed record PeerProfileRecord(
 /// Bounded per peer without trusting any remote-provided expiration timestamps.
 /// </summary>
 public sealed record PeerProfileSourceSnapshot(
+    PublicIdentityId OwnerIdentityId,
     PublicIdentityId PeerId,
     string SourceEndpoint,
     ProfileSourceType SourceType,
@@ -43,10 +45,10 @@ public sealed record PeerProfileSourceSnapshot(
 public interface IPeerProfileRepository
 {
     Task SaveAsync(PeerProfileRecord record, CancellationToken ct = default);
-    Task<PeerProfileRecord?> GetByPeerIdAsync(PublicIdentityId peerId, CancellationToken ct = default);
+    Task<PeerProfileRecord?> GetByPeerIdAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default);
 
     Task SaveSourceSnapshotAsync(PeerProfileSourceSnapshot snapshot, int maxSnapshotsPerPeer = 5, CancellationToken ct = default);
-    Task<IReadOnlyList<PeerProfileSourceSnapshot>> GetSourceSnapshotsAsync(PublicIdentityId peerId, CancellationToken ct = default);
+    Task<IReadOnlyList<PeerProfileSourceSnapshot>> GetSourceSnapshotsAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default);
 }
 
 /// <summary>

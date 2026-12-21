@@ -978,7 +978,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         using var scope = _personaHost.Services.CreateScope();
         var profileQuery = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
-        var profile = await profileQuery.GetProfileAsync(peerId, ct).ConfigureAwait(false);
+        var profile = await profileQuery.GetProfileAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
         return profile?.DisplayName;
     }
 

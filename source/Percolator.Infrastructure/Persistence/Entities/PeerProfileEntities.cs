@@ -4,6 +4,7 @@ using System;
 
 public sealed class PeerProfileEntity
 {
+    public Guid OwnerIdentityId { get; set; }
     public Guid PeerId { get; set; }
     public string DisplayName { get; set; } = string.Empty;
     public string? StatusBio { get; set; }
@@ -14,6 +15,7 @@ public sealed class PeerProfileEntity
 
 public sealed class PeerProfileSnapshotEntity
 {
+    public Guid OwnerIdentityId { get; set; }
     public Guid PeerId { get; set; }
     public string SourceEndpoint { get; set; } = string.Empty;
     public int SourceType { get; set; } // 2 = Relay

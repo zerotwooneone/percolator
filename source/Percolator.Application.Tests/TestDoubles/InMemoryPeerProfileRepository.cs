@@ -6,19 +6,19 @@ namespace Percolator.Application.Tests.TestDoubles;
 
 public sealed class InMemoryPeerProfileRepository : IPeerProfileRepository
 {
-    private readonly ConcurrentDictionary<PublicIdentityId, PeerProfileRecord> _records = new();
-    private readonly ConcurrentDictionary<PublicIdentityId, List<PeerProfileSourceSnapshot>> _snapshots = new();
+    private readonly ConcurrentDictionary<(PublicIdentityId Owner, PublicIdentityId Peer), PeerProfileRecord> _records = new();
+    private readonly ConcurrentDictionary<(PublicIdentityId Owner, PublicIdentityId Peer), List<PeerProfileSourceSnapshot>> _snapshots = new();
     private readonly object _lock = new();
 
     public Task SaveAsync(PeerProfileRecord record, CancellationToken ct = default)
     {
-        _records[record.PeerId] = record;
+        _records[(record.OwnerIdentityId, record.PeerId)] = record;
         return Task.CompletedTask;
     }
 
-    public Task<PeerProfileRecord?> GetByPeerIdAsync(PublicIdentityId peerId, CancellationToken ct = default)
+    public Task<PeerProfileRecord?> GetByPeerIdAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
     {
-        _records.TryGetValue(peerId, out var record);
+        _records.TryGetValue((ownerIdentityId, peerId), out var record);
         return Task.FromResult(record);
     }
 
@@ -28,7 +28,7 @@ public sealed class InMemoryPeerProfileRepository : IPeerProfileRepository
 
         lock (_lock)
         {
-            var list = _snapshots.GetOrAdd(snapshot.PeerId, _ => new List<PeerProfileSourceSnapshot>());
+            var list = _snapshots.GetOrAdd((snapshot.OwnerIdentityId, snapshot.PeerId), _ => new List<PeerProfileSourceSnapshot>());
             var existingIndex = list.FindIndex(s => s.SourceEndpoint == snapshot.SourceEndpoint);
             if (existingIndex >= 0)
             {
@@ -51,11 +51,11 @@ public sealed class InMemoryPeerProfileRepository : IPeerProfileRepository
         return Task.CompletedTask;
     }
 
-    public Task<IReadOnlyList<PeerProfileSourceSnapshot>> GetSourceSnapshotsAsync(PublicIdentityId peerId, CancellationToken ct = default)
+    public Task<IReadOnlyList<PeerProfileSourceSnapshot>> GetSourceSnapshotsAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
     {
         lock (_lock)
         {
-            if (_snapshots.TryGetValue(peerId, out var list))
+            if (_snapshots.TryGetValue((ownerIdentityId, peerId), out var list))
             {
                 return Task.FromResult<IReadOnlyList<PeerProfileSourceSnapshot>>(list.ToList());
             }

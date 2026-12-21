@@ -101,7 +101,7 @@ public class GroupRosterProfileSyncServiceTests
 
         await _sut.SyncGroupMemberProfilesAsync(_groupId, _localOwnerId);
 
-        var saved = await _profileRepo.GetByPeerIdAsync(_coMemberId);
+        var saved = await _profileRepo.GetByPeerIdAsync(_localOwnerId, _coMemberId);
         saved.Should().NotBeNull();
         saved!.DisplayName.Should().Be("Peer2");
         saved.Revision.Should().Be(2);
@@ -147,7 +147,7 @@ public class GroupRosterProfileSyncServiceTests
         await sutWithStrictVerify.SyncGroupMemberProfilesAsync(_groupId, _localOwnerId);
 
         _deliveryClient.FetchCallCount.Should().Be(0);
-        (await _profileRepo.GetByPeerIdAsync(_coMemberId)).Should().BeNull();
+        (await _profileRepo.GetByPeerIdAsync(_localOwnerId, _coMemberId)).Should().BeNull();
     }
 
     private sealed class RejectingVerifyCryptoEngine(Percolator.Domain.Security.Ports.ICryptoEngine inner) : Percolator.Domain.Security.Ports.ICryptoEngine
@@ -186,7 +186,7 @@ public class GroupRosterProfileSyncServiceTests
         await _sut.SyncGroupMemberProfilesAsync(_groupId, _localOwnerId);
 
         _deliveryClient.FetchCallCount.Should().Be(0);
-        (await _profileRepo.GetByPeerIdAsync(_coMemberId)).Should().BeNull();
+        (await _profileRepo.GetByPeerIdAsync(_localOwnerId, _coMemberId)).Should().BeNull();
     }
 
     [Test]
@@ -209,7 +209,7 @@ public class GroupRosterProfileSyncServiceTests
         await _sut.SyncGroupMemberProfilesAsync(_groupId, _localOwnerId);
 
         _deliveryClient.FetchCallCount.Should().Be(1);
-        (await _profileRepo.GetByPeerIdAsync(_coMemberId)).Should().BeNull();
+        (await _profileRepo.GetByPeerIdAsync(_localOwnerId, _coMemberId)).Should().BeNull();
     }
 
     [Test]

@@ -101,10 +101,12 @@ public sealed class ProfileSecurityAndQueryTests
     [Test]
     public async Task QueryService_RetrievesAndMapsProfilesCorrectly()
     {
+        var ownerId = PublicIdentityId.New();
         var aliceId = PublicIdentityId.New();
         var bobId = PublicIdentityId.New();
 
         var aliceRecord = new PeerProfileRecord(
+            ownerId,
             aliceId,
             "Alice",
             "Wonderland",
@@ -115,16 +117,16 @@ public sealed class ProfileSecurityAndQueryTests
         await _profileRepo.SaveAsync(aliceRecord);
 
         // Act Single
-        var aliceRead = await _queryService.GetProfileAsync(aliceId);
+        var aliceRead = await _queryService.GetProfileAsync(ownerId, aliceId);
         aliceRead.Should().NotBeNull();
         aliceRead!.DisplayName.Should().Be("Alice");
         aliceRead.HasAvatar.Should().BeFalse();
 
-        var bobRead = await _queryService.GetProfileAsync(bobId);
+        var bobRead = await _queryService.GetProfileAsync(ownerId, bobId);
         bobRead.Should().BeNull();
 
         // Act Batch
-        var batch = await _queryService.GetProfilesAsync(new[] { aliceId, bobId });
+        var batch = await _queryService.GetProfilesAsync(ownerId, new[] { aliceId, bobId });
         batch.Should().ContainKey(aliceId);
         batch.Should().NotContainKey(bobId);
     }

@@ -447,7 +447,7 @@ public class PercolatorDbContext : DbContext
         modelBuilder.Entity<PeerProfileEntity>(entity =>
         {
             entity.ToTable("peer_profiles");
-            entity.HasKey(e => e.PeerId);
+            entity.HasKey(e => new { e.OwnerIdentityId, e.PeerId });
             entity.Property(e => e.DisplayName).HasMaxLength(64).IsRequired();
             entity.Property(e => e.StatusBio).HasMaxLength(512);
         });
@@ -455,10 +455,10 @@ public class PercolatorDbContext : DbContext
         modelBuilder.Entity<PeerProfileSnapshotEntity>(entity =>
         {
             entity.ToTable("peer_profile_snapshots");
-            entity.HasKey(e => new { e.PeerId, e.SourceEndpoint });
+            entity.HasKey(e => new { e.OwnerIdentityId, e.PeerId, e.SourceEndpoint });
             entity.Property(e => e.BlindedLocator).HasColumnType("BLOB");
             entity.Property(e => e.MetadataJson).IsRequired();
-            entity.HasIndex(e => new { e.PeerId, e.LastObservedAtUtc })
+            entity.HasIndex(e => new { e.OwnerIdentityId, e.PeerId, e.LastObservedAtUtc })
                 .HasDatabaseName("ix_peer_snapshot_recency");
         });
         // 25. Peer Mailbox Routing

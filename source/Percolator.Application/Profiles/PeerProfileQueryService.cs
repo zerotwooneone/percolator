@@ -13,9 +13,9 @@ public sealed class PeerProfileQueryService : IPeerProfileQueryService
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     }
 
-    public async Task<PeerProfileReadModel?> GetProfileAsync(PublicIdentityId peerId, CancellationToken ct = default)
+    public async Task<PeerProfileReadModel?> GetProfileAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
     {
-        var record = await _repository.GetByPeerIdAsync(peerId, ct);
+        var record = await _repository.GetByPeerIdAsync(ownerIdentityId, peerId, ct);
         if (record == null)
         {
             return null;
@@ -31,12 +31,12 @@ public sealed class PeerProfileQueryService : IPeerProfileQueryService
     }
 
     public async Task<IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel>> GetProfilesAsync(
-        IEnumerable<PublicIdentityId> peerIds, CancellationToken ct = default)
+        PublicIdentityId ownerIdentityId, IEnumerable<PublicIdentityId> peerIds, CancellationToken ct = default)
     {
         var result = new Dictionary<PublicIdentityId, PeerProfileReadModel>();
         foreach (var peerId in peerIds)
         {
-            var profile = await GetProfileAsync(peerId, ct);
+            var profile = await GetProfileAsync(ownerIdentityId, peerId, ct);
             if (profile != null)
             {
                 result[peerId] = profile;

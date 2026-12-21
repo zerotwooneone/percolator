@@ -723,7 +723,7 @@ public class ChatPayloadHandlerTests
         // Sender identity is derived from the authenticated context, not the DTO: the
         // capability is attributed to Bob (the cryptographic sender) and ingestion succeeds.
         result.IsSuccess.Should().BeTrue();
-        var persisted = await _peerProfileRepo.GetByPeerIdAsync(channel.RemotePeerId);
+        var persisted = await _peerProfileRepo.GetByPeerIdAsync(channel.OwnerIdentityId, channel.RemotePeerId);
         persisted.Should().NotBeNull();
         persisted!.DisplayName.Should().Be("Bob Context");
     }
@@ -762,6 +762,7 @@ public class ChatPayloadHandlerTests
 
         // Seed repository with revision 2
         var existing = new PeerProfileRecord(
+            channel.OwnerIdentityId,
             channel.RemotePeerId,
             "Bob",
             "Current bio",
@@ -832,7 +833,7 @@ public class ChatPayloadHandlerTests
         result.IsSuccess.Should().BeTrue();
         _profileDeliveryClient.FetchCallCount.Should().Be(1);
 
-        var persisted = await _peerProfileRepo.GetByPeerIdAsync(channel.RemotePeerId);
+        var persisted = await _peerProfileRepo.GetByPeerIdAsync(channel.OwnerIdentityId, channel.RemotePeerId);
         persisted.Should().NotBeNull();
         persisted!.DisplayName.Should().Be("Bob Updated");
         persisted.StatusBio.Should().Be("New status bio");
@@ -869,7 +870,7 @@ public class ChatPayloadHandlerTests
         var result = await _sut.HandleInboundAsync(context);
 
         result.IsSuccess.Should().BeTrue();
-        (await _peerProfileRepo.GetByPeerIdAsync(channel.RemotePeerId)).Should().BeNull();
+        (await _peerProfileRepo.GetByPeerIdAsync(channel.OwnerIdentityId, channel.RemotePeerId)).Should().BeNull();
     }
 
     [Test]

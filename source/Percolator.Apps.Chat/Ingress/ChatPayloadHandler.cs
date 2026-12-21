@@ -307,7 +307,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         // 3. Conditional Fetch: check if cached profile is up-to-date
-        var cached = await _peerProfileRepo.GetByPeerIdAsync(context.SenderIdentityId, ct).ConfigureAwait(false);
+        var cached = await _peerProfileRepo.GetByPeerIdAsync(context.RecipientIdentityId, context.SenderIdentityId, ct).ConfigureAwait(false);
         if (cached is not null && cached.Revision >= dto.Revision)
         {
             return DomainResult.Success();
@@ -350,6 +350,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         var record = new PeerProfileRecord(
+            context.RecipientIdentityId,
             context.SenderIdentityId,
             decrypted.DisplayName,
             decrypted.StatusBio,
@@ -373,6 +374,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
         // Record multi-source snapshot without remote-provided expiry heuristics
         var snapshot = new PeerProfileSourceSnapshot(
+            context.RecipientIdentityId,
             context.SenderIdentityId,
             sourceEndpoint ?? "relay",
             dto.SourceType,
@@ -1150,7 +1152,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                     ulong nowMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
 
                     var introducedContact = await _contactRepo.GetByPeerIdAsync(consent.LocalIdentityId, consent.RemotePeerId, ct).ConfigureAwait(false);
-                    var profile = await _peerProfileRepo.GetByPeerIdAsync(consent.RemotePeerId, ct).ConfigureAwait(false);
+                    var profile = await _peerProfileRepo.GetByPeerIdAsync(consent.LocalIdentityId, consent.RemotePeerId, ct).ConfigureAwait(false);
 
                     string displayName = consent.CandidateDisplayName;
                     if (!string.IsNullOrWhiteSpace(introducedContact?.Nickname.Value) &&

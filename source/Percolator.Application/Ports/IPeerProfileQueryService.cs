@@ -18,7 +18,7 @@ public sealed record PeerProfileReadModel(
 /// </summary>
 public interface IPeerProfileQueryService
 {
-    Task<PeerProfileReadModel?> GetProfileAsync(PublicIdentityId peerId, CancellationToken ct = default);
+    Task<PeerProfileReadModel?> GetProfileAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default);
     Task<IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel>> GetProfilesAsync(
-        IEnumerable<PublicIdentityId> peerIds, CancellationToken ct = default);
+        PublicIdentityId ownerIdentityId, IEnumerable<PublicIdentityId> peerIds, CancellationToken ct = default);
 }

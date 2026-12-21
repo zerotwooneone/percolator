@@ -133,7 +133,7 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
                 }
             }
 
-            var cached = await _peerProfileRepo.GetByPeerIdAsync(member.Id, token).ConfigureAwait(false);
+            var cached = await _peerProfileRepo.GetByPeerIdAsync(localOwnerId, member.Id, token).ConfigureAwait(false);
             if (cached is not null && cached.Revision >= cred.ProfileRevision)
             {
                 return;
@@ -173,6 +173,7 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
 
             var decrypted = decryptResult.Value;
             await _peerProfileRepo.SaveAsync(new PeerProfileRecord(
+                localOwnerId,
                 member.Id,
                 decrypted.DisplayName,
                 decrypted.StatusBio,
@@ -181,6 +182,7 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
                 _timeProvider.UtcNow), token).ConfigureAwait(false);
 
             await _peerProfileRepo.SaveSourceSnapshotAsync(new PeerProfileSourceSnapshot(
+                localOwnerId,
                 member.Id,
                 group.RelayEndpoint.Value,
                 ProfileSourceType.Relay,
