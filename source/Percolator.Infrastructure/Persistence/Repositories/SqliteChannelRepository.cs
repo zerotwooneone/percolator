@@ -305,15 +305,26 @@ public sealed class SqliteChannelRepository : IChannelRepository
         };
 
         GroupMemberProfileCredential? cred = null;
-        if (entity.MembershipStatus == 0 &&
-            entity.MemberProfileKey is { Length: 32 } &&
-            entity.MemberIdentityPublicKey is { Length: 32 } &&
-            entity.MemberProfileSignature is { Length: 64 })
+        bool hasAnyCredCol = entity.MemberProfileKey is not null
+            || entity.MemberIdentityPublicKey is not null
+            || entity.MemberProfileRevision.HasValue
+            || entity.MemberProfileSignature is not null;
+        if (hasAnyCredCol)
         {
+            if (entity.MembershipStatus != 0 ||
+                entity.MemberProfileKey is not { Length: 32 } ||
+                entity.MemberIdentityPublicKey is not { Length: 32 } ||
+                entity.MemberProfileSignature is not { Length: 64 } ||
+                entity.MemberProfileRevision is not >= 1)
+            {
+                throw new InvalidOperationException(
+                    $"Corrupt profile credential columns for member {entity.MemberIdentityId} in channel {entity.ChannelId}.");
+            }
+
             cred = new GroupMemberProfileCredential(
                 entity.MemberProfileKey,
                 Domain.Identities.ValueObjects.IdentityKey.FromSpan(entity.MemberIdentityPublicKey),
-                Math.Max(1u, entity.MemberProfileRevision ?? 1u),
+                entity.MemberProfileRevision.Value,
                 entity.MemberProfileSignature);
         }
 

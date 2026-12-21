@@ -41,7 +41,7 @@ public sealed class SqliteIdentityProfileRepository : IIdentityProfileRepository
             (IdentityState)entity.State,
             entity.CreatedAtUtc,
             entity.DisabledAtUtc,
-            Math.Max(1u, entity.ProfileRevision));
+            entity.ProfileRevision);
     }
 
     public async Task<IReadOnlyList<IdentityProfile>> GetAllAsync(CancellationToken cancellationToken = default)
@@ -58,7 +58,7 @@ public sealed class SqliteIdentityProfileRepository : IIdentityProfileRepository
             (IdentityState)entity.State,
             entity.CreatedAtUtc,
             entity.DisabledAtUtc,
-            Math.Max(1u, entity.ProfileRevision))).ToList();
+            entity.ProfileRevision)).ToList();
     }
 
     public async Task SaveAsync(IdentityProfile profile, CancellationToken cancellationToken = default)
