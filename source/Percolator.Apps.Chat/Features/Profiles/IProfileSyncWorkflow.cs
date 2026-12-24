@@ -22,6 +22,7 @@ public interface IProfileSyncWorkflow
         PublicIdentityId ownerId,
         PublicIdentityId peerId,
         uint revision,
+        Percolator.Domain.Delivery.ValueObjects.RelayEndpoint? relayEndpoint = null,
         CancellationToken ct = default);
 
     ValueTask<DomainResult<int>> BroadcastProfileToActiveContactsAsync(

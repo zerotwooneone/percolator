@@ -30,6 +30,15 @@ public abstract record InboundEnvelope(
 
     /// <summary>Native sealed-sender ciphertext message type.</summary>
     public byte MessageType { get; init; }
+
+    /// <summary>
+    /// The trusted local relay endpoint the envelope was drained from, threaded by
+    /// <c>MailboxDrainService</c> for every unwrapped envelope. Scopes per-relay ratchet
+    /// sessions, device registrations, and pairwise locks. Null only for envelopes
+    /// constructed outside the drain path (unit tests); production call sites fall back
+    /// to channel resolution or a canonical test endpoint when absent.
+    /// </summary>
+    public RelayEndpoint? RelayEndpoint { get; init; }
 }
 
 public sealed record InboundDirectEnvelope(
@@ -63,7 +72,6 @@ public sealed record InboundHandshakeEnvelope(
     PqKemCiphertextBytes PqKemCiphertext,
     ReadOnlyMemory<byte> EncryptedPayload,
     DateTimeOffset ReceivedAtUtc,
-    RelayEndpoint? RelayEndpoint = null,
     ChannelId? GroupChannelId = null)
     : InboundEnvelope(GroupChannelId ?? new ChannelId(), RecipientIdentityId, SenderIdentityId, SenderDeviceId, ReceivedAtUtc);
 

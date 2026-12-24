@@ -27,7 +27,7 @@ public static class PairwiseSessionEstablishment
         IHandshakeInitiator handshakeInitiator,
         CancellationToken ct)
     {
-        var session = await ratchetSessionRepo.GetSessionAsync(ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, ct).ConfigureAwait(false);
+        var session = await ratchetSessionRepo.GetSessionAsync(ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, relayEndpoint, ct).ConfigureAwait(false);
         if (session is not null)
         {
             return DomainResult.Success();
@@ -104,7 +104,7 @@ public static class PairwiseSessionEstablishment
         }
 
         var session = await ratchetSessionRepo.GetSessionAsync(
-            ownerId, ownerDeviceId, remotePeerId, bundle.DeviceId, ct).ConfigureAwait(false);
+            ownerId, ownerDeviceId, remotePeerId, bundle.DeviceId, relayEndpoint, ct).ConfigureAwait(false);
         if (session is not null)
         {
             var contact = await peerContactRepo.GetByPeerIdAsync(ownerId, remotePeerId, ct).ConfigureAwait(false);
@@ -132,6 +132,7 @@ public static class PairwiseSessionEstablishment
 
             await deviceRegistrationStore.UpsertAsync(
                 remotePeerId,
+                relayEndpoint,
                 bundle.DeviceId,
                 bundle.RegistrationId,
                 ct).ConfigureAwait(false);
@@ -179,9 +180,10 @@ public static class PairwiseSessionEstablishment
         IPeerDeviceRegistrationStore deviceRegistrationStore,
         PublicIdentityId ownerId,
         PublicIdentityId remotePeerId,
+        RelayEndpoint relayEndpoint,
         CancellationToken ct)
     {
-        var stored = await deviceRegistrationStore.GetDeviceMapAsync(remotePeerId, ct).ConfigureAwait(false);
+        var stored = await deviceRegistrationStore.GetDeviceMapAsync(remotePeerId, relayEndpoint, ct).ConfigureAwait(false);
         if (stored.Count > 0)
         {
             return stored.Keys.OrderBy(device => device.Value).ToArray();

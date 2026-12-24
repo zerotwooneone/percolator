@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
+using Percolator.Application.Groups;
 using Percolator.Application.Ingress;
 using Percolator.Application.Ports;
 using Percolator.Application.Profiles;
 using Percolator.Application.Security;
+using Percolator.Application.Services;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
@@ -42,6 +44,10 @@ public sealed class HandshakeResponder : IHandshakeResponder
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
     private readonly IGroupKeyDistributionService _groupKeyDistributionService;
+    private readonly IGroupStateSynchronizer _groupStateSynchronizer;
+    private readonly IGroupReconcileGate _groupReconcileGate;
+    private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
+    private readonly IChannelLockService _channelLockService;
 
     public HandshakeResponder(
         ILocalIdentityKeyStore identityKeyStore,
@@ -58,7 +64,11 @@ public sealed class HandshakeResponder : IHandshakeResponder
         IChannelRepository channelRepo,
         ILocalDeviceContext localDeviceContext,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
-        IGroupKeyDistributionService groupKeyDistributionService)
+        IGroupKeyDistributionService groupKeyDistributionService,
+        IGroupStateSynchronizer groupStateSynchronizer,
+        IGroupReconcileGate groupReconcileGate,
+        IPeerIdentityKeyPinStore identityKeyPinStore,
+        IChannelLockService channelLockService)
     {
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _preKeyStore = preKeyStore ?? throw new ArgumentNullException(nameof(preKeyStore));
@@ -75,6 +85,10 @@ public sealed class HandshakeResponder : IHandshakeResponder
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
         _groupKeyDistributionService = groupKeyDistributionService ?? throw new ArgumentNullException(nameof(groupKeyDistributionService));
+        _groupStateSynchronizer = groupStateSynchronizer ?? throw new ArgumentNullException(nameof(groupStateSynchronizer));
+        _groupReconcileGate = groupReconcileGate ?? throw new ArgumentNullException(nameof(groupReconcileGate));
+        _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
+        _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
     }
 
     public async ValueTask<DomainResult> ReceiveInvitationAsync(
@@ -109,6 +123,19 @@ public sealed class HandshakeResponder : IHandshakeResponder
                         "Group co-member handshake identity key does not match pinned identity key."));
                 }
 
+                var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+                    envelope.RecipientIdentityId,
+                    envelope.SenderIdentityId,
+                    envelope.SenderIdentityKey,
+                    _timeProvider.UtcNow,
+                    ct).ConfigureAwait(false);
+                if (pinOutcome == IdentityPinOutcome.KeyMismatch)
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "IDENTITY_KEY_MISMATCH",
+                        "Group co-member handshake identity key does not match pinned identity key."));
+                }
+
                 return await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: true, ct).ConfigureAwait(false);
             }
 
@@ -130,7 +157,27 @@ public sealed class HandshakeResponder : IHandshakeResponder
             return DomainResult.Success();
         }
 
-        // Active contact (Tofu or Verified) -> derive session
+        // Non-quarantined contact (Active / PendingOutbound) -> verify pinned contact key before any OPK consumption.
+        if (contact!.PrimaryPublicKey != null && !envelope.SenderIdentityKey.Equals(contact.PrimaryPublicKey))
+        {
+            return DomainResult.Failure(new DomainError(
+                "IDENTITY_KEY_MISMATCH",
+                "Handshake sender identity key does not match the pinned contact identity key."));
+        }
+
+        var activePinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+            envelope.RecipientIdentityId,
+            envelope.SenderIdentityId,
+            envelope.SenderIdentityKey,
+            _timeProvider.UtcNow,
+            ct).ConfigureAwait(false);
+        if (activePinOutcome == IdentityPinOutcome.KeyMismatch)
+        {
+            return DomainResult.Failure(new DomainError(
+                "IDENTITY_KEY_MISMATCH",
+                "Contact handshake identity key does not match pinned identity key."));
+        }
+
         return await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: false, ct);
     }
 
@@ -139,15 +186,71 @@ public sealed class HandshakeResponder : IHandshakeResponder
         if (envelope.GroupChannelId.HasValue && envelope.GroupChannelId.Value.IsValid)
         {
             var group = await _channelRepo.GetGroupByIdAsync(envelope.GroupChannelId.Value, ct).ConfigureAwait(false);
-            return group != null &&
-                group.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId) &&
-                group.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId);
+            if (group != null &&
+                group.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId))
+            {
+                if (group.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId))
+                {
+                    return true;
+                }
+
+                if (group.PendingMembers.Any(m => m.Id == envelope.SenderIdentityId))
+                {
+                    var reconcileResult = await _groupReconcileGate.ExecuteCoalescedAsync(
+                        group.Id,
+                        envelope.RecipientIdentityId,
+                        token => _groupStateSynchronizer.ReconcileFromRelayAsync(group.Id, envelope.RecipientIdentityId, token),
+                        ct).ConfigureAwait(false);
+                    if (reconcileResult.IsSuccess)
+                    {
+                        var refreshed = await _channelRepo.GetGroupByIdAsync(group.Id, ct).ConfigureAwait(false);
+                        if (refreshed != null &&
+                            refreshed.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId) &&
+                            refreshed.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
         }
 
         var groups = await _channelRepo.GetAllGroupsForOwnerAsync(envelope.RecipientIdentityId, ct).ConfigureAwait(false);
-        return groups.Any(g =>
+        if (groups.Any(g =>
             g.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId) &&
-            g.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId));
+            g.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId)))
+        {
+            return true;
+        }
+
+        var pendingCandidates = groups
+            .Where(g =>
+                g.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId) &&
+                g.PendingMembers.Any(m => m.Id == envelope.SenderIdentityId))
+            .ToArray();
+
+        foreach (var candidate in pendingCandidates)
+        {
+            var reconcileResult = await _groupReconcileGate.ExecuteCoalescedAsync(
+                candidate.Id,
+                envelope.RecipientIdentityId,
+                token => _groupStateSynchronizer.ReconcileFromRelayAsync(candidate.Id, envelope.RecipientIdentityId, token),
+                ct).ConfigureAwait(false);
+            if (reconcileResult.IsSuccess)
+            {
+                var refreshed = await _channelRepo.GetGroupByIdAsync(candidate.Id, ct).ConfigureAwait(false);
+                if (refreshed != null &&
+                    refreshed.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId) &&
+                    refreshed.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     public async ValueTask<DomainResult> CompletePendingHandshakeAsync(
@@ -273,163 +376,204 @@ public sealed class HandshakeResponder : IHandshakeResponder
         // channel here does not reintroduce the ingress fabrication removed by SIM-008.
         // RelayEndpoint provenance comes from the node's own trusted drain target, never
         // from a peer-supplied field.
+        // The effective endpoint is the trusted drain provenance when present; the canonical
+        // fallback only applies to isolated unit tests constructing envelopes directly. Both
+        // sides of a real exchange always resolve concrete endpoints, so channel ids,
+        // pairwise locks, and session keys stay consistent per relay.
+        var effectiveRelayEndpoint = envelope.RelayEndpoint ?? RelayEndpointFallback.Canonical;
         var channelId = envelope.GroupChannelId.HasValue && envelope.GroupChannelId.Value.IsValid
             ? envelope.GroupChannelId.Value
-            : envelope.RelayEndpoint != null
-                ? ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope.RelayEndpoint)
-                : ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId);
+            : ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, effectiveRelayEndpoint);
 
-        if (!isGroupCoMemberOnly && !envelope.GroupChannelId.HasValue && envelope.RelayEndpoint != null)
+        byte[]? decryptedToDispatch = null;
+        var pairwiseLockId = ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, effectiveRelayEndpoint);
+        using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
-            var channel = await _channelRepo.GetDirectByIdAsync(channelId, ct);
-            var isNew = channel == null;
-            if (isNew)
+            if (envelope.EncryptedPayload.Length > 0)
             {
-                var channelResult = DirectChannel.Create(
-                    channelId,
-                    envelope.RecipientIdentityId,
-                    envelope.SenderIdentityId,
-                    _timeProvider,
-                    DirectChannelStatus.Active,
-                    envelope.RelayEndpoint);
-                if (!channelResult.IsSuccess)
+                var stepResult = session.StepReceivingChain(_cryptoEngine, 0);
+                if (!stepResult.IsSuccess)
                 {
-                    return DomainResult.Failure(channelResult.Error!);
+                    return DomainResult.Failure(stepResult.Error!);
                 }
 
-                channel = channelResult.Value!;
-            }
-            else if (channel!.Status != DirectChannelStatus.Active)
-            {
-                var activateResult = channel.Activate(_timeProvider, envelope.RelayEndpoint);
-                if (!activateResult.IsSuccess)
-                {
-                    return DomainResult.Failure(activateResult.Error!);
-                }
-            }
-
-            if (isNew || channel.Status == DirectChannelStatus.Active)
-            {
-                await _channelRepo.SaveDirectAsync(channel, ct);
-
+                var (counter, messageKey) = stepResult.Value;
                 try
                 {
-                    foreach (var domainEvt in channel.DomainEvents)
-                    {
-                        var appEvt = domainEvt.ToApplicationEvent();
-                        if (appEvt != null)
-                        {
-                            await _eventPublisher.PublishAsync(appEvt, ct);
-                        }
-                    }
+                    using var expanded = messageKey.Expand(counter);
+                    decryptedToDispatch = _cryptoEngine.DecryptAesGcm(
+                        expanded.CipherKey,
+                        expanded.Nonce,
+                        envelope.EncryptedPayload.Span,
+                        HandshakeInitiator.BuildAssociatedData(envelope.SenderIdentityKey, receiverIdentityPub, storedPqKey.PublicKey));
+                }
+                catch (Exception ex)
+                {
+                    messageKey.Dispose();
+                    return DomainResult.Failure(new DomainError("HANDSHAKE_DECRYPT_FAILED", ex.Message));
                 }
                 finally
                 {
-                    channel.ClearDomainEvents();
+                    messageKey.Dispose();
+                }
+            }
+
+            await _sessionRepo.SaveSessionAsync(session, effectiveRelayEndpoint, ct).ConfigureAwait(false);
+            await _deviceRegistrationStore.UpsertIdentityKeyAsync(envelope.SenderIdentityId, envelope.SenderIdentityKey, ct).ConfigureAwait(false);
+        }
+
+        // Channel/contact activation runs only after X3DH/PQXDH succeeded, the session is
+        // committed, and any piggybacked AEAD ciphertext authenticated — an envelope with a
+        // valid X3DH header but corrupted initial ciphertext must not activate either one.
+        if (!isGroupCoMemberOnly && !envelope.GroupChannelId.HasValue)
+        {
+            if (envelope.RelayEndpoint != null)
+            {
+                var channel = await _channelRepo.GetDirectByIdAsync(channelId, ct);
+                var isNew = channel == null;
+                if (isNew)
+                {
+                    var channelResult = DirectChannel.Create(
+                        channelId,
+                        envelope.RecipientIdentityId,
+                        envelope.SenderIdentityId,
+                        _timeProvider,
+                        DirectChannelStatus.Active,
+                        envelope.RelayEndpoint);
+                    if (!channelResult.IsSuccess)
+                    {
+                        return DomainResult.Failure(channelResult.Error!);
+                    }
+
+                    channel = channelResult.Value!;
+                }
+                else if (channel!.Status != DirectChannelStatus.Active)
+                {
+                    var activateResult = channel.Activate(_timeProvider, envelope.RelayEndpoint);
+                    if (!activateResult.IsSuccess)
+                    {
+                        return DomainResult.Failure(activateResult.Error!);
+                    }
+                }
+
+                if (isNew || channel.Status == DirectChannelStatus.Active)
+                {
+                    await _channelRepo.SaveDirectAsync(channel, ct);
+
+                    try
+                    {
+                        foreach (var domainEvt in channel.DomainEvents)
+                        {
+                            var appEvt = domainEvt.ToApplicationEvent();
+                            if (appEvt != null)
+                            {
+                                await _eventPublisher.PublishAsync(appEvt, ct);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        channel.ClearDomainEvents();
+                    }
+                }
+            }
+
+            // X3DH/PQXDH authentication of the peer's PreKey handshake proves mutual
+            // participation (Signal PreKeySignalMessage parity): promote the outbound
+            // contact even without relay provenance or a piggybacked payload.
+            var contact = await _contactRepo.GetByPeerIdAsync(envelope.RecipientIdentityId, envelope.SenderIdentityId, ct).ConfigureAwait(false);
+            if (contact is { State: ContactState.PendingOutbound })
+            {
+                var markResult = contact.MarkOutboundAccepted(_timeProvider);
+                if (markResult.IsSuccess)
+                {
+                    await _contactRepo.SaveAsync(contact, ct).ConfigureAwait(false);
+
+                    try
+                    {
+                        foreach (var domainEvt in contact.DomainEvents)
+                        {
+                            var appEvt = domainEvt.ToApplicationEvent();
+                            if (appEvt != null)
+                            {
+                                await _eventPublisher.PublishAsync(appEvt, ct).ConfigureAwait(false);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        contact.ClearDomainEvents();
+                    }
                 }
             }
         }
 
-        if (envelope.EncryptedPayload.Length > 0)
+        if (decryptedToDispatch is { Length: > 0 })
         {
-            var stepResult = session.StepReceivingChain(_cryptoEngine, 0);
-            if (!stepResult.IsSuccess)
-            {
-                return DomainResult.Failure(stepResult.Error!);
-            }
-
-            var (counter, messageKey) = stepResult.Value;
-            byte[] decrypted;
+            byte[] unpadded;
             try
             {
-                using var expanded = messageKey.Expand(counter);
-                decrypted = _cryptoEngine.DecryptAesGcm(
-                    expanded.CipherKey,
-                    expanded.Nonce,
-                    envelope.EncryptedPayload.Span,
-                    HandshakeInitiator.BuildAssociatedData(envelope.SenderIdentityKey, receiverIdentityPub, storedPqKey.PublicKey));
+                unpadded = PayloadPadding.RemovePadding(decryptedToDispatch).ToArray();
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                messageKey.Dispose();
-                return DomainResult.Failure(new DomainError("HANDSHAKE_DECRYPT_FAILED", ex.Message));
+                unpadded = (byte[])decryptedToDispatch.Clone();
+            }
+
+            try
+            {
+                if (unpadded.Length > 0)
+                {
+                    var appId = new AppId(unpadded[0]);
+                    var appPayload = unpadded.AsMemory(1);
+                    var appContext = new InboundPayloadContext(
+                        channelId,
+                        envelope.RecipientIdentityId,
+                        envelope.SenderIdentityId,
+                        envelope.SenderDeviceId,
+                        appId,
+                        appPayload,
+                        envelope.ReceivedAtUtc);
+
+                    IAppIngressFilter? appFilter = _appRouter.ResolveFilter(appId);
+                    if (appFilter != null)
+                    {
+                        var decision = await appFilter.EvaluateAsync(appContext, ct).ConfigureAwait(false);
+                        if (decision == IngressDecision.DiscardSilently)
+                        {
+                            return DomainResult.Success();
+                        }
+                    }
+
+                    if (appId == AppId.SystemControl)
+                    {
+                        var distResult = await _groupKeyDistributionService.ProcessInboundDistributionAsync(appContext, ct).ConfigureAwait(false);
+                        if (distResult.IsFailure)
+                        {
+                            return distResult;
+                        }
+                    }
+                    else
+                    {
+                        var handlerResult = _appRouter.Resolve(appId);
+                        if (handlerResult.IsSuccess)
+                        {
+                            var handleResult = await handlerResult.Value!.HandleInboundAsync(appContext, ct);
+                            if (handleResult.IsFailure)
+                            {
+                                return handleResult;
+                            }
+                        }
+                    }
+                }
             }
             finally
             {
-                messageKey.Dispose();
-            }
-
-            if (decrypted.Length > 0)
-            {
-                byte[] unpadded;
-                try
-                {
-                    unpadded = PayloadPadding.RemovePadding(decrypted).ToArray();
-                }
-                catch (Exception)
-                {
-                    unpadded = (byte[])decrypted.Clone();
-                }
-
-                try
-                {
-                    if (unpadded.Length > 0)
-                    {
-                        var appId = new AppId(unpadded[0]);
-                        var appPayload = unpadded.AsMemory(1);
-                        var appContext = new InboundPayloadContext(
-                            channelId,
-                            envelope.RecipientIdentityId,
-                            envelope.SenderIdentityId,
-                            envelope.SenderDeviceId,
-                            appId,
-                            appPayload,
-                            envelope.ReceivedAtUtc);
-
-                        IAppIngressFilter? appFilter = _appRouter.ResolveFilter(appId);
-                        if (appFilter != null)
-                        {
-                            var decision = await appFilter.EvaluateAsync(appContext, ct).ConfigureAwait(false);
-                            if (decision == IngressDecision.DiscardSilently)
-                            {
-                                await _sessionRepo.SaveSessionAsync(session, ct);
-                                await _deviceRegistrationStore.UpsertIdentityKeyAsync(envelope.SenderIdentityId, envelope.SenderIdentityKey, ct).ConfigureAwait(false);
-                                return DomainResult.Success();
-                            }
-                        }
-
-                        if (appId == AppId.SystemControl)
-                        {
-                            var distResult = await _groupKeyDistributionService.ProcessInboundDistributionAsync(appContext, ct).ConfigureAwait(false);
-                            if (distResult.IsFailure)
-                            {
-                                return distResult;
-                            }
-                        }
-                        else
-                        {
-                            var handlerResult = _appRouter.Resolve(appId);
-                            if (handlerResult.IsSuccess)
-                            {
-                                var handleResult = await handlerResult.Value!.HandleInboundAsync(appContext, ct);
-                                if (handleResult.IsFailure)
-                                {
-                                    return handleResult;
-                                }
-                            }
-                        }
-                    }
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(decrypted);
-                    CryptographicOperations.ZeroMemory(unpadded);
-                }
+                CryptographicOperations.ZeroMemory(decryptedToDispatch);
+                CryptographicOperations.ZeroMemory(unpadded);
             }
         }
 
-        await _sessionRepo.SaveSessionAsync(session, ct);
-        await _deviceRegistrationStore.UpsertIdentityKeyAsync(envelope.SenderIdentityId, envelope.SenderIdentityKey, ct).ConfigureAwait(false);
         return DomainResult.Success();
     }
 }

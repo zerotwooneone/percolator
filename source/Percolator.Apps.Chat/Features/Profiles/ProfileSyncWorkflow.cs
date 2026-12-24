@@ -276,6 +276,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         PublicIdentityId ownerId,
         PublicIdentityId peerId,
         uint revision,
+        RelayEndpoint? relayEndpoint = null,
         CancellationToken ct = default)
     {
         var profileKey = await _identityKeyStore.GetProfileKeyAsync(ownerId, ct).ConfigureAwait(false);
@@ -285,7 +286,11 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
             return DomainResult.Failure(new DomainError("PROFILE_KEYS_MISSING", "Identity or profile key is missing for owner."));
         }
 
-        var directChannel = await _channelRepository.GetDirectByPeerAsync(ownerId, peerId, ct).ConfigureAwait(false);
+        var directChannel = relayEndpoint != null
+            ? await _channelRepository.GetDirectByIdAsync(
+                Percolator.Domain.Channels.ValueObjects.ChannelId.DeterministicForDirect(ownerId, peerId, relayEndpoint),
+                ct).ConfigureAwait(false)
+            : await _channelRepository.GetDirectByPeerAsync(ownerId, peerId, ct).ConfigureAwait(false);
         if (directChannel == null)
         {
             return DomainResult.Failure(new DomainError("DIRECT_CHANNEL_NOT_FOUND", "No direct channel exists for peer."));
@@ -314,7 +319,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
             directChannel.Id,
             ownerId,
             peerId,
-            default(DeviceId),
+            _localDeviceContext.LocalDeviceId,
             profileKey,
             blindedLocator,
             revision,
@@ -346,7 +351,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
                 continue;
             }
 
-            var sendRes = await ShareProfileWithPeerAsync(ownerId, contact.RemotePeerId, revision, ct).ConfigureAwait(false);
+            var sendRes = await ShareProfileWithPeerAsync(ownerId, contact.RemotePeerId, revision, ct: ct).ConfigureAwait(false);
             if (sendRes.IsSuccess)
             {
                 sentCount++;

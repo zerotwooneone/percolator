@@ -75,6 +75,10 @@ public sealed class AppHostPipelineTests
             _channelRepo,
             _timeProvider);
 
+        var pinStore = new InMemoryPeerIdentityKeyPinStore();
+        _groupStateSynchronizer = new FakeGroupStateSynchronizer();
+        var reconcileGate = new Percolator.Application.Groups.GroupReconcileGate(_timeProvider);
+
         _groupKeyDistributionService = new GroupKeyDistributionService(
             _groupCipher,
             new InMemorySenderKeyDistributionRepository(),
@@ -89,7 +93,8 @@ public sealed class AppHostPipelineTests
             deviceRegStore,
             _cryptoEngine,
             new FakeRelayAnonymousPreKeyClient(),
-            endorsementCoordinator);
+            endorsementCoordinator,
+            pinStore);
 
         _handshakeResponder = new HandshakeResponder(
             _identityKeyStore,
@@ -106,9 +111,12 @@ public sealed class AppHostPipelineTests
             _channelRepo,
             new FakeLocalDeviceContext(DeviceId.Primary),
             deviceRegStore,
-            _groupKeyDistributionService);
+            _groupKeyDistributionService,
+            _groupStateSynchronizer,
+            reconcileGate,
+            pinStore,
+            _channelLockService);
 
-        _groupStateSynchronizer = new FakeGroupStateSynchronizer();
         _pipeline = new InboundIngressPipeline(
             _filterService,
             _sessionRepo,
@@ -131,7 +139,8 @@ public sealed class AppHostPipelineTests
             deviceRegStore,
             endorsementCoordinator,
             _groupStateSynchronizer,
-            new Percolator.Application.Groups.GroupReconcileGate(_timeProvider),
+            reconcileGate,
+            pinStore,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<InboundIngressPipeline>.Instance);
 
         _aliceId = PublicIdentityId.New();
@@ -208,7 +217,7 @@ public sealed class AppHostPipelineTests
     {
         // Arrange
         var (_, bobSession) = CreateSessionPair();
-        await _sessionRepo.SaveSessionAsync(bobSession);
+        await _sessionRepo.SaveSessionAsync(bobSession, RelayEndpointFallback.Canonical);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
         var chatHandler = new FakeAppPayloadHandler(AppId.Chat);
@@ -234,7 +243,7 @@ public sealed class AppHostPipelineTests
     {
         // Arrange
         var (_, bobSession) = CreateSessionPair();
-        await _sessionRepo.SaveSessionAsync(bobSession);
+        await _sessionRepo.SaveSessionAsync(bobSession, RelayEndpointFallback.Canonical);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
         byte[] appContent = "Unregistered App Payload"u8.ToArray();
@@ -281,7 +290,7 @@ public sealed class AppHostPipelineTests
         _filterService.BlockIdentity(_aliceId);
 
         var (_, bobSession) = CreateSessionPair();
-        await _sessionRepo.SaveSessionAsync(bobSession);
+        await _sessionRepo.SaveSessionAsync(bobSession, RelayEndpointFallback.Canonical);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
         var envelope = CreateDirectEnvelope(aliceSessionForSending, AppId.Chat, "Blocked"u8.ToArray());
@@ -299,7 +308,7 @@ public sealed class AppHostPipelineTests
     {
         // Arrange
         var (_, bobSession) = CreateSessionPair();
-        await _sessionRepo.SaveSessionAsync(bobSession);
+        await _sessionRepo.SaveSessionAsync(bobSession, RelayEndpointFallback.Canonical);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
         var validEnvelope = CreateDirectEnvelope(aliceSessionForSending, AppId.Chat, "Tampered"u8.ToArray());
@@ -430,9 +439,13 @@ public sealed class AppHostPipelineTests
     [Test]
     public async Task ProcessInboundAsync_SystemControlSenderKeyDistribution_ProcessesNativeDistributionMessage()
     {
-        // Arrange: Alice and Bob have an established pairwise direct session
+        // Arrange: Alice and Bob have an established pairwise direct session. The direct
+        // envelope carries this group's channel id and no provenance, so ingress resolves
+        // the relay endpoint from the persisted group channel metadata below — the session
+        // must be seeded under that same endpoint.
+        var groupRelayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com");
         var (_, bobSession) = CreateSessionPair();
-        await _sessionRepo.SaveSessionAsync(bobSession);
+        await _sessionRepo.SaveSessionAsync(bobSession, groupRelayEndpoint);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
 
@@ -443,7 +456,7 @@ public sealed class AppHostPipelineTests
             _bobId,
             "Test Group",
             _timeProvider,
-            RelayEndpoint.Parse("percolator://relay.example.com"),
+            groupRelayEndpoint,
             initialInvitees: new[] { _aliceId });
         groupResult.IsSuccess.Should().BeTrue();
         var group = groupResult.Value!;

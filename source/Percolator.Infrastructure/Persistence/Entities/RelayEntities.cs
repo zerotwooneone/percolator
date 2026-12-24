@@ -5,6 +5,7 @@ using System;
 public sealed class PeerDeviceRegistrationEntity
 {
     public Guid PeerIdentityId { get; set; }
+    public string RelayEndpoint { get; set; } = string.Empty;
     public uint DeviceId { get; set; }
     public uint RegistrationId { get; set; }
 }

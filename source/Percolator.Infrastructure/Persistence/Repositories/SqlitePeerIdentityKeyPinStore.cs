@@ -15,6 +15,22 @@ public sealed class SqlitePeerIdentityKeyPinStore : IPeerIdentityKeyPinStore
         _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
+    public async Task<IdentityKey?> GetPinnedKeyAsync(
+        PublicIdentityId localOwnerId,
+        PublicIdentityId peerId,
+        CancellationToken ct = default)
+    {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var existing = await db.PeerIdentityKeyPins
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                p => p.OwnerIdentityId == localOwnerId.Value && p.PeerIdentityId == peerId.Value,
+                ct)
+            .ConfigureAwait(false);
+
+        return existing is null ? null : IdentityKey.FromSpan(existing.IdentityPublicKey);
+    }
+
     public async Task<IdentityPinOutcome> VerifyOrPinAsync(
         PublicIdentityId localOwnerId,
         PublicIdentityId peerId,

@@ -243,6 +243,14 @@ public class GroupRosterProfileSyncServiceTests
     {
         private readonly Dictionary<(PublicIdentityId Owner, PublicIdentityId Peer), IdentityKey> _pins = new();
 
+        public Task<IdentityKey?> GetPinnedKeyAsync(
+            PublicIdentityId localOwnerId,
+            PublicIdentityId peerId,
+            CancellationToken ct = default)
+        {
+            return Task.FromResult(_pins.TryGetValue((localOwnerId, peerId), out var existing) ? existing : null);
+        }
+
         public Task<Percolator.Application.Ports.IdentityPinOutcome> VerifyOrPinAsync(
             PublicIdentityId localOwnerId,
             PublicIdentityId peerId,

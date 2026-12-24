@@ -12,6 +12,11 @@ public enum IdentityPinOutcome
 
 public interface IPeerIdentityKeyPinStore
 {
+    Task<IdentityKey?> GetPinnedKeyAsync(
+        PublicIdentityId localOwnerId,
+        PublicIdentityId peerId,
+        CancellationToken ct = default);
+
     Task<IdentityPinOutcome> VerifyOrPinAsync(
         PublicIdentityId localOwnerId,
         PublicIdentityId peerId,

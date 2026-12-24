@@ -124,13 +124,14 @@ public sealed class MismatchedDeviceHealerTests
             crypto,
             new FakeLocalDeviceContext(DeviceId.Primary),
             time,
+            new InMemoryPeerIdentityKeyPinStore(),
             NullLogger<MismatchedDeviceHealer>.Instance);
 
         var mismatch = new MismatchedDeviceSet(targetId, new[] { new DeviceId(2) }, Array.Empty<DeviceId>(), Array.Empty<DeviceId>());
         await healer.HealAsync(ownerId, mismatch, endpoint, groupChannelId: groupId);
 
         preKeyClient.LastGroupSendToken.Should().NotBeNull();
-        var map = await deviceStore.GetDeviceMapAsync(targetId);
+        var map = await deviceStore.GetDeviceMapAsync(targetId, endpoint);
         map.Should().ContainKey(new DeviceId(2));
         map[new DeviceId(2)].Should().Be(new RegistrationId(555u));
     }

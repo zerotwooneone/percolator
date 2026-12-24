@@ -41,6 +41,7 @@ public sealed class MismatchedDeviceHealer
     private readonly ICryptoEngine _cryptoEngine;
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
     private readonly ILogger<MismatchedDeviceHealer> _logger;
 
     public MismatchedDeviceHealer(
@@ -54,6 +55,7 @@ public sealed class MismatchedDeviceHealer
         ICryptoEngine cryptoEngine,
         ILocalDeviceContext localDeviceContext,
         IDateTimeProvider timeProvider,
+        IPeerIdentityKeyPinStore identityKeyPinStore,
         ILogger<MismatchedDeviceHealer> logger)
     {
         _deviceStore = deviceStore ?? throw new ArgumentNullException(nameof(deviceStore));
@@ -66,6 +68,7 @@ public sealed class MismatchedDeviceHealer
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -86,8 +89,8 @@ public sealed class MismatchedDeviceHealer
         {
             await TryStepAsync($"extra-device removal for {targetId}:{device.Value}", async () =>
             {
-                await _deviceStore.RemoveAsync(targetId, device, ct).ConfigureAwait(false);
-                await _sessionRepo.DeleteSessionAsync(ownerId, senderDeviceId, targetId, device, ct).ConfigureAwait(false);
+                await _deviceStore.RemoveAsync(targetId, endpoint, device, ct).ConfigureAwait(false);
+                await _sessionRepo.DeleteSessionAsync(ownerId, senderDeviceId, targetId, device, endpoint, ct).ConfigureAwait(false);
             }).ConfigureAwait(false);
         }
 
@@ -95,11 +98,11 @@ public sealed class MismatchedDeviceHealer
         {
             await TryStepAsync($"stale-device session reset for {targetId}:{device.Value}", async () =>
             {
-                await _sessionRepo.DeleteSessionAsync(ownerId, senderDeviceId, targetId, device, ct).ConfigureAwait(false);
+                await _sessionRepo.DeleteSessionAsync(ownerId, senderDeviceId, targetId, device, endpoint, ct).ConfigureAwait(false);
                 var bundle = await FetchAndVerifyBundleAsync(ownerId, targetId, device, endpoint, groupChannelId, ct).ConfigureAwait(false);
                 if (bundle != null)
                 {
-                    await _deviceStore.UpsertAsync(targetId, device, bundle.RegistrationId, ct).ConfigureAwait(false);
+                    await _deviceStore.UpsertAsync(targetId, endpoint, device, bundle.RegistrationId, ct).ConfigureAwait(false);
                     healedBundles[device] = bundle;
                 }
             }).ConfigureAwait(false);
@@ -115,7 +118,7 @@ public sealed class MismatchedDeviceHealer
                     return;
                 }
 
-                await _deviceStore.UpsertAsync(targetId, device, bundle.RegistrationId, ct).ConfigureAwait(false);
+                await _deviceStore.UpsertAsync(targetId, endpoint, device, bundle.RegistrationId, ct).ConfigureAwait(false);
                 healedBundles[device] = bundle;
 
                 if (establishEmptySessionForMissing)
@@ -187,7 +190,9 @@ public sealed class MismatchedDeviceHealer
         }
 
         var contact = await _contactRepo.GetByPeerIdAsync(ownerId, targetId, ct).ConfigureAwait(false);
-        var pinnedKey = contact?.PrimaryPublicKey ?? await _deviceStore.GetIdentityKeyAsync(targetId, ct).ConfigureAwait(false);
+        var pinnedKey = contact?.PrimaryPublicKey
+            ?? await _identityKeyPinStore.GetPinnedKeyAsync(ownerId, targetId, ct).ConfigureAwait(false)
+            ?? await _deviceStore.GetIdentityKeyAsync(targetId, ct).ConfigureAwait(false);
         if (pinnedKey == null)
         {
             _logger.LogWarning(

@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package percolator.infrastructure;
+
+option csharp_namespace = "Percolator.Infrastructure.Protos";
+
+// Storage-only message — NOT a wire format; evolves independently (see INT-REF-04).
+// Recipient/sender identity ids are entity key columns on VaultPendingHandshakeEntity
+// and are therefore deliberately absent from this blob.
+message PendingHandshakeEnvelopeProto {
+  uint32 sender_device_id = 1;
+  bytes sender_identity_key = 2;                 // 32-byte Ed25519 identity key
+  bytes sender_ephemeral_key = 3;                // 32-byte X25519 ephemeral public key
+  uint32 signed_pre_key_id = 4;
+  optional uint32 one_time_pre_key_id = 5;
+  uint32 pq_pre_key_id = 6;
+  bytes pq_kem_ciphertext = 7;                   // 1569-byte ML-KEM-1024 ciphertext
+  bytes encrypted_payload = 8;
+  int64 received_at_unix_ms = 9;
+  // --- provenance + sealed-sender fields the legacy BinaryWriter blob dropped ---
+  optional string relay_endpoint = 10;           // P2P provenance: trusted drain-target endpoint
+  optional bytes group_channel_id = 11;          // P2P artifact: 16-byte group channel UUID
+  optional uint32 recipient_device_id = 12;      // P2P provenance: device-bound mailbox stream
+  optional bytes sender_certificate_identity_key = 13; // Signal USMC: certificate identity key
+  uint32 content_hint = 14;                      // Signal USMC content hint (byte value)
+  uint32 message_type = 15;                      // Signal USMC ciphertext type (byte value)
+}

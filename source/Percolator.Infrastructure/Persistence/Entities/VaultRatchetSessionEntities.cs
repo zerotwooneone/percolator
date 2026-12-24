@@ -9,6 +9,7 @@ public sealed class VaultRatchetSessionEntity
     public uint OwnerDeviceId { get; set; }
     public Guid RemotePeerId { get; set; }
     public uint RemoteDeviceId { get; set; }
+    public string RelayEndpoint { get; set; } = string.Empty;
     public byte[] RootKey { get; set; } = Array.Empty<byte>();
     public byte[]? SendChainKey { get; set; }
     public byte[]? RecvChainKey { get; set; }

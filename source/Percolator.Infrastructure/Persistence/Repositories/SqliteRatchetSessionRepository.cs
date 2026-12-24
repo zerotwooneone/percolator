@@ -11,6 +11,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Model;
 using Percolator.Domain.Security.ValueObjects;
@@ -30,8 +31,11 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
         DeviceId ownerDeviceId,
         Domain.Identities.PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
+        RelayEndpoint relayEndpoint,
         CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(relayEndpoint);
+        var endpointValue = relayEndpoint.Value;
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
         var remoteGuid = remotePeerId.Value;
@@ -42,7 +46,8 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
                 s => s.OwnerIdentityId == ownerGuid &&
                      s.OwnerDeviceId == ownerDeviceId.Value &&
                      s.RemotePeerId == remoteGuid &&
-                     s.RemoteDeviceId == remoteDeviceId.Value,
+                     s.RemoteDeviceId == remoteDeviceId.Value &&
+                     s.RelayEndpoint == endpointValue,
                 ct);
 
         if (entity == null)
@@ -78,9 +83,11 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
             skippedKeys);
     }
 
-    public async Task SaveSessionAsync(DirectRatchetSession session, CancellationToken ct = default)
+    public async Task SaveSessionAsync(DirectRatchetSession session, RelayEndpoint relayEndpoint, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(relayEndpoint);
+        var endpointValue = relayEndpoint.Value;
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var ownerGuid = session.OwnerIdentityId.Value;
@@ -103,12 +110,14 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
         var existing = await db.VaultRatchetSessions
             .FirstOrDefaultAsync(s => s.SessionId == sessionIdStr, ct);
 
-        // Evict any superseded session on this route
+        // Evict any superseded session on this route (same relay only — sessions on
+        // other relays are independent and must not be evicted)
         var superseded = await db.VaultRatchetSessions
             .Where(s => s.OwnerIdentityId == ownerGuid &&
                         s.OwnerDeviceId == ownerDevVal &&
                         s.RemotePeerId == remoteGuid &&
                         s.RemoteDeviceId == remoteDevVal &&
+                        s.RelayEndpoint == endpointValue &&
                         s.SessionId != sessionIdStr)
             .ToListAsync(ct);
 
@@ -126,6 +135,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
                 OwnerDeviceId = ownerDevVal,
                 RemotePeerId = remoteGuid,
                 RemoteDeviceId = remoteDevVal,
+                RelayEndpoint = endpointValue,
                 RootKey = rootBytes,
                 SendChainKey = sendBytes,
                 RecvChainKey = recvBytes,
@@ -146,6 +156,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
             existing.OwnerDeviceId = ownerDevVal;
             existing.RemotePeerId = remoteGuid;
             existing.RemoteDeviceId = remoteDevVal;
+            existing.RelayEndpoint = endpointValue;
             existing.RootKey = rootBytes;
             existing.SendChainKey = sendBytes;
             existing.RecvChainKey = recvBytes;
@@ -168,8 +179,11 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
         DeviceId ownerDeviceId,
         Domain.Identities.PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
+        RelayEndpoint relayEndpoint,
         CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(relayEndpoint);
+        var endpointValue = relayEndpoint.Value;
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
         var remoteGuid = remotePeerId.Value;
@@ -178,7 +192,8 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
             .Where(s => s.OwnerIdentityId == ownerGuid &&
                         s.OwnerDeviceId == ownerDeviceId.Value &&
                         s.RemotePeerId == remoteGuid &&
-                        s.RemoteDeviceId == remoteDeviceId.Value)
+                        s.RemoteDeviceId == remoteDeviceId.Value &&
+                        s.RelayEndpoint == endpointValue)
             .ToListAsync(ct);
 
         if (matches.Count > 0)

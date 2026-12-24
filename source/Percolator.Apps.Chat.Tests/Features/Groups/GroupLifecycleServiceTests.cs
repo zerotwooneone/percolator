@@ -93,6 +93,7 @@ public sealed class GroupLifecycleServiceTests
             _eventPublisher,
             new NoOpChannelLockService(),
             persistenceUnit,
+            new NoOpPeerIdentityKeyPinStore(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Application.Groups.GroupStateSynchronizer>.Instance);
 
         _sut = new GroupLifecycleService(
@@ -1075,5 +1076,20 @@ public sealed class GroupLifecycleServiceTests
         result.IsSuccess.Should().BeTrue(result.Error.Description);
         _relayClient.CommittedChanges.Should().BeEmpty();
         _payloadSender.SentPayloads.Should().BeEmpty();
+    }
+
+    private sealed class NoOpPeerIdentityKeyPinStore : Percolator.Application.Ports.IPeerIdentityKeyPinStore
+    {
+        public Task<Percolator.Domain.Identities.ValueObjects.IdentityKey?> GetPinnedKeyAsync(
+            PublicIdentityId localOwnerId,
+            PublicIdentityId peerId,
+            CancellationToken ct = default) => Task.FromResult<Percolator.Domain.Identities.ValueObjects.IdentityKey?>(null);
+
+        public Task<Percolator.Application.Ports.IdentityPinOutcome> VerifyOrPinAsync(
+            PublicIdentityId localOwnerId,
+            PublicIdentityId peerId,
+            Percolator.Domain.Identities.ValueObjects.IdentityKey observedKey,
+            DateTimeOffset observedAtUtc,
+            CancellationToken ct = default) => Task.FromResult(Percolator.Application.Ports.IdentityPinOutcome.PinnedFirstUse);
     }
 }

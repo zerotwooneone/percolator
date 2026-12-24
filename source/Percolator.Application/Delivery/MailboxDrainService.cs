@@ -145,18 +145,15 @@ public sealed class MailboxDrainService
             return DomainResult.Success();
         }
 
-        var inbound = unwrap.Value;
-        if (inbound is InboundHandshakeEnvelope handshake)
+        // Thread relay provenance from the trusted local drain target onto EVERY unwrapped
+        // envelope so per-relay ratchet sessions, device registrations, and pairwise locks
+        // are scoped consistently. The endpoint is the node's own linked relay, not an
+        // untrusted peer-supplied field.
+        var inbound = unwrap.Value with
         {
-            // Thread relay provenance from the trusted local drain target so handshake
-            // processing can derive the per-exchange responder channel. The endpoint is
-            // the node's own linked relay, not an untrusted peer-supplied field.
-            inbound = handshake with { RelayEndpoint = target.Endpoint, RecipientDeviceId = recipientDeviceId };
-        }
-        else if (inbound.RecipientDeviceId is null)
-        {
-            inbound = inbound with { RecipientDeviceId = recipientDeviceId };
-        }
+            RelayEndpoint = target.Endpoint,
+            RecipientDeviceId = unwrap.Value.RecipientDeviceId ?? recipientDeviceId
+        };
 
         if (inbound.SenderIdentityId == ownerId)
         {

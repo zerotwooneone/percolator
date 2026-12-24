@@ -32,6 +32,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
     private readonly IEventPublisher _eventPublisher;
     private readonly IChannelLockService _channelLockService;
     private readonly IGroupStatePersistenceUnit _persistenceUnit;
+    private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
     private readonly ILogger<GroupStateSynchronizer> _logger;
 
     public GroupStateSynchronizer(
@@ -50,6 +51,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         IEventPublisher eventPublisher,
         IChannelLockService channelLockService,
         IGroupStatePersistenceUnit persistenceUnit,
+        IPeerIdentityKeyPinStore identityKeyPinStore,
         ILogger<GroupStateSynchronizer> logger)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
@@ -67,6 +69,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
         _persistenceUnit = persistenceUnit ?? throw new ArgumentNullException(nameof(persistenceUnit));
+        _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -166,6 +169,24 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
 
             var postRebaseActiveMemberIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
             var removedMemberIds = preRebaseActiveMemberIds.Where(id => !postRebaseActiveMemberIds.Contains(id)).ToArray();
+
+            foreach (var member in group.ActiveMembers)
+            {
+                if (member.Id == localOwnerId || member.ProfileCredential is not { } cred)
+                {
+                    continue;
+                }
+
+                if (cred.VerifySignature(channelId, member.Id, _cryptoEngine))
+                {
+                    await _identityKeyPinStore.VerifyOrPinAsync(
+                        localOwnerId,
+                        member.Id,
+                        cred.IdentityPublicKey,
+                        _timeProvider.UtcNow,
+                        ct).ConfigureAwait(false);
+                }
+            }
 
             credentials.UpdateEpoch(snapshot.Revision);
             await _persistenceUnit.SaveGroupAndCredentialsAsync(group, credentials, ct).ConfigureAwait(false);

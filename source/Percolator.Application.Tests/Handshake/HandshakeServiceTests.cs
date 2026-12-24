@@ -84,7 +84,8 @@ public sealed class HandshakeServiceTests
             _wirePacker,
             _routingCoordinator,
             _deviceRegistrationStore,
-            _contactRepo);
+            _contactRepo,
+            new Percolator.Application.Services.KeyedSemaphoreLockService());
 
         var gkd = new GroupKeyDistributionService(
             new FakeSignalGroupCipher(),
@@ -100,7 +101,8 @@ public sealed class HandshakeServiceTests
             _deviceRegistrationStore,
             _cryptoEngine,
             new FakeRelayAnonymousPreKeyClient(),
-            new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), _channelRepo, _timeProvider));
+            new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), _channelRepo, _timeProvider),
+            new InMemoryPeerIdentityKeyPinStore());
 
         _handshakeResponder = new HandshakeResponder(
             _identityKeyStore,
@@ -117,7 +119,11 @@ public sealed class HandshakeServiceTests
             _channelRepo,
             _localDeviceContext,
             _deviceRegistrationStore,
-            gkd);
+            gkd,
+            new NoOpGroupStateSynchronizer(),
+            new Percolator.Application.Groups.GroupReconcileGate(_timeProvider),
+            new InMemoryPeerIdentityKeyPinStore(),
+            new Percolator.Application.Services.KeyedSemaphoreLockService());
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;
@@ -217,7 +223,7 @@ public sealed class HandshakeServiceTests
         session.OwnerIdentityId.Should().Be(_aliceId);
         session.RemotePeerId.Should().Be(_bobId);
 
-        var savedSession = await _sessionRepo.GetSessionAsync(_aliceId, _aliceDeviceId, _bobId, _bobDeviceId);
+        var savedSession = await _sessionRepo.GetSessionAsync(_aliceId, _aliceDeviceId, _bobId, _bobDeviceId, relayEndpoint);
         savedSession.Should().NotBeNull();
 
         _outboxRepo.AllJobs.Should().HaveCount(1);
@@ -225,7 +231,7 @@ public sealed class HandshakeServiceTests
         job.OwnerIdentityId.Should().Be(_aliceId);
         job.RecipientIdentityId.Should().Be(_bobId);
 
-        var registrations = await _deviceRegistrationStore.GetDeviceMapAsync(_bobId);
+        var registrations = await _deviceRegistrationStore.GetDeviceMapAsync(_bobId, relayEndpoint);
         registrations.Should().ContainKey(_bobDeviceId);
         registrations[_bobDeviceId].Should().Be(bobBundle.RegistrationId);
     }
@@ -246,7 +252,7 @@ public sealed class HandshakeServiceTests
 
         result.IsFailure.Should().BeTrue();
         result.Error!.Code.Should().Be("INVALID_REMOTE_DEVICE_ID");
-        (await _deviceRegistrationStore.GetDeviceMapAsync(_bobId)).Should().BeEmpty();
+        (await _deviceRegistrationStore.GetDeviceMapAsync(_bobId, relayEndpoint)).Should().BeEmpty();
     }
 
     [Test]
@@ -341,7 +347,7 @@ public sealed class HandshakeServiceTests
         savedContact!.State.Should().Be(ContactState.PendingApproval);
 
         // Session should NOT be created yet
-        var session = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId);
+        var session = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical);
         session.Should().BeNull();
     }
 
@@ -409,7 +415,7 @@ public sealed class HandshakeServiceTests
         // Assert
         result.IsSuccess.Should().BeTrue();
 
-        var bobSession = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId);
+        var bobSession = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical);
         bobSession.Should().NotBeNull();
 
         chatHandler.HandledContexts.Should().HaveCount(1);
@@ -475,8 +481,8 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: bobBundle.PqPreKeyId,
             PqKemCiphertext: x3dhInitResult.PqKemCiphertext,
             EncryptedPayload: initialCiphertext,
-            ReceivedAtUtc: DateTimeOffset.UtcNow,
-            RelayEndpoint: relayEndpoint);
+            ReceivedAtUtc: DateTimeOffset.UtcNow)
+        { RelayEndpoint = relayEndpoint };
 
         // Act
         var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
@@ -556,7 +562,7 @@ public sealed class HandshakeServiceTests
         pendingEnvelope!.EncryptedPayload.ToArray().Should().BeEquivalentTo(initialCiphertext);
 
         // No session created yet, handler not invoked yet
-        var sessionBefore = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId);
+        var sessionBefore = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical);
         sessionBefore.Should().BeNull();
         chatHandler.HandledContexts.Should().BeEmpty();
 
@@ -570,7 +576,7 @@ public sealed class HandshakeServiceTests
         completeResult.IsSuccess.Should().BeTrue();
 
         // Session is now created and saved
-        var sessionAfter = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId);
+        var sessionAfter = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical);
         sessionAfter.Should().NotBeNull();
 
         // App payload was decrypted and dispatched!
@@ -760,7 +766,93 @@ public sealed class HandshakeServiceTests
         // Assert: session established directly, no 1:1 contact-request quarantine, and Alice's IdentityKey persisted.
         result.IsSuccess.Should().BeTrue();
         (await _pendingHandshakeRepo.GetPendingHandshakeAsync(_bobId, _aliceId)).Should().BeNull();
-        (await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId)).Should().NotBeNull();
+        (await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical)).Should().NotBeNull();
         (await _deviceRegistrationStore.GetIdentityKeyAsync(_aliceId)).Should().Be(envelope.SenderIdentityKey);
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_PendingOutboundContact_MatchingKey_ActivatesChannelAndContact()
+    {
+        // Arrange: Bob previously sent Alice an outbound contact request, pinning her
+        // identity key (ContactState.PendingOutbound). Alice's 0-RTT PreKey reply arrives.
+        var contact = PeerContact.CreateOutboundRequest(_bobId, _aliceId, _aliceIdentityKey, _timeProvider).Value!;
+        await _contactRepo.SaveAsync(contact);
+
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+
+        var chatHandler = new FakeAppPayloadHandler(AppId.Chat);
+        _appRouter.RegisterHandler(chatHandler);
+
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value!;
+        var envelope = BuildAliceEnvelope(bobBundle, "mutual hello"u8.ToArray()) with { RelayEndpoint = relayEndpoint };
+
+        // Act
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        // Assert: both the per-exchange channel and the outbound contact are activated.
+        result.IsSuccess.Should().BeTrue();
+
+        var channelId = ChannelId.DeterministicForDirect(_bobId, _aliceId, relayEndpoint);
+        var channel = await _channelRepo.GetDirectByIdAsync(channelId);
+        channel.Should().NotBeNull();
+        channel!.Status.Should().Be(DirectChannelStatus.Active);
+
+        var updatedContact = await _contactRepo.GetByPeerIdAsync(_bobId, _aliceId);
+        updatedContact.Should().NotBeNull();
+        updatedContact!.State.Should().Be(ContactState.Active);
+
+        chatHandler.HandledContexts.Should().HaveCount(1);
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_PendingOutboundContact_MismatchedKey_FailsBeforeConsumingPreKeysOrActivating()
+    {
+        // Arrange: PendingOutbound contact pins Alice's genuine key, but the envelope
+        // claims a different sender identity key.
+        var contact = PeerContact.CreateOutboundRequest(_bobId, _aliceId, _aliceIdentityKey, _timeProvider).Value!;
+        await _contactRepo.SaveAsync(contact);
+
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+
+        byte[] evilPub = new byte[32];
+        evilPub[0] = 0xEE;
+        var evilKey = IdentityKey.FromSpan(evilPub);
+        var (_, ephPub) = _cryptoEngine.GenerateEphemeralKeyPair();
+        var envelope = new InboundHandshakeEnvelope(
+            RecipientIdentityId: _bobId,
+            SenderIdentityId: _aliceId,
+            SenderDeviceId: _aliceDeviceId,
+            SenderIdentityKey: evilKey,
+            SenderEphemeralKey: ephPub,
+            SignedPreKeyId: 1,
+            OneTimePreKeyId: 42,
+            PqPreKeyId: bobBundle.PqPreKeyId,
+            PqKemCiphertext: PqTestKeys.DummyCiphertext(),
+            EncryptedPayload: ReadOnlyMemory<byte>.Empty,
+            ReceivedAtUtc: DateTimeOffset.UtcNow);
+
+        // Act
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        // Assert: fail-closed before consuming any OPK/PQOPK, creating a session, or activating the contact.
+        result.IsSuccess.Should().BeFalse();
+        result.Error!.Code.Should().Be("IDENTITY_KEY_MISMATCH");
+
+        (await _preKeyStore.CountAvailablePqOneTimePreKeysAsync(_bobId, DeviceId.Primary))
+            .Should().Be(1, "the mismatch is rejected before any PQ pre-key is consumed");
+        (await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical)).Should().BeNull();
+
+        var updatedContact = await _contactRepo.GetByPeerIdAsync(_bobId, _aliceId);
+        updatedContact!.State.Should().Be(ContactState.PendingOutbound);
+    }
+
+    private sealed class NoOpGroupStateSynchronizer : Percolator.Application.Ports.IGroupStateSynchronizer
+    {
+        public ValueTask<Percolator.Domain.Common.DomainResult> ReconcileFromRelayAsync(
+            ChannelId channelId,
+            PublicIdentityId localOwnerId,
+            CancellationToken ct = default) => ValueTask.FromResult(Percolator.Domain.Common.DomainResult.Success());
     }
 }

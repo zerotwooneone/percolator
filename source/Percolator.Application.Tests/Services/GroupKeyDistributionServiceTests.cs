@@ -68,7 +68,8 @@ public sealed class GroupKeyDistributionServiceTests
             _deviceRegistrationStore,
             _cryptoEngine,
             new FakeRelayAnonymousPreKeyClient(),
-            new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), _channelRepo, _timeProvider));
+            new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), _channelRepo, _timeProvider),
+            new InMemoryPeerIdentityKeyPinStore());
 
         _channelId = ChannelId.New();
         _senderId = PublicIdentityId.New();
@@ -196,6 +197,7 @@ public sealed class GroupKeyDistributionServiceTests
         var secondaryDevice = new DeviceId(2);
         await _deviceRegistrationStore.UpsertAsync(
             _member1,
+            RelayEndpoint.Parse("percolator://relay.example.com"),
             secondaryDevice,
             RegistrationId.GenerateRandom());
 
@@ -229,6 +231,7 @@ public sealed class GroupKeyDistributionServiceTests
 
         await _deviceRegistrationStore.UpsertAsync(
             _member1,
+            RelayEndpoint.Parse("percolator://relay.example.com"),
             DeviceId.Primary,
             RegistrationId.GenerateRandom());
 
@@ -241,7 +244,7 @@ public sealed class GroupKeyDistributionServiceTests
             rootKey: chainKey,
             sendingChainKey: null,
             receivingChainKey: null);
-        await _ratchetSessionRepo.SaveSessionAsync(existingSession);
+        await _ratchetSessionRepo.SaveSessionAsync(existingSession, RelayEndpoint.Parse("percolator://relay.example.com"));
 
         var result = await _service.EnsureSenderKeyDistributedAsync(group, _senderId);
 

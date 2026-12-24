@@ -77,10 +77,10 @@ public sealed class OutboxDispatchHostTests
 
     private sealed class NoOpPeerDeviceRegistrationStore : Percolator.Application.Ports.IPeerDeviceRegistrationStore
     {
-        public Task UpsertAsync(PublicIdentityId peerId, Percolator.Domain.Identities.ValueObjects.DeviceId deviceId, Percolator.Domain.Identities.ValueObjects.RegistrationId registrationId, CancellationToken ct = default) => Task.CompletedTask;
-        public Task<IReadOnlyDictionary<Percolator.Domain.Identities.ValueObjects.DeviceId, Percolator.Domain.Identities.ValueObjects.RegistrationId>> GetDeviceMapAsync(PublicIdentityId peerId, CancellationToken ct = default)
+        public Task UpsertAsync(PublicIdentityId peerId, Percolator.Domain.Delivery.ValueObjects.RelayEndpoint relayEndpoint, Percolator.Domain.Identities.ValueObjects.DeviceId deviceId, Percolator.Domain.Identities.ValueObjects.RegistrationId registrationId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<IReadOnlyDictionary<Percolator.Domain.Identities.ValueObjects.DeviceId, Percolator.Domain.Identities.ValueObjects.RegistrationId>> GetDeviceMapAsync(PublicIdentityId peerId, Percolator.Domain.Delivery.ValueObjects.RelayEndpoint relayEndpoint, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyDictionary<Percolator.Domain.Identities.ValueObjects.DeviceId, Percolator.Domain.Identities.ValueObjects.RegistrationId>>(new Dictionary<Percolator.Domain.Identities.ValueObjects.DeviceId, Percolator.Domain.Identities.ValueObjects.RegistrationId>());
-        public Task RemoveAsync(PublicIdentityId peerId, Percolator.Domain.Identities.ValueObjects.DeviceId deviceId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task RemoveAsync(PublicIdentityId peerId, Percolator.Domain.Delivery.ValueObjects.RelayEndpoint relayEndpoint, Percolator.Domain.Identities.ValueObjects.DeviceId deviceId, CancellationToken ct = default) => Task.CompletedTask;
         public Task UpsertIdentityKeyAsync(PublicIdentityId peerId, Percolator.Domain.Identities.ValueObjects.IdentityKey identityKey, CancellationToken ct = default) => Task.CompletedTask;
         public Task<Percolator.Domain.Identities.ValueObjects.IdentityKey?> GetIdentityKeyAsync(PublicIdentityId peerId, CancellationToken ct = default) => Task.FromResult<Percolator.Domain.Identities.ValueObjects.IdentityKey?>(null);
     }
@@ -125,6 +125,7 @@ public sealed class OutboxDispatchHostTests
             NoOpInterfaceProxy.Create<Percolator.Domain.Security.Ports.ICryptoEngine>(),
             NoOpInterfaceProxy.Create<Percolator.Application.Ports.ILocalDeviceContext>(),
             timeProvider,
+            NoOpInterfaceProxy.Create<Percolator.Application.Ports.IPeerIdentityKeyPinStore>(),
             NullLogger<MismatchedDeviceHealer>.Instance);
         services.AddScoped(sp => new OutboxWorker(
             repo,

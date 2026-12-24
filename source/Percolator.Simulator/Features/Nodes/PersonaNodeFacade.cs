@@ -322,7 +322,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         try
         {
             var profileSync = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
-            var shareRes = await profileSync.ShareProfileWithPeerAsync(PublicIdentityId, requesterId, _personaHost.ProfileRevision, ct).ConfigureAwait(false);
+            var shareRes = await profileSync.ShareProfileWithPeerAsync(PublicIdentityId, requesterId, _personaHost.ProfileRevision, ct: ct).ConfigureAwait(false);
             if (!shareRes.IsSuccess)
             {
                 var logger = scope.ServiceProvider.GetService<ILogger<PersonaNodeFacade>>();

@@ -7,13 +7,15 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Percolator.Application.Ports;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Persistence.Entities;
 
 /// <summary>
-/// SQLite-backed peer device registration store keyed by (peer ACI, device id) → relay RegistrationId.
+/// SQLite-backed peer device registration store keyed by (peer ACI, relay endpoint, device id) → relay RegistrationId.
+/// Registration ids are per-relay, so every device-map operation is scoped by the normalized relay endpoint value.
 /// </summary>
 public sealed class SqlitePeerDeviceRegistrationStore : IPeerDeviceRegistrationStore
 {
@@ -26,13 +28,16 @@ public sealed class SqlitePeerDeviceRegistrationStore : IPeerDeviceRegistrationS
 
     public async Task UpsertAsync(
         PublicIdentityId peerId,
+        RelayEndpoint relayEndpoint,
         DeviceId deviceId,
         RegistrationId registrationId,
         CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(relayEndpoint);
+        var endpointValue = relayEndpoint.Value;
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var existing = await db.PeerDeviceRegistrations
-            .FirstOrDefaultAsync(e => e.PeerIdentityId == peerId.Value && e.DeviceId == deviceId.Value, ct)
+            .FirstOrDefaultAsync(e => e.PeerIdentityId == peerId.Value && e.RelayEndpoint == endpointValue && e.DeviceId == deviceId.Value, ct)
             .ConfigureAwait(false);
 
         if (existing == null)
@@ -40,6 +45,7 @@ public sealed class SqlitePeerDeviceRegistrationStore : IPeerDeviceRegistrationS
             db.PeerDeviceRegistrations.Add(new PeerDeviceRegistrationEntity
             {
                 PeerIdentityId = peerId.Value,
+                RelayEndpoint = endpointValue,
                 DeviceId = deviceId.Value,
                 RegistrationId = registrationId.Value
             });
@@ -54,12 +60,15 @@ public sealed class SqlitePeerDeviceRegistrationStore : IPeerDeviceRegistrationS
 
     public async Task<IReadOnlyDictionary<DeviceId, RegistrationId>> GetDeviceMapAsync(
         PublicIdentityId peerId,
+        RelayEndpoint relayEndpoint,
         CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(relayEndpoint);
+        var endpointValue = relayEndpoint.Value;
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var rows = await db.PeerDeviceRegistrations
             .AsNoTracking()
-            .Where(e => e.PeerIdentityId == peerId.Value)
+            .Where(e => e.PeerIdentityId == peerId.Value && e.RelayEndpoint == endpointValue)
             .ToListAsync(ct)
             .ConfigureAwait(false);
 
@@ -74,12 +83,15 @@ public sealed class SqlitePeerDeviceRegistrationStore : IPeerDeviceRegistrationS
 
     public async Task RemoveAsync(
         PublicIdentityId peerId,
+        RelayEndpoint relayEndpoint,
         DeviceId deviceId,
         CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(relayEndpoint);
+        var endpointValue = relayEndpoint.Value;
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var existing = await db.PeerDeviceRegistrations
-            .FirstOrDefaultAsync(e => e.PeerIdentityId == peerId.Value && e.DeviceId == deviceId.Value, ct)
+            .FirstOrDefaultAsync(e => e.PeerIdentityId == peerId.Value && e.RelayEndpoint == endpointValue && e.DeviceId == deviceId.Value, ct)
             .ConfigureAwait(false);
 
         if (existing != null)

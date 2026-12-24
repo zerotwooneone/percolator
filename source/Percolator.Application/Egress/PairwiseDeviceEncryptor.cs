@@ -50,6 +50,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
     private readonly IChannelRepository _channelRepo;
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
 
     public PairwiseDeviceEncryptor(
         IPeerDeviceRegistrationStore deviceStore,
@@ -63,7 +64,8 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
         IPeerMailboxRoutingRepository routingRepo,
         IChannelRepository channelRepo,
         GroupSendEndorsementCoordinator endorsementCoordinator,
-        IDateTimeProvider timeProvider)
+        IDateTimeProvider timeProvider,
+        IPeerIdentityKeyPinStore identityKeyPinStore)
     {
         _deviceStore = deviceStore ?? throw new ArgumentNullException(nameof(deviceStore));
         _contactRepo = contactRepo ?? throw new ArgumentNullException(nameof(contactRepo));
@@ -77,6 +79,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
     }
 
     public async ValueTask<DomainResult> EncryptForTargetDevicesAsync(
@@ -91,7 +94,8 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
         }
 
         var targetId = job.RecipientIdentityId.Value;
-        var pairwiseLockId = ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetId);
+        var relayEndpoint = job.Route.RelayEndpoint;
+        var pairwiseLockId = ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetId, relayEndpoint);
 
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
@@ -122,7 +126,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
 
                 // 2) Existing Double Ratchet session -> step sending chain & pack DirectRatchetMessage (Whisper).
                 var session = await _sessionRepo.GetSessionAsync(
-                    job.OwnerIdentityId, job.SenderDeviceId, targetId, deviceId, ct).ConfigureAwait(false);
+                    job.OwnerIdentityId, job.SenderDeviceId, targetId, deviceId, relayEndpoint, ct).ConfigureAwait(false);
                 if (session != null)
                 {
                     var stepResult = session.StepSendingChain(_cryptoEngine);
@@ -148,7 +152,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
                             header.EphemeralPublicKey.Span);
                     }
 
-                    await _sessionRepo.SaveSessionAsync(session, ct).ConfigureAwait(false);
+                    await _sessionRepo.SaveSessionAsync(session, relayEndpoint, ct).ConfigureAwait(false);
                     var wireBytes = _wirePacker.PackDirectRatchetMessage(header, ciphertext);
                     job.SetCachedDevicePayload(deviceId, regId, wireBytes);
                     continue;
@@ -184,7 +188,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
         PublicIdentityId targetId,
         CancellationToken ct)
     {
-        var stored = await _deviceStore.GetDeviceMapAsync(targetId, ct).ConfigureAwait(false);
+        var stored = await _deviceStore.GetDeviceMapAsync(targetId, job.Route.RelayEndpoint, ct).ConfigureAwait(false);
         if (stored.Count > 0)
         {
             return new Dictionary<DeviceId, RegistrationId>(stored);
@@ -250,7 +254,9 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
         }
 
         var contact = await _contactRepo.GetByPeerIdAsync(job.OwnerIdentityId, targetId, ct).ConfigureAwait(false);
-        var pinnedKey = contact?.PrimaryPublicKey ?? await _deviceStore.GetIdentityKeyAsync(targetId, ct).ConfigureAwait(false);
+        var pinnedKey = contact?.PrimaryPublicKey
+            ?? await _identityKeyPinStore.GetPinnedKeyAsync(job.OwnerIdentityId, targetId, ct).ConfigureAwait(false)
+            ?? await _deviceStore.GetIdentityKeyAsync(targetId, ct).ConfigureAwait(false);
         // For a pinned contact or previously seen peer, strictly enforce key equality;
         // for a first-ever Group V2 co-member (authenticated via GroupSendFullToken), TOFU-verify
         // the bundle's self-signatures and pin bundle.IdentityKey in _deviceStore below.
@@ -263,7 +269,14 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
             return null;
         }
 
-        await _deviceStore.UpsertAsync(targetId, deviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
+        var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+            job.OwnerIdentityId, targetId, bundle.IdentityKey, _timeProvider.UtcNow, ct).ConfigureAwait(false);
+        if (pinOutcome == IdentityPinOutcome.KeyMismatch)
+        {
+            return null;
+        }
+
+        await _deviceStore.UpsertAsync(targetId, endpoint, deviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
         await _deviceStore.UpsertIdentityKeyAsync(targetId, bundle.IdentityKey, ct).ConfigureAwait(false);
         return bundle;
     }
@@ -320,8 +333,8 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
                 HandshakeInitiator.BuildAssociatedData(ownerPublicKey, bundle.IdentityKey, bundle.PqPreKeyPublic));
         }
 
-        await _sessionRepo.SaveSessionAsync(session, ct).ConfigureAwait(false);
-        await _deviceStore.UpsertAsync(targetId, bundle.DeviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
+        await _sessionRepo.SaveSessionAsync(session, job.Route.RelayEndpoint, ct).ConfigureAwait(false);
+        await _deviceStore.UpsertAsync(targetId, job.Route.RelayEndpoint, bundle.DeviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
         await _deviceStore.UpsertIdentityKeyAsync(targetId, bundle.IdentityKey, ct).ConfigureAwait(false);
 
         uint? opkId = bundle.OneTimePreKey != null ? bundle.OneTimePreKeyId : null;

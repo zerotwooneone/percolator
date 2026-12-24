@@ -53,6 +53,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IGroupStateSynchronizer _groupStateSynchronizer;
     private readonly IGroupReconcileGate _groupReconcileGate;
+    private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
     private readonly ILogger<InboundIngressPipeline> _logger;
 
     public InboundIngressPipeline(
@@ -78,6 +79,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         GroupSendEndorsementCoordinator endorsementCoordinator,
         IGroupStateSynchronizer groupStateSynchronizer,
         IGroupReconcileGate groupReconcileGate,
+        IPeerIdentityKeyPinStore identityKeyPinStore,
         ILogger<InboundIngressPipeline> logger)
     {
         _filterService = filterService ?? throw new ArgumentNullException(nameof(filterService));
@@ -107,6 +109,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _groupStateSynchronizer = groupStateSynchronizer ?? throw new ArgumentNullException(nameof(groupStateSynchronizer));
         _groupReconcileGate = groupReconcileGate ?? throw new ArgumentNullException(nameof(groupReconcileGate));
+        _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -156,6 +159,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
             ct).ConfigureAwait(false);
 
         var pinnedKey = contact?.PrimaryPublicKey
+            ?? await _identityKeyPinStore.GetPinnedKeyAsync(envelope.RecipientIdentityId, envelope.SenderIdentityId, ct).ConfigureAwait(false)
             ?? await _deviceRegistrationStore.GetIdentityKeyAsync(envelope.SenderIdentityId, ct).ConfigureAwait(false);
 
         if (contact != null)
@@ -325,6 +329,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         if (envelope.Receipt.ContentHint == DecryptionErrorContentHint.Resendable)
         {
             var pinnedKey = contact?.PrimaryPublicKey
+                ?? await _identityKeyPinStore.GetPinnedKeyAsync(envelope.RecipientIdentityId, envelope.SenderIdentityId, ct).ConfigureAwait(false)
                 ?? await _deviceRegistrationStore.GetIdentityKeyAsync(envelope.SenderIdentityId, ct).ConfigureAwait(false);
             if (pinnedKey == null)
             {
@@ -347,18 +352,22 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         DeviceId localDeviceId,
         CancellationToken ct)
     {
-        await _sessionRepository.DeleteSessionAsync(
-            envelope.RecipientIdentityId,
-            localDeviceId,
-            envelope.SenderIdentityId,
-            envelope.SenderDeviceId,
-            ct).ConfigureAwait(false);
+        // Provenance-first resolution: trusted drain endpoint, then persisted channel
+        // metadata, then the canonical fallback (isolated unit tests only).
+        var endpoint = envelope.RelayEndpoint
+            ?? await ResolveChannelRelayEndpointAsync(envelope, ct).ConfigureAwait(false)
+            ?? RelayEndpointFallback.Canonical;
 
-        var endpoint = await ResolveChannelRelayEndpointAsync(envelope, ct).ConfigureAwait(false);
-        if (endpoint == null)
+        var pairwiseLockId = ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, endpoint);
+        using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
-            return DomainResult.Failure(new DomainError(
-                "MISSING_RELAY_ENDPOINT", "Channel has no associated RelayEndpoint."));
+            await _sessionRepository.DeleteSessionAsync(
+                envelope.RecipientIdentityId,
+                localDeviceId,
+                envelope.SenderIdentityId,
+                envelope.SenderDeviceId,
+                endpoint,
+                ct).ConfigureAwait(false);
         }
 
         var route = await _mailboxRoutingRepository.GetRouteForExchangeAsync(
@@ -438,12 +447,18 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
 
         byte[] plaintext;
 
-        // Phase 3: Cryptography (Ratchet step & AES-GCM AD verification under channel lock)
-        using (await _channelLockService.AcquireLockAsync(direct.ChannelId, ct).ConfigureAwait(false))
+        // Phase 3: Cryptography (Ratchet step & AES-GCM AD verification under per-relay pairwise lock).
+        // Provenance-first resolution: trusted drain endpoint, then persisted channel
+        // metadata, then the canonical fallback (isolated unit tests only).
+        var effectiveEndpoint = direct.RelayEndpoint
+            ?? await ResolveChannelRelayEndpointAsync(direct, ct).ConfigureAwait(false)
+            ?? RelayEndpointFallback.Canonical;
+        var pairwiseLockId = ChannelId.DeterministicForDirect(direct.RecipientIdentityId, direct.SenderIdentityId, effectiveEndpoint);
+        using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
             var recipientDeviceId = direct.RecipientDeviceId ?? _localDeviceContext.LocalDeviceId;
             var session = await _sessionRepository.GetSessionAsync(
-                direct.RecipientIdentityId, recipientDeviceId, direct.SenderIdentityId, direct.SenderDeviceId, ct);
+                direct.RecipientIdentityId, recipientDeviceId, direct.SenderIdentityId, direct.SenderDeviceId, effectiveEndpoint, ct);
             if (session == null)
             {
                 return await FailWithDecryptionErrorReceiptAsync(
@@ -517,7 +532,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                 messageKey.Dispose();
             }
 
-            await _sessionRepository.SaveSessionAsync(session, ct);
+            await _sessionRepository.SaveSessionAsync(session, effectiveEndpoint, ct);
         }
 
         // Cryptographic turn activation: receiving an authenticated Double Ratchet message

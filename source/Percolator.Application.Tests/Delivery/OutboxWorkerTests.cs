@@ -42,6 +42,7 @@ public sealed class OutboxWorkerTests
             crypto,
             localDevice,
             _timeProvider,
+            new InMemoryPeerIdentityKeyPinStore(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<MismatchedDeviceHealer>.Instance);
         var pairwiseEncryptor = new NoOpPairwiseDeviceEncryptor();
         var groupDist = new FakeGroupKeyDistributionService();

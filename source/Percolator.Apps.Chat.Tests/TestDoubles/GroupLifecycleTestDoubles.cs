@@ -576,7 +576,7 @@ public sealed class InMemoryGroupCredentialsRepository : IGroupCredentialsReposi
 
 public sealed class InMemoryRatchetSessionRepository : IRatchetSessionRepository
 {
-    private readonly Dictionary<(PublicIdentityId, DeviceId, PublicIdentityId, DeviceId), DirectRatchetSession> _sessions = [];
+    private readonly Dictionary<(PublicIdentityId, DeviceId, PublicIdentityId, DeviceId, RelayEndpoint), DirectRatchetSession> _sessions = [];
 
     public int SaveCount { get; private set; }
 
@@ -585,16 +585,17 @@ public sealed class InMemoryRatchetSessionRepository : IRatchetSessionRepository
         DeviceId senderDeviceId,
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
+        RelayEndpoint relayEndpoint,
         CancellationToken cancellationToken = default)
     {
-        _sessions.TryGetValue((ownerId, senderDeviceId, remotePeerId, remoteDeviceId), out var session);
+        _sessions.TryGetValue((ownerId, senderDeviceId, remotePeerId, remoteDeviceId, relayEndpoint), out var session);
         return Task.FromResult(session);
     }
 
-    public Task SaveSessionAsync(DirectRatchetSession session, CancellationToken cancellationToken = default)
+    public Task SaveSessionAsync(DirectRatchetSession session, RelayEndpoint relayEndpoint, CancellationToken cancellationToken = default)
     {
         SaveCount++;
-        _sessions[(session.OwnerIdentityId, session.OwnerDeviceId, session.RemotePeerId, session.RemoteDeviceId)] = session;
+        _sessions[(session.OwnerIdentityId, session.OwnerDeviceId, session.RemotePeerId, session.RemoteDeviceId, relayEndpoint)] = session;
         return Task.CompletedTask;
     }
 
@@ -603,9 +604,10 @@ public sealed class InMemoryRatchetSessionRepository : IRatchetSessionRepository
         DeviceId senderDeviceId,
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
+        RelayEndpoint relayEndpoint,
         CancellationToken cancellationToken = default)
     {
-        _sessions.Remove((ownerId, senderDeviceId, remotePeerId, remoteDeviceId));
+        _sessions.Remove((ownerId, senderDeviceId, remotePeerId, remoteDeviceId, relayEndpoint));
         return Task.CompletedTask;
     }
 }

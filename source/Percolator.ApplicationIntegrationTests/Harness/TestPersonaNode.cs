@@ -63,6 +63,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
     private readonly ServiceProvider _serviceProvider;
     private readonly List<IHostedService> _hostedServices = new();
     private readonly MasterKeyHandle _masterKeyHandle;
+    private readonly string? _ephemeralBlobDir;
     private CancellationTokenSource _drainCts = new();
     private Task? _drainLoopTask;
     private int _disposed;
@@ -71,19 +72,23 @@ public sealed class TestPersonaNode : IAsyncDisposable
     public DeviceId DeviceId { get; } = DeviceId.Primary;
     public string DisplayName { get; }
     public IServiceProvider Services => _serviceProvider;
+    public byte[]? ExpectedAvatarSha256 { get; internal set; }
+    public uint PublishedProfileRevision { get; internal set; }
 
     private TestPersonaNode(
         SqliteConnection? keeperConnection,
         ServiceProvider serviceProvider,
         MasterKeyHandle masterKeyHandle,
         PublicIdentityId identityId,
-        string displayName)
+        string displayName,
+        string? ephemeralBlobDir)
     {
         _keeperConnection = keeperConnection;
         _serviceProvider = serviceProvider;
         _masterKeyHandle = masterKeyHandle;
         IdentityId = identityId;
         DisplayName = displayName;
+        _ephemeralBlobDir = ephemeralBlobDir;
     }
 
     public static Task<TestPersonaNode> CreateAsync(
@@ -153,7 +158,20 @@ public sealed class TestPersonaNode : IAsyncDisposable
             BatchSize = 50
         });
 
+        string? ephemeralBlobDir = null;
+        string personaBlobDir;
+        if (isFileBacked)
+        {
+            personaBlobDir = Path.Combine(Path.GetDirectoryName(sqliteFilePath)!, $"blobs_{personaId.Value:N}");
+        }
+        else
+        {
+            ephemeralBlobDir = Path.Combine(Path.GetTempPath(), "PercolatorTestPersonaBlobs", $"{personaId.Value:N}_{Guid.NewGuid():N}");
+            personaBlobDir = ephemeralBlobDir;
+        }
+
         services.AddBlobStorageInfrastructure();
+        services.AddSingleton<ILocalChunkStore>(new Percolator.Infrastructure.Plugins.BlobStorage.LocalFileChunkStore(personaBlobDir));
         services.AddChatInfrastructure();
         services.AddChatApp();
         services.AddFileTransferInfrastructure();
@@ -238,7 +256,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
             await activeSet.AddAsync(personaId).ConfigureAwait(false);
         }
 
-        var node = new TestPersonaNode(keeperConnection, serviceProvider, masterKey, personaId, displayName);
+        var node = new TestPersonaNode(keeperConnection, serviceProvider, masterKey, personaId, displayName, ephemeralBlobDir);
 
         // Start background workers
         var hostedServices = serviceProvider.GetServices<IHostedService>().ToList();
@@ -445,7 +463,7 @@ public sealed class TestPersonaNode : IAsyncDisposable
         }
     }
 
-    public async Task SendChatAsync(ChannelId channelId, string text, PublicIdentityId? recipientId = null)
+    public async Task<PayloadId> SendChatAsync(ChannelId channelId, string text, PublicIdentityId? recipientId = null)
     {
         using var scope = Services.CreateScope();
         var chatService = scope.ServiceProvider.GetRequiredService<IChatService>();
@@ -465,6 +483,8 @@ public sealed class TestPersonaNode : IAsyncDisposable
         {
             throw new InvalidOperationException($"Send chat message failed: {result.Error.Code} {result.Error.Description}");
         }
+
+        return result.Value;
     }
 
     public async Task<ChannelId> CreateGroupAsync(TestRelayServer relay, string groupName, IReadOnlyList<TestPersonaNode> members)
@@ -994,6 +1014,14 @@ public sealed class TestPersonaNode : IAsyncDisposable
             await _keeperConnection.DisposeAsync().ConfigureAwait(false);
         }
         _masterKeyHandle.Dispose();
+        if (!string.IsNullOrWhiteSpace(_ephemeralBlobDir) && Directory.Exists(_ephemeralBlobDir))
+        {
+            try
+            {
+                Directory.Delete(_ephemeralBlobDir, recursive: true);
+            }
+            catch { }
+        }
     }
 
     private sealed class NotifyingChatMessageRepository : IChatMessageRepository

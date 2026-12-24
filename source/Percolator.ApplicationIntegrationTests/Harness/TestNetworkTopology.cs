@@ -3,6 +3,7 @@ namespace Percolator.ApplicationIntegrationTests.Harness;
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Percolator.ApplicationIntegrationTests.Harness.Builders;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.Hosting;
@@ -15,6 +16,31 @@ public sealed class TestNetworkTopology : IAsyncDisposable
 
     public IReadOnlyList<TestRelayServer> Relays => _relays;
     public IReadOnlyList<TestPersonaNode> Personas => _personas;
+
+    public PersonaSetupBuilder Persona(string displayName) => new(this, displayName);
+
+    public Task<DirectChatScenarioDriver> ConnectViaInviteUrlAsync(
+        TestPersonaNode inviter,
+        TestPersonaNode invitee,
+        TestRelayServer relay,
+        bool syncProfiles = true) =>
+        DirectChatScenarioDriver.ConnectViaInviteUrlAsync(inviter, invitee, relay, syncProfiles);
+
+    public Task<GroupScenarioDriver> CreateGroupScenarioAsync(
+        TestPersonaNode creator,
+        TestRelayServer relay,
+        string groupName,
+        IReadOnlyList<TestPersonaNode> initialInvitees,
+        bool autoAcceptInitialInvitees = true) =>
+        GroupScenarioDriver.CreateAsync(creator, relay, groupName, initialInvitees, autoAcceptInitialInvitees);
+
+    public FileTransferBundleBuilder FileTransfer(
+        TestPersonaNode sender,
+        ChannelId channelId,
+        IReadOnlyList<TestPersonaNode> recipients,
+        string tempRoot,
+        string bundleName = "TestBundle") =>
+        new(sender, channelId, recipients, tempRoot, bundleName);
 
     public async Task<TestRelayServer> CreateRelayAsync(
         RelayHostingPolicy? initialPolicy = null,

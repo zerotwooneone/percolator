@@ -4,6 +4,7 @@ using System;
 using System.Threading.Tasks;
 using FluentAssertions;
 using NUnit.Framework;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Model;
 using Percolator.Domain.Security.ValueObjects;
@@ -13,6 +14,9 @@ using Percolator.Infrastructure.Tests.Persistence.TestSupport;
 [TestFixture]
 public class SqliteRatchetSessionRepositoryTests
 {
+    private static readonly RelayEndpoint Endpoint1 = RelayEndpoint.Parse("percolator://relay1.example.test:5001");
+    private static readonly RelayEndpoint Endpoint2 = RelayEndpoint.Parse("percolator://relay2.example.test:5002");
+
     private SqliteTestDb _testDb = null!;
     private SqliteRatchetSessionRepository _repository = null!;
 
@@ -58,7 +62,7 @@ public class SqliteRatchetSessionRepositoryTests
             receivingCounter: 2);
 
         // Act - Save session
-        await _repository.SaveSessionAsync(session);
+        await _repository.SaveSessionAsync(session, Endpoint1);
 
         // Assert - Direct raw DB inspection verifies root_key is stored directly as binary in SQLCipher store
         await using var cmd = _testDb.Connection.CreateCommand();
@@ -71,7 +75,7 @@ public class SqliteRatchetSessionRepositoryTests
 
         // Act - Reload via repository
         var newRepo = new SqliteRatchetSessionRepository(_testDb.ContextFactory);
-        var loaded = await newRepo.GetSessionAsync(ownerId, DeviceId.Primary, remoteId, remoteDevice);
+        var loaded = await newRepo.GetSessionAsync(ownerId, DeviceId.Primary, remoteId, remoteDevice, Endpoint1);
 
         // Assert - Reloaded roundtrip matches original session state
         loaded.Should().NotBeNull();
@@ -107,7 +111,7 @@ public class SqliteRatchetSessionRepositoryTests
             localEphemeralPrivateKey: null,
             localEphemeralPublicKey: null);
 
-        await _repository.SaveSessionAsync(session1);
+        await _repository.SaveSessionAsync(session1, Endpoint1);
 
         // Act - Create and save session2 on the identical route (same owner, ownerDevice, remote, remoteDevice)
         byte[] rootKeyBytes2 = new byte[32];
@@ -125,15 +129,81 @@ public class SqliteRatchetSessionRepositoryTests
             localEphemeralPublicKey: null);
 
         // This must not throw SQLite UNIQUE constraint violation
-        var act = async () => await _repository.SaveSessionAsync(session2);
+        var act = async () => await _repository.SaveSessionAsync(session2, Endpoint1);
         await act.Should().NotThrowAsync();
 
         // Assert - Only session2 exists for this route
         var newRepo = new SqliteRatchetSessionRepository(_testDb.ContextFactory);
-        var loaded = await newRepo.GetSessionAsync(ownerId, DeviceId.Primary, remoteId, remoteDevice);
+        var loaded = await newRepo.GetSessionAsync(ownerId, DeviceId.Primary, remoteId, remoteDevice, Endpoint1);
 
         loaded.Should().NotBeNull();
         loaded!.Id.Should().Be(session2.Id);
         loaded.ExportSnapshot().RootKeyBytes.Should().Equal(rootKeyBytes2);
+    }
+
+    [Test]
+    public async Task SessionsOnSameRoute_AreIsolatedPerRelayEndpoint()
+    {
+        // Arrange: the identical owner/device/remote/device route exists on two relays.
+        var ownerId = Domain.Identities.PublicIdentityId.New();
+        var remoteId = Domain.Identities.PublicIdentityId.New();
+        var ownerDevice = DeviceId.Primary;
+        var remoteDevice = new DeviceId(2);
+
+        byte[] rootKeyBytes1 = new byte[32];
+        Array.Fill(rootKeyBytes1, (byte)0xA1);
+        byte[] rootKeyBytes2 = new byte[32];
+        Array.Fill(rootKeyBytes2, (byte)0xB2);
+
+        var relay1Session = new DirectRatchetSession(
+            ownerId,
+            ownerDevice,
+            remoteId,
+            remoteDevice,
+            ChainKey.FromSpan(rootKeyBytes1),
+            sendingChainKey: null,
+            receivingChainKey: null,
+            remoteEphemeralPublicKey: null,
+            localEphemeralPrivateKey: null,
+            localEphemeralPublicKey: null);
+
+        var relay2Session = new DirectRatchetSession(
+            ownerId,
+            ownerDevice,
+            remoteId,
+            remoteDevice,
+            ChainKey.FromSpan(rootKeyBytes2),
+            sendingChainKey: null,
+            receivingChainKey: null,
+            remoteEphemeralPublicKey: null,
+            localEphemeralPrivateKey: null,
+            localEphemeralPublicKey: null);
+
+        // Act: save both sessions on the same route but different relay endpoints.
+        await _repository.SaveSessionAsync(relay1Session, Endpoint1);
+        var act = async () => await _repository.SaveSessionAsync(relay2Session, Endpoint2);
+
+        // Assert: saving on relay2 must not evict or conflict with the relay1 session.
+        await act.Should().NotThrowAsync("sessions are keyed by relay endpoint, so no supersession or unique violation may occur across relays");
+
+        var loadedRelay1 = await _repository.GetSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, Endpoint1);
+        var loadedRelay2 = await _repository.GetSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, Endpoint2);
+
+        loadedRelay1.Should().NotBeNull();
+        loadedRelay2.Should().NotBeNull();
+        loadedRelay1!.Id.Should().Be(relay1Session.Id);
+        loadedRelay2!.Id.Should().Be(relay2Session.Id);
+        loadedRelay1.ExportSnapshot().RootKeyBytes.Should().Equal(rootKeyBytes1);
+        loadedRelay2.ExportSnapshot().RootKeyBytes.Should().Equal(rootKeyBytes2);
+
+        // A wrong-endpoint lookup must not leak the other relay's session.
+        var crossEndpoint = RelayEndpoint.Parse("percolator://relay3.example.test:5003");
+        (await _repository.GetSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, crossEndpoint))
+            .Should().BeNull("no session was ever established on this relay");
+
+        // Deletion is also relay-scoped: deleting relay1 leaves relay2 intact.
+        await _repository.DeleteSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, Endpoint1);
+        (await _repository.GetSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, Endpoint1)).Should().BeNull();
+        (await _repository.GetSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, Endpoint2)).Should().NotBeNull();
     }
 }

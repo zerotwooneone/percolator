@@ -251,6 +251,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
 
             var registrations = await _deviceRegistrationStore.GetDeviceMapAsync(
                 targetIdentityId.Value,
+                route.RelayEndpoint,
                 ct).ConfigureAwait(false);
 
             // When no 1:1 UAK is present, check if this is a group-scoped pairwise send (e.g. SKDM
@@ -509,7 +510,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
                         $"Active group member {member.Id} has no known identity key for MRM sealing."));
                 }
 
-                var peerRegs = await _deviceRegistrationStore.GetDeviceMapAsync(member.Id, ct).ConfigureAwait(false);
+                var peerRegs = await _deviceRegistrationStore.GetDeviceMapAsync(member.Id, job.Route.RelayEndpoint, ct).ConfigureAwait(false);
                 if (peerRegs.Count == 0)
                 {
                     return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError(

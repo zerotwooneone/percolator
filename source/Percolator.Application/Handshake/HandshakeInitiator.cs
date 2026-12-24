@@ -37,6 +37,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
     private readonly IRoutingCoordinator _routingCoordinator;
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
     private readonly IPeerContactRepository _contactRepo;
+    private readonly IChannelLockService _channelLockService;
 
     public HandshakeInitiator(
         ILocalIdentityKeyStore identityKeyStore,
@@ -48,7 +49,8 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         ISessionWirePacker wirePacker,
         IRoutingCoordinator routingCoordinator,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
-        IPeerContactRepository contactRepo)
+        IPeerContactRepository contactRepo,
+        IChannelLockService channelLockService)
     {
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _sessionRepo = sessionRepo ?? throw new ArgumentNullException(nameof(sessionRepo));
@@ -61,6 +63,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
         ArgumentNullException.ThrowIfNull(contactRepo);
         _contactRepo = contactRepo;
+        _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
     }
 
     public async ValueTask<DomainResult<DirectRatchetSession>> InitiateHandshakeAsync(
@@ -169,7 +172,11 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             }
         }
 
-        await _sessionRepo.SaveSessionAsync(session, ct);
+        var pairwiseLockId = ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayEndpoint);
+        using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
+        {
+            await _sessionRepo.SaveSessionAsync(session, relayEndpoint, ct);
+        }
 
         // Assemble handshake outbox package
         uint signedPreKeyId = remoteBundle.SignedPreKeyId.Value;
@@ -218,6 +225,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         await _outboxRepo.SaveAsync(jobResult.Value!, ct);
         await _deviceRegistrationStore.UpsertAsync(
             remotePeerId,
+            relayEndpoint,
             remoteBundle.DeviceId,
             remoteBundle.RegistrationId,
             ct).ConfigureAwait(false);

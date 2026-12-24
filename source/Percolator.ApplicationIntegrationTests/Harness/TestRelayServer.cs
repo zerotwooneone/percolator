@@ -114,6 +114,7 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddSingleton<IAuthenticatedMemberRateLimiter, InMemoryAuthenticatedMemberRateLimiter>();
         services.AddSingleton(new CryptographyOptions());
         services.AddSingleton<ICryptoEngine, SignalCryptoEngine>();
+        services.AddSingleton<IGroupWireCodec, Percolator.Infrastructure.Serialization.ProtobufGroupWireCodec>();
         services.AddSingleton<IRelayServerSecretParamsProvider, RelayServerSecretParamsProvider>();
         services.AddSingleton<RelayAciIdentityKeyPinStore>();
         var relayCrypto = new SignalCryptoEngine(new CryptographyOptions());

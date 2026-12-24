@@ -105,7 +105,7 @@ public sealed class EgressPipelineTests
             PqTestKeys.DummySignature());
 
         var aliceSession = DirectRatchetSession.InitiateOutbound(_aliceId, _aliceDeviceId, _bobId, bundle, _cryptoEngine).Value!;
-        await _sessionRepo.SaveSessionAsync(aliceSession);
+        await _sessionRepo.SaveSessionAsync(aliceSession, RelayEndpoint.Parse("percolator://relay.example.com"));
         return aliceSession;
     }
 

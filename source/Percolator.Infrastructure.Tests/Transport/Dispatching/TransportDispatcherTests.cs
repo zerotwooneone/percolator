@@ -63,10 +63,10 @@ public sealed class TransportDispatcherTests
 
     private sealed class StubDeviceRegistrationStore : IPeerDeviceRegistrationStore
     {
-        public Task UpsertAsync(PublicIdentityId peerId, DeviceId deviceId, RegistrationId registrationId, CancellationToken ct = default) => Task.CompletedTask;
-        public Task<IReadOnlyDictionary<DeviceId, RegistrationId>> GetDeviceMapAsync(PublicIdentityId peerId, CancellationToken ct = default)
+        public Task UpsertAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, DeviceId deviceId, RegistrationId registrationId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<IReadOnlyDictionary<DeviceId, RegistrationId>> GetDeviceMapAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyDictionary<DeviceId, RegistrationId>>(new Dictionary<DeviceId, RegistrationId>());
-        public Task RemoveAsync(PublicIdentityId peerId, DeviceId deviceId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task RemoveAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, DeviceId deviceId, CancellationToken ct = default) => Task.CompletedTask;
         public Task UpsertIdentityKeyAsync(PublicIdentityId peerId, IdentityKey identityKey, CancellationToken ct = default) => Task.CompletedTask;
         public Task<IdentityKey?> GetIdentityKeyAsync(PublicIdentityId peerId, CancellationToken ct = default) => Task.FromResult<IdentityKey?>(null);
     }

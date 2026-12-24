@@ -31,6 +31,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IRelayAnonymousPreKeyClient _anonymousPreKeyClient;
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
+    private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
 
     public GroupKeyDistributionService(
         ISignalGroupCipher signalGroupCipher,
@@ -46,7 +47,8 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         IPeerDeviceRegistrationStore deviceRegistrationStore,
         ICryptoEngine cryptoEngine,
         IRelayAnonymousPreKeyClient anonymousPreKeyClient,
-        GroupSendEndorsementCoordinator endorsementCoordinator)
+        GroupSendEndorsementCoordinator endorsementCoordinator,
+        IPeerIdentityKeyPinStore identityKeyPinStore)
     {
         _signalGroupCipher = signalGroupCipher ?? throw new ArgumentNullException(nameof(signalGroupCipher));
         _distributionRepo = distributionRepo ?? throw new ArgumentNullException(nameof(distributionRepo));
@@ -63,6 +65,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         _cryptoEngine = cryptoEngine;
         _anonymousPreKeyClient = anonymousPreKeyClient ?? throw new ArgumentNullException(nameof(anonymousPreKeyClient));
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
+        _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
     }
 
     public async ValueTask<DomainResult> EnsureSenderKeyDistributedAsync(
@@ -104,7 +107,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
             }
 
             var devices = await PairwiseSessionEstablishment.ResolveRecipientDevicesAsync(
-                _peerContactRepo, _deviceRegistrationStore, senderId, member.Id, ct);
+                _peerContactRepo, _deviceRegistrationStore, senderId, member.Id, group.RelayEndpoint, ct);
             var bootstrappedDevices = new HashSet<DeviceId>();
             if (devices.Count == 0)
             {
@@ -336,7 +339,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         if (remoteDeviceId.HasValue)
         {
             var existingSession = await _ratchetSessionRepo.GetSessionAsync(
-                ownerId, ownerDeviceId, remotePeerId, remoteDeviceId.Value, ct).ConfigureAwait(false);
+                ownerId, ownerDeviceId, remotePeerId, remoteDeviceId.Value, relayEndpoint, ct).ConfigureAwait(false);
             if (existingSession != null)
             {
                 return DomainResult<DeviceId>.Success(remoteDeviceId.Value);
@@ -367,6 +370,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
 
                 var contact = await _peerContactRepo.GetByPeerIdAsync(ownerId, remotePeerId, ct).ConfigureAwait(false);
                 var pinnedKey = contact?.PrimaryPublicKey
+                    ?? await _identityKeyPinStore.GetPinnedKeyAsync(ownerId, remotePeerId, ct).ConfigureAwait(false)
                     ?? await _deviceRegistrationStore.GetIdentityKeyAsync(remotePeerId, ct).ConfigureAwait(false);
                 if (pinnedKey != null && !bundle.IdentityKey.Equals(pinnedKey))
                 {
@@ -381,11 +385,19 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                         "INVALID_PREKEY_SIGNATURE", "Remote pre-key bundle failed SPK or PQSPK signature verification."));
                 }
 
+                var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+                    ownerId, remotePeerId, bundle.IdentityKey, _timeProvider.UtcNow, ct).ConfigureAwait(false);
+                if (pinOutcome == IdentityPinOutcome.KeyMismatch)
+                {
+                    return DomainResult<DeviceId>.Failure(new DomainError(
+                        "IDENTITY_KEY_MISMATCH", "Remote pre-key bundle identity key does not match pinned identity key."));
+                }
+
                 var existingForDevice = await _ratchetSessionRepo.GetSessionAsync(
-                    ownerId, ownerDeviceId, remotePeerId, bundle.DeviceId, ct).ConfigureAwait(false);
+                    ownerId, ownerDeviceId, remotePeerId, bundle.DeviceId, relayEndpoint, ct).ConfigureAwait(false);
                 if (existingForDevice != null)
                 {
-                    await _deviceRegistrationStore.UpsertAsync(remotePeerId, bundle.DeviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
+                    await _deviceRegistrationStore.UpsertAsync(remotePeerId, relayEndpoint, bundle.DeviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
                     await _deviceRegistrationStore.UpsertIdentityKeyAsync(remotePeerId, bundle.IdentityKey, ct).ConfigureAwait(false);
                     return DomainResult<DeviceId>.Success(bundle.DeviceId);
                 }

@@ -484,7 +484,7 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
                 receiptProto.ToByteArray(),
                 channelId.ToByteArray());
 
-            var regMap = await _deviceRegistrationStore.GetDeviceMapAsync(recipientId, ct).ConfigureAwait(false);
+            var regMap = await _deviceRegistrationStore.GetDeviceMapAsync(recipientId, endpoint, ct).ConfigureAwait(false);
             regMap.TryGetValue(recipientDeviceId, out var regId);
 
             var enqueueReq = new EnqueueMailboxRequestProto

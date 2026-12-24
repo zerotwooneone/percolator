@@ -94,7 +94,8 @@ public class PercolatorDbContext : DbContext
         modelBuilder.Entity<PeerDeviceRegistrationEntity>(entity =>
         {
             entity.ToTable("PeerDeviceRegistrations");
-            entity.HasKey(e => new { e.PeerIdentityId, e.DeviceId });
+            entity.HasKey(e => new { e.PeerIdentityId, e.RelayEndpoint, e.DeviceId });
+            entity.Property(e => e.RelayEndpoint).HasMaxLength(256).IsRequired();
         });
 
         modelBuilder.Entity<PeerIdentityKeyEntity>(entity =>
@@ -200,7 +201,8 @@ public class PercolatorDbContext : DbContext
             entity.Property(e => e.RecvChainKey).HasColumnType("BLOB");
             entity.Property(e => e.LocalEphemeralPriv).HasColumnType("BLOB");
             entity.Property(e => e.RatchetStateBlob).HasColumnType("BLOB");
-            entity.HasIndex(e => new { e.OwnerIdentityId, e.OwnerDeviceId, e.RemotePeerId, e.RemoteDeviceId })
+            entity.Property(e => e.RelayEndpoint).HasMaxLength(256).IsRequired();
+            entity.HasIndex(e => new { e.OwnerIdentityId, e.OwnerDeviceId, e.RemotePeerId, e.RemoteDeviceId, e.RelayEndpoint })
                 .IsUnique()
                 .HasDatabaseName("ix_vault_ratchet_route");
         });
