@@ -94,7 +94,8 @@ public sealed class AppHostPipelineTests
             _cryptoEngine,
             new FakeRelayAnonymousPreKeyClient(),
             endorsementCoordinator,
-            pinStore);
+            pinStore,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupKeyDistributionService>.Instance);
 
         _handshakeResponder = new HandshakeResponder(
             _identityKeyStore,

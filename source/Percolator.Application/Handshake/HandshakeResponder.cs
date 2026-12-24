@@ -196,20 +196,9 @@ public sealed class HandshakeResponder : IHandshakeResponder
 
                 if (group.PendingMembers.Any(m => m.Id == envelope.SenderIdentityId))
                 {
-                    var reconcileResult = await _groupReconcileGate.ExecuteCoalescedAsync(
-                        group.Id,
-                        envelope.RecipientIdentityId,
-                        token => _groupStateSynchronizer.ReconcileFromRelayAsync(group.Id, envelope.RecipientIdentityId, token),
-                        ct).ConfigureAwait(false);
-                    if (reconcileResult.IsSuccess)
+                    if (await ConfirmPendingSenderMembershipAsync(group.Id, envelope, ct).ConfigureAwait(false))
                     {
-                        var refreshed = await _channelRepo.GetGroupByIdAsync(group.Id, ct).ConfigureAwait(false);
-                        if (refreshed != null &&
-                            refreshed.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId) &&
-                            refreshed.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId))
-                        {
-                            return true;
-                        }
+                        return true;
                     }
                 }
             }
@@ -233,20 +222,66 @@ public sealed class HandshakeResponder : IHandshakeResponder
 
         foreach (var candidate in pendingCandidates)
         {
+            if (await ConfirmPendingSenderMembershipAsync(candidate.Id, envelope, ct).ConfigureAwait(false))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Confirms whether a locally-pending group sender has been promoted to active on the
+    /// relay. RECONCILE_COOLDOWN_ACTIVE means a reconcile completed inside the cooldown
+    /// window, so the local snapshot may lag mutations committed during that window — the
+    /// handshake's arrival itself signals a promotion may have just committed. Retry
+    /// through the cooldown instead of quarantining on stale state; the gate keeps the
+    /// relay-call rate limit regardless of retry count.
+    /// </summary>
+    private async ValueTask<bool> ConfirmPendingSenderMembershipAsync(
+        ChannelId groupId,
+        InboundHandshakeEnvelope envelope,
+        CancellationToken ct)
+    {
+        const int maxAttempts = 15;
+        var retryDelay = TimeSpan.FromMilliseconds(400);
+
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        {
             var reconcileResult = await _groupReconcileGate.ExecuteCoalescedAsync(
-                candidate.Id,
+                groupId,
                 envelope.RecipientIdentityId,
-                token => _groupStateSynchronizer.ReconcileFromRelayAsync(candidate.Id, envelope.RecipientIdentityId, token),
+                token => _groupStateSynchronizer.ReconcileFromRelayAsync(groupId, envelope.RecipientIdentityId, token),
                 ct).ConfigureAwait(false);
+
             if (reconcileResult.IsSuccess)
             {
-                var refreshed = await _channelRepo.GetGroupByIdAsync(candidate.Id, ct).ConfigureAwait(false);
-                if (refreshed != null &&
-                    refreshed.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId) &&
-                    refreshed.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId))
+                var refreshed = await _channelRepo.GetGroupByIdAsync(groupId, ct).ConfigureAwait(false);
+                if (refreshed == null ||
+                    !refreshed.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId))
+                {
+                    return false;
+                }
+                if (refreshed.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId))
                 {
                     return true;
                 }
+                if (!refreshed.PendingMembers.Any(m => m.Id == envelope.SenderIdentityId))
+                {
+                    return false;
+                }
+                // Still pending after a fresh reconcile — the promotion may have committed
+                // while the fetch was in flight; wait briefly and re-check.
+            }
+            else if (reconcileResult.Error!.Code != "RECONCILE_COOLDOWN_ACTIVE")
+            {
+                return false;
+            }
+
+            if (attempt + 1 < maxAttempts)
+            {
+                await Task.Delay(retryDelay, ct).ConfigureAwait(false);
             }
         }
 

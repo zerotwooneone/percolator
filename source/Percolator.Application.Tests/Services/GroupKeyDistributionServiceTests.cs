@@ -69,7 +69,8 @@ public sealed class GroupKeyDistributionServiceTests
             _cryptoEngine,
             new FakeRelayAnonymousPreKeyClient(),
             new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), _channelRepo, _timeProvider),
-            new InMemoryPeerIdentityKeyPinStore());
+            new InMemoryPeerIdentityKeyPinStore(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupKeyDistributionService>.Instance);
 
         _channelId = ChannelId.New();
         _senderId = PublicIdentityId.New();

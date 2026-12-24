@@ -1,6 +1,6 @@
 # Percolator Integration Test Suite Refactor Plan (`plan-refactor.md`)
 
-**Status**: `INT-REF-01` ✅ Complete; `INT-REF-02` ✅ Harness Builders & 4 Replacement Journeys Authored; `INT-FIX-01` ✅ Complete; `INT-FIX-02` ✅ Complete; `INT-FIX-03` 🟡 Journeys 2 & 3 Passing ✅, Investigating & Scheduling Remaining Two Root Causes in `INT-FIX-04` & `INT-FIX-05`.
+**Status**: `INT-REF-01` ✅ Complete; `INT-REF-02` ✅ Harness Builders & 4 Replacement Journeys Authored; `INT-FIX-01` ✅ Complete; `INT-FIX-02` ✅ Complete; `INT-FIX-03` ✅ Complete (4/4 Journeys Passing); `INT-FIX-04` ✅ Complete; `INT-FIX-05` ✅ Complete.
 
 ---
 
@@ -15,10 +15,10 @@ This plan executes a **clean-slate replacement** of `Percolator.ApplicationInteg
 2. **Complete Deletion of All 12 Existing Scenario Files (43 Test Cases)** & **Migration of Single-Component Negative Guards to Fast Unit/Endpoint Suites** (`INT-REF-01` ✅, per [`unit-testing.md`](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Domain.Tests/unit-testing.md)).
 3. **Encapsulate All DI, Command Construction & Async Convergence Behind Fluent Scenario Builders/Drivers** (`Harness/Builders/`).
 4. **Replace With 4 Cohesive, High-Signal E2E Journeys (~90% Test-Count Reduction)**:
-   - **Journey 1 (`FullSystemGroupAndSwarmLifecycleIntegrationTests`)** 🟡 (`INT-FIX-04`): Flagship 5-peer full-system lifecycle.
+   - **Journey 1 (`FullSystemGroupAndSwarmLifecycleIntegrationTests`)** ✅ **PASSING** (`INT-FIX-04` + `INT-FIX-03` cooldown-quarantine fix): Flagship 5-peer full-system lifecycle.
    - **Journey 2 (`MultiDeviceAndAccountLifecycleIntegrationTests`)** ✅ **PASSING**: Secondary device (`DeviceId(2)`) provisioning, atomic `MismatchedDevices` 0-RTT `PreKey` self-healing across 1:1 and Group V2 MRM with zero counter gaps, device unlinking, and `DeleteAccount` (`uuids404`).
    - **Journey 3 (`StrictNatTransferPipeAndVaultLockIntegrationTests`)** ✅ **PASSING**: Blocked direct ICE forcing automatic zero-disk Relay `TransferPipe` TLS 1.3 mTLS streaming, followed by file-backed SQLite Vault Lock (`< 1s` teardown) and post-unlock transfer resume.
-   - **Journey 4 (`MultiRelayIsolationAndOfflineRecoveryIntegrationTests`)** 🟡 (`INT-FIX-05`): Two distinct Sovereign Relays verifying Option 3A channel isolation (`DeterministicForDirect`), offline mailbox buffering, and outbox retry across a temporary relay outage.
+   - **Journey 4 (`MultiRelayIsolationAndOfflineRecoveryIntegrationTests`)** ✅ **PASSING** (`INT-FIX-05`): Two distinct Sovereign Relays verifying Option 3A channel isolation (`DeterministicForDirect`), offline mailbox buffering, and outbox retry across a temporary relay outage.
 
 ---
 
@@ -173,7 +173,7 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-FIX-04` ⬜ — Application: Verify Pinned Key & Activate `PendingOutbound` `PeerContact` on Authenticated Inbound `PreKey` Handshake (`HandshakeResponder`)
+### `INT-FIX-04` ✅ — Application: Verify Pinned Key & Activate `PendingOutbound` `PeerContact` on Authenticated Inbound `PreKey` Handshake (`HandshakeResponder`)
 - **Dependencies**: `INT-FIX-01`, `INT-FIX-02`.
 - **Allowed Projects**: `Percolator.Application`, `Percolator.Application.Tests`.
 - **Changes**:
@@ -195,7 +195,7 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-FIX-05` ⬜ — Application & Infrastructure: Per-Relay Isolation for `IPeerDeviceRegistrationStore` & `IRatchetSessionRepository` (Option 3A Multi-Relay Parity)
+### `INT-FIX-05` ✅ — Application & Infrastructure: Per-Relay Isolation for `IPeerDeviceRegistrationStore` & `IRatchetSessionRepository` (Option 3A Multi-Relay Parity)
 - **Dependencies**: `INT-FIX-02`, `INT-FIX-04`.
 - **Allowed Projects**: `Percolator.Application`, `Percolator.Infrastructure`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure.Tests`.
 - **Design Rationale**:
@@ -272,7 +272,7 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-FIX-03` 🟡 — Integration Suite: Re-Enable `IProfileSyncWorkflow.ShareProfileWithPeerAsync`, Add Non-Contact Pin/Zero-Leak Assertions & Verify `4/4` Journeys
+### `INT-FIX-03` ✅ — Integration Suite: Re-Enable `IProfileSyncWorkflow.ShareProfileWithPeerAsync`, Add Non-Contact Pin/Zero-Leak Assertions & Verify `4/4` Journeys
 - **Dependencies**: `INT-FIX-01`, `INT-FIX-02`, `INT-FIX-04`, `INT-FIX-05`.
 - **Allowed Projects**: `Percolator.ApplicationIntegrationTests` (and targeted production fixes only if Phases 6–8 of Journey 1 expose an additional defect).
 - **Changes**:
@@ -286,6 +286,9 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
      - `StrictNatTransferPipeAndVaultLockIntegrationTests`
      - `MultiRelayIsolationAndOfflineRecoveryIntegrationTests`
 - **Verify**: `dotnet test source/Percolator.ApplicationIntegrationTests/Percolator.ApplicationIntegrationTests.csproj --no-restore --verbosity minimal` passes **4/4** (`Failed: 0, Passed: 4, Skipped: 0`).
+- **Production fixes applied under this ticket** (all 8 integration tests passing, incl. 4/4 journeys):
+  1. **`HandshakeResponder` pending-member handshake quarantine race** (`ConfirmPendingSenderMembershipAsync`): a pending member's `PreKey` handshake arriving inside `GroupReconcileGate`'s 5s `RECONCILE_COOLDOWN_ACTIVE` window was quarantined as a stranger and permanently lost (pending handshakes only resume via the user-approval flow), deadlocking roster convergence. The pending-check now retries the reconcile through the cooldown and briefly re-checks while the sender remains pending (covers promotion commits racing an in-flight fetch), bounded at 15 × 400ms; the gate's ≤1-reconcile-per-5s rate limit is unchanged.
+  2. **`GroupKeyDistributionService.EnsureSenderKeyDistributedAsync` per-device abort**: a session-ensure failure for one member device (e.g., concurrently unlinked device or deleted account — relay `NotFound`/`PREKEY_BUNDLE_NOT_FOUND`) aborted the entire sender-key distribution and the triggering send. Per-member-device bootstrap and `SendPairwisePayloadAsync` staging are now best-effort with `LogWarning`, and `NotFound`/`PREKEY_BUNDLE_NOT_FOUND` removes the stale device-map registration so later resolutions skip the dead device.
 
 ---
 

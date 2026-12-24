@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Application.Sessions;
@@ -32,6 +33,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
     private readonly IRelayAnonymousPreKeyClient _anonymousPreKeyClient;
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
+    private readonly ILogger<GroupKeyDistributionService> _logger;
 
     public GroupKeyDistributionService(
         ISignalGroupCipher signalGroupCipher,
@@ -48,7 +50,8 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         ICryptoEngine cryptoEngine,
         IRelayAnonymousPreKeyClient anonymousPreKeyClient,
         GroupSendEndorsementCoordinator endorsementCoordinator,
-        IPeerIdentityKeyPinStore identityKeyPinStore)
+        IPeerIdentityKeyPinStore identityKeyPinStore,
+        ILogger<GroupKeyDistributionService> logger)
     {
         _signalGroupCipher = signalGroupCipher ?? throw new ArgumentNullException(nameof(signalGroupCipher));
         _distributionRepo = distributionRepo ?? throw new ArgumentNullException(nameof(distributionRepo));
@@ -66,6 +69,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         _anonymousPreKeyClient = anonymousPreKeyClient ?? throw new ArgumentNullException(nameof(anonymousPreKeyClient));
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public async ValueTask<DomainResult> EnsureSenderKeyDistributedAsync(
@@ -121,7 +125,16 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                     ct).ConfigureAwait(false);
                 if (bootstrap.IsFailure)
                 {
-                    return DomainResult.Failure(bootstrap.Error!);
+                    // Per-member bootstrap is best-effort: a member whose account was
+                    // concurrently deleted or whose bundles are unreachable must not
+                    // abort distribution to the remaining members.
+                    _logger.LogWarning(
+                        "Sender-key bootstrap for group {ChannelId} member {Recipient} failed with {ErrorCode}: {ErrorDescription}",
+                        group.Id,
+                        member.Id.Value,
+                        bootstrap.Error!.Code,
+                        bootstrap.Error!.Description);
+                    continue;
                 }
 
                 devices = [bootstrap.Value!];
@@ -160,7 +173,24 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                     ct).ConfigureAwait(false);
                 if (sessionEnsure.IsFailure)
                 {
-                    return DomainResult.Failure(sessionEnsure.Error!);
+                    // Per-device bootstrap is best-effort: the resolved device set is a
+                    // point-in-time snapshot, so a device unlinked concurrently must not
+                    // abort distribution to the member's other devices. When the relay
+                    // reports the bundle gone, drop the stale registration so the next
+                    // resolution stops attempting the dead device.
+                    _logger.LogWarning(
+                        "Sender-key bootstrap for group {ChannelId} member {Recipient} device {Device} failed with {ErrorCode}: {ErrorDescription}",
+                        group.Id,
+                        recipient.Value,
+                        recipientDevice.Value,
+                        sessionEnsure.Error!.Code,
+                        sessionEnsure.Error!.Description);
+                    if (sessionEnsure.Error!.Code is "NotFound" or "PREKEY_BUNDLE_NOT_FOUND")
+                    {
+                        await _deviceRegistrationStore.RemoveAsync(
+                            recipient, group.RelayEndpoint, recipientDevice, ct).ConfigureAwait(false);
+                    }
+                    continue;
                 }
             }
 
@@ -176,7 +206,14 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
             var sendResult = await _payloadSender.SendPairwisePayloadAsync(outboundContext, ct);
             if (!sendResult.IsSuccess)
             {
-                return sendResult;
+                _logger.LogWarning(
+                    "Sender-key distribution for group {ChannelId} to {Recipient} device {Device} failed with {ErrorCode}: {ErrorDescription}",
+                    group.Id,
+                    recipient.Value,
+                    recipientDevice.Value,
+                    sendResult.Error!.Code,
+                    sendResult.Error!.Description);
+                continue;
             }
 
             await _distributionRepo.MarkDistributedAsync(
