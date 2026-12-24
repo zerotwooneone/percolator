@@ -65,6 +65,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     private int _selectedTabIndex;
 
     [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SubmitPeerConnectionCommand))]
     private string _peerInvitationInput = string.Empty;
 
     [ObservableProperty]
@@ -74,6 +75,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     private bool _seedPreKeysToRelay;
 
     [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SubmitPeerConnectionCommand))]
     private bool _isProbing;
 
     [ObservableProperty]
@@ -121,17 +123,14 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         var text = await _clipboardService.GetTextAsync().ConfigureAwait(true);
         if (!string.IsNullOrWhiteSpace(text))
         {
-            text = text.Trim();
-            if (text.StartsWith("percolator://", StringComparison.OrdinalIgnoreCase))
-            {
-                text = text["percolator://".Length..].Trim();
-            }
-
-            PeerInvitationInput = text;
+            PeerInvitationInput = text.Trim();
         }
     }
 
-    [RelayCommand]
+    private bool CanSubmitPeerConnection() =>
+        !IsProbing && _invitationCodec.Decode(PeerInvitationInput).IsSuccess;
+
+    [RelayCommand(CanExecute = nameof(CanSubmitPeerConnection))]
     private async Task SubmitPeerConnectionAsync()
     {
         ErrorMessage = null;

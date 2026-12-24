@@ -53,13 +53,13 @@ public sealed class DirectoryServiceTests
         preKeys = new Mock<IPrivatePreKeyStore>(MockBehavior.Strict);
         var crypto = new Mock<ICryptoEngine>(MockBehavior.Strict);
         settings = new Mock<IDesktopSettingsRepository>(MockBehavior.Strict);
-        var profileSync = new Mock<Percolator.Apps.Chat.Features.Profiles.IProfileSyncWorkflow>(MockBehavior.Strict);
+        var scopeFactory = new Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(MockBehavior.Strict);
         var relayDirectory = new Mock<Percolator.Domain.Delivery.Ports.IRelayDirectory>(MockBehavior.Strict);
         relayDirectory
             .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<Percolator.Domain.Delivery.Ports.RelayDirectoryEntry>());
         return new PersonaDirectoryService(
-            profiles.Object, keys.Object, preKeys.Object, crypto.Object, Time, settings.Object, profileSync.Object, relayDirectory.Object);
+            profiles.Object, keys.Object, preKeys.Object, crypto.Object, Time, settings.Object, scopeFactory.Object, relayDirectory.Object);
     }
 
     [Test]
@@ -181,7 +181,7 @@ public sealed class DirectoryServiceTests
             new Mock<ICryptoEngine>(MockBehavior.Strict).Object,
             Time,
             fakeSettings,
-            new Mock<Percolator.Apps.Chat.Features.Profiles.IProfileSyncWorkflow>(MockBehavior.Strict).Object,
+            new Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(MockBehavior.Strict).Object,
             new Mock<Percolator.Domain.Delivery.Ports.IRelayDirectory>(MockBehavior.Strict).Object);
 
         var id = new PublicIdentityId(Guid.NewGuid());

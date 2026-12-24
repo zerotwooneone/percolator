@@ -93,6 +93,16 @@
                 </StackPanel>
             </Border>
 
+            <!-- Relay Selector -->
+            <StackPanel Spacing="6">
+                <TextBlock Text="Relay"
+                           Theme="{StaticResource BodyStrongTextBlockStyle}" />
+                <ComboBox ItemsSource="{Binding AvailableRelays}"
+                          SelectedItem="{Binding SelectedRelayEndpoint, Mode=TwoWay}"
+                          HorizontalAlignment="Stretch"
+                          PlaceholderText="No linked relays" />
+            </StackPanel>
+
             <!-- Invitation URL Box -->
             <Grid ColumnDefinitions="*,Auto">
                 <TextBox Grid.Column="0"

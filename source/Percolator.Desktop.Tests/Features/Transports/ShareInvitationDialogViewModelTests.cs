@@ -44,7 +44,9 @@ public sealed class ShareInvitationDialogViewModelTests
         _testIdentityId,
         _testDeliveryToken,
         _testHosts,
-        TestBoundPort);
+        TestBoundPort,
+        IdentityKey: Percolator.Domain.Identities.ValueObjects.IdentityKey.FromBytes(Enumerable.Repeat((byte)0x42, 32).ToArray()),
+        RelayEndpoint: Percolator.Domain.Delivery.ValueObjects.RelayEndpoint.Parse("127.0.0.1:5100"));
 
     private (ShareInvitationDialogViewModel Vm, Mock<IDialogContext<ShareInvitationDialogParams>> ContextMock) CreateViewModel(ShareInvitationDialogParams? p = null)
     {

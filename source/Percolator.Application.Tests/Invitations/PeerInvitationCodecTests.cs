@@ -58,6 +58,24 @@ public sealed class PeerInvitationCodecTests
     }
 
     [Test]
+    public void Decode_WithoutSchemePrefix_PreservesAllFields()
+    {
+        var id = PublicIdentityId.New();
+        var key = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
+        var endpoint = RelayEndpoint.Create("percolator://relay.example.com:5100").Value;
+
+        var original = new PeerInvitationPayload(id, key, endpoint);
+        var encoded = _codec.Encode(original);
+        var withoutScheme = encoded["percolator://".Length..];
+
+        var result = _codec.Decode(withoutScheme);
+        result.IsSuccess.Should().BeTrue();
+        result.Value.IdentityId.Should().Be(id);
+        result.Value.IdentityKey.Should().Be(key);
+        result.Value.RelayEndpoint.Should().Be(endpoint);
+    }
+
+    [Test]
     public void Decode_WithoutPercolatorPrefix_ReturnsFailure()
     {
         var id = PublicIdentityId.New();

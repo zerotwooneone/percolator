@@ -17,8 +17,11 @@ using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Ports;
+using Percolator.Domain.Identities.ValueObjects;
 using R3;
 
 /// <summary>
@@ -34,6 +37,8 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IWindowManager _windowManager;
     private readonly ILogger<TransportsSidebarViewModel> _logger;
+    private readonly ILocalIdentityKeyStore? _identityKeyStore;
+    private readonly IRelayDirectory? _relayDirectory;
 
     public TransportsSidebarViewModel(
         IShellNavigationStateService navigationService,
@@ -41,7 +46,9 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         IInboundRequestStateService inboundRequestService,
         ICurrentPersonaService currentPersonaService,
         IWindowManager windowManager,
-        ILogger<TransportsSidebarViewModel> logger)
+        ILogger<TransportsSidebarViewModel> logger,
+        ILocalIdentityKeyStore? identityKeyStore = null,
+        IRelayDirectory? relayDirectory = null)
     {
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
         _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
@@ -49,6 +56,8 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _identityKeyStore = identityKeyStore;
+        _relayDirectory = relayDirectory;
 
         var view = _relayStateService.Relays;
         Relays = SynchronizationContext.Current != null
@@ -222,11 +231,29 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
 
         try
         {
+            IdentityKey? identityKey = _identityKeyStore != null
+                ? await _identityKeyStore.GetIdentityPublicKeyAsync(persona.IdentityId).ConfigureAwait(true)
+                : null;
+
+            IReadOnlyList<RelayEndpoint> linkedRelays = Array.Empty<RelayEndpoint>();
+            if (_relayDirectory != null)
+            {
+                var allRelays = await _relayDirectory.ListAsync().ConfigureAwait(true);
+                linkedRelays = allRelays
+                    .Where(r => r.LinkedOwnerIdentityIds.Contains(persona.IdentityId))
+                    .Select(r => r.Endpoint)
+                    .Distinct()
+                    .ToList();
+            }
+
             var dialogParams = new ShareInvitationDialogParams(
                 IdentityId: persona.IdentityId,
                 DeliveryToken: null,
                 EndpointHosts: new[] { "127.0.0.1" },
-                BoundPort: persona.BoundPort);
+                BoundPort: persona.BoundPort,
+                IdentityKey: identityKey,
+                RelayEndpoint: linkedRelays.FirstOrDefault(),
+                AvailableRelays: linkedRelays);
 
             await _windowManager.ShowDialogAsync<ShareInvitationDialogViewModel, ShareInvitationDialogParams>(dialogParams);
         }

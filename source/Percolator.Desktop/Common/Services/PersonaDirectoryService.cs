@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Desktop.Common.Storage;
@@ -29,7 +30,7 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
     private readonly ICryptoEngine _crypto;
     private readonly IDateTimeProvider _time;
     private readonly IDesktopSettingsRepository _settings;
-    private readonly IProfileSyncWorkflow _profileSyncWorkflow;
+    private readonly IServiceScopeFactory _scopeFactory;
     private readonly IRelayDirectory _relayDirectory;
 
     public PersonaDirectoryService(
@@ -39,7 +40,7 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         ICryptoEngine crypto,
         IDateTimeProvider time,
         IDesktopSettingsRepository settings,
-        IProfileSyncWorkflow profileSyncWorkflow,
+        IServiceScopeFactory scopeFactory,
         IRelayDirectory relayDirectory)
     {
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
@@ -48,7 +49,7 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         _crypto = crypto ?? throw new ArgumentNullException(nameof(crypto));
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
-        _profileSyncWorkflow = profileSyncWorkflow ?? throw new ArgumentNullException(nameof(profileSyncWorkflow));
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
     }
 
@@ -130,7 +131,9 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         var relays = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
         if (relays.Any(r => r.LinkedOwnerIdentityIds.Contains(identityId)))
         {
-            var publishRes = await _profileSyncWorkflow.PublishOwnProfileAsync(
+            using var scope = _scopeFactory.CreateScope();
+            var profileSyncWorkflow = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
+            var publishRes = await profileSyncWorkflow.PublishOwnProfileAsync(
                 new PublishOwnProfileCommand(
                     identityId,
                     trimmed,

@@ -10,7 +10,9 @@ using Percolator.Domain.Identities.ValueObjects;
 
 public sealed class PeerInvitationCodec : IPeerInvitationCodec
 {
-    private const string SchemePrefix = "percolator://invite/";
+    private const string Scheme = "percolator://";
+    private const string InvitePathPrefix = "invite/";
+    private const string SchemePrefix = Scheme + InvitePathPrefix;
     // Version 2 drops the obsolete 16-byte routing token: post-PROTO recipients are
     // addressed by account identity on a single relay, and the delivery UAK is derived
     // from the peer's profile key rather than carried in the invitation.
@@ -47,13 +49,18 @@ public sealed class PeerInvitationCodec : IPeerInvitationCodec
         }
 
         var input = invitationString.Trim().Trim('"', '\'');
-        if (!input.StartsWith(SchemePrefix, StringComparison.OrdinalIgnoreCase))
+        if (input.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase))
         {
-            return DomainResult<PeerInvitationPayload>.Failure(
-                new DomainError("INVALID_INVITATION_URI", $"Invitation URI must begin with '{SchemePrefix}'."));
+            input = input.Substring(Scheme.Length);
         }
 
-        var rawBase64Url = input.Substring(SchemePrefix.Length);
+        if (!input.StartsWith(InvitePathPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return DomainResult<PeerInvitationPayload>.Failure(
+                new DomainError("INVALID_INVITATION_URI", $"Invitation URI must begin with '{SchemePrefix}' or '{InvitePathPrefix}'."));
+        }
+
+        var rawBase64Url = input.Substring(InvitePathPrefix.Length);
         if (string.IsNullOrWhiteSpace(rawBase64Url))
         {
             return DomainResult<PeerInvitationPayload>.Failure(

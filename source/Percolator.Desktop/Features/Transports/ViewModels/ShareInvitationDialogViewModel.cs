@@ -32,8 +32,7 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
     private readonly DeliveryToken? _deliveryToken;
     private readonly IReadOnlyList<string> _endpointHosts;
     private readonly int _boundPort;
-    private readonly IdentityKey _identityKey;
-    private readonly RelayEndpoint _relayEndpoint;
+    private readonly IdentityKey? _identityKey;
 
     public ShareInvitationDialogViewModel(
         IDialogContext<ShareInvitationDialogParams> dialogContext,
@@ -53,11 +52,23 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
         _deliveryToken = p.DeliveryToken;
         _endpointHosts = p.EndpointHosts ?? Array.Empty<string>();
         _boundPort = p.BoundPort;
-        _identityKey = p.IdentityKey ?? IdentityKey.FromBytes(new byte[32]);
-        _relayEndpoint = p.RelayEndpoint ?? RelayEndpoint.Parse("127.0.0.1:5100");
+        _identityKey = p.IdentityKey;
+        AvailableRelays = p.AvailableRelays is { Count: > 0 }
+            ? p.AvailableRelays
+            : p.RelayEndpoint != null
+                ? new[] { p.RelayEndpoint }
+                : Array.Empty<RelayEndpoint>();
+        _selectedRelayEndpoint = p.RelayEndpoint ?? AvailableRelays.FirstOrDefault();
 
         UpdateInvitationPayload();
     }
+
+    public IReadOnlyList<RelayEndpoint> AvailableRelays { get; }
+
+    [ObservableProperty]
+    private RelayEndpoint? _selectedRelayEndpoint;
+
+    partial void OnSelectedRelayEndpointChanged(RelayEndpoint? value) => UpdateInvitationPayload();
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsCustomRangeVisible))]
@@ -137,10 +148,26 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
                 _ => null
             };
 
+            if (_identityKey == null)
+            {
+                InvitationUrl = string.Empty;
+                QrCodePngBytes = null;
+                ErrorMessage = "Identity key not found for this persona.";
+                return;
+            }
+
+            if (SelectedRelayEndpoint == null)
+            {
+                InvitationUrl = string.Empty;
+                QrCodePngBytes = null;
+                ErrorMessage = "Add and link a relay first to generate an invitation link.";
+                return;
+            }
+
             var payload = new PeerInvitationPayload(
                 _identityId,
                 _identityKey,
-                _relayEndpoint);
+                SelectedRelayEndpoint);
 
             InvitationUrl = _invitationCodec.Encode(payload);
             QrCodePngBytes = _qrCodeGenerator.GeneratePngBytes(InvitationUrl);
