@@ -3,6 +3,7 @@ using Percolator.Application.Sessions;
 using Percolator.Application.Tests.TestDoubles;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
@@ -251,6 +252,26 @@ public sealed class GroupKeyDistributionServiceTests
 
         result.IsSuccess.Should().BeTrue();
         _handshakeService.InitiateCount.Should().Be(1, "only member2 needed an on-demand session");
+    }
+
+    [Test]
+    public async Task EnsureSenderKeyDistributedAsync_BundleNotFound_RemovesStaleDeviceRegistrationsAndContinues()
+    {
+        var group = BuildActiveGroup();
+        var endpoint = RelayEndpoint.Parse("percolator://relay.example.com");
+        var secondaryDevice = new DeviceId(2);
+        await _deviceRegistrationStore.UpsertAsync(_member1, endpoint, DeviceId.Primary, RegistrationId.GenerateRandom());
+        await _deviceRegistrationStore.UpsertAsync(_member1, endpoint, secondaryDevice, RegistrationId.GenerateRandom());
+
+        _preKeyBundleProvider.ErrorToReturn = new DomainError("PREKEY_BUNDLE_NOT_FOUND", "bundle gone");
+
+        var result = await _service.EnsureSenderKeyDistributedAsync(group, _senderId);
+
+        result.IsSuccess.Should().BeTrue();
+        _deviceRegistrationStore.RemoveCount.Should().Be(2, "each dead device's stale registration is dropped");
+        (await _deviceRegistrationStore.GetDeviceMapAsync(_member1, endpoint)).Should().BeEmpty();
+        _payloadSender.SentPayloads.Should().BeEmpty();
+        _distributionRepo.AllRecords.Should().BeEmpty("skipped targets are not marked distributed");
     }
 
     [Test]

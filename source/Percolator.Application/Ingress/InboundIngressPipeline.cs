@@ -51,8 +51,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
-    private readonly IGroupStateSynchronizer _groupStateSynchronizer;
-    private readonly IGroupReconcileGate _groupReconcileGate;
+    private readonly PendingGroupMembershipConfirmer _pendingMembershipConfirmer;
     private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
     private readonly ILogger<InboundIngressPipeline> _logger;
 
@@ -77,8 +76,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         ILocalDeviceContext localDeviceContext,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
         GroupSendEndorsementCoordinator endorsementCoordinator,
-        IGroupStateSynchronizer groupStateSynchronizer,
-        IGroupReconcileGate groupReconcileGate,
+        PendingGroupMembershipConfirmer pendingMembershipConfirmer,
         IPeerIdentityKeyPinStore identityKeyPinStore,
         ILogger<InboundIngressPipeline> logger)
     {
@@ -107,8 +105,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
-        _groupStateSynchronizer = groupStateSynchronizer ?? throw new ArgumentNullException(nameof(groupStateSynchronizer));
-        _groupReconcileGate = groupReconcileGate ?? throw new ArgumentNullException(nameof(groupReconcileGate));
+        _pendingMembershipConfirmer = pendingMembershipConfirmer ?? throw new ArgumentNullException(nameof(pendingMembershipConfirmer));
         _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -634,24 +631,9 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
             !groupChannel.ActiveMembers.Any(m => m.Id == group.AuthorIdentityId) &&
             groupChannel.PendingMembers.Any(m => m.Id == group.AuthorIdentityId))
         {
-            var reconcileResult = await _groupReconcileGate.ExecuteCoalescedAsync(
-                group.ChannelId,
-                group.RecipientIdentityId,
-                token => _groupStateSynchronizer.ReconcileFromRelayAsync(group.ChannelId, group.RecipientIdentityId, token),
-                ct).ConfigureAwait(false);
-            if (reconcileResult.IsFailure && reconcileResult.Error.Code != "RECONCILE_COOLDOWN_ACTIVE")
-            {
-                _logger.LogWarning(
-                    "Pending-author group reconcile failed for channel {ChannelId}: {ErrorCode} - {ErrorDescription}",
-                    group.ChannelId,
-                    reconcileResult.Error.Code,
-                    reconcileResult.Error.Description);
-            }
-
-            if (reconcileResult.IsSuccess)
-            {
-                groupChannel = await _channelRepository.GetGroupByIdAsync(group.ChannelId, ct).ConfigureAwait(false);
-            }
+            await _pendingMembershipConfirmer.TryConfirmActiveMembershipAsync(
+                group.ChannelId, group.RecipientIdentityId, group.AuthorIdentityId, ct).ConfigureAwait(false);
+            groupChannel = await _channelRepository.GetGroupByIdAsync(group.ChannelId, ct).ConfigureAwait(false);
         }
 
         if (groupChannel == null ||

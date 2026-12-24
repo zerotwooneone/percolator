@@ -135,6 +135,12 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
 
             return DomainResult<PreKeyBundle>.Success(bundle);
         }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.NotFound)
+        {
+            return DomainResult<PreKeyBundle>.Failure(new DomainError(
+                "PREKEY_BUNDLE_NOT_FOUND",
+                $"Remote relay RPC error: {ex.Status.Detail ?? ex.Message}"));
+        }
         catch (RpcException ex)
         {
             return DomainResult<PreKeyBundle>.Failure(new DomainError(

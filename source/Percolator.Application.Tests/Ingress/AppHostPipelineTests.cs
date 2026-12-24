@@ -97,6 +97,14 @@ public sealed class AppHostPipelineTests
             pinStore,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupKeyDistributionService>.Instance);
 
+        var pendingMembershipConfirmer = new Percolator.Application.Groups.PendingGroupMembershipConfirmer(
+            reconcileGate,
+            _groupStateSynchronizer,
+            _channelRepo,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Application.Groups.PendingGroupMembershipConfirmer>.Instance,
+            maxAttempts: 3,
+            retryDelay: TimeSpan.FromMilliseconds(1));
+
         _handshakeResponder = new HandshakeResponder(
             _identityKeyStore,
             _preKeyStore,
@@ -113,8 +121,7 @@ public sealed class AppHostPipelineTests
             new FakeLocalDeviceContext(DeviceId.Primary),
             deviceRegStore,
             _groupKeyDistributionService,
-            _groupStateSynchronizer,
-            reconcileGate,
+            pendingMembershipConfirmer,
             pinStore,
             _channelLockService);
 
@@ -139,8 +146,7 @@ public sealed class AppHostPipelineTests
             new PrimaryLocalDeviceContext(),
             deviceRegStore,
             endorsementCoordinator,
-            _groupStateSynchronizer,
-            reconcileGate,
+            pendingMembershipConfirmer,
             pinStore,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<InboundIngressPipeline>.Instance);
 

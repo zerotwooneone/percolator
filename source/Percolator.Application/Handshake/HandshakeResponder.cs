@@ -44,8 +44,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
     private readonly IGroupKeyDistributionService _groupKeyDistributionService;
-    private readonly IGroupStateSynchronizer _groupStateSynchronizer;
-    private readonly IGroupReconcileGate _groupReconcileGate;
+    private readonly PendingGroupMembershipConfirmer _pendingMembershipConfirmer;
     private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
     private readonly IChannelLockService _channelLockService;
 
@@ -65,8 +64,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
         ILocalDeviceContext localDeviceContext,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
         IGroupKeyDistributionService groupKeyDistributionService,
-        IGroupStateSynchronizer groupStateSynchronizer,
-        IGroupReconcileGate groupReconcileGate,
+        PendingGroupMembershipConfirmer pendingMembershipConfirmer,
         IPeerIdentityKeyPinStore identityKeyPinStore,
         IChannelLockService channelLockService)
     {
@@ -85,8 +83,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
         _groupKeyDistributionService = groupKeyDistributionService ?? throw new ArgumentNullException(nameof(groupKeyDistributionService));
-        _groupStateSynchronizer = groupStateSynchronizer ?? throw new ArgumentNullException(nameof(groupStateSynchronizer));
-        _groupReconcileGate = groupReconcileGate ?? throw new ArgumentNullException(nameof(groupReconcileGate));
+        _pendingMembershipConfirmer = pendingMembershipConfirmer ?? throw new ArgumentNullException(nameof(pendingMembershipConfirmer));
         _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
         _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
     }
@@ -196,7 +193,8 @@ public sealed class HandshakeResponder : IHandshakeResponder
 
                 if (group.PendingMembers.Any(m => m.Id == envelope.SenderIdentityId))
                 {
-                    if (await ConfirmPendingSenderMembershipAsync(group.Id, envelope, ct).ConfigureAwait(false))
+                    if (await _pendingMembershipConfirmer.TryConfirmActiveMembershipAsync(
+                            group.Id, envelope.RecipientIdentityId, envelope.SenderIdentityId, ct).ConfigureAwait(false))
                     {
                         return true;
                     }
@@ -222,66 +220,10 @@ public sealed class HandshakeResponder : IHandshakeResponder
 
         foreach (var candidate in pendingCandidates)
         {
-            if (await ConfirmPendingSenderMembershipAsync(candidate.Id, envelope, ct).ConfigureAwait(false))
+            if (await _pendingMembershipConfirmer.TryConfirmActiveMembershipAsync(
+                    candidate.Id, envelope.RecipientIdentityId, envelope.SenderIdentityId, ct).ConfigureAwait(false))
             {
                 return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Confirms whether a locally-pending group sender has been promoted to active on the
-    /// relay. RECONCILE_COOLDOWN_ACTIVE means a reconcile completed inside the cooldown
-    /// window, so the local snapshot may lag mutations committed during that window — the
-    /// handshake's arrival itself signals a promotion may have just committed. Retry
-    /// through the cooldown instead of quarantining on stale state; the gate keeps the
-    /// relay-call rate limit regardless of retry count.
-    /// </summary>
-    private async ValueTask<bool> ConfirmPendingSenderMembershipAsync(
-        ChannelId groupId,
-        InboundHandshakeEnvelope envelope,
-        CancellationToken ct)
-    {
-        const int maxAttempts = 15;
-        var retryDelay = TimeSpan.FromMilliseconds(400);
-
-        for (var attempt = 0; attempt < maxAttempts; attempt++)
-        {
-            var reconcileResult = await _groupReconcileGate.ExecuteCoalescedAsync(
-                groupId,
-                envelope.RecipientIdentityId,
-                token => _groupStateSynchronizer.ReconcileFromRelayAsync(groupId, envelope.RecipientIdentityId, token),
-                ct).ConfigureAwait(false);
-
-            if (reconcileResult.IsSuccess)
-            {
-                var refreshed = await _channelRepo.GetGroupByIdAsync(groupId, ct).ConfigureAwait(false);
-                if (refreshed == null ||
-                    !refreshed.ActiveMembers.Any(m => m.Id == envelope.RecipientIdentityId))
-                {
-                    return false;
-                }
-                if (refreshed.ActiveMembers.Any(m => m.Id == envelope.SenderIdentityId))
-                {
-                    return true;
-                }
-                if (!refreshed.PendingMembers.Any(m => m.Id == envelope.SenderIdentityId))
-                {
-                    return false;
-                }
-                // Still pending after a fresh reconcile — the promotion may have committed
-                // while the fetch was in flight; wait briefly and re-check.
-            }
-            else if (reconcileResult.Error!.Code != "RECONCILE_COOLDOWN_ACTIVE")
-            {
-                return false;
-            }
-
-            if (attempt + 1 < maxAttempts)
-            {
-                await Task.Delay(retryDelay, ct).ConfigureAwait(false);
             }
         }
 

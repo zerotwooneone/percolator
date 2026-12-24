@@ -39,6 +39,7 @@ public sealed class HandshakeServiceTests
     private InMemoryChannelRepository _channelRepo = null!;
     private InMemoryPeerDeviceRegistrationStore _deviceRegistrationStore = null!;
     private FakeLocalDeviceContext _localDeviceContext = null!;
+    private NoOpGroupStateSynchronizer _groupStateSynchronizer = null!;
     private HandshakeInitiator _handshakeInitiator = null!;
     private HandshakeResponder _handshakeResponder = null!;
 
@@ -71,6 +72,7 @@ public sealed class HandshakeServiceTests
         _routingCoordinator = new RoutingCoordinator(_routingRepo, _timeProvider);
         _channelRepo = new InMemoryChannelRepository();
         _deviceRegistrationStore = new InMemoryPeerDeviceRegistrationStore();
+        _groupStateSynchronizer = new NoOpGroupStateSynchronizer();
 
         _localDeviceContext = new FakeLocalDeviceContext(DeviceId.Primary);
 
@@ -121,8 +123,13 @@ public sealed class HandshakeServiceTests
             _localDeviceContext,
             _deviceRegistrationStore,
             gkd,
-            new NoOpGroupStateSynchronizer(),
-            new Percolator.Application.Groups.GroupReconcileGate(_timeProvider),
+            new Percolator.Application.Groups.PendingGroupMembershipConfirmer(
+                new Percolator.Application.Groups.GroupReconcileGate(_timeProvider),
+                _groupStateSynchronizer,
+                _channelRepo,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Application.Groups.PendingGroupMembershipConfirmer>.Instance,
+                maxAttempts: 3,
+                retryDelay: TimeSpan.FromMilliseconds(1)),
             new InMemoryPeerIdentityKeyPinStore(),
             new Percolator.Application.Services.KeyedSemaphoreLockService());
 
@@ -772,6 +779,77 @@ public sealed class HandshakeServiceTests
     }
 
     [Test]
+    public async Task ReceiveInvitationAsync_PendingGroupMember_PromotedDuringReconcile_BypassesQuarantine()
+    {
+        // Arrange: Alice is still PendingMembers in Bob's local snapshot — her accept
+        // commit raced ahead of the last reconcile. The reconcile promotes her, so her
+        // 0-RTT handshake must be processed, not quarantined.
+        var groupId = ChannelId.New();
+        var group = Percolator.Domain.Channels.Model.GroupChannel.CreateGenesis(
+            groupId,
+            _bobId,
+            "Co-Member Group",
+            _timeProvider,
+            RelayEndpoint.Parse("percolator://relay.example.com"),
+            initialInvitees: new[] { _aliceId }).Value!;
+        await _channelRepo.SaveGroupAsync(group);
+
+        _groupStateSynchronizer.OnReconcile = async (channelId, _) =>
+        {
+            var fetched = await _channelRepo.GetGroupByIdAsync(channelId);
+            fetched!.PromotePendingMember(_aliceId, _timeProvider).IsSuccess.Should().BeTrue();
+            await _channelRepo.SaveGroupAsync(fetched);
+            return Percolator.Domain.Common.DomainResult.Success();
+        };
+
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+
+        var envelope = BuildAliceEnvelope(bobBundle, Array.Empty<byte>()) with { GroupChannelId = groupId };
+
+        // Act
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        _groupStateSynchronizer.CallCount.Should().Be(1);
+        (await _pendingHandshakeRepo.GetPendingHandshakeAsync(_bobId, _aliceId))
+            .Should().BeNull("a group member confirmed active by reconcile must not be quarantined");
+        (await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical)).Should().NotBeNull();
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_PendingGroupMember_NeverPromoted_StaysQuarantined()
+    {
+        // Arrange: Alice is pending locally and the reconcile confirms she is still not
+        // active — the handshake is quarantined for the contact-approval path instead of
+        // establishing a session.
+        var groupId = ChannelId.New();
+        var group = Percolator.Domain.Channels.Model.GroupChannel.CreateGenesis(
+            groupId,
+            _bobId,
+            "Co-Member Group",
+            _timeProvider,
+            RelayEndpoint.Parse("percolator://relay.example.com"),
+            initialInvitees: new[] { _aliceId }).Value!;
+        await _channelRepo.SaveGroupAsync(group);
+
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+
+        var envelope = BuildAliceEnvelope(bobBundle, Array.Empty<byte>()) with { GroupChannelId = groupId };
+
+        // Act
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        _groupStateSynchronizer.CallCount.Should().Be(1);
+        (await _pendingHandshakeRepo.GetPendingHandshakeAsync(_bobId, _aliceId)).Should().NotBeNull();
+        (await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical)).Should().BeNull();
+    }
+
+    [Test]
     public async Task ReceiveInvitationAsync_PendingOutboundContact_MatchingKey_ActivatesChannelAndContact()
     {
         // Arrange: Bob previously sent Alice an outbound contact request, pinning her
@@ -851,9 +929,17 @@ public sealed class HandshakeServiceTests
 
     private sealed class NoOpGroupStateSynchronizer : Percolator.Application.Ports.IGroupStateSynchronizer
     {
+        public Func<ChannelId, PublicIdentityId, ValueTask<Percolator.Domain.Common.DomainResult>>? OnReconcile { get; set; }
+        public int CallCount { get; private set; }
+
         public ValueTask<Percolator.Domain.Common.DomainResult> ReconcileFromRelayAsync(
             ChannelId channelId,
             PublicIdentityId localOwnerId,
-            CancellationToken ct = default) => ValueTask.FromResult(Percolator.Domain.Common.DomainResult.Success());
+            CancellationToken ct = default)
+        {
+            CallCount++;
+            return OnReconcile?.Invoke(channelId, localOwnerId)
+                ?? ValueTask.FromResult(Percolator.Domain.Common.DomainResult.Success());
+        }
     }
 }

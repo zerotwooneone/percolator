@@ -179,6 +179,10 @@ public sealed class GrpcRelayAnonymousPreKeyClient : IRelayAnonymousPreKeyClient
                 otpk,
                 response.OneTimePrekeyId));
         }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.NotFound)
+        {
+            return DomainResult<PreKeyBundle>.Failure(new DomainError("PREKEY_BUNDLE_NOT_FOUND", ex.Status.Detail ?? ex.Message));
+        }
         catch (RpcException ex)
         {
             return DomainResult<PreKeyBundle>.Failure(new DomainError("PREKEY_FETCH_FAILED", ex.Status.Detail ?? ex.Message));

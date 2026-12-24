@@ -185,7 +185,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                         recipientDevice.Value,
                         sessionEnsure.Error!.Code,
                         sessionEnsure.Error!.Description);
-                    if (sessionEnsure.Error!.Code is "NotFound" or "PREKEY_BUNDLE_NOT_FOUND")
+                    if (sessionEnsure.Error!.Code == "PREKEY_BUNDLE_NOT_FOUND")
                     {
                         await _deviceRegistrationStore.RemoveAsync(
                             recipient, group.RelayEndpoint, recipientDevice, ct).ConfigureAwait(false);

@@ -334,6 +334,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IPeerIdentityKeyPinStore, SqlitePeerIdentityKeyPinStore>();
         services.AddSingleton<IGroupStatePersistenceUnit, SqliteGroupStatePersistenceUnit>();
         services.AddSingleton<Percolator.Application.Groups.IGroupReconcileGate, Percolator.Application.Groups.GroupReconcileGate>();
+        services.AddScoped<Percolator.Application.Groups.PendingGroupMembershipConfirmer>();
         services.AddScoped<MismatchedDeviceHealer>();
         services.AddScoped<Percolator.Application.Egress.IPairwiseDeviceEncryptor, Percolator.Application.Egress.PairwiseDeviceEncryptor>();
         services.AddScoped<OutboxWorker>();

@@ -57,6 +57,8 @@ public static class ApplicationServiceCollectionExtensions
         // Group key distribution and peer services
         services.AddScoped<IGroupKeyDistributionService, GroupKeyDistributionService>();
         services.AddScoped<IGroupStateSynchronizer, Percolator.Application.Groups.GroupStateSynchronizer>();
+        services.AddSingleton<Percolator.Application.Groups.IGroupReconcileGate, Percolator.Application.Groups.GroupReconcileGate>();
+        services.AddScoped<Percolator.Application.Groups.PendingGroupMembershipConfirmer>();
         services.AddScoped<PeerProfileQueryService>();
         services.AddScoped<IContactRequestCoordinator, ContactRequestCoordinator>();
         services.AddScoped<IOutboundConnectionWorkflow, OutboundConnectionWorkflow>();
