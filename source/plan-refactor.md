@@ -318,3 +318,72 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
   4. Add round-trip persistence tests per converted blob, mirroring the `SqlitePendingHandshakeRepositoryTests` round-trip test from `INT-FIX-05`.
 - **Verify**:
   - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --verbosity minimal`
+
+---
+
+### `INT-FIX-06` ⬜ — Domain Integration Tests: Migrate `GroupMutationScenarioTests` & `ScenarioGroupBuilder` onto the `RelayMutationDelta` Ledger API
+- **Dependencies**: none (pre-existing breakage — must land **before** `INT-REF-03`, whose full-solution gate cannot pass while these files fail to compile).
+- **Allowed Projects**: `Percolator.Domain.IntegrationTests` **only**. Do not modify `Percolator.Domain` production code.
+- **Context (why the build is broken)**: The Groups V2 ledger refactor migrated `RelayGroupLedger` from an externally-supplied role-set model to a self-contained member-table model, but the two consumer files in this test project were never migrated. They fail to compile with `CS0103: The name 'EncryptedEntriesBlob' does not exist` (6x) and `CS7036` on `GroupChannel.Rebase` (1x). `EncryptedEntriesBlob` is deleted from the codebase — do not reintroduce it.
+- **Reference example of correct new-API usage**: `source/Percolator.Domain.Tests/Delivery/RelayGroupLedgerTests.cs` — read it first.
+- **Current production API surface** (all in `source/Percolator.Domain/Delivery/Hosting/`):
+  - `RelayGroupLedger.CommitMutation(EpochNumber baseEpoch, RelayMutationDelta delta, ZkPresentationBytes presentation, ServerSecretParamsBytes serverSecretParams, IZkGroupVerifier zkVerifier, IDateTimeProvider timeProvider)` — the ledger owns role state internally; the trailing `adminSet`/`activeSet`/`pendingSet` parameters and the blob parameter are **gone**.
+  - `RelayMutationDelta` variants (records, constructed with `new`): `AddPending(UuidCiphertextBytes target, ChannelRole role)`, `PromotePending(EncryptedFieldBytes? profile)`, `DeletePending(target)`, `DeleteMember(target)`, `ModifyRole(target, newRole)`, `SetTitle(EncryptedFieldBytes title)`, `SetDisappearingTimer(EncryptedFieldBytes timer)`, `SetOwnProfileCredential(EncryptedFieldBytes? profile)`. Authorization is enforced inside the ledger: `AddPending`/`SetTitle`/`ModifyRole` require the presenter to be an **active admin** in the ledger's own member table; `PromotePending` requires the presenter to be a pending member.
+  - `RelayGroupLedger.Rehydrate(channelId, relayIdentityId, epoch, encryptedTitle, encryptedDisappearingTimer, publicParams, IEnumerable<RelayMemberEntry> activeMembers, IEnumerable<RelayPendingMemberEntry> pendingMembers, lastUpdatedUtc)` — direct state seeding (throws on invalid input; requires at least one active admin). `RelayMemberEntry(uuidCiphertext, role, joinedAtEpoch, joinedAtUtc, EncryptedFieldBytes? profile)`; `RelayPendingMemberEntry(uuidCiphertext, role, addedByCiphertext, invitedAtUtc)`.
+  - `EncryptedFieldBytes.FromSpan(...)` is length-agnostic — reuse the old blob sizes (`new byte[128]`/`[140]`/`[160]`/`[180]`) verbatim.
+  - `GroupChannel.Rebase` gained a third parameter: `Rebase(newEpoch, currentMembers, ICryptoEngine cryptoEngine, IDateTimeProvider timeProvider, ...)`. `_cryptoEngine` in the test fixture is a `ScenarioCryptoEngine`, which implements `ICryptoEngine` — pass it directly.
+- **Changes**:
+  1. **`Builders/ScenarioGroupBuilder.cs`** — the ledger must seed members as active from genesis, with configurable roles (mutation authorization is now internal to the ledger, so a member's ledger-side role can no longer be injected per-call):
+     - Add a field: `private readonly Dictionary<ScenarioParticipant, ChannelRole> _ledgerRoles = new();`
+     - Change the method signature to `public ScenarioGroupBuilder WithMember(ScenarioParticipant member, ChannelRole ledgerRole = ChannelRole.Member)` and, inside the existing `if (!_members.Contains(member))` block, add `_ledgerRoles[member] = ledgerRole;` after `_members.Add(member);`. Channel-side invite/promote behavior stays exactly as-is — the role parameter affects only the ledger seed.
+     - Replace the entire ledger-construction block (the `genesisBlob`/`adminSet`/`activeSet`/`pendingSet` locals and the `RelayGroupLedger.CreateGenesis(...)` call) with direct seeding via `Rehydrate`:
+       ```csharp
+       // 3. RelayGroupLedger — seed member state directly. Mutation authorization is
+       // internal to the ledger (Groups V2 model): a member's ledger-side role is fixed
+       // at genesis because roles cannot be injected per-commit.
+       var activeEntries = _members.Select(m => new RelayMemberEntry(
+           ScenarioZkProofEngine.CiphertextFor(m.IdentityId),
+           m == _admin ? ChannelRole.Admin : _ledgerRoles.GetValueOrDefault(m, ChannelRole.Member),
+           EpochNumber.Genesis,
+           _timeProvider.UtcNow,
+           null)).ToList();
+
+       var ledger = RelayGroupLedger.Rehydrate(
+           channelId,
+           relay,
+           EpochNumber.Genesis,
+           EncryptedFieldBytes.FromSpan(new byte[128]),
+           EncryptedFieldBytes.FromSpan(new byte[128]),
+           publicParams,
+           activeEntries,
+           Array.Empty<RelayPendingMemberEntry>(),
+           _timeProvider.UtcNow);
+       ```
+       All required types are already in scope via the file's existing usings (`Percolator.Domain.Channels.ValueObjects`, `Percolator.Domain.Delivery.Hosting`, `Percolator.Domain.Delivery.ValueObjects`). `System.Linq` is needed for `Select`/`ToList` — check whether the project uses implicit usings; if the file does not compile, add `using System.Linq;`.
+  2. **`GroupMutationScenarioTests.cs`** — migrate all three tests. General rule for every `ledger.CommitMutation(...)` call: delete the mutation-kind enum argument, the blob argument, and the three trailing `HashSet<UuidCiphertextBytes>` arguments; pass a `new RelayMutationDelta.Xxx(...)` as the second argument instead. Exact edits:
+     - **Test `GroupRebase_ConcurrentEpochMutationConflict_ResolvesViaRebase`**:
+       - `.WithMember(bob)` becomes `.WithMember(bob, ChannelRole.Admin)` — Bob must be a ledger-side active admin **from genesis**, otherwise his retried `SetTitle` is rejected as `UNAUTHORIZED_MUTATION`. The explicit channel-side `channel.ChangeMemberRole(..., ChannelRole.Admin, ...)` call stays — it is still required for `bobChannel.RenameGroup` authorization and preserves the `channel.CurrentEpoch == 3` assertion.
+       - Delete the three now-unused role-set helper local functions `AdminSet()`, `ActiveSet()`, `PendingWithCharlie()` and the blob locals `aliceNewBlob`, `bobNewBlob`, `finalBlob`.
+       - Alice's commit becomes:
+         ```csharp
+         var aliceCommit = ledger.CommitMutation(
+             EpochNumber.Genesis,
+             new RelayMutationDelta.AddPending(ScenarioZkProofEngine.CiphertextFor(charlie.IdentityId), ChannelRole.Member),
+             aliceProof,
+             ScenarioGroupBuilder.ScenarioServerSecretParams,
+             _zkEngine,
+             _timeProvider);
+         ```
+       - Bob's stale commit uses the same shape with `bobProof` and delta `new RelayMutationDelta.SetTitle(EncryptedFieldBytes.FromSpan(new byte[140]))`.
+       - The `EPOCH_CONFLICT` / `"Rebase required"` assertions are unchanged (the production error message still contains that text).
+       - Fix the rebase call to `bobChannel.Rebase(ledger.CurrentEpoch, updatedMembers, _cryptoEngine, _timeProvider);`
+       - Bob's retry uses the same shape with `retryProof`, `ledger.CurrentEpoch` as base epoch, and delta `new RelayMutationDelta.SetTitle(EncryptedFieldBytes.FromSpan(new byte[180]))`. Final assertions (`IsSuccess`, `CurrentEpoch == 2`) unchanged.
+     - **Test `NonAdminMutation_IsRejectedByRoleSets`**: the commit becomes `ledger.CommitMutation(ledger.CurrentEpoch, new RelayMutationDelta.SetTitle(EncryptedFieldBytes.FromSpan(new byte[140])), bobProof, ScenarioGroupBuilder.ScenarioServerSecretParams, _zkEngine, _timeProvider)`. Bob is seeded as a plain active member (default `.WithMember(bob)`), so the ledger itself rejects him — the `UNAUTHORIZED_MUTATION` and epoch-unchanged assertions are unchanged. Update the stale comment: authorization is now enforced by the ledger's internal member table, not an externally supplied role set.
+     - **Test `InvalidPresentation_IsRejectedBeforeRoleChecks`**: same `SetTitle` transformation with `proof`; the `INVALID_ZK_PROOF` assertion is unchanged. Rename the test to `InvalidPresentation_IsRejectedBeforeAuthorization` and update its comments — presentation verification still runs before authorization, but there are no longer separate "role checks".
+- **Key semantic invariants to preserve** (do not weaken assertions):
+  - Ledger epochs: genesis `0`, after Alice's commit `1`, after Bob's retry `2`.
+  - `ScenarioZkProofEngine` needs **no changes** — its `VerifyPresentation` already maps presentations to deterministic ciphertexts compatible with the internal member table.
+  - The builder is consumed only by `GroupMutationScenarioTests.cs` — no other files need migration.
+- **Verify**:
+  - `dotnet test source/Percolator.Domain.IntegrationTests --no-restore --verbosity minimal` (all tests pass)
+  - `dotnet build source/Percolator.sln --no-restore --nologo -v q` produces **zero** `error CS` lines (full-solution compile gate — adopt this as the standing check for every subsequent ticket)
