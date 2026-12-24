@@ -208,15 +208,17 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
        - `Task<IReadOnlyDictionary<DeviceId, RegistrationId>> GetDeviceMapAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, CancellationToken ct = default);`
        - `Task RemoveAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, DeviceId deviceId, CancellationToken ct = default);`
        - *(Keep `UpsertIdentityKeyAsync` / `GetIdentityKeyAsync` account-scoped by `peerId`, as `IdentityKey` is a persona's long-term Ed25519 key across relays; owner-scoped TOFU pinning is already handled by `IPeerIdentityKeyPinStore`.)*
-     - Update `PeerDeviceRegistrationEntity` ([RelayEntities.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Infrastructure/Persistence/Entities/RelayEntities.cs)), `PercolatorDbContext` (`HasKey(e => new { e.PeerIdentityId, e.RelayEndpoint, e.DeviceId })`, `Property(e => e.RelayEndpoint).HasMaxLength(256).IsRequired()`), `SqliteDatabaseMigrator.ApplyRetiredTableCleanupAsync` (drop legacy `"PeerDeviceRegistrations"` table if `"relay_endpoint"` column is absent so `CREATE TABLE IF NOT EXISTS` recreates it with the composite PK — it is a self-healing relay cache), `SqlitePeerDeviceRegistrationStore`, and both `InMemoryPeerDeviceRegistrationStore` test doubles (`Percolator.Application.Tests` & `Percolator.Apps.Chat.Tests`).
+     - Update `PeerDeviceRegistrationEntity` ([RelayEntities.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Infrastructure/Persistence/Entities/RelayEntities.cs)), `PercolatorDbContext` (`HasKey(e => new { e.PeerIdentityId, e.RelayEndpoint, e.DeviceId })`, `Property(e => e.RelayEndpoint).HasMaxLength(256).IsRequired()`), `SqlitePeerDeviceRegistrationStore`, and both `InMemoryPeerDeviceRegistrationStore` test doubles (`Percolator.Application.Tests` & `Percolator.Apps.Chat.Tests`).
+     - *(Resolved Q2/Q4: there is NO expectation that pre-existing databases are migrated — DB files will be deleted. Do NOT touch `SqliteDatabaseMigrator`; fresh DBs get the correct schema from `GenerateCreateScript` alone.)*
   2. **Scope `IRatchetSessionRepository` & `VaultRatchetSessionEntity` by `RelayEndpoint`** ([IRatchetSessionRepository.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Ports/IRatchetSessionRepository.cs), [SqliteRatchetSessionRepository.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Infrastructure/Persistence/Repositories/SqliteRatchetSessionRepository.cs)):
      - Update `IRatchetSessionRepository` signatures (using `RelayEndpoint` — never changing `Percolator.Domain`'s `DirectRatchetSession` aggregate):
        - `Task<DirectRatchetSession?> GetSessionAsync(PublicIdentityId ownerId, DeviceId senderDeviceId, PublicIdentityId remotePeerId, DeviceId remoteDeviceId, RelayEndpoint relayEndpoint, CancellationToken ct = default);`
        - `Task SaveSessionAsync(DirectRatchetSession session, RelayEndpoint relayEndpoint, CancellationToken ct = default);`
        - `Task DeleteSessionAsync(PublicIdentityId ownerId, DeviceId senderDeviceId, PublicIdentityId remotePeerId, DeviceId remoteDeviceId, RelayEndpoint relayEndpoint, CancellationToken ct = default);`
-     - Add `public string RelayEndpoint { get; set; } = string.Empty;` to `VaultRatchetSessionEntity` ([VaultRatchetSessionEntities.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Infrastructure/Persistence/Entities/VaultRatchetSessionEntities.cs)); update unique index `ix_vault_ratchet_route` in `PercolatorDbContext` to `(OwnerIdentityId, OwnerDeviceId, RemotePeerId, RemoteDeviceId, RelayEndpoint)`; in `SqliteDatabaseMigrator.ApplyRetiredTableCleanupAsync`, if `vault_ratchet_sessions` exists without `relay_endpoint`, `DROP INDEX IF EXISTS "ix_vault_ratchet_route";` (so `EnsureMissingColumnsAsync` adds `relay_endpoint TEXT NOT NULL DEFAULT ''` and recreates the 5-column unique index without dropping existing single-relay sessions!). Normalize `relayEndpoint.Value` consistently in `SqliteRatchetSessionRepository` and update `InMemoryRatchetSessionRepository` (`Percolator.Application.Tests`) + `GroupLifecycleTestDoubles.cs` (`Percolator.Apps.Chat.Tests`).
+     - Add `public string RelayEndpoint { get; set; } = string.Empty;` to `VaultRatchetSessionEntity` ([VaultRatchetSessionEntities.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Infrastructure/Persistence/Entities/VaultRatchetSessionEntities.cs)); update unique index `ix_vault_ratchet_route` in `PercolatorDbContext` to `(OwnerIdentityId, OwnerDeviceId, RemotePeerId, RemoteDeviceId, RelayEndpoint)`. Normalize `relayEndpoint.Value` consistently in `SqliteRatchetSessionRepository` and update `InMemoryRatchetSessionRepository` (`Percolator.Application.Tests`) + `GroupLifecycleTestDoubles.cs` (`Percolator.Apps.Chat.Tests`).
+     - *(Resolved Q2/Q4: no legacy-schema migration steps — DB files are deleted on upgrade.)*
   3. **Thread Trusted `RelayEndpoint` Through All Ingress, Egress & Handshake Call Sites**:
-     - Add `public RelayEndpoint? RelayEndpoint { get; init; }` on base `InboundEnvelope` ([InboundEnvelope.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Ingress/InboundEnvelope.cs), removing the duplicate derived property on `InboundHandshakeEnvelope`) and set `RelayEndpoint = target.Endpoint` for **all** unwrapped envelopes in `MailboxDrainService.ProcessPersistedAsync` ([MailboxDrainService.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Delivery/MailboxDrainService.cs#L149-L159)) (with fallback `ResolveChannelRelayEndpointAsync(envelope, ct)` in `InboundIngressPipeline` / `HandshakeResponder` for unit tests that construct envelopes directly without `MailboxDrainService`, using a canonical unit-test fallback `RelayEndpoint.Parse("https://127.0.0.1:5000")` only when `envelope.RelayEndpoint == null` and channel lookup has no endpoint).
+     - Add `public RelayEndpoint? RelayEndpoint { get; init; }` on base `InboundEnvelope` ([InboundEnvelope.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Ingress/InboundEnvelope.cs), removing the duplicate derived property on `InboundHandshakeEnvelope`) and set `RelayEndpoint = target.Endpoint` for **all** unwrapped envelopes in `MailboxDrainService.ProcessPersistedAsync` ([MailboxDrainService.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Delivery/MailboxDrainService.cs#L149-L159)) (with fallback `ResolveChannelRelayEndpointAsync(envelope, ct)` in `InboundIngressPipeline` / `HandshakeResponder` for unit tests that construct envelopes directly without `MailboxDrainService`, using a canonical unit-test fallback `RelayEndpoint.Parse("percolator://127.0.0.1:5000")` only when `envelope.RelayEndpoint == null` and channel lookup has no endpoint). *(Resolved Q1: the scheme MUST be `percolator://` — `RelayEndpoint.Create` rejects all other schemes with `INVALID_RELAY_SCHEME`.)*
      - Use the per-relay session lock key `ChannelId.DeterministicForDirect(localId, remoteId, relayEndpoint)` (falling back to 2-arg only if `relayEndpoint == null` in isolated unit tests) across `PairwiseDeviceEncryptor`, `InboundIngressPipeline` (`ProcessDirectAsync` & `RecoverResendableSessionAsync`), `HandshakeInitiator`, and `HandshakeResponder`, and pass `relayEndpoint` to every `_sessionRepo.*` and `_deviceStore.*` call in:
        - `PairwiseDeviceEncryptor` (`job.Route.RelayEndpoint`)
        - `MismatchedDeviceHealer` (`endpoint`)
@@ -226,13 +228,47 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
        - `InboundIngressPipeline` (`direct.RelayEndpoint ?? await ResolveChannelRelayEndpointAsync(...)`)
        - `GroupKeyDistributionService` & `PairwiseSessionEstablishment` (`group.RelayEndpoint` / `relayEndpoint`)
        - `TransportDispatcher` (`route.RelayEndpoint` / `relayEndpoint`)
-  4. **Unit & Persistence Tests**:
+  4. **Full-Fidelity Protobuf Persistence for Quarantined Pending Handshakes** ([SqlitePendingHandshakeRepository.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Infrastructure/Persistence/Repositories/SqlitePendingHandshakeRepository.cs)):
+     - *(Resolved Q3: YES — a quarantined handshake resumed by `CompletePendingHandshakeAsync` must retain its relay provenance; otherwise the responder session is keyed to the canonical fallback endpoint while the initiator's session is keyed to the real relay, breaking per-relay isolation in the primary stranger-contact flow.)*
+     - Replace the hand-rolled `BinaryWriter`/`BinaryReader` `SerializeEnvelope`/`DeserializeEnvelope` pair with a dedicated protobuf storage serializer. The legacy blob **silently drops** `RelayEndpoint`, `GroupChannelId`, `RecipientDeviceId`, `SenderCertificateIdentityKey`, `ContentHint`, and `MessageType` — all six are irrecoverable once the sealed-sender plaintext and transport provenance are gone (sealed-sender-native fields are produced once by libsignal at unwrap time; P2P provenance fields are produced once by transport receipt). Add `Protos/pending_handshake.proto` (zero-config — the csproj glob-includes `Protos\*.proto`):
+       ```proto
+       syntax = "proto3";
+       package percolator.infrastructure;
+       option csharp_namespace = "Percolator.Infrastructure.Protos";
+
+       // Storage-only message — NOT a wire format; evolves independently (see INT-REF-04).
+       // Recipient/sender identity ids are entity key columns on VaultPendingHandshakeEntity
+       // and are therefore deliberately absent from this blob.
+       message PendingHandshakeEnvelopeProto {
+         uint32 sender_device_id = 1;
+         bytes sender_identity_key = 2;                 // 32-byte Ed25519 identity key
+         bytes sender_ephemeral_key = 3;                // 32-byte X25519 ephemeral public key
+         uint32 signed_pre_key_id = 4;
+         optional uint32 one_time_pre_key_id = 5;
+         uint32 pq_pre_key_id = 6;
+         bytes pq_kem_ciphertext = 7;                   // 1569-byte ML-KEM-1024 ciphertext
+         bytes encrypted_payload = 8;
+         int64 received_at_unix_ms = 9;
+         // --- provenance + sealed-sender fields the legacy blob dropped ---
+         optional string relay_endpoint = 10;           // P2P provenance: trusted drain-target endpoint
+         optional bytes group_channel_id = 11;          // P2P artifact: 16-byte group channel UUID
+         optional uint32 recipient_device_id = 12;      // P2P provenance: device-bound mailbox stream
+         optional bytes sender_certificate_identity_key = 13; // Signal USMC: certificate identity key
+         uint32 content_hint = 14;                      // Signal USMC content hint (byte value)
+         uint32 message_type = 15;                      // Signal USMC ciphertext type (byte value)
+       }
+       ```
+     - Add a small mapper class `PendingHandshakeEnvelopeSerializer` (Infrastructure, colocated with the repository or under `Serialization/`) converting `InboundHandshakeEnvelope` ↔ `PendingHandshakeEnvelopeProto`, using the proto3 `optional` `HasXxx` properties for nullable round-trips. Follow the `DatabaseHeader.proto` + `ProtobufHeaderStorage` storage precedent — do NOT extend `ProtobufPayloadSerializer` (it is scoped to wire/app-payload DTOs and drags in `Apps.Chat`/`FileTransfer` dependencies).
+     - `SqlitePendingHandshakeRepository` calls the mapper in place of `SerializeEnvelope`/`DeserializeEnvelope`; recipient/sender identity ids continue to come from the entity key columns, not the blob.
+     - No backward compatibility needed for the blob format (DB files are deleted on upgrade).
+  5. **Unit & Persistence Tests**:
      - `SqliteRatchetSessionRepositoryTests`: verify saving sessions for the same `(ownerId, ownerDevice, remoteId, remoteDevice)` across two distinct `RelayEndpoint`s (`relayA` and `relayB`) preserves **both** sessions independently without evicting the other, while saving a new session on `relayA` supersedes only `relayA`'s prior session.
-     - `SqliteDatabaseMigratorSchemaEvolutionTests`: verify upgrading a pre-`INT-FIX-05` `vault_ratchet_sessions` + `PeerDeviceRegistrations` schema succeeds cleanly.
+     - `SqlitePendingHandshakeRepositoryTests` (new or existing): verify the protobuf round-trip preserves all cryptographic fields byte-for-byte plus the six previously-dropped fields — `RelayEndpoint`, `GroupChannelId`, `RecipientDeviceId`, `SenderCertificateIdentityKey`, `ContentHint`, `MessageType` — including the null/empty cases for each optional field.
+     - *(Dropped: `SqliteDatabaseMigratorSchemaEvolutionTests` — no migration expectation.)*
 - **Verify**:
   - `dotnet test source/Percolator.Application.Tests --no-restore --verbosity minimal`
   - `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --verbosity minimal`
-  - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~SqliteRatchetSessionRepositoryTests|FullyQualifiedName~SqliteDatabaseMigratorSchemaEvolutionTests" --verbosity minimal`
+  - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~SqliteRatchetSessionRepositoryTests|FullyQualifiedName~SqlitePendingHandshakeRepositoryTests" --verbosity minimal`
 
 ---
 
@@ -256,3 +292,29 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 ### `INT-REF-03` ⬜ — Full-Solution Verification & QMS Hygiene Gate
 - Run `dotnet test source/Percolator.sln --no-restore --verbosity minimal` (`0` build errors, `0` failed tests, `0` skipped tests; `Percolator.ApplicationIntegrationTests` executes **4/4 E2E tests**).
 - Run `source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1`.
+
+---
+
+### `INT-REF-04` ⬜ — Infrastructure: Audit & Consolidate Ad-Hoc Byte-Blob Serialization onto Protobuf Storage Messages
+- **Dependencies**: `INT-FIX-05` (establishes the `pending_handshake.proto` storage-proto precedent this ticket generalizes).
+- **Allowed Projects**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`.
+- **Design Rationale**:
+  - Persistence-layer blob columns currently use three inconsistent encodings. Hand-rolled `BinaryWriter`/`BinaryReader` blobs are schema-fragile: fixed field order, no optionality, and any added/removed field silently corrupts or orphans existing rows (exactly the defect class that made the pre-`INT-FIX-05` pending-handshake blob silently drop `RelayEndpoint`/`GroupChannelId`/`RecipientDeviceId`/sealed-sender fields). Proto3 field-numbered encoding makes schema evolution additive and backward/forward tolerant.
+  - Established precedent: `DatabaseHeader.proto` + `ProtobufHeaderStorage` for file storage; `SqlPeerIntroductionConsentRepository` persisting protobuf bytes in a blob column for DB storage. The csproj glob-includes `Protos\*.proto`, so new storage protos are zero-config.
+- **Serialization inventory to revisit** (as of `INT-FIX-05`):
+  1. `SqliteRatchetSessionRepository` — skipped-message-keys blob (`RatchetStateBlob`), hand-rolled `BinaryWriter` (count + repeated `(uint counter, int len, bytes key)`).
+  2. `SqliteOutboxRepository` — cached-device-payloads blob (`CachedDeviceEnvelopesBlob`), hand-rolled binary layout.
+  3. `SqlitePeerProfileRepository` — `MetadataJson` / `AvatarReferenceJson` (`System.Text.Json`): schemaless and lenient but fat, lossy-on-error (swallows parse failures into empty metadata), and inconsistent with the rest of the storage layer. Candidate for conversion OR deliberate retention — decide explicitly rather than by default.
+  4. Any new blob column introduced after this audit must use a dedicated storage `.proto`; add this rule to the infrastructure spec/`repository.spec.md` governance docs.
+- **Design guidance for storage protos**:
+  - Model each blob with a dedicated `.proto` message per concern (do not reuse wire protos — wire format and storage format have independent evolution constraints, and `ProtobufPayloadSerializer`'s app-payload type-switch must not absorb storage types).
+  - Prefer small mapper classes (e.g. `XxxStorageSerializer`) colocated with the repository, mirroring `PendingHandshakeEnvelopeSerializer`.
+  - Keep crypto-material blobs (`byte[]` key/ciphertext columns that are already flat arrays) as plain columns — protobuf only pays off for *structured* blobs.
+  - Envelope-field taxonomy to respect when modelling storage protos: sealed-sender-native fields (`MessageType`, `ContentHint`, `SenderCertificateIdentityKey`) originate inside libsignal's `UnidentifiedSenderMessageContent` and MUST be persisted verbatim when storing an unwrapped envelope (they cannot be re-derived); P2P transport-provenance fields (`RelayEndpoint`, `RecipientDeviceId`) are node-local metadata that likewise cannot be re-derived after quarantine/spooling; `GroupChannelId` is a Percolator group-handshake artifact with no Signal analog.
+- **Changes**:
+  1. Convert `RatchetStateBlob` skipped-keys serialization to a `skipped_keys.proto` storage message (`repeated SkippedKey { uint32 counter = 1; bytes key = 2; }`).
+  2. Convert `CachedDeviceEnvelopesBlob` to an `outbox_cache.proto` storage message (`repeated CachedDevicePayload { uint32 device_id = 1; uint32 registration_id = 2; bytes wire_bytes = 3; }`).
+  3. Decide explicitly on `SqlitePeerProfileRepository` JSON blobs: convert to protobuf for consistency, or document JSON as a deliberate exception (human-debuggable profile metadata) in `spec/repository.spec.md`.
+  4. Add round-trip persistence tests per converted blob, mirroring the `SqlitePendingHandshakeRepositoryTests` round-trip test from `INT-FIX-05`.
+- **Verify**:
+  - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --verbosity minimal`
