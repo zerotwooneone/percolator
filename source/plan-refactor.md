@@ -1,6 +1,6 @@
 # Percolator Integration Test Suite Refactor Plan (`plan-refactor.md`)
 
-**Status**: `INT-REF-01` ✅ Complete; `INT-REF-02` 🟡 Harness Builders & 4 Replacement Journeys Authored (Journeys 3 & 4 Passing ✅; Journeys 1 & 2 Exposed Production Protocol/Concurrency Gaps Scheduled in `INT-FIX-01..03` with Full Signal-Protocol Parity).
+**Status**: `INT-REF-01` ✅ Complete; `INT-REF-02` ✅ Harness Builders & 4 Replacement Journeys Authored; `INT-FIX-01` ✅ Complete; `INT-FIX-02` ✅ Complete; `INT-FIX-03` 🟡 Journeys 2 & 3 Passing ✅, Investigating & Scheduling Remaining Two Root Causes in `INT-FIX-04` & `INT-FIX-05`.
 
 ---
 
@@ -15,10 +15,10 @@ This plan executes a **clean-slate replacement** of `Percolator.ApplicationInteg
 2. **Complete Deletion of All 12 Existing Scenario Files (43 Test Cases)** & **Migration of Single-Component Negative Guards to Fast Unit/Endpoint Suites** (`INT-REF-01` ✅, per [`unit-testing.md`](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Domain.Tests/unit-testing.md)).
 3. **Encapsulate All DI, Command Construction & Async Convergence Behind Fluent Scenario Builders/Drivers** (`Harness/Builders/`).
 4. **Replace With 4 Cohesive, High-Signal E2E Journeys (~90% Test-Count Reduction)**:
-   - **Journey 1 (`FullSystemGroupAndSwarmLifecycleIntegrationTests`)**: Flagship 5-peer full-system lifecycle.
-   - **Journey 2 (`MultiDeviceAndAccountLifecycleIntegrationTests`)**: Secondary device (`DeviceId(2)`) provisioning, atomic `MismatchedDevices` 0-RTT `PreKey` self-healing across 1:1 and Group V2 MRM with zero counter gaps, device unlinking, and `DeleteAccount` (`uuids404`).
+   - **Journey 1 (`FullSystemGroupAndSwarmLifecycleIntegrationTests`)** 🟡 (`INT-FIX-04`): Flagship 5-peer full-system lifecycle.
+   - **Journey 2 (`MultiDeviceAndAccountLifecycleIntegrationTests`)** ✅ **PASSING**: Secondary device (`DeviceId(2)`) provisioning, atomic `MismatchedDevices` 0-RTT `PreKey` self-healing across 1:1 and Group V2 MRM with zero counter gaps, device unlinking, and `DeleteAccount` (`uuids404`).
    - **Journey 3 (`StrictNatTransferPipeAndVaultLockIntegrationTests`)** ✅ **PASSING**: Blocked direct ICE forcing automatic zero-disk Relay `TransferPipe` TLS 1.3 mTLS streaming, followed by file-backed SQLite Vault Lock (`< 1s` teardown) and post-unlock transfer resume.
-   - **Journey 4 (`MultiRelayIsolationAndOfflineRecoveryIntegrationTests`)** ✅ **PASSING**: Two distinct Sovereign Relays verifying Option 3A channel isolation (`DeterministicForDirect`), offline mailbox buffering, and outbox retry across a temporary relay outage.
+   - **Journey 4 (`MultiRelayIsolationAndOfflineRecoveryIntegrationTests`)** 🟡 (`INT-FIX-05`): Two distinct Sovereign Relays verifying Option 3A channel isolation (`DeterministicForDirect`), offline mailbox buffering, and outbox retry across a temporary relay outage.
 
 ---
 
@@ -64,7 +64,7 @@ The following harness improvements and builders are implemented in `Percolator.A
 
 ## 4. Root-Cause Diagnosis & Signal-Protocol Gap Analysis
 
-Running the 4 E2E journeys validated **Journeys 3 & 4 (Passing ✅)** and **Phases 1–4 of Journey 1 (Passing ✅)**, while exposing **three real production protocol/concurrency gaps** relative to `Signal-Server` + `libsignal`:
+Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phases 1–5 of Journey 1 (Passing ✅ after `INT-FIX-01` & `INT-FIX-02`)**, while exposing **five real production protocol/concurrency/isolation gaps** relative to `Signal-Server` + `libsignal` (three resolved in `INT-FIX-01..02`, two remaining in `INT-FIX-04..05`):
 
 ### Gap A — Pending → Active Non-Contact Group Co-Member Handshakes Quarantined Before Revision Catch-Up (Blocks Journeys 1 & 2)
 - **Signal Reference (`Signal-Server` + `GroupsV2StateProcessor`)**:
@@ -87,6 +87,32 @@ Running the 4 E2E journeys validated **Journeys 3 & 4 (Passing ✅)** and **Phas
 - **Percolator Bug**:
   - `IRatchetSessionRepository` is keyed by `(localIdentityId, localDeviceId, remoteIdentityId, remoteDeviceId)`, yet [PairwiseDeviceEncryptor.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Egress/PairwiseDeviceEncryptor.cs#L94) locks `ChannelId.DeterministicForDirect(owner, target)` (2-arg), [InboundIngressPipeline.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Ingress/InboundIngressPipeline.cs#L442) locks `direct.ChannelId` (3-arg per-relay ID or `group.ChannelId`), and `HandshakeInitiator` / `HandshakeResponder` acquire **no session lock at all** (with `HandshakeResponder` also calling `SaveSessionAsync` *after* running app handlers). Concurrent ingress/egress ratchet steps overwrite `DirectRatchetSession` in SQLite and trigger `DECRYPTION_FAILED`.
 
+### Gap D — `HandshakeResponder` Leaves `PeerContact.State == PendingOutbound` on Inbound 0-RTT `PreKey` Handshake Reply (Blocks Journey 1 Phase 6 `InviteGroupMemberAsync`)
+- **Signal Reference (`PreKeySignalMessage` Mutual Session Establishment)**:
+  - In Signal, when Alice initiates contact with Bob (`PendingOutbound`) and Bob's first outbound message arrives as a `PreKeySignalMessage` (e.g., crossed handshakes or 0-RTT `PreKey` establishment when Bob's sender device registers/heals the device set), cryptographically authenticating Bob's X3DH/PQXDH `PreKeySignalMessage` against Alice's pinned `PrimaryPublicKey` proves mutual participation identically to a `SignalMessage` (`Whisper`).
+- **Percolator Bug**:
+  - When `Peer1` (`inviter`) approves `Peer2` (`invitee`) via `InboundConnectionWorkflow.AcceptRequestAsync` → `HandshakeResponder.CompletePendingHandshakeAsync`, `HandshakeResponder` saves the responder `DirectRatchetSession` **without** knowing `Peer2`'s relay `RegistrationId`. When `Peer1` sends its first reply (`ShareProfileWithPeerAsync`), the relay returns `MismatchedDevices(StaleDevices: [Primary])` because `Peer1` defaulted `RegistrationId` to `1u`; `MismatchedDeviceHealer` resets the stale session and `PairwiseDeviceEncryptor.EncryptZeroRttPreKeyAsync` delivers `Peer1`'s reply as a **0-RTT `PreKey` (`InboundHandshakeEnvelope`)** instead of an `InboundDirectEnvelope`.
+  - On `Peer2`, [HandshakeResponder.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Handshake/HandshakeResponder.cs#L118-L433) sees `contact.State == ContactState.PendingOutbound`, bypasses quarantine, and calls `ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: false)`:
+    1. **Security omission**: Unlike `ContactState.Active` (checked at lines 179–185), `ReceiveInvitationAsync` **skips checking `contact.PrimaryPublicKey` when `contact.State == ContactState.PendingOutbound`**!
+    2. **Lifecycle omission**: `ProcessActiveInvitationAsync` activates `DirectChannel` (`DirectChannelStatus.Active` at lines 398–403), **but never calls `contact.MarkOutboundAccepted(_timeProvider)` + `_contactRepo.SaveAsync(contact, ct)`** (which only existed in `InboundIngressPipeline.TryActivatePendingOutboundChannelAndContactAsync` for `InboundDirectEnvelope`).
+  - Consequently, `Peer2`'s `DirectChannel` becomes `Active` while `Peer2`'s `PeerContact` for `Peer1` remains stuck in `ContactState.PendingOutbound` until a subsequent `Whisper` message happens to arrive — causing `GroupLifecycleService.ValidateInviteeConsentAsync` (`InviteGroupMemberAsync`) to fail with `CONTACT_NOT_ACTIVE`.
+
+### Gap E — Multi-Relay Cross-Contamination in `IPeerDeviceRegistrationStore` & `IRatchetSessionRepository` Violates Option 3A Relay Isolation (Blocks Journey 4)
+- **Signal Reference (`SignalServiceAccountDataStore` Single-Server Scope vs. Percolator Option 3A Multi-Relay Scope)**:
+  - Signal has a single centralized service, so `(Account, PeerAci, DeviceId) → RegistrationId` and `(Account, PeerAci, DeviceId) → SessionRecord` live in one server namespace.
+  - In Percolator's multi-relay architecture (Option 3A), each `RelayRegistration.LinkIdentity` ([RelayRegistration.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Domain/Delivery/Model/RelayRegistration.cs#L113-L119)) deliberately generates an **independent random 14-bit `RegistrationId` and `DrainToken` per relay** (`RegId_A` on `RelayA` != `RegId_B` on `RelayB`) so colluding relays cannot correlate mailboxes by `RegistrationId`, and `DirectChannel` IDs are relay-scoped (`ChannelId.DeterministicForDirect(localId, remoteId, relayEndpoint)`).
+- **Percolator Bug**:
+  - Despite per-relay `RegistrationId`s and per-relay `DirectChannel`s, **both** `IPeerDeviceRegistrationStore` (`PK = (PeerIdentityId, DeviceId)`) and `IRatchetSessionRepository` (`UNIQUE(OwnerIdentityId, OwnerDeviceId, RemotePeerId, RemoteDeviceId)`) were left **relay-agnostic**!
+  - Exact failure chain proven in Journey 4 (`MultiRelayIsolationAndOfflineRecoveryIntegrationTests`):
+    1. `Alice` and `Bob` connect on `RelayA` (`Bob` has `RegId_A` on `RelayA`) → `Alice`'s `_deviceStore` stores `RegId_A` and `Session_A`.
+    2. `Alice` and `Bob` connect on `RelayB` (`Bob` has `RegId_B != RegId_A` on `RelayB`) → `Alice` overwrites `_deviceStore[Bob, 1] = RegId_B` and **evicts `Session_A` in `SqliteRatchetSessionRepository` to store `Session_B`**!
+    3. Every time `Alice` switches between `RelayA` and `RelayB`, `EnqueueMailbox` rejects with `MismatchedDevices(StaleDevices: [1])` because `RegId_B != RegId_A`! `MismatchedDeviceHealer` **deletes the shared session** (`DeleteSessionAsync`) and initiates a brand-new 0-RTT `PreKey` handshake!
+    4. When `Bob` is offline (`bob.StopDrainAsync()`) and `Alice` sends `"Buffered offline 1"` + `"Buffered offline 2"` on `RelayA` followed by `"Queued during RelayB outage"` on `RelayB`:
+       - Sending `"Buffered offline 1"` on `RelayA` hits `StaleDevices` (`RegId_B != RegId_A`), deletes `Session_B`, creates `Session_A2` (0-RTT `PreKey` #1), and `"Buffered offline 2"` steps `Session_A2` (`Whisper` counter 1).
+       - Then `Alice` queues `"Queued during RelayB outage"` on `RelayB`: `PairwiseDeviceEncryptor` runs *before* network I/O (`RelayB` is stopped!) and encrypts `"Queued during RelayB outage"` under **`Session_A2` (`Whisper` counter 2)**!
+       - When `Bob` comes back online, `Bob` processes `RelayA`'s `"Buffered offline 1"` (installs `Session_A2`) and `RelayB`'s handshake from step 2 (overwriting `Bob`'s single session slot with `Session_B`!), causing `"Buffered offline 2"` and `"Queued during RelayB outage"` to fail AES-GCM authentication (`DECRYPTION_FAILED`), which triggers `DecryptionErrorReceipt`s that destroy both sessions!
+  - **Architectural Fix**: Scope both `IPeerDeviceRegistrationStore` and `IRatchetSessionRepository` (and their pairwise lock key) by normalized `RelayEndpoint` (`PeerMailboxRoutingEntity` already uses `string RelayEndpoint` in its composite primary key!) so `RelayA` and `RelayB` maintain strictly isolated `(RegistrationId, DirectRatchetSession)` state with zero cross-relay `StaleDevices` churn or session eviction.
+
 ---
 
 ## 5. Remediation & Verification Execution Tickets
@@ -96,7 +122,7 @@ Running the 4 E2E journeys validated **Journeys 3 & 4 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-FIX-01` ⬜ — Application: Coalesced Group Catch-Up in `HandshakeResponder` & Unified `IPeerIdentityKeyPinStore` Anchoring (`GroupsV2StateProcessor` + `SignalIdentityKeyStore` Parity)
+### `INT-FIX-01` ✅ — Application: Coalesced Group Catch-Up in `HandshakeResponder` & Unified `IPeerIdentityKeyPinStore` Anchoring (`GroupsV2StateProcessor` + `SignalIdentityKeyStore` Parity) (DONE)
 - **Allowed Projects**: `Percolator.Application`, `Percolator.Infrastructure`, `Percolator.Application.Tests`, `Percolator.Infrastructure.Tests`, `Percolator.Apps.Chat.Tests` (for `IPeerIdentityKeyPinStore` test-double compile alignment).
 - **Changes**:
   1. **Synchronous Roster Credential Identity-Key Pinning in `GroupStateSynchronizer`** ([GroupStateSynchronizer.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Groups/GroupStateSynchronizer.cs)):
@@ -125,7 +151,7 @@ Running the 4 E2E journeys validated **Journeys 3 & 4 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-FIX-02` ⬜ — Application & Apps.Chat: Canonical `SignalSessionLock` Pairwise Session Locking & `ShareProfileWithPeerAsync` Cleanup
+### `INT-FIX-02` ✅ — Application & Apps.Chat: Canonical `SignalSessionLock` Pairwise Session Locking & `ShareProfileWithPeerAsync` Cleanup (DONE)
 - **Allowed Projects**: `Percolator.Application`, `Percolator.Application.Tests`, `Percolator.Apps.Chat`, `Percolator.Apps.Chat.Tests`.
 - **Lock Hierarchy Invariant (Acyclic DAG)**:
   - Outer lock (when sending group MRM): `group.ChannelId` (in `OutboundEgressPipeline.SendGroupBroadcastAsync`).
@@ -147,7 +173,70 @@ Running the 4 E2E journeys validated **Journeys 3 & 4 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-FIX-03` ⬜ — Integration Suite: Re-Enable `IProfileSyncWorkflow.ShareProfileWithPeerAsync`, Add Non-Contact Pin/Zero-Leak Assertions & Verify `4/4` Journeys
+### `INT-FIX-04` ⬜ — Application: Verify Pinned Key & Activate `PendingOutbound` `PeerContact` on Authenticated Inbound `PreKey` Handshake (`HandshakeResponder`)
+- **Dependencies**: `INT-FIX-01`, `INT-FIX-02`.
+- **Allowed Projects**: `Percolator.Application`, `Percolator.Application.Tests`.
+- **Changes**:
+  1. **Enforce Pinned `PrimaryPublicKey` Verification for `PendingOutbound` Contacts in `HandshakeResponder.ReceiveInvitationAsync`** ([HandshakeResponder.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Handshake/HandshakeResponder.cs#L179-L195)):
+     - Change `if (contact.State == ContactState.Active)` to `if (contact.State is ContactState.Active or ContactState.PendingOutbound)`:
+       - Verify `contact.PrimaryPublicKey != null && !envelope.SenderIdentityKey.Equals(contact.PrimaryPublicKey)` → fail closed with `DomainError("IDENTITY_KEY_MISMATCH", "Handshake sender identity key does not match the pinned contact identity key.")` **before** consuming any OPK/PQOPK or mutating session state.
+       - Call `_identityKeyPinStore.VerifyOrPinAsync(envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope.SenderIdentityKey, _timeProvider.UtcNow, ct)` and fail closed with `IDENTITY_KEY_MISMATCH` if `IdentityPinOutcome.KeyMismatch`.
+  2. **Promote `ContactState.PendingOutbound` → `ContactState.Active` After X3DH/PQXDH + AEAD Authentication in `HandshakeResponder.ProcessActiveInvitationAsync`** ([HandshakeResponder.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Handshake/HandshakeResponder.cs#L380-L434)):
+     - Move `DirectChannel` creation/activation and add `PeerContact` activation so both execute **only after** `envelope.EncryptedPayload` AEAD decryption succeeds (after the `pairwiseLockId` critical section, before app handler dispatch — preventing an envelope with a valid X3DH header but corrupted initial AEAD ciphertext from prematurely activating a channel or contact).
+     - When `!isGroupCoMemberOnly && !envelope.GroupChannelId.HasValue`:
+       - Activate/save `DirectChannel` (existing logic when `envelope.RelayEndpoint != null`).
+       - Load `var contact = await _contactRepo.GetByPeerIdAsync(envelope.RecipientIdentityId, envelope.SenderIdentityId, ct)`: if `contact is { State: ContactState.PendingOutbound }`, call `var markResult = contact.MarkOutboundAccepted(_timeProvider);` (if `IsSuccess`, `await _contactRepo.SaveAsync(contact, ct)` and publish mapped `contact.DomainEvents` via `_eventPublisher` with `finally { contact.ClearDomainEvents(); }`, matching [InboundIngressPipeline.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Ingress/InboundIngressPipeline.cs#L579-L598)).
+  3. **Unit Tests** ([HandshakeServiceTests.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application.Tests/Handshake/HandshakeServiceTests.cs)):
+     - Verify an inbound `InboundHandshakeEnvelope` from a `ContactState.PendingOutbound` peer with matching `PrimaryPublicKey` transitions **both** `DirectChannel.Status` to `Active` and `PeerContact.State` to `Active`.
+     - Verify an inbound `InboundHandshakeEnvelope` from a `ContactState.PendingOutbound` peer with a mismatched `SenderIdentityKey` is rejected with `IDENTITY_KEY_MISMATCH` without consuming OPKs or activating the contact.
+- **Verify**:
+  - `dotnet test source/Percolator.Application.Tests --no-restore --filter "FullyQualifiedName~Handshake" --verbosity minimal`
+
+---
+
+### `INT-FIX-05` ⬜ — Application & Infrastructure: Per-Relay Isolation for `IPeerDeviceRegistrationStore` & `IRatchetSessionRepository` (Option 3A Multi-Relay Parity)
+- **Dependencies**: `INT-FIX-02`, `INT-FIX-04`.
+- **Allowed Projects**: `Percolator.Application`, `Percolator.Infrastructure`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure.Tests`.
+- **Design Rationale**:
+  - Because `RelayRegistration.LinkIdentity` assigns each `(ownerId, deviceId)` a distinct random `RegistrationId` per relay (`RegId_A != RegId_B`), storing peer device `RegistrationId`s and `DirectRatchetSession`s without `RelayEndpoint` causes cross-relay `MismatchedDevices(StaleDevices)` false positives and mutual session deletion whenever two peers communicate across two relays (`RelayA` + `RelayB`).
+  - Scoping device registrations, ratchet sessions, and the pairwise session lock by `RelayEndpoint` gives true Option 3A multi-relay isolation while keeping single-relay 1:1 + Group V2 co-member session sharing on that same relay completely intact (because a group hosted on `Relay1` and a 1:1 channel on `Relay1` share `Relay1`'s `RelayEndpoint`!).
+- **Changes**:
+  1. **Scope `IPeerDeviceRegistrationStore` Device-Map Methods by `RelayEndpoint`** ([IPeerDeviceRegistrationStore.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Ports/IPeerDeviceRegistrationStore.cs)):
+     - Update `UpsertAsync`, `GetDeviceMapAsync`, and `RemoveAsync` signatures to take `RelayEndpoint relayEndpoint`:
+       - `Task UpsertAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, DeviceId deviceId, RegistrationId registrationId, CancellationToken ct = default);`
+       - `Task<IReadOnlyDictionary<DeviceId, RegistrationId>> GetDeviceMapAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, CancellationToken ct = default);`
+       - `Task RemoveAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, DeviceId deviceId, CancellationToken ct = default);`
+       - *(Keep `UpsertIdentityKeyAsync` / `GetIdentityKeyAsync` account-scoped by `peerId`, as `IdentityKey` is a persona's long-term Ed25519 key across relays; owner-scoped TOFU pinning is already handled by `IPeerIdentityKeyPinStore`.)*
+     - Update `PeerDeviceRegistrationEntity` ([RelayEntities.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Infrastructure/Persistence/Entities/RelayEntities.cs)), `PercolatorDbContext` (`HasKey(e => new { e.PeerIdentityId, e.RelayEndpoint, e.DeviceId })`, `Property(e => e.RelayEndpoint).HasMaxLength(256).IsRequired()`), `SqliteDatabaseMigrator.ApplyRetiredTableCleanupAsync` (drop legacy `"PeerDeviceRegistrations"` table if `"relay_endpoint"` column is absent so `CREATE TABLE IF NOT EXISTS` recreates it with the composite PK — it is a self-healing relay cache), `SqlitePeerDeviceRegistrationStore`, and both `InMemoryPeerDeviceRegistrationStore` test doubles (`Percolator.Application.Tests` & `Percolator.Apps.Chat.Tests`).
+  2. **Scope `IRatchetSessionRepository` & `VaultRatchetSessionEntity` by `RelayEndpoint`** ([IRatchetSessionRepository.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Ports/IRatchetSessionRepository.cs), [SqliteRatchetSessionRepository.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Infrastructure/Persistence/Repositories/SqliteRatchetSessionRepository.cs)):
+     - Update `IRatchetSessionRepository` signatures (using `RelayEndpoint` — never changing `Percolator.Domain`'s `DirectRatchetSession` aggregate):
+       - `Task<DirectRatchetSession?> GetSessionAsync(PublicIdentityId ownerId, DeviceId senderDeviceId, PublicIdentityId remotePeerId, DeviceId remoteDeviceId, RelayEndpoint relayEndpoint, CancellationToken ct = default);`
+       - `Task SaveSessionAsync(DirectRatchetSession session, RelayEndpoint relayEndpoint, CancellationToken ct = default);`
+       - `Task DeleteSessionAsync(PublicIdentityId ownerId, DeviceId senderDeviceId, PublicIdentityId remotePeerId, DeviceId remoteDeviceId, RelayEndpoint relayEndpoint, CancellationToken ct = default);`
+     - Add `public string RelayEndpoint { get; set; } = string.Empty;` to `VaultRatchetSessionEntity` ([VaultRatchetSessionEntities.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Infrastructure/Persistence/Entities/VaultRatchetSessionEntities.cs)); update unique index `ix_vault_ratchet_route` in `PercolatorDbContext` to `(OwnerIdentityId, OwnerDeviceId, RemotePeerId, RemoteDeviceId, RelayEndpoint)`; in `SqliteDatabaseMigrator.ApplyRetiredTableCleanupAsync`, if `vault_ratchet_sessions` exists without `relay_endpoint`, `DROP INDEX IF EXISTS "ix_vault_ratchet_route";` (so `EnsureMissingColumnsAsync` adds `relay_endpoint TEXT NOT NULL DEFAULT ''` and recreates the 5-column unique index without dropping existing single-relay sessions!). Normalize `relayEndpoint.Value` consistently in `SqliteRatchetSessionRepository` and update `InMemoryRatchetSessionRepository` (`Percolator.Application.Tests`) + `GroupLifecycleTestDoubles.cs` (`Percolator.Apps.Chat.Tests`).
+  3. **Thread Trusted `RelayEndpoint` Through All Ingress, Egress & Handshake Call Sites**:
+     - Add `public RelayEndpoint? RelayEndpoint { get; init; }` on base `InboundEnvelope` ([InboundEnvelope.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Ingress/InboundEnvelope.cs), removing the duplicate derived property on `InboundHandshakeEnvelope`) and set `RelayEndpoint = target.Endpoint` for **all** unwrapped envelopes in `MailboxDrainService.ProcessPersistedAsync` ([MailboxDrainService.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.Application/Delivery/MailboxDrainService.cs#L149-L159)) (with fallback `ResolveChannelRelayEndpointAsync(envelope, ct)` in `InboundIngressPipeline` / `HandshakeResponder` for unit tests that construct envelopes directly without `MailboxDrainService`, using a canonical unit-test fallback `RelayEndpoint.Parse("https://127.0.0.1:5000")` only when `envelope.RelayEndpoint == null` and channel lookup has no endpoint).
+     - Use the per-relay session lock key `ChannelId.DeterministicForDirect(localId, remoteId, relayEndpoint)` (falling back to 2-arg only if `relayEndpoint == null` in isolated unit tests) across `PairwiseDeviceEncryptor`, `InboundIngressPipeline` (`ProcessDirectAsync` & `RecoverResendableSessionAsync`), `HandshakeInitiator`, and `HandshakeResponder`, and pass `relayEndpoint` to every `_sessionRepo.*` and `_deviceStore.*` call in:
+       - `PairwiseDeviceEncryptor` (`job.Route.RelayEndpoint`)
+       - `MismatchedDeviceHealer` (`endpoint`)
+       - `OutboxWorker` (`job.Route.RelayEndpoint`)
+       - `HandshakeInitiator` (`relayEndpoint`)
+       - `HandshakeResponder` (`envelope.RelayEndpoint`)
+       - `InboundIngressPipeline` (`direct.RelayEndpoint ?? await ResolveChannelRelayEndpointAsync(...)`)
+       - `GroupKeyDistributionService` & `PairwiseSessionEstablishment` (`group.RelayEndpoint` / `relayEndpoint`)
+       - `TransportDispatcher` (`route.RelayEndpoint` / `relayEndpoint`)
+  4. **Unit & Persistence Tests**:
+     - `SqliteRatchetSessionRepositoryTests`: verify saving sessions for the same `(ownerId, ownerDevice, remoteId, remoteDevice)` across two distinct `RelayEndpoint`s (`relayA` and `relayB`) preserves **both** sessions independently without evicting the other, while saving a new session on `relayA` supersedes only `relayA`'s prior session.
+     - `SqliteDatabaseMigratorSchemaEvolutionTests`: verify upgrading a pre-`INT-FIX-05` `vault_ratchet_sessions` + `PeerDeviceRegistrations` schema succeeds cleanly.
+- **Verify**:
+  - `dotnet test source/Percolator.Application.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~SqliteRatchetSessionRepositoryTests|FullyQualifiedName~SqliteDatabaseMigratorSchemaEvolutionTests" --verbosity minimal`
+
+---
+
+### `INT-FIX-03` 🟡 — Integration Suite: Re-Enable `IProfileSyncWorkflow.ShareProfileWithPeerAsync`, Add Non-Contact Pin/Zero-Leak Assertions & Verify `4/4` Journeys
+- **Dependencies**: `INT-FIX-01`, `INT-FIX-02`, `INT-FIX-04`, `INT-FIX-05`.
 - **Allowed Projects**: `Percolator.ApplicationIntegrationTests` (and targeted production fixes only if Phases 6–8 of Journey 1 expose an additional defect).
 - **Changes**:
   1. In [DirectChatScenarioDriver.cs](file:///c:/Users/squir/source/repos/percolator/source/Percolator.ApplicationIntegrationTests/Harness/Builders/DirectChatScenarioDriver.cs) (`ShareProfileOrCapabilityAsync`): restore calling `IProfileSyncWorkflow.ShareProfileWithPeerAsync(sender.IdentityId, recipient.IdentityId, sender.PublishedProfileRevision, Relay.Endpoint)` when `sender.PublishedProfileRevision > 0`.
