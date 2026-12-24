@@ -25,9 +25,9 @@ using Percolator.PluginSdk;
 [TestFixture]
 public sealed class UnauthenticatedDeliveryEndpointTests
 {
-    private sealed class StubPolicyProvider : IRelayHostingPolicyProvider
+    private sealed class StubPolicyProvider(RelayHostingPolicy policy) : IRelayHostingPolicyProvider
     {
-        public RelayHostingPolicy GetPolicy() => RelayHostingPolicy.Default;
+        public RelayHostingPolicy GetPolicy() => policy;
     }
 
     private sealed class StubChunkStore : ILocalChunkStore
@@ -60,20 +60,20 @@ public sealed class UnauthenticatedDeliveryEndpointTests
         protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) => Task.CompletedTask;
     }
 
-    private sealed class FixedTime : IDateTimeProvider
+    private sealed class MutableTime : IDateTimeProvider
     {
-        public DateTimeOffset UtcNow => new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public DateTimeOffset UtcNow { get; set; } = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     }
 
-    private static UnauthenticatedDeliveryEndpoint CreateSut()
+    private static UnauthenticatedDeliveryEndpoint CreateSut(RelayHostingPolicy? policy = null)
     {
-        var time = new FixedTime();
+        var time = new MutableTime();
         return new UnauthenticatedDeliveryEndpoint(
             new UnauthenticatedDeliveryEndpointTestsFakes.StubProfileRepo(),
             new StubChunkStore(),
             new FakeRelayMailboxCapabilityStore(),
             new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
-            new StubPolicyProvider(),
+            new StubPolicyProvider(policy ?? RelayHostingPolicy.Default),
             new RelayEphemeralTokenStore(time),
             new NativeSealedSenderAdapter(),
             new ZkgroupCryptographyService(),
@@ -111,5 +111,43 @@ public sealed class UnauthenticatedDeliveryEndpointTests
 
         await act.Should().ThrowAsync<RpcException>()
             .Where(ex => ex.StatusCode == StatusCode.InvalidArgument);
+    }
+
+    [Test]
+    public async Task EnqueueMailbox_ExceedingMailboxByteQuota_ThrowsResourceExhausted()
+    {
+        var policy = new RelayHostingPolicy(maxMailboxBytes: 64);
+        var sut = CreateSut(policy);
+        var request = new EnqueueMailboxRequestProto
+        {
+            TargetIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
+            DeliveryToken = ByteString.CopyFrom(new byte[16])
+        };
+        request.DeviceEnvelopes[1] = new DeviceEnvelopeProto
+        {
+            RegistrationId = 42,
+            Payload = ByteString.CopyFrom(new byte[128])
+        };
+
+        Func<Task> act = () => sut.EnqueueMailbox(request, new SimpleCallContext());
+
+        await act.Should().ThrowAsync<RpcException>()
+            .Where(ex => ex.StatusCode == StatusCode.ResourceExhausted);
+    }
+
+    [Test]
+    public void RelayEphemeralTokenStore_UploadFormToken_IsSingleUse_And_TransferCredential_RespectsTtl()
+    {
+        var time = new MutableTime();
+        var store = new RelayEphemeralTokenStore(time);
+
+        var uploadToken = store.IssueUploadFormToken(1024).Value!;
+        store.TryConsumeUploadFormToken(uploadToken, 512).IsSuccess.Should().BeTrue();
+        store.TryConsumeUploadFormToken(uploadToken, 512).IsFailure.Should().BeTrue("single-use upload form token must reject replay");
+
+        var transferCred = store.IssueTransferCredential().Value;
+        store.ValidateTransferCredential(transferCred.Token).IsSuccess.Should().BeTrue();
+        time.UtcNow = transferCred.ExpiresAtUtc.AddSeconds(1);
+        store.ValidateTransferCredential(transferCred.Token).IsFailure.Should().BeTrue("expired transfer credential must be rejected");
     }
 }

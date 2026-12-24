@@ -24,9 +24,9 @@ using Percolator.Infrastructure.Transport.Relay;
 [TestFixture]
 public sealed class AuthenticatedRelayEndpointTests
 {
-    private sealed class StubPolicyProvider : IRelayHostingPolicyProvider
+    private sealed class StubPolicyProvider(RelayHostingPolicy policy) : IRelayHostingPolicyProvider
     {
-        public RelayHostingPolicy GetPolicy() => RelayHostingPolicy.Default;
+        public RelayHostingPolicy GetPolicy() => policy;
     }
 
     private sealed class StubLocalAssociationRepo : ILocalRelayAssociationRepository
@@ -73,14 +73,14 @@ public sealed class AuthenticatedRelayEndpointTests
         public DateTimeOffset UtcNow => new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     }
 
-    private static AuthenticatedRelayEndpoint CreateSut()
+    private static AuthenticatedRelayEndpoint CreateSut(RelayHostingPolicy? policy = null)
     {
         var time = new FixedTime();
         return new AuthenticatedRelayEndpoint(
             new FakeRelayMailboxCapabilityStore(),
             new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
             new SignalCryptoEngine(new CryptographyOptions()),
-            new StubPolicyProvider(),
+            new StubPolicyProvider(policy ?? RelayHostingPolicy.Default),
             new StubLocalAssociationRepo(),
             new StubPendingRegRepo(),
             new StubRateLimiter(),
@@ -125,5 +125,66 @@ public sealed class AuthenticatedRelayEndpointTests
 
         await act.Should().ThrowAsync<RpcException>()
             .Where(ex => ex.StatusCode == StatusCode.InvalidArgument);
+    }
+
+    [Test]
+    public async Task RegisterMailbox_WhenClosedRegistration_ThrowsUnavailable()
+    {
+        var policy = new RelayHostingPolicy(registrationStrategy: RelayRegistrationStrategy.Closed);
+        var sut = CreateSut(policy);
+        var request = new RegisterMailboxRequest
+        {
+            OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
+            DeviceId = 1,
+            RegistrationId = 42,
+            DeliveryToken = ByteString.CopyFrom(new byte[16]),
+            DrainToken = ByteString.CopyFrom(new byte[32]),
+            ExistingDrainToken = ByteString.CopyFrom(new byte[32])
+        };
+
+        Func<Task> act = () => sut.RegisterMailbox(request, new SimpleCallContext());
+
+        await act.Should().ThrowAsync<RpcException>()
+            .Where(ex => ex.StatusCode == StatusCode.Unavailable);
+    }
+
+    [Test]
+    public async Task RegisterMailbox_WhenApprovalRequired_ReturnsPendingApproval()
+    {
+        var policy = new RelayHostingPolicy(registrationStrategy: RelayRegistrationStrategy.ApprovalRequired);
+        var sut = CreateSut(policy);
+        var request = new RegisterMailboxRequest
+        {
+            OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
+            DeviceId = 1,
+            RegistrationId = 42,
+            DeliveryToken = ByteString.CopyFrom(new byte[16]),
+            DrainToken = ByteString.CopyFrom(new byte[32]),
+            ExistingDrainToken = ByteString.CopyFrom(new byte[32])
+        };
+
+        var response = await sut.RegisterMailbox(request, new SimpleCallContext());
+
+        response.Success.Should().BeTrue();
+        response.RegistrationStatus.Should().Be(RegistrationStatusProto.RegistrationStatusPendingApproval);
+    }
+
+    [Test]
+    public async Task PublishPreKeyBundle_WhenPreKeysFeatureDisabled_ThrowsPermissionDenied()
+    {
+        var policy = new RelayHostingPolicy(enabledFeatures: RelayFeatureFlags.None);
+        var sut = CreateSut(policy);
+        var request = new PublishPreKeyBundleRequest
+        {
+            OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
+            DeviceId = 1,
+            RegistrationId = 42,
+            DrainToken = ByteString.CopyFrom(new byte[32])
+        };
+
+        Func<Task> act = () => sut.PublishPreKeyBundle(request, new SimpleCallContext());
+
+        await act.Should().ThrowAsync<RpcException>()
+            .Where(ex => ex.StatusCode == StatusCode.PermissionDenied);
     }
 }
