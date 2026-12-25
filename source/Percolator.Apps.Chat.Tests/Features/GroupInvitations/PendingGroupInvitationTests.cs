@@ -1,4 +1,6 @@
+using System.Security.Cryptography;
 using Percolator.Apps.Chat.Features.GroupInvitations;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Channels.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -11,6 +13,7 @@ public class PendingGroupInvitationTests
     private static readonly PublicIdentityId Inviter = PublicIdentityId.New();
     private static readonly InvitationId TestInvitationId = new("inv-1");
     private const ulong ExpirationMs = 1_000_000;
+    private static readonly IdentityKey TestRelaySigningKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
 
     [Test]
     public void Accept_WhenPendingAndNotExpired_TransitionsToAccepted()
@@ -21,7 +24,8 @@ public class PendingGroupInvitationTests
             "Secret Agents",
             Inviter,
             null,
-            ExpirationMs);
+            ExpirationMs,
+            TestRelaySigningKey);
 
         var result = invitation.Accept(timestampUnixMs: 500_000);
 
@@ -39,7 +43,8 @@ public class PendingGroupInvitationTests
             "Secret Agents",
             Inviter,
             null,
-            ExpirationMs);
+            ExpirationMs,
+            TestRelaySigningKey);
 
         var result = invitation.Decline(timestampUnixMs: 500_000);
 
@@ -57,7 +62,8 @@ public class PendingGroupInvitationTests
             "Secret Agents",
             Inviter,
             null,
-            ExpirationMs);
+            ExpirationMs,
+            TestRelaySigningKey);
 
         var result = invitation.Accept(timestampUnixMs: ExpirationMs + 10);
 
@@ -75,7 +81,8 @@ public class PendingGroupInvitationTests
             "Secret Agents",
             Inviter,
             null,
-            ExpirationMs);
+            ExpirationMs,
+            TestRelaySigningKey);
 
         var result = invitation.Decline(timestampUnixMs: ExpirationMs + 10);
 
@@ -96,6 +103,7 @@ public class PendingGroupInvitationTests
             Inviter,
             null,
             ExpirationMs,
+            TestRelaySigningKey,
             status: nonPendingStatus);
 
         var acceptResult = invitation.Accept(timestampUnixMs: 500_000);

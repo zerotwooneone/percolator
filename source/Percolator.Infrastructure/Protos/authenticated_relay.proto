@@ -69,6 +69,20 @@ enum RegistrationStatusProto {
 message RegisterMailboxResponse {
   bool success = 1;
   RegistrationStatusProto registration_status = 2;
+  bytes relay_signing_public_key = 3;   // 32-byte Ed25519 relay signing key (canonical RelayIdentityId derivation input)
+}
+
+// Unauthenticated relay-identity probe for TOFU registration: the relay returns its
+// Ed25519 signing public key plus a proof-of-possession signature over the caller's
+// challenge nonce, letting the client derive the canonical RelayIdentityId without
+// presenting any mailbox credentials.
+message GetRelayIdentityRequest {
+  bytes challenge_nonce = 1;           // 32-byte CSPRNG client challenge preventing replay
+}
+
+message GetRelayIdentityResponse {
+  bytes relay_signing_public_key = 1;  // 32-byte Ed25519 public key
+  bytes pop_signature = 2;             // 64-byte Ed25519 over "Percolator.RelayIdentityPop.v1" || relay_signing_public_key || challenge_nonce
 }
 
 message OneTimePreKeyProto {
@@ -261,6 +275,7 @@ message DeleteAccountResponse {
 
 service AuthenticatedRelayService {
   rpc ConnectMailboxStream(stream MailboxStreamClientMessage) returns (stream MailboxStreamServerMessage);
+  rpc GetRelayIdentity (GetRelayIdentityRequest) returns (GetRelayIdentityResponse);
   rpc RegisterMailbox(RegisterMailboxRequest) returns (RegisterMailboxResponse);
   rpc PublishPreKeyBundle(PublishPreKeyBundleRequest) returns (PublishPreKeyBundleResponse);
   rpc GetPreKeyStatus(GetPreKeyStatusRequest) returns (GetPreKeyStatusResponse);

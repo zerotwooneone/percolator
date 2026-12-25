@@ -28,6 +28,7 @@ public sealed class RelayStateServiceTests
 {
     private Mock<IPersonaRelayQueryService> _queryServiceMock = null!;
     private Mock<IRelayDirectory> _directoryMock = null!;
+    private Mock<IRelayMailboxProvisioner> _provisionerMock = null!;
     private Mock<ICurrentPersonaService> _currentPersonaMock = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private PublicIdentityId _personaId;
@@ -38,6 +39,7 @@ public sealed class RelayStateServiceTests
     {
         _queryServiceMock = new Mock<IPersonaRelayQueryService>();
         _directoryMock = new Mock<IRelayDirectory>();
+        _provisionerMock = new Mock<IRelayMailboxProvisioner>();
         _currentPersonaMock = new Mock<ICurrentPersonaService>();
         _currentPersonaChanged = new Subject<ActivePersonaModel?>();
 
@@ -51,10 +53,16 @@ public sealed class RelayStateServiceTests
             .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<RelayDirectoryEntry>());
 
+        _provisionerMock
+            .Setup(p => p.ProbeRelayIdentityAsync(It.IsAny<RelayEndpoint>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<Percolator.Domain.Identities.ValueObjects.IdentityKey>.Success(
+                Percolator.Domain.Identities.ValueObjects.IdentityKey.FromSpan(
+                    System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))));
+
         _directoryMock
-            .Setup(d => d.RegisterRemoteRelayAsync(It.IsAny<PublicIdentityId>(), It.IsAny<RelayEndpoint>(), It.IsAny<CertificatePin?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((PublicIdentityId id, RelayEndpoint ep, CertificatePin? pin, CancellationToken ct) =>
-                DomainResult<RelayDirectoryEntry>.Success(new RelayDirectoryEntry(id, ep.Host, ep, false, new[] { _personaId })));
+            .Setup(d => d.RegisterRemoteRelayAsync(It.IsAny<RelayEndpoint>(), It.IsAny<Percolator.Domain.Identities.ValueObjects.IdentityKey>(), It.IsAny<CertificatePin?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((RelayEndpoint ep, Percolator.Domain.Identities.ValueObjects.IdentityKey key, CertificatePin? pin, CancellationToken ct) =>
+                DomainResult<RelayDirectoryEntry>.Success(new RelayDirectoryEntry(Percolator.Domain.Delivery.Model.RelayRegistration.DeriveRelayIdentityId(key), ep.Host, ep, false, new[] { _personaId })));
 
         _directoryMock
             .Setup(d => d.LinkIdentityAsync(It.IsAny<PublicIdentityId>(), It.IsAny<PublicIdentityId>(), It.IsAny<Percolator.Domain.Identities.ValueObjects.DeviceId>(), It.IsAny<DrainToken?>(), It.IsAny<CancellationToken>()))
@@ -72,6 +80,7 @@ public sealed class RelayStateServiceTests
         return new RelayStateService(
             _queryServiceMock.Object,
             _directoryMock.Object,
+            _provisionerMock.Object,
             _currentPersonaMock.Object,
             NullLogger<RelayStateService>.Instance);
     }
@@ -81,15 +90,17 @@ public sealed class RelayStateServiceTests
     {
         var logger = NullLogger<RelayStateService>.Instance;
 
-        Action act1 = () => new RelayStateService(null!, _directoryMock.Object, _currentPersonaMock.Object, logger);
-        Action act2 = () => new RelayStateService(_queryServiceMock.Object, null!, _currentPersonaMock.Object, logger);
-        Action act3 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, null!, logger);
-        Action act4 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _currentPersonaMock.Object, null!);
+        Action act1 = () => new RelayStateService(null!, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, logger);
+        Action act2 = () => new RelayStateService(_queryServiceMock.Object, null!, _provisionerMock.Object, _currentPersonaMock.Object, logger);
+        Action act3 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, null!, _currentPersonaMock.Object, logger);
+        Action act4 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, null!, logger);
+        Action act5 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
         act3.Should().Throw<ArgumentNullException>();
         act4.Should().Throw<ArgumentNullException>();
+        act5.Should().Throw<ArgumentNullException>();
     }
 
     [Test]

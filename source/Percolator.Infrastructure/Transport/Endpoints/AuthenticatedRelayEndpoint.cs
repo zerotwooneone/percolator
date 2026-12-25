@@ -30,6 +30,7 @@ using Percolator.Infrastructure.Transport.Relay;
 public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.AuthenticatedRelayServiceBase
 {
     private static readonly byte[] RegisterMailboxPopPrefix = Encoding.UTF8.GetBytes("Percolator.RegisterMailbox");
+    private static readonly byte[] RelayIdentityPopPrefix = Encoding.UTF8.GetBytes("Percolator.RelayIdentityPop.v1");
     private static readonly byte[] DeleteAccountPopPrefix = Encoding.UTF8.GetBytes("Percolator.DeleteAccount");
     private static readonly TimeSpan DeleteAccountClockSkew = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan SenderCertificateTtl = TimeSpan.FromHours(24);
@@ -79,6 +80,43 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         _identityKeyStore = identityKeyStore;
         _serverSecretParamsProvider = serverSecretParamsProvider;
         _zkgroupCrypto = zkgroupCrypto;
+    }
+
+    public override async Task<GetRelayIdentityResponse> GetRelayIdentity(GetRelayIdentityRequest request, ServerCallContext context)
+    {
+        if (request.ChallengeNonce.Length != 32)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "challenge_nonce must be 32 bytes."));
+        }
+
+        var relayPublicKey = _identityKeyStore is null
+            ? null
+            : await _identityKeyStore.GetIdentityPublicKeyAsync(_relayIdentityId, context.CancellationToken);
+        var relayPrivateKey = _identityKeyStore is null
+            ? null
+            : await _identityKeyStore.GetIdentityPrivateKeyAsync(_relayIdentityId, context.CancellationToken);
+        try
+        {
+            if (relayPublicKey is null || relayPrivateKey is null)
+            {
+                throw new RpcException(new Status(StatusCode.FailedPrecondition, "Relay signing key is unavailable."));
+            }
+
+            var popMessage = new byte[RelayIdentityPopPrefix.Length + 32 + 32];
+            RelayIdentityPopPrefix.CopyTo(popMessage, 0);
+            relayPublicKey.Span.CopyTo(popMessage.AsSpan(RelayIdentityPopPrefix.Length, 32));
+            request.ChallengeNonce.Span.CopyTo(popMessage.AsSpan(RelayIdentityPopPrefix.Length + 32, 32));
+
+            return new GetRelayIdentityResponse
+            {
+                RelaySigningPublicKey = ByteString.CopyFrom(relayPublicKey.Span),
+                PopSignature = ByteString.CopyFrom(_cryptoEngine.SignEd25519(relayPrivateKey.Span, popMessage))
+            };
+        }
+        finally
+        {
+            relayPrivateKey?.Dispose();
+        }
     }
 
     public override async Task<RegisterMailboxResponse> RegisterMailbox(RegisterMailboxRequest request, ServerCallContext context)
@@ -196,10 +234,15 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.PermissionDenied, regResult.Error!.Description));
         }
 
+        var relayPublicKey = _identityKeyStore is null
+            ? null
+            : await _identityKeyStore.GetIdentityPublicKeyAsync(_relayIdentityId, context.CancellationToken);
+
         return new RegisterMailboxResponse
         {
             Success = true,
-            RegistrationStatus = RegistrationStatusProto.RegistrationStatusApproved
+            RegistrationStatus = RegistrationStatusProto.RegistrationStatusApproved,
+            RelaySigningPublicKey = relayPublicKey is null ? ByteString.Empty : ByteString.CopyFrom(relayPublicKey.Span)
         };
     }
 

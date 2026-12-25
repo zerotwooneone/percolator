@@ -95,7 +95,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
 
         var targetId = job.RecipientIdentityId.Value;
         var relayEndpoint = job.Route.RelayEndpoint;
-        var pairwiseLockId = ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetId, relayEndpoint);
+        var pairwiseLockId = ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetId, job.Route.RelayIdentityId);
 
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {

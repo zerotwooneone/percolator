@@ -10,6 +10,7 @@ using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
@@ -36,6 +37,7 @@ public sealed class PeerConnectionService : IPeerConnectionService
     private readonly IEventPublisher _eventPublisher;
     private readonly IInitialHandshakePayloadProvider _initialPayloadProvider;
     private readonly IOutboundConnectionWorkflow _outboundWorkflow;
+    private readonly IRelayDirectory _relayDirectory;
 
     public PeerConnectionService(
         PublicIdentityId localIdentityId,
@@ -48,7 +50,8 @@ public sealed class PeerConnectionService : IPeerConnectionService
         IPeerContactRepository contactRepository,
         IEventPublisher eventPublisher,
         IInitialHandshakePayloadProvider initialPayloadProvider,
-        IOutboundConnectionWorkflow outboundWorkflow)
+        IOutboundConnectionWorkflow outboundWorkflow,
+        IRelayDirectory relayDirectory)
     {
         _localIdentityId = localIdentityId;
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
@@ -61,6 +64,7 @@ public sealed class PeerConnectionService : IPeerConnectionService
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _initialPayloadProvider = initialPayloadProvider ?? throw new ArgumentNullException(nameof(initialPayloadProvider));
         _outboundWorkflow = outboundWorkflow ?? throw new ArgumentNullException(nameof(outboundWorkflow));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
     }
 
     public async Task<DomainResult<PeerConnectionResult>> ConnectWithInvitationAsync(
@@ -91,7 +95,7 @@ public sealed class PeerConnectionService : IPeerConnectionService
                 "MISSING_REMOTE_DEVICE_ID", "Connected outbound workflow did not report the remote device identity."));
         }
 
-        var channelId = ChannelId.DeterministicForDirect(ownerId, invitation.InviterIdentityId, invitation.RelayEndpoint);
+        var channelId = ChannelId.DeterministicForDirect(ownerId, invitation.InviterIdentityId, invitation.RelayIdentityId);
         return DomainResult<PeerConnectionResult>.Success(new PeerConnectionResult(channelId, remoteDeviceId));
     }
 
@@ -112,6 +116,15 @@ public sealed class PeerConnectionService : IPeerConnectionService
             return DomainResult<PeerConnectionResult>.Failure(new DomainError(
                 "MISSING_RELAY_ENDPOINT", "RelayEndpoint is required to connect to peer."));
         }
+
+        var relayEntry = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+            .FirstOrDefault(entry => entry.Endpoint == relayEndpoint);
+        if (relayEntry == null)
+        {
+            return DomainResult<PeerConnectionResult>.Failure(new DomainError(
+                "RELAY_NOT_FOUND", "No linked relay matches the supplied endpoint."));
+        }
+        var relayIdentityId = relayEntry.RelayIdentityId;
 
         // 1. Fetch consumable PreKeyBundle using the driven port
         var bundleResult = await _preKeyBundleProvider.FetchConsumableBundleAsync(
@@ -145,7 +158,7 @@ public sealed class PeerConnectionService : IPeerConnectionService
         }
 
         // 2. Ensure DirectChannel exists
-        var channelId = await EnsureDirectChannelAsync(targetPeerId, relayEndpoint, ct).ConfigureAwait(false);
+        var channelId = await EnsureDirectChannelAsync(targetPeerId, relayEndpoint, relayIdentityId, ct).ConfigureAwait(false);
 
         // 3. Ensure PeerContact exists for the connected peer
         await EnsureContactAsync(targetPeerId, bundle.IdentityKey, ct).ConfigureAwait(false);
@@ -166,6 +179,7 @@ public sealed class PeerConnectionService : IPeerConnectionService
             _localDeviceContext.LocalDeviceId,
             targetPeerId,
             relayEndpoint,
+            relayIdentityId,
             bundle,
             initialAppId,
             initialPayload,
@@ -179,9 +193,9 @@ public sealed class PeerConnectionService : IPeerConnectionService
         return DomainResult<PeerConnectionResult>.Success(new PeerConnectionResult(channelId, bundle.DeviceId));
     }
 
-    private async Task<ChannelId> EnsureDirectChannelAsync(PublicIdentityId targetPeerId, RelayEndpoint relayEndpoint, CancellationToken ct)
+    private async Task<ChannelId> EnsureDirectChannelAsync(PublicIdentityId targetPeerId, RelayEndpoint relayEndpoint, PublicIdentityId relayIdentityId, CancellationToken ct)
     {
-        var channelId = ChannelId.DeterministicForDirect(_localIdentityId, targetPeerId, relayEndpoint);
+        var channelId = ChannelId.DeterministicForDirect(_localIdentityId, targetPeerId, relayIdentityId);
         var existingChannel = await _channelRepository.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
         if (existingChannel != null)
         {
@@ -194,7 +208,8 @@ public sealed class PeerConnectionService : IPeerConnectionService
             targetPeerId,
             _timeProvider,
             DirectChannelStatus.PendingAcceptance,
-            relayEndpoint);
+            relayEndpoint,
+            relayIdentityId);
 
         if (newChannelResult.IsSuccess)
         {

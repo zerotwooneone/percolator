@@ -70,6 +70,11 @@ public sealed class PeerInvitationService : IPeerInvitationService
             return DomainResult<PeerInvitation>.Failure(new DomainError("NO_RELAY_MAILBOX_LINKED", $"Owner has no active mailbox linked on relay {relayEndpoint.Value}: {triadResult.Error.Description}"));
         }
 
-        return PeerInvitation.Create(ownerId, identityKey, relayEndpoint);
+        if (matchingEntry.RelaySigningPublicKey is null)
+        {
+            return DomainResult<PeerInvitation>.Failure(new DomainError("RELAY_SIGNING_KEY_MISSING", $"Relay {relayEndpoint.Value} has no pinned signing key."));
+        }
+
+        return PeerInvitation.Create(ownerId, identityKey, relayEndpoint, matchingEntry.RelaySigningPublicKey);
     }
 }

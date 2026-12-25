@@ -76,6 +76,7 @@ public sealed class MismatchedDeviceHealer
         PublicIdentityId ownerId,
         MismatchedDeviceSet mismatch,
         RelayEndpoint endpoint,
+        PublicIdentityId relayIdentityId,
         ChannelId? groupChannelId = null,
         bool establishEmptySessionForMissing = true,
         CancellationToken ct = default)
@@ -128,6 +129,7 @@ public sealed class MismatchedDeviceHealer
                         senderDeviceId,
                         targetId,
                         endpoint,
+                        relayIdentityId,
                         bundle,
                         groupChannelId: groupChannelId,
                         ct: ct).ConfigureAwait(false);

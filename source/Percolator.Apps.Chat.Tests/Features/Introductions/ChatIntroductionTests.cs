@@ -35,6 +35,7 @@ public sealed class ChatIntroductionTests
     private ChatPayloadHandler _payloadHandler = null!;
 
     private readonly RelayEndpoint _relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
+    private readonly IdentityKey _relaySigningKey = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray());
 
     [SetUp]
     public void SetUp()
@@ -290,7 +291,8 @@ public sealed class ChatIntroductionTests
         var bobInvitation = PeerInvitation.Create(
             bob,
             IdentityKey.FromBytes(new byte[32]),
-            _relayEndpoint).Value!;
+            _relayEndpoint,
+            _relaySigningKey).Value!;
 
         var responseDto = new IntroductionConsentResponseDto(
             requestId,
@@ -344,7 +346,8 @@ public sealed class ChatIntroductionTests
         var bobInvitation = PeerInvitation.Create(
             bob,
             IdentityKey.FromBytes(new byte[32]),
-            _relayEndpoint).Value!;
+            _relayEndpoint,
+            _relaySigningKey).Value!;
 
         var requestId = IntroductionConsentId.New();
         var cardDto = new PeerIntroductionCardDto(
@@ -388,7 +391,8 @@ public sealed class ChatIntroductionTests
         var bobInvitation = PeerInvitation.Create(
             bob,
             IdentityKey.FromBytes(new byte[32]),
-            _relayEndpoint).Value!;
+            _relayEndpoint,
+            _relaySigningKey).Value!;
 
         var requestId = IntroductionConsentId.New();
         var cardConsent = new PeerIntroductionConsent(
@@ -441,7 +445,8 @@ public sealed class ChatIntroductionTests
         var bobInvitation = PeerInvitation.Create(
             bob,
             differentKey,
-            _relayEndpoint).Value!;
+            _relayEndpoint,
+            _relaySigningKey).Value!;
 
         var requestId = IntroductionConsentId.New();
         var cardConsent = new PeerIntroductionConsent(

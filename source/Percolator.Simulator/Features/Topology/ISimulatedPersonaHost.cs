@@ -56,7 +56,6 @@ internal interface ISimulatedPersonaHost : IAsyncDisposable
     /// (register-remote + link) so the drain scheduler sees it.
     /// </summary>
     Task AssignHomeRelayAsync(ISimulatedRelayHost relay, CancellationToken ct = default);
-    void PinRelaySigningKey(RelayEndpoint endpoint, IdentityKey relaySigningPublicKey);
 
     PreKeyBundle CreatePreKeyBundle(uint? oneTimeKeyId = null);
     Task<int> DrainMailboxAsync(CancellationToken ct = default);

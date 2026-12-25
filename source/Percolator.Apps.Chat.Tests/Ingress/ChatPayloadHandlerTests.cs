@@ -8,6 +8,7 @@ using Percolator.Apps.Chat.Tests.TestDoubles;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
+using System.Security.Cryptography;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk;
@@ -1098,7 +1099,8 @@ public class ChatPayloadHandlerTests
             ChannelId.New(),
             "Team Group",
             null,
-            _timeProvider.UtcNowUnixMs + 3600_000);
+            _timeProvider.UtcNowUnixMs + 3600_000,
+            IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32)));
 
         var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.GroupInvitation, _serializer.Serialize(invite), Array.Empty<byte>());
         var context = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(envelope), _timeProvider.UtcNow);

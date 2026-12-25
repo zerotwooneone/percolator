@@ -21,6 +21,7 @@ public interface IHandshakeInitiator
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         PreKeyBundle remoteBundle,
         AppId? initialAppId = null,
         ReadOnlyMemory<byte>? initialPayload = null,

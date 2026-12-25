@@ -265,6 +265,10 @@ public sealed class PreKeyMaintenanceServiceTests
             return Task.FromResult(StatusOverride
                 ?? DomainResult<RelayPreKeyStatus>.Success(new RelayPreKeyStatus(true, 60, SignedPreKeyId.First, 60)));
         }
+
+        public Task<DomainResult<IdentityKey>> ProbeRelayIdentityAsync(
+            RelayEndpoint endpoint, CancellationToken ct = default) =>
+            throw new NotSupportedException();
     }
 
     private sealed class FakeDirectory : IRelayDirectory
@@ -290,12 +294,11 @@ public sealed class PreKeyMaintenanceServiceTests
             PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(
-            PublicIdentityId relayIdentityId, string displayName, RelayEndpoint endpoint,
+            string displayName, RelayEndpoint endpoint,
             IEnumerable<PublicIdentityId> initialLinkedOwnerIds, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<DomainResult<RelayDirectoryEntry>> RegisterRemoteRelayAsync(
-            PublicIdentityId relayIdentityId, RelayEndpoint endpoint, CertificatePin? pinnedCertificate = null,
-            CancellationToken ct = default) =>
+            RelayEndpoint endpoint, IdentityKey relaySigningPublicKey, CertificatePin? pinnedCertificate = null, CancellationToken ct = default) =>
             throw new NotSupportedException();
         public Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
             PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId,

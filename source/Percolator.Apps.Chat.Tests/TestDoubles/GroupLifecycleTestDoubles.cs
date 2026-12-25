@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using Percolator.Application.Ingress;
 using Percolator.Application.Ports;
@@ -434,14 +435,20 @@ public sealed class FakeRelayAuthCredentialClient : IRelayAuthCredentialClient
 public sealed class FakeRelayDirectory : IRelayDirectory
 {
     private readonly Dictionary<RelayEndpoint, PublicIdentityId> _relayIdentities = [];
+    private readonly Dictionary<RelayEndpoint, IdentityKey> _relaySigningKeys = [];
     private readonly Dictionary<RelayEndpoint, List<PublicIdentityId>> _links = [];
     private readonly Dictionary<(PublicIdentityId Owner, PublicIdentityId Relay), MailboxTokenTriad> _tokens = [];
 
     public void SeedLink(RelayEndpoint endpoint, PublicIdentityId ownerIdentityId, PublicIdentityId? relayIdentityId = null)
     {
+        if (!_relaySigningKeys.ContainsKey(endpoint))
+        {
+            _relaySigningKeys[endpoint] = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
+        }
+
         if (!_relayIdentities.ContainsKey(endpoint))
         {
-            _relayIdentities[endpoint] = relayIdentityId ?? PublicIdentityId.New();
+            _relayIdentities[endpoint] = relayIdentityId ?? RelayRegistration.DeriveRelayIdentityId(_relaySigningKeys[endpoint]);
         }
 
         if (!_links.TryGetValue(endpoint, out var owners))
@@ -455,6 +462,9 @@ public sealed class FakeRelayDirectory : IRelayDirectory
             owners.Add(ownerIdentityId);
         }
     }
+
+    public IdentityKey? GetRelaySigningKey(RelayEndpoint endpoint) =>
+        _relaySigningKeys.TryGetValue(endpoint, out var key) ? key : null;
 
     public void RemoveLink(RelayEndpoint endpoint, PublicIdentityId ownerIdentityId)
     {
@@ -478,13 +488,13 @@ public sealed class FakeRelayDirectory : IRelayDirectory
                 pair.Key,
                 IsLocalRelayHost: false,
                 pair.Value.ToList(),
-                pair.Value.ToList()))
+                pair.Value.ToList(),
+                RelaySigningPublicKey: _relaySigningKeys[pair.Key]))
             .ToList();
         return Task.FromResult<IReadOnlyList<RelayDirectoryEntry>>(entries);
     }
 
     public Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(
-        PublicIdentityId relayIdentityId,
         string displayName,
         RelayEndpoint endpoint,
         IEnumerable<PublicIdentityId> initialLinkedOwnerIds,
@@ -492,10 +502,7 @@ public sealed class FakeRelayDirectory : IRelayDirectory
         => throw new NotSupportedException();
 
     public Task<DomainResult<RelayDirectoryEntry>> RegisterRemoteRelayAsync(
-        PublicIdentityId relayIdentityId,
-        RelayEndpoint endpoint,
-        CertificatePin? pinnedCertificate = null,
-        CancellationToken ct = default)
+        RelayEndpoint endpoint, IdentityKey relaySigningPublicKey, CertificatePin? pinnedCertificate = null, CancellationToken ct = default)
         => throw new NotSupportedException();
 
     public Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
@@ -661,6 +668,7 @@ public sealed class FakeHandshakeInitiator : IHandshakeInitiator
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         PreKeyBundle remoteBundle,
         AppId? initialAppId = null,
         ReadOnlyMemory<byte>? initialPayload = null,

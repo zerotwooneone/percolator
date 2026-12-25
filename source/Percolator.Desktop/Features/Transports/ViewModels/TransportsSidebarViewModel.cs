@@ -236,14 +236,24 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
                 : null;
 
             IReadOnlyList<RelayEndpoint> linkedRelays = Array.Empty<RelayEndpoint>();
+            var relaySigningKeys = new Dictionary<RelayEndpoint, IdentityKey>();
             if (_relayDirectory != null)
             {
                 var allRelays = await _relayDirectory.ListAsync().ConfigureAwait(true);
-                linkedRelays = allRelays
+                var linkedEntries = allRelays
                     .Where(r => r.LinkedOwnerIdentityIds.Contains(persona.IdentityId))
+                    .ToList();
+                linkedRelays = linkedEntries
                     .Select(r => r.Endpoint)
                     .Distinct()
                     .ToList();
+                foreach (var entry in linkedEntries)
+                {
+                    if (entry.RelaySigningPublicKey is not null)
+                    {
+                        relaySigningKeys.TryAdd(entry.Endpoint, entry.RelaySigningPublicKey);
+                    }
+                }
             }
 
             var dialogParams = new ShareInvitationDialogParams(
@@ -253,7 +263,8 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
                 BoundPort: persona.BoundPort,
                 IdentityKey: identityKey,
                 RelayEndpoint: linkedRelays.FirstOrDefault(),
-                AvailableRelays: linkedRelays);
+                AvailableRelays: linkedRelays,
+                RelaySigningKeys: relaySigningKeys);
 
             await _windowManager.ShowDialogAsync<ShareInvitationDialogViewModel, ShareInvitationDialogParams>(dialogParams);
         }

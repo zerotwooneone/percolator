@@ -61,6 +61,11 @@ internal static class PendingHandshakeEnvelopeSerializer
             proto.SenderCertificateIdentityKey = ByteString.CopyFrom(envelope.SenderCertificateIdentityKey.Span);
         }
 
+        if (envelope.RelayIdentityId.HasValue)
+        {
+            proto.RelayIdentityId = ByteString.CopyFrom(envelope.RelayIdentityId.Value.ToByteArray());
+        }
+
         return proto.ToByteArray();
     }
 
@@ -96,7 +101,10 @@ internal static class PendingHandshakeEnvelopeSerializer
                 ? IdentityKey.FromSpan(proto.SenderCertificateIdentityKey.Span)
                 : null,
             ContentHint = (byte)proto.ContentHint,
-            MessageType = (byte)proto.MessageType
+            MessageType = (byte)proto.MessageType,
+            RelayIdentityId = proto.HasRelayIdentityId
+                ? PublicIdentityId.FromBytes(proto.RelayIdentityId.Span)
+                : null
         };
 
         return envelope;

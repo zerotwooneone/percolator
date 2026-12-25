@@ -98,6 +98,7 @@ public sealed class SqliteRelayRegistrationRepository : IRelayRegistrationReposi
 
         entity.Endpoint = registration.Endpoint.Value;
         entity.PinnedCertificateSha256 = registration.PinnedCertificate?.Span.ToArray();
+        entity.RelaySigningPublicKey = registration.RelaySigningPublicKey.Span.ToArray();
         entity.CreatedAtUtc = registration.CreatedAtUtc;
 
         var existing = await db.RelayMailboxBindings
@@ -177,6 +178,7 @@ public sealed class SqliteRelayRegistrationRepository : IRelayRegistrationReposi
             RelayEndpoint.Create(entity.Endpoint).Value!,
             entity.PinnedCertificateSha256 == null ? null : CertificatePin.FromSpan(entity.PinnedCertificateSha256),
             entity.CreatedAtUtc,
-            bindings);
+            bindings,
+            Percolator.Domain.Identities.ValueObjects.IdentityKey.FromSpan(entity.RelaySigningPublicKey));
     }
 }

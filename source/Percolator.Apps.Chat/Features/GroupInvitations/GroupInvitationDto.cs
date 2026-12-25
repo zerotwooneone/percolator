@@ -1,4 +1,5 @@
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.Chat.Features.GroupInvitations;
@@ -14,6 +15,7 @@ public sealed record GroupInvitationDto(
     string GroupName,
     string? RelayEndpoint,
     ulong ExpiresAtUnixMs,
+    IdentityKey RelaySigningPublicKey,
     IReadOnlyList<PublicIdentityId>? Members = null,
     byte[]? GroupMasterKey = null,
     byte[]? ZkGroupPublicParams = null,

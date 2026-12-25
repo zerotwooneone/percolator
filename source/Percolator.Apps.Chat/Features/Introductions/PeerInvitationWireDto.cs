@@ -8,11 +8,12 @@ namespace Percolator.Apps.Chat.Features.Introductions;
 public sealed record PeerInvitationWireDto(
     PublicIdentityId InviterIdentityId,
     IdentityKey InviterIdentityKey,
-    RelayEndpoint RelayEndpoint)
+    RelayEndpoint RelayEndpoint,
+    IdentityKey? RelaySigningPublicKey = null)
 {
     public DomainResult<PeerInvitation> ToDomain()
     {
-        return PeerInvitation.Create(InviterIdentityId, InviterIdentityKey, RelayEndpoint);
+        return PeerInvitation.Create(InviterIdentityId, InviterIdentityKey, RelayEndpoint, RelaySigningPublicKey);
     }
 
     public static PeerInvitationWireDto FromDomain(PeerInvitation invitation)
@@ -21,6 +22,7 @@ public sealed record PeerInvitationWireDto(
         return new PeerInvitationWireDto(
             invitation.InviterIdentityId,
             invitation.InviterIdentityKey,
-            invitation.RelayEndpoint);
+            invitation.RelayEndpoint,
+            invitation.RelaySigningPublicKey);
     }
 }

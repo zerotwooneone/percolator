@@ -26,7 +26,8 @@ public sealed class PinnedInvitationScenarioTests
         var hostedBundle = bob.CreateHostedPreKeyBundle(_engine);
         hostedBundle.AvailableOneTimePreKeyCount.Should().Be(10);
 
-        var invitation = bob.CreatePeerInvitation(relayEndpoint);
+        var (_, relaySigningKey) = _engine.GenerateIdentityKeyPair();
+        var invitation = bob.CreatePeerInvitation(relayEndpoint, relaySigningKey);
 
         // 2. Alice connects using Bob's invitation link
         using var alice = ScenarioParticipant.Create("Alice", _engine);
@@ -80,7 +81,8 @@ public sealed class PinnedInvitationScenarioTests
         using var bob = ScenarioParticipant.Create("Bob", _engine, opkPoolSize: 2);
         using var attacker = ScenarioParticipant.Create("Attacker", _engine, opkPoolSize: 2);
 
-        var invitation = bob.CreatePeerInvitation(relayEndpoint);
+        var (_, relaySigningKey) = _engine.GenerateIdentityKeyPair();
+        var invitation = bob.CreatePeerInvitation(relayEndpoint, relaySigningKey);
 
         // Malicious relay returns a bundle with Attacker's IdentityKey instead of Bob's
         var forgedBundle = attacker.CreatePreKeyBundle(opkId: 1);
@@ -98,7 +100,8 @@ public sealed class PinnedInvitationScenarioTests
         using var bob = ScenarioParticipant.Create("Bob", _engine, opkPoolSize: 2);
         using var attacker = ScenarioParticipant.Create("Attacker", _engine);
 
-        var invitation = bob.CreatePeerInvitation(relayEndpoint);
+        var (_, relaySigningKey) = _engine.GenerateIdentityKeyPair();
+        var invitation = bob.CreatePeerInvitation(relayEndpoint, relaySigningKey);
 
         // Attacker creates a fresh SPK not signed by Bob, but claims it belongs to Bob's IdentityKey
         var (forgedSpkPriv, forgedSpkPub) = _engine.GenerateEphemeralKeyPair();
@@ -129,7 +132,8 @@ public sealed class PinnedInvitationScenarioTests
         var hostedBundle = bob.CreateHostedPreKeyBundle(_engine);
 
         // 1. Bob exports an invitation
-        var invitation = bob.CreatePeerInvitation(relayEndpoint);
+        var (_, relaySigningKey) = _engine.GenerateIdentityKeyPair();
+        var invitation = bob.CreatePeerInvitation(relayEndpoint, relaySigningKey);
 
         // 2. Bob rotates his SPK on the Exchange (simulating 48h/7d periodic SPK maintenance)
         var (newSpkPriv, newSpkPub) = _engine.GenerateEphemeralKeyPair();

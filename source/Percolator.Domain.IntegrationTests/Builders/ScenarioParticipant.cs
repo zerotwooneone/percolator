@@ -175,12 +175,13 @@ public sealed class ScenarioParticipant : IDisposable
             keyId);
     }
 
-    public PeerInvitation CreatePeerInvitation(RelayEndpoint relayEndpoint)
+    public PeerInvitation CreatePeerInvitation(RelayEndpoint relayEndpoint, IdentityKey relaySigningPublicKey)
     {
         return PeerInvitation.Create(
             IdentityId,
             IdentityPublicKey,
-            relayEndpoint).Value!;
+            relayEndpoint,
+            relaySigningPublicKey).Value!;
     }
 
     /// <summary>

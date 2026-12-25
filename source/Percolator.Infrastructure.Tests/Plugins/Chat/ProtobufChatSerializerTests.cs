@@ -223,6 +223,7 @@ public sealed class ProtobufChatSerializerTests
             "Alpha Team",
             "percolator://127.0.0.1:5100",
             1710000000000UL,
+            Percolator.Domain.Identities.ValueObjects.IdentityKey.FromBytes(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)),
             Members: null,
             GroupMasterKey: masterKey,
             ZkGroupPublicParams: publicParams,

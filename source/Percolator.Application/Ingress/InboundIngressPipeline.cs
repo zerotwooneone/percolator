@@ -286,6 +286,18 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         return groupChannel?.RelayEndpoint;
     }
 
+    private async Task<PublicIdentityId?> ResolveChannelRelayIdentityAsync(InboundEnvelope envelope, CancellationToken ct)
+    {
+        var directChannel = await _channelRepository.GetDirectByIdAsync(envelope.ChannelId, ct).ConfigureAwait(false);
+        if (directChannel?.RelayIdentityId != null)
+        {
+            return directChannel.RelayIdentityId;
+        }
+
+        var groupChannel = await _channelRepository.GetGroupByIdAsync(envelope.ChannelId, ct).ConfigureAwait(false);
+        return groupChannel?.RelayIdentityId;
+    }
+
     private async ValueTask<DomainResult> ProcessDecryptionErrorReceiptAsync(
         InboundDecryptionErrorReceiptEnvelope envelope,
         CancellationToken ct)
@@ -354,8 +366,12 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         var endpoint = envelope.RelayEndpoint
             ?? await ResolveChannelRelayEndpointAsync(envelope, ct).ConfigureAwait(false)
             ?? RelayEndpointFallback.Canonical;
+        var relayIdentityId = envelope.RelayIdentityId
+            ?? await ResolveChannelRelayIdentityAsync(envelope, ct).ConfigureAwait(false);
 
-        var pairwiseLockId = ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, endpoint);
+        var pairwiseLockId = relayIdentityId.HasValue
+            ? ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, relayIdentityId.Value)
+            : ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId);
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
             await _sessionRepository.DeleteSessionAsync(
@@ -412,11 +428,18 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                 "RECOVERY_BUNDLE_INVALID", "Fresh pre-key bundle failed pinned identity, device, or signature validation."));
         }
 
+        if (!relayIdentityId.HasValue)
+        {
+            return DomainResult.Failure(new DomainError(
+                "MISSING_RELAY_IDENTITY", "Cannot re-initiate session: no relay identity resolvable for the channel."));
+        }
+
         var handshake = await _handshakeInitiator.InitiateHandshakeAsync(
             envelope.RecipientIdentityId,
             localDeviceId,
             envelope.SenderIdentityId,
             endpoint,
+            relayIdentityId.Value,
             bundle,
             ct: ct).ConfigureAwait(false);
 
@@ -450,7 +473,11 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         var effectiveEndpoint = direct.RelayEndpoint
             ?? await ResolveChannelRelayEndpointAsync(direct, ct).ConfigureAwait(false)
             ?? RelayEndpointFallback.Canonical;
-        var pairwiseLockId = ChannelId.DeterministicForDirect(direct.RecipientIdentityId, direct.SenderIdentityId, effectiveEndpoint);
+        var effectiveRelayIdentityId = direct.RelayIdentityId
+            ?? await ResolveChannelRelayIdentityAsync(direct, ct).ConfigureAwait(false);
+        var pairwiseLockId = effectiveRelayIdentityId.HasValue
+            ? ChannelId.DeterministicForDirect(direct.RecipientIdentityId, direct.SenderIdentityId, effectiveRelayIdentityId.Value)
+            : ChannelId.DeterministicForDirect(direct.RecipientIdentityId, direct.SenderIdentityId);
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
             var recipientDeviceId = direct.RecipientDeviceId ?? _localDeviceContext.LocalDeviceId;

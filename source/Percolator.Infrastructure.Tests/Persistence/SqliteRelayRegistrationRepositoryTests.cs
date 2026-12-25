@@ -31,11 +31,13 @@ public sealed class SqliteRelayRegistrationRepositoryTests
 
     private static RelayRegistration NewRegistration(CertificatePin? pin = null)
     {
+        var relayKey = Percolator.Domain.Identities.ValueObjects.IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         return RelayRegistration.Create(
-            Domain.Identities.PublicIdentityId.New(),
+            RelayRegistration.DeriveRelayIdentityId(relayKey),
             RelayEndpoint.FromHostAndPort("127.0.0.1", 9000),
             pin,
-            new SystemDateTimeProvider()).Value!;
+            new SystemDateTimeProvider(),
+            relayKey).Value!;
     }
 
     // Every repo call creates its own context via the factory — no ambient context needed.
@@ -59,6 +61,7 @@ public sealed class SqliteRelayRegistrationRepositoryTests
         loaded.Should().NotBeNull();
         loaded!.Id.Should().Be(registration.Id);
         loaded.Endpoint.Value.Should().Be(registration.Endpoint.Value);
+        loaded.RelaySigningPublicKey.Span.ToArray().Should().Equal(registration.RelaySigningPublicKey.Span.ToArray());
         loaded.PinnedCertificate.Should().NotBeNull();
         loaded.PinnedCertificate!.Span.ToArray().Should().Equal(pinBytes);
         loaded.CreatedAtUtc.Should().BeCloseTo(registration.CreatedAtUtc, TimeSpan.FromSeconds(1));

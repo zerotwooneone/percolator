@@ -312,7 +312,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
             {
                 foreach (var (job, targetDeviceId, regId, wireBytes) in deviceEntries)
                 {
-                    var directChannelId = ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetIdentityId.Value, route.RelayEndpoint);
+                    var directChannelId = ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetIdentityId.Value, route.RelayIdentityId);
                     var groupIdBytes = job.ChannelId != directChannelId ? job.ChannelId.ToByteArray() : null;
                     var sealedBytes = SealOneToOne(
                         senderPriv.Span,
@@ -385,7 +385,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
 
             foreach (var (job, targetDeviceId, regId, wireBytes) in deviceEntries)
             {
-                var directChannelId = ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetIdentityId.Value, route.RelayEndpoint);
+                var directChannelId = ChannelId.DeterministicForDirect(job.OwnerIdentityId, targetIdentityId.Value, route.RelayIdentityId);
                 var groupIdBytes = job.ChannelId != directChannelId ? job.ChannelId.ToByteArray() : null;
                 var sealedBytes = SealOneToOne(
                     senderPriv.Span,

@@ -181,6 +181,7 @@ public sealed class OutboxWorker
                 job.OwnerIdentityId,
                 mismatch,
                 job.Route.RelayEndpoint,
+                job.Route.RelayIdentityId,
                 groupChannelId: groupChannelId,
                 establishEmptySessionForMissing: false,
                 ct: ct).ConfigureAwait(false);
@@ -235,6 +236,7 @@ public sealed class OutboxWorker
                     job.OwnerIdentityId,
                     mismatch,
                     job.Route.RelayEndpoint,
+                    job.Route.RelayIdentityId,
                     groupChannelId: job.ChannelId,
                     establishEmptySessionForMissing: false,
                     ct: ct).ConfigureAwait(false);
@@ -295,7 +297,7 @@ public sealed class OutboxWorker
             if (sendResult.IsSuccess && mismatch != null)
             {
                 var sample = round[0];
-                await _healer.HealAsync(sample.OwnerIdentityId, mismatch, sample.Route.RelayEndpoint, ct: ct).ConfigureAwait(false);
+                await _healer.HealAsync(sample.OwnerIdentityId, mismatch, sample.Route.RelayEndpoint, sample.Route.RelayIdentityId, ct: ct).ConfigureAwait(false);
 
                 if (mismatch.ExtraDevices.Count > 0)
                 {

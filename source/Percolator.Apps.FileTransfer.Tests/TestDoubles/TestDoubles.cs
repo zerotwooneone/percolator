@@ -380,7 +380,6 @@ public sealed class FakeRelayDirectory : IRelayDirectory
         Task.FromResult<IReadOnlyList<RelayDirectoryEntry>>(Entries.ToArray());
 
     public Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(
-        PublicIdentityId relayIdentityId,
         string displayName,
         RelayEndpoint endpoint,
         IEnumerable<PublicIdentityId> initialLinkedOwnerIds,
@@ -388,10 +387,7 @@ public sealed class FakeRelayDirectory : IRelayDirectory
         throw new NotSupportedException();
 
     public Task<DomainResult<RelayDirectoryEntry>> RegisterRemoteRelayAsync(
-        PublicIdentityId relayIdentityId,
-        RelayEndpoint endpoint,
-        CertificatePin? pinnedCertificate = null,
-        CancellationToken ct = default) =>
+        RelayEndpoint endpoint, IdentityKey relaySigningPublicKey, CertificatePin? pinnedCertificate = null, CancellationToken ct = default) =>
         throw new NotSupportedException();
 
     public Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(

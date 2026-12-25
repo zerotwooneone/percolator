@@ -57,12 +57,12 @@ public sealed class FakeRelayDirectory : IRelayDirectory
     }
 
     public Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(
-        PublicIdentityId relayIdentityId, string displayName, RelayEndpoint endpoint,
+        string displayName, RelayEndpoint endpoint,
         IEnumerable<PublicIdentityId> initialLinkedOwnerIds, CancellationToken ct = default) =>
         throw new NotSupportedException();
 
     public Task<DomainResult<RelayDirectoryEntry>> RegisterRemoteRelayAsync(
-        PublicIdentityId relayIdentityId, RelayEndpoint endpoint, CertificatePin? pinnedCertificate = null,
+        RelayEndpoint endpoint, IdentityKey relaySigningPublicKey, CertificatePin? pinnedCertificate = null,
         CancellationToken ct = default) =>
         throw new NotSupportedException();
 

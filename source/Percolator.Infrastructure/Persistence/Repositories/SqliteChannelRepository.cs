@@ -48,7 +48,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             payloads,
             (DirectChannelStatus)entity.Status,
             !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null,
-            entity.DisappearingMessageTimerSeconds);
+            entity.DisappearingMessageTimerSeconds, entity.RelayIdentityId.HasValue ? new Domain.Identities.PublicIdentityId(entity.RelayIdentityId.Value) : null);
     }
 
     public async Task<DirectChannel?> GetDirectByPeerAsync(Domain.Identities.PublicIdentityId ownerId, Domain.Identities.PublicIdentityId remotePeerId, CancellationToken cancellationToken = default)
@@ -81,7 +81,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             payloads,
             (DirectChannelStatus)entity.Status,
             !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null,
-            entity.DisappearingMessageTimerSeconds);
+            entity.DisappearingMessageTimerSeconds, entity.RelayIdentityId.HasValue ? new Domain.Identities.PublicIdentityId(entity.RelayIdentityId.Value) : null);
     }
 
     public async Task<GroupChannel?> GetGroupByIdAsync(ChannelId id, CancellationToken cancellationToken = default)
@@ -116,7 +116,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             members,
             payloads,
             !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null,
-            entity.DisappearingMessageTimerSeconds);
+            entity.DisappearingMessageTimerSeconds, entity.RelayIdentityId.HasValue ? new Domain.Identities.PublicIdentityId(entity.RelayIdentityId.Value) : null);
     }
 
     public async Task<IReadOnlyList<GroupChannel>> GetAllGroupsForOwnerAsync(Domain.Identities.PublicIdentityId ownerId, CancellationToken cancellationToken = default)
@@ -157,7 +157,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 members,
                 payloads: null,
                 relayEndpoint: !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null,
-                disappearingMessageTimerSeconds: entity.DisappearingMessageTimerSeconds));
+                disappearingMessageTimerSeconds: entity.DisappearingMessageTimerSeconds, relayIdentityId: entity.RelayIdentityId.HasValue ? new Domain.Identities.PublicIdentityId(entity.RelayIdentityId.Value) : null));
         }
 
         return result;
@@ -189,6 +189,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 LastActivityUtc = channel.LastActivityUtc,
                 Status = (int)channel.Status,
                 RelayEndpoint = channel.RelayEndpoint?.ToString(),
+                RelayIdentityId = channel.RelayIdentityId?.Value,
                 DisappearingMessageTimerSeconds = channel.DisappearingMessageTimerSeconds
             };
             await db.ChatChannels.AddAsync(entity, cancellationToken);
@@ -198,6 +199,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             existing.LastActivityUtc = channel.LastActivityUtc;
             existing.Status = (int)channel.Status;
             existing.RelayEndpoint = channel.RelayEndpoint?.ToString();
+            existing.RelayIdentityId = channel.RelayIdentityId?.Value;
             existing.DisappearingMessageTimerSeconds = channel.DisappearingMessageTimerSeconds;
         }
 
@@ -235,6 +237,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 LastActivityUtc = channel.LastActivityUtc,
                 Status = 0,
                 RelayEndpoint = channel.RelayEndpoint?.ToString(),
+                RelayIdentityId = channel.RelayIdentityId?.Value,
                 DisappearingMessageTimerSeconds = channel.DisappearingMessageTimerSeconds
             };
             await db.ChatChannels.AddAsync(entity, cancellationToken);
@@ -245,6 +248,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             existing.CurrentEpoch = channel.CurrentEpoch.Value;
             existing.LastActivityUtc = channel.LastActivityUtc;
             existing.RelayEndpoint = channel.RelayEndpoint?.ToString();
+            existing.RelayIdentityId = channel.RelayIdentityId?.Value;
             existing.DisappearingMessageTimerSeconds = channel.DisappearingMessageTimerSeconds;
         }
 

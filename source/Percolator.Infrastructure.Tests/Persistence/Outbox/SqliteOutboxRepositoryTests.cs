@@ -44,7 +44,7 @@ public class SqliteOutboxRepositoryTests
         var ownerId = Domain.Identities.PublicIdentityId.New();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
         var deliveryToken = DeliveryToken.FromSpan(new byte[16]);
-        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, deliveryToken);
+        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, Domain.Identities.PublicIdentityId.New(), deliveryToken);
         byte[] payload = Encoding.UTF8.GetBytes("EncryptedPayloadBlob");
 
         var job = OutboxJob.Rehydrate(
@@ -102,7 +102,7 @@ public class SqliteOutboxRepositoryTests
         var channelId = ChannelId.New();
         var ownerId = Domain.Identities.PublicIdentityId.New();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
-        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, null);
+        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, Domain.Identities.PublicIdentityId.New(), null);
 
         var cached = new Dictionary<Percolator.Domain.Identities.ValueObjects.DeviceId, (RegistrationId RegistrationId, ReadOnlyMemory<byte> WireBytes)>
         {
@@ -150,7 +150,7 @@ public class SqliteOutboxRepositoryTests
         var ownerId = Domain.Identities.PublicIdentityId.New();
         var channelId = ChannelId.New();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
-        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, null);
+        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, Domain.Identities.PublicIdentityId.New(), null);
         var now = DateTimeOffset.UtcNow;
 
         // Due Pending job 1 (due 10 min ago)
@@ -201,7 +201,7 @@ public class SqliteOutboxRepositoryTests
         var channelId = ChannelId.New();
         var ownerId = Domain.Identities.PublicIdentityId.New();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
-        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, null);
+        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, Domain.Identities.PublicIdentityId.New(), null);
         byte[] payload = Encoding.UTF8.GetBytes("SensibleSecretPayloadData");
 
         var deliveredJob = OutboxJob.Rehydrate(
@@ -250,7 +250,7 @@ public class SqliteOutboxRepositoryTests
             Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
             null,
             null,
-            new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, null),
+            new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, Domain.Identities.PublicIdentityId.New(), null),
             Encoding.UTF8.GetBytes("Payload"),
             OutboxStatus.Pending,
             retryCount: 0,

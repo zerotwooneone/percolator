@@ -39,6 +39,13 @@ public abstract record InboundEnvelope(
     /// to channel resolution or a canonical test endpoint when absent.
     /// </summary>
     public RelayEndpoint? RelayEndpoint { get; init; }
+
+    /// <summary>
+    /// Canonical relay identity (derived from the relay's pinned signing key) that delivered the
+    /// envelope, stamped by <c>MailboxDrainService</c>/<c>SealedEnvelopeUnwrapper</c> from the
+    /// draining relay's registration. Null only for envelopes constructed outside the drain path.
+    /// </summary>
+    public PublicIdentityId? RelayIdentityId { get; init; }
 }
 
 public sealed record InboundDirectEnvelope(

@@ -12,6 +12,14 @@ namespace Percolator.Application.Delivery.Ports;
 /// </summary>
 public interface IRelayMailboxProvisioner
 {
+    /// <summary>
+    /// Unauthenticated relay-identity probe for TOFU registration: challenges the relay
+    /// for its Ed25519 signing public key and verifies the proof-of-possession signature.
+    /// </summary>
+    Task<DomainResult<IdentityKey>> ProbeRelayIdentityAsync(
+        RelayEndpoint endpoint,
+        CancellationToken ct = default);
+
     Task<DomainResult> ProvisionMailboxAsync(
         PublicIdentityId ownerIdentityId,
         PublicIdentityId relayIdentityId,

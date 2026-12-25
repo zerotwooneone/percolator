@@ -11,11 +11,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
+using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using R3;
 
 /// <summary>
@@ -26,6 +28,7 @@ public sealed class RelayStateService : IRelayStateService
 {
     private readonly IPersonaRelayQueryService _personaRelayQueryService;
     private readonly IRelayDirectory _relayDirectory;
+    private readonly IRelayMailboxProvisioner _relayProvisioner;
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly ILogger<RelayStateService> _logger;
 
@@ -41,11 +44,13 @@ public sealed class RelayStateService : IRelayStateService
     public RelayStateService(
         IPersonaRelayQueryService personaRelayQueryService,
         IRelayDirectory relayDirectory,
+        IRelayMailboxProvisioner relayProvisioner,
         ICurrentPersonaService currentPersonaService,
         ILogger<RelayStateService> logger)
     {
         _personaRelayQueryService = personaRelayQueryService ?? throw new ArgumentNullException(nameof(personaRelayQueryService));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _relayProvisioner = relayProvisioner ?? throw new ArgumentNullException(nameof(relayProvisioner));
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
@@ -173,11 +178,24 @@ public sealed class RelayStateService : IRelayStateService
         }
         else
         {
-            relayIdentityId = PublicIdentityId.New();
-            var regResult = await _relayDirectory.RegisterRemoteRelayAsync(relayIdentityId, endpoint, pinnedCertificate: null, ct: ct).ConfigureAwait(false);
+            // TOFU: probe the relay for its Ed25519 signing key — the registered
+            // RelayIdentityId is the canonical derivation. A relay that cannot prove
+            // its identity is not registered (fail-closed; no generated ids).
+            var probeResult = await _relayProvisioner.ProbeRelayIdentityAsync(endpoint, ct).ConfigureAwait(false);
+            if (probeResult.IsFailure)
+            {
+                _logger.LogWarning("Relay identity probe failed for {Endpoint}: {Error}", endpoint, probeResult.Error!.Description);
+                throw new InvalidOperationException($"Relay did not prove its identity: {probeResult.Error!.Description}");
+            }
+
+            var probedRelayKey = probeResult.Value!;
+            relayIdentityId = RelayRegistration.DeriveRelayIdentityId(probedRelayKey);
+
+            var regResult = await _relayDirectory.RegisterRemoteRelayAsync(endpoint, probedRelayKey, ct: ct).ConfigureAwait(false);
             if (regResult.IsFailure)
             {
                 _logger.LogWarning("RegisterRemoteRelayAsync failed for {Endpoint}: {Error}", endpoint, regResult.Error.Description);
+                throw new InvalidOperationException(regResult.Error.Description);
             }
         }
 

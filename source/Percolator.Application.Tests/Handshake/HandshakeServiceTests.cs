@@ -221,6 +221,7 @@ public sealed class HandshakeServiceTests
             _aliceDeviceId,
             _bobId,
             relayEndpoint,
+            PublicIdentityId.New(),
             bobBundle,
             AppId.Chat,
             "Initial Hello"u8.ToArray());
@@ -256,6 +257,7 @@ public sealed class HandshakeServiceTests
             _aliceDeviceId,
             _bobId,
             relayEndpoint,
+            PublicIdentityId.New(),
             bobBundle);
 
         result.IsFailure.Should().BeTrue();
@@ -476,7 +478,7 @@ public sealed class HandshakeServiceTests
         }
 
         var relayEndpoint = RelayEndpoint.Create("percolator://relay2.example.test:9443").Value!;
-        var expectedChannelId = ChannelId.DeterministicForDirect(_bobId, _aliceId, relayEndpoint);
+        var expectedChannelId = ChannelId.DeterministicForDirect(_bobId, _aliceId);
 
         var envelope = new InboundHandshakeEnvelope(
             RecipientIdentityId: _bobId,
@@ -872,7 +874,7 @@ public sealed class HandshakeServiceTests
         // Assert: both the per-exchange channel and the outbound contact are activated.
         result.IsSuccess.Should().BeTrue();
 
-        var channelId = ChannelId.DeterministicForDirect(_bobId, _aliceId, relayEndpoint);
+        var channelId = ChannelId.DeterministicForDirect(_bobId, _aliceId);
         var channel = await _channelRepo.GetDirectByIdAsync(channelId);
         channel.Should().NotBeNull();
         channel!.Status.Should().Be(DirectChannelStatus.Active);

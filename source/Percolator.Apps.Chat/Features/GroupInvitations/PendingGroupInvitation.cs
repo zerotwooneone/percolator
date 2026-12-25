@@ -1,5 +1,6 @@
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Identities.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.Chat.Features.GroupInvitations;
@@ -33,6 +34,12 @@ public sealed class PendingGroupInvitation
     /// </summary>
     public uint Revision { get; }
 
+    /// <summary>
+    /// The 32-byte Ed25519 signing public key of the group relay, pinned at invitation
+    /// time (TOFU). Verified against <c>IRelayDirectory</c> when the invitation is accepted.
+    /// </summary>
+    public IdentityKey RelaySigningPublicKey { get; }
+
     public GroupInvitationStatus Status { get; private set; }
     public ulong? RespondedAtUnixMs { get; private set; }
 
@@ -43,6 +50,7 @@ public sealed class PendingGroupInvitation
         PublicIdentityId inviterId,
         string? relayEndpoint,
         ulong expiresAtUnixMs,
+        IdentityKey relaySigningPublicKey,
         GroupInvitationStatus status = GroupInvitationStatus.Pending,
         ulong? respondedAtUnixMs = null,
         IReadOnlyList<PublicIdentityId>? initialMembers = null,
@@ -64,6 +72,7 @@ public sealed class PendingGroupInvitation
         GroupMasterKey = groupMasterKey;
         ZkGroupPublicParams = zkGroupPublicParams;
         Revision = revision;
+        RelaySigningPublicKey = relaySigningPublicKey;
     }
 
     public DomainResult Accept(ulong timestampUnixMs)

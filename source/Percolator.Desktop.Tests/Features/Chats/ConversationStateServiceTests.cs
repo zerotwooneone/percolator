@@ -73,7 +73,8 @@ public sealed class ConversationStateServiceTests
         var payload = new PeerInvitationPayload(
             _peerId,
             IdentityKey.FromBytes(new byte[32]),
-            RelayEndpoint.Parse("127.0.0.1:5100"));
+            RelayEndpoint.Parse("127.0.0.1:5100"),
+            IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray()));
 
         _pendingModel = new OutboundPendingConnectionModel(
             _personaId,

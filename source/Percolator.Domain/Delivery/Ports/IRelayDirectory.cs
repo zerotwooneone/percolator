@@ -26,16 +26,14 @@ public interface IRelayDirectory
 {
     Task<IReadOnlyList<RelayDirectoryEntry>> ListAsync(CancellationToken ct = default);
     Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(
-        PublicIdentityId relayIdentityId,
         string displayName,
         RelayEndpoint endpoint,
         IEnumerable<PublicIdentityId> initialLinkedOwnerIds,
         CancellationToken ct = default);
     Task<DomainResult<RelayDirectoryEntry>> RegisterRemoteRelayAsync(
-        PublicIdentityId relayIdentityId,
         RelayEndpoint endpoint,
+        IdentityKey relaySigningPublicKey,
         CertificatePin? pinnedCertificate = null,
-        IdentityKey? relaySigningPublicKey = null,
         CancellationToken ct = default);
     Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
         PublicIdentityId relayIdentityId,

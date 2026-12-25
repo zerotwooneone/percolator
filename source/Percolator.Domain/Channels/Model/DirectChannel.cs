@@ -20,6 +20,13 @@ public sealed class DirectChannel : AggregateRoot<ChannelId>
     public RelayEndpoint? RelayEndpoint { get; private set; }
 
     /// <summary>
+    /// Canonical relay identity (derived from the relay's pinned signing key) that scopes this
+    /// channel's <see cref="ChannelId.DeterministicForDirect"/> preimage. <see cref="RelayEndpoint"/>
+    /// remains a network dial hint only and is never used for equality, lookup, or storage keys.
+    /// </summary>
+    public PublicIdentityId? RelayIdentityId { get; private set; }
+
+    /// <summary>
     /// Channel-level disappearing message timer in seconds; <c>null</c> means disabled.
     /// Countdown starts at message receipt and is never retroactively applied to older messages.
     /// </summary>
@@ -35,7 +42,8 @@ public sealed class DirectChannel : AggregateRoot<ChannelId>
         PublicIdentityId remotePeerId,
         DateTimeOffset createdAtUtc,
         DirectChannelStatus status = DirectChannelStatus.Active,
-        RelayEndpoint? relayEndpoint = null)
+        RelayEndpoint? relayEndpoint = null,
+        PublicIdentityId? relayIdentityId = null)
     {
         Id = id;
         OwnerIdentityId = ownerIdentityId;
@@ -44,6 +52,7 @@ public sealed class DirectChannel : AggregateRoot<ChannelId>
         LastActivityUtc = createdAtUtc;
         Status = status;
         RelayEndpoint = relayEndpoint;
+        RelayIdentityId = relayIdentityId;
     }
 
     public static DomainResult<DirectChannel> Create(
@@ -52,7 +61,8 @@ public sealed class DirectChannel : AggregateRoot<ChannelId>
         PublicIdentityId remotePeerId,
         IDateTimeProvider timeProvider,
         DirectChannelStatus status = DirectChannelStatus.Active,
-        RelayEndpoint? relayEndpoint = null)
+        RelayEndpoint? relayEndpoint = null,
+        PublicIdentityId? relayIdentityId = null)
     {
         if (!id.IsValid)
         {
@@ -79,7 +89,7 @@ public sealed class DirectChannel : AggregateRoot<ChannelId>
             return DomainResult<DirectChannel>.Failure(new DomainError("INVALID_CHANNEL_STATUS", $"Invalid direct channel status: {status}."));
         }
 
-        var channel = new DirectChannel(id, ownerIdentityId, remotePeerId, timeProvider.UtcNow, status, relayEndpoint);
+        var channel = new DirectChannel(id, ownerIdentityId, remotePeerId, timeProvider.UtcNow, status, relayEndpoint, relayIdentityId);
         channel.AddDomainEvent(new DirectChannelCreatedDomainEvent(id, ownerIdentityId, remotePeerId, status, relayEndpoint, timeProvider.UtcNow));
         return DomainResult<DirectChannel>.Success(channel);
     }
@@ -97,13 +107,18 @@ public sealed class DirectChannel : AggregateRoot<ChannelId>
         return DomainResult.Success();
     }
 
-    public DomainResult Activate(IDateTimeProvider timeProvider, RelayEndpoint? relayEndpoint = null)
+    public DomainResult Activate(IDateTimeProvider timeProvider, RelayEndpoint? relayEndpoint = null, PublicIdentityId? relayIdentityId = null)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
 
         if (relayEndpoint != null)
         {
             RelayEndpoint = relayEndpoint;
+        }
+
+        if (relayIdentityId.HasValue)
+        {
+            RelayIdentityId = relayIdentityId;
         }
 
         if (RelayEndpoint is null)
@@ -156,7 +171,8 @@ public sealed class DirectChannel : AggregateRoot<ChannelId>
         IEnumerable<ChannelPayload>? payloads = null,
         DirectChannelStatus status = DirectChannelStatus.Active,
         RelayEndpoint? relayEndpoint = null,
-        uint? disappearingMessageTimerSeconds = null)
+        uint? disappearingMessageTimerSeconds = null,
+        PublicIdentityId? relayIdentityId = null)
     {
         if (!id.IsValid) throw new ArgumentException("ChannelId cannot be empty.", nameof(id));
         if (!ownerIdentityId.IsValid) throw new ArgumentException("OwnerIdentityId cannot be empty.", nameof(ownerIdentityId));
@@ -165,7 +181,7 @@ public sealed class DirectChannel : AggregateRoot<ChannelId>
         if (!Enum.IsDefined(status)) throw new ArgumentOutOfRangeException(nameof(status), status, "Invalid direct channel status.");
         if (!DisappearingMessageTimerRules.TryNormalize(disappearingMessageTimerSeconds, out var normalizedTimer)) throw new ArgumentOutOfRangeException(nameof(disappearingMessageTimerSeconds), disappearingMessageTimerSeconds, "Invalid disappearing message timer.");
 
-        var channel = new DirectChannel(id, ownerIdentityId, remotePeerId, createdAtUtc, status, relayEndpoint)
+        var channel = new DirectChannel(id, ownerIdentityId, remotePeerId, createdAtUtc, status, relayEndpoint, relayIdentityId)
         {
             LastActivityUtc = lastActivityUtc,
             DisappearingMessageTimerSeconds = normalizedTimer

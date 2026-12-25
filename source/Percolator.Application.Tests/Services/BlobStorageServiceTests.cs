@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Percolator.Application.Ports;
 using Percolator.Application.Services;
 using Percolator.Application.Tests.TestDoubles;
@@ -249,11 +250,13 @@ public sealed class BlobStorageServiceTests
     private async Task<RelayMailboxBinding> SeedRelayRegistrationAsync(Uri relayUri, PublicIdentityId ownerId)
     {
         var endpoint = RelayEndpoint.FromUri(relayUri);
+        var relayKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var registration = RelayRegistration.Create(
-            PublicIdentityId.New(),
+            RelayRegistration.DeriveRelayIdentityId(relayKey),
             endpoint,
             pinnedCertificate: null,
-            _timeProvider).Value!;
+            _timeProvider,
+            relayKey).Value!;
         var linkResult = registration.LinkIdentity(ownerId, _localDeviceContext.LocalDeviceId, _timeProvider);
         linkResult.IsSuccess.Should().BeTrue();
         await _relayRegistrationRepository.SaveAsync(registration);

@@ -129,12 +129,12 @@ public sealed class PreKeyBundleProviderAdapterTests
             Task.FromResult<IReadOnlyList<RelayDirectoryEntry>>(Entries);
 
         public Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(
-            PublicIdentityId relayIdentityId, string displayName, RelayEndpoint endpoint,
+            string displayName, RelayEndpoint endpoint,
             IEnumerable<PublicIdentityId> initialLinkedOwnerIds, CancellationToken ct = default) =>
             throw new NotImplementedException();
 
         public Task<DomainResult<RelayDirectoryEntry>> RegisterRemoteRelayAsync(
-            PublicIdentityId relayIdentityId, RelayEndpoint endpoint, CertificatePin? pinnedCertificate = null, CancellationToken ct = default) =>
+            RelayEndpoint endpoint, IdentityKey relaySigningPublicKey, CertificatePin? pinnedCertificate = null, CancellationToken ct = default) =>
             throw new NotImplementedException();
 
         public Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(

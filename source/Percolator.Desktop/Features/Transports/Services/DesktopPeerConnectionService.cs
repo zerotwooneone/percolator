@@ -102,6 +102,7 @@ public sealed class DesktopPeerConnectionService : IPeerConnectionService
             sp.GetRequiredService<IPeerContactRepository>(),
             sp.GetRequiredService<IEventPublisher>(),
             sp.GetRequiredService<IInitialHandshakePayloadProvider>(),
-            sp.GetRequiredService<IOutboundConnectionWorkflow>());
+            sp.GetRequiredService<IOutboundConnectionWorkflow>(),
+            sp.GetRequiredService<Percolator.Domain.Delivery.Ports.IRelayDirectory>());
     }
 }

@@ -16,6 +16,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities.ValueObjects;
@@ -92,7 +93,8 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         set => _policyHolder.UpdatePolicy(value);
     }
     public IServiceProvider Services => _app?.Services ?? throw new InvalidOperationException("Relay host not started.");
-    public PublicIdentityId RelayIdentityId => new(Id.Value);
+    private PublicIdentityId? _relayIdentityId;
+    public PublicIdentityId RelayIdentityId => _relayIdentityId ?? throw new InvalidOperationException("Relay host not started.");
     private IdentityKey? _relaySigningPublicKey;
     public IdentityKey RelaySigningPublicKey => _relaySigningPublicKey ?? throw new InvalidOperationException("Relay host not started.");
 
@@ -217,14 +219,13 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         var serverSecretParamsProvider = new RelayServerSecretParamsProvider(contextFactory, zkEngine);
         var aciPinStore = new RelayAciIdentityKeyPinStore(contextFactory);
 
-        // Seed the relay's zkgroup server parameters once per relay database so group
-        // verification and credential issuance always use the same persisted parameters.
-        await serverSecretParamsProvider.GetOrCreateAsync(RelayIdentityId, ct).ConfigureAwait(false);
-
         // The group relay endpoint signs commit/read responses with the relay identity
-        // key. Seed it once per relay database; the relay identity is stable per node.
+        // key. The signing-key row is keyed under the node's stable storage identity so
+        // restarts can locate it; the canonical RelayIdentityId is then derived from
+        // the signing key.
         var identityKeyStore = new SqliteLocalIdentityKeyStore(contextFactory);
-        var existingRelayPub = await identityKeyStore.GetIdentityPublicKeyAsync(RelayIdentityId, ct).ConfigureAwait(false);
+        var storageIdentityId = new PublicIdentityId(Id.Value);
+        var existingRelayPub = await identityKeyStore.GetIdentityPublicKeyAsync(storageIdentityId, ct).ConfigureAwait(false);
         if (existingRelayPub is null)
         {
             var (relayPriv, relayPub) = cryptoEngine.GenerateEphemeralKeyPair();
@@ -232,7 +233,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
             using (relayPriv)
             {
                 await identityKeyStore.SaveIdentityKeysAsync(
-                    RelayIdentityId, relayPriv, pubKey, ProfileKey.Generate(), ct).ConfigureAwait(false);
+                    storageIdentityId, relayPriv, pubKey, ProfileKey.Generate(), ct).ConfigureAwait(false);
             }
             _relaySigningPublicKey = pubKey;
         }
@@ -240,6 +241,33 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         {
             _relaySigningPublicKey = existingRelayPub;
         }
+        _relayIdentityId = RelayRegistration.DeriveRelayIdentityId(_relaySigningPublicKey);
+
+        // The gRPC endpoint resolves signing material under the canonical derived id —
+        // mirror the node's stored keypair under it when absent.
+        if (await identityKeyStore.GetIdentityPublicKeyAsync(_relayIdentityId.Value, ct).ConfigureAwait(false) is null)
+        {
+            var storedPriv = await identityKeyStore.GetIdentityPrivateKeyAsync(storageIdentityId, ct).ConfigureAwait(false);
+            var storedPub = await identityKeyStore.GetIdentityPublicKeyAsync(storageIdentityId, ct).ConfigureAwait(false);
+            var storedProfileKey = await identityKeyStore.GetProfileKeyAsync(storageIdentityId, ct).ConfigureAwait(false);
+            try
+            {
+                if (storedPriv is not null && storedPub is not null && storedProfileKey is not null)
+                {
+                    await identityKeyStore.SaveIdentityKeysAsync(
+                        _relayIdentityId.Value, storedPriv, storedPub, storedProfileKey, ct).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                storedPriv?.Dispose();
+                storedProfileKey?.Dispose();
+            }
+        }
+
+        // Seed the relay's zkgroup server parameters once per relay database so group
+        // verification and credential issuance always use the same persisted parameters.
+        await serverSecretParamsProvider.GetOrCreateAsync(RelayIdentityId, ct).ConfigureAwait(false);
 
         // 2. Build Kestrel WebApplication with gRPC endpoints
         var builder = WebApplication.CreateBuilder();

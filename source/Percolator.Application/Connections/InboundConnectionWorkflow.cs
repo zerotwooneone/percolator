@@ -10,6 +10,7 @@ using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Model;
 using Percolator.PluginSdk.Events;
@@ -26,6 +27,7 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
     private readonly IPendingHandshakeRepository _pendingHandshakeRepo;
     private readonly IChannelRepository _channelRepo;
     private readonly IPeerMailboxRoutingRepository _routingRepo;
+    private readonly IRelayDirectory _relayDirectory;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IEventPublisher _eventPublisher;
     private readonly ILogger<InboundConnectionWorkflow> _logger;
@@ -36,6 +38,7 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
         IPendingHandshakeRepository pendingHandshakeRepo,
         IChannelRepository channelRepo,
         IPeerMailboxRoutingRepository routingRepo,
+        IRelayDirectory relayDirectory,
         IDateTimeProvider timeProvider,
         IEventPublisher eventPublisher,
         ILogger<InboundConnectionWorkflow> logger)
@@ -45,6 +48,7 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
         _pendingHandshakeRepo = pendingHandshakeRepo ?? throw new ArgumentNullException(nameof(pendingHandshakeRepo));
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
         _routingRepo = routingRepo ?? throw new ArgumentNullException(nameof(routingRepo));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -90,7 +94,16 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
         }
 
         var relayEndpoint = routing.RelayEndpoint;
-        var channelId = ChannelId.DeterministicForDirect(personaId, requesterId, relayEndpoint);
+        var relayEntry = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+            .FirstOrDefault(entry => entry.Endpoint == relayEndpoint);
+        if (relayEntry == null)
+        {
+            _logger.LogWarning("No linked relay matches routing endpoint {Endpoint} for peer {RequesterId}", relayEndpoint, requesterId);
+            return DomainResult<bool>.Failure(new DomainError(
+                "RELAY_NOT_FOUND", $"No linked relay matches the routing endpoint {relayEndpoint}."));
+        }
+        var relayIdentityId = relayEntry.RelayIdentityId;
+        var channelId = ChannelId.DeterministicForDirect(personaId, requesterId, relayIdentityId);
 
         var existingChannel = await _channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
         DirectChannel channel;
@@ -102,7 +115,8 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
                 requesterId,
                 _timeProvider,
                 DirectChannelStatus.Active,
-                relayEndpoint);
+                relayEndpoint,
+                relayIdentityId);
 
             if (!channelResult.IsSuccess)
             {
@@ -115,7 +129,7 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
         else
         {
             channel = existingChannel;
-            var activateResult = channel.Activate(_timeProvider, relayEndpoint);
+            var activateResult = channel.Activate(_timeProvider, relayEndpoint, relayIdentityId);
             if (!activateResult.IsSuccess)
             {
                 return DomainResult<bool>.Failure(activateResult.Error);

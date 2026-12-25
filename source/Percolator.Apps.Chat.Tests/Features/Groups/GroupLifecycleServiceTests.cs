@@ -304,7 +304,8 @@ public sealed class GroupLifecycleServiceTests
             (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 3600_000,
             groupMasterKey: material.MasterKey.Span.ToArray(),
             zkGroupPublicParams: material.PublicParams.Span.ToArray(),
-            revision: 0);
+            revision: 0,
+            relaySigningPublicKey: _relayDirectory.GetRelaySigningKey(_relayEndpoint)!);
         await _invitationRepo.AddAsync(invitation);
 
         var acceptResult = await _sut.AcceptGroupInvitationAsync(
@@ -460,7 +461,8 @@ public sealed class GroupLifecycleServiceTests
             (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds() + 3600_000,
             groupMasterKey: material.MasterKey.Span.ToArray(),
             zkGroupPublicParams: material.PublicParams.Span.ToArray(),
-            revision: 0));
+            revision: 0,
+            relaySigningPublicKey: _relayDirectory.GetRelaySigningKey(_relayEndpoint)!));
 
         var acceptResult = await _sut.AcceptGroupInvitationAsync(
             new AcceptGroupInvitationCommand(invitationId, _inviteeId));
@@ -520,7 +522,8 @@ public sealed class GroupLifecycleServiceTests
             (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 3600_000,
             groupMasterKey: material.MasterKey.Span.ToArray(),
             zkGroupPublicParams: material.PublicParams.Span.ToArray(),
-            revision: 0);
+            revision: 0,
+            relaySigningPublicKey: _relayDirectory.GetRelaySigningKey(_relayEndpoint)!);
         await _invitationRepo.AddAsync(invitation);
 
         // Act: invitee accepts — self-promotion through the relay without inviter involvement.
@@ -562,7 +565,8 @@ public sealed class GroupLifecycleServiceTests
             (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 3600_000,
             groupMasterKey: material.MasterKey.Span.ToArray(),
             zkGroupPublicParams: material.PublicParams.Span.ToArray(),
-            revision: 0);
+            revision: 0,
+            relaySigningPublicKey: _relayDirectory.GetRelaySigningKey(_relayEndpoint)!);
         await _invitationRepo.AddAsync(invitation);
 
         _relayDirectory.RemoveLink(_relayEndpoint, _inviteeId);
@@ -596,7 +600,8 @@ public sealed class GroupLifecycleServiceTests
             (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 3600_000,
             groupMasterKey: material.MasterKey.Span.ToArray(),
             zkGroupPublicParams: material.PublicParams.Span.ToArray(),
-            revision: 0);
+            revision: 0,
+            relaySigningPublicKey: _relayDirectory.GetRelaySigningKey(_relayEndpoint)!);
         await _invitationRepo.AddAsync(invitation);
 
         _relayClient.ApplyErrorToReturn = new Percolator.Domain.Common.DomainError("INVALID_PROOF", "rejected");
@@ -650,7 +655,8 @@ public sealed class GroupLifecycleServiceTests
             (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 3600_000,
             groupMasterKey: material.MasterKey.Span.ToArray(),
             zkGroupPublicParams: material.PublicParams.Span.ToArray(),
-            revision: 0);
+            revision: 0,
+            relaySigningPublicKey: _relayDirectory.GetRelaySigningKey(_relayEndpoint)!);
         await _invitationRepo.AddAsync(invitation);
 
         // Seed a cached unknown-group message to verify the purge.
@@ -792,7 +798,8 @@ public sealed class GroupLifecycleServiceTests
             "Expired Group",
             _creatorId,
             _relayEndpoint.Value,
-            (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 1000);
+            (ulong)(_timeProvider.UtcNow.ToUnixTimeMilliseconds()) + 1000,
+            _relayDirectory.GetRelaySigningKey(_relayEndpoint)!);
         await _invitationRepo.AddAsync(invitation);
 
         // Advance past expiry.

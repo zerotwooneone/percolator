@@ -110,6 +110,7 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
         var ownerGuid = job.OwnerIdentityId.Value;
         var recipientGuid = job.RecipientIdentityId.HasValue ? job.RecipientIdentityId.Value.Value : (Guid?)null;
         var targetEndpoint = job.Route.RelayEndpoint?.ToString() ?? string.Empty;
+        var targetRelayIdentityId = (Guid?)job.Route.RelayIdentityId.Value;
         var targetRouting = job.Route.TargetIdentityId.HasValue
             ? job.Route.TargetIdentityId.Value.ToByteArray()
             : Array.Empty<byte>();
@@ -130,6 +131,7 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
                 PayloadKind = (int)job.PayloadKind,
                 DeliveryRouteType = (int)job.Route.Type,
                 TargetRelayEndpoint = targetEndpoint,
+                TargetRelayIdentityId = targetRelayIdentityId,
                 TargetRoutingToken = targetRouting,
                 TargetDeliveryToken = targetDelivery,
                 Payload = payloadBytes,
@@ -152,6 +154,7 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
             existing.PayloadKind = (int)job.PayloadKind;
             existing.DeliveryRouteType = (int)job.Route.Type;
             existing.TargetRelayEndpoint = targetEndpoint;
+            existing.TargetRelayIdentityId = targetRelayIdentityId;
             existing.TargetRoutingToken = targetRouting;
             existing.TargetDeliveryToken = targetDelivery;
             existing.Payload = payloadBytes;
@@ -175,11 +178,13 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
                 DeliveryRouteType.RelayedOneToOne,
                 recipientId,
                 RelayEndpoint.Parse(entity.TargetRelayEndpoint),
+                new Domain.Identities.PublicIdentityId(entity.TargetRelayIdentityId ?? Guid.Empty),
                 entity.TargetDeliveryToken != null ? DeliveryToken.FromBytes(entity.TargetDeliveryToken) : null),
             DeliveryRouteType.RelayedGroup => new DeliveryRoute(
                 DeliveryRouteType.RelayedGroup,
                 null,
                 RelayEndpoint.Parse(entity.TargetRelayEndpoint),
+                new Domain.Identities.PublicIdentityId(entity.TargetRelayIdentityId ?? Guid.Empty),
                 null),
             _ => throw new InvalidOperationException($"Unsupported persistent delivery route type: {entity.DeliveryRouteType}")
         };

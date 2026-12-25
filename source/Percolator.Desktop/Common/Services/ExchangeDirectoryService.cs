@@ -59,7 +59,6 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
     }
 
     public async Task<ExchangeDirectoryEntry> CreateSelfHostedAsync(
-        PublicIdentityId relayIdentityId,
         string displayName,
         int preferredPort,
         IReadOnlyList<PublicIdentityId> initialLinkedPersonaIds,
@@ -76,7 +75,7 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         var endpoint = RelayEndpoint.FromHostAndPort(SelfHostedBindHost, preferredPort);
 
         var result = await _directory
-            .CreateLocalRelayHostAsync(relayIdentityId, trimmed, endpoint, initialLinkedPersonaIds, ct)
+            .CreateLocalRelayHostAsync(trimmed, endpoint, initialLinkedPersonaIds, ct)
             .ConfigureAwait(false);
         if (result.IsFailure)
         {
@@ -84,7 +83,10 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         }
 
         // Reuse the per-identity settings row to persist the launch port preference —
-        // relay ids are drawn from the same space as persona ids, so there is no collision.
+        // the returned id is the canonical RelayIdentityId derived from the generated
+        // signing key (relay ids are drawn from the same space as persona ids, so there
+        // is no collision).
+        var relayIdentityId = result.Value!.RelayIdentityId;
         var existing = await _settings.GetAsync(relayIdentityId.Value, ct).ConfigureAwait(false);
         var order = existing?.SidebarOrder
             ?? (await _settings.GetAllAsync(ct).ConfigureAwait(false)).Count;
@@ -97,8 +99,8 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
     }
 
     public async Task<ExchangeDirectoryEntry> RegisterRemoteAsync(
-        PublicIdentityId relayIdentityId,
         string endpoint,
+        Percolator.Domain.Identities.ValueObjects.IdentityKey relaySigningPublicKey,
         CancellationToken ct = default)
     {
         var endpointResult = RelayEndpoint.Create(endpoint);
@@ -108,7 +110,7 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         }
 
         var result = await _directory
-            .RegisterRemoteRelayAsync(relayIdentityId, endpointResult.Value!, ct: ct)
+            .RegisterRemoteRelayAsync(endpointResult.Value!, relaySigningPublicKey, ct: ct)
             .ConfigureAwait(false);
         if (result.IsFailure)
         {

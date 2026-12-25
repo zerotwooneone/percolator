@@ -38,7 +38,8 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
             RespondedAtUnixMs = invitation.RespondedAtUnixMs,
             GroupMasterKey = invitation.GroupMasterKey,
             GroupPublicParams = invitation.ZkGroupPublicParams,
-            Revision = invitation.Revision
+            Revision = invitation.Revision,
+            RelaySigningPublicKey = invitation.RelaySigningPublicKey.Span.ToArray()
         };
 
         db.ChatGroupInvitations.Add(entity);
@@ -164,6 +165,7 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
             Domain.Identities.PublicIdentityId.FromBytes(entity.InviterId),
             entity.RelayEndpoint,
             entity.ExpiresAtUnixMs,
+            Domain.Identities.ValueObjects.IdentityKey.FromBytes(entity.RelaySigningPublicKey),
             (GroupInvitationStatus)entity.Status,
             entity.RespondedAtUnixMs,
             initialMembers: initialMembers,

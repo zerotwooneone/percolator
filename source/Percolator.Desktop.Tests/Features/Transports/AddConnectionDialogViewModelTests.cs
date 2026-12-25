@@ -53,7 +53,8 @@ public sealed class AddConnectionDialogViewModelTests
         _testInvitationPayload = new PeerInvitationPayload(
             PublicIdentityId.New(),
             IdentityKey.FromBytes(new byte[32]),
-            RelayEndpoint.Parse("127.0.0.1:5100"));
+            RelayEndpoint.Parse("127.0.0.1:5100"),
+            IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray()));
 
         _dialogResult = null;
         _contextMock = new Mock<IDialogContext<PublicIdentityId, AddConnectionDialogResult>>();
@@ -375,11 +376,7 @@ public sealed class AddConnectionDialogViewModelTests
             .ReturnsAsync(Array.Empty<RelayDirectoryEntry>());
 
         _mockRelayDirectory
-            .Setup(r => r.RegisterRemoteRelayAsync(
-                It.IsAny<PublicIdentityId>(),
-                expectedEndpoint,
-                null,
-                It.IsAny<CancellationToken>()))
+            .Setup(r => r.RegisterRemoteRelayAsync(expectedEndpoint, It.IsAny<IdentityKey>(), null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(dummyEntry));
 
         _mockRelayDirectory
@@ -459,11 +456,7 @@ public sealed class AddConnectionDialogViewModelTests
             .ReturnsAsync(Array.Empty<RelayDirectoryEntry>());
 
         _mockRelayDirectory
-            .Setup(r => r.RegisterRemoteRelayAsync(
-                It.IsAny<PublicIdentityId>(),
-                expectedEndpoint,
-                null,
-                It.IsAny<CancellationToken>()))
+            .Setup(r => r.RegisterRemoteRelayAsync(expectedEndpoint, It.IsAny<IdentityKey>(), null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(dummyEntry));
 
         _mockRelayDirectory
@@ -512,11 +505,7 @@ public sealed class AddConnectionDialogViewModelTests
             .ReturnsAsync(Array.Empty<RelayDirectoryEntry>());
 
         _mockRelayDirectory
-            .Setup(r => r.RegisterRemoteRelayAsync(
-                It.IsAny<PublicIdentityId>(),
-                expectedEndpoint,
-                null,
-                It.IsAny<CancellationToken>()))
+            .Setup(r => r.RegisterRemoteRelayAsync(expectedEndpoint, It.IsAny<IdentityKey>(), null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(dummyEntry));
 
         _mockRelayDirectory
@@ -575,11 +564,7 @@ public sealed class AddConnectionDialogViewModelTests
             .ReturnsAsync(Array.Empty<RelayDirectoryEntry>());
 
         _mockRelayDirectory
-            .Setup(r => r.RegisterRemoteRelayAsync(
-                It.IsAny<PublicIdentityId>(),
-                expectedEndpoint,
-                null,
-                It.IsAny<CancellationToken>()))
+            .Setup(r => r.RegisterRemoteRelayAsync(expectedEndpoint, It.IsAny<IdentityKey>(), null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Failure(new DomainError("TLS_FAULT", "Remote host rejected TLS handshake.")));
 
         var vm = CreateViewModel();
@@ -634,6 +619,14 @@ internal sealed class FakeRelayMailboxProvisioner : IRelayMailboxProvisioner
         CancellationToken ct = default)
     {
         return Task.FromResult(DomainResult.Success());
+    }
+
+    public Task<DomainResult<IdentityKey>> ProbeRelayIdentityAsync(
+        RelayEndpoint endpoint,
+        CancellationToken ct = default)
+    {
+        return Task.FromResult(DomainResult<IdentityKey>.Success(
+            IdentityKey.FromBytes(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))));
     }
 
     public Task<DomainResult> PublishPreKeyBundleAsync(

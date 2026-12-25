@@ -15,6 +15,12 @@ public sealed class NullRelayMailboxProvisioner : IRelayMailboxProvisioner
     private static DomainResult Unavailable() => DomainResult.Failure(
         new DomainError("PROVISIONER_UNAVAILABLE", "No relay mailbox provisioner is configured."));
 
+    public Task<DomainResult<IdentityKey>> ProbeRelayIdentityAsync(
+        RelayEndpoint endpoint,
+        CancellationToken ct = default)
+        => Task.FromResult(DomainResult<IdentityKey>.Failure(
+            new DomainError("PROVISIONER_UNAVAILABLE", "No relay mailbox provisioner is configured.")));
+
     public Task<DomainResult> ProvisionMailboxAsync(
         PublicIdentityId ownerIdentityId,
         PublicIdentityId relayIdentityId,

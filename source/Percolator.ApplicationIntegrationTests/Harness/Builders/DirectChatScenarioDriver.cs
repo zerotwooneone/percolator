@@ -39,7 +39,7 @@ public sealed class DirectChatScenarioDriver
         peer.IdentityId == PeerA.IdentityId ? PeerB : PeerA;
 
     public ChannelId ChannelFor(TestPersonaNode peer) =>
-        ChannelId.DeterministicForDirect(peer.IdentityId, Other(peer).IdentityId, Relay.Endpoint);
+        ChannelId.DeterministicForDirect(peer.IdentityId, Other(peer).IdentityId, Relay.RelayIdentityId);
 
     public static async Task<DirectChatScenarioDriver> ConnectViaInviteUrlAsync(
         TestPersonaNode inviter,
@@ -66,7 +66,7 @@ public sealed class DirectChatScenarioDriver
             await invitee.SetContactNicknameAsync(inviter.IdentityId, inviter.DisplayName).ConfigureAwait(false);
         }
 
-        var inviterChannelId = ChannelId.DeterministicForDirect(inviter.IdentityId, invitee.IdentityId, relay.Endpoint);
+        var inviterChannelId = ChannelId.DeterministicForDirect(inviter.IdentityId, invitee.IdentityId, relay.RelayIdentityId);
         if (alreadyActiveContact)
         {
             await inviter.WaitForChannelStatusAsync(inviterChannelId, DirectChannelStatus.Active, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
@@ -236,8 +236,8 @@ public sealed class DirectChatScenarioDriver
         bool targetApproves,
         string? note = null)
     {
-        var introducerTargetChannelId = ChannelId.DeterministicForDirect(introducer.IdentityId, targetToIntroduce.IdentityId, relay.Endpoint);
-        var introducerRecipientChannelId = ChannelId.DeterministicForDirect(introducer.IdentityId, cardRecipient.IdentityId, relay.Endpoint);
+        var introducerTargetChannelId = ChannelId.DeterministicForDirect(introducer.IdentityId, targetToIntroduce.IdentityId, relay.RelayIdentityId);
+        var introducerRecipientChannelId = ChannelId.DeterministicForDirect(introducer.IdentityId, cardRecipient.IdentityId, relay.RelayIdentityId);
 
         var requestId = await introducer.RequestIntroductionConsentAsync(
             introducerTargetChannelId,
@@ -286,8 +286,8 @@ public sealed class DirectChatScenarioDriver
         await targetToIntroduce.WaitForInboundContactRequestAsync(TimeSpan.FromSeconds(10), cardRecipient.IdentityId).ConfigureAwait(false);
         await targetToIntroduce.ApproveContactAsync(cardRecipient.IdentityId).ConfigureAwait(false);
 
-        var targetRecipientChannelId = ChannelId.DeterministicForDirect(targetToIntroduce.IdentityId, cardRecipient.IdentityId, relay.Endpoint);
-        var recipientTargetChannelId = ChannelId.DeterministicForDirect(cardRecipient.IdentityId, targetToIntroduce.IdentityId, relay.Endpoint);
+        var targetRecipientChannelId = ChannelId.DeterministicForDirect(targetToIntroduce.IdentityId, cardRecipient.IdentityId, relay.RelayIdentityId);
+        var recipientTargetChannelId = ChannelId.DeterministicForDirect(cardRecipient.IdentityId, targetToIntroduce.IdentityId, relay.RelayIdentityId);
 
         await ShareProfileOrCapabilityAsync(targetToIntroduce, cardRecipient, targetRecipientChannelId, relay.Endpoint).ConfigureAwait(false);
         await cardRecipient.WaitForChannelStatusAsync(recipientTargetChannelId, DirectChannelStatus.Active, TimeSpan.FromSeconds(10)).ConfigureAwait(false);

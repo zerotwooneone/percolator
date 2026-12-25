@@ -93,13 +93,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
     public PqPreKeyPublicBytes PqSignedPreKeyPublic { get; }
     public DeviceLinkProof PqSignedPreKeySignature { get; }
     private readonly PqPreKeyPrivateBytes _pqSignedPreKeyPrivate;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IdentityKey> _relaySigningKeyPins = new(StringComparer.OrdinalIgnoreCase);
-
-    public void PinRelaySigningKey(RelayEndpoint endpoint, IdentityKey relaySigningPublicKey)
-    {
-        ArgumentNullException.ThrowIfNull(endpoint);
-        _relaySigningKeyPins[endpoint.Value] = relaySigningPublicKey;
-    }
 
     public RegistrationId RegistrationId { get; }
     public DeliveryToken MailboxDeliveryToken { get; private set; }
@@ -254,7 +247,8 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 sp.GetRequiredService<IPeerContactRepository>(),
                 sp.GetRequiredService<IEventPublisher>(),
                 sp.GetRequiredService<IInitialHandshakePayloadProvider>(),
-                sp.GetRequiredService<IOutboundConnectionWorkflow>()));
+                sp.GetRequiredService<IOutboundConnectionWorkflow>(),
+                sp.GetRequiredService<IRelayDirectory>()));
             // 4b. Simulator-only read-model query services (isolated from core application/domain layers)
             services.AddScoped<ISimulatorChatQueryService, SimulatorChatQueryService>();
             services.AddScoped<ISimulatorRatchetQueryService, SimulatorRatchetQueryService>();
@@ -264,9 +258,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             services.AddScoped<TransportDispatcher>();
             services.AddScoped<ITransportDispatcher>(sp => sp.GetRequiredService<TransportDispatcher>());
             services.AddScoped<RelayDirectoryService>();
-            services.AddScoped<IRelayDirectory>(sp => new SigningKeyPinningRelayDirectoryDecorator(
-                sp.GetRequiredService<RelayDirectoryService>(),
-                _relaySigningKeyPins));
+            services.AddScoped<IRelayDirectory>(sp => sp.GetRequiredService<RelayDirectoryService>());
         });
         _host = builder.Build();
         // 1. Create SQLite tables and seed identity/prekey stores BEFORE starting background hosted services
@@ -739,10 +731,9 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         // Skip registration when the relay is already known; the registration alone
         // carries no bindings, so LinkIdentityAsync is always the goal.
         var entries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
-        PinRelaySigningKey(relayEndpoint, relay.RelaySigningPublicKey);
         if (entries.All(e => e.RelayIdentityId != relay.RelayIdentityId))
         {
-            await relayDirectory.RegisterRemoteRelayAsync(relay.RelayIdentityId, relayEndpoint, ct: ct).ConfigureAwait(false);
+            await relayDirectory.RegisterRemoteRelayAsync(relayEndpoint, relay.RelaySigningPublicKey, ct: ct).ConfigureAwait(false);
         }
         await relayDirectory.LinkIdentityAsync(
             relay.RelayIdentityId, PublicIdentityId, DeviceId.Primary, MailboxDrainToken, ct).ConfigureAwait(false);
@@ -826,64 +817,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             Id,
             "HostLifecycle",
             "Persona host stopped."));
-    }
-
-    private sealed class SigningKeyPinningRelayDirectoryDecorator : IRelayDirectory
-    {
-        private readonly IRelayDirectory _inner;
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, IdentityKey> _pins;
-
-        public SigningKeyPinningRelayDirectoryDecorator(
-            IRelayDirectory inner,
-            System.Collections.Concurrent.ConcurrentDictionary<string, IdentityKey> pins)
-        {
-            _inner = inner;
-            _pins = pins;
-        }
-
-        private RelayDirectoryEntry Enrich(RelayDirectoryEntry entry) =>
-            entry.RelaySigningPublicKey == null && _pins.TryGetValue(entry.Endpoint.Value, out var key)
-                ? entry with { RelaySigningPublicKey = key }
-                : entry;
-
-        public async Task<System.Collections.Generic.IReadOnlyList<RelayDirectoryEntry>> ListAsync(CancellationToken ct = default)
-        {
-            var list = await _inner.ListAsync(ct).ConfigureAwait(false);
-            return list.Select(Enrich).ToList();
-        }
-
-        public Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(
-            PublicIdentityId relayIdentityId, string displayName, RelayEndpoint endpoint,
-            System.Collections.Generic.IEnumerable<PublicIdentityId> initialLinkedOwnerIds, CancellationToken ct = default) =>
-            _inner.CreateLocalRelayHostAsync(relayIdentityId, displayName, endpoint, initialLinkedOwnerIds, ct);
-
-        public Task<DomainResult<RelayDirectoryEntry>> RegisterRemoteRelayAsync(
-            PublicIdentityId relayIdentityId, RelayEndpoint endpoint, CertificatePin? pinnedCertificate = null, CancellationToken ct = default) =>
-            _inner.RegisterRemoteRelayAsync(relayIdentityId, endpoint, pinnedCertificate, ct);
-
-        public Task<DomainResult<Percolator.Domain.Delivery.Model.RelayMailboxBinding>> LinkIdentityAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, DrainToken? drainToken = null, CancellationToken ct = default) =>
-            _inner.LinkIdentityAsync(relayIdentityId, ownerIdentityId, deviceId, drainToken, ct);
-
-        public Task<DomainResult> UnlinkIdentityAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, CancellationToken ct = default) =>
-            _inner.UnlinkIdentityAsync(relayIdentityId, ownerIdentityId, deviceId, ct);
-
-        public Task<DomainResult> SetMailboxBindingStatusAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, RelayBindingStatus status, CancellationToken ct = default) =>
-            _inner.SetMailboxBindingStatusAsync(relayIdentityId, ownerIdentityId, deviceId, status, ct);
-
-        public Task<DomainResult<MailboxTokenTriad>> GetMailboxTokensAsync(
-            PublicIdentityId ownerIdentityId, DeviceId deviceId, PublicIdentityId relayIdentityId, CancellationToken ct = default) =>
-            _inner.GetMailboxTokensAsync(ownerIdentityId, deviceId, relayIdentityId, ct);
-
-        public Task<DomainResult> EnsureMailboxProvisionedAsync(
-            PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, CancellationToken ct = default) =>
-            _inner.EnsureMailboxProvisionedAsync(relayIdentityId, ownerIdentityId, deviceId, ct);
-
-        public Task<DomainResult> ProvisionLinkedMailboxesAsync(
-            PublicIdentityId ownerIdentityId, CancellationToken ct = default) =>
-            _inner.ProvisionLinkedMailboxesAsync(ownerIdentityId, ct);
     }
 
     public async ValueTask DisposeAsync()

@@ -9,6 +9,7 @@ using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
@@ -81,6 +82,7 @@ public sealed class PeerConnectionServiceTests
             DeviceId ownerDeviceId,
             PublicIdentityId remotePeerId,
             RelayEndpoint relayEndpoint,
+            PublicIdentityId relayIdentityId,
             PreKeyBundle remoteBundle,
             AppId? initialAppId = null,
             ReadOnlyMemory<byte>? initialPayload = null,
@@ -194,6 +196,8 @@ public sealed class PeerConnectionServiceTests
     private FakeEventPublisher _eventPublisher = null!;
     private FakeInitialHandshakePayloadProvider _initialPayloadProvider = null!;
     private FakeOutboundConnectionWorkflow _outboundWorkflow = null!;
+    private FakeRelayDirectory _relayDirectory = null!;
+    private PublicIdentityId _relayIdentityId;
     private PeerConnectionService _service = null!;
 
     private PreKeyBundle _dummyBundle = null!;
@@ -212,6 +216,14 @@ public sealed class PeerConnectionServiceTests
         _eventPublisher = new FakeEventPublisher();
         _initialPayloadProvider = new FakeInitialHandshakePayloadProvider();
         _outboundWorkflow = new FakeOutboundConnectionWorkflow();
+        _relayIdentityId = PublicIdentityId.New();
+        _relayDirectory = new FakeRelayDirectory();
+        _relayDirectory.AddEntry(new RelayDirectoryEntry(
+            _relayIdentityId,
+            "Example Relay",
+            RelayEndpoint.Create("percolator://relay.example.com").Value,
+            false,
+            new[] { _localId }));
 
         _dummyBundle = new PreKeyBundle(
             DeviceId.Primary,
@@ -237,22 +249,24 @@ public sealed class PeerConnectionServiceTests
             _contactRepository,
             _eventPublisher,
             _initialPayloadProvider,
-            _outboundWorkflow);
+            _outboundWorkflow,
+            _relayDirectory);
     }
 
     [Test]
     public void Constructor_NullDependencies_ThrowsArgumentNullException()
     {
         var deviceContext = new FakeLocalDeviceContext(_localDeviceId);
-        var action1 = () => new PeerConnectionService(_localId, deviceContext, null!, _handshakeService, _channelRepository, _timeProvider, _routingRepository, _contactRepository, _eventPublisher, _initialPayloadProvider, _outboundWorkflow);
-        var action2 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, null!, _channelRepository, _timeProvider, _routingRepository, _contactRepository, _eventPublisher, _initialPayloadProvider, _outboundWorkflow);
-        var action3 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, null!, _timeProvider, _routingRepository, _contactRepository, _eventPublisher, _initialPayloadProvider, _outboundWorkflow);
-        var action4 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, null!, _routingRepository, _contactRepository, _eventPublisher, _initialPayloadProvider, _outboundWorkflow);
-        var action5 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, _timeProvider, null!, _contactRepository, _eventPublisher, _initialPayloadProvider, _outboundWorkflow);
-        var action6 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, _timeProvider, _routingRepository, null!, _eventPublisher, _initialPayloadProvider, _outboundWorkflow);
-        var action7 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, _timeProvider, _routingRepository, _contactRepository, null!, _initialPayloadProvider, _outboundWorkflow);
-        var action8 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, _timeProvider, _routingRepository, _contactRepository, _eventPublisher, null!, _outboundWorkflow);
-        var action9 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, _timeProvider, _routingRepository, _contactRepository, _eventPublisher, _initialPayloadProvider, null!);
+        var action1 = () => new PeerConnectionService(_localId, deviceContext, null!, _handshakeService, _channelRepository, _timeProvider, _routingRepository, _contactRepository, _eventPublisher, _initialPayloadProvider, _outboundWorkflow, _relayDirectory);
+        var action2 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, null!, _channelRepository, _timeProvider, _routingRepository, _contactRepository, _eventPublisher, _initialPayloadProvider, _outboundWorkflow, _relayDirectory);
+        var action3 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, null!, _timeProvider, _routingRepository, _contactRepository, _eventPublisher, _initialPayloadProvider, _outboundWorkflow, _relayDirectory);
+        var action4 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, null!, _routingRepository, _contactRepository, _eventPublisher, _initialPayloadProvider, _outboundWorkflow, _relayDirectory);
+        var action5 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, _timeProvider, null!, _contactRepository, _eventPublisher, _initialPayloadProvider, _outboundWorkflow, _relayDirectory);
+        var action6 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, _timeProvider, _routingRepository, null!, _eventPublisher, _initialPayloadProvider, _outboundWorkflow, _relayDirectory);
+        var action7 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, _timeProvider, _routingRepository, _contactRepository, null!, _initialPayloadProvider, _outboundWorkflow, _relayDirectory);
+        var action8 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, _timeProvider, _routingRepository, _contactRepository, _eventPublisher, null!, _outboundWorkflow, _relayDirectory);
+        var action9 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, _timeProvider, _routingRepository, _contactRepository, _eventPublisher, _initialPayloadProvider, null!, _relayDirectory);
+        var action10 = () => new PeerConnectionService(_localId, deviceContext, _bundleProvider, _handshakeService, _channelRepository, _timeProvider, _routingRepository, _contactRepository, _eventPublisher, _initialPayloadProvider, _outboundWorkflow, null!);
 
         action1.Should().Throw<ArgumentNullException>().WithParameterName("preKeyBundleProvider");
         action2.Should().Throw<ArgumentNullException>().WithParameterName("handshakeInitiator");
@@ -263,6 +277,7 @@ public sealed class PeerConnectionServiceTests
         action7.Should().Throw<ArgumentNullException>().WithParameterName("eventPublisher");
         action8.Should().Throw<ArgumentNullException>().WithParameterName("initialPayloadProvider");
         action9.Should().Throw<ArgumentNullException>().WithParameterName("outboundWorkflow");
+        action10.Should().Throw<ArgumentNullException>().WithParameterName("relayDirectory");
     }
 
     [Test]
@@ -384,7 +399,7 @@ public sealed class PeerConnectionServiceTests
     {
         var targetPeerId = PublicIdentityId.New();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
-        var existingChannelId = ChannelId.DeterministicForDirect(_localId, targetPeerId, relayEndpoint);
+        var existingChannelId = ChannelId.DeterministicForDirect(_localId, targetPeerId, _relayIdentityId);
         var existingChannel = DirectChannel.Create(existingChannelId, _localId, targetPeerId, _timeProvider, relayEndpoint: relayEndpoint).Value!;
         await _channelRepository.SaveDirectAsync(existingChannel);
 
@@ -407,7 +422,7 @@ public sealed class PeerConnectionServiceTests
         var targetPeerId = PublicIdentityId.New();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
         var identityKey = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
-        var invitation = PeerInvitation.Create(targetPeerId, identityKey, relayEndpoint).Value;
+        var invitation = PeerInvitation.Create(targetPeerId, identityKey, relayEndpoint, IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32))).Value;
 
         _outboundWorkflow.Result = DomainResult<OutboundConnectionResult>.Failure(
             new DomainError("WORKFLOW_FAILED", "Workflow rejected connection."));
@@ -424,7 +439,7 @@ public sealed class PeerConnectionServiceTests
         var targetPeerId = PublicIdentityId.New();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
         var identityKey = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
-        var invitation = PeerInvitation.Create(targetPeerId, identityKey, relayEndpoint).Value;
+        var invitation = PeerInvitation.Create(targetPeerId, identityKey, relayEndpoint, IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32))).Value;
 
         var payload = PeerInvitationPayload.FromDomain(invitation);
         var remoteDeviceId = new DeviceId(3);
@@ -436,7 +451,7 @@ public sealed class PeerConnectionServiceTests
         result.IsSuccess.Should().BeTrue();
         result.Value.Should().NotBeNull();
 
-        var expectedId = ChannelId.DeterministicForDirect(_localId, targetPeerId, relayEndpoint);
+        var expectedId = ChannelId.DeterministicForDirect(_localId, targetPeerId, invitation.RelayIdentityId);
         result.Value!.ChannelId.Should().Be(expectedId);
         result.Value.RemoteDeviceId.Should().Be(remoteDeviceId);
 
@@ -450,7 +465,7 @@ public sealed class PeerConnectionServiceTests
         var targetPeerId = PublicIdentityId.New();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
         var identityKey = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
-        var invitation = PeerInvitation.Create(targetPeerId, identityKey, relayEndpoint).Value;
+        var invitation = PeerInvitation.Create(targetPeerId, identityKey, relayEndpoint, IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32))).Value;
         var payload = PeerInvitationPayload.FromDomain(invitation);
         _outboundWorkflow.Result = DomainResult<OutboundConnectionResult>.Success(
             new OutboundConnectionResult(OutboundConnectionStatus.PendingOffline, targetPeerId, payload));

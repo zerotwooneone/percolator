@@ -85,6 +85,7 @@ public sealed class ChatGroupInvitationEntity
     public byte[]? GroupMasterKey { get; set; }
     public byte[]? GroupPublicParams { get; set; }
     public uint Revision { get; set; }
+    public byte[] RelaySigningPublicKey { get; set; } = Array.Empty<byte>();
 }
 
 public sealed class ChatGroupInvitationMemberEntity

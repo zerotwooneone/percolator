@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
 using Percolator.PluginSdk.Profiles;
 using Percolator.Apps.Chat.Features.GroupInvitations;
@@ -11,6 +12,7 @@ using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Ports;
@@ -159,6 +161,15 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 creatorCredentialResult.Error.Description);
         }
 
+        var relayEntry = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+            .FirstOrDefault(entry => entry.Endpoint == command.Relay);
+        if (relayEntry == null)
+        {
+            return DomainResult<ChannelId>.Failure(new DomainError(
+                "RELAY_NOT_FOUND", $"No linked relay matches group endpoint {command.Relay}."));
+        }
+        var relayIdentityId = relayEntry.RelayIdentityId;
+
         var creatorCredential = creatorCredentialResult.IsSuccess ? creatorCredentialResult.Value : null;
         var genesisResult = creatorCredential is not null
             ? GroupChannel.CreateGenesis(
@@ -169,14 +180,16 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 _cryptoEngine,
                 _timeProvider,
                 command.Relay,
-                initialInvitees: consentedInvitees)
+                initialInvitees: consentedInvitees,
+                relayIdentityId: relayIdentityId)
             : GroupChannel.CreateGenesis(
                 channelId,
                 command.CreatorId,
                 command.Title,
                 _timeProvider,
                 command.Relay,
-                initialInvitees: consentedInvitees);
+                initialInvitees: consentedInvitees,
+                relayIdentityId: relayIdentityId);
         if (genesisResult.IsFailure)
         {
             return DomainResult<ChannelId>.Failure(genesisResult.Error);
@@ -246,6 +259,15 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         // locally, so a failed session or send must not fail creation (a retry would duplicate
         // the relay group). Undelivered invitations can be re-sent when the inviter retries.
         ulong expiresAtUnixMs = (ulong)(_timeProvider.UtcNow + InvitationTtl).ToUnixTimeMilliseconds();
+        var directoryEntries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+        var relaySigningKey = directoryEntries
+            .FirstOrDefault(e => e.Endpoint == command.Relay)?.RelaySigningPublicKey;
+        if (relaySigningKey is null)
+        {
+            return DomainResult<ChannelId>.Failure(new DomainError(
+                "RELAY_SIGNING_KEY_MISSING", "The group relay has no pinned signing key in the directory."));
+        }
+
         foreach (var invitee in command.Invitees ?? Array.Empty<PublicIdentityId>())
         {
             if (invitee == command.CreatorId)
@@ -275,7 +297,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 Members: command.Invitees,
                 GroupMasterKey: material.MasterKey.Span.ToArray(),
                 ZkGroupPublicParams: material.PublicParams.Span.ToArray(),
-                Revision: 0);
+                Revision: 0,
+                RelaySigningPublicKey: relaySigningKey);
 
             await SendGroupInvitationPairwiseAsync(directChannel, command.CreatorId, invitee, dto, ct).ConfigureAwait(false);
         }
@@ -308,6 +331,20 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         {
             return DomainResult.Failure(new DomainError(
                 "INVITATION_INCOMPLETE", "Invitation is missing the key material or relay info required for self-promotion."));
+        }
+
+        // Pinned relay signing-key verification (TOFU): the registered directory entry
+        // for the canonical relay identity must exist and pin the identical key —
+        // an absent or different key fails closed.
+        var canonicalRelayId = RelayRegistration.DeriveRelayIdentityId(invitation.RelaySigningPublicKey);
+        var directoryEntries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+        var pinnedEntry = directoryEntries.FirstOrDefault(e => e.RelayIdentityId == canonicalRelayId);
+        if (pinnedEntry?.RelaySigningPublicKey is null ||
+            !CryptographicOperations.FixedTimeEquals(
+                pinnedEntry.RelaySigningPublicKey.Span, invitation.RelaySigningPublicKey.Span))
+        {
+            return DomainResult.Failure(new DomainError(
+                "RELAY_SIGNING_KEY_MISMATCH", "Invitation relay signing key does not match the pinned relay key."));
         }
 
         using var masterKey = GroupMasterKey.FromSpan(invitation.GroupMasterKey);
@@ -363,7 +400,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 members,
                 payloads: null,
                 relayEndpoint,
-                disappearingMessageTimerSeconds);
+                disappearingMessageTimerSeconds,
+                canonicalRelayId);
 
             // Invitee self-promotion; no inviter involvement required (session-flow §7.2).
             var accepterCredentialResult = await TryBuildLocalProfileCredentialAsync(
@@ -528,7 +566,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 members,
                 payloads: null,
                 relayEndpoint,
-                disappearingMessageTimerSeconds);
+                disappearingMessageTimerSeconds,
+                RelayRegistration.DeriveRelayIdentityId(invitation.RelaySigningPublicKey));
 
             // Self-decline; the DeletePending mutation drops the decliner from the relay ledger.
             var declineResult = group.DeclineInvitation(command.DeclinerId, _timeProvider);
@@ -810,6 +849,15 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         var invitationId = InvitationId.New();
         ulong expiresAtUnixMs = (ulong)(_timeProvider.UtcNow + InvitationTtl).ToUnixTimeMilliseconds();
+        var directoryEntries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+        var relaySigningKey = directoryEntries
+            .FirstOrDefault(e => e.Endpoint == committedGroup.RelayEndpoint)?.RelaySigningPublicKey;
+        if (relaySigningKey is null)
+        {
+            return DomainResult<InvitationId>.Failure(new DomainError(
+                "RELAY_SIGNING_KEY_MISSING", "The group relay has no pinned signing key in the directory."));
+        }
+
         var dto = new GroupInvitationDto(
             invitationId,
             command.ChannelId,
@@ -819,7 +867,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             Members: committedGroup.Members.Where(m => m.IsActive || m.IsInvited).Select(m => m.Id).ToArray(),
             GroupMasterKey: credentials.MasterKey.Span.ToArray(),
             ZkGroupPublicParams: credentials.PublicParams.Span.ToArray(),
-            Revision: committedGroup.CurrentEpoch.Value);
+            Revision: committedGroup.CurrentEpoch.Value,
+            RelaySigningPublicKey: relaySigningKey);
 
         var sendResult = await SendGroupInvitationPairwiseAsync(directChannel, command.ActorId, command.InviteeId, dto, ct).ConfigureAwait(false);
         if (sendResult.IsFailure)

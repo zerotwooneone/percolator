@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Percolator.Application.Delivery.Events;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
@@ -78,7 +79,8 @@ public sealed class RelayDirectoryService : IRelayDirectory
                 registration.Endpoint,
                 isLocal,
                 registration.Bindings.Select(b => b.OwnerIdentityId).Distinct().ToList(),
-                registration.Bindings.Where(b => b.Status == RelayBindingStatus.Active).Select(b => b.OwnerIdentityId).Distinct().ToList()));
+                registration.Bindings.Where(b => b.Status == RelayBindingStatus.Active).Select(b => b.OwnerIdentityId).Distinct().ToList(),
+                registration.RelaySigningPublicKey));
         }
 
 
@@ -86,24 +88,28 @@ public sealed class RelayDirectoryService : IRelayDirectory
     }
 
     public async Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(
-        PublicIdentityId relayIdentityId,
         string displayName,
         RelayEndpoint endpoint,
         IEnumerable<PublicIdentityId> initialLinkedOwnerIds,
         CancellationToken ct = default)
     {
-        var profileResult = IdentityProfile.Create(relayIdentityId, displayName, IdentityRole.RelayHost, _timeProvider);
+        // The relay's Ed25519 signing keypair is generated first so the canonical
+        // RelayIdentityId is derived from it (not the caller-supplied UI preview id).
+        var (priv, pub) = _cryptoEngine.GenerateEphemeralKeyPair();
+        var relayPubKey = IdentityKey.FromSpan(pub.Span);
+        var derivedRelayId = RelayRegistration.DeriveRelayIdentityId(relayPubKey);
+
+        var profileResult = IdentityProfile.Create(derivedRelayId, displayName, IdentityRole.RelayHost, _timeProvider);
         if (profileResult.IsFailure)
         {
             return DomainResult<RelayDirectoryEntry>.Failure(profileResult.Error);
         }
 
-        var (priv, pub) = _cryptoEngine.GenerateEphemeralKeyPair();
         using var profileKey = ProfileKey.Generate();
         try
         {
             await _identityKeyStore
-                .SaveIdentityKeysAsync(relayIdentityId, priv, IdentityKey.FromSpan(pub.Span), profileKey, ct)
+                .SaveIdentityKeysAsync(derivedRelayId, priv, relayPubKey, profileKey, ct)
                 .ConfigureAwait(false);
         }
         finally
@@ -113,7 +119,7 @@ public sealed class RelayDirectoryService : IRelayDirectory
 
         await _profileRepository.SaveAsync(profileResult.Value!, ct).ConfigureAwait(false);
 
-        var registrationResult = RelayRegistration.Create(relayIdentityId, endpoint, null, _timeProvider);
+        var registrationResult = RelayRegistration.Create(derivedRelayId, endpoint, null, _timeProvider, relayPubKey);
         if (registrationResult.IsFailure)
         {
             return DomainResult<RelayDirectoryEntry>.Failure(registrationResult.Error);
@@ -140,25 +146,60 @@ public sealed class RelayDirectoryService : IRelayDirectory
         foreach (var ownerId in linkedOwners)
         {
             await _eventPublisher.PublishAsync(
-                new MailboxBindingChangedEvent(ownerId, relayIdentityId, MailboxBindingChangeKind.Linked),
+                new MailboxBindingChangedEvent(ownerId, derivedRelayId, MailboxBindingChangeKind.Linked),
                 ct).ConfigureAwait(false);
         }
 
         return DomainResult<RelayDirectoryEntry>.Success(new RelayDirectoryEntry(
-            relayIdentityId,
+            derivedRelayId,
             profileResult.Value!.DisplayName,
             endpoint,
             IsLocalRelayHost: true,
-            linkedOwners));
+            linkedOwners,
+            RelaySigningPublicKey: relayPubKey));
     }
 
     public async Task<DomainResult<RelayDirectoryEntry>> RegisterRemoteRelayAsync(
-        PublicIdentityId relayIdentityId,
         RelayEndpoint endpoint,
+        IdentityKey relaySigningPublicKey,
         CertificatePin? pinnedCertificate = null,
         CancellationToken ct = default)
     {
-        var registrationResult = RelayRegistration.Create(relayIdentityId, endpoint, pinnedCertificate, _timeProvider);
+        ArgumentNullException.ThrowIfNull(relaySigningPublicKey);
+
+        var canonicalId = RelayRegistration.DeriveRelayIdentityId(relaySigningPublicKey);
+        var existing = await _relayRepository.GetByIdAsync(canonicalId, ct).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            // Idempotent re-registration: the canonical id binds to the key, so a
+            // mismatching stored key is fail-closed corruption, not a key rotation.
+            if (!CryptographicOperations.FixedTimeEquals(existing.RelaySigningPublicKey.Span, relaySigningPublicKey.Span))
+            {
+                return DomainResult<RelayDirectoryEntry>.Failure(
+                    new DomainError("RELAY_SIGNING_KEY_CHANGED", "Pinned relay signing public key cannot be changed."));
+            }
+
+            var updateResult = existing.UpdateEndpoint(endpoint);
+            if (updateResult.IsFailure)
+            {
+                return DomainResult<RelayDirectoryEntry>.Failure(updateResult.Error);
+            }
+
+            await _relayRepository.SaveAsync(existing, ct).ConfigureAwait(false);
+
+            var existingProfile = await _profileRepository.GetByIdAsync(canonicalId, ct).ConfigureAwait(false);
+            var existingIsLocal = existingProfile?.Role == IdentityRole.RelayHost;
+            return DomainResult<RelayDirectoryEntry>.Success(new RelayDirectoryEntry(
+                canonicalId,
+                existingIsLocal ? existingProfile!.DisplayName : endpoint.Value,
+                endpoint,
+                IsLocalRelayHost: existingIsLocal,
+                existing.Bindings.Select(b => b.OwnerIdentityId).Distinct().ToList(),
+                existing.Bindings.Where(b => b.Status == RelayBindingStatus.Active).Select(b => b.OwnerIdentityId).Distinct().ToList(),
+                existing.RelaySigningPublicKey));
+        }
+
+        var registrationResult = RelayRegistration.Create(canonicalId, endpoint, pinnedCertificate, _timeProvider, relaySigningPublicKey);
         if (registrationResult.IsFailure)
         {
             return DomainResult<RelayDirectoryEntry>.Failure(registrationResult.Error);
@@ -168,11 +209,12 @@ public sealed class RelayDirectoryService : IRelayDirectory
         await _relayRepository.SaveAsync(registration, ct).ConfigureAwait(false);
 
         return DomainResult<RelayDirectoryEntry>.Success(new RelayDirectoryEntry(
-            relayIdentityId,
+            canonicalId,
             endpoint.Value,
             endpoint,
             IsLocalRelayHost: false,
-            new List<PublicIdentityId>()));
+            new List<PublicIdentityId>(),
+            RelaySigningPublicKey: relaySigningPublicKey));
     }
 
     public async Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(

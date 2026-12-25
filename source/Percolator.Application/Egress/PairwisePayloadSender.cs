@@ -68,17 +68,22 @@ public sealed class PairwisePayloadSender : IPairwisePayloadSender
         // Phase 1: Route Resolve — direct channel endpoint first, group endpoint fallback
         // (group-scoped pairwise control traffic rides the group relay).
         var directChannel = await _channelRepo.GetDirectByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
-        RelayEndpoint? relayEndpoint = directChannel?.RelayEndpoint;
-        if (relayEndpoint == null)
-        {
-            var groupChannel = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
-            relayEndpoint = groupChannel?.RelayEndpoint;
-        }
+        var groupChannel = directChannel?.RelayEndpoint == null
+            ? await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false)
+            : null;
+        RelayEndpoint? relayEndpoint = directChannel?.RelayEndpoint ?? groupChannel?.RelayEndpoint;
+        var relayIdentityId = directChannel?.RelayIdentityId ?? groupChannel?.RelayIdentityId;
 
         if (relayEndpoint == null)
         {
             return DomainResult.Failure(new DomainError(
                 "MISSING_RELAY_ENDPOINT", "Channel has no associated RelayEndpoint."));
+        }
+
+        if (!relayIdentityId.HasValue)
+        {
+            return DomainResult.Failure(new DomainError(
+                "MISSING_RELAY_IDENTITY", "Channel has no associated RelayIdentityId."));
         }
 
         var cap = await _routingRepo.GetRouteForExchangeAsync(
@@ -94,11 +99,12 @@ public sealed class PairwisePayloadSender : IPairwisePayloadSender
                 DeliveryRouteType.RelayedOneToOne,
                 targetId,
                 cap.RelayEndpoint,
+                relayIdentityId.Value,
                 cap.DeliveryToken);
         }
         else
         {
-            var groupChannel = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
+            groupChannel ??= await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
             if (groupChannel == null ||
                 !groupChannel.ActiveMembers.Any(m => m.Id == context.SenderIdentityId) ||
                 (!groupChannel.ActiveMembers.Any(m => m.Id == targetId) &&
@@ -108,7 +114,7 @@ public sealed class PairwisePayloadSender : IPairwisePayloadSender
                     "NO_RELAY_ROUTE_AVAILABLE", $"No active relay route available for peer {targetId} on {relayEndpoint.Value}."));
             }
 
-            route = Delivery.DeliveryRoute.RelayedOneToOne(targetId, relayEndpoint, targetDeliveryToken: null);
+            route = Delivery.DeliveryRoute.RelayedOneToOne(targetId, relayEndpoint, relayIdentityId.Value, targetDeliveryToken: null);
         }
 
         // Phase 2: Payload Pack with Bucketed Padding (SYS-PAYLOAD-LENGTH-PADDING).

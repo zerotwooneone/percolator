@@ -122,6 +122,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                     member.Id,
                     remoteDeviceId: null,
                     group.RelayEndpoint,
+                    group.RelayIdentityId,
                     ct).ConfigureAwait(false);
                 if (bootstrap.IsFailure)
                 {
@@ -170,6 +171,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                     recipient,
                     recipientDevice,
                     group.RelayEndpoint,
+                    group.RelayIdentityId,
                     ct).ConfigureAwait(false);
                 if (sessionEnsure.IsFailure)
                 {
@@ -283,6 +285,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
             requestingPeerId,
             requestingDeviceId,
             group.RelayEndpoint,
+            group.RelayIdentityId,
             ct).ConfigureAwait(false);
         if (sessionEnsure.IsFailure)
         {
@@ -371,8 +374,14 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         PublicIdentityId remotePeerId,
         DeviceId? remoteDeviceId,
         Domain.Delivery.ValueObjects.RelayEndpoint relayEndpoint,
+        PublicIdentityId? relayIdentityId,
         CancellationToken ct)
     {
+        if (!relayIdentityId.HasValue)
+        {
+            return DomainResult<DeviceId>.Failure(new DomainError(
+                "MISSING_RELAY_IDENTITY", "Group channel has no associated RelayIdentityId."));
+        }
         if (remoteDeviceId.HasValue)
         {
             var existingSession = await _ratchetSessionRepo.GetSessionAsync(
@@ -440,7 +449,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                 }
 
                 var hs = await _handshakeInitiator.InitiateHandshakeAsync(
-                    ownerId, ownerDeviceId, remotePeerId, relayEndpoint, bundle, groupChannelId: groupChannelId, ct: ct).ConfigureAwait(false);
+                    ownerId, ownerDeviceId, remotePeerId, relayEndpoint, relayIdentityId.Value, bundle, groupChannelId: groupChannelId, ct: ct).ConfigureAwait(false);
                 return hs.IsFailure
                     ? DomainResult<DeviceId>.Failure(hs.Error!)
                     : DomainResult<DeviceId>.Success(bundle.DeviceId);
@@ -451,13 +460,13 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         if (remoteDeviceId.HasValue)
         {
             var ensured = await PairwiseSessionEstablishment.EnsureSessionAsync(
-                ownerId, ownerDeviceId, remotePeerId, remoteDeviceId.Value, relayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, ct).ConfigureAwait(false);
+                ownerId, ownerDeviceId, remotePeerId, remoteDeviceId.Value, relayEndpoint, relayIdentityId.Value, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, ct).ConfigureAwait(false);
             return ensured.IsFailure
                 ? DomainResult<DeviceId>.Failure(ensured.Error!)
                 : DomainResult<DeviceId>.Success(remoteDeviceId.Value);
         }
 
         return await PairwiseSessionEstablishment.EnsureSessionForUnknownDeviceAsync(
-            ownerId, ownerDeviceId, remotePeerId, relayEndpoint, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, _deviceRegistrationStore, _peerContactRepo, _cryptoEngine, ct).ConfigureAwait(false);
+            ownerId, ownerDeviceId, remotePeerId, relayEndpoint, relayIdentityId.Value, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, _deviceRegistrationStore, _peerContactRepo, _cryptoEngine, ct).ConfigureAwait(false);
     }
 }

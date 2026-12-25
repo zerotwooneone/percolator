@@ -44,7 +44,8 @@ public sealed class GroupInvitationService
             initialMembers: dto.Members,
             groupMasterKey: dto.GroupMasterKey,
             zkGroupPublicParams: dto.ZkGroupPublicParams,
-            revision: dto.Revision);
+            revision: dto.Revision,
+            relaySigningPublicKey: dto.RelaySigningPublicKey);
 
         await _invitationRepo.AddAsync(invitation, ct).ConfigureAwait(false);
         return DomainResult.Success();

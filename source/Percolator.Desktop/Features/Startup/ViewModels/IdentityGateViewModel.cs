@@ -453,7 +453,6 @@ public partial class IdentityGateViewModel : ViewModelBase
         {
             var entry = await _exchanges
                 .CreateSelfHostedAsync(
-                    result.RelayIdentityId,
                     result.DisplayName,
                     result.PreferredPort,
                     result.LinkedPersonaIds,

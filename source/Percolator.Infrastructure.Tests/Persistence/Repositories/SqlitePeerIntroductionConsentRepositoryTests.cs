@@ -47,7 +47,8 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
         var invitation = PeerInvitation.Create(
             remoteId,
             IdentityKey.FromBytes(new byte[32]),
-            RelayEndpoint.Create("percolator://relay.example.com:443").Value!).Value;
+            RelayEndpoint.Create("percolator://relay.example.com:443").Value!,
+            IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray())).Value;
 
         var consent = new PeerIntroductionConsent(
             requestId,
@@ -112,7 +113,8 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
         var invitation = PeerInvitation.Create(
             localId,
             IdentityKey.FromBytes(new byte[32]),
-            RelayEndpoint.Create("percolator://relay.example.com:443").Value!).Value;
+            RelayEndpoint.Create("percolator://relay.example.com:443").Value!,
+            IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray())).Value;
 
         var respondedAt = DateTimeOffset.UtcNow;
         consent.Allow(invitation, respondedAt).IsSuccess.Should().BeTrue();

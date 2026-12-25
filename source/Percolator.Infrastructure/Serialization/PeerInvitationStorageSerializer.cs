@@ -24,7 +24,8 @@ internal static class PeerInvitationStorageSerializer
         {
             InviterIdentityId = ByteString.CopyFrom(invitation.InviterIdentityId.ToByteArray()),
             InviterIdentityKey = ByteString.CopyFrom(invitation.InviterIdentityKey.Span),
-            RelayEndpoint = invitation.RelayEndpoint.Value
+            RelayEndpoint = invitation.RelayEndpoint.Value,
+            RelaySigningPublicKey = ByteString.CopyFrom(invitation.RelaySigningPublicKey.Span)
         };
 
         return proto.ToByteArray();
@@ -57,6 +58,11 @@ internal static class PeerInvitationStorageSerializer
             throw new InvalidDataException($"PeerInvitationStorageProto inviter_identity_key must be 32 bytes, got {proto.InviterIdentityKey.Length}.");
         }
 
+        if (proto.RelaySigningPublicKey.Length != 32)
+        {
+            throw new InvalidDataException($"PeerInvitationStorageProto relay_signing_public_key must be 32 bytes, got {proto.RelaySigningPublicKey.Length}.");
+        }
+
         var endpointResult = RelayEndpoint.Create(proto.RelayEndpoint);
         if (endpointResult.IsFailure)
         {
@@ -66,7 +72,8 @@ internal static class PeerInvitationStorageSerializer
         var result = PeerInvitation.Create(
             PublicIdentityId.FromBytes(proto.InviterIdentityId.ToByteArray()),
             IdentityKey.FromBytes(proto.InviterIdentityKey.ToByteArray()),
-            endpointResult.Value!);
+            endpointResult.Value!,
+            IdentityKey.FromBytes(proto.RelaySigningPublicKey.ToByteArray()));
 
         if (result.IsFailure)
         {

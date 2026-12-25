@@ -13,6 +13,7 @@ using Percolator.Application.Hosting;
 using Percolator.Application.Ports;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
@@ -93,7 +94,11 @@ public sealed class TestRelayServer : IAsyncDisposable
             "TestRelayBlobs",
             Guid.NewGuid().ToString("N"));
 
-        var relayIdentityId = PublicIdentityId.New();
+        // Generate the relay's Ed25519 signing keypair up front so the canonical
+        // RelayIdentityId is derived from it (matching DeriveRelayIdentityId).
+        var relayCrypto = new SignalCryptoEngine(new CryptographyOptions());
+        var (relayPriv, relayPub) = relayCrypto.GenerateEphemeralKeyPair();
+        var relayIdentityId = RelayRegistration.DeriveRelayIdentityId(IdentityKey.FromSpan(relayPub.Span));
         var services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Warning));
         services.AddSingleton(TimeProvider.System);
@@ -117,8 +122,7 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddSingleton<IGroupWireCodec, Percolator.Infrastructure.Serialization.ProtobufGroupWireCodec>();
         services.AddSingleton<IRelayServerSecretParamsProvider, RelayServerSecretParamsProvider>();
         services.AddSingleton<RelayAciIdentityKeyPinStore>();
-        var relayCrypto = new SignalCryptoEngine(new CryptographyOptions());
-        var relayKeyStore = new InMemoryRelayIdentityKeyStore(relayIdentityId, relayCrypto);
+        var relayKeyStore = new InMemoryRelayIdentityKeyStore(relayIdentityId, relayPriv, IdentityKey.FromSpan(relayPub.Span));
         services.AddSingleton<ILocalIdentityKeyStore>(relayKeyStore);
         services.AddSingleton(typeof(PublicIdentityId), relayIdentityId);
         services.AddSingleton(typeof(PublicIdentityId?), (PublicIdentityId?)relayIdentityId);
@@ -216,12 +220,11 @@ public sealed class TestRelayServer : IAsyncDisposable
 
         public IdentityKey PublicKey => _publicKey;
 
-        public InMemoryRelayIdentityKeyStore(PublicIdentityId identityId, ICryptoEngine cryptoEngine)
+        public InMemoryRelayIdentityKeyStore(PublicIdentityId identityId, EphemeralPrivateKey privateKey, IdentityKey publicKey)
         {
             _identityId = identityId;
-            var (priv, pub) = cryptoEngine.GenerateEphemeralKeyPair();
-            _privateKey = priv;
-            _publicKey = IdentityKey.FromSpan(pub.Span);
+            _privateKey = privateKey;
+            _publicKey = publicKey;
             _profileKey = ProfileKey.Generate();
         }
 

@@ -15,6 +15,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Security.Model;
 using Percolator.PluginSdk;
@@ -32,9 +33,12 @@ public sealed class InboundConnectionWorkflowTests
     private FakeEventPublisher _eventPublisher = null!;
     private InboundConnectionWorkflow _sut = null!;
 
+    private FakeRelayDirectory _relayDirectory = null!;
+
     private PublicIdentityId _personaId;
     private PublicIdentityId _requesterId;
     private RelayEndpoint _relayEndpoint = null!;
+    private PublicIdentityId _relayIdentityId;
 
     [SetUp]
     public void SetUp()
@@ -50,6 +54,15 @@ public sealed class InboundConnectionWorkflowTests
         _personaId = PublicIdentityId.New();
         _requesterId = PublicIdentityId.New();
         _relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
+        _relayIdentityId = PublicIdentityId.New();
+
+        _relayDirectory = new FakeRelayDirectory();
+        _relayDirectory.AddEntry(new RelayDirectoryEntry(
+            _relayIdentityId,
+            "Example Relay",
+            _relayEndpoint,
+            false,
+            new[] { _personaId }));
 
         _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(
             _requesterId,
@@ -63,6 +76,7 @@ public sealed class InboundConnectionWorkflowTests
             _pendingHandshakeRepo,
             _channelRepo,
             _routingRepo,
+            _relayDirectory,
             _timeProvider,
             _eventPublisher,
             NullLogger<InboundConnectionWorkflow>.Instance);
@@ -73,14 +87,15 @@ public sealed class InboundConnectionWorkflowTests
     {
         var logger = NullLogger<InboundConnectionWorkflow>.Instance;
 
-        Action act1 = () => new InboundConnectionWorkflow(null!, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _timeProvider, _eventPublisher, logger);
-        Action act2 = () => new InboundConnectionWorkflow(_contactCoordinator, null!, _pendingHandshakeRepo, _channelRepo, _routingRepo, _timeProvider, _eventPublisher, logger);
-        Action act3 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, null!, _channelRepo, _routingRepo, _timeProvider, _eventPublisher, logger);
-        Action act4 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, null!, _routingRepo, _timeProvider, _eventPublisher, logger);
-        Action act5 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, null!, _timeProvider, _eventPublisher, logger);
-        Action act6 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, null!, _eventPublisher, logger);
-        Action act7 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _timeProvider, null!, logger);
-        Action act8 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _timeProvider, _eventPublisher, null!);
+        Action act1 = () => new InboundConnectionWorkflow(null!, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, logger);
+        Action act2 = () => new InboundConnectionWorkflow(_contactCoordinator, null!, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, logger);
+        Action act3 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, null!, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, logger);
+        Action act4 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, null!, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, logger);
+        Action act5 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, null!, _relayDirectory, _timeProvider, _eventPublisher, logger);
+        Action act6 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, null!, _timeProvider, _eventPublisher, logger);
+        Action act7 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, null!, _eventPublisher, logger);
+        Action act8 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, null!, logger);
+        Action act9 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -90,6 +105,7 @@ public sealed class InboundConnectionWorkflowTests
         act6.Should().Throw<ArgumentNullException>();
         act7.Should().Throw<ArgumentNullException>();
         act8.Should().Throw<ArgumentNullException>();
+        act9.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
@@ -109,7 +125,7 @@ public sealed class InboundConnectionWorkflowTests
         _handshakeService.LastCompleted!.Value.RecipientId.Should().Be(_personaId);
         _handshakeService.LastCompleted.Value.SenderId.Should().Be(_requesterId);
 
-        var expectedChannelId = Domain.Channels.ValueObjects.ChannelId.DeterministicForDirect(_personaId, _requesterId, _relayEndpoint);
+        var expectedChannelId = Domain.Channels.ValueObjects.ChannelId.DeterministicForDirect(_personaId, _requesterId, _relayIdentityId);
         var createdChannel = await _channelRepo.GetDirectByIdAsync(expectedChannelId);
         createdChannel.Should().NotBeNull();
         createdChannel!.Status.Should().Be(Domain.Channels.Model.DirectChannelStatus.Active);
@@ -157,7 +173,7 @@ public sealed class InboundConnectionWorkflowTests
     [Test]
     public async Task AcceptRequestAsync_WhenExistingChannelPresent_ActivatesAndPublishesEvent()
     {
-        var expectedChannelId = Domain.Channels.ValueObjects.ChannelId.DeterministicForDirect(_personaId, _requesterId, _relayEndpoint);
+        var expectedChannelId = Domain.Channels.ValueObjects.ChannelId.DeterministicForDirect(_personaId, _requesterId, _relayIdentityId);
         var existingChannel = Domain.Channels.Model.DirectChannel.Create(
             expectedChannelId,
             _personaId,

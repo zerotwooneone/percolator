@@ -107,7 +107,8 @@ public sealed class GroupKeyDistributionServiceTests
             "Test Group",
             _timeProvider,
             RelayEndpoint.Parse("percolator://relay.example.com"),
-            initialInvitees: new[] { _member1, _member2, _invitedMember });
+            initialInvitees: new[] { _member1, _member2, _invitedMember },
+            relayIdentityId: PublicIdentityId.New());
         genesisResult.IsSuccess.Should().BeTrue();
         var group = genesisResult.Value!;
 

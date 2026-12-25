@@ -5,6 +5,7 @@ namespace Percolator.Infrastructure.Transport;
 
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -23,6 +24,8 @@ using Percolator.Infrastructure.Protos;
 /// </summary>
 public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
 {
+    private static readonly byte[] RelayIdentityPopPrefix = "Percolator.RelayIdentityPop.v1"u8.ToArray();
+
     // OPK key ids are allocated read-modify-write (max+1); concurrent publishes for
     // the same owner would collide on vault_onetime_prekeys' unique key, so the
     // allocate-generate-store stretch runs under this gate. Publishes are rare and
@@ -85,6 +88,18 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
         {
             var response = await client.RegisterMailboxAsync(request, cancellationToken: ct)
                 .ResponseAsync.ConfigureAwait(false);
+
+            if (response.RelaySigningPublicKey.Length == 32)
+            {
+                var presentedRelayKey = IdentityKey.FromSpan(response.RelaySigningPublicKey.Span);
+                if (RelayRegistration.DeriveRelayIdentityId(presentedRelayKey) != relayIdentityId)
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "RELAY_SIGNING_KEY_MISMATCH",
+                        "Relay signing public key does not match the expected relay identity."));
+                }
+            }
+
             return response.Success
                 ? DomainResult.Success()
                 : DomainResult.Failure(new DomainError(
@@ -95,6 +110,52 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
             return DomainResult.Failure(new DomainError(
                 "RELAY_REGISTER_FAILED",
                 $"Mailbox registration RPC failed: {ex.Status.Detail ?? ex.Message}"));
+        }
+    }
+
+    public async Task<DomainResult<IdentityKey>> ProbeRelayIdentityAsync(
+        RelayEndpoint endpoint,
+        CancellationToken ct = default)
+    {
+        var challengeNonce = RandomNumberGenerator.GetBytes(32);
+        var request = new GetRelayIdentityRequest
+        {
+            ChallengeNonce = ByteString.CopyFrom(challengeNonce)
+        };
+
+        try
+        {
+            var client = CreateClient(endpoint);
+            var response = await client.GetRelayIdentityAsync(request, cancellationToken: ct)
+                .ResponseAsync.ConfigureAwait(false);
+
+            if (response.RelaySigningPublicKey.Length != 32 || response.PopSignature.Length != 64)
+            {
+                return DomainResult<IdentityKey>.Failure(new DomainError(
+                    "RELAY_IDENTITY_INVALID",
+                    "Relay returned a malformed identity response."));
+            }
+
+            var relayKey = IdentityKey.FromSpan(response.RelaySigningPublicKey.Span);
+            var popMessage = new byte[RelayIdentityPopPrefix.Length + 32 + 32];
+            RelayIdentityPopPrefix.CopyTo(popMessage, 0);
+            relayKey.Span.CopyTo(popMessage.AsSpan(RelayIdentityPopPrefix.Length, 32));
+            challengeNonce.CopyTo(popMessage, RelayIdentityPopPrefix.Length + 32);
+
+            if (!_cryptoEngine.VerifyEd25519Signature(relayKey, popMessage, response.PopSignature.Span))
+            {
+                return DomainResult<IdentityKey>.Failure(new DomainError(
+                    "RELAY_IDENTITY_POP_INVALID",
+                    "Relay identity proof-of-possession verification failed."));
+            }
+
+            return DomainResult<IdentityKey>.Success(relayKey);
+        }
+        catch (RpcException ex)
+        {
+            return DomainResult<IdentityKey>.Failure(new DomainError(
+                "RELAY_IDENTITY_PROBE_FAILED",
+                $"Relay identity probe RPC failed: {ex.Status.Detail ?? ex.Message}"));
         }
     }
 

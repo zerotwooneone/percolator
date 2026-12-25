@@ -14,6 +14,7 @@ public sealed class OpsOutboxJobEntity
     public int PayloadKind { get; set; }
     public int DeliveryRouteType { get; set; }
     public string TargetRelayEndpoint { get; set; } = string.Empty;
+    public Guid? TargetRelayIdentityId { get; set; }
     public byte[] TargetRoutingToken { get; set; } = Array.Empty<byte>();
     public byte[]? TargetDeliveryToken { get; set; }
     public byte[] Payload { get; set; } = Array.Empty<byte>();

@@ -80,11 +80,18 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
 
         // 2. Verify ownerId has an active registered mailbox on invitation.RelayEndpoint via IRelayDirectory
         var relays = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
-        var matchingRelay = relays.FirstOrDefault(r => r.Endpoint == invitation.RelayEndpoint);
+        var matchingRelay = relays.FirstOrDefault(r => r.RelayIdentityId == invitation.RelayIdentityId);
         if (matchingRelay == null)
         {
             return DomainResult<OutboundConnectionResult>.Failure(new DomainError(
                 "EXCHANGE_NOT_LINKED", $"Owner {ownerId} is not a member of Exchange '{invitation.RelayEndpoint.Value}'."));
+        }
+
+        if (matchingRelay.RelaySigningPublicKey is null ||
+            !CryptographicOperations.FixedTimeEquals(matchingRelay.RelaySigningPublicKey.Span, invitation.RelaySigningPublicKey.Span))
+        {
+            return DomainResult<OutboundConnectionResult>.Failure(new DomainError(
+                "RELAY_SIGNING_KEY_MISMATCH", "Linked relay's pinned signing key does not match the invitation's relay key."));
         }
 
         var triadResult = await _relayDirectory.GetMailboxTokensAsync(ownerId, _localDeviceContext.LocalDeviceId, matchingRelay.RelayIdentityId, ct).ConfigureAwait(false);
@@ -193,7 +200,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
         }
 
         // 8. Ensure Exchange-scoped DirectChannel exists
-        var channelId = ChannelId.DeterministicForDirect(ownerId, invitation.InviterIdentityId, invitation.RelayEndpoint);
+        var channelId = ChannelId.DeterministicForDirect(ownerId, invitation.InviterIdentityId, invitation.RelayIdentityId);
         var existingChannel = await _channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
         if (existingChannel == null)
         {
@@ -203,7 +210,8 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
                 invitation.InviterIdentityId,
                 _timeProvider,
                 DirectChannelStatus.PendingAcceptance,
-                invitation.RelayEndpoint);
+                invitation.RelayEndpoint,
+                invitation.RelayIdentityId);
 
             if (channelResult.IsFailure)
             {
@@ -224,6 +232,7 @@ public sealed class OutboundConnectionWorkflow : IOutboundConnectionWorkflow
             _localDeviceContext.LocalDeviceId,
             invitation.InviterIdentityId,
             invitation.RelayEndpoint,
+            invitation.RelayIdentityId,
             fetchedBundle,
             initialAppId,
             initialPayload,

@@ -22,6 +22,7 @@ public static class PairwiseSessionEstablishment
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
         RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         IRatchetSessionRepository ratchetSessionRepo,
         IPreKeyBundleProvider preKeyBundleProvider,
         IHandshakeInitiator handshakeInitiator,
@@ -57,6 +58,7 @@ public static class PairwiseSessionEstablishment
             ownerDeviceId,
             remotePeerId,
             relayEndpoint,
+            relayIdentityId,
             bundle,
             ct: ct).ConfigureAwait(false);
 
@@ -73,6 +75,7 @@ public static class PairwiseSessionEstablishment
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         IRatchetSessionRepository ratchetSessionRepo,
         IPreKeyBundleProvider preKeyBundleProvider,
         IHandshakeInitiator handshakeInitiator,
@@ -148,6 +151,7 @@ public static class PairwiseSessionEstablishment
             ownerDeviceId,
             remotePeerId,
             relayEndpoint,
+            relayIdentityId,
             bundle,
             ct: ct).ConfigureAwait(false);
 

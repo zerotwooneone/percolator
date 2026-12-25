@@ -13,6 +13,7 @@ using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.ViewModels;
+using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
@@ -278,11 +279,23 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
             }
             else
             {
-                relayIdentityId = PublicIdentityId.New();
+                // TOFU: probe the relay for its Ed25519 signing key — the registered
+                // RelayIdentityId is the canonical derivation. A relay that cannot prove
+                // its identity is not registered (fail-closed; no generated ids).
+                var probeResult = await _relayProvisioner.ProbeRelayIdentityAsync(relayEndpoint, cts.Token).ConfigureAwait(true);
+                if (probeResult.IsFailure)
+                {
+                    _logger.LogWarning("Relay identity probe failed for {Endpoint}: {Error}", relayEndpoint, probeResult.Error!.Description);
+                    ErrorMessage = "Relay did not prove its identity; cannot register.";
+                    return;
+                }
+
+                var probedRelayKey = probeResult.Value!;
+                relayIdentityId = RelayRegistration.DeriveRelayIdentityId(probedRelayKey);
+
                 var regResult = await _relayDirectory.RegisterRemoteRelayAsync(
-                    relayIdentityId,
                     relayEndpoint,
-                    pinnedCertificate: null,
+                    probedRelayKey,
                     ct: cts.Token).ConfigureAwait(true);
 
                 if (regResult.IsFailure)

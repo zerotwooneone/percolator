@@ -286,9 +286,21 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
             return DomainResult.Failure(new DomainError("PROFILE_KEYS_MISSING", "Identity or profile key is missing for owner."));
         }
 
+        PublicIdentityId? relayIdentityId = null;
+        if (relayEndpoint != null)
+        {
+            relayIdentityId = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+                .FirstOrDefault(entry => entry.Endpoint == relayEndpoint)
+                ?.RelayIdentityId;
+            if (!relayIdentityId.HasValue)
+            {
+                return DomainResult.Failure(new DomainError("RELAY_NOT_FOUND", "No linked relay matches the supplied endpoint."));
+            }
+        }
+
         var directChannel = relayEndpoint != null
             ? await _channelRepository.GetDirectByIdAsync(
-                Percolator.Domain.Channels.ValueObjects.ChannelId.DeterministicForDirect(ownerId, peerId, relayEndpoint),
+                Percolator.Domain.Channels.ValueObjects.ChannelId.DeterministicForDirect(ownerId, peerId, relayIdentityId!.Value),
                 ct).ConfigureAwait(false)
             : await _channelRepository.GetDirectByPeerAsync(ownerId, peerId, ct).ConfigureAwait(false);
         if (directChannel == null)

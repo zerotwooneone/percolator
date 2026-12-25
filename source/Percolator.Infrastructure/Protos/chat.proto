@@ -105,6 +105,8 @@ message GroupInvitationProto {
   bytes group_master_key = 8;
   bytes group_public_params = 9;
   uint32 revision = 10;
+  // 32-byte Ed25519 relay signing public key (TOFU pin for the canonical relay identity).
+  bytes relay_signing_public_key = 11;
 }
 
 message GroupInvitationResponseProto {
@@ -141,6 +143,8 @@ message PeerInvitationProto {
   bytes inviter_identity_id = 1;
   bytes inviter_identity_key = 2;
   string relay_endpoint = 3;
+  // 32-byte Ed25519 relay signing public key (TOFU pin for the canonical relay identity).
+  bytes relay_signing_public_key = 4;
 }
 
 message PeerIntroductionConsentRequestProto {

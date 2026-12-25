@@ -33,6 +33,7 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
     private readonly IReadOnlyList<string> _endpointHosts;
     private readonly int _boundPort;
     private readonly IdentityKey? _identityKey;
+    private readonly IReadOnlyDictionary<RelayEndpoint, IdentityKey> _relaySigningKeys;
 
     public ShareInvitationDialogViewModel(
         IDialogContext<ShareInvitationDialogParams> dialogContext,
@@ -58,6 +59,7 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
             : p.RelayEndpoint != null
                 ? new[] { p.RelayEndpoint }
                 : Array.Empty<RelayEndpoint>();
+        _relaySigningKeys = p.RelaySigningKeys ?? new Dictionary<RelayEndpoint, IdentityKey>();
         _selectedRelayEndpoint = p.RelayEndpoint ?? AvailableRelays.FirstOrDefault();
 
         UpdateInvitationPayload();
@@ -164,10 +166,19 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
                 return;
             }
 
+            if (!_relaySigningKeys.TryGetValue(SelectedRelayEndpoint, out var relaySigningKey))
+            {
+                InvitationUrl = string.Empty;
+                QrCodePngBytes = null;
+                ErrorMessage = "Relay signing key missing; re-link the relay to generate an invitation.";
+                return;
+            }
+
             var payload = new PeerInvitationPayload(
                 _identityId,
                 _identityKey,
-                SelectedRelayEndpoint);
+                SelectedRelayEndpoint,
+                relaySigningKey);
 
             InvitationUrl = _invitationCodec.Encode(payload);
             QrCodePngBytes = _qrCodeGenerator.GeneratePngBytes(InvitationUrl);

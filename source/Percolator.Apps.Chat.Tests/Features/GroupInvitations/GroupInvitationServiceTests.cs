@@ -16,6 +16,8 @@ public sealed class GroupInvitationServiceTests
 
     private readonly PublicIdentityId _inviterId = PublicIdentityId.New();
     private readonly PublicIdentityId _inviteeId = PublicIdentityId.New();
+    private static readonly IdentityKey TestRelaySigningKey =
+        IdentityKey.FromBytes(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 
     [SetUp]
     public void SetUp()
@@ -32,6 +34,7 @@ public sealed class GroupInvitationServiceTests
             "Team Alpha",
             "percolator://relay.example.com",
             ExpiresAtUnixMs: 9_999_999_999_999UL,
+            RelaySigningPublicKey: TestRelaySigningKey,
             Members: new[] { _inviterId, _inviteeId },
             GroupMasterKey: masterKey ?? Enumerable.Range(1, 32).Select(i => (byte)i).ToArray(),
             ZkGroupPublicParams: publicParams ?? Enumerable.Range(41, 64).Select(i => (byte)i).ToArray(),

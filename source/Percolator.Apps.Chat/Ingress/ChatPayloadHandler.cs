@@ -213,10 +213,16 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                 var epResult = RelayEndpoint.Create(sourceEndpoint);
                 if (epResult.IsSuccess)
                 {
-                    var expectedScoped = ChannelId.DeterministicForDirect(context.RecipientIdentityId, context.SenderIdentityId, epResult.Value);
-                    if (dto.ChannelId == expectedScoped)
+                    var relayIdentityId = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+                        .FirstOrDefault(entry => entry.Endpoint == epResult.Value)
+                        ?.RelayIdentityId;
+                    if (relayIdentityId.HasValue)
                     {
-                        matchesScoped = true;
+                        var expectedScoped = ChannelId.DeterministicForDirect(context.RecipientIdentityId, context.SenderIdentityId, relayIdentityId.Value);
+                        if (dto.ChannelId == expectedScoped)
+                        {
+                            matchesScoped = true;
+                        }
                     }
                 }
             }
@@ -270,7 +276,10 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                     }
                     if (directChannel.Status != DirectChannelStatus.Active)
                     {
-                        directChannel.Activate(_timeProvider, relayEndpoint);
+                        var relayIdentityId = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+                            .FirstOrDefault(entry => entry.Endpoint == relayEndpoint)
+                            ?.RelayIdentityId;
+                        directChannel.Activate(_timeProvider, relayEndpoint, relayIdentityId);
                     }
                     await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
                 }
@@ -918,7 +927,8 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             initialMembers: dto.Members,
             groupMasterKey: dto.GroupMasterKey,
             zkGroupPublicParams: dto.ZkGroupPublicParams,
-            revision: dto.Revision);
+            revision: dto.Revision,
+            relaySigningPublicKey: dto.RelaySigningPublicKey);
 
         await _invitationRepo.AddAsync(invitation, ct).ConfigureAwait(false);
 

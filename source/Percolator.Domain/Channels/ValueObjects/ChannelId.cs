@@ -20,15 +20,14 @@ public readonly partial record struct ChannelId
         return FromBytes(hash[..16]);
     }
 
-    public static ChannelId DeterministicForDirect(PublicIdentityId a, PublicIdentityId b, RelayEndpoint relayEndpoint)
+    public static ChannelId DeterministicForDirect(PublicIdentityId a, PublicIdentityId b, PublicIdentityId relayIdentityId)
     {
-        ArgumentNullException.ThrowIfNull(relayEndpoint);
+        if (!relayIdentityId.IsValid) throw new ArgumentException("RelayIdentityId must be valid.", nameof(relayIdentityId));
         var (first, second) = a.Value.CompareTo(b.Value) < 0 ? (a, b) : (b, a);
-        var endpointBytes = Encoding.UTF8.GetBytes(relayEndpoint.Value);
-        Span<byte> combined = stackalloc byte[32 + endpointBytes.Length];
+        Span<byte> combined = stackalloc byte[48];
         first.TryWriteBytes(combined[..16]);
         second.TryWriteBytes(combined[16..32]);
-        endpointBytes.CopyTo(combined[32..]);
+        relayIdentityId.TryWriteBytes(combined[32..48]);
         Span<byte> hash = stackalloc byte[32];
         SHA256.HashData(combined, hash);
         return FromBytes(hash[..16]);

@@ -128,7 +128,7 @@ public sealed class MismatchedDeviceHealerTests
             NullLogger<MismatchedDeviceHealer>.Instance);
 
         var mismatch = new MismatchedDeviceSet(targetId, new[] { new DeviceId(2) }, Array.Empty<DeviceId>(), Array.Empty<DeviceId>());
-        await healer.HealAsync(ownerId, mismatch, endpoint, groupChannelId: groupId);
+        await healer.HealAsync(ownerId, mismatch, endpoint, PublicIdentityId.New(), groupChannelId: groupId);
 
         preKeyClient.LastGroupSendToken.Should().NotBeNull();
         var map = await deviceStore.GetDeviceMapAsync(targetId, endpoint);

@@ -80,7 +80,7 @@ public sealed class TestNetworkTopology : IAsyncDisposable
         await invitee.SetContactNicknameAsync(inviter.IdentityId, inviter.DisplayName).ConfigureAwait(false);
 
         // 5. Inviter sends profile capability / initial reply to deliver Bob's DeliveryToken to Alice
-        var inviterChannelId = ChannelId.DeterministicForDirect(inviter.IdentityId, invitee.IdentityId, sharedRelay.Endpoint);
+        var inviterChannelId = ChannelId.DeterministicForDirect(inviter.IdentityId, invitee.IdentityId, sharedRelay.RelayIdentityId);
         await inviter.SendProfileCapabilityAsync(inviterChannelId, invitee.IdentityId).ConfigureAwait(false);
 
         // 6. Confirm channel activation on both sides

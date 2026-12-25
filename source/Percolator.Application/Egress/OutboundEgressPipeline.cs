@@ -134,13 +134,19 @@ public sealed class OutboundEgressPipeline : IPayloadSender
                 "MISSING_RELAY_ENDPOINT", "Group channel has no associated RelayEndpoint."));
         }
 
+        if (groupChannel.RelayIdentityId == null)
+        {
+            return DomainResult.Failure(new DomainError(
+                "MISSING_RELAY_IDENTITY", "Group channel has no associated RelayIdentityId."));
+        }
+
         var relayEndpoint = groupChannel.RelayEndpoint;
 
         // Transient fan-out (session-flow §8.3): routing tokens are NOT resolved here.
         // Token resolution happens at drain time in the TransportDispatcher against the
         // current active membership, so the persisted outbox embeds zero routing tokens and
         // roster changes between enqueue and drain are honored.
-        var route = Delivery.DeliveryRoute.RelayedGroup(context.ChannelId, relayEndpoint);
+        var route = Delivery.DeliveryRoute.RelayedGroup(context.ChannelId, relayEndpoint, groupChannel.RelayIdentityId.Value);
 
         // -------------------------------------------------------------
         // Phase 4: Atomic Outbox Persistence Guarantee

@@ -15,6 +15,7 @@ using Percolator.Application.Invitations;
 using Percolator.Application.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
@@ -43,6 +44,8 @@ public sealed class OutboundConnectionWorkflowTests
     private PublicIdentityId _peerId;
     private RelayEndpoint _relayEndpoint = null!;
     private IdentityKey _peerIdentityKey = null!;
+    private IdentityKey _relaySigningKey = null!;
+    private PublicIdentityId _relayIdentityId;
     private PreKeyBundle _dummyBundle = null!;
     private PeerInvitationPayload _validPayload = null!;
 
@@ -64,13 +67,15 @@ public sealed class OutboundConnectionWorkflowTests
         _relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
         _peerIdentityKey = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
 
-        var relayId = PublicIdentityId.New();
+        _relaySigningKey = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));
+        _relayIdentityId = RelayRegistration.DeriveRelayIdentityId(_relaySigningKey);
         _relayDirectory.AddEntry(new RelayDirectoryEntry(
-            relayId,
+            _relayIdentityId,
             "Example Relay",
             _relayEndpoint,
             false,
-            new[] { _ownerId }));
+            new[] { _ownerId },
+            RelaySigningPublicKey: _relaySigningKey));
 
         _dummyBundle = new PreKeyBundle(
             DeviceId.Primary,
@@ -88,7 +93,8 @@ public sealed class OutboundConnectionWorkflowTests
         _validPayload = new PeerInvitationPayload(
             _peerId,
             _peerIdentityKey,
-            _relayEndpoint);
+            _relayEndpoint,
+            _relaySigningKey);
 
         _sut = new OutboundConnectionWorkflow(
             _relayDirectory,
@@ -150,6 +156,26 @@ public sealed class OutboundConnectionWorkflowTests
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be("EXCHANGE_NOT_LINKED");
+    }
+
+    [Test]
+    public async Task ConnectAsync_RelaySigningKeyMismatch_ReturnsFailure()
+    {
+        // Directory entry claims the same canonical relay identity id but pins a
+        // different signing key — must fail closed.
+        _relayDirectory.ClearEntries();
+        _relayDirectory.AddEntry(new RelayDirectoryEntry(
+            _relayIdentityId,
+            "Example Relay",
+            _relayEndpoint,
+            false,
+            new[] { _ownerId },
+            RelaySigningPublicKey: IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32))));
+
+        var result = await _sut.ConnectAsync(_ownerId, _validPayload, TimeSpan.FromSeconds(3));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("RELAY_SIGNING_KEY_MISMATCH");
     }
 
     [Test]
@@ -243,7 +269,7 @@ public sealed class OutboundConnectionWorkflowTests
         result.Value.Invitation.Should().Be(_validPayload);
         result.Value.RemoteDeviceId.Should().Be(_dummyBundle.DeviceId);
 
-        var expectedChannelId = ChannelId.DeterministicForDirect(_ownerId, _peerId, _relayEndpoint);
+        var expectedChannelId = ChannelId.DeterministicForDirect(_ownerId, _peerId, _relayIdentityId);
         var channel = await _channelRepo.GetDirectByIdAsync(expectedChannelId);
         channel.Should().NotBeNull();
         channel!.OwnerIdentityId.Should().Be(_ownerId);
@@ -306,6 +332,7 @@ public sealed class OutboundConnectionWorkflowTests
             DeviceId ownerDeviceId,
             PublicIdentityId remotePeerId,
             RelayEndpoint relayEndpoint,
+            PublicIdentityId relayIdentityId,
             PreKeyBundle remoteBundle,
             AppId? initialAppId = null,
             ReadOnlyMemory<byte>? initialPayload = null,

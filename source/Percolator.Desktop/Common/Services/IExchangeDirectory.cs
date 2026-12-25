@@ -20,9 +20,9 @@ public interface IExchangeDirectory
     /// <summary>
     /// Creates a self-hosted exchange: relay-host identity profile + registration in the vault,
     /// with the optionally pre-linked personas. The tile appears offline — nothing listens yet.
+    /// The canonical RelayIdentityId is derived from the generated signing key inside.
     /// </summary>
     Task<ExchangeDirectoryEntry> CreateSelfHostedAsync(
-        PublicIdentityId relayIdentityId,
         string displayName,
         int preferredPort,
         IReadOnlyList<PublicIdentityId> initialLinkedPersonaIds,
@@ -31,10 +31,11 @@ public interface IExchangeDirectory
     /// <summary>
     /// Registers a remote exchange (vault-local row only — no connection is opened).
     /// The tile appears offline; launch semantics come from the personas linked to it.
+    /// The canonical RelayIdentityId is derived from the relay's verified signing key.
     /// </summary>
     Task<ExchangeDirectoryEntry> RegisterRemoteAsync(
-        PublicIdentityId relayIdentityId,
         string endpoint,
+        Percolator.Domain.Identities.ValueObjects.IdentityKey relaySigningPublicKey,
         CancellationToken ct = default);
 
     /// <summary>

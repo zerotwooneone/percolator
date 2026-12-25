@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
@@ -20,11 +21,12 @@ public sealed class RelayRegistrationBindingToggleTests
     [Test]
     public void DefaultBindingStatus_IsActive()
     {
-        var relayId = PublicIdentityId.New();
+        var relayKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
+        var relayId = RelayRegistration.DeriveRelayIdentityId(relayKey);
         var ownerId = PublicIdentityId.New();
         var endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5102);
 
-        var reg = RelayRegistration.Create(relayId, endpoint, null, _timeProvider).Value!;
+        var reg = RelayRegistration.Create(relayId, endpoint, null, _timeProvider, relayKey).Value!;
         var linkResult = reg.LinkIdentity(ownerId, DeviceId.Primary, _timeProvider);
 
         Assert.That(linkResult.IsSuccess, Is.True);
@@ -35,11 +37,12 @@ public sealed class RelayRegistrationBindingToggleTests
     [Test]
     public void SetBindingStatus_UpdatesStatus_WhenBindingExists()
     {
-        var relayId = PublicIdentityId.New();
+        var relayKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
+        var relayId = RelayRegistration.DeriveRelayIdentityId(relayKey);
         var ownerId = PublicIdentityId.New();
         var endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5102);
 
-        var reg = RelayRegistration.Create(relayId, endpoint, null, _timeProvider).Value!;
+        var reg = RelayRegistration.Create(relayId, endpoint, null, _timeProvider, relayKey).Value!;
         reg.LinkIdentity(ownerId, DeviceId.Primary, _timeProvider);
 
         var toggleResult = reg.SetBindingStatus(ownerId, DeviceId.Primary, RelayBindingStatus.Inactive);
@@ -56,11 +59,12 @@ public sealed class RelayRegistrationBindingToggleTests
     [Test]
     public void SetBindingStatus_ReturnsNotFoundError_WhenBindingDoesNotExist()
     {
-        var relayId = PublicIdentityId.New();
+        var relayKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
+        var relayId = RelayRegistration.DeriveRelayIdentityId(relayKey);
         var absentOwnerId = PublicIdentityId.New();
         var endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5102);
 
-        var reg = RelayRegistration.Create(relayId, endpoint, null, _timeProvider).Value!;
+        var reg = RelayRegistration.Create(relayId, endpoint, null, _timeProvider, relayKey).Value!;
 
         var result = reg.SetBindingStatus(absentOwnerId, DeviceId.Primary, RelayBindingStatus.Inactive);
 

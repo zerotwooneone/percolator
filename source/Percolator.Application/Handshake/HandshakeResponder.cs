@@ -358,12 +358,16 @@ public sealed class HandshakeResponder : IHandshakeResponder
         // sides of a real exchange always resolve concrete endpoints, so channel ids,
         // pairwise locks, and session keys stay consistent per relay.
         var effectiveRelayEndpoint = envelope.RelayEndpoint ?? RelayEndpointFallback.Canonical;
+        var effectiveRelayIdentityId = envelope.RelayIdentityId;
+        var pairwiseScopedId = effectiveRelayIdentityId.HasValue
+            ? ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, effectiveRelayIdentityId.Value)
+            : ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId);
         var channelId = envelope.GroupChannelId.HasValue && envelope.GroupChannelId.Value.IsValid
             ? envelope.GroupChannelId.Value
-            : ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, effectiveRelayEndpoint);
+            : pairwiseScopedId;
 
         byte[]? decryptedToDispatch = null;
-        var pairwiseLockId = ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, effectiveRelayEndpoint);
+        var pairwiseLockId = pairwiseScopedId;
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
             if (envelope.EncryptedPayload.Length > 0)
@@ -416,7 +420,8 @@ public sealed class HandshakeResponder : IHandshakeResponder
                         envelope.SenderIdentityId,
                         _timeProvider,
                         DirectChannelStatus.Active,
-                        envelope.RelayEndpoint);
+                        envelope.RelayEndpoint,
+                        envelope.RelayIdentityId);
                     if (!channelResult.IsSuccess)
                     {
                         return DomainResult.Failure(channelResult.Error!);
@@ -426,7 +431,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
                 }
                 else if (channel!.Status != DirectChannelStatus.Active)
                 {
-                    var activateResult = channel.Activate(_timeProvider, envelope.RelayEndpoint);
+                    var activateResult = channel.Activate(_timeProvider, envelope.RelayEndpoint, envelope.RelayIdentityId);
                     if (!activateResult.IsSuccess)
                     {
                         return DomainResult.Failure(activateResult.Error!);

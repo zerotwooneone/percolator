@@ -8,7 +8,9 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
 using Percolator.Apps.Chat.Features.GroupInvitations;
+using System.Security.Cryptography;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -43,6 +45,7 @@ public class SqlGroupInvitationRepositoryTests
             PublicIdentityId.New(),
             "percolator://relay.example.test:5001",
             expiresAtUnixMs,
+            IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32)),
             initialMembers: initialMembers,
             groupMasterKey: Enumerable.Repeat((byte)0x11, 32).ToArray(),
             zkGroupPublicParams: Enumerable.Repeat((byte)0x22, 64).ToArray(),

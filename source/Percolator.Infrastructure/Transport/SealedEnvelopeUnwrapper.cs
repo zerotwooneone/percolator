@@ -76,7 +76,7 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
                 var senderDeviceId = new DeviceId(decrypted.SenderDeviceId);
                 var channelId = decrypted.GroupId is { Length: 16 }
                     ? ChannelId.FromBytes(decrypted.GroupId)
-                    : ChannelId.DeterministicForDirect(recipientId, senderId, relayEndpoint);
+                    : ChannelId.DeterministicForDirect(recipientId, senderId, relayEntry.RelayIdentityId);
 
                 var senderCertIdentityKey = IdentityKey.FromSpan(decrypted.SenderIdentityKey32);
 
@@ -91,7 +91,8 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
                             {
                                 SenderCertificateIdentityKey = senderCertIdentityKey,
                                 ContentHint = (byte)decrypted.ContentHint,
-                                MessageType = decrypted.MessageType
+                                MessageType = decrypted.MessageType,
+                                RelayIdentityId = relayEntry.RelayIdentityId
                             })
                             : DomainResult<InboundEnvelope>.Failure(unpackResult.Error!);
                     }
@@ -104,7 +105,8 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
                             {
                                 SenderCertificateIdentityKey = senderCertIdentityKey,
                                 ContentHint = (byte)decrypted.ContentHint,
-                                MessageType = decrypted.MessageType
+                                MessageType = decrypted.MessageType,
+                                RelayIdentityId = relayEntry.RelayIdentityId
                             })
                             : DomainResult<InboundEnvelope>.Failure(unpackResult.Error!);
                     }
@@ -120,7 +122,8 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
                             {
                                 SenderCertificateIdentityKey = senderCertIdentityKey,
                                 ContentHint = (byte)decrypted.ContentHint,
-                                MessageType = decrypted.MessageType
+                                MessageType = decrypted.MessageType,
+                                RelayIdentityId = relayEntry.RelayIdentityId
                             })
                             : DomainResult<InboundEnvelope>.Failure(unpackResult.Error!);
                     }

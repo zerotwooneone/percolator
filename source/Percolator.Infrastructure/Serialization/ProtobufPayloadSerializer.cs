@@ -792,6 +792,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         }
 
         proto.Revision = dto.Revision;
+        proto.RelaySigningPublicKey = ByteString.CopyFrom(dto.RelaySigningPublicKey.Span);
 
         return proto;
     }
@@ -810,10 +811,39 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             proto.GroupName,
             proto.HasRelayEndpoint ? proto.RelayEndpoint : null,
             proto.ExpiresAtUnixMs,
+            ParseRequiredRelaySigningPublicKey(proto.RelaySigningPublicKey),
             members,
             proto.GroupMasterKey.IsEmpty ? null : proto.GroupMasterKey.ToByteArray(),
             proto.GroupPublicParams.IsEmpty ? null : proto.GroupPublicParams.ToByteArray(),
             proto.Revision);
+    }
+
+    private static IdentityKey ParseRequiredRelaySigningPublicKey(ByteString value)
+    {
+        if (value.IsEmpty)
+        {
+            throw new InvalidDataException("relay_signing_public_key is required on group invitations.");
+        }
+
+        return ParseOptionalRelaySigningPublicKey(value)!;
+    }
+
+    private static IdentityKey? ParseOptionalRelaySigningPublicKey(ByteString value)
+    {
+        if (value.IsEmpty)
+        {
+            return null;
+        }
+
+        // Fail-closed: a present relay signing key must be a well-formed non-zero
+        // 32-byte Ed25519 public key — IdentityKey.FromSpan rejects wrong lengths.
+        var key = IdentityKey.FromSpan(value.Span);
+        if (key.Span.IndexOfAnyExcept((byte)0) < 0)
+        {
+            throw new InvalidDataException("relay_signing_public_key is all-zero.");
+        }
+
+        return key;
     }
 
     private static GroupChangeNotificationProto ToGroupChangeNotificationProto(GroupChangeDto dto) =>
@@ -929,14 +959,18 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         {
             InviterIdentityId = ByteString.CopyFrom(dto.InviterIdentityId.ToByteArray()),
             InviterIdentityKey = ByteString.CopyFrom(dto.InviterIdentityKey.ToArray()),
-            RelayEndpoint = dto.RelayEndpoint.Value
+            RelayEndpoint = dto.RelayEndpoint.Value,
+            RelaySigningPublicKey = dto.RelaySigningPublicKey is null
+                ? ByteString.Empty
+                : ByteString.CopyFrom(dto.RelaySigningPublicKey.Span)
         };
 
     private static PeerInvitationWireDto FromPeerInvitationProto(PeerInvitationProto proto) =>
         new(
             Domain.Identities.PublicIdentityId.FromBytes(proto.InviterIdentityId.Span),
             IdentityKey.FromSpan(proto.InviterIdentityKey.Span),
-            RelayEndpoint.Create(proto.RelayEndpoint).Value!);
+            RelayEndpoint.Create(proto.RelayEndpoint).Value!,
+            ParseOptionalRelaySigningPublicKey(proto.RelaySigningPublicKey));
 
 
     private static PeerIntroductionConsentRequestProto ToIntroductionConsentRequestProto(IntroductionConsentRequestDto dto) =>

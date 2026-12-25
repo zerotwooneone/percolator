@@ -20,13 +20,15 @@ public readonly record struct DeliveryRoute(
     DeliveryRouteType Type,
     PublicIdentityId? TargetIdentityId,
     RelayEndpoint RelayEndpoint,
+    PublicIdentityId RelayIdentityId,
     DeliveryToken? TargetDeliveryToken = null)
 {
     public static DeliveryRoute RelayedOneToOne(
         PublicIdentityId targetIdentityId,
         RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         DeliveryToken? targetDeliveryToken = null) =>
-        new(DeliveryRouteType.RelayedOneToOne, targetIdentityId, relayEndpoint, targetDeliveryToken);
+        new(DeliveryRouteType.RelayedOneToOne, targetIdentityId, relayEndpoint, relayIdentityId, targetDeliveryToken);
 
     /// <summary>
     /// Creates a group fan-out route. Carries zero recipient tokens: fan-out targets are
@@ -36,10 +38,12 @@ public readonly record struct DeliveryRoute(
     /// </summary>
     public static DeliveryRoute RelayedGroup(
         ChannelId groupChannelId,
-        RelayEndpoint relayEndpoint) =>
+        RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId) =>
         new(
             DeliveryRouteType.RelayedGroup,
             null,
             relayEndpoint,
+            relayIdentityId,
             null);
 }

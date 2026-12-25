@@ -144,6 +144,7 @@ public sealed class RelayRegistrationEntity
     public Guid RelayIdentityId { get; set; }
     public string Endpoint { get; set; } = string.Empty;
     public byte[]? PinnedCertificateSha256 { get; set; }
+    public byte[] RelaySigningPublicKey { get; set; } = Array.Empty<byte>();
     public DateTimeOffset CreatedAtUtc { get; set; }
 }
 

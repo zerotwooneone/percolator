@@ -14,4 +14,5 @@ public sealed record ShareInvitationDialogParams(
     int BoundPort = 0,
     IdentityKey? IdentityKey = null,
     RelayEndpoint? RelayEndpoint = null,
-    IReadOnlyList<RelayEndpoint>? AvailableRelays = null);
+    IReadOnlyList<RelayEndpoint>? AvailableRelays = null,
+    IReadOnlyDictionary<RelayEndpoint, IdentityKey>? RelaySigningKeys = null);

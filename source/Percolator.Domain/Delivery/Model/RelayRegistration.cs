@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Security.Cryptography;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
@@ -12,11 +13,14 @@ namespace Percolator.Domain.Delivery.Model;
 /// </summary>
 public sealed class RelayRegistration : AggregateRoot<PublicIdentityId>
 {
+    private static readonly byte[] RelayIdentityDomainPrefix = "Percolator.RelayIdentity.v1"u8.ToArray();
+
     private readonly List<RelayMailboxBinding> _bindings = [];
 
     public override PublicIdentityId Id { get; }
     public RelayEndpoint Endpoint { get; private set; }
     public CertificatePin? PinnedCertificate { get; private set; }
+    public IdentityKey RelaySigningPublicKey { get; }
     public DateTimeOffset CreatedAtUtc { get; }
     public IReadOnlyCollection<RelayMailboxBinding> Bindings => _bindings.AsReadOnly();
 
@@ -24,19 +28,39 @@ public sealed class RelayRegistration : AggregateRoot<PublicIdentityId>
         PublicIdentityId id,
         RelayEndpoint endpoint,
         CertificatePin? pinnedCertificate,
+        IdentityKey relaySigningPublicKey,
         DateTimeOffset createdAtUtc)
     {
         Id = id;
         Endpoint = endpoint;
         PinnedCertificate = pinnedCertificate;
+        RelaySigningPublicKey = relaySigningPublicKey;
         CreatedAtUtc = createdAtUtc;
+    }
+
+    /// <summary>
+    /// Canonical relay identity: the first 16 bytes of
+    /// <c>SHA-256("Percolator.RelayIdentity.v1" || relaySigningPublicKey)</c>. Two peers on
+    /// different endpoints (LAN/WAN) agree on the same <see cref="PublicIdentityId"/> for a
+    /// relay because it binds to the relay's Ed25519 signing key, not its mutable URL.
+    /// </summary>
+    public static PublicIdentityId DeriveRelayIdentityId(IdentityKey relaySigningPublicKey)
+    {
+        ArgumentNullException.ThrowIfNull(relaySigningPublicKey);
+        Span<byte> preimage = stackalloc byte[RelayIdentityDomainPrefix.Length + 32];
+        RelayIdentityDomainPrefix.CopyTo(preimage);
+        relaySigningPublicKey.Span.CopyTo(preimage[RelayIdentityDomainPrefix.Length..]);
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(preimage, hash);
+        return PublicIdentityId.FromBytes(hash[..16]);
     }
 
     public static DomainResult<RelayRegistration> Create(
         PublicIdentityId relayIdentityId,
         RelayEndpoint endpoint,
         CertificatePin? pinnedCertificate,
-        IDateTimeProvider timeProvider)
+        IDateTimeProvider timeProvider,
+        IdentityKey relaySigningPublicKey)
     {
         if (!relayIdentityId.IsValid)
         {
@@ -44,10 +68,17 @@ public sealed class RelayRegistration : AggregateRoot<PublicIdentityId>
                 new DomainError("INVALID_RELAY_ID", "Relay identity ID must be valid."));
         }
 
+        if (DeriveRelayIdentityId(relaySigningPublicKey) != relayIdentityId)
+        {
+            return DomainResult<RelayRegistration>.Failure(
+                new DomainError("RELAY_ID_KEY_MISMATCH", "RelayIdentityId does not match SHA-256 derivation of RelaySigningPublicKey."));
+        }
+
         var registration = new RelayRegistration(
             relayIdentityId,
             endpoint,
             pinnedCertificate,
+            relaySigningPublicKey,
             timeProvider.UtcNow);
 
         return DomainResult<RelayRegistration>.Success(registration);
@@ -59,7 +90,8 @@ public sealed class RelayRegistration : AggregateRoot<PublicIdentityId>
         RelayEndpoint endpoint,
         CertificatePin? pinnedCertificate,
         DateTimeOffset createdAtUtc,
-        IEnumerable<RelayMailboxBinding> bindings)
+        IEnumerable<RelayMailboxBinding> bindings,
+        IdentityKey relaySigningPublicKey)
     {
         if (!relayIdentityId.IsValid)
         {
@@ -69,10 +101,18 @@ public sealed class RelayRegistration : AggregateRoot<PublicIdentityId>
         ArgumentNullException.ThrowIfNull(endpoint);
         ArgumentNullException.ThrowIfNull(bindings);
 
+        if (DeriveRelayIdentityId(relaySigningPublicKey) != relayIdentityId)
+        {
+            throw new ArgumentException(
+                "RelayIdentityId does not match SHA-256 derivation of RelaySigningPublicKey.",
+                nameof(relaySigningPublicKey));
+        }
+
         var registration = new RelayRegistration(
             relayIdentityId,
             endpoint,
             pinnedCertificate,
+            relaySigningPublicKey,
             createdAtUtc);
 
         registration._bindings.AddRange(bindings);

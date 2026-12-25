@@ -28,6 +28,12 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
     public RelayEndpoint? RelayEndpoint { get; private set; }
 
     /// <summary>
+    /// Canonical relay identity (derived from the relay's pinned signing key) hosting this group.
+    /// <see cref="RelayEndpoint"/> remains a network dial hint only.
+    /// </summary>
+    public PublicIdentityId? RelayIdentityId { get; private set; }
+
+    /// <summary>
     /// Channel-level disappearing message timer in seconds; <c>null</c> means disabled.
     /// Countdown starts at message receipt and is never retroactively applied to older messages.
     /// </summary>
@@ -49,7 +55,8 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         string name,
         EpochNumber initialEpoch,
         DateTimeOffset createdAtUtc,
-        RelayEndpoint? relayEndpoint = null)
+        RelayEndpoint? relayEndpoint = null,
+        PublicIdentityId? relayIdentityId = null)
     {
         Id = id;
         Name = name;
@@ -57,6 +64,7 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         CreatedAtUtc = createdAtUtc;
         LastActivityUtc = createdAtUtc;
         RelayEndpoint = relayEndpoint;
+        RelayIdentityId = relayIdentityId;
     }
 
     /// <summary>
@@ -71,8 +79,9 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         string name,
         IDateTimeProvider timeProvider,
         RelayEndpoint? relayEndpoint = null,
-        IEnumerable<PublicIdentityId>? initialInvitees = null)
-        => CreateGenesisInternal(id, creatorId, name, timeProvider, relayEndpoint, initialInvitees, creatorProfileCredential: null);
+        IEnumerable<PublicIdentityId>? initialInvitees = null,
+        PublicIdentityId? relayIdentityId = null)
+        => CreateGenesisInternal(id, creatorId, name, timeProvider, relayEndpoint, initialInvitees, creatorProfileCredential: null, relayIdentityId);
 
     public static DomainResult<GroupChannel> CreateGenesis(
         ChannelId id,
@@ -82,7 +91,8 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         ICryptoEngine cryptoEngine,
         IDateTimeProvider timeProvider,
         RelayEndpoint? relayEndpoint = null,
-        IEnumerable<PublicIdentityId>? initialInvitees = null)
+        IEnumerable<PublicIdentityId>? initialInvitees = null,
+        PublicIdentityId? relayIdentityId = null)
     {
         ArgumentNullException.ThrowIfNull(creatorProfileCredential);
         ArgumentNullException.ThrowIfNull(cryptoEngine);
@@ -93,7 +103,7 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
                 new DomainError("INVALID_CREDENTIAL_SIGNATURE", "Member profile credential signature verification failed."));
         }
 
-        return CreateGenesisInternal(id, creatorId, name, timeProvider, relayEndpoint, initialInvitees, creatorProfileCredential);
+        return CreateGenesisInternal(id, creatorId, name, timeProvider, relayEndpoint, initialInvitees, creatorProfileCredential, relayIdentityId);
     }
 
     private static DomainResult<GroupChannel> CreateGenesisInternal(
@@ -103,14 +113,15 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         IDateTimeProvider timeProvider,
         RelayEndpoint? relayEndpoint,
         IEnumerable<PublicIdentityId>? initialInvitees,
-        GroupMemberProfileCredential? creatorProfileCredential)
+        GroupMemberProfileCredential? creatorProfileCredential,
+        PublicIdentityId? relayIdentityId = null)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
             return DomainResult<GroupChannel>.Failure(new DomainError("INVALID_NAME", "Channel name cannot be empty."));
         }
 
-        var group = new GroupChannel(id, name, EpochNumber.Genesis, timeProvider.UtcNow, relayEndpoint);
+        var group = new GroupChannel(id, name, EpochNumber.Genesis, timeProvider.UtcNow, relayEndpoint, relayIdentityId);
         var creatorMember = new ChannelMember(
             creatorId,
             ChannelRole.Admin,
@@ -150,7 +161,8 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         IEnumerable<ChannelMember> members,
         IEnumerable<ChannelPayload>? payloads = null,
         RelayEndpoint? relayEndpoint = null,
-        uint? disappearingMessageTimerSeconds = null)
+        uint? disappearingMessageTimerSeconds = null,
+        PublicIdentityId? relayIdentityId = null)
     {
         if (!id.IsValid) throw new ArgumentException("ChannelId cannot be empty.", nameof(id));
         if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Group name cannot be null or whitespace.", nameof(name));
@@ -158,7 +170,7 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
 
         if (!DisappearingMessageTimerRules.TryNormalize(disappearingMessageTimerSeconds, out var normalizedTimer)) throw new ArgumentOutOfRangeException(nameof(disappearingMessageTimerSeconds), disappearingMessageTimerSeconds, "Invalid disappearing message timer.");
 
-        var channel = new GroupChannel(id, name, epoch, createdAtUtc, relayEndpoint)
+        var channel = new GroupChannel(id, name, epoch, createdAtUtc, relayEndpoint, relayIdentityId)
         {
             LastActivityUtc = lastActivityUtc,
             DisappearingMessageTimerSeconds = normalizedTimer

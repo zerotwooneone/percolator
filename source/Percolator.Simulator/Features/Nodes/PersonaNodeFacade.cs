@@ -27,6 +27,7 @@ using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
@@ -202,14 +203,23 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     public async Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, IdentityKey? relaySigningPublicKey, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
-        if (relaySigningPublicKey != null)
-        {
-            _personaHost.PinRelaySigningKey(endpoint, relaySigningPublicKey);
-        }
         using var scope = _personaHost.Services.CreateScope();
         var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
-        var relayIdentityId = new PublicIdentityId(Guid.NewGuid());
-        var regResult = await relayDirectory.RegisterRemoteRelayAsync(relayIdentityId, endpoint, ct: ct).ConfigureAwait(false);
+        if (relaySigningPublicKey is null)
+        {
+            // Resolve the pinned key from an existing registration; a never-registered
+            // relay must supply its signing key out-of-band (fail-closed).
+            var entries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
+            relaySigningPublicKey = entries.FirstOrDefault(e => e.Endpoint == endpoint)?.RelaySigningPublicKey;
+            if (relaySigningPublicKey is null)
+            {
+                return DomainResult.Failure(new DomainError(
+                    "RELAY_SIGNING_KEY_MISSING", "Relay has no pinned signing key to derive its canonical identity."));
+            }
+        }
+
+        var relayIdentityId = RelayRegistration.DeriveRelayIdentityId(relaySigningPublicKey);
+        var regResult = await relayDirectory.RegisterRemoteRelayAsync(endpoint, relaySigningPublicKey, ct: ct).ConfigureAwait(false);
         if (regResult.IsFailure && regResult.Error.Code != "RELAY_ALREADY_REGISTERED")
         {
             return DomainResult.Failure(regResult.Error);
@@ -264,11 +274,20 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         using var scope = _personaHost.Services.CreateScope();
         var codec = scope.ServiceProvider.GetRequiredService<IPeerInvitationCodec>();
+        var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
+        var entries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
+        var relaySigningKey = entries.FirstOrDefault(e => e.Endpoint == endpoint)?.RelaySigningPublicKey;
+        if (relaySigningKey is null)
+        {
+            return DomainResult<string>.Failure(new DomainError(
+                "RELAY_SIGNING_KEY_MISSING", "Relay has no pinned signing key."));
+        }
 
         var payload = new PeerInvitationPayload(
             PublicIdentityId,
             _personaHost.IdentityPublicKey,
-            endpoint);
+            endpoint,
+            relaySigningKey);
 
         var uriResult = codec.Encode(payload);
         return await Task.FromResult(DomainResult<string>.Success(uriResult));

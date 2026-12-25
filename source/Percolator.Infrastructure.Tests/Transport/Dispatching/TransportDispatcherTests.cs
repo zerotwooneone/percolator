@@ -80,8 +80,8 @@ public sealed class TransportDispatcherTests
     private sealed class StubRelayDirectory : IRelayDirectory
     {
         public Task<IReadOnlyList<RelayDirectoryEntry>> ListAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<RelayDirectoryEntry>>(Array.Empty<RelayDirectoryEntry>());
-        public Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(PublicIdentityId relayIdentityId, string displayName, RelayEndpoint endpoint, IEnumerable<PublicIdentityId> initialLinkedOwnerIds, CancellationToken ct = default) => throw new NotImplementedException();
-        public Task<DomainResult<RelayDirectoryEntry>> RegisterRemoteRelayAsync(PublicIdentityId relayIdentityId, RelayEndpoint endpoint, CertificatePin? pinnedCertificate = null, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<DomainResult<RelayDirectoryEntry>> CreateLocalRelayHostAsync(string displayName, RelayEndpoint endpoint, IEnumerable<PublicIdentityId> initialLinkedOwnerIds, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<DomainResult<RelayDirectoryEntry>> RegisterRemoteRelayAsync(RelayEndpoint endpoint, IdentityKey relaySigningPublicKey, CertificatePin? pinnedCertificate = null, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, DrainToken? drainToken = null, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<DomainResult> UnlinkIdentityAsync(PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<DomainResult> SetMailboxBindingStatusAsync(PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, RelayBindingStatus status, CancellationToken ct = default) => throw new NotImplementedException();
@@ -180,7 +180,7 @@ public sealed class TransportDispatcherTests
             DeviceId.Primary,
             peer,
             DeviceId.Primary,
-            DeliveryRoute.RelayedOneToOne(peer, endpoint, DeliveryToken.FromSpan(new byte[16])),
+            DeliveryRoute.RelayedOneToOne(peer, endpoint, PublicIdentityId.New(), DeliveryToken.FromSpan(new byte[16])),
             new byte[] { 1, 2, 3 },
             new FixedTime()).Value!;
 

@@ -152,6 +152,7 @@ public sealed class MailboxDrainService
         var inbound = unwrap.Value with
         {
             RelayEndpoint = target.Endpoint,
+            RelayIdentityId = target.RelayIdentityId,
             RecipientDeviceId = unwrap.Value.RecipientDeviceId ?? recipientDeviceId
         };
 

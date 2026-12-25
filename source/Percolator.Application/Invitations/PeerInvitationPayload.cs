@@ -9,11 +9,14 @@ using Percolator.Domain.Identities.ValueObjects;
 public sealed record PeerInvitationPayload(
     PublicIdentityId IdentityId,
     IdentityKey IdentityKey,
-    RelayEndpoint RelayEndpoint)
+    RelayEndpoint RelayEndpoint,
+    IdentityKey RelaySigningPublicKey)
 {
+    public PublicIdentityId RelayIdentityId => Percolator.Domain.Delivery.Model.RelayRegistration.DeriveRelayIdentityId(RelaySigningPublicKey);
+
     public DomainResult<PeerInvitation> ToDomain()
     {
-        return PeerInvitation.Create(IdentityId, IdentityKey, RelayEndpoint);
+        return PeerInvitation.Create(IdentityId, IdentityKey, RelayEndpoint, RelaySigningPublicKey);
     }
 
     public static PeerInvitationPayload FromDomain(PeerInvitation invitation)
@@ -22,6 +25,7 @@ public sealed record PeerInvitationPayload(
         return new PeerInvitationPayload(
             invitation.InviterIdentityId,
             invitation.InviterIdentityKey,
-            invitation.RelayEndpoint);
+            invitation.RelayEndpoint,
+            invitation.RelaySigningPublicKey);
     }
 }

@@ -3,6 +3,7 @@ namespace Percolator.Domain.Identities.ValueObjects;
 using System;
 using System.Security.Cryptography;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Security.Ports;
 
@@ -11,21 +12,31 @@ public sealed record PeerInvitation
     public PublicIdentityId InviterIdentityId { get; }
     public IdentityKey InviterIdentityKey { get; }
     public RelayEndpoint RelayEndpoint { get; }
+    public IdentityKey RelaySigningPublicKey { get; }
+
+    /// <summary>
+    /// Canonical relay identity derived from the pinned signing key — two peers reaching
+    /// the same relay through different endpoints (LAN vs WAN) agree on this id.
+    /// </summary>
+    public PublicIdentityId RelayIdentityId => RelayRegistration.DeriveRelayIdentityId(RelaySigningPublicKey);
 
     private PeerInvitation(
         PublicIdentityId inviterIdentityId,
         IdentityKey inviterIdentityKey,
-        RelayEndpoint relayEndpoint)
+        RelayEndpoint relayEndpoint,
+        IdentityKey relaySigningPublicKey)
     {
         InviterIdentityId = inviterIdentityId;
         InviterIdentityKey = inviterIdentityKey;
         RelayEndpoint = relayEndpoint;
+        RelaySigningPublicKey = relaySigningPublicKey;
     }
 
     public static DomainResult<PeerInvitation> Create(
         PublicIdentityId inviterIdentityId,
         IdentityKey inviterIdentityKey,
-        RelayEndpoint relayEndpoint)
+        RelayEndpoint relayEndpoint,
+        IdentityKey? relaySigningPublicKey)
     {
         if (!inviterIdentityId.IsValid)
             return DomainResult<PeerInvitation>.Failure(new DomainError("INVALID_IDENTITY_ID", "InviterIdentityId cannot be empty."));
@@ -33,9 +44,11 @@ public sealed record PeerInvitation
             return DomainResult<PeerInvitation>.Failure(new DomainError("MISSING_IDENTITY_KEY", "InviterIdentityKey is required to pin peer identity."));
         if (relayEndpoint is null)
             return DomainResult<PeerInvitation>.Failure(new DomainError("MISSING_RELAY_ENDPOINT", "RelayEndpoint is required."));
+        if (relaySigningPublicKey is null)
+            return DomainResult<PeerInvitation>.Failure(new DomainError("MISSING_RELAY_SIGNING_KEY", "RelaySigningPublicKey is required to pin the relay identity."));
 
         return DomainResult<PeerInvitation>.Success(
-            new PeerInvitation(inviterIdentityId, inviterIdentityKey, relayEndpoint));
+            new PeerInvitation(inviterIdentityId, inviterIdentityKey, relayEndpoint, relaySigningPublicKey));
     }
 
     public DomainResult VerifyFetchedBundle(PreKeyBundle fetchedBundle, ICryptoEngine cryptoEngine)

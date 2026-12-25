@@ -20,6 +20,7 @@ public sealed class FakeHandshakeService : IHandshakeInitiator, IHandshakeRespon
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         PreKeyBundle remoteBundle,
         AppId? initialAppId = null,
         ReadOnlyMemory<byte>? initialPayload = null,

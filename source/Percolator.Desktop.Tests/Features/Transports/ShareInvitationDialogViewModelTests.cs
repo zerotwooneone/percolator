@@ -46,7 +46,12 @@ public sealed class ShareInvitationDialogViewModelTests
         _testHosts,
         TestBoundPort,
         IdentityKey: Percolator.Domain.Identities.ValueObjects.IdentityKey.FromBytes(Enumerable.Repeat((byte)0x42, 32).ToArray()),
-        RelayEndpoint: Percolator.Domain.Delivery.ValueObjects.RelayEndpoint.Parse("127.0.0.1:5100"));
+        RelayEndpoint: Percolator.Domain.Delivery.ValueObjects.RelayEndpoint.Parse("127.0.0.1:5100"),
+        RelaySigningKeys: new Dictionary<Percolator.Domain.Delivery.ValueObjects.RelayEndpoint, Percolator.Domain.Identities.ValueObjects.IdentityKey>
+        {
+            [Percolator.Domain.Delivery.ValueObjects.RelayEndpoint.Parse("127.0.0.1:5100")] =
+                Percolator.Domain.Identities.ValueObjects.IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray())
+        });
 
     private (ShareInvitationDialogViewModel Vm, Mock<IDialogContext<ShareInvitationDialogParams>> ContextMock) CreateViewModel(ShareInvitationDialogParams? p = null)
     {

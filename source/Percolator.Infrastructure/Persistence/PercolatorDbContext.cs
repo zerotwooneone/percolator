@@ -546,6 +546,7 @@ public class PercolatorDbContext : DbContext
             entity.Property(e => e.RespondedAtUnixMs).HasConversion<long?>();
             entity.Property(e => e.GroupMasterKey).HasColumnType("BLOB");
             entity.Property(e => e.GroupPublicParams).HasColumnType("BLOB");
+            entity.Property(e => e.RelaySigningPublicKey).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
         });
         modelBuilder.Entity<ChatGroupInvitationMemberEntity>(entity =>
         {
@@ -707,6 +708,7 @@ public class PercolatorDbContext : DbContext
             entity.HasKey(e => e.RelayIdentityId);
             entity.Property(e => e.Endpoint).HasMaxLength(256).IsRequired();
             entity.Property(e => e.PinnedCertificateSha256).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
+            entity.Property(e => e.RelaySigningPublicKey).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
         });
         modelBuilder.Entity<RelayMailboxBindingEntity>(entity =>
         {

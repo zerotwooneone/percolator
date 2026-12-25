@@ -71,6 +71,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         PreKeyBundle remoteBundle,
         AppId? initialAppId = null,
         ReadOnlyMemory<byte>? initialPayload = null,
@@ -86,6 +87,11 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         {
             return DomainResult<DirectRatchetSession>.Failure(
                 new DomainError("MISSING_RELAY_ENDPOINT", "RelayEndpoint cannot be null."));
+        }
+        if (!relayIdentityId.IsValid)
+        {
+            return DomainResult<DirectRatchetSession>.Failure(
+                new DomainError("MISSING_RELAY_IDENTITY", "RelayIdentityId must be valid."));
         }
         if (!remoteBundle.DeviceId.IsValid)
         {
@@ -172,7 +178,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             }
         }
 
-        var pairwiseLockId = ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayEndpoint);
+        var pairwiseLockId = ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayIdentityId);
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
             await _sessionRepo.SaveSessionAsync(session, relayEndpoint, ct);
@@ -195,7 +201,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
 
         var channelId = groupChannelId.HasValue && groupChannelId.Value.IsValid
             ? groupChannelId.Value
-            : ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayEndpoint);
+            : ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayIdentityId);
         var routeResult = await _routingCoordinator.ResolveRouteAsync(remotePeerId, relayEndpoint, ct).ConfigureAwait(false);
         var deliveryToken = routeResult.IsSuccess
             ? routeResult.Value.TargetDeliveryToken
@@ -205,6 +211,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             DeliveryRouteType.RelayedOneToOne,
             remotePeerId,
             relayEndpoint,
+            relayIdentityId,
             deliveryToken);
 
         var jobResult = OutboxJob.Create(
