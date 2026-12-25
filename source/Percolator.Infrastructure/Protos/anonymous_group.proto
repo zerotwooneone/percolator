@@ -21,72 +21,72 @@ enum GroupMutationAction {
 }
 
 message GenesisPendingMemberProto {
-  bytes uuid_ciphertext = 1; // 65 bytes
-  int32 role = 2;            // server stamps AddedBy = verified creator ciphertext & InvitedAtUtc = server clock
+  bytes uuid_ciphertext = 1; // required: 65 bytes
+  int32 role = 2;            // required: ChannelRole; server stamps AddedBy = verified creator ciphertext & InvitedAtUtc = server clock
 }
 
 message ActiveMemberProto {
-  bytes uuid_ciphertext = 1;
-  int32 role = 2;
-  uint32 joined_at_epoch = 3;
-  int64 joined_at_unix_ms = 4;
-  bytes encrypted_profile_credential = 5; // empty or 160 bytes
+  bytes uuid_ciphertext = 1;   // required: 65 bytes
+  int32 role = 2;              // required: ChannelRole
+  uint32 joined_at_epoch = 3;  // required
+  int64 joined_at_unix_ms = 4; // required
+  optional bytes encrypted_profile_credential = 5; // absent or 160 bytes
 }
 
 message PendingMemberProto {
-  bytes uuid_ciphertext = 1;
-  int32 role = 2;
-  bytes added_by_uuid_ciphertext = 3;
-  int64 invited_at_unix_ms = 4;
+  bytes uuid_ciphertext = 1;             // required: 65 bytes
+  int32 role = 2;                        // required: ChannelRole
+  bytes added_by_uuid_ciphertext = 3;    // required: 65 bytes
+  int64 invited_at_unix_ms = 4;          // required
 }
 
 message CommitRosterMutationRequest {
-  bytes conversation_id = 1;
-  uint32 base_epoch = 2;
-  bytes zk_presentation_proof = 3;
-  GroupMutationAction mutation_action = 4;
-  bytes target_uuid_ciphertext = 5; // 65 bytes for AddPending/DeletePending/DeleteMember/ModifyRole; empty otherwise
-  int32 role = 6;                   // ChannelRole for AddPending/ModifyRole
-  bytes encrypted_field = 7;        // Title/Timer/Profile ciphertext for ModifyTitle/ModifyTimer/PromotePending/ModifyMemberProfile
+  bytes conversation_id = 1;             // required: 16-byte ChannelId
+  uint32 base_epoch = 2;                 // required
+  bytes zk_presentation_proof = 3;       // required
+  GroupMutationAction mutation_action = 4; // required: never UNSPECIFIED
+  optional bytes target_uuid_ciphertext = 5; // required for AddPending/DeletePending/DeleteMember/ModifyRole (65 bytes); must be absent otherwise
+  optional int32 role = 6;               // required for AddPending/ModifyRole (ChannelRole); must be absent otherwise
+  optional bytes encrypted_field = 7;    // required for ModifyTitle/ModifyTimer/PromotePending/ModifyMemberProfile; must be absent otherwise
 }
 
 message CommitRosterMutationResponse {
   bool committed = 1;
   uint32 new_revision = 2;
-  bytes change_actions = 3;                  // server-constructed serialized GroupChangeActions
-  bytes server_signature = 4;                // 64-byte Ed25519 signature over (channelId16 || u32_le new_revision || change_actions)
-  bytes group_send_endorsements_response = 5;
+  optional bytes change_actions = 3;                 // present only when committed: serialized GroupChangeActions
+  optional bytes server_signature = 4;               // present only when committed: 64-byte Ed25519 signature over (channelId16 || u32_le new_revision || change_actions)
+  optional bytes group_send_endorsements_response = 5; // present only when endorsements were issued
 }
 
 message FetchGroupStateRequest {
-  bytes conversation_id = 1;
-  bytes zk_presentation_proof = 2;
+  bytes conversation_id = 1;             // required: 16-byte ChannelId
+  bytes zk_presentation_proof = 2;       // required
 }
 
 message FetchGroupStateResponse {
   uint32 current_epoch = 1;
-  bytes zk_public_params = 2;
-  bytes encrypted_title = 3;
-  bytes encrypted_disappearing_timer = 4;
+  bytes zk_public_params = 2;            // required
+  bytes encrypted_title = 3;             // required
+  bytes encrypted_disappearing_timer = 4; // required
   repeated ActiveMemberProto active_members = 5;
   repeated PendingMemberProto pending_members = 6;
-  bytes group_send_endorsements_response = 7;
+  optional bytes group_send_endorsements_response = 7; // present only when endorsements were issued
 }
 
 message CreateGroupRequest {
-  bytes conversation_id = 1;
-  bytes zk_public_params = 2;
-  bytes zk_presentation_proof = 3;
-  bytes encrypted_title = 4;
-  bytes encrypted_disappearing_timer = 5;
-  bytes creator_encrypted_profile = 6;
+  bytes conversation_id = 1;             // required: 16-byte ChannelId
+  bytes zk_public_params = 2;            // required
+  bytes zk_presentation_proof = 3;       // required
+  bytes encrypted_title = 4;             // required
+  bytes encrypted_disappearing_timer = 5; // required
+  optional bytes creator_encrypted_profile = 6; // absent when the creator publishes no profile credential
   repeated GenesisPendingMemberProto initial_pending_members = 7;
 }
 
 message CreateGroupResponse {
   bool created = 1;
   uint32 current_epoch = 2;
-  bytes group_send_endorsements_response = 3;
+  optional bytes group_send_endorsements_response = 3; // present only when endorsements were issued
 }
 
 service AnonymousGroupRelayService {

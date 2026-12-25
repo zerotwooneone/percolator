@@ -20,7 +20,7 @@ public sealed class ProtobufSessionWirePackerTests
     {
         var dhKey = DhPublicKey.FromSpan(new byte[32]);
         var header = new RatchetHeader(dhKey, 5, 2);
-        byte[] ciphertext = [1, 2, 3, 4, 5, 6, 7, 8];
+        byte[] ciphertext = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 
         var packed = _packer.PackDirectRatchetMessage(header, ciphertext);
         packed.Length.Should().BeGreaterThan(0);

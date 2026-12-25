@@ -292,13 +292,16 @@ public sealed class ProtobufGroupWireCodec : IGroupWireCodec
             MutationKind = (int)applied.Kind,
             BaseRevision = applied.BaseEpoch.Value,
             NewRevision = applied.NewEpoch.Value,
-            ActorUuidCiphertext = ByteString.CopyFrom(applied.ActorCiphertext.Span),
-            TargetUuidCiphertext = applied.TargetCiphertext is not null
-                ? ByteString.CopyFrom(applied.TargetCiphertext.Span)
-                : ByteString.Empty,
-            NewRole = applied.NewRole.HasValue ? (int)applied.NewRole.Value : 0,
-            HasNewRole = applied.NewRole.HasValue
+            ActorUuidCiphertext = ByteString.CopyFrom(applied.ActorCiphertext.Span)
         };
+        if (applied.TargetCiphertext is not null)
+        {
+            actions.TargetUuidCiphertext = ByteString.CopyFrom(applied.TargetCiphertext.Span);
+        }
+        if (applied.NewRole.HasValue)
+        {
+            actions.NewRole = (int)applied.NewRole.Value;
+        }
 
         return GroupChangeActionsBytes.FromSpan(actions.ToByteArray());
     }
@@ -310,12 +313,18 @@ public sealed class ProtobufGroupWireCodec : IGroupWireCodec
         try
         {
             var wire = GroupChangeActions.Parser.ParseFrom(actions.Span);
+            if (wire.MutationKind == 0)
+            {
+                return DomainResult<GroupChangeActionsDocument>.Failure(
+                    new DomainError("ACTIONS_DECODE_FAILED", "Group change actions are missing the required mutation_kind."));
+            }
+
             return DomainResult<GroupChangeActionsDocument>.Success(new GroupChangeActionsDocument(
                 (GroupLedgerMutationKind)wire.MutationKind,
                 new EpochNumber(wire.BaseRevision),
                 new EpochNumber(wire.NewRevision),
                 UuidCiphertextBytes.FromSpan(wire.ActorUuidCiphertext.Span),
-                wire.TargetUuidCiphertext.IsEmpty ? null : UuidCiphertextBytes.FromSpan(wire.TargetUuidCiphertext.Span),
+                wire.HasTargetUuidCiphertext ? UuidCiphertextBytes.FromSpan(wire.TargetUuidCiphertext.Span) : null,
                 wire.HasNewRole ? (ChannelRole)wire.NewRole : null));
         }
         catch (Exception ex)

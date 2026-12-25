@@ -5,43 +5,43 @@ package percolator.infrastructure2.protos;
 option csharp_namespace = "Percolator.Infrastructure2.Protos";
 
 message FileEntryProto {
-  int32 index = 1;
-  string relative_path = 2;
-  int64 file_size_bytes = 3;
-  int64 start_offset = 4;
-  int64 last_modified_unix_seconds = 5;
+  int32 index = 1;                        // required
+  string relative_path = 2;               // required
+  int64 file_size_bytes = 3;              // required
+  int64 start_offset = 4;                 // required
+  int64 last_modified_unix_seconds = 5;   // required
 }
 
 message TransferManifestProto {
-  bytes manifest_id = 1;           // 16-byte UUID (RFC 4122 big-endian)
-  string root_name = 2;
-  int64 total_size_bytes = 3;
-  int32 chunk_size_bytes = 4;
-  bytes merkle_root = 5;           // 32-byte SHA-256 root
-  bytes concatenated_leaves = 6;   // Contiguous N * 32-byte SHA-256 leaf hashes (zero per-leaf tag overhead)
+  bytes manifest_id = 1;           // required: 16-byte UUID (RFC 4122 big-endian)
+  string root_name = 2;            // required
+  int64 total_size_bytes = 3;      // required
+  int32 chunk_size_bytes = 4;      // required
+  bytes merkle_root = 5;           // required: 32-byte SHA-256 root
+  bytes concatenated_leaves = 6;   // required: contiguous N * 32-byte SHA-256 leaf hashes (zero per-leaf tag overhead)
   repeated FileEntryProto files = 7;
 }
 
 message TransferBundleSummaryProto {
-  string root_name = 1;
-  int64 total_size_bytes = 2;
-  int32 total_files = 3;
-  int32 chunk_size_bytes = 4;
-  int32 total_chunks = 5;
-  bytes merkle_root = 6;           // 32-byte SHA-256 root
+  string root_name = 1;            // required
+  int64 total_size_bytes = 2;      // required
+  int32 total_files = 3;           // required
+  int32 chunk_size_bytes = 4;      // required
+  int32 total_chunks = 5;          // required
+  bytes merkle_root = 6;           // required: 32-byte SHA-256 root
 }
 
 message ManifestBlobDescriptorProto {
-  string blob_id = 1;
-  bytes ciphertext_sha256 = 2;     // 32-byte SHA-256
-  int64 plaintext_size_bytes = 3;
-  string relay_endpoint_uri = 4;
-  bytes blob_encryption_key = 5;   // 32-byte AEAD key for remote manifest blob
-  bytes blob_base_nonce = 6;       // 12-byte AEAD base nonce for remote manifest blob
+  string blob_id = 1;                         // required: BlobId hex digest
+  bytes ciphertext_sha256 = 2;                // required: 32-byte SHA-256
+  int64 plaintext_size_bytes = 3;             // required
+  string relay_endpoint_uri = 4;              // required: hosting Exchange endpoint
+  optional bytes blob_encryption_key = 5;     // 32-byte AEAD key for remote manifest blob; absent = relay-encrypted only
+  optional bytes blob_base_nonce = 6;         // 12-byte AEAD base nonce for remote manifest blob; paired with blob_encryption_key
 }
 
 message ManifestDistributionProto {
-  uint32 kind = 1;                 // 1 = Inline, 2 = RemoteBlob
+  uint32 kind = 1;                 // required: 1 = Inline, 2 = RemoteBlob
   oneof distribution {
     bytes inline_manifest_data = 2;
     ManifestBlobDescriptorProto remote_blob = 3;
@@ -49,55 +49,55 @@ message ManifestDistributionProto {
 }
 
 message RelayRendezvousDescriptorProto {
-  string endpoint_uri = 1;
-  bytes token = 2;                 // 32-byte RelayPipeToken
+  string endpoint_uri = 1;   // required
+  bytes token = 2;           // required: 32-byte RelayPipeToken
 }
 
 message DirectEndpointCandidateProto {
-  string host = 1;
-  int32 port = 2;
-  uint32 kind = 3;                 // 1 = DirectLan, 2 = DirectWanUpnp, 3 = DirectWanStun
+  string host = 1;           // required
+  int32 port = 2;            // required
+  uint32 kind = 3;           // required: 1 = DirectLan, 2 = DirectWanUpnp, 3 = DirectWanStun
 }
 
 message FileTransferOfferProto {
-  bytes transfer_session_id = 1;   // 16-byte UUID
-  TransferBundleSummaryProto summary = 2;
-  ManifestDistributionProto manifest = 3;
-  bytes swarm_rendezvous_id = 4;   // 32-byte random SwarmRendezvousId
-  bytes stream_auth_token = 6;     // 32-byte StreamAuthToken
+  bytes transfer_session_id = 1;   // required: 16-byte UUID
+  TransferBundleSummaryProto summary = 2; // required
+  ManifestDistributionProto manifest = 3; // required
+  bytes swarm_rendezvous_id = 4;   // required: 32-byte random SwarmRendezvousId
+  bytes stream_auth_token = 6;     // required: 32-byte StreamAuthToken
   RelayRendezvousDescriptorProto relay_rendezvous = 7;
   repeated DirectEndpointCandidateProto direct_candidates = 8;
-  bytes sender_cert_sha256 = 9;    // 32-byte E2E-pinned ephemeral ECDSA P-256 cert SHA-256
-  bool is_group_transfer = 10;
+  optional bytes sender_cert_sha256 = 9;  // 32-byte E2E-pinned ephemeral ECDSA P-256 cert SHA-256; absent when direct WebRTC is not offered
+  bool is_group_transfer = 10;     // required
 }
 
 message FileTransferAcceptProto {
-  bytes transfer_session_id = 1;   // 16-byte UUID
+  bytes transfer_session_id = 1;   // required: 16-byte UUID
   repeated DirectEndpointCandidateProto receiver_candidates = 2;
-  uint32 routing_preference = 3;   // 1 = DirectPreferred, 2 = RelayOnly
-  int32 total_chunks = 4;
-  bytes resumption_bitfield = 5;
-  bytes receiver_cert_sha256 = 6;  // 32-byte E2E-pinned ephemeral ECDSA P-256 cert SHA-256
+  uint32 routing_preference = 3;   // required: 1 = DirectPreferred, 2 = RelayOnly
+  int32 total_chunks = 4;          // required
+  optional bytes resumption_bitfield = 5;  // absent = no chunks yet received (fresh transfer)
+  optional bytes receiver_cert_sha256 = 6; // 32-byte E2E-pinned ephemeral ECDSA P-256 cert SHA-256; absent when direct WebRTC is not offered
 }
 
 message FileTransferCancelProto {
-  bytes transfer_session_id = 1;   // 16-byte UUID
-  string reason = 2;
+  bytes transfer_session_id = 1;   // required: 16-byte UUID
+  optional string reason = 2;      // absent = generic cancellation
 }
 
 message FileTransferPeerJoinProto {
-  bytes transfer_session_id = 1;   // 16-byte UUID
-  bytes ephemeral_peer_id = 2;     // 32-byte EphemeralSwarmPeerId
-  bytes cert_sha256 = 3;           // 32-byte E2E-pinned ephemeral ECDSA P-256 cert SHA-256
+  bytes transfer_session_id = 1;   // required: 16-byte UUID
+  bytes ephemeral_peer_id = 2;     // required: 32-byte EphemeralSwarmPeerId
+  bytes cert_sha256 = 3;           // required: 32-byte E2E-pinned ephemeral ECDSA P-256 cert SHA-256
 }
 
 message FileTransferIceSignalProto {
-  bytes transfer_session_id = 1;   // 16-byte UUID
-  uint32 kind = 2;                 // 1 = SdpOffer, 2 = SdpAnswer, 3 = IceCandidate, 4 = PipeRendezvous
-  string sdp_or_candidate = 3;
-  string candidate_mid = 4;
-  bytes dtls_fingerprint_sha256 = 5; // 32-byte DTLS cert SHA-256 fingerprint
-  bytes pipe_token = 6;            // 32-byte random one-time PipeRendezvousToken
-  string pipe_endpoint_uri = 7;
-  bytes target_peer_id = 8;        // Optional 16-byte PublicIdentityId when routed over Group V2 SenderKey
+  bytes transfer_session_id = 1;            // required: 16-byte UUID
+  uint32 kind = 2;                          // required: 1 = SdpOffer, 2 = SdpAnswer, 3 = IceCandidate, 4 = PipeRendezvous
+  optional string sdp_or_candidate = 3;     // present for SdpOffer/SdpAnswer/IceCandidate
+  optional string candidate_mid = 4;        // present for IceCandidate
+  optional bytes dtls_fingerprint_sha256 = 5; // 32-byte DTLS cert SHA-256 fingerprint
+  optional bytes pipe_token = 6;            // present for PipeRendezvous: 32-byte random one-time PipeRendezvousToken
+  optional string pipe_endpoint_uri = 7;    // present for PipeRendezvous
+  optional bytes target_peer_id = 8;        // Optional 16-byte PublicIdentityId when routed over Group V2 SenderKey
 }

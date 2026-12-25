@@ -12,7 +12,7 @@ message CachedDevicePayloadsProto {
 }
 
 message CachedDevicePayload {
-  uint32 device_id = 1;
-  uint32 registration_id = 2;           // Signal RegistrationId (valid range 1..16383)
-  bytes wire_bytes = 3;                 // sealed-sender wire ciphertext for that device
+  uint32 device_id = 1;                    // required: never 0
+  uint32 registration_id = 2;              // required: Signal RegistrationId (valid range 1..16383)
+  bytes wire_bytes = 3;                    // required: sealed-sender wire ciphertext for that device
 }

@@ -61,15 +61,16 @@ internal sealed class GrpcBidirectionalPipeStream : Stream
 
             // Immediately transmit the 32-byte rendezvous token and relay transfer credential
             // so the Exchange authenticates and pairs both peers before TLS 1.3 handshake records.
-            await call.RequestStream.WriteAsync(
-                new PipeChunkProto
-                {
-                    RendezvousToken = ByteString.CopyFrom(rendezvousToken.Span),
-                    RelayTransferCredential = credential != null
-                        ? ByteString.CopyFrom(Convert.FromBase64String(credential.Token))
-                        : ByteString.Empty
-                },
-                ct).ConfigureAwait(false);
+            var pairingFrame = new PipeChunkProto
+            {
+                RendezvousToken = ByteString.CopyFrom(rendezvousToken.Span)
+            };
+            if (credential != null)
+            {
+                pairingFrame.RelayTransferCredential = ByteString.CopyFrom(Convert.FromBase64String(credential.Token));
+            }
+
+            await call.RequestStream.WriteAsync(pairingFrame, ct).ConfigureAwait(false);
 
             return new GrpcBidirectionalPipeStream(call, callCts);
         }

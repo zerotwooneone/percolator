@@ -131,14 +131,14 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
                     {
                         var receiptProto = DecryptionErrorReceiptProto.Parser.ParseFrom(decrypted.InnerCiphertext);
                         var originalSenderId = PublicIdentityId.FromBytes(receiptProto.OriginalSenderId.Span);
-                        var receiptChannelId = receiptProto.ChannelId.Length == 16
+                        var receiptChannelId = receiptProto.HasChannelId && receiptProto.ChannelId.Length == 16
                             ? ChannelId.FromBytes(receiptProto.ChannelId.Span)
                             : channelId;
                         var receipt = new DecryptionErrorReceipt(
                             originalSenderId,
                             new DeviceId(receiptProto.OriginalSenderDeviceId),
                             receiptProto.OriginalTimestampUnixMs,
-                            (byte)receiptProto.ContentHint);
+                            receiptProto.HasContentHint ? (byte)receiptProto.ContentHint : (byte)0);
 
                         return DomainResult<InboundEnvelope>.Success(new InboundDecryptionErrorReceiptEnvelope(
                             receiptChannelId,

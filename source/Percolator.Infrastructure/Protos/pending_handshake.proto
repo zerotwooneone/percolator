@@ -8,22 +8,22 @@ option csharp_namespace = "Percolator.Infrastructure.Protos";
 // Recipient/sender identity ids are entity key columns on VaultPendingHandshakeEntity
 // and are therefore deliberately absent from this blob.
 message PendingHandshakeEnvelopeProto {
-  uint32 sender_device_id = 1;
-  bytes sender_identity_key = 2;                 // 32-byte Ed25519 identity key
-  bytes sender_ephemeral_key = 3;                // 32-byte X25519 ephemeral public key
-  uint32 signed_pre_key_id = 4;
+  uint32 sender_device_id = 1;                     // required: never 0
+  bytes sender_identity_key = 2;                   // required: 32-byte Ed25519 identity key
+  bytes sender_ephemeral_key = 3;                  // required: 32-byte X25519 ephemeral public key
+  uint32 signed_pre_key_id = 4;                    // required: never 0
   optional uint32 one_time_pre_key_id = 5;
-  uint32 pq_pre_key_id = 6;
-  bytes pq_kem_ciphertext = 7;                   // 1569-byte ML-KEM-1024 ciphertext
-  bytes encrypted_payload = 8;
-  int64 received_at_unix_ms = 9;
+  uint32 pq_pre_key_id = 6;                        // required: never 0
+  bytes pq_kem_ciphertext = 7;                     // required: 1569-byte ML-KEM-1024 ciphertext
+  bytes encrypted_payload = 8;                     // required: encrypted greeting payload (may be an empty-plaintext AEAD block)
+  int64 received_at_unix_ms = 9;                   // required
   // --- provenance + sealed-sender fields the legacy BinaryWriter blob dropped ---
   optional string relay_endpoint = 10;           // P2P provenance: trusted drain-target endpoint
   optional bytes group_channel_id = 11;          // P2P artifact: 16-byte group channel UUID
   optional uint32 recipient_device_id = 12;      // P2P provenance: device-bound mailbox stream
   optional bytes sender_certificate_identity_key = 13; // Signal USMC: certificate identity key
-  uint32 content_hint = 14;                      // Signal USMC content hint (byte value)
-  uint32 message_type = 15;                      // Signal USMC ciphertext type (byte value)
+  uint32 content_hint = 14;                      // required: Signal USMC content hint (byte value; 0 = unknown is valid)
+  uint32 message_type = 15;                      // required: Signal USMC ciphertext type (byte value)
   // field 16 reserved for INT-REF-04D (sender_registration_id)
-  bytes relay_identity_id = 17;                  // P2P provenance: canonical relay identity (16-byte, required)
+  bytes relay_identity_id = 17;                  // required: P2P provenance: canonical relay identity (16-byte, required)
 }

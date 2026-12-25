@@ -59,12 +59,17 @@ public sealed class ExchangeTransferPipeEndpoint : TransferPipeService.TransferP
         }
 
         var firstFrame = requestStream.Current;
+        if (!firstFrame.HasRelayTransferCredential || firstFrame.RelayTransferCredential.IsEmpty)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "TRANSFER_CREDENTIAL_INVALID"));
+        }
+
         var credCheck = _ephemeralTokenStore.ValidateTransferCredential(firstFrame.RelayTransferCredential.Span);
         if (credCheck.IsFailure)
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, "TRANSFER_CREDENTIAL_INVALID"));
         }
-        if (firstFrame.RendezvousToken.Length != 32)
+        if (!firstFrame.HasRendezvousToken || firstFrame.RendezvousToken.Length != 32)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "PipeRendezvousToken must be exactly 32 bytes."));
         }

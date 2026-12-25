@@ -7,34 +7,34 @@ import "profile.proto";
 option csharp_namespace = "Percolator.Infrastructure2.Protos";
 
 message ChatPayloadEnvelopeProto {
-  int32 type = 1;
-  bytes data = 2;
-  bytes padding = 3;
+  int32 type = 1;              // required: ChatPayloadType value (never 0)
+  bytes data = 2;              // required: serialized inner payload
+  optional bytes padding = 3;  // random length-obfuscation padding; absent = unpadded
 }
 
 message ReplyContextProto {
-  bytes parent_payload_id = 1;
-  bytes parent_author_id = 2;
+  bytes parent_payload_id = 1; // required: 16-byte payload id
+  bytes parent_author_id = 2;  // required: 16-byte PublicIdentityId
 }
 
 message MentionProto {
-  bytes identity_id = 1;
-  int32 start_offset = 2;
-  int32 length = 3;
+  bytes identity_id = 1;  // required: 16-byte PublicIdentityId
+  int32 start_offset = 2; // required
+  int32 length = 3;       // required
 }
 
 message LinkPreviewProto {
-  string title = 1;
-  string description = 2;
-  string canonical_url = 3;
+  optional string title = 1;          // absent = untitled preview
+  optional string description = 2;    // absent = no description
+  optional string canonical_url = 3;  // absent = no canonical URL
   BlobReferenceProto thumbnail_blob = 4;
 }
 
 message MediaAttachmentProto {
-  string blob_id = 1;
+  string blob_id = 1;              // required: BlobId hex digest
   optional string file_name = 2;
-  string content_type = 3;
-  int64 byte_size = 4;
+  optional string content_type = 3;  // absent = MIME type unknown
+  int64 byte_size = 4;             // required
   optional int32 width = 5;
   optional int32 height = 6;
   optional bytes waveform = 7;
@@ -43,10 +43,10 @@ message MediaAttachmentProto {
 }
 
 message ChatMessageProto {
-  bytes id = 1;
-  bytes channel_id = 2;
-  uint64 timestamp_unix_ms = 4;
-  string content = 5;
+  bytes id = 1;                    // required: 16-byte payload id
+  bytes channel_id = 2;            // required: 16-byte ChannelId
+  uint64 timestamp_unix_ms = 4;    // required: never 0
+  string content = 5;              // required: may be empty for attachment-only messages
   ReplyContextProto reply_context = 6;
   repeated MentionProto mentions = 7;
   LinkPreviewProto link_preview = 8;
@@ -55,120 +55,120 @@ message ChatMessageProto {
 }
 
 message MessageEditProto {
-  bytes target_payload_id = 1;
-  bytes channel_id = 2;
-  string new_content = 4;
+  bytes target_payload_id = 1;     // required: 16-byte payload id
+  bytes channel_id = 2;            // required: 16-byte ChannelId
+  string new_content = 4;          // required
   repeated MentionProto new_mentions = 5;
-  uint64 edited_at_unix_ms = 6;
+  uint64 edited_at_unix_ms = 6;    // required: never 0
 }
 
 message MessageTombstoneProto {
-  bytes target_payload_id = 1;
-  bytes channel_id = 2;
-  uint64 deleted_at_unix_ms = 4;
+  bytes target_payload_id = 1;     // required: 16-byte payload id
+  bytes channel_id = 2;            // required: 16-byte ChannelId
+  uint64 deleted_at_unix_ms = 4;   // required: never 0
 }
 
 message ReactionUpdateProto {
-  bytes target_payload_id = 1;
-  bytes channel_id = 2;
-  string emoji = 4;
-  int32 action = 5;
-  uint64 timestamp_unix_ms = 6;
+  bytes target_payload_id = 1;     // required: 16-byte payload id
+  bytes channel_id = 2;            // required: 16-byte ChannelId
+  string emoji = 4;                // required: non-empty reaction emoji
+  int32 action = 5;                // required: ReactionAction value (never 0)
+  uint64 timestamp_unix_ms = 6;    // required: never 0
 }
 
 message ReadReceiptProto {
-  bytes channel_id = 1;
-  bytes up_to_payload_id = 3;
-  uint64 read_at_unix_ms = 4;
+  bytes channel_id = 1;            // required: 16-byte ChannelId
+  bytes up_to_payload_id = 3;      // required: 16-byte payload id
+  uint64 read_at_unix_ms = 4;      // required: never 0
 }
 
 message DeliveryReceiptProto {
-  bytes channel_id = 1;
-  bytes up_to_payload_id = 3;
-  uint64 delivered_at_unix_ms = 4;
+  bytes channel_id = 1;            // required: 16-byte ChannelId
+  bytes up_to_payload_id = 3;      // required: 16-byte payload id
+  uint64 delivered_at_unix_ms = 4; // required: never 0
 }
 
 message SystemNoticeProto {
-  bytes channel_id = 1;
-  int32 notice_type = 2;
-  bytes affected_identity = 3;
-  uint64 timestamp_unix_ms = 4;
+  bytes channel_id = 1;                   // required: 16-byte ChannelId
+  int32 notice_type = 2;                  // required: SystemNoticeType value (never 0)
+  optional bytes affected_identity = 3;   // 16-byte PublicIdentityId; absent for notices with no subject member
+  uint64 timestamp_unix_ms = 4;           // required: never 0
 }
 
 message GroupInvitationProto {
-  string invitation_id = 1;
-  bytes target_group_channel_id = 2;
-  string group_name = 3;
+  string invitation_id = 1;           // required
+  bytes target_group_channel_id = 2;  // required: 16-byte ChannelId
+  string group_name = 3;              // required: may be empty
   optional string relay_endpoint = 5;
-  uint64 expires_at_unix_ms = 6;
+  uint64 expires_at_unix_ms = 6;      // required
   repeated bytes member_ids = 7;
-  bytes group_master_key = 8;
-  bytes group_public_params = 9;
-  uint32 revision = 10;
-  // 32-byte Ed25519 relay signing public key (TOFU pin for the canonical relay identity).
+  optional bytes group_master_key = 8;      // group master key ciphertext; absent until membership is finalized
+  optional bytes group_public_params = 9;   // zkgroup public params; absent until membership is finalized
+  uint32 revision = 10;               // required
+  // required: 32-byte Ed25519 relay signing public key (TOFU pin for the canonical relay identity).
   bytes relay_signing_public_key = 11;
 }
 
 message GroupInvitationResponseProto {
-  string invitation_id = 1;
-  bytes target_group_channel_id = 2;
-  bool accepted = 4;
-  uint64 responded_at_unix_ms = 5;
+  string invitation_id = 1;           // required
+  bytes target_group_channel_id = 2;  // required: 16-byte ChannelId
+  bool accepted = 4;                  // required
+  uint64 responded_at_unix_ms = 5;    // required
 }
 
 message ExpirationTimerUpdateProto {
-  bytes channel_id = 1;
+  bytes channel_id = 1;               // required: 16-byte ChannelId
   optional uint32 timer_seconds = 2;
-  uint64 timestamp_unix_ms = 3;
+  uint64 timestamp_unix_ms = 3;       // required
 }
 
 message GroupChangeNotificationProto {
-  bytes channel_id = 1;
-  bytes signed_group_change = 2;
+  bytes channel_id = 1;               // required: 16-byte ChannelId
+  bytes signed_group_change = 2;      // required: serialized GroupChange envelope
 }
 
 message ProfileCapabilityProto {
-  bytes channel_id = 1;
-  bytes author_id = 2;
-  bytes profile_key_bytes = 3;
-  bytes blinded_locator_bytes = 4;
-  uint32 revision = 6;
-  uint64 timestamp_unix_ms = 7;
+  bytes channel_id = 1;               // required: 16-byte ChannelId
+  bytes author_id = 2;                // required: 16-byte PublicIdentityId
+  bytes profile_key_bytes = 3;        // required: 32-byte profile key
+  bytes blinded_locator_bytes = 4;    // required: 32-byte BlindedProfileLocator
+  uint32 revision = 6;                // required
+  uint64 timestamp_unix_ms = 7;       // required: never 0
   optional bytes author_public_key_bytes = 8;
   optional string source_endpoint = 9;
-  int32 source_type = 10;
+  int32 source_type = 10;             // required: ProfileSourceType value
 }
 
 message PeerInvitationProto {
-  bytes inviter_identity_id = 1;
-  bytes inviter_identity_key = 2;
-  string relay_endpoint = 3;
-  // 32-byte Ed25519 relay signing public key (TOFU pin for the canonical relay identity).
-  bytes relay_signing_public_key = 4;
+  bytes inviter_identity_id = 1;              // required: 16-byte PublicIdentityId
+  bytes inviter_identity_key = 2;             // required: 32-byte IdentityKey
+  string relay_endpoint = 3;                  // required: normalized percolator:// endpoint
+  // 32-byte Ed25519 relay signing public key (TOFU pin for the canonical relay identity);
+  // absent on legacy invitations — the domain layer fails closed when it is required.
+  optional bytes relay_signing_public_key = 4;
 }
 
 message PeerIntroductionConsentRequestProto {
-  string request_id = 1;
-  bytes candidate_peer_id = 2;
-  string candidate_display_name = 3;
-  string note = 4;
-  uint64 timestamp_unix_ms = 5;
+  string request_id = 1;              // required
+  bytes candidate_peer_id = 2;        // required: 16-byte PublicIdentityId
+  string candidate_display_name = 3;  // required
+  optional string note = 4;           // absent = no introductory note
+  uint64 timestamp_unix_ms = 5;       // required
 }
 
 message PeerIntroductionConsentResponseProto {
-  string request_id = 1;
-  bool allowed = 2;
-  PeerInvitationProto invitation = 3;
-  string decline_reason = 4;
-  uint64 responded_at_unix_ms = 5;
+  string request_id = 1;              // required
+  bool allowed = 2;                   // required
+  PeerInvitationProto invitation = 3; // present when allowed
+  optional string decline_reason = 4; // absent = no reason supplied
+  uint64 responded_at_unix_ms = 5;    // required
 }
 
 message PeerIntroductionCardProto {
-  string request_id = 1;
-  bytes introduced_peer_id = 2;
-  string introduced_display_name = 3;
-  PeerInvitationProto invitation = 4;
-  string note = 5;
-  uint64 timestamp_unix_ms = 6;
+  string request_id = 1;                // required
+  bytes introduced_peer_id = 2;         // required: 16-byte PublicIdentityId
+  string introduced_display_name = 3;   // required
+  PeerInvitationProto invitation = 4;   // required
+  optional string note = 5;             // absent = no note
+  uint64 timestamp_unix_ms = 6;         // required
 }
-

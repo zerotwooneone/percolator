@@ -27,19 +27,19 @@ service UnauthenticatedDeliveryService {
 }
 
 message DeviceEnvelopeProto {
-    uint32 registration_id = 1;
-    bytes payload = 2;               // native sealed-sender 0x11 bytes for this device
+    uint32 registration_id = 1;      // required: Signal registration id (1..16383)
+    bytes payload = 2;               // required: native sealed-sender 0x11 bytes for this device
 }
 
 message EnqueueMailboxRequestProto {
-    bytes target_identity_id = 1;    // 16-byte recipient account ACI
+    bytes target_identity_id = 1;    // required: 16-byte recipient account ACI
     oneof auth {
-        bytes delivery_token = 2;    // 16-byte account-wide UAK
-        bytes group_send_token = 8;  // single-member GroupSendFullToken for non-contact group co-members
+        bytes delivery_token = 2;    // required when set: 16-byte account-wide UAK
+        bytes group_send_token = 8;  // required when set: single-member GroupSendFullToken for non-contact group co-members
     }
-    bool ephemeral = 4;
-    bool urgent = 5;
-    uint32 envelope_type = 6;        // 1 = UNIDENTIFIED_SENDER, 2 = PLAINTEXT_CONTENT
+    optional bool ephemeral = 4;     // absent = persistent
+    optional bool urgent = 5;        // absent = normal priority
+    uint32 envelope_type = 6;        // required: 1 = UNIDENTIFIED_SENDER, 2 = PLAINTEXT_CONTENT
     map<uint32, DeviceEnvelopeProto> device_envelopes = 7;
 }
 
@@ -51,103 +51,103 @@ message MismatchedDevicesProto {
 
 message EnqueueMailboxResponseProto {
     bool success = 1;
-    string error_message = 2;
+    optional string error_message = 2; // present only when success == false
     MismatchedDevicesProto mismatched_devices = 3;
 }
 
 message SendMultiRecipientMessageRequestProto {
-    bytes mrm_payload = 1;           // unsliced native multi-recipient sealed-sender 0x23 bytes
-    bool ephemeral = 2;
-    bool urgent = 3;
-    bytes group_send_token = 4;      // serialized GroupSendFullToken
+    bytes mrm_payload = 1;           // required: unsliced native multi-recipient sealed-sender 0x23 bytes
+    optional bool ephemeral = 2;     // absent = persistent
+    optional bool urgent = 3;        // absent = normal priority
+    bytes group_send_token = 4;      // required: serialized GroupSendFullToken
 }
 
 message RecipientMismatchedDevicesProto {
-    bytes target_identity_id = 1;
+    bytes target_identity_id = 1;    // required: 16-byte recipient account ACI
     MismatchedDevicesProto mismatched_devices = 2;
 }
 
 message SendMultiRecipientMessageResponseProto {
     bool success = 1;
-    string error_message = 2;
+    optional string error_message = 2; // present only when success == false
     repeated RecipientMismatchedDevicesProto mismatched_recipients = 3;
     repeated bytes unregistered_recipient_ids = 4; // Signal uuids404
 }
 
 message FetchPreKeyBundleAnonymousRequestProto {
-    bytes target_identity_id = 1;    // 16-byte target account ACI
-    uint32 device_id = 2;            // wire-zero selects the account default/primary active device
+    bytes target_identity_id = 1;        // required: 16-byte target account ACI
+    optional uint32 device_id = 2;       // absent selects the account default/primary active device
     oneof auth {
-        bytes delivery_token = 3;    // 16-byte account-wide UAK
-        bytes group_send_token = 4;  // serialized GroupSendFullToken
+        bytes delivery_token = 3;        // required when set: 16-byte account-wide UAK
+        bytes group_send_token = 4;      // required when set: serialized GroupSendFullToken
     }
 }
 
 message FetchPreKeyBundleResponseProto {
-    bytes identity_key = 1;
-    bytes signed_prekey = 2;
-    bytes prekey_signature = 3;
-    uint32 signed_prekey_id = 4;
+    bytes identity_key = 1;              // required: 32-byte XEd25519 identity key
+    bytes signed_prekey = 2;             // required: 32-byte X25519 signed pre-key
+    bytes prekey_signature = 3;          // required: 64-byte XEd25519 signature
+    uint32 signed_prekey_id = 4;         // required: never 0
     optional bytes one_time_prekey = 5;
     optional uint32 one_time_prekey_id = 6;
-    uint32 pq_prekey_id = 7;         // PQOPK id, or the last-resort PQSPK id when the pool was exhausted
-    bytes pq_prekey = 8;             // 1569-byte ML-KEM-1024 public key
-    bytes pq_prekey_signature = 9;   // 64-byte XEd25519 signature over pq_prekey
-    uint32 selected_device_id = 10;  // concrete device whose bundle was selected
-    uint32 registration_id = 11;     // current relay-visible registration id for that device
+    uint32 pq_prekey_id = 7;         // required: PQOPK id, or the last-resort PQSPK id when the pool was exhausted; never 0
+    bytes pq_prekey = 8;             // required: 1569-byte ML-KEM-1024 public key
+    bytes pq_prekey_signature = 9;   // required: 64-byte XEd25519 signature over pq_prekey
+    uint32 selected_device_id = 10;  // required: concrete device whose bundle was selected
+    uint32 registration_id = 11;     // required: current relay-visible registration id for that device (1..16383)
 }
 
 message ProfileFetchRequestProto {
-    bytes blinded_locator = 1; // 32-byte BlindedProfileLocator (No caller identity metadata)
+    bytes blinded_locator = 1; // required: 32-byte BlindedProfileLocator (No caller identity metadata)
 }
 
 message ProfileFetchResponseProto {
     bool found = 1;
-    bytes nonce = 2;           // 12-byte AEAD Nonce
-    bytes ciphertext = 3;      // AEAD CiphertextPackage (fixed 1040-byte padded block)
-    uint32 revision = 4;
+    optional bytes nonce = 2;          // 12-byte AEAD Nonce; present only when found
+    optional bytes ciphertext = 3;     // AEAD CiphertextPackage (fixed 1040-byte padded block); present only when found
+    optional uint32 revision = 4;      // present only when found
     google.protobuf.Timestamp expires_at_utc = 5;
 }
 
 message ProfileUploadRequestProto {
-    bytes blinded_locator = 1;     // 32-byte BlindedProfileLocator
-    bytes write_token = 2;         // 32-byte ProfileWriteToken
-    uint32 revision = 3;           // Monotonic revision
-    bytes nonce = 4;
-    bytes ciphertext = 5;          // AEAD CiphertextPackage (fixed 1040-byte padded block)
+    bytes blinded_locator = 1;     // required: 32-byte BlindedProfileLocator
+    bytes write_token = 2;         // required: 32-byte ProfileWriteToken
+    uint32 revision = 3;           // required: Monotonic revision
+    bytes nonce = 4;               // required: 12-byte AEAD Nonce
+    bytes ciphertext = 5;          // required: AEAD CiphertextPackage (fixed 1040-byte padded block)
     google.protobuf.Timestamp expires_at_utc = 6;
-    bytes upload_token = 7;         // 32-byte single-use upload bearer token
+    bytes upload_token = 7;         // required: 32-byte single-use upload bearer token
 }
 
 message ProfileUploadResponseProto {
     bool success = 1;
-    string error_message = 2;
+    optional string error_message = 2; // present only when success == false
 }
 
 message ProfileDeleteRequestProto {
-    bytes blinded_locator = 1;     // 32-byte BlindedProfileLocator
-    bytes write_token = 2;         // 32-byte ProfileWriteToken
+    bytes blinded_locator = 1;     // required: 32-byte BlindedProfileLocator
+    bytes write_token = 2;         // required: 32-byte ProfileWriteToken
 }
 
 message ProfileDeleteResponseProto {
     bool success = 1;
-    string error_message = 2;
+    optional string error_message = 2; // present only when success == false
 }
 
 message BlindBlobDownloadRequestProto {
-    bytes blob_id = 1;             // 32-byte content hash (No ChannelId)
+    bytes blob_id = 1;             // required: 32-byte content hash (No ChannelId)
 }
 
 message BlindBlobChunkProto {
-    bytes chunk_data = 1;
-    uint32 chunk_index = 2;
-    bool is_final_chunk = 3;
-    bytes blob_id = 4;
-    bytes upload_token = 5;         // 32-byte single-use upload bearer token; required on the first chunk
+    bytes chunk_data = 1;                 // required: chunk payload (may be the last-byte block on final chunks)
+    uint32 chunk_index = 2;               // required: monotonically increasing from 0
+    bool is_final_chunk = 3;              // required
+    optional bytes blob_id = 4;           // required on the first upload chunk; 32-byte content hash
+    optional bytes upload_token = 5;      // required on the first upload chunk: 32-byte single-use upload bearer token
 }
 
 message BlindBlobUploadResponseProto {
     bool success = 1;
-    string error_message = 2;
-    string blob_uri = 3;
+    optional string error_message = 2; // present only when success == false
+    optional string blob_uri = 3;      // present only when success == true
 }

@@ -13,6 +13,6 @@ message SkippedMessageKeysProto {
 }
 
 message SkippedMessageKey {
-  uint32 counter = 1;
-  bytes key = 2;                          // 32-byte ratchet-chain message key
+  uint32 counter = 1;                     // required
+  bytes key = 2;                          // required: 32-byte ratchet-chain message key
 }

@@ -114,6 +114,36 @@ public class ProtobufGroupWireCodecTests
     }
 
     [Test]
+    public void SerializeChangeActions_AbsentNewRole_DeserializesToNullNotSentinel()
+    {
+        var actor = UuidCiphertextBytes.FromSpan(Enumerable.Repeat((byte)0x01, 65).ToArray());
+        var applied = new RelayAppliedMutation(
+            GroupLedgerMutationKind.ModifyTitle, new EpochNumber(3), new EpochNumber(4), actor);
+
+        var doc = _codec.DeserializeChangeActions(_codec.SerializeChangeActions(applied));
+
+        doc.IsSuccess.Should().BeTrue();
+        doc.Value!.NewRole.Should().BeNull("an absent new_role must not collapse into a role-0 sentinel");
+        doc.Value.TargetCiphertext.Should().BeNull();
+    }
+
+    [Test]
+    public void SerializeChangeActions_PresentNewRole_RoundTrips()
+    {
+        var actor = UuidCiphertextBytes.FromSpan(Enumerable.Repeat((byte)0x01, 65).ToArray());
+        var target = UuidCiphertextBytes.FromSpan(Enumerable.Repeat((byte)0x02, 65).ToArray());
+        var applied = new RelayAppliedMutation(
+            GroupLedgerMutationKind.ModifyRole, new EpochNumber(3), new EpochNumber(4), actor,
+            target, ChannelRole.Admin);
+
+        var doc = _codec.DeserializeChangeActions(_codec.SerializeChangeActions(applied));
+
+        doc.IsSuccess.Should().BeTrue();
+        doc.Value!.NewRole.Should().Be(ChannelRole.Admin);
+        doc.Value.TargetCiphertext.Should().Be(target);
+    }
+
+    [Test]
     public void EncryptTitle_PaddingBucketInvariance_ProducesIdenticalCiphertextLengths()
     {
         var enc1 = _codec.EncryptTitle("a", _blobKey, _channelId);

@@ -13,12 +13,18 @@ public sealed class ProtobufProfileSerializer : IProfileMetadataSerializer
         var proto = new ProfileMetadataPayloadProto
         {
             Revision = metadata.Revision,
-            DisplayName = metadata.DisplayName ?? string.Empty,
-            StatusBio = metadata.StatusBio ?? string.Empty,
-            AvatarBytes = metadata.AvatarBytes is { Length: > 0 }
-                ? ByteString.CopyFrom(metadata.AvatarBytes)
-                : ByteString.Empty
+            DisplayName = metadata.DisplayName ?? string.Empty
         };
+
+        if (metadata.StatusBio != null)
+        {
+            proto.StatusBio = metadata.StatusBio;
+        }
+
+        if (metadata.AvatarBytes is { Length: > 0 })
+        {
+            proto.AvatarBytes = ByteString.CopyFrom(metadata.AvatarBytes);
+        }
 
         if (metadata.AvatarReference != null)
         {
@@ -40,12 +46,12 @@ public sealed class ProtobufProfileSerializer : IProfileMetadataSerializer
         {
             var proto = ProfileMetadataPayloadProto.Parser.ParseFrom(data);
             BlobReference? avatarRef = proto.AvatarReference != null ? FromProto(proto.AvatarReference) : null;
-            byte[]? avatarBytes = proto.AvatarBytes is { Length: > 0 } ? proto.AvatarBytes.ToByteArray() : null;
+            byte[]? avatarBytes = proto.HasAvatarBytes ? proto.AvatarBytes.ToByteArray() : null;
 
             return DomainResult<ProfileMetadata>.Success(new ProfileMetadata(
                 proto.DisplayName,
                 avatarBytes,
-                string.IsNullOrEmpty(proto.StatusBio) ? null : proto.StatusBio,
+                proto.HasStatusBio ? proto.StatusBio : null,
                 proto.Revision,
                 avatarRef));
         }
@@ -68,15 +74,43 @@ public sealed class ProtobufProfileSerializer : IProfileMetadataSerializer
             CiphertextSizeBytes = b.CiphertextSizeBytes,
             MimeType = b.MimeType ?? string.Empty,
             ExpiresAtUnixSeconds = b.ExpiresAtUtc.ToUnixTimeSeconds(),
-            StorageMode = (uint)b.StorageMode,
-            RelayEndpointUri = b.RelayEndpointUri ?? string.Empty,
-            BlurHash = b.BlurHash ?? string.Empty,
-            InlineThumbnail = b.InlineThumbnail != null ? ByteString.CopyFrom(b.InlineThumbnail) : ByteString.Empty,
-            Waveform = b.Waveform != null ? ByteString.CopyFrom(b.Waveform) : ByteString.Empty,
-            Width = b.Width ?? 0,
-            Height = b.Height ?? 0,
-            DurationSeconds = b.DurationSeconds ?? 0
+            StorageMode = (uint)b.StorageMode
         };
+
+        if (b.RelayEndpointUri != null)
+        {
+            proto.RelayEndpointUri = b.RelayEndpointUri;
+        }
+
+        if (b.BlurHash != null)
+        {
+            proto.BlurHash = b.BlurHash;
+        }
+
+        if (b.InlineThumbnail != null)
+        {
+            proto.InlineThumbnail = ByteString.CopyFrom(b.InlineThumbnail);
+        }
+
+        if (b.Waveform != null)
+        {
+            proto.Waveform = ByteString.CopyFrom(b.Waveform);
+        }
+
+        if (b.Width.HasValue)
+        {
+            proto.Width = b.Width.Value;
+        }
+
+        if (b.Height.HasValue)
+        {
+            proto.Height = b.Height.Value;
+        }
+
+        if (b.DurationSeconds.HasValue)
+        {
+            proto.DurationSeconds = b.DurationSeconds.Value;
+        }
 
         return proto;
     }
@@ -94,13 +128,13 @@ public sealed class ProtobufProfileSerializer : IProfileMetadataSerializer
             MimeType = p.MimeType,
             ExpiresAtUtc = DateTimeOffset.FromUnixTimeSeconds(p.ExpiresAtUnixSeconds),
             StorageMode = (BlobStorageMode)p.StorageMode,
-            RelayEndpointUri = string.IsNullOrEmpty(p.RelayEndpointUri) ? null : p.RelayEndpointUri,
-            BlurHash = string.IsNullOrEmpty(p.BlurHash) ? null : p.BlurHash,
-            InlineThumbnail = p.InlineThumbnail.IsEmpty ? null : p.InlineThumbnail.ToByteArray(),
-            Waveform = p.Waveform.IsEmpty ? null : p.Waveform.ToByteArray(),
-            Width = p.Width > 0 ? p.Width : null,
-            Height = p.Height > 0 ? p.Height : null,
-            DurationSeconds = p.DurationSeconds > 0 ? p.DurationSeconds : null
+            RelayEndpointUri = p.HasRelayEndpointUri ? p.RelayEndpointUri : null,
+            BlurHash = p.HasBlurHash ? p.BlurHash : null,
+            InlineThumbnail = p.HasInlineThumbnail ? p.InlineThumbnail.ToByteArray() : null,
+            Waveform = p.HasWaveform ? p.Waveform.ToByteArray() : null,
+            Width = p.HasWidth ? p.Width : null,
+            Height = p.HasHeight ? p.Height : null,
+            DurationSeconds = p.HasDurationSeconds ? p.DurationSeconds : null
         };
     }
 }

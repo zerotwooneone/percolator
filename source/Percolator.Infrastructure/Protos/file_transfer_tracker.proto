@@ -14,22 +14,22 @@ service TransferPipeService {
 }
 
 message SwarmAnnounceRequestProto {
-    bytes swarm_rendezvous_id = 1;
-    bytes ephemeral_peer_id = 2;
-    uint32 peer_role = 3;
-    bytes relay_transfer_credential = 4;
+    bytes swarm_rendezvous_id = 1;        // required: 32-byte SwarmRendezvousId
+    bytes ephemeral_peer_id = 2;          // required: 32-byte EphemeralSwarmPeerId
+    uint32 peer_role = 3;                 // required
+    bytes relay_transfer_credential = 4;  // required: 32-byte reusable TTL bearer token
 }
 
 message SwarmAnnounceResponseProto {
     repeated bytes active_ephemeral_peer_ids = 1;
-    string stun_host = 2;
-    uint32 stun_port = 3;
-    bool supports_transfer_pipe = 4;
+    optional string stun_host = 2;          // present only when the Exchange bound an embedded STUN listener
+    optional uint32 stun_port = 3;          // paired with stun_host
+    bool supports_transfer_pipe = 4;        // required
 }
 
 message SwarmUnregisterRequestProto {
-    bytes swarm_rendezvous_id = 1;
-    bytes ephemeral_peer_id = 2;
+    bytes swarm_rendezvous_id = 1;        // required: 32-byte SwarmRendezvousId
+    bytes ephemeral_peer_id = 2;          // required: 32-byte EphemeralSwarmPeerId
 }
 
 message SwarmUnregisterResponseProto {
@@ -37,7 +37,7 @@ message SwarmUnregisterResponseProto {
 }
 
 message PipeChunkProto {
-    bytes rendezvous_token = 1;
-    bytes payload = 2;
-    bytes relay_transfer_credential = 3;
+    optional bytes rendezvous_token = 1;         // required on the pairing (first) frame only: 32-byte PipeRendezvousToken
+    bytes payload = 2;                           // required on data frames; empty frames are skipped by readers
+    optional bytes relay_transfer_credential = 3; // required on the pairing frame: 32-byte relay transfer credential
 }

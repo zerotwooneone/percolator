@@ -79,6 +79,17 @@ internal static class PendingHandshakeEnvelopeSerializer
         ArgumentNullException.ThrowIfNull(data);
         var proto = PendingHandshakeEnvelopeProto.Parser.ParseFrom(data);
 
+        // encrypted_payload may legitimately be an empty-plaintext AEAD block, so it
+        // cannot be presence-checked as a non-optional field; fixed-length keys and
+        // ids can.
+        if (proto.SenderDeviceId == 0 || proto.SenderIdentityKey.IsEmpty ||
+            proto.SenderEphemeralKey.IsEmpty || proto.PqPreKeyId == 0 ||
+            proto.PqKemCiphertext.IsEmpty)
+        {
+            throw new InvalidDataException(
+                "PendingHandshakeEnvelopeProto is missing a required field.");
+        }
+
         ChannelId? groupChannelId = proto.HasGroupChannelId
             ? new ChannelId(new Guid(proto.GroupChannelId.ToByteArray()))
             : null;

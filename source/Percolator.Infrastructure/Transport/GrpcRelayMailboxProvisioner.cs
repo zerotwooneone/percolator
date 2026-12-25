@@ -350,6 +350,12 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
             var response = await client.GetPreKeyStatusAsync(request, cancellationToken: ct)
                 .ResponseAsync.ConfigureAwait(false);
 
+            if (response.Found && !response.HasSignedPrekeyId)
+            {
+                return DomainResult<RelayPreKeyStatus>.Failure(new DomainError(
+                    "PREKEY_STATUS_INVALID", "Relay returned a found pre-key status without a signed pre-key id."));
+            }
+
             var status = response.Found
                 ? new RelayPreKeyStatus(true, response.OneTimePrekeyCount, new SignedPreKeyId(response.SignedPrekeyId), response.PqOneTimePrekeyCount)
                 : new RelayPreKeyStatus(false, 0, SignedPreKeyId.None, 0);

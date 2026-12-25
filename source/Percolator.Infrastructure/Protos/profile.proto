@@ -5,28 +5,28 @@ package percolator.infrastructure2.protos;
 option csharp_namespace = "Percolator.Infrastructure2.Protos";
 
 message BlobReferenceProto {
-  string id = 1;
-  bytes ciphertext_sha256 = 2;
-  bytes encryption_key = 3;
-  bytes base_nonce = 4;
-  int64 plaintext_size_bytes = 5;
-  int64 ciphertext_size_bytes = 6;
-  string mime_type = 7;
-  int64 expires_at_unix_seconds = 8;
-  uint32 storage_mode = 9;
-  string relay_endpoint_uri = 10;
-  string blur_hash = 11;
-  bytes inline_thumbnail = 12;
-  bytes waveform = 13;
-  int32 width = 14;
-  int32 height = 15;
-  int32 duration_seconds = 16;
+  string id = 1;                            // required: BlobId hex digest
+  bytes ciphertext_sha256 = 2;              // required: 32-byte SHA-256
+  bytes encryption_key = 3;                 // required: 32-byte AEAD key
+  bytes base_nonce = 4;                     // required: 12-byte AEAD base nonce
+  int64 plaintext_size_bytes = 5;           // required
+  int64 ciphertext_size_bytes = 6;          // required
+  string mime_type = 7;                     // required: may be empty
+  int64 expires_at_unix_seconds = 8;        // required
+  uint32 storage_mode = 9;                  // required: BlobStorageMode value
+  optional string relay_endpoint_uri = 10;  // absent when hosted elsewhere / not yet announced
+  optional string blur_hash = 11;           // absent = no blur preview
+  optional bytes inline_thumbnail = 12;     // absent = no inline thumbnail
+  optional bytes waveform = 13;             // absent = no audio waveform
+  optional int32 width = 14;                // absent = dimensions unknown
+  optional int32 height = 15;               // absent = dimensions unknown
+  optional int32 duration_seconds = 16;     // absent = not an A/V attachment
 }
 
 message ProfileMetadataPayloadProto {
-  uint32 revision = 1;
-  string display_name = 2;
-  string status_bio = 3;
-  bytes avatar_bytes = 4;
-  BlobReferenceProto avatar_reference = 5;
+  uint32 revision = 1;                       // required
+  string display_name = 2;                   // required
+  optional string status_bio = 3;            // absent = no bio
+  optional bytes avatar_bytes = 4;           // absent = inline avatar not embedded
+  BlobReferenceProto avatar_reference = 5;   // present when the avatar is a blob reference
 }

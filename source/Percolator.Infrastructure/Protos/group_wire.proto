@@ -9,13 +9,13 @@ option csharp_namespace = "Percolator.Infrastructure.Serialization.GroupWire";
 // ---------------------------------------------------------------------------
 
 message GroupChangeActions {
-  int32 mutation_kind = 1;
-  uint32 base_revision = 2;
-  uint32 new_revision = 3;
-  bytes actor_uuid_ciphertext = 4;  // 65 bytes
-  bytes target_uuid_ciphertext = 5; // 65 bytes when TargetCiphertext != null, else empty
-  int32 new_role = 6;               // (int)NewRole when has_new_role is true, else 0
-  bool has_new_role = 7;
+  int32 mutation_kind = 1;            // required: GroupLedgerMutationKind value (never 0)
+  uint32 base_revision = 2;           // required
+  uint32 new_revision = 3;            // required
+  bytes actor_uuid_ciphertext = 4;    // required: 65 bytes
+  optional bytes target_uuid_ciphertext = 5; // 65 bytes; present only for targeted mutations
+  optional int32 new_role = 6;        // (int)ChannelRole for AddPending/ModifyRole; proto3 presence replaces the legacy has_new_role flag
+  reserved 7;                         // legacy hand-rolled has_new_role flag (superseded by optional presence)
 }
 
 message GroupChange {

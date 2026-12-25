@@ -36,7 +36,10 @@ internal sealed class ProtobufHeaderStorage : IHeaderStorage
 
             byte[] bytes = await File.ReadAllBytesAsync(_headerPath, ct).ConfigureAwait(false);
             var header = DatabaseHeader.Parser.ParseFrom(bytes);
-            return DomainResult<DatabaseHeader>.Success(header);
+            var requiredCheck = ValidateRequiredFields(header);
+            return requiredCheck.IsSuccess
+                ? DomainResult<DatabaseHeader>.Success(header)
+                : DomainResult<DatabaseHeader>.Failure(new DomainError("HEADER_CORRUPTED", requiredCheck.Error!.Description));
         }
         catch (InvalidProtocolBufferException ex)
         {
@@ -54,6 +57,12 @@ internal sealed class ProtobufHeaderStorage : IHeaderStorage
 
         try
         {
+            var requiredCheck = ValidateRequiredFields(header);
+            if (requiredCheck.IsFailure)
+            {
+                return DomainResult.Failure(new DomainError("HEADER_INCOMPLETE", requiredCheck.Error!.Description));
+            }
+
             string directory = Path.GetDirectoryName(_headerPath)!;
             if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
             {
@@ -75,6 +84,27 @@ internal sealed class ProtobufHeaderStorage : IHeaderStorage
         {
             return DomainResult.Failure(new DomainError("HEADER_WRITE_FAILED", ex.Message));
         }
+    }
+
+    // DEC-TWIN-SLOT-DURESS-HEADER: every DatabaseHeader field is required; duress slots
+    // carry CSPRNG noise when no duress passphrase exists, so empty means corruption.
+    private static DomainResult ValidateRequiredFields(DatabaseHeader header)
+    {
+        if (header.Version <= 0 ||
+            header.Argon2MemoryKb <= 0 ||
+            header.Argon2Iterations <= 0 ||
+            header.Argon2Parallelism <= 0)
+        {
+            return DomainResult.Failure(new DomainError("HEADER_FIELD_MISSING", "Database header is missing a required version or Argon2 parameter."));
+        }
+
+        if (header.MasterSlotSalt.IsEmpty || header.MasterSlotNonce.IsEmpty || header.MasterSlotPayload.IsEmpty ||
+            header.DuressSlotSalt.IsEmpty || header.DuressSlotNonce.IsEmpty || header.DuressSlotPayload.IsEmpty)
+        {
+            return DomainResult.Failure(new DomainError("HEADER_FIELD_MISSING", "Database header is missing a required key-slot field."));
+        }
+
+        return DomainResult.Success();
     }
 
     public async Task<DomainResult> OverwriteAndWipeAsync(CancellationToken ct = default)

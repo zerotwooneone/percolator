@@ -42,11 +42,12 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
             ZkPublicParams = ByteString.CopyFrom(request.PublicParams.Span),
             ZkPresentationProof = ByteString.CopyFrom(request.AuthPresentation.Span),
             EncryptedTitle = ByteString.CopyFrom(request.EncryptedTitle.Span),
-            EncryptedDisappearingTimer = ByteString.CopyFrom(request.EncryptedDisappearingTimer.Span),
-            CreatorEncryptedProfile = request.CreatorEncryptedProfile is not null
-                ? ByteString.CopyFrom(request.CreatorEncryptedProfile.Span)
-                : ByteString.Empty
+            EncryptedDisappearingTimer = ByteString.CopyFrom(request.EncryptedDisappearingTimer.Span)
         };
+        if (request.CreatorEncryptedProfile is not null)
+        {
+            grpcRequest.CreatorEncryptedProfile = ByteString.CopyFrom(request.CreatorEncryptedProfile.Span);
+        }
 
         foreach (var (inviteeCiphertext, role) in request.InitialPendingMembers)
         {
@@ -67,9 +68,9 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
                     new DomainError("GROUP_CREATE_REJECTED", "Relay rejected group creation."));
             }
 
-            var gse = response.GroupSendEndorsementsResponse.IsEmpty
-                ? null
-                : GroupSendEndorsementsResponseBytes.FromSpan(response.GroupSendEndorsementsResponse.Span);
+            var gse = response.HasGroupSendEndorsementsResponse
+                ? GroupSendEndorsementsResponseBytes.FromSpan(response.GroupSendEndorsementsResponse.Span)
+                : null;
 
             return DomainResult<CreateGroupRelayResult>.Success(new CreateGroupRelayResult(
                 new EpochNumber(response.CurrentEpoch),
@@ -139,15 +140,22 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
                     new DomainError("GROUP_CHANGE_REJECTED", "Relay rejected the group change."));
             }
 
+            if (!response.HasChangeActions || response.ChangeActions.IsEmpty ||
+                !response.HasServerSignature || response.ServerSignature.Length != 64)
+            {
+                return DomainResult<GroupChangeRelayResult>.Failure(
+                    new DomainError("GROUP_CHANGE_MALFORMED", "Committed group change is missing required actions or server signature."));
+            }
+
             var signedChange = new Serialization.GroupWire.GroupChange
             {
                 Actions = response.ChangeActions,
                 ServerSignature = response.ServerSignature
             };
 
-            var gse = response.GroupSendEndorsementsResponse.IsEmpty
-                ? null
-                : GroupSendEndorsementsResponseBytes.FromSpan(response.GroupSendEndorsementsResponse.Span);
+            var gse = response.HasGroupSendEndorsementsResponse
+                ? GroupSendEndorsementsResponseBytes.FromSpan(response.GroupSendEndorsementsResponse.Span)
+                : null;
 
             return DomainResult<GroupChangeRelayResult>.Success(new GroupChangeRelayResult(
                 new EpochNumber(response.NewRevision),
@@ -176,9 +184,15 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
         {
             var client = CreateClient(relayEndpoint);
             var response = await client.FetchGroupStateAsync(grpcRequest, cancellationToken: ct).ConfigureAwait(false);
-            var gse = response.GroupSendEndorsementsResponse.IsEmpty
-                ? null
-                : GroupSendEndorsementsResponseBytes.FromSpan(response.GroupSendEndorsementsResponse.Span);
+            if (response.ZkPublicParams.IsEmpty || response.EncryptedTitle.IsEmpty || response.EncryptedDisappearingTimer.IsEmpty)
+            {
+                return DomainResult<GroupStateRelaySnapshot>.Failure(
+                    new DomainError("GROUP_STATE_MALFORMED", "Group state response is missing required fields."));
+            }
+
+            var gse = response.HasGroupSendEndorsementsResponse
+                ? GroupSendEndorsementsResponseBytes.FromSpan(response.GroupSendEndorsementsResponse.Span)
+                : null;
 
             var active = response.ActiveMembers
                 .Select(m => new RelayMemberEntry(
@@ -186,9 +200,9 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
                     (ChannelRole)m.Role,
                     new EpochNumber(m.JoinedAtEpoch),
                     DateTimeOffset.FromUnixTimeMilliseconds(m.JoinedAtUnixMs),
-                    m.EncryptedProfileCredential.IsEmpty
-                        ? null
-                        : EncryptedFieldBytes.FromSpan(m.EncryptedProfileCredential.Span)))
+                    m.HasEncryptedProfileCredential
+                        ? EncryptedFieldBytes.FromSpan(m.EncryptedProfileCredential.Span)
+                        : null))
                 .ToArray();
 
             var pending = response.PendingMembers

@@ -311,8 +311,8 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
                 ChunkHash.FromSpan(proto.Manifest.RemoteBlob.CiphertextSha256.Span),
                 TotalBundleBytes.FromBytes(proto.Manifest.RemoteBlob.PlaintextSizeBytes),
                 RelayPipeEndpointUri.Parse(proto.Manifest.RemoteBlob.RelayEndpointUri),
-                proto.Manifest.RemoteBlob.BlobEncryptionKey.IsEmpty ? null : proto.Manifest.RemoteBlob.BlobEncryptionKey.ToByteArray(),
-                proto.Manifest.RemoteBlob.BlobBaseNonce.IsEmpty ? null : proto.Manifest.RemoteBlob.BlobBaseNonce.ToByteArray())),
+                proto.Manifest.RemoteBlob.HasBlobEncryptionKey ? proto.Manifest.RemoteBlob.BlobEncryptionKey.ToByteArray() : null,
+                proto.Manifest.RemoteBlob.HasBlobBaseNonce ? proto.Manifest.RemoteBlob.BlobBaseNonce.ToByteArray() : null)),
             _ => throw new InvalidOperationException($"Unknown ManifestDistributionKind: {proto.Manifest.Kind}")
         };
 
@@ -334,9 +334,9 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
                 (DirectCandidateKind)c.Kind));
         }
 
-        CertSha256Fingerprint? senderCertSha256 = proto.SenderCertSha256.IsEmpty
-            ? null
-            : CertSha256Fingerprint.FromSpan(proto.SenderCertSha256.Span);
+        CertSha256Fingerprint? senderCertSha256 = proto.HasSenderCertSha256
+            ? CertSha256Fingerprint.FromSpan(proto.SenderCertSha256.Span)
+            : null;
 
         return new FileTransferOfferPayload(
             sessionId,
@@ -393,19 +393,27 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         }
 
         Bitfield bitfield = Bitfield.FromBytes(proto.ResumptionBitfield.Span, ChunkCount.FromInt(proto.TotalChunks));
-        CertSha256Fingerprint? receiverCertSha256 = proto.ReceiverCertSha256.IsEmpty
-            ? null
-            : CertSha256Fingerprint.FromSpan(proto.ReceiverCertSha256.Span);
+        CertSha256Fingerprint? receiverCertSha256 = proto.HasReceiverCertSha256
+            ? CertSha256Fingerprint.FromSpan(proto.ReceiverCertSha256.Span)
+            : null;
 
         return new FileTransferAcceptPayload(sessionId, candidates, routing, bitfield, receiverCertSha256);
     }
 
-    private static FileTransferCancelProto ToCancelProto(FileTransferCancelPayload cancel) =>
-        new()
+    private static FileTransferCancelProto ToCancelProto(FileTransferCancelPayload cancel)
+    {
+        FileTransferCancelProto proto = new()
         {
-            TransferSessionId = ByteString.CopyFrom(cancel.TransferSessionId.ToByteArray()),
-            Reason = cancel.Reason.Value
+            TransferSessionId = ByteString.CopyFrom(cancel.TransferSessionId.ToByteArray())
         };
+
+        if (!string.IsNullOrEmpty(cancel.Reason.Value))
+        {
+            proto.Reason = cancel.Reason.Value;
+        }
+
+        return proto;
+    }
 
     private static FileTransferCancelPayload FromCancelProto(FileTransferCancelProto proto) =>
         new(
@@ -431,10 +439,18 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         FileTransferIceSignalProto proto = new()
         {
             TransferSessionId = ByteString.CopyFrom(signal.TransferSessionId.ToByteArray()),
-            Kind = (uint)signal.Kind,
-            SdpOrCandidate = signal.SdpOrCandidate ?? string.Empty,
-            CandidateMid = signal.CandidateMid ?? string.Empty
+            Kind = (uint)signal.Kind
         };
+
+        if (signal.SdpOrCandidate != null)
+        {
+            proto.SdpOrCandidate = signal.SdpOrCandidate;
+        }
+
+        if (signal.CandidateMid != null)
+        {
+            proto.CandidateMid = signal.CandidateMid;
+        }
 
         if (signal.DtlsFingerprintSha256 != null)
         {
@@ -463,28 +479,43 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         new(
             TransferSessionId.FromBytes(proto.TransferSessionId.Span),
             (IceSignalKind)proto.Kind,
-            proto.SdpOrCandidate,
-            string.IsNullOrEmpty(proto.CandidateMid) ? null : proto.CandidateMid,
-            proto.DtlsFingerprintSha256.IsEmpty ? null : CertSha256Fingerprint.FromSpan(proto.DtlsFingerprintSha256.Span),
-            proto.PipeToken.IsEmpty ? null : PipeRendezvousToken.FromSpan(proto.PipeToken.Span),
-            string.IsNullOrEmpty(proto.PipeEndpointUri) ? null : RelayPipeEndpointUri.Parse(proto.PipeEndpointUri),
-            proto.TargetPeerId.IsEmpty ? null : PublicIdentityId.FromBytes(proto.TargetPeerId.Span));
+            proto.HasSdpOrCandidate ? proto.SdpOrCandidate : null,
+            proto.HasCandidateMid ? proto.CandidateMid : null,
+            proto.HasDtlsFingerprintSha256 ? CertSha256Fingerprint.FromSpan(proto.DtlsFingerprintSha256.Span) : null,
+            proto.HasPipeToken ? PipeRendezvousToken.FromSpan(proto.PipeToken.Span) : null,
+            proto.HasPipeEndpointUri ? RelayPipeEndpointUri.Parse(proto.PipeEndpointUri) : null,
+            proto.HasTargetPeerId ? PublicIdentityId.FromBytes(proto.TargetPeerId.Span) : null);
 
     // Chat DTO Serialization
 
-    private static ChatPayloadEnvelopeProto ToEnvelopeProto(ChatPayloadEnvelopeDto dto) =>
-        new()
+    private static ChatPayloadEnvelopeProto ToEnvelopeProto(ChatPayloadEnvelopeDto dto)
+    {
+        ChatPayloadEnvelopeProto proto = new()
         {
             Type = (int)dto.Type,
-            Data = ByteString.CopyFrom(dto.Data.Span),
-            Padding = ByteString.CopyFrom(dto.Padding.Span)
+            Data = ByteString.CopyFrom(dto.Data.Span)
         };
 
-    private static ChatPayloadEnvelopeDto FromEnvelopeProto(ChatPayloadEnvelopeProto proto) =>
-        new(
+        if (!dto.Padding.IsEmpty)
+        {
+            proto.Padding = ByteString.CopyFrom(dto.Padding.Span);
+        }
+
+        return proto;
+    }
+
+    private static ChatPayloadEnvelopeDto FromEnvelopeProto(ChatPayloadEnvelopeProto proto)
+    {
+        if (!Enum.IsDefined((ChatPayloadType)proto.Type))
+        {
+            throw new InvalidDataException($"Unknown chat payload type {proto.Type}.");
+        }
+
+        return new(
             (ChatPayloadType)proto.Type,
             proto.Data.ToByteArray(),
             proto.Padding.ToByteArray());
+    }
 
     private static ChatMessageProto ToChatMessageProto(ChatMessageDto dto)
     {
@@ -527,11 +558,23 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         {
             proto.LinkPreview = new LinkPreviewProto
             {
-                Title = dto.LinkPreview.Title ?? string.Empty,
-                Description = dto.LinkPreview.Description ?? string.Empty,
-                CanonicalUrl = dto.LinkPreview.CanonicalUrl ?? string.Empty,
                 ThumbnailBlob = dto.LinkPreview.ThumbnailBlob != null ? ToBlobRefProto(dto.LinkPreview.ThumbnailBlob) : null
             };
+
+            if (dto.LinkPreview.Title != null)
+            {
+                proto.LinkPreview.Title = dto.LinkPreview.Title;
+            }
+
+            if (dto.LinkPreview.Description != null)
+            {
+                proto.LinkPreview.Description = dto.LinkPreview.Description;
+            }
+
+            if (dto.LinkPreview.CanonicalUrl != null)
+            {
+                proto.LinkPreview.CanonicalUrl = dto.LinkPreview.CanonicalUrl;
+            }
         }
 
         if (dto.Attachments != null)
@@ -541,10 +584,14 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
                 MediaAttachmentProto ap = new()
                 {
                     BlobId = a.BlobId.HexDigest,
-                    ContentType = a.ContentType ?? string.Empty,
                     ByteSize = a.ByteSize,
                     OutOfBandReference = a.OutOfBandReference != null ? ToBlobRefProto(a.OutOfBandReference) : null
                 };
+
+                if (a.ContentType != null)
+                {
+                    ap.ContentType = a.ContentType;
+                }
 
                 if (a.FileName != null)
                 {
@@ -600,9 +647,9 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
 
         LinkPreviewDto? linkPreview = proto.LinkPreview != null
             ? new LinkPreviewDto(
-                proto.LinkPreview.Title,
-                proto.LinkPreview.Description,
-                proto.LinkPreview.CanonicalUrl,
+                proto.LinkPreview.HasTitle ? proto.LinkPreview.Title : null,
+                proto.LinkPreview.HasDescription ? proto.LinkPreview.Description : null,
+                proto.LinkPreview.HasCanonicalUrl ? proto.LinkPreview.CanonicalUrl : null,
                 proto.LinkPreview.ThumbnailBlob != null ? FromBlobRefProto(proto.LinkPreview.ThumbnailBlob) : null)
             : null;
 
@@ -612,12 +659,12 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             attachments.Add(new MediaAttachmentDto(
                 new BlobId(a.BlobId),
                 a.HasFileName ? a.FileName : null,
-                a.ContentType,
+                a.HasContentType ? a.ContentType : null,
                 a.ByteSize,
                 a.HasWidth ? a.Width : null,
                 a.HasHeight ? a.Height : null,
-                a.Waveform is { IsEmpty: false } ? a.Waveform.ToByteArray() : null,
-                a.InlineBytes is { IsEmpty: false } ? a.InlineBytes.ToByteArray() : null,
+                a.HasWaveform ? a.Waveform.ToByteArray() : null,
+                a.HasInlineBytes ? a.InlineBytes.ToByteArray() : null,
                 a.OutOfBandReference != null ? FromBlobRefProto(a.OutOfBandReference) : null));
         }
 
@@ -738,22 +785,28 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             PayloadId.FromBytes(proto.UpToPayloadId.Span),
             proto.DeliveredAtUnixMs);
 
-    private static SystemNoticeProto ToNoticeProto(SystemNoticeDto dto) =>
-        new()
+    private static SystemNoticeProto ToNoticeProto(SystemNoticeDto dto)
+    {
+        SystemNoticeProto proto = new()
         {
             ChannelId = ByteString.CopyFrom(dto.ChannelId.ToByteArray()),
             NoticeType = (int)dto.NoticeType,
-            AffectedIdentity = dto.AffectedIdentity.HasValue
-                ? ByteString.CopyFrom(dto.AffectedIdentity.Value.ToByteArray())
-                : ByteString.Empty,
             TimestampUnixMs = dto.TimestampUnixMs
         };
+
+        if (dto.AffectedIdentity.HasValue)
+        {
+            proto.AffectedIdentity = ByteString.CopyFrom(dto.AffectedIdentity.Value.ToByteArray());
+        }
+
+        return proto;
+    }
 
     private static SystemNoticeDto FromNoticeProto(SystemNoticeProto proto) =>
         new(
             ChannelId.FromBytes(proto.ChannelId.Span),
             (SystemNoticeType)proto.NoticeType,
-            proto.AffectedIdentity is { IsEmpty: false }
+            proto.HasAffectedIdentity
                 ? Domain.Identities.PublicIdentityId.FromBytes(proto.AffectedIdentity.Span)
                 : null,
             proto.TimestampUnixMs);
@@ -813,8 +866,8 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             proto.ExpiresAtUnixMs,
             ParseRequiredRelaySigningPublicKey(proto.RelaySigningPublicKey),
             members,
-            proto.GroupMasterKey.IsEmpty ? null : proto.GroupMasterKey.ToByteArray(),
-            proto.GroupPublicParams.IsEmpty ? null : proto.GroupPublicParams.ToByteArray(),
+            proto.HasGroupMasterKey ? proto.GroupMasterKey.ToByteArray() : null,
+            proto.HasGroupPublicParams ? proto.GroupPublicParams.ToByteArray() : null,
             proto.Revision);
     }
 
@@ -908,12 +961,13 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             proto.BlindedLocatorBytes.ToByteArray(),
             proto.Revision,
             proto.TimestampUnixMs,
-            proto.AuthorPublicKeyBytes is { IsEmpty: false } ? proto.AuthorPublicKeyBytes.ToByteArray() : null,
+            proto.HasAuthorPublicKeyBytes ? proto.AuthorPublicKeyBytes.ToByteArray() : null,
             proto.HasSourceEndpoint ? proto.SourceEndpoint : null,
             (ProfileSourceType)proto.SourceType);
 
-    private static BlobReferenceProto ToBlobRefProto(BlobReference b) =>
-        new()
+    private static BlobReferenceProto ToBlobRefProto(BlobReference b)
+    {
+        BlobReferenceProto proto = new()
         {
             Id = b.Id.HexDigest,
             CiphertextSha256 = ByteString.CopyFrom(b.CiphertextSha256),
@@ -923,15 +977,46 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             CiphertextSizeBytes = b.CiphertextSizeBytes,
             MimeType = b.MimeType ?? string.Empty,
             ExpiresAtUnixSeconds = b.ExpiresAtUtc.ToUnixTimeSeconds(),
-            StorageMode = (uint)b.StorageMode,
-            RelayEndpointUri = b.RelayEndpointUri ?? string.Empty,
-            BlurHash = b.BlurHash ?? string.Empty,
-            InlineThumbnail = b.InlineThumbnail != null ? ByteString.CopyFrom(b.InlineThumbnail) : ByteString.Empty,
-            Waveform = b.Waveform != null ? ByteString.CopyFrom(b.Waveform) : ByteString.Empty,
-            Width = b.Width ?? 0,
-            Height = b.Height ?? 0,
-            DurationSeconds = b.DurationSeconds ?? 0
+            StorageMode = (uint)b.StorageMode
         };
+
+        if (b.RelayEndpointUri != null)
+        {
+            proto.RelayEndpointUri = b.RelayEndpointUri;
+        }
+
+        if (b.BlurHash != null)
+        {
+            proto.BlurHash = b.BlurHash;
+        }
+
+        if (b.InlineThumbnail != null)
+        {
+            proto.InlineThumbnail = ByteString.CopyFrom(b.InlineThumbnail);
+        }
+
+        if (b.Waveform != null)
+        {
+            proto.Waveform = ByteString.CopyFrom(b.Waveform);
+        }
+
+        if (b.Width.HasValue)
+        {
+            proto.Width = b.Width.Value;
+        }
+
+        if (b.Height.HasValue)
+        {
+            proto.Height = b.Height.Value;
+        }
+
+        if (b.DurationSeconds.HasValue)
+        {
+            proto.DurationSeconds = b.DurationSeconds.Value;
+        }
+
+        return proto;
+    }
 
     private static BlobReference FromBlobRefProto(BlobReferenceProto p) =>
         new()
@@ -945,50 +1030,64 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             MimeType = p.MimeType,
             ExpiresAtUtc = DateTimeOffset.FromUnixTimeSeconds(p.ExpiresAtUnixSeconds),
             StorageMode = (BlobStorageMode)p.StorageMode,
-            RelayEndpointUri = string.IsNullOrEmpty(p.RelayEndpointUri) ? null : p.RelayEndpointUri,
-            BlurHash = string.IsNullOrEmpty(p.BlurHash) ? null : p.BlurHash,
-            InlineThumbnail = p.InlineThumbnail.IsEmpty ? null : p.InlineThumbnail.ToByteArray(),
-            Waveform = p.Waveform.IsEmpty ? null : p.Waveform.ToByteArray(),
-            Width = p.Width > 0 ? p.Width : null,
-            Height = p.Height > 0 ? p.Height : null,
-            DurationSeconds = p.DurationSeconds > 0 ? p.DurationSeconds : null
+            RelayEndpointUri = p.HasRelayEndpointUri ? p.RelayEndpointUri : null,
+            BlurHash = p.HasBlurHash ? p.BlurHash : null,
+            InlineThumbnail = p.HasInlineThumbnail ? p.InlineThumbnail.ToByteArray() : null,
+            Waveform = p.HasWaveform ? p.Waveform.ToByteArray() : null,
+            Width = p.HasWidth ? p.Width : null,
+            Height = p.HasHeight ? p.Height : null,
+            DurationSeconds = p.HasDurationSeconds ? p.DurationSeconds : null
         };
 
-    private static PeerInvitationProto ToPeerInvitationProto(PeerInvitationWireDto dto) =>
-        new()
+    private static PeerInvitationProto ToPeerInvitationProto(PeerInvitationWireDto dto)
+    {
+        PeerInvitationProto proto = new()
         {
             InviterIdentityId = ByteString.CopyFrom(dto.InviterIdentityId.ToByteArray()),
             InviterIdentityKey = ByteString.CopyFrom(dto.InviterIdentityKey.ToArray()),
-            RelayEndpoint = dto.RelayEndpoint.Value,
-            RelaySigningPublicKey = dto.RelaySigningPublicKey is null
-                ? ByteString.Empty
-                : ByteString.CopyFrom(dto.RelaySigningPublicKey.Span)
+            RelayEndpoint = dto.RelayEndpoint.Value
         };
+
+        if (dto.RelaySigningPublicKey is not null)
+        {
+            proto.RelaySigningPublicKey = ByteString.CopyFrom(dto.RelaySigningPublicKey.Span);
+        }
+
+        return proto;
+    }
 
     private static PeerInvitationWireDto FromPeerInvitationProto(PeerInvitationProto proto) =>
         new(
             Domain.Identities.PublicIdentityId.FromBytes(proto.InviterIdentityId.Span),
             IdentityKey.FromSpan(proto.InviterIdentityKey.Span),
             RelayEndpoint.Create(proto.RelayEndpoint).Value!,
-            ParseOptionalRelaySigningPublicKey(proto.RelaySigningPublicKey));
+            proto.HasRelaySigningPublicKey ? ParseOptionalRelaySigningPublicKey(proto.RelaySigningPublicKey) : null);
 
 
-    private static PeerIntroductionConsentRequestProto ToIntroductionConsentRequestProto(IntroductionConsentRequestDto dto) =>
-        new()
+    private static PeerIntroductionConsentRequestProto ToIntroductionConsentRequestProto(IntroductionConsentRequestDto dto)
+    {
+        PeerIntroductionConsentRequestProto proto = new()
         {
             RequestId = dto.RequestId.Value.ToString("N"),
             CandidatePeerId = ByteString.CopyFrom(dto.CandidatePeerId.ToByteArray()),
             CandidateDisplayName = dto.CandidateDisplayName,
-            Note = dto.Note ?? string.Empty,
             TimestampUnixMs = dto.TimestampUnixMs
         };
+
+        if (dto.Note != null)
+        {
+            proto.Note = dto.Note;
+        }
+
+        return proto;
+    }
 
     private static IntroductionConsentRequestDto FromIntroductionConsentRequestProto(PeerIntroductionConsentRequestProto proto) =>
         new(
             IntroductionConsentId.Parse(proto.RequestId, null),
             Domain.Identities.PublicIdentityId.FromBytes(proto.CandidatePeerId.Span),
             proto.CandidateDisplayName,
-            string.IsNullOrEmpty(proto.Note) ? null : proto.Note,
+            proto.HasNote ? proto.Note : null,
             proto.TimestampUnixMs);
 
     private static PeerIntroductionConsentResponseProto ToIntroductionConsentResponseProto(IntroductionConsentResponseDto dto)
@@ -997,9 +1096,13 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         {
             RequestId = dto.RequestId.Value.ToString("N"),
             Allowed = dto.Allowed,
-            DeclineReason = dto.DeclineReason ?? string.Empty,
             RespondedAtUnixMs = dto.RespondedAtUnixMs
         };
+
+        if (dto.DeclineReason != null)
+        {
+            proto.DeclineReason = dto.DeclineReason;
+        }
 
         if (dto.Invitation != null)
         {
@@ -1014,19 +1117,27 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             IntroductionConsentId.Parse(proto.RequestId, null),
             proto.Allowed,
             proto.Invitation != null ? FromPeerInvitationProto(proto.Invitation) : null,
-            string.IsNullOrEmpty(proto.DeclineReason) ? null : proto.DeclineReason,
+            proto.HasDeclineReason ? proto.DeclineReason : null,
             proto.RespondedAtUnixMs);
 
-    private static PeerIntroductionCardProto ToPeerIntroductionCardProto(PeerIntroductionCardDto dto) =>
-        new()
+    private static PeerIntroductionCardProto ToPeerIntroductionCardProto(PeerIntroductionCardDto dto)
+    {
+        PeerIntroductionCardProto proto = new()
         {
             RequestId = dto.RequestId.Value.ToString("N"),
             IntroducedPeerId = ByteString.CopyFrom(dto.IntroducedPeerId.ToByteArray()),
             IntroducedDisplayName = dto.IntroducedDisplayName,
             Invitation = ToPeerInvitationProto(dto.Invitation),
-            Note = dto.Note ?? string.Empty,
             TimestampUnixMs = dto.TimestampUnixMs
         };
+
+        if (dto.Note != null)
+        {
+            proto.Note = dto.Note;
+        }
+
+        return proto;
+    }
 
     private static PeerIntroductionCardDto FromPeerIntroductionCardProto(PeerIntroductionCardProto proto) =>
         new(
@@ -1034,7 +1145,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             Domain.Identities.PublicIdentityId.FromBytes(proto.IntroducedPeerId.Span),
             proto.IntroducedDisplayName,
             FromPeerInvitationProto(proto.Invitation),
-            string.IsNullOrEmpty(proto.Note) ? null : proto.Note,
+            proto.HasNote ? proto.Note : null,
             proto.TimestampUnixMs);
 }
 

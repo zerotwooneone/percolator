@@ -81,10 +81,14 @@ internal static class PeerProfileMetadataStorageSerializer
             BaseNonce = ByteString.CopyFrom(b.BaseNonce),
             PlaintextSizeBytes = b.PlaintextSizeBytes,
             CiphertextSizeBytes = b.CiphertextSizeBytes,
-            MimeType = b.MimeType ?? string.Empty,
             ExpiresAtUnixSeconds = b.ExpiresAtUtc.ToUnixTimeSeconds(),
             StorageMode = (uint)b.StorageMode
         };
+
+        if (b.MimeType != null)
+        {
+            proto.MimeType = b.MimeType;
+        }
 
         if (b.RelayEndpointUri != null)
         {
@@ -134,7 +138,7 @@ internal static class PeerProfileMetadataStorageSerializer
             BaseNonce = p.BaseNonce.ToByteArray(),
             PlaintextSizeBytes = p.PlaintextSizeBytes,
             CiphertextSizeBytes = p.CiphertextSizeBytes,
-            MimeType = p.MimeType,
+            MimeType = p.HasMimeType ? p.MimeType : null,
             ExpiresAtUtc = DateTimeOffset.FromUnixTimeSeconds(p.ExpiresAtUnixSeconds),
             StorageMode = (BlobStorageMode)p.StorageMode,
             RelayEndpointUri = p.HasRelayEndpointUri ? p.RelayEndpointUri : null,

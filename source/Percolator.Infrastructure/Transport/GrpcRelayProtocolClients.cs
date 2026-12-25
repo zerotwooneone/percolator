@@ -129,9 +129,12 @@ public sealed class GrpcRelayAnonymousPreKeyClient : IRelayAnonymousPreKeyClient
         {
             var request = new FetchPreKeyBundleAnonymousRequestProto
             {
-                TargetIdentityId = ByteString.CopyFrom(targetId.ToByteArray()),
-                DeviceId = deviceId?.Value ?? 0u
+                TargetIdentityId = ByteString.CopyFrom(targetId.ToByteArray())
             };
+            if (deviceId.HasValue)
+            {
+                request.DeviceId = deviceId.Value.Value;
+            }
             if (uak != null)
             {
                 request.DeliveryToken = ByteString.CopyFrom(uak.Span);
@@ -161,6 +164,11 @@ public sealed class GrpcRelayAnonymousPreKeyClient : IRelayAnonymousPreKeyClient
                 return DomainResult<PreKeyBundle>.Failure(new DomainError("PREKEY_REGISTRATION_ID_INVALID", $"Relay returned invalid registration id {response.RegistrationId}."));
             }
 
+            if (response.SignedPrekeyId == 0)
+            {
+                return DomainResult<PreKeyBundle>.Failure(new DomainError("PREKEY_SPK_ID_INVALID", "Relay returned a pre-key bundle without a signed pre-key id."));
+            }
+
             var regId = new RegistrationId(response.RegistrationId);
             DhPublicKey? otpk = response.OneTimePrekey != null && !response.OneTimePrekey.IsEmpty
                 ? DhPublicKey.FromSpan(response.OneTimePrekey.Span)
@@ -172,7 +180,7 @@ public sealed class GrpcRelayAnonymousPreKeyClient : IRelayAnonymousPreKeyClient
                 IdentityKey.FromSpan(response.IdentityKey.Span),
                 DhPublicKey.FromSpan(response.SignedPrekey.Span),
                 DeviceLinkProof.FromSpan(response.PrekeySignature.Span),
-                response.SignedPrekeyId == 0 ? SignedPreKeyId.First : new SignedPreKeyId(response.SignedPrekeyId),
+                new SignedPreKeyId(response.SignedPrekeyId),
                 new PqPreKeyId(response.PqPrekeyId),
                 PqPreKeyPublicBytes.FromSpan(response.PqPrekey.Span),
                 DeviceLinkProof.FromSpan(response.PqPrekeySignature.Span),

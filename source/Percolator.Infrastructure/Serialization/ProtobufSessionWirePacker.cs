@@ -23,7 +23,6 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
                 Counter = header.Counter,
                 PreviousChainLength = header.PreviousChainLength
             },
-            Nonce = ByteString.Empty,
             Ciphertext = ByteString.CopyFrom(ciphertext.Span)
         };
 
@@ -51,10 +50,14 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
             InitiatorIdentityKey = ByteString.CopyFrom(header.SenderIdentityKey.Span),
             InitiatorEphemeralKey = ByteString.CopyFrom(header.SenderEphemeralKey.Span),
             SignedPrekeyId = header.SignedPreKeyId,
-            EncryptedPayload = ByteString.CopyFrom(encryptedPayload.Span),
             PqPrekeyId = header.PqPreKeyId.Value,
             PqKemCiphertext = ByteString.CopyFrom(header.PqKemCiphertext.Span)
         };
+
+        if (!encryptedPayload.IsEmpty)
+        {
+            proto.EncryptedPayload = ByteString.CopyFrom(encryptedPayload.Span);
+        }
 
         if (header.OneTimePreKeyId.HasValue)
         {
@@ -83,6 +86,11 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
             if (proto.Header == null || proto.Header.RatchetPublicKey.Length != 32)
             {
                 return DomainResult<InboundDirectEnvelope>.Failure(new DomainError("PACKER_INVALID_HEADER", "Direct session header missing or invalid DH key length"));
+            }
+
+            if (proto.Ciphertext.Length < 16)
+            {
+                return DomainResult<InboundDirectEnvelope>.Failure(new DomainError("PACKER_INVALID_CIPHERTEXT", "Direct session ciphertext is shorter than the AEAD tag."));
             }
 
             var dhKey = DhPublicKey.FromSpan(proto.Header.RatchetPublicKey.Span);
@@ -120,6 +128,15 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
         try
         {
             var proto = GroupSessionPackageProto.Parser.ParseFrom(wireBytes.Span);
+            if (proto.ConversationId.Length != 16)
+            {
+                return DomainResult<InboundGroupEnvelope>.Failure(new DomainError("PACKER_INVALID_CONVERSATION", "Group session package is missing a 16-byte conversation id."));
+            }
+
+            if (proto.Ciphertext.IsEmpty)
+            {
+                return DomainResult<InboundGroupEnvelope>.Failure(new DomainError("PACKER_INVALID_CIPHERTEXT", "Group session ciphertext cannot be empty."));
+            }
 
             return DomainResult<InboundGroupEnvelope>.Success(new InboundGroupEnvelope(
                 channelId,
@@ -151,9 +168,9 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
         try
         {
             var proto = HandshakeInvitationPackageProto.Parser.ParseFrom(wireBytes.Span);
-            if (proto.InitiatorIdentityKey.Length != 32 || proto.InitiatorEphemeralKey.Length != 32)
+            if (proto.InitiatorIdentityKey.Length != 32 || proto.InitiatorEphemeralKey.Length != 32 || proto.SignedPrekeyId == 0)
             {
-                return DomainResult<InboundHandshakeEnvelope>.Failure(new DomainError("PACKER_INVALID_KEYS", "Invalid handshake key lengths"));
+                return DomainResult<InboundHandshakeEnvelope>.Failure(new DomainError("PACKER_INVALID_KEYS", "Invalid handshake key lengths or missing signed pre-key id"));
             }
 
             if (proto.PqPrekeyId == 0 || proto.PqKemCiphertext.Length != 1569)

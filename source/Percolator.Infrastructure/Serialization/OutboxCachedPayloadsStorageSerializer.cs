@@ -52,6 +52,12 @@ internal static class OutboxCachedPayloadsStorageSerializer
         var result = new Dictionary<DeviceId, (RegistrationId, ReadOnlyMemory<byte>)>(proto.Payloads.Count);
         foreach (var entry in proto.Payloads)
         {
+            if (entry.DeviceId == 0)
+            {
+                throw new InvalidDataException(
+                    "CachedDevicePayload is missing the required device_id field.");
+            }
+
             result[new DeviceId(entry.DeviceId)] =
                 (entry.RegistrationId is >= 1 and <= 16383 ? new RegistrationId(entry.RegistrationId) : default,
                  entry.WireBytes.ToByteArray());

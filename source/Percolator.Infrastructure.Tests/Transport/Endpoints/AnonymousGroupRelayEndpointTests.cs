@@ -210,6 +210,12 @@ public class AnonymousGroupRelayEndpointTests
         {
             req.TargetUuidCiphertext = ByteString.CopyFrom(Enumerable.Repeat((byte)1, 65).ToArray());
         }
+        if (action == GroupMutationAction.ModifyRole)
+        {
+            // role is a required field for ModifyRole; set it so the request is
+            // shape-valid and reaches the authorization check under test.
+            req.Role = (int)ChannelRole.Admin;
+        }
 
         Func<Task> act = () => endpoint.CommitRosterMutation(req, CreateCallContext());
         var ex = await act.Should().ThrowAsync<RpcException>();

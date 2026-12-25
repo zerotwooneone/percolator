@@ -111,6 +111,51 @@ public class ProtobufHeaderStorageTests
     }
 
     [Test]
+    public async Task ReadHeader_MissingRequiredField_ReturnsHeaderCorrupted()
+    {
+        // duress_slot_payload absent -> empty: DEC-TWIN-SLOT-DURESS-HEADER requires
+        // CSPRNG noise there even without a duress passphrase, so empty = corrupt.
+        var header = new DatabaseHeader
+        {
+            Version = 1,
+            Argon2MemoryKb = 65536,
+            Argon2Iterations = 3,
+            Argon2Parallelism = 4,
+            MasterSlotSalt = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(16)),
+            MasterSlotNonce = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(12)),
+            MasterSlotPayload = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(48)),
+            DuressSlotSalt = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(16)),
+            DuressSlotNonce = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(12))
+        };
+        await File.WriteAllBytesAsync(_options.HeaderFilePath, header.ToByteArray());
+
+        var result = await _storage.ReadHeaderAsync();
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("HEADER_CORRUPTED");
+    }
+
+    [Test]
+    public async Task WriteHeader_MissingRequiredField_FailsWithoutTouchingFile()
+    {
+        var header = new DatabaseHeader
+        {
+            Version = 1,
+            Argon2MemoryKb = 65536,
+            Argon2Iterations = 3,
+            Argon2Parallelism = 4,
+            MasterSlotSalt = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(16)),
+            MasterSlotNonce = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(12)),
+            MasterSlotPayload = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(48))
+            // duress slot fields absent
+        };
+
+        var result = await _storage.WriteHeaderAsync(header);
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("HEADER_INCOMPLETE");
+        File.Exists(_options.HeaderFilePath).Should().BeFalse();
+    }
+
+    [Test]
     public async Task WriteAndReadHeader_RoundtripsSuccessfully()
     {
         var header = new DatabaseHeader

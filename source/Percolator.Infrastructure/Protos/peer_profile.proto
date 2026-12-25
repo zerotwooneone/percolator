@@ -16,7 +16,7 @@ message PeerProfileBlobReferenceProto {
   bytes base_nonce = 4;
   int64 plaintext_size_bytes = 5;
   int64 ciphertext_size_bytes = 6;
-  string mime_type = 7;
+  optional string mime_type = 7;
   int64 expires_at_unix_seconds = 8;
   uint32 storage_mode = 9;
   optional string relay_endpoint_uri = 10;

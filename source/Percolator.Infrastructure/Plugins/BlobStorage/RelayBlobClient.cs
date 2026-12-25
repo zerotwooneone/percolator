@@ -89,9 +89,12 @@ public sealed class RelayBlobClient : IRelayBlobClient
                     BlobId = blobIdByteString,
                     ChunkIndex = chunkIndex,
                     ChunkData = ByteString.CopyFrom(buffer, 0, bytesRead),
-                    IsFinalChunk = isFinal,
-                    UploadToken = chunkIndex == 0 ? uploadTokenByteString : ByteString.Empty
+                    IsFinalChunk = isFinal
                 };
+                if (chunkIndex == 0)
+                {
+                    chunk.UploadToken = uploadTokenByteString;
+                }
                 chunkIndex++;
 
                 await call.RequestStream.WriteAsync(chunk).ConfigureAwait(false);

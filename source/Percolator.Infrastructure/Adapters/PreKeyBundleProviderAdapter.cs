@@ -79,9 +79,12 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
             OwnerIdentityId = ByteString.CopyFrom(requesterId.ToByteArray()),
             DeviceId = localDeviceId.Value,
             DrainToken = ByteString.CopyFrom(tokens.DrainToken.Span),
-            TargetIdentityId = ByteString.CopyFrom(targetIdentityId.ToByteArray()),
-            TargetDeviceId = targetDeviceId?.Value ?? 0u
+            TargetIdentityId = ByteString.CopyFrom(targetIdentityId.ToByteArray())
         };
+        if (targetDeviceId.HasValue)
+        {
+            request.TargetDeviceId = targetDeviceId.Value.Value;
+        }
 
         try
         {
@@ -97,8 +100,15 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
                     "Fetched bundle is missing valid PQ pre-key material."));
             }
 
-            var responseDeviceId = response.DeviceId != 0 ? new DeviceId(response.DeviceId) : (targetDeviceId ?? DeviceId.Primary);
-            if (targetDeviceId.HasValue && response.DeviceId != 0 && responseDeviceId != targetDeviceId.Value)
+            if (response.DeviceId == 0)
+            {
+                return DomainResult<PreKeyBundle>.Failure(new DomainError(
+                    "PREKEY_BUNDLE_MISSING_DEVICE_ID",
+                    "Fetched bundle is missing the required selected device id."));
+            }
+
+            var responseDeviceId = new DeviceId(response.DeviceId);
+            if (targetDeviceId.HasValue && responseDeviceId != targetDeviceId.Value)
             {
                 return DomainResult<PreKeyBundle>.Failure(new DomainError(
                     "PREKEY_BUNDLE_DEVICE_MISMATCH",
@@ -120,13 +130,20 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
             }
 
             var registrationId = new RegistrationId(response.RegistrationId);
+            if (response.SignedPrekeyId == 0)
+            {
+                return DomainResult<PreKeyBundle>.Failure(new DomainError(
+                    "PREKEY_BUNDLE_MISSING_SPK_ID",
+                    "Fetched bundle is missing a signed pre-key id."));
+            }
+
             var bundle = new PreKeyBundle(
                 responseDeviceId,
                 registrationId,
                 identityKey,
                 signedPreKey,
                 prekeySig,
-                response.SignedPrekeyId == 0 ? SignedPreKeyId.First : new SignedPreKeyId(response.SignedPrekeyId),
+                new SignedPreKeyId(response.SignedPrekeyId),
                 new PqPreKeyId(response.PqPrekeyId),
                 PqPreKeyPublicBytes.FromSpan(response.PqPrekey.Span),
                 DeviceLinkProof.FromSpan(response.PqPrekeySignature.Span),

@@ -316,9 +316,12 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         var outcome = enqueueResult.Value!;
         var response = new SendMultiRecipientMessageResponseProto
         {
-            Success = outcome.MismatchedRecipients.Count == 0,
-            ErrorMessage = outcome.MismatchedRecipients.Count > 0 ? "MISMATCHED_DEVICES" : string.Empty
+            Success = outcome.MismatchedRecipients.Count == 0
         };
+        if (outcome.MismatchedRecipients.Count > 0)
+        {
+            response.ErrorMessage = "MISMATCHED_DEVICES";
+        }
 
         foreach (var unreg in outcome.UnregisteredRecipientIds)
         {
@@ -359,9 +362,9 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
 
         var targetOwnerId = PublicIdentityId.FromBytes(request.TargetIdentityId.Span);
 
-        // Resolve target account-device (wire-zero device_id selects primary/default active device).
+        // Resolve target account-device (absent device_id selects primary/default active device).
         RelayDeviceAccountId targetAccount;
-        if (request.DeviceId != 0)
+        if (request.HasDeviceId)
         {
             targetAccount = new RelayDeviceAccountId(targetOwnerId, new DeviceId(request.DeviceId));
         }
@@ -495,6 +498,11 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         if (!policy.IsFeatureEnabled(RelayFeatureFlags.Profiles))
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, "Profiles feature is disabled on this relay."));
+        }
+
+        if (request.UploadToken.Length != 32)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Upload token must be exactly 32 bytes."));
         }
 
         var tokenCheck = _ephemeralTokenStore.TryConsumeUploadFormToken(request.UploadToken.Span, request.Ciphertext.Length);
@@ -658,6 +666,11 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                     var chunk = requestStream.Current;
                     if (!uploadTokenValidated)
                     {
+                        if (!chunk.HasUploadToken || chunk.UploadToken.IsEmpty)
+                        {
+                            throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
+                        }
+
                         var tokenResult = _ephemeralTokenStore.TryConsumeUploadFormToken(chunk.UploadToken.Span, chunk.ChunkData.Length);
                         if (tokenResult.IsFailure)
                         {
@@ -668,7 +681,7 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                         uploadTokenValidated = true;
                     }
 
-                    if (chunk.BlobId != null && !chunk.BlobId.IsEmpty)
+                    if (chunk.HasBlobId)
                     {
                         if (chunk.BlobId.Length != 32)
                         {

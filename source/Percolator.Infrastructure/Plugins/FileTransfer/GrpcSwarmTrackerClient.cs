@@ -95,7 +95,8 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
         }
 
         StunEndpointDescriptor? stunEndpoint = null;
-        if (!string.IsNullOrWhiteSpace(response.StunHost) && response.StunPort is >= 1 and <= 65535)
+        if (response.HasStunHost && response.HasStunPort &&
+            !string.IsNullOrWhiteSpace(response.StunHost) && response.StunPort is >= 1 and <= 65535)
         {
             stunEndpoint = new StunEndpointDescriptor(
                 EndpointHost.Parse(response.StunHost),

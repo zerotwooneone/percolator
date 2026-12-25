@@ -218,7 +218,7 @@ public sealed class GrpcRelayMailboxClient : IRelayMailboxClient
                         Interlocked.Exchange(ref _serverTimeEpochMillis, (long)msg.ServerTimeEpochMillis);
                     }
 
-                    if (msg.QueueEmpty)
+                    if (msg.HasQueueEmpty && msg.QueueEmpty)
                     {
                         Volatile.Write(ref _isQueueEmpty, 1);
                     }

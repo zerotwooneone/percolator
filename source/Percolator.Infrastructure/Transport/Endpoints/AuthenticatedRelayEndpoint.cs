@@ -126,7 +126,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             request.RegistrationId is 0 or > 16383 ||
             request.DeliveryToken.Length != 16 ||
             request.DrainToken.Length != 32 ||
-            (request.ExistingDrainToken.Length != 0 && request.ExistingDrainToken.Length != 32))
+            (request.HasExistingDrainToken && request.ExistingDrainToken.Length != 32))
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Owner identity id (16B), device id, registration id (1..16383), delivery token (16B), and drain token (32B) are required."));
         }
@@ -137,7 +137,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         var account = new RelayDeviceAccountId(ownerIdentityId, deviceId);
 
         // First-time account claim requires Account-IK proof-of-possession when no prior drain token is presented.
-        if (request.ExistingDrainToken.IsEmpty)
+        if (!request.HasExistingDrainToken)
         {
             if (request.IdentityKey.Length != 32 || request.PopSignature.Length != 64)
             {
@@ -217,9 +217,9 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
     {
         var deliveryToken = DeliveryToken.FromSpan(request.DeliveryToken.Span);
         var drainToken = DrainToken.FromSpan(request.DrainToken.Span);
-        var existingDrainToken = request.ExistingDrainToken.IsEmpty
-            ? null
-            : DrainToken.FromSpan(request.ExistingDrainToken.Span);
+        var existingDrainToken = request.HasExistingDrainToken
+            ? DrainToken.FromSpan(request.ExistingDrainToken.Span)
+            : null;
 
         var regResult = await _capabilityStore.RegisterDeviceAsync(
             account,
@@ -567,7 +567,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
         var targetOwnerId = PublicIdentityId.FromBytes(request.TargetIdentityId.Span);
         RelayDeviceAccountId targetAccount;
-        if (request.TargetDeviceId != 0)
+        if (request.HasTargetDeviceId)
         {
             targetAccount = new RelayDeviceAccountId(targetOwnerId, new DeviceId(request.TargetDeviceId));
         }
