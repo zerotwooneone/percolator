@@ -85,7 +85,7 @@ internal static class PeerProfileMetadataStorageSerializer
             StorageMode = (uint)b.StorageMode
         };
 
-        if (b.MimeType != null)
+        if (!string.IsNullOrEmpty(b.MimeType))
         {
             proto.MimeType = b.MimeType;
         }
@@ -138,7 +138,7 @@ internal static class PeerProfileMetadataStorageSerializer
             BaseNonce = p.BaseNonce.ToByteArray(),
             PlaintextSizeBytes = p.PlaintextSizeBytes,
             CiphertextSizeBytes = p.CiphertextSizeBytes,
-            MimeType = p.HasMimeType ? p.MimeType : null,
+            MimeType = p.HasMimeType ? p.MimeType : string.Empty,
             ExpiresAtUtc = DateTimeOffset.FromUnixTimeSeconds(p.ExpiresAtUnixSeconds),
             StorageMode = (BlobStorageMode)p.StorageMode,
             RelayEndpointUri = p.HasRelayEndpointUri ? p.RelayEndpointUri : null,

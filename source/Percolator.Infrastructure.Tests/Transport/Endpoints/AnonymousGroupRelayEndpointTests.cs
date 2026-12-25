@@ -184,7 +184,7 @@ public class AnonymousGroupRelayEndpointTests
             EncryptedDisappearingTimer = ByteString.CopyFrom(new byte[33]),
             ZkPublicParams = ByteString.CopyFrom(new byte[64]),
             ZkPresentationProof = Proof(1),
-            InitialPendingMembers = { new GenesisPendingMemberProto { UuidCiphertext = memberCipher, Role = 0 } }
+            InitialPendingMembers = { new GenesisPendingMemberProto { UuidCiphertext = memberCipher, Role = (int)ChannelRole.Member } }
         }, CreateCallContext());
 
         await endpoint.CommitRosterMutation(new CommitRosterMutationRequest

@@ -58,8 +58,14 @@ internal static class OutboxCachedPayloadsStorageSerializer
                     "CachedDevicePayload is missing the required device_id field.");
             }
 
+            if (entry.RegistrationId is not (>= 1 and <= 16383))
+            {
+                throw new InvalidDataException(
+                    $"CachedDevicePayload registration_id {entry.RegistrationId} is outside the valid range 1..16383.");
+            }
+
             result[new DeviceId(entry.DeviceId)] =
-                (entry.RegistrationId is >= 1 and <= 16383 ? new RegistrationId(entry.RegistrationId) : default,
+                (new RegistrationId(entry.RegistrationId),
                  entry.WireBytes.ToByteArray());
         }
 

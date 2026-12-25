@@ -72,6 +72,12 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
             }
         }
 
+        if (credential == null)
+        {
+            throw new InvalidOperationException(
+                "Cannot announce to the swarm tracker without a relay transfer credential.");
+        }
+
         var channel = _channelFactory.GetOrCreateChannel(exchangeUri, ChannelPoolKind.Unauthenticated);
         var client = new SwarmTrackerService.SwarmTrackerServiceClient(channel);
 
@@ -80,7 +86,7 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
             SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
             EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span),
             PeerRole = role == SwarmPeerRole.Seeder ? 1u : 2u,
-            RelayTransferCredential = credential != null ? ByteString.CopyFrom(Convert.FromBase64String(credential.Token)) : ByteString.Empty
+            RelayTransferCredential = ByteString.CopyFrom(Convert.FromBase64String(credential.Token))
         };
 
         var response = await client.AnnounceAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);

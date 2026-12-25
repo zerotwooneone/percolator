@@ -48,8 +48,7 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
         {
             var relayEntries = _relayDirectory.ListAsync().GetAwaiter().GetResult();
             var relayEntry = relayEntries.FirstOrDefault(e => e.Endpoint == relayEndpoint);
-            var trustRootPublicKey = relayEntry?.RelaySigningPublicKey;
-            if (trustRootPublicKey == null)
+            if (relayEntry?.RelaySigningPublicKey is not { } trustRootPublicKey)
             {
                 return DomainResult<InboundEnvelope>.Failure(new DomainError(
                     "RELAY_SIGNING_KEY_MISSING",
@@ -130,6 +129,15 @@ public sealed class SealedEnvelopeUnwrapper : ISealedEnvelopeUnwrapper
                     case SignalCrypto.CiphertextTypePlaintext:
                     {
                         var receiptProto = DecryptionErrorReceiptProto.Parser.ParseFrom(decrypted.InnerCiphertext);
+                        if (receiptProto.OriginalSenderId.Length != 16 ||
+                            receiptProto.OriginalSenderDeviceId == 0 ||
+                            receiptProto.OriginalTimestampUnixMs == 0)
+                        {
+                            return DomainResult<InboundEnvelope>.Failure(new DomainError(
+                                "CORRUPTED_ENVELOPE",
+                                "Decryption error receipt is missing required sender or timestamp fields."));
+                        }
+
                         var originalSenderId = PublicIdentityId.FromBytes(receiptProto.OriginalSenderId.Span);
                         var receiptChannelId = receiptProto.HasChannelId && receiptProto.ChannelId.Length == 16
                             ? ChannelId.FromBytes(receiptProto.ChannelId.Span)

@@ -121,6 +121,11 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Pending member ciphertexts must be 65 bytes."));
         }
 
+        if (request.InitialPendingMembers.Any(p => p.Role is not ((int)ChannelRole.Member or (int)ChannelRole.Admin)))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Pending member roles must be valid ChannelRole values."));
+        }
+
         var channelId = ParseConversationId(request.ConversationId);
         var encryptedTitle = EncryptedFieldBytes.FromSpan(request.EncryptedTitle.Span);
         var encryptedTimer = EncryptedFieldBytes.FromSpan(request.EncryptedDisappearingTimer.Span);
@@ -414,6 +419,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
 
             case GroupMutationAction.PromotePendingMember:
                 RejectTarget(request);
+                RejectRole(request);
                 return new RelayMutationDelta.PromotePending(
                     request.HasEncryptedField && !request.EncryptedField.IsEmpty
                         ? EncryptedFieldBytes.FromSpan(request.EncryptedField.Span)
@@ -421,12 +427,14 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
 
             case GroupMutationAction.DeletePendingMember:
                 RequireTarget(request);
+                RejectRole(request);
                 RejectField(request);
                 return new RelayMutationDelta.DeletePending(
                     UuidCiphertextBytes.FromSpan(request.TargetUuidCiphertext.Span));
 
             case GroupMutationAction.DeleteMember:
                 RequireTarget(request);
+                RejectRole(request);
                 RejectField(request);
                 return new RelayMutationDelta.DeleteMember(
                     UuidCiphertextBytes.FromSpan(request.TargetUuidCiphertext.Span));
@@ -441,18 +449,21 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
 
             case GroupMutationAction.ModifyTitle:
                 RejectTarget(request);
+                RejectRole(request);
                 RequireField(request);
                 return new RelayMutationDelta.SetTitle(
                     EncryptedFieldBytes.FromSpan(request.EncryptedField.Span));
 
             case GroupMutationAction.ModifyTimer:
                 RejectTarget(request);
+                RejectRole(request);
                 RequireField(request);
                 return new RelayMutationDelta.SetDisappearingTimer(
                     EncryptedFieldBytes.FromSpan(request.EncryptedField.Span));
 
             case GroupMutationAction.ModifyMemberProfile:
                 RejectTarget(request);
+                RejectRole(request);
                 return new RelayMutationDelta.SetOwnProfileCredential(
                     request.HasEncryptedField && !request.EncryptedField.IsEmpty
                         ? EncryptedFieldBytes.FromSpan(request.EncryptedField.Span)
@@ -497,9 +508,17 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
 
     private static void RequireRole(CommitRosterMutationRequest request)
     {
-        if (!request.HasRole)
+        if (!request.HasRole || request.Role is not ((int)ChannelRole.Member or (int)ChannelRole.Admin))
         {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, "role is required for this mutation action."));
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "role must be present and a valid ChannelRole for this mutation action."));
+        }
+    }
+
+    private static void RejectRole(CommitRosterMutationRequest request)
+    {
+        if (request.HasRole)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "role is not valid for this mutation action."));
         }
     }
 

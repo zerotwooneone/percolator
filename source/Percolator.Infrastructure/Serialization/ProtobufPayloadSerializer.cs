@@ -356,9 +356,12 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         {
             TransferSessionId = ByteString.CopyFrom(accept.TransferSessionId.ToByteArray()),
             RoutingPreference = (uint)accept.RoutingPreference,
-            TotalChunks = accept.ResumptionBitfield.TotalChunks.Count,
-            ResumptionBitfield = ByteString.CopyFrom(accept.ResumptionBitfield.ToByteArray())
+            TotalChunks = accept.ResumptionBitfield.TotalChunks.Count
         };
+        if (!accept.ResumptionBitfield.IsEmpty)
+        {
+            proto.ResumptionBitfield = ByteString.CopyFrom(accept.ResumptionBitfield.ToByteArray());
+        }
 
         foreach (DirectEndpointCandidate candidate in accept.ReceiverCandidates)
         {
@@ -392,7 +395,10 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
                 (DirectCandidateKind)c.Kind));
         }
 
-        Bitfield bitfield = Bitfield.FromBytes(proto.ResumptionBitfield.Span, ChunkCount.FromInt(proto.TotalChunks));
+        var chunkCount = ChunkCount.FromInt(proto.TotalChunks);
+        Bitfield bitfield = proto.HasResumptionBitfield
+            ? Bitfield.FromBytes(proto.ResumptionBitfield.Span, chunkCount)
+            : Bitfield.Empty(chunkCount);
         CertSha256Fingerprint? receiverCertSha256 = proto.HasReceiverCertSha256
             ? CertSha256Fingerprint.FromSpan(proto.ReceiverCertSha256.Span)
             : null;
@@ -479,7 +485,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
         new(
             TransferSessionId.FromBytes(proto.TransferSessionId.Span),
             (IceSignalKind)proto.Kind,
-            proto.HasSdpOrCandidate ? proto.SdpOrCandidate : null,
+            proto.SdpOrCandidate,
             proto.HasCandidateMid ? proto.CandidateMid : null,
             proto.HasDtlsFingerprintSha256 ? CertSha256Fingerprint.FromSpan(proto.DtlsFingerprintSha256.Span) : null,
             proto.HasPipeToken ? PipeRendezvousToken.FromSpan(proto.PipeToken.Span) : null,
@@ -647,9 +653,9 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
 
         LinkPreviewDto? linkPreview = proto.LinkPreview != null
             ? new LinkPreviewDto(
-                proto.LinkPreview.HasTitle ? proto.LinkPreview.Title : null,
-                proto.LinkPreview.HasDescription ? proto.LinkPreview.Description : null,
-                proto.LinkPreview.HasCanonicalUrl ? proto.LinkPreview.CanonicalUrl : null,
+                proto.LinkPreview.Title,
+                proto.LinkPreview.Description,
+                proto.LinkPreview.CanonicalUrl,
                 proto.LinkPreview.ThumbnailBlob != null ? FromBlobRefProto(proto.LinkPreview.ThumbnailBlob) : null)
             : null;
 
@@ -659,7 +665,7 @@ public sealed class ProtobufPayloadSerializer : IPayloadSerializer
             attachments.Add(new MediaAttachmentDto(
                 new BlobId(a.BlobId),
                 a.HasFileName ? a.FileName : null,
-                a.HasContentType ? a.ContentType : null,
+                a.ContentType,
                 a.ByteSize,
                 a.HasWidth ? a.Width : null,
                 a.HasHeight ? a.Height : null,

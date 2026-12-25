@@ -104,14 +104,14 @@ public class PeerProfileMetadataStorageSerializerTests
     }
 
     [Test]
-    public void AvatarReferenceRoundTrip_AbsentMimeType_PreservesNull()
+    public void AvatarReferenceRoundTrip_EmptyMimeType_LeavesFieldAbsent()
     {
-        var reference = CreateBlobReference() with { MimeType = null };
+        var reference = CreateBlobReference() with { MimeType = string.Empty };
 
         var restored = PeerProfileMetadataStorageSerializer.DeserializeAvatarReference(
             PeerProfileMetadataStorageSerializer.SerializeAvatarReference(reference));
 
-        restored.MimeType.Should().BeNull("absent mime_type must not collapse into an empty-string sentinel");
+        restored.MimeType.Should().BeEmpty("absent mime_type round-trips to the empty-string domain value");
     }
 
     [Test]

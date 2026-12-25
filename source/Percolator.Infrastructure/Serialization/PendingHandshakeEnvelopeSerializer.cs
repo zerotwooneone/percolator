@@ -83,8 +83,8 @@ internal static class PendingHandshakeEnvelopeSerializer
         // cannot be presence-checked as a non-optional field; fixed-length keys and
         // ids can.
         if (proto.SenderDeviceId == 0 || proto.SenderIdentityKey.IsEmpty ||
-            proto.SenderEphemeralKey.IsEmpty || proto.PqPreKeyId == 0 ||
-            proto.PqKemCiphertext.IsEmpty)
+            proto.SenderEphemeralKey.IsEmpty || proto.SignedPreKeyId == 0 ||
+            proto.PqPreKeyId == 0 || proto.PqKemCiphertext.IsEmpty)
         {
             throw new InvalidDataException(
                 "PendingHandshakeEnvelopeProto is missing a required field.");

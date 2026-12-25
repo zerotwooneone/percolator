@@ -169,6 +169,11 @@ public sealed class GrpcRelayAnonymousPreKeyClient : IRelayAnonymousPreKeyClient
                 return DomainResult<PreKeyBundle>.Failure(new DomainError("PREKEY_SPK_ID_INVALID", "Relay returned a pre-key bundle without a signed pre-key id."));
             }
 
+            if (response.PqPrekeyId == 0 || response.PqPrekey.Length != 1569 || response.PqPrekeySignature.Length != 64)
+            {
+                return DomainResult<PreKeyBundle>.Failure(new DomainError("PREKEY_BUNDLE_INVALID_PQ", "Relay returned a bundle missing valid PQ pre-key material."));
+            }
+
             var regId = new RegistrationId(response.RegistrationId);
             DhPublicKey? otpk = response.OneTimePrekey != null && !response.OneTimePrekey.IsEmpty
                 ? DhPublicKey.FromSpan(response.OneTimePrekey.Span)
@@ -194,6 +199,10 @@ public sealed class GrpcRelayAnonymousPreKeyClient : IRelayAnonymousPreKeyClient
         catch (RpcException ex)
         {
             return DomainResult<PreKeyBundle>.Failure(new DomainError("PREKEY_FETCH_FAILED", ex.Status.Detail ?? ex.Message));
+        }
+        catch (Exception ex)
+        {
+            return DomainResult<PreKeyBundle>.Failure(new DomainError("PREKEY_FETCH_FAILED", $"Malformed relay pre-key bundle: {ex.Message}"));
         }
     }
 }
