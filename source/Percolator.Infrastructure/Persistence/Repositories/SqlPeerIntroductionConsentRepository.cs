@@ -14,17 +14,15 @@ using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Entities;
-using Percolator.PluginSdk;
+using Percolator.Infrastructure.Serialization;
 
 public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionConsentRepository
 {
     private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
-    private readonly IPayloadSerializer _serializer;
 
-    public SqlPeerIntroductionConsentRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory, IPayloadSerializer serializer)
+    public SqlPeerIntroductionConsentRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)
     {
         _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
-        _serializer = serializer ?? throw new ArgumentNullException(nameof(serializer));
     }
 
     public async Task AddAsync(PeerIntroductionConsent consent, CancellationToken ct = default)
@@ -32,12 +30,9 @@ public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionCons
         ArgumentNullException.ThrowIfNull(consent);
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        byte[]? invitationData = null;
-        if (consent.Invitation != null)
-        {
-            var wireDto = PeerInvitationWireDto.FromDomain(consent.Invitation);
-            invitationData = _serializer.Serialize(wireDto).ToArray();
-        }
+        byte[]? invitationData = consent.Invitation != null
+            ? PeerInvitationStorageSerializer.Serialize(consent.Invitation)
+            : null;
 
         var entity = new PeerIntroductionConsentEntity
         {
@@ -75,12 +70,9 @@ public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionCons
             throw new InvalidOperationException($"PeerIntroductionConsent with RequestId '{consent.RequestId}' not found for update.");
         }
 
-        byte[]? invitationData = null;
-        if (consent.Invitation != null)
-        {
-            var wireDto = PeerInvitationWireDto.FromDomain(consent.Invitation);
-            invitationData = _serializer.Serialize(wireDto).ToArray();
-        }
+        byte[]? invitationData = consent.Invitation != null
+            ? PeerInvitationStorageSerializer.Serialize(consent.Invitation)
+            : null;
 
         entity.Status = (byte)consent.Status;
         entity.InvitationData = invitationData;
@@ -138,19 +130,9 @@ public sealed class SqlPeerIntroductionConsentRepository : IPeerIntroductionCons
 
     private PeerIntroductionConsent MapToDomain(PeerIntroductionConsentEntity entity)
     {
-        PeerInvitation? invitation = null;
-        if (entity.InvitationData is { Length: > 0 })
-        {
-            var deserialized = _serializer.Deserialize<PeerInvitationWireDto>(entity.InvitationData);
-            if (deserialized.IsSuccess)
-            {
-                var domRes = deserialized.Value.ToDomain();
-                if (domRes.IsSuccess)
-                {
-                    invitation = domRes.Value;
-                }
-            }
-        }
+        PeerInvitation? invitation = entity.InvitationData is { Length: > 0 }
+            ? PeerInvitationStorageSerializer.Deserialize(entity.InvitationData)
+            : null;
 
         DateTimeOffset createdAt = DateTimeOffset.FromUnixTimeMilliseconds((long)entity.CreatedAtUnixMs);
         DateTimeOffset? respondedAt = entity.RespondedAtUnixMs.HasValue

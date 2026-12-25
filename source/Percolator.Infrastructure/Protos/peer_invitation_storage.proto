@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+package percolator.infrastructure;
+
+option csharp_namespace = "Percolator.Infrastructure.Protos";
+
+// Storage-only message for PeerIntroductionConsentEntity.InvitationData (REPO-011).
+// Never coupled to chat.proto wire messages.
+message PeerInvitationStorageProto {
+  bytes inviter_identity_id = 1;       // 16-byte PublicIdentityId
+  bytes inviter_identity_key = 2;      // 32-byte Ed25519 IdentityKey
+  string relay_endpoint = 3;           // Normalized RelayEndpoint (percolator://...)
+  bytes relay_signing_public_key = 4;  // 32-byte Ed25519 RelaySigningPublicKey (populated in INT-REF-04B)
+}

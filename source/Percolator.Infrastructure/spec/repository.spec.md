@@ -126,7 +126,8 @@ Rules for blob columns:
    `.proto` under `Protos/` (`csharp_namespace = "Percolator.Infrastructure.Protos"`, glob-included
    by the csproj) plus a small `*StorageSerializer` mapper in `Serialization/`.
    - Conformant examples: `PendingHandshakeEnvelopeProto`, `SkippedMessageKeysProto`,
-     `CachedDevicePayloadsProto`, `PeerProfileMetadataProto`/`PeerProfileBlobReferenceProto`.
+     `CachedDevicePayloadsProto`, `PeerProfileMetadataProto`/`PeerProfileBlobReferenceProto`,
+     `PeerInvitationStorageProto`.
    - Do NOT reuse wire protos (e.g. `ProfileMetadataPayloadProto`) for storage: wire and
      storage formats have independent evolution constraints. Wire protos may use lossy
      empty-string sentinels; storage protos should use `optional` fields so nulls round-trip.

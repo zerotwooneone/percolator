@@ -9,23 +9,22 @@ using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
+using System.IO;
+using Percolator.Infrastructure.Persistence.Entities;
 using Percolator.Infrastructure.Persistence.Repositories;
-using Percolator.Infrastructure.Serialization;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
 
 [TestFixture]
 public sealed class SqlitePeerIntroductionConsentRepositoryTests
 {
     private SqliteTestDb _db = null!;
-    private ProtobufPayloadSerializer _serializer = null!;
     private SqlPeerIntroductionConsentRepository _repo = null!;
 
     [SetUp]
     public void SetUp()
     {
         _db = new SqliteTestDb();
-        _serializer = new ProtobufPayloadSerializer();
-        _repo = new SqlPeerIntroductionConsentRepository(_db.ContextFactory, _serializer);
+        _repo = new SqlPeerIntroductionConsentRepository(_db.ContextFactory);
     }
 
     [TearDown]
@@ -67,7 +66,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
         await _repo.AddAsync(consent);
 
         // Rehydrate using fresh DbContext to verify SQLite persistence durability
-        var freshRepo = new SqlPeerIntroductionConsentRepository(_db.ContextFactory, _serializer);
+        var freshRepo = new SqlPeerIntroductionConsentRepository(_db.ContextFactory);
 
         var retrieved = await freshRepo.GetByIdAsync(requestId);
         retrieved.Should().NotBeNull();
@@ -121,7 +120,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
         await _repo.UpdateAsync(consent);
 
         // Verify across DbContext boundary
-        var freshRepo = new SqlPeerIntroductionConsentRepository(_db.ContextFactory, _serializer);
+        var freshRepo = new SqlPeerIntroductionConsentRepository(_db.ContextFactory);
 
         var retrieved = await freshRepo.GetByIdAsync(requestId);
         retrieved.Should().NotBeNull();
@@ -160,7 +159,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
 
         await _repo.UpdateAsync(consent);
 
-        var freshRepo = new SqlPeerIntroductionConsentRepository(_db.ContextFactory, _serializer);
+        var freshRepo = new SqlPeerIntroductionConsentRepository(_db.ContextFactory);
 
         var retrieved = await freshRepo.GetByIdAsync(requestId);
         retrieved.Should().NotBeNull();
@@ -234,5 +233,35 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
         results.Should().HaveCount(2);
         results[0].RequestId.Should().Be(consent2.RequestId);
         results[1].RequestId.Should().Be(consent1.RequestId);
+    }
+
+    [Test]
+    public async Task GetByIdAsync_CorruptInvitationData_ThrowsInvalidDataException()
+    {
+        // REPO-011 fail-closed: a corrupt invitation_data blob must throw rather
+        // than silently collapsing to Invitation == null.
+        var requestId = IntroductionConsentId.New();
+
+        await using (var db = await _db.ContextFactory.CreateDbContextAsync())
+        {
+            db.PeerIntroductionConsents.Add(new PeerIntroductionConsentEntity
+            {
+                RequestId = requestId.Value,
+                ChannelId = ChannelId.New().Value,
+                LocalIdentityId = PublicIdentityId.New().ToByteArray(),
+                RemotePeerId = PublicIdentityId.New().ToByteArray(),
+                CandidatePeerId = PublicIdentityId.New().ToByteArray(),
+                CandidateDisplayName = "Charlie",
+                Direction = (byte)IntroductionDirection.InboundRequest,
+                Status = (byte)IntroductionStatus.Pending,
+                // Proto-valid but domain-invalid: inviter_identity_id is 1 byte, not 16.
+                InvitationData = new byte[] { 0x0A, 0x01, 0x01 },
+                CreatedAtUnixMs = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var act = async () => await _repo.GetByIdAsync(requestId);
+        await act.Should().ThrowAsync<InvalidDataException>();
     }
 }
