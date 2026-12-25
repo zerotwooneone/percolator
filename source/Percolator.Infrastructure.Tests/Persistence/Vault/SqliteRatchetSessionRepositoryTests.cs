@@ -1,6 +1,7 @@
 namespace Percolator.Infrastructure.Tests.Persistence.Vault;
 
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using FluentAssertions;
 using NUnit.Framework;
@@ -139,6 +140,54 @@ public class SqliteRatchetSessionRepositoryTests
         loaded.Should().NotBeNull();
         loaded!.Id.Should().Be(session2.Id);
         loaded.ExportSnapshot().RootKeyBytes.Should().Equal(rootKeyBytes2);
+    }
+
+    [Test]
+    public async Task SaveAndLoad_PreservesSkippedMessageKeys()
+    {
+        // Arrange: a session carrying skipped message keys for out-of-order delivery.
+        var ownerId = Domain.Identities.PublicIdentityId.New();
+        var remoteId = Domain.Identities.PublicIdentityId.New();
+        var ownerDevice = DeviceId.Primary;
+        var remoteDevice = new DeviceId(2);
+
+        byte[] rootKeyBytes = new byte[32];
+        Array.Fill(rootKeyBytes, (byte)0x55);
+        byte[] remotePubBytes = new byte[32];
+        Array.Fill(remotePubBytes, (byte)0x66);
+        byte[] skippedKey1 = new byte[32];
+        Array.Fill(skippedKey1, (byte)0x77);
+        byte[] skippedKey2 = new byte[32];
+        Array.Fill(skippedKey2, (byte)0x88);
+
+        var skipped = new List<KeyValuePair<uint, MessageKey>>
+        {
+            new(3, MessageKey.FromSpan(skippedKey1)),
+            new(17, MessageKey.FromSpan(skippedKey2))
+        };
+
+        var session = DirectRatchetSession.Rehydrate(
+            ownerId,
+            ownerDevice,
+            remoteId,
+            remoteDevice,
+            ChainKey.FromSpan(rootKeyBytes),
+            sendingChainKey: null,
+            receivingChainKey: null,
+            remoteEphemeralPublicKey: DhPublicKey.FromSpan(remotePubBytes),
+            skippedKeys: skipped);
+
+        // Act
+        await _repository.SaveSessionAsync(session, Endpoint1);
+        var newRepo = new SqliteRatchetSessionRepository(_testDb.ContextFactory);
+        var loaded = await newRepo.GetSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, Endpoint1);
+
+        // Assert
+        loaded.Should().NotBeNull();
+        var snapshot = loaded!.ExportSnapshot();
+        snapshot.SkippedMessageKeys.Should().HaveCount(2);
+        snapshot.SkippedMessageKeys[3].Should().Equal(skippedKey1);
+        snapshot.SkippedMessageKeys[17].Should().Equal(skippedKey2);
     }
 
     [Test]

@@ -25,6 +25,7 @@ Any file governed by this specification SHOULD include this header comment on li
 | **[REPO-008]** | **Zero Intermediate Allocations for Binary Lookups** | Deduplicate or index byte arrays using dedicated binary comparers (`ByteArrayComparer.Instance`) or strongly-typed value objects. | MUST NOT allocate hex strings (`Convert.ToHexString`) or Base64 strings in database read/write loops for hashing or deduplication. |
 | **[REPO-009]** | **ChangeTracker Cleanliness & AsNoTracking** | Use `.AsNoTracking()` for all read-only queries and aggregate rehydrations. When executing raw ADO.NET SQL commands, rely on short-lived context disposal to prevent change tracker desynchronization. | MUST NOT rely on EF Core change tracking across disparate threads or mix raw SQL with tracked entities on long-lived contexts. |
 | **[REPO-010]** | **Idempotent Persistence** | Ensure re-saving an aggregate or related records is idempotent. Immutable child tables (e.g., manifest files) MUST handle re-save without primary key collisions or duplicated rows. | MUST NOT assume `SaveAsync` is only called once per aggregate lifecycle; subsequent calls for state changes must not fail or corrupt state. |
+| **[REPO-011]** | **Structured Blob Encoding Standard** | Structured multi-field persistence payloads stored in a single column MUST be encoded via a dedicated proto3 storage message under `Protos/` with a mapper in `Serialization/` (precedent: `PendingHandshakeEnvelopeSerializer`). Repeating groups of entity references MUST be normalized into child tables instead of packed blobs (precedent: `chat_group_invitation_members`, `chat_message_mentions`). Flat crypto material (`byte[]` key/ciphertext columns) and homogeneous fixed-stride primitive arrays MAY remain plain `BLOB` columns. | MUST NOT introduce new hand-rolled `BinaryWriter`/`BinaryReader`/`BinaryPrimitives` packed layouts, ad-hoc JSON text columns, or reused wire-format protos for storage blobs. Any blob column added after this rule MUST follow this standard. |
 
 ---
 
@@ -107,3 +108,39 @@ All query criteria MUST be pushed to the database engine.
 - In `PercolatorDbContext`, properties of type `DateTimeOffset` are globally configured with `DateTimeOffsetToTicksConverter`, mapping them to 64-bit integer UTC ticks in SQLite.
 - Consequently, LINQ predicates such as `s.CreatedAtUtc < createdBeforeUtc` translate directly to numeric SQL comparisons (`WHERE created_at_utc < @p0`).
 - Filtering in memory via `.ToListAsync()` followed by LINQ-to-Objects `.Where()` wastes memory and IO bandwidth and is strictly prohibited.
+
+---
+
+### 2.5 Structured Blob Encoding Standard ([REPO-011])
+
+Persistence-layer blob columns historically used three inconsistent encodings: hand-rolled
+`BinaryWriter`/`BinaryReader` layouts, protobuf storage messages, and `System.Text.Json` text
+columns. Hand-rolled binary layouts are schema-fragile — fixed field order and zero optionality
+mean any added or removed field silently corrupts or orphans persisted rows (the pre-protobuf
+pending-handshake blob silently dropped six envelope fields). Proto3 field-numbered encoding
+makes schema evolution additive and backward/forward tolerant.
+
+Rules for blob columns:
+
+1. **Structured multi-field payloads → dedicated storage proto.** Each concern gets its own
+   `.proto` under `Protos/` (`csharp_namespace = "Percolator.Infrastructure.Protos"`, glob-included
+   by the csproj) plus a small `*StorageSerializer` mapper in `Serialization/`.
+   - Conformant examples: `PendingHandshakeEnvelopeProto`, `SkippedMessageKeysProto`,
+     `CachedDevicePayloadsProto`, `PeerProfileMetadataProto`/`PeerProfileBlobReferenceProto`.
+   - Do NOT reuse wire protos (e.g. `ProfileMetadataPayloadProto`) for storage: wire and
+     storage formats have independent evolution constraints. Wire protos may use lossy
+     empty-string sentinels; storage protos should use `optional` fields so nulls round-trip.
+   - Do NOT extend `ProtobufPayloadSerializer`'s app-payload type-switch with storage types.
+2. **Repeating groups of entity references → child table, not a blob.** Member/attachment/mention
+   collections belong in keyed child tables (`chat_group_invitation_members`,
+   `chat_message_mentions`, `chat_attachments`) so they remain SQL-addressable. Configure
+   `DeleteBehavior.Cascade` and also delete child rows explicitly in repository purge paths —
+   do not rely on `PRAGMA foreign_keys` being enabled.
+3. **Flat payloads stay plain.** Crypto material (keys, ciphertexts, signatures, tokens) and
+   homogeneous fixed-stride primitive arrays (e.g., `ConcatenatedLeaves` 32-byte Merkle hashes,
+   composite routing-token key columns) keep plain `BLOB` columns — proto buys nothing where
+   no multi-field structure exists.
+4. **Encoding changes orphan persisted rows unless a migration or dual-read path exists.**
+   During active development, pre-existing databases are deleted on schema change, so single-format
+   reads are acceptable — but this posture MUST be revisited before any release that preserves
+   user databases.

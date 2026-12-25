@@ -61,6 +61,7 @@ public class PercolatorDbContext : DbContext
     public DbSet<ChatMessageMentionEntity> ChatMessageMentions => Set<ChatMessageMentionEntity>();
     public DbSet<ChatAttachmentEntity> ChatAttachments => Set<ChatAttachmentEntity>();
     public DbSet<ChatGroupInvitationEntity> ChatGroupInvitations => Set<ChatGroupInvitationEntity>();
+    public DbSet<ChatGroupInvitationMemberEntity> ChatGroupInvitationMembers => Set<ChatGroupInvitationMemberEntity>();
     public DbSet<ChatUnknownGroupMessageEntity> ChatUnknownGroupMessages => Set<ChatUnknownGroupMessageEntity>();
     public DbSet<PeerIntroductionConsentEntity> PeerIntroductionConsents => Set<PeerIntroductionConsentEntity>();
     public DbSet<RelayRegistrationEntity> RelayRegistrations => Set<RelayRegistrationEntity>();
@@ -452,6 +453,7 @@ public class PercolatorDbContext : DbContext
             entity.HasKey(e => new { e.OwnerIdentityId, e.PeerId });
             entity.Property(e => e.DisplayName).HasMaxLength(64).IsRequired();
             entity.Property(e => e.StatusBio).HasMaxLength(512);
+            entity.Property(e => e.AvatarReferenceBlob).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
         });
         // 24. Peer Profile Snapshots
         modelBuilder.Entity<PeerProfileSnapshotEntity>(entity =>
@@ -459,7 +461,7 @@ public class PercolatorDbContext : DbContext
             entity.ToTable("peer_profile_snapshots");
             entity.HasKey(e => new { e.OwnerIdentityId, e.PeerId, e.SourceEndpoint });
             entity.Property(e => e.BlindedLocator).HasColumnType("BLOB");
-            entity.Property(e => e.MetadataJson).IsRequired();
+            entity.Property(e => e.MetadataBlob).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
             entity.HasIndex(e => new { e.OwnerIdentityId, e.PeerId, e.LastObservedAtUtc })
                 .HasDatabaseName("ix_peer_snapshot_recency");
         });
@@ -540,9 +542,21 @@ public class PercolatorDbContext : DbContext
             entity.HasKey(e => e.Id);
             entity.Property(e => e.InviterId).HasColumnType("BLOB");
             entity.Property(e => e.GroupName).IsRequired();
-            entity.Property(e => e.InitialMembersBytes).HasColumnType("BLOB");
+            entity.Property(e => e.ExpiresAtUnixMs).HasConversion<long>();
+            entity.Property(e => e.RespondedAtUnixMs).HasConversion<long?>();
             entity.Property(e => e.GroupMasterKey).HasColumnType("BLOB");
             entity.Property(e => e.GroupPublicParams).HasColumnType("BLOB");
+        });
+        modelBuilder.Entity<ChatGroupInvitationMemberEntity>(entity =>
+        {
+            entity.ToTable("chat_group_invitation_members");
+            entity.HasKey(e => new { e.InvitationId, e.Ordinal });
+            entity.Property(e => e.MemberId).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
+            entity.HasIndex(e => e.MemberId).HasDatabaseName("ix_group_invitation_member_identity");
+            entity.HasOne<ChatGroupInvitationEntity>()
+                .WithMany()
+                .HasForeignKey(e => e.InvitationId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
         // 31. Chat Unknown Group Messages
         modelBuilder.Entity<ChatUnknownGroupMessageEntity>(entity =>

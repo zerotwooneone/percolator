@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package percolator.infrastructure;
+
+option csharp_namespace = "Percolator.Infrastructure.Protos";
+
+// Storage-only messages — NOT wire formats; evolve independently (see INT-REF-04).
+// Deliberately separate from profile.proto's wire ProfileMetadataPayloadProto:
+// wire payloads are compact-with-empty-string sentinels; storage uses proto3
+// 'optional' so nullable fields round-trip exactly instead of collapsing to
+// empty/zero sentinels.
+message PeerProfileBlobReferenceProto {
+  string id = 1;                              // BlobId hex digest
+  bytes ciphertext_sha256 = 2;
+  bytes encryption_key = 3;
+  bytes base_nonce = 4;
+  int64 plaintext_size_bytes = 5;
+  int64 ciphertext_size_bytes = 6;
+  string mime_type = 7;
+  int64 expires_at_unix_seconds = 8;
+  uint32 storage_mode = 9;
+  optional string relay_endpoint_uri = 10;
+  optional string blur_hash = 11;
+  optional bytes inline_thumbnail = 12;
+  optional bytes waveform = 13;
+  optional int32 width = 14;
+  optional int32 height = 15;
+  optional int32 duration_seconds = 16;
+}
+
+message PeerProfileMetadataProto {
+  string display_name = 1;
+  optional string status_bio = 2;
+  uint32 revision = 3;
+  optional bytes avatar_bytes = 4;
+  PeerProfileBlobReferenceProto avatar_reference = 5;
+}

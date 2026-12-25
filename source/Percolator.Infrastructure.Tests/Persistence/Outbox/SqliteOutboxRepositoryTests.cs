@@ -3,12 +3,14 @@ using Percolator.Application.Delivery;
 namespace Percolator.Infrastructure.Tests.Persistence.Outbox;
 
 using System;
+using System.Collections.Generic;
 using System.Text;
 using System.Threading.Tasks;
 using FluentAssertions;
 using NUnit.Framework;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
 
@@ -90,6 +92,55 @@ public class SqliteOutboxRepositoryTests
         retrievedInFlight.Should().NotBeNull();
         retrievedInFlight!.Status.Should().Be(OutboxStatus.InFlight);
         retrievedInFlight.RetryCount.Should().Be(1);
+    }
+
+    [Test]
+    public async Task SaveAndLoad_PreservesCachedDevicePayloads()
+    {
+        // Arrange: a pending job carrying per-device pre-encrypted wire payloads.
+        var jobId = Guid.NewGuid();
+        var channelId = ChannelId.New();
+        var ownerId = Domain.Identities.PublicIdentityId.New();
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
+        var route = new DeliveryRoute(DeliveryRouteType.RelayedOneToOne, Domain.Identities.PublicIdentityId.New(), relayEndpoint, null);
+
+        var cached = new Dictionary<Percolator.Domain.Identities.ValueObjects.DeviceId, (RegistrationId RegistrationId, ReadOnlyMemory<byte> WireBytes)>
+        {
+            [new Percolator.Domain.Identities.ValueObjects.DeviceId(1)] = (new RegistrationId(100), new byte[] { 0xDE, 0xAD }),
+            [new Percolator.Domain.Identities.ValueObjects.DeviceId(7)] = (new RegistrationId(16383), new byte[] { 0xBE, 0xEF, 0x00 })
+        };
+
+        var job = OutboxJob.Rehydrate(
+            jobId,
+            channelId,
+            ownerId,
+            Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
+            null,
+            null,
+            route,
+            new byte[] { 0x42 },
+            OutboxStatus.Pending,
+            retryCount: 0,
+            maxAttempts: 5,
+            createdAtUtc: DateTimeOffset.UtcNow,
+            nextAttemptAtUtc: DateTimeOffset.UtcNow.AddMinutes(-1),
+            cachedDevicePayloads: cached);
+
+        // Act
+        await _repository.SaveAsync(job);
+        var retrieved = await _repository.GetByIdAsync(jobId);
+
+        // Assert
+        retrieved.Should().NotBeNull();
+        retrieved!.CachedDevicePayloads.Should().HaveCount(2);
+        retrieved.CachedDevicePayloads[new Percolator.Domain.Identities.ValueObjects.DeviceId(1)].RegistrationId
+            .Should().Be(new RegistrationId(100));
+        retrieved.CachedDevicePayloads[new Percolator.Domain.Identities.ValueObjects.DeviceId(1)].WireBytes
+            .ToArray().Should().Equal(new byte[] { 0xDE, 0xAD });
+        retrieved.CachedDevicePayloads[new Percolator.Domain.Identities.ValueObjects.DeviceId(7)].RegistrationId
+            .Should().Be(new RegistrationId(16383));
+        retrieved.CachedDevicePayloads[new Percolator.Domain.Identities.ValueObjects.DeviceId(7)].WireBytes
+            .ToArray().Should().Equal(new byte[] { 0xBE, 0xEF, 0x00 });
     }
 
     [Test]

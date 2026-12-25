@@ -26,16 +26,6 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
         ArgumentNullException.ThrowIfNull(invitation);
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        byte[]? initialMembersBytes = null;
-        if (invitation.InitialMembers != null && invitation.InitialMembers.Count > 0)
-        {
-            initialMembersBytes = new byte[invitation.InitialMembers.Count * 16];
-            for (int i = 0; i < invitation.InitialMembers.Count; i++)
-            {
-                invitation.InitialMembers[i].TryWriteBytes(initialMembersBytes.AsSpan(i * 16, 16));
-            }
-        }
-
         var entity = new ChatGroupInvitationEntity
         {
             Id = invitation.InvitationId.Value,
@@ -46,13 +36,26 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
             ExpiresAtUnixMs = invitation.ExpiresAtUnixMs,
             Status = (int)invitation.Status,
             RespondedAtUnixMs = invitation.RespondedAtUnixMs,
-            InitialMembersBytes = initialMembersBytes,
             GroupMasterKey = invitation.GroupMasterKey,
             GroupPublicParams = invitation.ZkGroupPublicParams,
             Revision = invitation.Revision
         };
 
         db.ChatGroupInvitations.Add(entity);
+
+        if (invitation.InitialMembers != null)
+        {
+            for (var i = 0; i < invitation.InitialMembers.Count; i++)
+            {
+                db.ChatGroupInvitationMembers.Add(new ChatGroupInvitationMemberEntity
+                {
+                    InvitationId = entity.Id,
+                    Ordinal = i,
+                    MemberId = invitation.InitialMembers[i].ToByteArray()
+                });
+            }
+        }
+
         await db.SaveChangesAsync(ct);
     }
 
@@ -64,7 +67,13 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
             .AsNoTracking()
             .FirstOrDefaultAsync(i => i.Id == idStr, ct);
 
-        return entity == null ? null : ToDomainModel(entity);
+        if (entity == null)
+        {
+            return null;
+        }
+
+        var members = await LoadMembersAsync(db, new[] { idStr }, ct);
+        return ToDomainModel(entity, members);
     }
 
     public async Task UpdateAsync(PendingGroupInvitation invitation, CancellationToken ct = default)
@@ -95,14 +104,15 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
             .Where(i => i.Status == (int)GroupInvitationStatus.Pending)
             .ToListAsync(ct);
 
-        return entities.Select(ToDomainModel).ToList();
+        var members = await LoadMembersAsync(db, entities.Select(i => i.Id).ToList(), ct);
+        return entities.Select(e => ToDomainModel(e, members)).ToList();
     }
 
     public async Task<int> PurgeExpiredAsync(ulong currentTimestampUnixMs, CancellationToken ct = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var expired = await db.ChatGroupInvitations
-            .Where(i => i.ExpiresAtUnixMs <= currentTimestampUnixMs || i.Status == (int)GroupInvitationStatus.Expired)
+            .Where(i => (long)i.ExpiresAtUnixMs <= (long)currentTimestampUnixMs || i.Status == (int)GroupInvitationStatus.Expired)
             .ToListAsync(ct);
 
         if (expired.Count == 0)
@@ -110,22 +120,42 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
             return 0;
         }
 
+        // Explicit member cleanup — do not rely on SQLite FK cascade enforcement.
+        var expiredIds = expired.Select(i => i.Id).ToList();
+        var expiredMembers = await db.ChatGroupInvitationMembers
+            .Where(m => expiredIds.Contains(m.InvitationId))
+            .ToListAsync(ct);
+        db.ChatGroupInvitationMembers.RemoveRange(expiredMembers);
         db.ChatGroupInvitations.RemoveRange(expired);
         await db.SaveChangesAsync(ct);
         return expired.Count;
     }
 
-    private static PendingGroupInvitation ToDomainModel(ChatGroupInvitationEntity entity)
+    private static async Task<Dictionary<string, List<Domain.Identities.PublicIdentityId>>> LoadMembersAsync(
+        PercolatorDbContext db,
+        IReadOnlyCollection<string> invitationIds,
+        CancellationToken ct)
     {
-        List<Domain.Identities.PublicIdentityId>? initialMembers = null;
-        if (entity.InitialMembersBytes != null && entity.InitialMembersBytes.Length >= 16)
-        {
-            initialMembers = new List<Domain.Identities.PublicIdentityId>();
-            for (int i = 0; i <= entity.InitialMembersBytes.Length - 16; i += 16)
-            {
-                initialMembers.Add(Domain.Identities.PublicIdentityId.FromBytes(entity.InitialMembersBytes.AsSpan(i, 16)));
-            }
-        }
+        var memberRows = await db.ChatGroupInvitationMembers
+            .AsNoTracking()
+            .Where(m => invitationIds.Contains(m.InvitationId))
+            .OrderBy(m => m.Ordinal)
+            .ToListAsync(ct);
+
+        return memberRows
+            .GroupBy(m => m.InvitationId)
+            .ToDictionary(
+                g => g.Key,
+                g => g.Select(m => Domain.Identities.PublicIdentityId.FromBytes(m.MemberId)).ToList());
+    }
+
+    private static PendingGroupInvitation ToDomainModel(
+        ChatGroupInvitationEntity entity,
+        IReadOnlyDictionary<string, List<Domain.Identities.PublicIdentityId>> members)
+    {
+        var initialMembers = members.TryGetValue(entity.Id, out var list) && list.Count > 0
+            ? list
+            : null;
 
         return new PendingGroupInvitation(
             new InvitationId(entity.Id),

@@ -1,3 +1,4 @@
+using Percolator.Infrastructure.Serialization;
 using Percolator.PluginSdk.Profiles;
 
 // SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
@@ -7,7 +8,6 @@ namespace Percolator.Infrastructure.Persistence.Repositories;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
@@ -42,8 +42,8 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
             return null;
         }
 
-        BlobReference? avatarRef = !string.IsNullOrEmpty(entity.AvatarReferenceJson)
-            ? JsonSerializer.Deserialize<BlobReference>(entity.AvatarReferenceJson)
+        BlobReference? avatarRef = entity.AvatarReferenceBlob is { Length: > 0 }
+            ? PeerProfileMetadataStorageSerializer.DeserializeAvatarReference(entity.AvatarReferenceBlob)
             : null;
 
         return new PeerProfileRecord(
@@ -63,7 +63,9 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
 
         var ownerGuid = record.OwnerIdentityId.Value;
         var peerGuid = record.PeerId.Value;
-        var avatarJson = record.AvatarReference != null ? JsonSerializer.Serialize(record.AvatarReference) : null;
+        var avatarBlob = record.AvatarReference != null
+            ? PeerProfileMetadataStorageSerializer.SerializeAvatarReference(record.AvatarReference)
+            : null;
 
         var existing = await db.PeerProfiles
             .FirstOrDefaultAsync(p => p.OwnerIdentityId == ownerGuid && p.PeerId == peerGuid, ct);
@@ -76,7 +78,7 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
                 PeerId = peerGuid,
                 DisplayName = record.DisplayName,
                 StatusBio = record.StatusBio,
-                AvatarReferenceJson = avatarJson,
+                AvatarReferenceBlob = avatarBlob,
                 Revision = record.Revision,
                 UpdatedAtUtc = record.UpdatedAtUtc
             };
@@ -86,7 +88,7 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
         {
             existing.DisplayName = record.DisplayName;
             existing.StatusBio = record.StatusBio;
-            existing.AvatarReferenceJson = avatarJson;
+            existing.AvatarReferenceBlob = avatarBlob;
             existing.Revision = record.Revision;
             existing.UpdatedAtUtc = record.UpdatedAtUtc;
         }
@@ -111,7 +113,7 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
 
         return entities.Select(e =>
         {
-            var metadata = DeserializeMetadata(e.MetadataJson);
+            var metadata = PeerProfileMetadataStorageSerializer.DeserializeMetadata(e.MetadataBlob);
             var locator = BlindedProfileLocator.FromSpan(e.BlindedLocator);
 
             return new PeerProfileSourceSnapshot(
@@ -133,7 +135,7 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
         var ownerGuid = snapshot.OwnerIdentityId.Value;
         var peerGuid = snapshot.PeerId.Value;
         var locatorBytes = snapshot.BlindedLocator.Span.ToArray();
-        var metaJson = SerializeMetadata(snapshot.Metadata);
+        var metaBlob = PeerProfileMetadataStorageSerializer.SerializeMetadata(snapshot.Metadata);
 
         var existing = await db.PeerProfileSnapshots
             .FirstOrDefaultAsync(s => s.OwnerIdentityId == ownerGuid && s.PeerId == peerGuid && s.SourceEndpoint == snapshot.SourceEndpoint, ct);
@@ -147,7 +149,7 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
                 SourceEndpoint = snapshot.SourceEndpoint,
                 SourceType = (int)snapshot.SourceType,
                 BlindedLocator = locatorBytes,
-                MetadataJson = metaJson,
+                MetadataBlob = metaBlob,
                 LastObservedAtUtc = snapshot.LastObservedAtUtc
             };
             await db.PeerProfileSnapshots.AddAsync(entity, ct);
@@ -156,7 +158,7 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
         {
             existing.SourceType = (int)snapshot.SourceType;
             existing.BlindedLocator = locatorBytes;
-            existing.MetadataJson = metaJson;
+            existing.MetadataBlob = metaBlob;
             existing.LastObservedAtUtc = snapshot.LastObservedAtUtc;
         }
 
@@ -173,57 +175,5 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
         }
 
         await db.SaveChangesAsync(ct);
-    }
-
-    private static string SerializeMetadata(ProfileMetadata meta)
-    {
-        var dto = new MetadataDto
-        {
-            DisplayName = meta.DisplayName,
-            StatusBio = meta.StatusBio,
-            Revision = meta.Revision,
-            AvatarBytesBase64 = meta.AvatarBytes != null ? Convert.ToBase64String(meta.AvatarBytes) : null,
-            AvatarReferenceJson = meta.AvatarReference != null ? JsonSerializer.Serialize(meta.AvatarReference) : null
-        };
-        return JsonSerializer.Serialize(dto);
-    }
-
-    private static ProfileMetadata DeserializeMetadata(string json)
-    {
-        if (string.IsNullOrEmpty(json)) return new ProfileMetadata(string.Empty, null, null, 0);
-
-        try
-        {
-            var dto = JsonSerializer.Deserialize<MetadataDto>(json);
-            if (dto == null) return new ProfileMetadata(string.Empty, null, null, 0);
-
-            var avatarBytes = !string.IsNullOrEmpty(dto.AvatarBytesBase64)
-                ? Convert.FromBase64String(dto.AvatarBytesBase64)
-                : null;
-
-            BlobReference? avatarRef = !string.IsNullOrEmpty(dto.AvatarReferenceJson)
-                ? JsonSerializer.Deserialize<BlobReference>(dto.AvatarReferenceJson)
-                : null;
-
-            return new ProfileMetadata(
-                dto.DisplayName ?? string.Empty,
-                avatarBytes,
-                dto.StatusBio,
-                dto.Revision,
-                avatarRef);
-        }
-        catch
-        {
-            return new ProfileMetadata(string.Empty, null, null, 0);
-        }
-    }
-
-    private sealed class MetadataDto
-    {
-        public string? DisplayName { get; set; }
-        public string? StatusBio { get; set; }
-        public uint Revision { get; set; }
-        public string? AvatarBytesBase64 { get; set; }
-        public string? AvatarReferenceJson { get; set; }
     }
 }

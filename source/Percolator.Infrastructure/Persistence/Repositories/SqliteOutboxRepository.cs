@@ -1,11 +1,11 @@
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
+using Percolator.Infrastructure.Serialization;
 
 // SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
 
 namespace Percolator.Infrastructure.Persistence.Repositories;
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -106,7 +106,7 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
             : job.Payload.ToArray();
         var cachedBlob = job.Status == OutboxStatus.Delivered
             ? Array.Empty<byte>()
-            : SerializeCachedDevicePayloads(job.CachedDevicePayloads);
+            : OutboxCachedPayloadsStorageSerializer.Serialize(job.CachedDevicePayloads);
         var ownerGuid = job.OwnerIdentityId.Value;
         var recipientGuid = job.RecipientIdentityId.HasValue ? job.RecipientIdentityId.Value.Value : (Guid?)null;
         var targetEndpoint = job.Route.RelayEndpoint?.ToString() ?? string.Empty;
@@ -187,7 +187,7 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
         DeviceId? recipientDeviceId = entity.RecipientDeviceId.HasValue && entity.RecipientDeviceId.Value != 0u
             ? new DeviceId(entity.RecipientDeviceId.Value)
             : null;
-        var cachedPayloads = DeserializeCachedDevicePayloads(entity.CachedDeviceEnvelopesBlob);
+        var cachedPayloads = OutboxCachedPayloadsStorageSerializer.Deserialize(entity.CachedDeviceEnvelopesBlob);
 
         return OutboxJob.Rehydrate(
             entity.Id,
@@ -205,55 +205,5 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
             entity.NextAttemptAtUtc,
             (OutboxPayloadKind)entity.PayloadKind,
             cachedPayloads);
-    }
-
-    private static byte[]? SerializeCachedDevicePayloads(
-        IReadOnlyDictionary<DeviceId, (RegistrationId RegistrationId, ReadOnlyMemory<byte> WireBytes)> cached)
-    {
-        if (cached.Count == 0) return null;
-
-        int totalLen = 4;
-        foreach (var (_, (_, wire)) in cached)
-        {
-            totalLen += 12 + wire.Length;
-        }
-
-        var buffer = new byte[totalLen];
-        BinaryPrimitives.WriteInt32BigEndian(buffer.AsSpan(0, 4), cached.Count);
-        int offset = 4;
-        foreach (var (deviceId, (regId, wire)) in cached)
-        {
-            BinaryPrimitives.WriteUInt32BigEndian(buffer.AsSpan(offset, 4), deviceId.Value);
-            BinaryPrimitives.WriteUInt32BigEndian(buffer.AsSpan(offset + 4, 4), regId.Value);
-            BinaryPrimitives.WriteInt32BigEndian(buffer.AsSpan(offset + 8, 4), wire.Length);
-            wire.Span.CopyTo(buffer.AsSpan(offset + 12, wire.Length));
-            offset += 12 + wire.Length;
-        }
-
-        return buffer;
-    }
-
-    private static Dictionary<DeviceId, (RegistrationId RegistrationId, ReadOnlyMemory<byte> WireBytes)>? DeserializeCachedDevicePayloads(byte[]? blob)
-    {
-        if (blob == null || blob.Length < 4) return null;
-
-        int count = BinaryPrimitives.ReadInt32BigEndian(blob.AsSpan(0, 4));
-        if (count <= 0) return null;
-
-        var result = new Dictionary<DeviceId, (RegistrationId, ReadOnlyMemory<byte>)>(count);
-        int offset = 4;
-        for (int i = 0; i < count && offset + 12 <= blob.Length; i++)
-        {
-            uint devId = BinaryPrimitives.ReadUInt32BigEndian(blob.AsSpan(offset, 4));
-            uint regId = BinaryPrimitives.ReadUInt32BigEndian(blob.AsSpan(offset + 4, 4));
-            int len = BinaryPrimitives.ReadInt32BigEndian(blob.AsSpan(offset + 8, 4));
-            offset += 12;
-            if (len < 0 || offset + len > blob.Length) break;
-            var wire = blob.AsSpan(offset, len).ToArray();
-            offset += len;
-            result[new DeviceId(devId)] = (regId is >= 1 and <= 16383 ? new RegistrationId(regId) : default, wire);
-        }
-
-        return result;
     }
 }

@@ -1,4 +1,5 @@
 using Percolator.Application.Ports;
+using Percolator.Infrastructure.Serialization;
 
 // SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
 
@@ -6,7 +7,6 @@ namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -62,7 +62,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
         var localPub = entity.LocalEphemeralPub != null && entity.LocalEphemeralPub.Length > 0 ? DhPublicKey.FromSpan(entity.LocalEphemeralPub) : null;
         var remotePub = entity.RemoteEphemeralPub != null && entity.RemoteEphemeralPub.Length > 0 ? DhPublicKey.FromSpan(entity.RemoteEphemeralPub) : null;
 
-        var skippedKeys = DeserializeSkippedKeys(entity.RatchetStateBlob);
+        var skippedKeys = RatchetSkippedKeysStorageSerializer.Deserialize(entity.RatchetStateBlob);
         var sessionId = SessionId.Parse(entity.SessionId, null);
 
         return DirectRatchetSession.Rehydrate(
@@ -103,7 +103,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
         var privBytes = snapshot.LocalEphemeralPrivateKeyBytes;
         var localPubBytes = snapshot.LocalEphemeralPublicKey != null ? snapshot.LocalEphemeralPublicKey.Span.ToArray() : null;
         var remotePubBytes = snapshot.RemoteEphemeralPublicKey != null ? snapshot.RemoteEphemeralPublicKey.Span.ToArray() : null;
-        var stateBlob = SerializeSkippedKeys(snapshot.SkippedMessageKeys);
+        var stateBlob = RatchetSkippedKeysStorageSerializer.Serialize(snapshot.SkippedMessageKeys);
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
@@ -201,39 +201,5 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
             db.VaultRatchetSessions.RemoveRange(matches);
             await db.SaveChangesAsync(ct);
         }
-    }
-
-    private static byte[]? SerializeSkippedKeys(IReadOnlyDictionary<uint, byte[]> skippedKeys)
-    {
-        if (skippedKeys == null || skippedKeys.Count == 0) return null;
-
-        using var ms = new MemoryStream();
-        using var writer = new BinaryWriter(ms);
-        writer.Write(skippedKeys.Count);
-        foreach (var (counter, keyBytes) in skippedKeys)
-        {
-            writer.Write(counter);
-            writer.Write(keyBytes.Length);
-            writer.Write(keyBytes);
-        }
-        return ms.ToArray();
-    }
-
-    private static List<KeyValuePair<uint, MessageKey>>? DeserializeSkippedKeys(byte[]? blob)
-    {
-        if (blob == null || blob.Length < 4) return null;
-
-        using var ms = new MemoryStream(blob);
-        using var reader = new BinaryReader(ms);
-        int count = reader.ReadInt32();
-        var list = new List<KeyValuePair<uint, MessageKey>>(count);
-        for (int i = 0; i < count; i++)
-        {
-            uint counter = reader.ReadUInt32();
-            int len = reader.ReadInt32();
-            byte[] keyBytes = reader.ReadBytes(len);
-            list.Add(new KeyValuePair<uint, MessageKey>(counter, MessageKey.FromSpan(keyBytes)));
-        }
-        return list;
     }
 }

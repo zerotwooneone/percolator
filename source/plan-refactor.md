@@ -1,6 +1,6 @@
 # Percolator Integration Test Suite Refactor Plan (`plan-refactor.md`)
 
-**Status**: `INT-REF-01` ✅ Complete; `INT-REF-02` ✅ Harness Builders & 4 Replacement Journeys Authored; `INT-FIX-01` ✅ Complete; `INT-FIX-02` ✅ Complete; `INT-FIX-03` ✅ Complete (4/4 Journeys Passing); `INT-FIX-04` ✅ Complete; `INT-FIX-05` ✅ Complete.
+**Status**: `INT-REF-01` ✅ Complete; `INT-REF-02` ✅ Harness Builders & 4 Replacement Journeys Authored; `INT-FIX-01` ✅ Complete; `INT-FIX-02` ✅ Complete; `INT-FIX-03` ✅ Complete (4/4 Journeys Passing); `INT-FIX-04` ✅ Complete; `INT-FIX-05` ✅ Complete; `INT-REF-04` ✅ Complete.
 
 ---
 
@@ -298,7 +298,7 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-REF-04` ⬜ — Infrastructure: Audit & Consolidate Ad-Hoc Byte-Blob Serialization onto Protobuf Storage Messages
+### `INT-REF-04` ✅ — Infrastructure: Audit & Consolidate Ad-Hoc Byte-Blob Serialization onto Protobuf Storage Messages
 - **Dependencies**: `INT-FIX-05` (establishes the `pending_handshake.proto` storage-proto precedent this ticket generalizes).
 - **Allowed Projects**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`.
 - **Design Rationale**:

@@ -82,10 +82,16 @@ public sealed class ChatGroupInvitationEntity
     public ulong ExpiresAtUnixMs { get; set; }
     public int Status { get; set; }
     public ulong? RespondedAtUnixMs { get; set; }
-    public byte[]? InitialMembersBytes { get; set; }
     public byte[]? GroupMasterKey { get; set; }
     public byte[]? GroupPublicParams { get; set; }
     public uint Revision { get; set; }
+}
+
+public sealed class ChatGroupInvitationMemberEntity
+{
+    public string InvitationId { get; set; } = string.Empty;
+    public int Ordinal { get; set; }
+    public byte[] MemberId { get; set; } = Array.Empty<byte>();
 }
 
 public sealed class ChatUnknownGroupMessageEntity
