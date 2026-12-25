@@ -358,10 +358,12 @@ public sealed class HandshakeResponder : IHandshakeResponder
         // sides of a real exchange always resolve concrete endpoints, so channel ids,
         // pairwise locks, and session keys stay consistent per relay.
         var effectiveRelayEndpoint = envelope.RelayEndpoint ?? RelayEndpointFallback.Canonical;
-        var effectiveRelayIdentityId = envelope.RelayIdentityId;
-        var pairwiseScopedId = effectiveRelayIdentityId.HasValue
-            ? ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, effectiveRelayIdentityId.Value)
-            : ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId);
+        if (!envelope.RelayIdentityId.HasValue)
+        {
+            return DomainResult.Failure(new DomainError(
+                "MISSING_RELAY_IDENTITY", "Handshake envelope carries no relay identity provenance."));
+        }
+        var pairwiseScopedId = ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope.RelayIdentityId.Value);
         var channelId = envelope.GroupChannelId.HasValue && envelope.GroupChannelId.Value.IsValid
             ? envelope.GroupChannelId.Value
             : pairwiseScopedId;

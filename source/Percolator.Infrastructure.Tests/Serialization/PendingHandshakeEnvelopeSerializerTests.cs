@@ -1,6 +1,7 @@
 namespace Percolator.Infrastructure.Tests.Serialization;
 
 using System;
+using System.IO;
 using FluentAssertions;
 using NUnit.Framework;
 using Percolator.Application.Ingress;
@@ -16,6 +17,7 @@ public class PendingHandshakeEnvelopeSerializerTests
 {
     private static readonly PublicIdentityId RecipientId = PublicIdentityId.New();
     private static readonly PublicIdentityId SenderId = PublicIdentityId.New();
+    private static readonly PublicIdentityId TestRelayIdentityId = PublicIdentityId.New();
 
     private static InboundHandshakeEnvelope CreateEnvelope(
         RelayEndpoint? relayEndpoint = null,
@@ -24,7 +26,8 @@ public class PendingHandshakeEnvelopeSerializerTests
         IdentityKey? senderCertificateIdentityKey = null,
         byte contentHint = 0,
         byte messageType = 0,
-        uint? oneTimePreKeyId = 42)
+        uint? oneTimePreKeyId = 42,
+        PublicIdentityId? relayIdentityId = null)
     {
         byte[] identityKeyBytes = new byte[32];
         Array.Fill(identityKeyBytes, (byte)0x11);
@@ -52,7 +55,8 @@ public class PendingHandshakeEnvelopeSerializerTests
             RecipientDeviceId = recipientDeviceId,
             SenderCertificateIdentityKey = senderCertificateIdentityKey,
             ContentHint = contentHint,
-            MessageType = messageType
+            MessageType = messageType,
+            RelayIdentityId = relayIdentityId ?? TestRelayIdentityId
         };
     }
 
@@ -106,6 +110,17 @@ public class PendingHandshakeEnvelopeSerializerTests
         restored.SenderCertificateIdentityKey!.Span.SequenceEqual(certKeyBytes).Should().BeTrue();
         restored.ContentHint.Should().Be((byte)2);
         restored.MessageType.Should().Be((byte)3);
+        restored.RelayIdentityId.Should().Be(TestRelayIdentityId);
+    }
+
+    [Test]
+    public void Serialize_MissingRelayIdentityId_ThrowsInvalidData()
+    {
+        var envelope = CreateEnvelope() with { RelayIdentityId = null };
+
+        var act = () => PendingHandshakeEnvelopeSerializer.Serialize(envelope);
+
+        act.Should().Throw<InvalidDataException>();
     }
 
     [Test]
@@ -148,7 +163,10 @@ public class PendingHandshakeEnvelopeSerializerTests
             envelope.PqKemCiphertext,
             ReadOnlyMemory<byte>.Empty,
             envelope.ReceivedAtUtc,
-            envelope.GroupChannelId);
+            envelope.GroupChannelId)
+        {
+            RelayIdentityId = envelope.RelayIdentityId
+        };
 
         var restored = PendingHandshakeEnvelopeSerializer.Deserialize(
             RecipientId, SenderId, PendingHandshakeEnvelopeSerializer.Serialize(envelope));

@@ -40,6 +40,7 @@ public sealed class AppHostPipelineTests
     private FakeGroupStateSynchronizer _groupStateSynchronizer = null!;
     private InboundIngressPipeline _pipeline = null!;
 
+    private static readonly PublicIdentityId TestRelayIdentityId = PublicIdentityId.New();
     private PublicIdentityId _aliceId;
     private DeviceId _aliceDeviceId;
     private PublicIdentityId _bobId;
@@ -215,6 +216,7 @@ public sealed class AppHostPipelineTests
             _timeProvider.UtcNow)
         {
             RecipientDeviceId = _bobDeviceId,
+            RelayIdentityId = TestRelayIdentityId,
             SenderCertificateIdentityKey = IdentityKey.FromBytes(new byte[32])
         };
     }
@@ -279,6 +281,7 @@ public sealed class AppHostPipelineTests
             oversized,
             _timeProvider.UtcNow)
         {
+            RelayIdentityId = TestRelayIdentityId,
             SenderCertificateIdentityKey = IdentityKey.FromBytes(new byte[32])
         };
 
@@ -333,6 +336,7 @@ public sealed class AppHostPipelineTests
             validEnvelope.ReceivedAtUtc)
         {
             RecipientDeviceId = _bobDeviceId,
+            RelayIdentityId = TestRelayIdentityId,
             SenderCertificateIdentityKey = validEnvelope.SenderCertificateIdentityKey
         };
 

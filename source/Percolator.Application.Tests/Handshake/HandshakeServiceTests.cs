@@ -47,6 +47,7 @@ public sealed class HandshakeServiceTests
     private DeviceId _aliceDeviceId;
     private byte[] _alicePrivKey = null!;
     private IdentityKey _aliceIdentityKey = null!;
+    private static readonly PublicIdentityId TestRelayIdentityId = PublicIdentityId.New();
     private PublicIdentityId _bobId;
     private DeviceId _bobDeviceId;
     private byte[] _bobPrivKey = null!;
@@ -291,7 +292,7 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: PqPreKeyId.First,
             PqKemCiphertext: PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
-            ReceivedAtUtc: DateTimeOffset.UtcNow);
+            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
 
         // Act
         var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
@@ -317,7 +318,7 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: PqPreKeyId.First,
             PqKemCiphertext: PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
-            ReceivedAtUtc: DateTimeOffset.UtcNow);
+            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
 
         // First attempt succeeds (deferred to coordinator)
         var firstResult = await _handshakeResponder.ReceiveInvitationAsync(envelope);
@@ -345,7 +346,7 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: PqPreKeyId.First,
             PqKemCiphertext: PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
-            ReceivedAtUtc: DateTimeOffset.UtcNow);
+            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
 
         // Act
         var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
@@ -417,7 +418,7 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: bobBundle.PqPreKeyId,
             PqKemCiphertext: x3dhInitResult.PqKemCiphertext,
             EncryptedPayload: initialCiphertext,
-            ReceivedAtUtc: DateTimeOffset.UtcNow);
+            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
 
         // Act
         var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
@@ -478,7 +479,7 @@ public sealed class HandshakeServiceTests
         }
 
         var relayEndpoint = RelayEndpoint.Create("percolator://relay2.example.test:9443").Value!;
-        var expectedChannelId = ChannelId.DeterministicForDirect(_bobId, _aliceId);
+        var expectedChannelId = ChannelId.DeterministicForDirect(_bobId, _aliceId, TestRelayIdentityId);
 
         var envelope = new InboundHandshakeEnvelope(
             RecipientIdentityId: _bobId,
@@ -492,7 +493,7 @@ public sealed class HandshakeServiceTests
             PqKemCiphertext: x3dhInitResult.PqKemCiphertext,
             EncryptedPayload: initialCiphertext,
             ReceivedAtUtc: DateTimeOffset.UtcNow)
-        { RelayEndpoint = relayEndpoint };
+        { RelayEndpoint = relayEndpoint, RelayIdentityId = TestRelayIdentityId };
 
         // Act
         var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
@@ -555,7 +556,7 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: bobBundle.PqPreKeyId,
             PqKemCiphertext: x3dhInitResult.PqKemCiphertext,
             EncryptedPayload: initialCiphertext,
-            ReceivedAtUtc: DateTimeOffset.UtcNow);
+            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
 
         // Act 1: Alice is stranger -> ReceiveInvitationAsync defers to PendingApproval
         var receiveResult = await _handshakeResponder.ReceiveInvitationAsync(envelope);
@@ -639,7 +640,7 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: bobBundle.PqPreKeyId,
             PqKemCiphertext: x3dhInitResult.PqKemCiphertext,
             EncryptedPayload: initialCiphertext,
-            ReceivedAtUtc: DateTimeOffset.UtcNow);
+            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
     }
 
     private async Task MakeAliceTrustedContactAsync()
@@ -874,7 +875,7 @@ public sealed class HandshakeServiceTests
         // Assert: both the per-exchange channel and the outbound contact are activated.
         result.IsSuccess.Should().BeTrue();
 
-        var channelId = ChannelId.DeterministicForDirect(_bobId, _aliceId);
+        var channelId = ChannelId.DeterministicForDirect(_bobId, _aliceId, TestRelayIdentityId);
         var channel = await _channelRepo.GetDirectByIdAsync(channelId);
         channel.Should().NotBeNull();
         channel!.Status.Should().Be(DirectChannelStatus.Active);
@@ -912,7 +913,7 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: bobBundle.PqPreKeyId,
             PqKemCiphertext: PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
-            ReceivedAtUtc: DateTimeOffset.UtcNow);
+            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
 
         // Act
         var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);

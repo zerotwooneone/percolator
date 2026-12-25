@@ -61,10 +61,12 @@ internal static class PendingHandshakeEnvelopeSerializer
             proto.SenderCertificateIdentityKey = ByteString.CopyFrom(envelope.SenderCertificateIdentityKey.Span);
         }
 
-        if (envelope.RelayIdentityId.HasValue)
+        if (!envelope.RelayIdentityId.HasValue)
         {
-            proto.RelayIdentityId = ByteString.CopyFrom(envelope.RelayIdentityId.Value.ToByteArray());
+            throw new InvalidDataException("InboundHandshakeEnvelope.RelayIdentityId is required for quarantine persistence.");
         }
+
+        proto.RelayIdentityId = ByteString.CopyFrom(envelope.RelayIdentityId.Value.ToByteArray());
 
         return proto.ToByteArray();
     }
@@ -102,9 +104,9 @@ internal static class PendingHandshakeEnvelopeSerializer
                 : null,
             ContentHint = (byte)proto.ContentHint,
             MessageType = (byte)proto.MessageType,
-            RelayIdentityId = proto.HasRelayIdentityId
+            RelayIdentityId = proto.RelayIdentityId.Length == 16
                 ? PublicIdentityId.FromBytes(proto.RelayIdentityId.Span)
-                : null
+                : throw new InvalidDataException("PendingHandshakeEnvelopeProto.RelayIdentityId must be exactly 16 bytes.")
         };
 
         return envelope;
