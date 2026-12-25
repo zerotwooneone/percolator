@@ -324,6 +324,70 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
+### `INT-REF-04A` ⬜ — Domain, Application & Infrastructure: Epoch-Keyed Ratchet Skipped-Key Persistence (`libsignal` Parity) & Consent Storage-Proto Decoupling
+- **Dependencies**: `INT-REF-04`.
+- **Allowed Projects**: `Percolator.Domain`, `Percolator.Application`, `Percolator.Infrastructure`, `Percolator.Domain.Tests`, `Percolator.Domain.IntegrationTests`, `Percolator.Application.Tests`, `Percolator.Infrastructure.Tests`.
+- **Signal Reference (`libsignal` `Storage.proto` + Double Ratchet Spec §3.2/§3.3) & Root-Cause Diagnosis**:
+  - **`libsignal` (`SessionStructure.receiver_chains`)**: Signal never indexes skipped message keys by `counter` alone. `SessionStructure` stores `repeated Chain receiver_chains` (capped at `MAX_RECEIVER_CHAINS = 5` FIFO epochs), where each `Chain` is keyed by `bytes sender_ratchet_key` (the 32-byte remote X25519 DH ratchet public key) and scopes `repeated MessageKey` (`index -> key`, up to `2000`) strictly inside that epoch. Retaining the 5 most recent `sender_ratchet_key`s also lets `libsignal` recognize duplicate/replayed packets from already-retired epochs as `DuplicateMessageException` (silently dropped) instead of treating an old ratchet key as a brand-new DH turn. Equivalently, Double Ratchet Spec §3.2/§3.3 (which `DirectRatchetSession.StepDhRatchet` follows via eager `PN` staging and immediate `ChainKey` zeroization) keys `MKSKIPPED` by the 2-tuple `(dh_public_key, message_number)` with bounded FIFO eviction.
+  - **Defect 1 — Cross-epoch skipped-key overwrite & wrong-epoch rebinding on every message (`DirectRatchetSession` + `skipped_keys.proto`)**:
+    - `DirectRatchetSession` carried a leftover counter-only `_skippedMessageKeys` (`Dictionary<uint, MessageKey>`) alongside `_epochSkippedMessageKeys` (`Dictionary<SkippedMessageKeyId, MessageKey>`). `ExportSnapshot()`, `Rehydrate()`, and `skipped_keys.proto` only persisted `(uint32 counter, bytes key)` — dropping `EphemeralPublicKey` and FIFO `_skippedKeyOrder`.
+    - Because `InboundIngressPipeline` reloads and re-saves `DirectRatchetSession` from SQLite **on every message** (not only on restart), three failures occur in live multi-turn exchanges:
+      1. **Counter collision data loss**: Message counters reset to `0` on every DH ratchet turn. If Epoch $E_0$ stages delayed counter $c$ (via `PN`) and Epoch $E_1$ also skips counter $c$, `_skippedMessageKeys[c]` overwrites and permanently destroys $E_0$'s skipped key on `SaveSessionAsync`.
+      2. **Wrong-epoch re-attribution + `TryGetSkippedKey` Step-2 bug**: `Rehydrate` re-binds all persisted keys onto the *current* `RemoteEphemeralPublicKey` ($E_1$), and `TryGetSkippedKey` Step 2 (`lines 558–564`) falls through to `(RemoteEphemeralPublicKey, counter)` even when the caller supplied a non-matching `remoteEphemeralKey` ($E_0 \neq E_1$) — popping and destroying $E_1$'s key on an $E_0$ packet and failing AES-GCM (`DECRYPTION_FAILED`).
+      3. **Stale-epoch duplicate triggers session reset (`DecryptionErrorReceipt`)**: Once all skipped keys for $E_0$ are consumed, `DirectRatchetSession` forgets $E_0$ ever existed. A benign network/spool redelivery of `(E_0, 0)` causes `InboundIngressPipeline` to treat $E_0$ as a *new* DH ratchet key, fail AEAD, and emit a `DecryptionErrorReceipt` (`RecoverResendableSessionAsync`), tearing down a healthy Double Ratchet session. Likewise, `COUNTER_ALREADY_PASSED` / `SKIPPED_KEY_NOT_FOUND` on same-epoch duplicates currently calls `FailWithDecryptionErrorReceiptAsync` instead of dropping the duplicate quietly like `libsignal`'s `DuplicateMessageException`.
+  - **Defect 2 — Residual `REPO-011` violation in `SqlPeerIntroductionConsentRepository` (`peer_introduction_consents.InvitationData`)**:
+    - `SqlPeerIntroductionConsentRepository` converts domain `PeerInvitation` → `PeerInvitationWireDto` → `IPayloadSerializer` (`ProtobufPayloadSerializer`, the wire serializer) and silently swallows deserialization/validation failures into `invitation = null`. This violates `REPO-011` (no wire-proto reuse in storage blobs; no `ProtobufPayloadSerializer` coupling; fail-closed deserialization).
+  - **Audited `INT-REF-04` surfaces confirmed Signal-aligned (no changes needed)**:
+    - `ops_outbox_jobs.CachedDeviceEnvelopesBlob` (`outbox_cache.proto`): P2P-hardened durable extension of `SignalServiceMessageSender`'s in-flight `409`/`410` per-device ciphertext cache (`device_id`, `registration_id` `1..16383`, `wire_bytes`), preventing Double Ratchet double-stepping across relay outages and vault restarts.
+    - `peer_profiles` & `peer_profile_snapshots` (`peer_profile.proto`): matches Signal client's decrypted `RecipientTable` plus bounded (`<= 5`) per-relay snapshot anti-rollback required by multi-relay P2P.
+    - `chat_group_invitation_members`: matches Signal's relational pending-group membership model for Message Request UI prior to zkgroup promotion.
+    - *(Documented non-goal)*: `libsignal`'s `SessionRecord.previous_sessions` (archiving up to 40 superseded `SessionStructure`s for crossed `PreKey` handshakes) is a distinct protocol capability, intentionally kept out of `INT-REF-04A` scope.
+- **Changes**:
+  1. **Unify `DirectRatchetSession` on Epoch-Keyed Skipped Keys + Bounded Retired-Epoch History** ([DirectRatchetSession.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Domain/Security/Model/DirectRatchetSession.cs)):
+     - Delete `_skippedMessageKeys` (`Dictionary<uint, MessageKey>`) completely; `_epochSkippedMessageKeys` (`Dictionary<SkippedMessageKeyId, MessageKey>`) + `_skippedKeyOrder` (`Queue<SkippedMessageKeyId>`) is the sole skipped-key store (`SkippedKeyCount => _epochSkippedMessageKeys.Count`).
+     - Add `public const int MaxRetiredEpochs = 5;` (matching `libsignal`'s `MAX_RECEIVER_CHAINS = 5`) and `private readonly Queue<DhPublicKey> _retiredRemoteEphemeralKeys = new();` (cleared in `Zeroize()`).
+     - In `StepDhRatchet`: before mutating state, if `_retiredRemoteEphemeralKeys.Contains(newRemoteEphemeralKey)`, return `DomainResult.Failure(new DomainError("STALE_RATCHET_EPOCH", "Remote ephemeral key belongs to an already-retired receiving chain."))`. When replacing a non-null `RemoteEphemeralPublicKey != newRemoteEphemeralKey`, enqueue the retiring `RemoteEphemeralPublicKey` into `_retiredRemoteEphemeralKeys` (evicting oldest while count `>= MaxRetiredEpochs`).
+     - In `TryGetSkippedKey(uint counter, DhPublicKey? remoteEphemeralKey = null)`: resolve `var effectiveKey = remoteEphemeralKey ?? RemoteEphemeralPublicKey;` and look up `new SkippedMessageKeyId(effectiveKey, counter)` in `_epochSkippedMessageKeys` — **never** fall back to `RemoteEphemeralPublicKey` when an explicit `remoteEphemeralKey` differs from `RemoteEphemeralPublicKey`.
+     - Replace `IReadOnlyDictionary<uint, byte[]> SkippedMessageKeys` on `DirectRatchetSessionSnapshot` with:
+       - `public readonly record struct SkippedMessageKeySnapshot(DhPublicKey? EphemeralPublicKey, uint Counter, byte[] KeyBytes);`
+       - `IReadOnlyList<SkippedMessageKeySnapshot> SkippedMessageKeys` (exported in live `_skippedKeyOrder` FIFO eviction order) and `IReadOnlyList<DhPublicKey> RetiredRemoteEphemeralKeys`.
+     - Update `DirectRatchetSession` constructor and `DirectRatchetSession.Rehydrate` to accept `IEnumerable<KeyValuePair<SkippedMessageKeyId, MessageKey>>? skippedKeys = null` and `IEnumerable<DhPublicKey>? retiredRemoteEphemeralKeys = null` (removing the broken counter-only `IEnumerable<KeyValuePair<uint, MessageKey>>?` parameter so un-scoped skipped keys cannot compile).
+  2. **Suppress `DecryptionErrorReceipt` on Duplicate / Stale-Counter Replay (`libsignal` `DuplicateMessageException` Parity)** ([InboundIngressPipeline.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Application/Ingress/InboundIngressPipeline.cs)):
+     - In `ProcessDirectAsync`, when `StepDhRatchet`, `StepReceivingChain`, or `TryGetSkippedKey` fails with `STALE_RATCHET_EPOCH`, `COUNTER_ALREADY_PASSED`, or `SKIPPED_KEY_NOT_FOUND`, return `DomainResult.Failure(error)` directly **without** calling `FailWithDecryptionErrorReceiptAsync` (`MailboxDrainService` still logs, deletes from the pending spool, and acks the relay queue cleanly). Genuine session desyncs (`SESSION_NOT_FOUND`, `DECRYPTION_FAILED` AEAD failure, `INVALID_SESSION_STATE`, `SKIP_THRESHOLD_EXCEEDED`) continue to emit `DecryptionErrorReceipt`.
+  3. **Upgrade `skipped_keys.proto` & `RatchetSkippedKeysStorageSerializer`** ([skipped_keys.proto](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Protos/skipped_keys.proto), [RatchetSkippedKeysStorageSerializer.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Serialization/RatchetSkippedKeysStorageSerializer.cs), [SqliteRatchetSessionRepository.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Repositories/SqliteRatchetSessionRepository.cs)):
+     - Update `skipped_keys.proto` (dev-phase DBs deleted on schema change — no dual-read):
+       ```proto
+       message SkippedMessageKeysProto {
+         repeated SkippedMessageKey keys = 1;           // ordered oldest-first (FIFO eviction order)
+         repeated bytes retired_ephemeral_keys = 2;     // bounded (<= 5) retired 32B remote DH pubkeys
+       }
+
+       message SkippedMessageKey {
+         optional bytes ephemeral_public_key = 1;       // 32B remote X25519 ratchet pubkey (optional only for synthetic null-ephemeral unit tests)
+         uint32 counter = 2;
+         bytes key = 3;                                 // 32B symmetric message-key seed
+       }
+       ```
+     - Update `RatchetSkippedKeysStorageSerializer` to round-trip `(SkippedKeys, RetiredRemoteEphemeralKeys)` (returning `null` blob only when both lists are empty) and wire into `SqliteRatchetSessionRepository`.
+  4. **Replace Wire `IPayloadSerializer` in `SqlPeerIntroductionConsentRepository` with Dedicated Storage Proto** ([SqlPeerIntroductionConsentRepository.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Repositories/SqlPeerIntroductionConsentRepository.cs)):
+     - Add `Protos/peer_invitation_storage.proto` (`PeerInvitationStorageProto { bytes inviter_identity_id = 1; bytes inviter_identity_key = 2; string relay_endpoint = 3; }`) and `Serialization/PeerInvitationStorageSerializer.cs` mapping domain `PeerInvitation` ↔ `byte[]` directly (fail-closed on corrupt bytes or invalid `PeerInvitation.Create` result — no silent `null` collapse).
+     - Remove the `IPayloadSerializer` constructor parameter and `PeerInvitationWireDto` reference from `SqlPeerIntroductionConsentRepository` (and update `SqlitePeerIntroductionConsentRepositoryTests` + `spec/repository.spec.md` §2.5 examples).
+  5. **TDD Unit, Persistence & Scenario Tests**:
+     - `DirectRatchetSessionTests`: (a) colliding skipped counter `1` across Epoch $E_0$ and Epoch $E_1$ survives `ExportSnapshot()` → `Rehydrate()` with both `(E_0, 1)` and `(E_1, 1)` decrypting distinct keys and FIFO eviction order preserved; (b) `TryGetSkippedKey(1, E_0)` when only `(E_1, 1)` exists fails without consuming `(E_1, 1)`; (c) `StepDhRatchet(E_0)` after $E_0$ retired returns `STALE_RATCHET_EPOCH` up to `MaxRetiredEpochs = 5`.
+     - `InboundIngressPipeline` unit test: replaying an already-consumed `(E_0, 0)` packet after ratcheting to $E_1$ returns `STALE_RATCHET_EPOCH` and emits **zero** `DecryptionErrorReceipt`s while keeping the $E_1$ session intact; genuine AEAD tamper on `(E_1, nextCounter)` still emits `DecryptionErrorReceipt`.
+     - `RatchetSkippedKeysStorageSerializerTests` & `SqliteRatchetSessionRepositoryTests`: round-trip multi-epoch colliding counters + retired ephemeral keys through real SQLite.
+     - `PeerInvitationStorageSerializerTests` & `SqlitePeerIntroductionConsentRepositoryTests`: round-trip `PeerInvitation` without `IPayloadSerializer` and assert corrupt `InvitationData` throws instead of silently returning `null`.
+     - Update `AdvancedSessionScenarioTests` (`Percolator.Domain.IntegrationTests`) for the updated `DirectRatchetSession.Rehydrate` signature.
+- **Verify**:
+  - `dotnet build source/Percolator.sln --no-restore --nologo -v q` (`0` errors)
+  - `dotnet test source/Percolator.Domain.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Domain.IntegrationTests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Application.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~RatchetSkippedKeys|FullyQualifiedName~SqliteRatchetSessionRepositoryTests|FullyQualifiedName~PeerInvitationStorage|FullyQualifiedName~SqlitePeerIntroductionConsentRepositoryTests" --verbosity minimal`
+  - `dotnet test source/Percolator.ApplicationIntegrationTests --no-restore --verbosity minimal` (8/8 passing)
+
+---
+
 ### `INT-FIX-06` ✅ — Domain Integration Tests: Migrate `GroupMutationScenarioTests` & `ScenarioGroupBuilder` onto the `RelayMutationDelta` Ledger API
 - **Dependencies**: none (pre-existing breakage — must land **before** `INT-REF-03`, whose full-solution gate cannot pass while these files fail to compile).
 - **Allowed Projects**: `Percolator.Domain.IntegrationTests` **only**. Do not modify `Percolator.Domain` production code.
