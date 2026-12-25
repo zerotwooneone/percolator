@@ -1,6 +1,6 @@
 # Percolator Integration Test Suite Refactor Plan (`plan-refactor.md`)
 
-**Status**: `INT-REF-01` ✅ Complete; `INT-REF-02` ✅ Harness Builders & 4 Replacement Journeys Authored; `INT-FIX-01` ✅ Complete; `INT-FIX-02` ✅ Complete; `INT-FIX-03` ✅ Complete (4/4 Journeys Passing); `INT-FIX-04` ✅ Complete; `INT-FIX-05` ✅ Complete; `INT-REF-04` ✅ Complete.
+**Status**: `INT-REF-01` ✅ Complete; `INT-REF-02` ✅ Harness Builders & 4 Replacement Journeys Authored; `INT-FIX-01..06` ✅ Complete; `INT-REF-04` ✅ Complete; `INT-REF-04A..04F` ⬜ Scheduled (Canonical Cryptographic `RelayIdentityId` + `libsignal` Single-Record `DirectRatchetSessionRecord` & `Tahini` Parity + Multi-Persona Vault Isolation); `INT-REF-03` ⬜ Final Solution Gate.
 
 ---
 
@@ -292,12 +292,6 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-REF-03` ⬜ — Full-Solution Verification & QMS Hygiene Gate
-- Run `dotnet test source/Percolator.sln --no-restore --verbosity minimal` (`0` build errors, `0` failed tests, `0` skipped tests; `Percolator.ApplicationIntegrationTests` executes **4/4 E2E tests**).
-- Run `source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1`.
-
----
-
 ### `INT-REF-04` ✅ — Infrastructure: Audit & Consolidate Ad-Hoc Byte-Blob Serialization onto Protobuf Storage Messages
 - **Dependencies**: `INT-FIX-05` (establishes the `pending_handshake.proto` storage-proto precedent this ticket generalizes).
 - **Allowed Projects**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`.
@@ -324,67 +318,368 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-REF-04A` ⬜ — Domain, Application & Infrastructure: Epoch-Keyed Ratchet Skipped-Key Persistence (`libsignal` Parity) & Consent Storage-Proto Decoupling
+### `INT-REF-04A` ⬜ — Infrastructure: Decouple `SqlPeerIntroductionConsentRepository` Storage from Wire `IPayloadSerializer` (`REPO-011` Completion)
 - **Dependencies**: `INT-REF-04`.
-- **Allowed Projects**: `Percolator.Domain`, `Percolator.Application`, `Percolator.Infrastructure`, `Percolator.Domain.Tests`, `Percolator.Domain.IntegrationTests`, `Percolator.Application.Tests`, `Percolator.Infrastructure.Tests`.
-- **Signal Reference (`libsignal` `Storage.proto` + Double Ratchet Spec §3.2/§3.3) & Root-Cause Diagnosis**:
-  - **`libsignal` (`SessionStructure.receiver_chains`)**: Signal never indexes skipped message keys by `counter` alone. `SessionStructure` stores `repeated Chain receiver_chains` (capped at `MAX_RECEIVER_CHAINS = 5` FIFO epochs), where each `Chain` is keyed by `bytes sender_ratchet_key` (the 32-byte remote X25519 DH ratchet public key) and scopes `repeated MessageKey` (`index -> key`, up to `2000`) strictly inside that epoch. Retaining the 5 most recent `sender_ratchet_key`s also lets `libsignal` recognize duplicate/replayed packets from already-retired epochs as `DuplicateMessageException` (silently dropped) instead of treating an old ratchet key as a brand-new DH turn. Equivalently, Double Ratchet Spec §3.2/§3.3 (which `DirectRatchetSession.StepDhRatchet` follows via eager `PN` staging and immediate `ChainKey` zeroization) keys `MKSKIPPED` by the 2-tuple `(dh_public_key, message_number)` with bounded FIFO eviction.
-  - **Defect 1 — Cross-epoch skipped-key overwrite & wrong-epoch rebinding on every message (`DirectRatchetSession` + `skipped_keys.proto`)**:
-    - `DirectRatchetSession` carried a leftover counter-only `_skippedMessageKeys` (`Dictionary<uint, MessageKey>`) alongside `_epochSkippedMessageKeys` (`Dictionary<SkippedMessageKeyId, MessageKey>`). `ExportSnapshot()`, `Rehydrate()`, and `skipped_keys.proto` only persisted `(uint32 counter, bytes key)` — dropping `EphemeralPublicKey` and FIFO `_skippedKeyOrder`.
-    - Because `InboundIngressPipeline` reloads and re-saves `DirectRatchetSession` from SQLite **on every message** (not only on restart), three failures occur in live multi-turn exchanges:
-      1. **Counter collision data loss**: Message counters reset to `0` on every DH ratchet turn. If Epoch $E_0$ stages delayed counter $c$ (via `PN`) and Epoch $E_1$ also skips counter $c$, `_skippedMessageKeys[c]` overwrites and permanently destroys $E_0$'s skipped key on `SaveSessionAsync`.
-      2. **Wrong-epoch re-attribution + `TryGetSkippedKey` Step-2 bug**: `Rehydrate` re-binds all persisted keys onto the *current* `RemoteEphemeralPublicKey` ($E_1$), and `TryGetSkippedKey` Step 2 (`lines 558–564`) falls through to `(RemoteEphemeralPublicKey, counter)` even when the caller supplied a non-matching `remoteEphemeralKey` ($E_0 \neq E_1$) — popping and destroying $E_1$'s key on an $E_0$ packet and failing AES-GCM (`DECRYPTION_FAILED`).
-      3. **Stale-epoch duplicate triggers session reset (`DecryptionErrorReceipt`)**: Once all skipped keys for $E_0$ are consumed, `DirectRatchetSession` forgets $E_0$ ever existed. A benign network/spool redelivery of `(E_0, 0)` causes `InboundIngressPipeline` to treat $E_0$ as a *new* DH ratchet key, fail AEAD, and emit a `DecryptionErrorReceipt` (`RecoverResendableSessionAsync`), tearing down a healthy Double Ratchet session. Likewise, `COUNTER_ALREADY_PASSED` / `SKIPPED_KEY_NOT_FOUND` on same-epoch duplicates currently calls `FailWithDecryptionErrorReceiptAsync` instead of dropping the duplicate quietly like `libsignal`'s `DuplicateMessageException`.
-  - **Defect 2 — Residual `REPO-011` violation in `SqlPeerIntroductionConsentRepository` (`peer_introduction_consents.InvitationData`)**:
-    - `SqlPeerIntroductionConsentRepository` converts domain `PeerInvitation` → `PeerInvitationWireDto` → `IPayloadSerializer` (`ProtobufPayloadSerializer`, the wire serializer) and silently swallows deserialization/validation failures into `invitation = null`. This violates `REPO-011` (no wire-proto reuse in storage blobs; no `ProtobufPayloadSerializer` coupling; fail-closed deserialization).
-  - **Audited `INT-REF-04` surfaces confirmed Signal-aligned (no changes needed)**:
-    - `ops_outbox_jobs.CachedDeviceEnvelopesBlob` (`outbox_cache.proto`): P2P-hardened durable extension of `SignalServiceMessageSender`'s in-flight `409`/`410` per-device ciphertext cache (`device_id`, `registration_id` `1..16383`, `wire_bytes`), preventing Double Ratchet double-stepping across relay outages and vault restarts.
-    - `peer_profiles` & `peer_profile_snapshots` (`peer_profile.proto`): matches Signal client's decrypted `RecipientTable` plus bounded (`<= 5`) per-relay snapshot anti-rollback required by multi-relay P2P.
-    - `chat_group_invitation_members`: matches Signal's relational pending-group membership model for Message Request UI prior to zkgroup promotion.
-    - *(Documented non-goal)*: `libsignal`'s `SessionRecord.previous_sessions` (archiving up to 40 superseded `SessionStructure`s for crossed `PreKey` handshakes) is a distinct protocol capability, intentionally kept out of `INT-REF-04A` scope.
-- **Changes**:
-  1. **Unify `DirectRatchetSession` on Epoch-Keyed Skipped Keys + Bounded Retired-Epoch History** ([DirectRatchetSession.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Domain/Security/Model/DirectRatchetSession.cs)):
-     - Delete `_skippedMessageKeys` (`Dictionary<uint, MessageKey>`) completely; `_epochSkippedMessageKeys` (`Dictionary<SkippedMessageKeyId, MessageKey>`) + `_skippedKeyOrder` (`Queue<SkippedMessageKeyId>`) is the sole skipped-key store (`SkippedKeyCount => _epochSkippedMessageKeys.Count`).
-     - Add `public const int MaxRetiredEpochs = 5;` (matching `libsignal`'s `MAX_RECEIVER_CHAINS = 5`) and `private readonly Queue<DhPublicKey> _retiredRemoteEphemeralKeys = new();` (cleared in `Zeroize()`).
-     - In `StepDhRatchet`: before mutating state, if `_retiredRemoteEphemeralKeys.Contains(newRemoteEphemeralKey)`, return `DomainResult.Failure(new DomainError("STALE_RATCHET_EPOCH", "Remote ephemeral key belongs to an already-retired receiving chain."))`. When replacing a non-null `RemoteEphemeralPublicKey != newRemoteEphemeralKey`, enqueue the retiring `RemoteEphemeralPublicKey` into `_retiredRemoteEphemeralKeys` (evicting oldest while count `>= MaxRetiredEpochs`).
-     - In `TryGetSkippedKey(uint counter, DhPublicKey? remoteEphemeralKey = null)`: resolve `var effectiveKey = remoteEphemeralKey ?? RemoteEphemeralPublicKey;` and look up `new SkippedMessageKeyId(effectiveKey, counter)` in `_epochSkippedMessageKeys` — **never** fall back to `RemoteEphemeralPublicKey` when an explicit `remoteEphemeralKey` differs from `RemoteEphemeralPublicKey`.
-     - Replace `IReadOnlyDictionary<uint, byte[]> SkippedMessageKeys` on `DirectRatchetSessionSnapshot` with:
-       - `public readonly record struct SkippedMessageKeySnapshot(DhPublicKey? EphemeralPublicKey, uint Counter, byte[] KeyBytes);`
-       - `IReadOnlyList<SkippedMessageKeySnapshot> SkippedMessageKeys` (exported in live `_skippedKeyOrder` FIFO eviction order) and `IReadOnlyList<DhPublicKey> RetiredRemoteEphemeralKeys`.
-     - Update `DirectRatchetSession` constructor and `DirectRatchetSession.Rehydrate` to accept `IEnumerable<KeyValuePair<SkippedMessageKeyId, MessageKey>>? skippedKeys = null` and `IEnumerable<DhPublicKey>? retiredRemoteEphemeralKeys = null` (removing the broken counter-only `IEnumerable<KeyValuePair<uint, MessageKey>>?` parameter so un-scoped skipped keys cannot compile).
-  2. **Suppress `DecryptionErrorReceipt` on Duplicate / Stale-Counter Replay (`libsignal` `DuplicateMessageException` Parity)** ([InboundIngressPipeline.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Application/Ingress/InboundIngressPipeline.cs)):
-     - In `ProcessDirectAsync`, when `StepDhRatchet`, `StepReceivingChain`, or `TryGetSkippedKey` fails with `STALE_RATCHET_EPOCH`, `COUNTER_ALREADY_PASSED`, or `SKIPPED_KEY_NOT_FOUND`, return `DomainResult.Failure(error)` directly **without** calling `FailWithDecryptionErrorReceiptAsync` (`MailboxDrainService` still logs, deletes from the pending spool, and acks the relay queue cleanly). Genuine session desyncs (`SESSION_NOT_FOUND`, `DECRYPTION_FAILED` AEAD failure, `INVALID_SESSION_STATE`, `SKIP_THRESHOLD_EXCEEDED`) continue to emit `DecryptionErrorReceipt`.
-  3. **Upgrade `skipped_keys.proto` & `RatchetSkippedKeysStorageSerializer`** ([skipped_keys.proto](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Protos/skipped_keys.proto), [RatchetSkippedKeysStorageSerializer.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Serialization/RatchetSkippedKeysStorageSerializer.cs), [SqliteRatchetSessionRepository.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Repositories/SqliteRatchetSessionRepository.cs)):
-     - Update `skipped_keys.proto` (dev-phase DBs deleted on schema change — no dual-read):
-       ```proto
-       message SkippedMessageKeysProto {
-         repeated SkippedMessageKey keys = 1;           // ordered oldest-first (FIFO eviction order)
-         repeated bytes retired_ephemeral_keys = 2;     // bounded (<= 5) retired 32B remote DH pubkeys
-       }
+- **Allowed Projects**: `Percolator.Infrastructure`, `Percolator.Infrastructure.Tests`.
+- **Root-Cause Diagnosis**:
+  - [SqlPeerIntroductionConsentRepository.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Repositories/SqlPeerIntroductionConsentRepository.cs) currently converts domain `PeerInvitation` → `PeerInvitationWireDto` → `IPayloadSerializer` (`ProtobufPayloadSerializer`, the wire app-payload serializer) and silently swallows deserialization or domain validation failures into `invitation = null` inside `MapToDomain`. This violates `REPO-011` (never reuse wire protos or `ProtobufPayloadSerializer` for storage columns; never swallow corrupt storage blobs into silent `null`s).
+- **Mechanical Implementation Steps**:
+  1. **Add dedicated storage proto** `source/Percolator.Infrastructure/Protos/peer_invitation_storage.proto` (auto-compiled by csproj `Protos\*.proto` glob):
+     ```proto
+     syntax = "proto3";
+     package percolator.infrastructure;
+     option csharp_namespace = "Percolator.Infrastructure.Protos";
 
-       message SkippedMessageKey {
-         optional bytes ephemeral_public_key = 1;       // 32B remote X25519 ratchet pubkey (optional only for synthetic null-ephemeral unit tests)
-         uint32 counter = 2;
-         bytes key = 3;                                 // 32B symmetric message-key seed
+     // Storage-only message for PeerIntroductionConsentEntity.InvitationData (REPO-011).
+     // Never coupled to chat.proto wire messages.
+     message PeerInvitationStorageProto {
+       bytes inviter_identity_id = 1;       // 16-byte PublicIdentityId
+       bytes inviter_identity_key = 2;      // 32-byte Ed25519 IdentityKey
+       string relay_endpoint = 3;           // Normalized RelayEndpoint (percolator://...)
+       bytes relay_signing_public_key = 4;  // 32-byte Ed25519 RelaySigningPublicKey (populated in INT-REF-04B)
+     }
+     ```
+  2. **Add storage mapper** `source/Percolator.Infrastructure/Serialization/PeerInvitationStorageSerializer.cs`:
+     - `internal static class PeerInvitationStorageSerializer` with:
+       - `public static byte[] Serialize(PeerInvitation invitation)`: validates `ArgumentNullException.ThrowIfNull(invitation)`, populates `PeerInvitationStorageProto` (`ByteString.CopyFrom(invitation.InviterIdentityId.ToByteArray())`, `ByteString.CopyFrom(invitation.InviterIdentityKey.Span)`, `invitation.RelayEndpoint.Value`), returns `proto.ToByteArray()`.
+       - `public static PeerInvitation Deserialize(ReadOnlySpan<byte> data)`: throws `InvalidDataException` when `data.IsEmpty`; parses `PeerInvitationStorageProto.Parser.ParseFrom(data)` (wrapping `InvalidProtocolBufferException` in `InvalidDataException`); validates `InviterIdentityId.Length == 16`, `InviterIdentityKey.Length == 32`, `RelayEndpoint.Create(proto.RelayEndpoint)` `IsSuccess`, and `PeerInvitation.Create(...)` `IsSuccess` — throwing `InvalidDataException` on any failure (fail-closed; zero silent `null` return).
+  3. **Update `SqlPeerIntroductionConsentRepository`** ([SqlPeerIntroductionConsentRepository.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Repositories/SqlPeerIntroductionConsentRepository.cs)):
+     - Remove `private readonly IPayloadSerializer _serializer;` and remove `IPayloadSerializer serializer` from the constructor signature (`public SqlPeerIntroductionConsentRepository(IDbContextFactory<PercolatorDbContext> dbContextFactory)` — DI resolves `IDbContextFactory<PercolatorDbContext>` automatically).
+     - Remove `PeerInvitationWireDto` and `Percolator.PluginSdk` usage for serialization:
+       - In `AddAsync` and `UpdateAsync`: `byte[]? invitationData = consent.Invitation != null ? PeerInvitationStorageSerializer.Serialize(consent.Invitation) : null;`.
+       - In `MapToDomain`: `PeerInvitation? invitation = entity.InvitationData is { Length: > 0 } ? PeerInvitationStorageSerializer.Deserialize(entity.InvitationData) : null;`.
+  4. **Update `repository.spec.md`** ([repository.spec.md](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/spec/repository.spec.md) §2.5 bullet 1): add `PeerInvitationStorageProto` to the conformant examples list.
+  5. **Tests** (`Percolator.Infrastructure.Tests`):
+     - Update [SqlitePeerIntroductionConsentRepositoryTests.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure.Tests/Persistence/Repositories/SqlitePeerIntroductionConsentRepositoryTests.cs) to construct `new SqlPeerIntroductionConsentRepository(_db.ContextFactory)` (removing `ProtobufPayloadSerializer`) and add one test verifying that corrupt bytes written to `peer_introduction_consents.invitation_data` throw `InvalidDataException` on `GetByIdAsync` instead of silently returning `Invitation == null`.
+- **Verify**:
+  - `dotnet build source/Percolator.sln --no-restore --nologo -v q` (`0` errors)
+  - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~SqlitePeerIntroductionConsentRepositoryTests" --verbosity minimal`
+
+---
+
+### `INT-REF-04B` ⬜ — Cryptographic `RelayIdentityId` Derivation, Persisted `RelaySigningPublicKey` Pinning & Out-of-Band Invitation Relay Pinning
+- **Dependencies**: `INT-REF-04A`.
+- **Allowed Projects**: `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.Chat`, `Percolator.Infrastructure`, `Percolator.Desktop`, `Percolator.Simulator`, `Percolator.Domain.Tests`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure.Tests`, `Percolator.Desktop.Tests`, `Percolator.ApplicationIntegrationTests`.
+- **Signal Reference (`sealed_sender.proto` + `CertificateGenerator.java`) & P2P Root-Cause Diagnosis**:
+  - In `Signal-Server` ([CertificateGenerator.java](file:///c:/Users/squir/source/repos/Signal-Server/service/src/main/java/org/whispersystems/textsecuregcm/auth/CertificateGenerator.java)) and `libsignal` ([sealed_sender.proto](file:///c:/Users/squir/source/repos/libsignal/rust/protocol/src/proto/sealed_sender.proto)), Signal embeds its `ServerCertificate` signing public key on the wire inside every `SenderCertificate`, anchored to a root `TrustRoot` Ed25519 public key hardcoded in official client builds.
+  - Percolator is decentralized P2P (each relay has its own Ed25519 signing keypair), yet currently has three broken seams:
+    1. `RelayRegistration` / `RelayRegistrationEntity` **never persists `RelaySigningPublicKey`**! Production `RelayDirectoryService.ListAsync()` always leaves `RelayDirectoryEntry.RelaySigningPublicKey == null`, forcing `TestPersonaNode` and `SimulatedPersonaHost` to wrap `IRelayDirectory` in an in-memory `SigningKeyPinningRelayDirectoryDecorator` while production `Percolator.Desktop` fails `SealedEnvelopeUnwrapper.Unwrap` (`RELAY_SIGNING_KEY_MISSING`) on every remote relay!
+    2. Callers invent arbitrary `PublicIdentityId.New()` GUIDs when registering a remote relay (`AddConnectionDialogViewModel.cs:281`, `RelayStateService.cs:176`), so two peers (or LAN `127.0.0.1:5100` vs WAN `203.0.113.10:5100`) never agree on `RelayIdentityId` — forcing 6 SQLite tables and `ChannelId.DeterministicForDirect` to key on mutable `RelayEndpoint` URL strings that silently break sessions and channels whenever a relay's IP, DNS hostname, or port changes.
+    3. `PeerInvitation` (`percolator://invite/...`) and `GroupInvitationDto` carry `RelayEndpoint` without `RelaySigningPublicKey`, missing out-of-band cryptographic relay pinning.
+- **Mechanical Implementation Steps**:
+  1. **Canonical `RelayIdentityId` Derivation & `RelaySigningPublicKey` on `RelayRegistration`** ([RelayRegistration.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Domain/Delivery/Model/RelayRegistration.cs), [IRelayDirectory.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Domain/Delivery/Ports/IRelayDirectory.cs)):
+     - Add deterministic helper on `RelayRegistration`:
+       ```csharp
+       private static readonly byte[] RelayIdentityDomainPrefix = "Percolator.RelayIdentity.v1"u8.ToArray();
+
+       public static PublicIdentityId DeriveRelayIdentityId(IdentityKey relaySigningPublicKey)
+       {
+           ArgumentNullException.ThrowIfNull(relaySigningPublicKey);
+           Span<byte> preimage = stackalloc byte[RelayIdentityDomainPrefix.Length + 32];
+           RelayIdentityDomainPrefix.CopyTo(preimage);
+           relaySigningPublicKey.Span.CopyTo(preimage[RelayIdentityDomainPrefix.Length..]);
+           Span<byte> hash = stackalloc byte[32];
+           SHA256.HashData(preimage, hash);
+           return PublicIdentityId.FromBytes(hash[..16]);
        }
        ```
-     - Update `RatchetSkippedKeysStorageSerializer` to round-trip `(SkippedKeys, RetiredRemoteEphemeralKeys)` (returning `null` blob only when both lists are empty) and wire into `SqliteRatchetSessionRepository`.
-  4. **Replace Wire `IPayloadSerializer` in `SqlPeerIntroductionConsentRepository` with Dedicated Storage Proto** ([SqlPeerIntroductionConsentRepository.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Repositories/SqlPeerIntroductionConsentRepository.cs)):
-     - Add `Protos/peer_invitation_storage.proto` (`PeerInvitationStorageProto { bytes inviter_identity_id = 1; bytes inviter_identity_key = 2; string relay_endpoint = 3; }`) and `Serialization/PeerInvitationStorageSerializer.cs` mapping domain `PeerInvitation` ↔ `byte[]` directly (fail-closed on corrupt bytes or invalid `PeerInvitation.Create` result — no silent `null` collapse).
-     - Remove the `IPayloadSerializer` constructor parameter and `PeerInvitationWireDto` reference from `SqlPeerIntroductionConsentRepository` (and update `SqlitePeerIntroductionConsentRepositoryTests` + `spec/repository.spec.md` §2.5 examples).
-  5. **TDD Unit, Persistence & Scenario Tests**:
-     - `DirectRatchetSessionTests`: (a) colliding skipped counter `1` across Epoch $E_0$ and Epoch $E_1$ survives `ExportSnapshot()` → `Rehydrate()` with both `(E_0, 1)` and `(E_1, 1)` decrypting distinct keys and FIFO eviction order preserved; (b) `TryGetSkippedKey(1, E_0)` when only `(E_1, 1)` exists fails without consuming `(E_1, 1)`; (c) `StepDhRatchet(E_0)` after $E_0$ retired returns `STALE_RATCHET_EPOCH` up to `MaxRetiredEpochs = 5`.
-     - `InboundIngressPipeline` unit test: replaying an already-consumed `(E_0, 0)` packet after ratcheting to $E_1$ returns `STALE_RATCHET_EPOCH` and emits **zero** `DecryptionErrorReceipt`s while keeping the $E_1$ session intact; genuine AEAD tamper on `(E_1, nextCounter)` still emits `DecryptionErrorReceipt`.
-     - `RatchetSkippedKeysStorageSerializerTests` & `SqliteRatchetSessionRepositoryTests`: round-trip multi-epoch colliding counters + retired ephemeral keys through real SQLite.
-     - `PeerInvitationStorageSerializerTests` & `SqlitePeerIntroductionConsentRepositoryTests`: round-trip `PeerInvitation` without `IPayloadSerializer` and assert corrupt `InvitationData` throws instead of silently returning `null`.
-     - Update `AdvancedSessionScenarioTests` (`Percolator.Domain.IntegrationTests`) for the updated `DirectRatchetSession.Rehydrate` signature.
+     - Add `public IdentityKey? RelaySigningPublicKey { get; private set; }` to `RelayRegistration`:
+       - Pass `IdentityKey? relaySigningPublicKey = null` into `RelayRegistration.Create(...)` and `RelayRegistration.Rehydrate(...)`. When `relaySigningPublicKey is not null` and `DeriveRelayIdentityId(relaySigningPublicKey) != relayIdentityId`, `Create` returns `DomainResult<RelayRegistration>.Failure(new DomainError("RELAY_ID_KEY_MISMATCH", "RelayIdentityId does not match SHA-256 derivation of RelaySigningPublicKey."))`.
+       - Add `public DomainResult PinRelaySigningPublicKey(IdentityKey relaySigningPublicKey)`: if `RelaySigningPublicKey is not null`, return `Success()` when `FixedTimeEquals(RelaySigningPublicKey.Span, relaySigningPublicKey.Span)` and `Failure(new DomainError("RELAY_SIGNING_KEY_CHANGED", "Pinned relay signing public key cannot be changed."))` otherwise; if `RelaySigningPublicKey is null`, validate `DeriveRelayIdentityId(relaySigningPublicKey) == Id` (returning `RELAY_ID_KEY_MISMATCH` if not), set `RelaySigningPublicKey = relaySigningPublicKey`, and return `Success()`.
+     - Persist `public byte[]? RelaySigningPublicKey { get; set; }` (`BLOB`) on `RelayRegistrationEntity` ([RelayEntities.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Entities/RelayEntities.cs), [PercolatorDbContext.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/PercolatorDbContext.cs), [SqliteRelayRegistrationRepository.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Repositories/SqliteRelayRegistrationRepository.cs)).
+     - Update `IRelayDirectory` & `RelayDirectoryService` ([RelayDirectoryService.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Application/Delivery/RelayDirectoryService.cs)):
+       - In `CreateLocalRelayHostAsync`: generate `(priv, pub)` **first**, compute `var relayPubKey = IdentityKey.FromSpan(pub.Span); var derivedRelayId = RelayRegistration.DeriveRelayIdentityId(relayPubKey);`, and save `IdentityProfile`, `ILocalIdentityKeyStore`, and `RelayRegistration.Create(derivedRelayId, endpoint, null, _timeProvider, relayPubKey)` under `derivedRelayId`! *(Note: ignore the UI preview `relayIdentityId` placeholder passed by `ExchangeCreationViewModel`, and in `ExchangeDirectoryService.CreateSelfHostedAsync` persist `_settings.SaveAsync(result.Value!.RelayIdentityId.Value, ...)` using `result.Value!.RelayIdentityId` so settings match the derived ID!)*
+       - Extend `RegisterRemoteRelayAsync(PublicIdentityId relayIdentityId, RelayEndpoint endpoint, CertificatePin? pinnedCertificate = null, IdentityKey? relaySigningPublicKey = null, CancellationToken ct = default)` (single signature — **decision made**: no overload; the existing `relayIdentityId` param stays as the fail-closed cross-check):
+         - When `relaySigningPublicKey != null`, compute `var canonicalId = RelayRegistration.DeriveRelayIdentityId(relaySigningPublicKey)` and reject with `RELAY_ID_KEY_MISMATCH` if the caller-passed `relayIdentityId.IsValid && relayIdentityId != canonicalId`. If a registration with `canonicalId` already exists, verify `existing.PinRelaySigningPublicKey(relaySigningPublicKey)` and update `existing.UpdateEndpoint(endpoint)` idempotently instead of duplicating rows!
+       - In `RelayDirectoryService.ListAsync`: populate `RelaySigningPublicKey: registration.RelaySigningPublicKey ?? (isLocal ? await _identityKeyStore.GetIdentityPublicKeyAsync(registration.Id, ct) : null)`.
+  2. **Authenticated Relay Identity Discovery & Proof-of-Possession RPC (for Manual Remote Relay Registration TOFU)** ([authenticated_relay.proto](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Protos/authenticated_relay.proto), [AuthenticatedRelayEndpoint.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Transport/Endpoints/AuthenticatedRelayEndpoint.cs), [IRelayMailboxProvisioner.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Application/Delivery/Ports/IRelayMailboxProvisioner.cs), [GrpcRelayMailboxProvisioner.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Transport/GrpcRelayMailboxProvisioner.cs)):
+     - Add to `AuthenticatedRelayService` in `authenticated_relay.proto`:
+       ```proto
+       message GetRelayIdentityRequest {
+         bytes challenge_nonce = 1; // 32-byte CSPRNG client challenge preventing replay
+       }
+       message GetRelayIdentityResponse {
+         bytes relay_signing_public_key = 1; // 32-byte Ed25519 public key
+         bytes pop_signature = 2;            // 64-byte Ed25519("Percolator.RelayIdentityPop.v1" || relay_signing_public_key || challenge_nonce)
+       }
+       ```
+       plus `bytes relay_signing_public_key = 3;` on `RegisterMailboxResponse`.
+     - Implement `GetRelayIdentity` in `AuthenticatedRelayEndpoint` (signing `"Percolator.RelayIdentityPop.v1"u8 || relayPublicKey.Span || request.ChallengeNonce.Span` with the relay's Ed25519 private key when `request.ChallengeNonce.Length == 32`, zeroizing the private key in `finally`) and populate `RelaySigningPublicKey` in `ProvisionMailboxAsync`.
+     - Add `Task<DomainResult<IdentityKey>> ProbeRelayIdentityAsync(RelayEndpoint endpoint, CancellationToken ct = default)` on `IRelayMailboxProvisioner` & `GrpcRelayMailboxProvisioner` (sends 32-byte random `challenge_nonce`, verifies 32-byte key + 64-byte Ed25519 PoP signature, returns `DomainResult<IdentityKey>`).
+     - Also ensure `ProvisionMailboxAsync` verifies that if `response.RelaySigningPublicKey.Length == 32`, `RelayRegistration.DeriveRelayIdentityId(IdentityKey.FromSpan(response.RelaySigningPublicKey.Span)) == relayIdentityId` (returning `RELAY_SIGNING_KEY_MISMATCH` fail-closed on mismatch!).
+     - Update `TestRelayServer.StartAsync` ([TestRelayServer.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.ApplicationIntegrationTests/Harness/TestRelayServer.cs)) and `SimulatedRelayHost.StartAsync` ([SimulatedRelayHost.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Simulator/Features/RelayedChat/SimulatedRelayHost.cs)) to derive `RelayIdentityId = RelayRegistration.DeriveRelayIdentityId(relayPublicKey)` from the relay's generated Ed25519 signing keypair, and **delete** both `SigningKeyPinningRelayDirectoryDecorator` hacks from `TestPersonaNode.cs` and `SimulatedPersonaHost.cs` (passing `relay.RelaySigningPublicKey` straight into `RegisterRemoteRelayAsync`!).
+     - Update manual remote-relay UI registration in `AddConnectionDialogViewModel.SubmitRelayConnectionAsync` and `RelayStateService.AddRelayAsync` to call `_relayProvisioner.ProbeRelayIdentityAsync(relayEndpoint, ct)` (when not already registered) and pass the verified `IdentityKey` to `RegisterRemoteRelayAsync`.
+  3. **Pin `RelaySigningPublicKey` Out-of-Band in `PeerInvitation` (`BinaryVersion = 3`), `PeerInvitationStorageProto` & `GroupInvitationDto`**:
+     - Update `PeerInvitation` ([PeerInvitation.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Domain/Identities/ValueObjects/PeerInvitation.cs)) & `PeerInvitationPayload` ([PeerInvitationPayload.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Application/Invitations/PeerInvitationPayload.cs)):
+       - Add required `IdentityKey RelaySigningPublicKey { get; }` and computed `public PublicIdentityId RelayIdentityId => RelayRegistration.DeriveRelayIdentityId(RelaySigningPublicKey);` (`PeerInvitation.Create(inviterIdentityId, inviterIdentityKey, relayEndpoint, relaySigningPublicKey)` returns `MISSING_RELAY_SIGNING_KEY` if null).
+     - Update `PeerInvitationCodec` ([PeerInvitationCodec.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Application/Invitations/PeerInvitationCodec.cs)) to `BinaryVersion = 3`:
+       - Binary layout: `[0]: 0x03` (1B) || `[1..17]: IdentityId` (16B) || `[17..49]: IdentityKey` (32B) || `[49..81]: RelaySigningPublicKey` (32B, reject all-zero with `INVALID_RELAY_SIGNING_KEY`) || `[81..83]: EndpointLen` (`uint16` LE) || `[83..]: EndpointUtf8`.
+     - Update `PeerInvitationStorageSerializer` (`INT-REF-04A`) to write and require 32-byte `proto.RelaySigningPublicKey`.
+     - Update `PeerInvitationService.CreatePeerInvitationAsync`, `ShareInvitationDialogParams` / `ShareInvitationDialogViewModel` / `TransportsSidebarViewModel`, and `PersonaNodeFacade.CreateInvitationAsync` to include `matchingEntry.RelaySigningPublicKey` (returning `RELAY_SIGNING_KEY_MISSING` if absent).
+     - In `OutboundConnectionWorkflow.ConnectAsync`: match the linked relay by **`r.RelayIdentityId == invitation.RelayIdentityId`** (instead of `r.Endpoint == invitation.RelayEndpoint`!) and verify `FixedTimeEquals(matchingRelay.RelaySigningPublicKey.Span, invitation.RelaySigningPublicKey.Span)` — so LAN and WAN peers on the same relay match cleanly and any MitM relay substitution fails closed with `RELAY_SIGNING_KEY_MISMATCH`!
+     - Add `byte[]? RelaySigningPublicKey = null` to `GroupInvitationDto` ([GroupInvitationDto.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Apps.Chat/Features/GroupInvitations/GroupInvitationDto.cs)), `GroupInvitationProto` (`bytes relay_signing_public_key = 11;` in `chat.proto` — **field 10 is already `revision`**; fields 4 and 11 are free, use `11` — + `ProtobufPayloadSerializer`), `PendingGroupInvitation`, and `ChatGroupInvitationEntity`; populate it in `GroupLifecycleService` when sending invitations and verify it against `IRelayDirectory` when accepting a group invitation (`AcceptInvitationAsync`).
+  4. **Key `ChannelId.DeterministicForDirect` & `DirectChannel`/`GroupChannel` by `RelayIdentityId`**:
+     - In [ChannelId.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Domain/Channels/ValueObjects/ChannelId.cs):
+       - Replace `DeterministicForDirect(PublicIdentityId a, PublicIdentityId b, RelayEndpoint relayEndpoint)` with:
+         ```csharp
+         public static ChannelId DeterministicForDirect(PublicIdentityId a, PublicIdentityId b, PublicIdentityId relayIdentityId)
+         {
+             if (!relayIdentityId.IsValid) throw new ArgumentException("RelayIdentityId must be valid.", nameof(relayIdentityId));
+             var (first, second) = a.Value.CompareTo(b.Value) < 0 ? (a, b) : (b, a);
+             Span<byte> combined = stackalloc byte[48];
+             first.TryWriteBytes(combined[..16]);
+             second.TryWriteBytes(combined[16..32]);
+             relayIdentityId.TryWriteBytes(combined[32..48]);
+             Span<byte> hash = stackalloc byte[32];
+             SHA256.HashData(combined, hash);
+             return FromBytes(hash[..16]);
+         }
+         ```
+     - Add `PublicIdentityId? RelayIdentityId { get; private set; }` to `DirectChannel`, `GroupChannel`, `ChatChannelEntity` (`Guid? RelayIdentityId`), `SqliteChannelRepository`, `InboundEnvelope` (`PublicIdentityId? RelayIdentityId { get; init; }`, stamped from `target.RelayIdentityId` in `MailboxDrainService.ProcessPersistedAsync` and `SealedEnvelopeUnwrapper.Unwrap`), and `DeliveryRoute` (`PublicIdentityId RelayIdentityId` alongside `RelayEndpoint`). Keep `RelayEndpoint?` on `DirectChannel`/`GroupChannel` as the current network dial hint while using `RelayIdentityId` for all `ChannelId.DeterministicForDirect(a, b, relayIdentityId)` computations! **Callsite inventory** (verified — source `relayIdentityId` from the `DeliveryRoute.RelayIdentityId` added in this ticket): `Percolator.Application/Connections/InboundConnectionWorkflow.cs`, `Connections/OutboundConnectionWorkflow.cs`, `Egress/PairwiseDeviceEncryptor.cs`, `Handshake/HandshakeInitiator.cs`, `Handshake/HandshakeResponder.cs`, `Ingress/InboundIngressPipeline.cs`, `Services/PeerConnectionService.cs`; tests: `Percolator.Application.Tests/Connections/InboundConnectionWorkflowTests.cs`, `OutboundConnectionWorkflowTests.cs`, `Handshake/HandshakeServiceTests.cs`.
+     - Define `public static readonly PublicIdentityId CanonicalRelayId = RelayRegistration.DeriveRelayIdentityId(IdentityKey.FromSpan(new byte[32] { 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 }));` on `RelayEndpointFallback` solely for isolated unit tests constructing synthetic envelopes without a `DrainScheduler` target.
+  5. **Tests**:
+     - `RelayRegistrationTests` & `RelayDirectoryServiceTests`: deterministic `DeriveRelayIdentityId`, key-change rejection (`RELAY_SIGNING_KEY_CHANGED`), `RelaySigningPublicKey` persistence in `SqliteRelayRegistrationRepositoryTests` (zero `SigningKeyPinningRelayDirectoryDecorator`).
+     - `PeerInvitationCodecTests`: `BinaryVersion = 3` round-trip preserving 32-byte `RelaySigningPublicKey` and rejecting all-zero `RelaySigningPublicKey` or version `0x02`.
+     - `ChannelIdTests`: LAN endpoint vs WAN endpoint with the same `RelayIdentityId` produce the **identical** `ChannelId`, while two distinct `RelayIdentityId`s produce distinct `ChannelId`s.
+- **Verify**:
+  - `dotnet build source/Percolator.sln --no-restore --nologo -v q` (`0` errors)
+  - `dotnet test source/Percolator.Domain.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Application.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Desktop.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~RelayRegistration|FullyQualifiedName~AuthenticatedRelayEndpoint|FullyQualifiedName~ChannelRepository" --verbosity minimal`
+
+---
+
+### `INT-REF-04C` ⬜ — Domain, Application & Infrastructure: `libsignal`-Parity Single-Row `DirectRatchetSessionRecord` (`RecordStructure` + `Tahini` Tie-Breaker/Deadlock State + `MAX_RECEIVER_CHAINS = 5` + 104-Byte Canonical AAD)
+- **Dependencies**: `INT-REF-04B`.
+- **Allowed Projects**: `Percolator.Domain`, `Percolator.Application`, `Percolator.Infrastructure`, `Percolator.Domain.Tests`, `Percolator.Domain.IntegrationTests`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure.Tests`.
+- **Signal Reference (`libsignal` `storage.proto`, `double_ratchet.rs`, `tahini.rs`, `protocol.rs`)**:
+  - In `libsignal` ([storage.proto](file:///c:/Users/squir/source/repos/libsignal/rust/protocol/src/proto/storage.proto), [double_ratchet.rs](file:///c:/Users/squir/source/repos/libsignal/rust/protocol/src/double_ratchet.rs), [tahini.rs](file:///c:/Users/squir/source/repos/libsignal/rust/protocol/src/tahini.rs), [consts.rs](file:///c:/Users/squir/source/repos/libsignal/rust/protocol/src/consts.rs)):
+    1. **Single Atomic `SessionRecord` per `(Owner, OwnerDevice, Peer, PeerDevice, RelayIdentityId)`**: `RecordStructure` stores `current_session` + up to `MAX_ARCHIVED_SESSIONS = 3` `previous_sessions` + `TahiniSessionManagementState { LastAct last_act, uint32 direction_change_ctr }` in **one atomic storage record** (matching `vault_sender_key_records`), eliminating split-row SQLite coordination and `RelayEndpoint` string keys.
+    2. **Multi-Receiver-Chain Double Ratchet (`MAX_RECEIVER_CHAINS = 5`, `MAX_MESSAGE_KEYS = 2000`)**: Each `SessionStructure` retains up to `5` **live** `(SenderRatchetPublicKey, ChainKey, NextCounter, SkippedMessageKeys[<= 2000])` chains FIFO (`libsignal` does **not** kill prior `ChainKey`s on DH turns and does **not** rely on `PN`, so out-of-order messages delayed across 2+ DH turns still decrypt after SQLite reload!). Also enforces `MAX_FORWARD_JUMPS = 25_000` (`consts.rs:8`) as an upper bound and returns `DUPLICATE_MESSAGE` (suppressing `DecryptionErrorReceipt`) when an already-consumed counter `< chain.NextCounter` arrives.
+    3. **`Tahini` Simultaneous-Initiation Tie-Breaker & Deadlock Breaker (`tahini.rs`)**:
+       - Each session records `SessionOrigin` (`Legacy = 0`, `LocalNew = 1`, `LocalAcked = 2`, `Remote = 3`), `LocalIdentityKey` (32B), `RemoteIdentityKey` (32B), and `InitiatorBaseKey` (32B `alice_base_key` — the session's unique initiation ID).
+       - On simultaneous 0-RTT initiation (local active session is unacknowledged `LocalNew` with matching `RemoteIdentityKey`), `DecideInitiationPlacement` compares incoming `InitiatorBaseKey` against active `InitiatorBaseKey` **lexicographically byte-by-byte**: higher 32-byte key wins `Active` (archiving the loser); lower lands directly in `Archived` — **both peers deterministically pick the exact same winning active session**!
+       - `Tahini` tracks `LastAct` (`Send`, `ReceiveActive`, `ReceiveInactive`, `Unset`) and `DirectionChangeCount`: alternating `Send ↔ ReceiveInactive` increments `DirectionChangeCount`, and when `DirectionChangeCount > 5` (`MAX_DIR_CHANGES = 5`), `OnReceiveInactive` archives the deadlocked active session so the next send re-initiates cleanly.
+    4. **104-Byte Canonical Double Ratchet Associated Data (`protocol.rs` `SignalMessage::compute_mac`)**:
+       - `libsignal` authenticates `IK_sender (32B) || IK_receiver (32B) || SignalMessage_header (RatchetPublicKey 32B || Counter 4B BE || PreviousChainLength 4B BE)` on every Double Ratchet message (not just the 32-byte `EphemeralPublicKey`!), binding both peers' identities and the full header against header/counter tampering.
+- **Mechanical Implementation Steps**:
+  1. **Refactor `DirectRatchetSession` (`SessionState` Equivalent)** ([DirectRatchetSession.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Domain/Security/Model/DirectRatchetSession.cs)):
+     - Define constants: `MaxSkipThreshold = 2000`, `MaxReceiverChains = 5`, `MaxSkippedKeysPerChain = 2000`, `MaxForwardJumps = 25_000` (`libsignal` `consts.rs:8`), `MaxArchivedSessions = 3`, `MaxDirectionChanges = 5`.
+     - Define `public enum RatchetSessionOrigin { Legacy = 0, LocalNew = 1, LocalAcked = 2, Remote = 3 }` and snapshot records `SkippedMessageKeySnapshot(uint Counter, byte[] SeedBytes)`, `SenderChainSnapshot(DhPublicKey RatchetPublicKey, byte[]? EphemeralPrivateKeyBytes, byte[]? ChainKeyBytes, uint NextCounter)`, and `ReceiverChainSnapshot(DhPublicKey? SenderRatchetPublicKey, byte[]? ChainKeyBytes, uint NextCounter, IReadOnlyList<SkippedMessageKeySnapshot> SkippedMessageKeys)`. `DirectRatchetSessionSnapshot` becomes `(byte[] RootKey, uint PreviousSendingChainLength, SenderChainSnapshot? SendingChain, IReadOnlyList<ReceiverChainSnapshot> ReceiverChains, IdentityKey? LocalIdentityKey, IdentityKey? RemoteIdentityKey, DhPublicKey? InitiatorBaseKey, RatchetSessionOrigin Origin)` (`PendingPreKey` arrives in INT-REF-04D).
+     - `ReceiverChainState` (private nested class): `DhPublicKey? SenderRatchetPublicKey`, `ChainKey? ChainKey`, `uint NextCounter`, `Dictionary<uint, MessageKey> SkippedKeys` — all get/set within the class; deep-copy ctor for `Clone()`.
+     - Add properties on `DirectRatchetSession`:
+       - `public IdentityKey? LocalIdentityKey { get; private set; }`
+       - `public IdentityKey? RemoteIdentityKey { get; private set; }`
+       - `public DhPublicKey? InitiatorBaseKey { get; private set; }` (set to `x3DhResult.EphemeralPublicKey` in `CreateFromX3dhInitiator` and `remoteEphemeralPublicKey` in `CreateFromX3dhResponder`)
+       - `public RatchetSessionOrigin Origin { get; private set; }`
+       - `public bool IsKnownByPeer => PendingPreKey is null && Origin != RatchetSessionOrigin.LocalNew;` (with `UnacknowledgedPreKeyState? PendingPreKey` placeholder property ready for `INT-REF-04D`, plus `SetOrigin(RatchetSessionOrigin)` and `MarkAcknowledgedByPeer()` which clears `PendingPreKey` and transitions `LocalNew → LocalAcked`).
+     - Pass `IdentityKey? localIdentityKey = null, IdentityKey? remoteIdentityKey = null` into `CreateFromX3dhInitiator` (defaults `localIdentityKey` from `x3DhResult.InitiatorIdentityKey`) and `CreateFromX3dhResponder`.
+     - Add static helper `DirectRatchetSession.BuildCanonicalAssociatedData(IdentityKey senderIdentityKey, IdentityKey receiverIdentityKey, RatchetHeader header)` writing `104` bytes: `senderIdentityKey (32B) || receiverIdentityKey (32B) || header.EphemeralPublicKey (32B) || UInt32BigEndian(header.Counter) (4B) || UInt32BigEndian(header.PreviousChainLength) (4B)`.
+     - Replace `_skippedMessageKeys` / `_epochSkippedMessageKeys` / `_receivingChainKey` with `List<ReceiverChainState> _receiverChains` (FIFO, max `5` live chains, each holding `SenderRatchetPublicKey`, live `ChainKey?`, `uint NextCounter`, and FIFO `Dictionary<uint, MessageKey>` bounded at `2000` keys) and implement `ConsumeReceivingKey(DhPublicKey? senderEphemeralKey, uint counter, ICryptoEngine engine)` + `Clone()` (deep-cloning all `ChainKey`s, `EphemeralPrivateKey`, and `MessageKey`s so trial decryption against candidate sessions never mutates a session unless AEAD verification succeeds!).
+     - `ConsumeReceivingKey` semantics (mechanical): find the receiver chain whose `SenderRatchetPublicKey` equals `senderEphemeralKey` (null-keyed chain matches null); miss → `RECEIVER_CHAIN_NOT_FOUND`. If `counter < chain.NextCounter`: pop `SkippedKeys[counter]`; miss → `DUPLICATE_MESSAGE`. If `counter >= chain.NextCounter`: derive `CK_i → MK_i` stepping `chain.ChainKey` forward, staging `MK_i` into `SkippedKeys` for `i = NextCounter..counter-1` (fail `FORWARD_JUMPS_EXCEEDED` if `counter - NextCounter > MaxForwardJumps`, `SKIP_THRESHOLD_EXCEEDED` if `SkippedKeys.Count + staged > MaxSkippedKeysPerChain`), return `MK_counter`, set `NextCounter = counter + 1`, dispose consumed `ChainKey` when it reaches end of staging.
+     - **API fate (no ambiguity)**: `StoreSkippedKey` and `TryGetSkippedKey` are **deleted** (folded into `ConsumeReceivingKey`); `StepDhRatchet` is rewritten as "find-or-append receiver chain for `newRemoteEphemeralKey`, rotate root key, reset sending chain" (keeps prior receiver chains live, evicts oldest beyond `MaxReceiverChains` with `Zeroize`); `ExportSnapshot`/`Rehydrate` re-shape to the new `DirectRatchetSessionSnapshot`; `SkippedKeyCount`/`EpochSkippedKeyCount`/`RemoteEphemeralPublicKey` derive from `_receiverChains` (current = last non-null `SenderRatchetPublicKey`). **Compile-touch inventory** (verified): `AdvancedSessionScenarioTests`, `WirePacketSimulator`, `DirectSessionScenarioTests` (`TryGetSkippedKey` callers → `ConsumeReceivingKey`), `SqliteRatchetSessionRepositoryTests` (snapshot assertions), `RatchetSkippedKeysStorageSerializerTests.cs` (**delete file**), `InMemoryRatchetSessionRepository` + `GroupLifecycleTestDoubles` (interface signature updates only — they store references).
+  2. **Add Pure Domain `DirectRatchetSessionRecord` Aggregate (`RecordStructure` + `Tahini` State Machine)** (`source/Percolator.Domain/Security/Model/DirectRatchetSessionRecord.cs`):
+     - `public enum TahiniLastAct { Send = 0, ReceiveActive = 1, ReceiveInactive = 2, Unset = 3 }`
+     - `public enum NewSessionPlacement { Active = 0, Archived = 1 }`
+     - `public sealed class DirectRatchetSessionRecord : ISensitiveSecret` keyed by `(PublicIdentityId OwnerIdentityId, DeviceId OwnerDeviceId, PublicIdentityId RemotePeerId, DeviceId RemoteDeviceId, PublicIdentityId RelayIdentityId)`:
+       - Holds `DirectRatchetSession? ActiveSession`, `IReadOnlyList<DirectRatchetSession> ArchivedSessions` (newest-first, max `3`; evicted sessions `Zeroize()`d immediately), `TahiniLastAct LastAct` (default `Unset`), `uint DirectionChangeCount`.
+       - Pure `Tahini` methods matching `libsignal/rust/protocol/src/tahini.rs` 1:1:
+         - `InstallLocalInitiation(DirectRatchetSession newSession)` (`tahini::on_initiate`: stamps `LocalNew`, archives current `ActiveSession` calling `OnArchive()` to clear any `PendingPreKey`, sets `ActiveSession = newSession`, resets `DirectionChangeCount = 0`, `LastAct = Unset`).
+         - `FindSessionByInitiatorBaseKey(DhPublicKey baseKey)` → returns `(DirectRatchetSession Session, bool IsActive, int ArchivedIndex)?`.
+         - `DecidePeerInitiationPlacement(DhPublicKey incomingBaseKey, IdentityKey incomingRemoteIdentity)` → `NewSessionPlacement` (`Active` if `ActiveSession == null || ActiveSession.IsKnownByPeer || (ActiveSession.RemoteIdentityKey != null && !ActiveSession.RemoteIdentityKey.Equals(incomingRemoteIdentity)) || CompareLexicographical(incomingBaseKey.Span, ActiveSession.InitiatorBaseKey) > 0`; otherwise `Archived`).
+         - `CommitPeerInitiation(DirectRatchetSession newSession, NewSessionPlacement placement)` (`tahini::commit_received_initiation`: stamps `Remote`; if `Active`, archives prior active, resets `DirectionChangeCount = 0`, sets `LastAct = ReceiveActive`; if `Archived`, pushes into `_archivedSessions` at index `0` and trims `> 3`).
+         - `OnSend()` (`if (LastAct == ReceiveInactive) DirectionChangeCount++; LastAct = Send;`).
+         - `OnReceiveActive()` (`ActiveSession?.MarkAcknowledgedByPeer(); LastAct = ReceiveActive;`).
+         - `OnReceiveInactive(DirectRatchetSession archivedSession)` (`archivedSession.MarkAcknowledgedByPeer(); if (LastAct == Send) DirectionChangeCount++; LastAct = ReceiveInactive; if (DirectionChangeCount > MaxDirectionChanges) { ArchiveCurrentActiveSession(); DirectionChangeCount = 0; }`).
+         - `ArchiveCurrentActiveSession()` (used by `OnReceiveInactive` deadlock break and `RecoverResendableSessionAsync` on `DecryptionErrorReceipt` — archives active session instead of hard-deleting so in-flight packets still decrypt!).
+  3. **Single-Blob Storage Proto `ratchet_session_record.proto` & `IRatchetSessionRepository` Keyed by `RelayIdentityId`**:
+     - Delete `Protos/skipped_keys.proto`, `Serialization/RatchetSkippedKeysStorageSerializer.cs`, **and `Percolator.Infrastructure.Tests/Serialization/RatchetSkippedKeysStorageSerializerTests.cs`**; add `Protos/ratchet_session_record.proto` and `Serialization/RatchetSessionRecordStorageSerializer.cs` (`REPO-011`):
+       ```proto
+       syntax = "proto3";
+       package percolator.infrastructure;
+       option csharp_namespace = "Percolator.Infrastructure.Protos";
+
+       message RatchetSessionRecordProto {
+         optional RatchetSessionStateProto current_session = 1;
+         repeated RatchetSessionStateProto previous_sessions = 2; // newest-first, max 3
+         uint32 tahini_last_act = 3;                              // TahiniLastAct enum
+         uint32 tahini_direction_change_count = 4;
+       }
+
+       message RatchetSessionStateProto {
+         string session_id = 1;
+         optional bytes local_identity_public = 2;
+         optional bytes remote_identity_public = 3;
+         bytes root_key = 4;
+         uint32 previous_sending_chain_length = 5;
+         optional SenderChainProto sender_chain = 6;
+         repeated ReceiverChainProto receiver_chains = 7;         // oldest-first, max 5
+         optional bytes initiator_base_key = 8;                   // 32-byte alice_base_key
+         uint32 origin = 9;                                       // RatchetSessionOrigin
+         optional PendingPreKeyStateProto pending_pre_key = 10;   // populated in INT-REF-04D
+       }
+
+       message SenderChainProto {
+         optional bytes ratchet_private_key = 1;
+         optional bytes ratchet_public_key = 2;
+         optional bytes chain_key = 3;
+         uint32 next_counter = 4;
+       }
+
+       message ReceiverChainProto {
+         optional bytes sender_ratchet_public_key = 1;
+         optional bytes chain_key = 2;
+         uint32 next_counter = 3;
+         repeated SkippedMessageKeyProto message_keys = 4;        // oldest-first, max 2000
+       }
+
+       message SkippedMessageKeyProto {
+         uint32 counter = 1;
+         bytes seed = 2;
+       }
+
+       message PendingPreKeyStateProto {
+         bytes local_identity_key = 1;
+         bytes base_key = 2;
+         uint32 signed_pre_key_id = 3;
+         optional uint32 one_time_pre_key_id = 4;
+         uint32 pq_pre_key_id = 5;
+         bytes pq_kem_ciphertext = 6;
+         int64 established_at_unix_ms = 7;
+         uint32 sender_registration_id = 8;
+       }
+       ```
+     - Simplify `VaultRatchetSessionEntity` ([VaultRatchetSessionEntities.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Entities/VaultRatchetSessionEntities.cs)) to match `VaultSenderKeyRecordEntity`:
+       - Composite primary key `(OwnerIdentityId, OwnerDeviceId, RemotePeerId, RemoteDeviceId, RelayIdentityId)` (`Guid RelayIdentityId`), `byte[] RecordBytes`, `DateTimeOffset UpdatedAtUtc`! (Zeroize `RecordBytes` via `ExecuteUpdateAsync` before `DeleteRecordAsync`!).
+     - Update `IRatchetSessionRepository` ([IRatchetSessionRepository.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Application/Ports/IRatchetSessionRepository.cs)) to load/save `DirectRatchetSessionRecord` by `PublicIdentityId relayIdentityId` — signatures: `Task<DirectRatchetSessionRecord?> GetRecordAsync(PublicIdentityId ownerId, DeviceId ownerDeviceId, PublicIdentityId remotePeerId, DeviceId remoteDeviceId, PublicIdentityId relayIdentityId, CancellationToken ct)`, `Task SaveRecordAsync(DirectRatchetSessionRecord record, PublicIdentityId relayIdentityId, CancellationToken ct)`, `Task DeleteRecordAsync(...same key..., CancellationToken ct)`, plus `Task<DirectRatchetSession?> GetActiveSessionAsync(...same key..., CancellationToken ct)` (**decision made**: keep — `GroupKeyDistributionService` needs read-only active-session checks without materializing the record), and update `SqliteRatchetSessionRepository`, `InMemoryRatchetSessionRepository`, and `GroupLifecycleTestDoubles`.
+     - Wire `DirectRatchetSessionRecord` + 104-byte `BuildCanonicalAssociatedData` into `PairwiseDeviceEncryptor` (`record.OnSend()`), `HandshakeInitiator` (`record.InstallLocalInitiation(session)`), `HandshakeResponder` (`DecidePeerInitiationPlacement` + `CommitPeerInitiation`), `InboundIngressPipeline.ProcessDirectAsync` (trial-decrypting cloned candidates `[ActiveSession, ..ArchivedSessions]`, calling `OnReceiveActive()` or `OnReceiveInactive(matched)`, suppressing `DecryptionErrorReceipt` on `DUPLICATE_MESSAGE`, and using `record.ArchiveCurrentActiveSession()` in `RecoverResendableSessionAsync`), and `MismatchedDeviceHealer` (`DeleteRecordAsync` on `ExtraDevices`/`StaleDevices`).
+  4. **Tests**:
+     - `DirectRatchetSessionTests` & `DirectRatchetSessionRecordTests`: (a) out-of-order decrypt across 2+ DH turns (`(E_0, 0) → (E_1, 0) → (E_2, 0) → (E_0, 1)`) after snapshot/proto round-trip; (b) colliding skipped counter `1` across $E_0$ and $E_1$; (c) `Tahini` simultaneous initiation lexicographical `InitiatorBaseKey` tiebreaker converges Alice and Bob to the **same** active session while keeping the losing session in `ArchivedSessions` so in-flight messages decrypt with zero `DecryptionErrorReceipt`s; (d) `Tahini` deadlock breaker archives active session after `> 5` `Send ↔ ReceiveInactive` flips; (e) tampering with `Counter` or `PreviousChainLength` in `RatchetHeader` fails 104-byte AEAD authentication and leaves stored session untouched.
+     - `SqliteRatchetSessionRepositoryTests`: single-row atomic persistence keyed by `RelayIdentityId` (`active + 3 archived` + `Tahini` state + zeroization on delete).
 - **Verify**:
   - `dotnet build source/Percolator.sln --no-restore --nologo -v q` (`0` errors)
   - `dotnet test source/Percolator.Domain.Tests --no-restore --verbosity minimal`
   - `dotnet test source/Percolator.Domain.IntegrationTests --no-restore --verbosity minimal`
   - `dotnet test source/Percolator.Application.Tests --no-restore --verbosity minimal`
-  - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~RatchetSkippedKeys|FullyQualifiedName~SqliteRatchetSessionRepositoryTests|FullyQualifiedName~PeerInvitationStorage|FullyQualifiedName~SqlitePeerIntroductionConsentRepositoryTests" --verbosity minimal`
-  - `dotnet test source/Percolator.ApplicationIntegrationTests --no-restore --verbosity minimal` (8/8 passing)
+  - `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~Ratchet" --verbosity minimal`
+
+---
+
+### `INT-REF-04D` ⬜ — Domain, Application & Infrastructure: `libsignal`-Parity `PreKeySignalMessage` Wrapping (`UnacknowledgedPreKeyState` + `SenderRegistrationId`), Post-AEAD PreKey Consumption & Durable PQ Replay Gate
+- **Dependencies**: `INT-REF-04C`.
+- **Allowed Projects**: `Percolator.Domain`, `Percolator.Application`, `Percolator.Infrastructure`, `Percolator.Domain.Tests`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure.Tests`.
+- **Signal Reference (`libsignal` `wire.proto` + `session_management.rs`) & Root-Cause Diagnosis**:
+  1. **`PreKeySignalMessage` wraps a full `SignalMessage` (`wire.proto:20-29`, `session_management.rs:96-153`)**:
+     - In `libsignal`, `PreKeySignalMessage` carries `(registration_id, pre_key_id, signed_pre_key_id, kyber_pre_key_id, kyber_ciphertext, base_key, identity_key)` **and embeds a full `SignalMessage` (`DirectSessionPackageProto`: `RatchetHeader + Ciphertext`) as its inner message**!
+     - Every outgoing message (`0, 1, 2, ...`) sent before receiving a valid peer response is encrypted as a standard Double Ratchet `DirectSessionPackageProto` (using the 104-byte canonical `IK_sender || IK_receiver || RatchetHeader` AAD!) and wrapped inside `HandshakeInvitationPackageProto` (`SignalMessageTypePreKey`) using the stored `UnacknowledgedPreKeyState` (`MAX_UNACKNOWLEDGED_SESSION_AGE = 30 days`). No synthetic `message_counter` field on the outer handshake header is needed because the inner `DirectSessionPackageProto.Header` already carries `(RatchetPublicKey, Counter, PreviousChainLength)` natively — exactly like `libsignal`!
+  2. **Pre-AEAD OPK/PQOPK destruction & volatile PQ replay filter (`HandshakeResponder.cs:273-283`)**:
+     - `libsignal` (`session_management.rs:289-295, 437-509`) reads `OPK`/`PQOPK` **non-destructively** while building a candidate session, AEAD-decrypts the inner `SignalMessage` first, and **only after AEAD succeeds** commits the session, consumes the `OPK`/`PQOPK`, and durably records `(kyber_pre_key_id, signed_pre_key_id, base_key)` in `KyberPreKeyStore::mark_kyber_pre_key_used`.
+- **Mechanical Implementation Steps**:
+  1. **Align `HandshakeInvitationPackageProto` with `libsignal` `PreKeySignalMessage`** ([session.proto](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Protos/session.proto), [HandshakeHeader.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Domain/Security/ValueObjects/HandshakeHeader.cs), [InboundEnvelope.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Application/Ingress/InboundEnvelope.cs), [ProtobufSessionWirePacker.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Serialization/ProtobufSessionWirePacker.cs), [pending_handshake.proto](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Protos/pending_handshake.proto)):
+     - Add `uint32 sender_registration_id = 8;` to `HandshakeInvitationPackageProto`, `uint SenderRegistrationId = 0` to `HandshakeHeader` & `InboundHandshakeEnvelope`, and `uint32 sender_registration_id = 16;` to `PendingHandshakeEnvelopeProto`.
+     - Populate `EncryptedPayload` (`HandshakeInvitationPackageProto.encrypted_payload`) on every payload-carrying handshake with a serialized `DirectSessionPackageProto` (`_wirePacker.PackDirectRatchetMessage(ratchetHeader, aeadCiphertext)`) encrypted with the 104-byte canonical AAD `DirectRatchetSession.BuildCanonicalAssociatedData(ownerPublicKey, remoteBundle.IdentityKey, ratchetHeader)`! *(Note: in PQXDH, `PQPK_B` is already bound via Ed25519 signature verification on `remoteBundle.PqPreKeyPublic` + ML-KEM-1024 FO-transform implicit rejection into `pqSharedSecret -> MasterSecret -> RootKey -> MessageKey`, matching `libsignal`'s `pqxdh.rs` + `SignalMessage` MAC 1:1! Empty greeting-less handshakes continue to pass `ReadOnlyMemory<byte>.Empty`.)*
+  2. **Populate & Wrap `UnacknowledgedPreKeyState` Until Peer Replies**:
+     - Define `public sealed record UnacknowledgedPreKeyState(IdentityKey LocalIdentityKey, DhPublicKey BaseKey, uint SignedPreKeyId, uint? OneTimePreKeyId, PqPreKeyId PqPreKeyId, PqKemCiphertextBytes PqKemCiphertext, DateTimeOffset EstablishedAtUtc, uint SenderRegistrationId);` (`DirectRatchetSession.MaxUnacknowledgedAge = TimeSpan.FromDays(30)`).
+     - In `HandshakeInitiator.InitiateHandshakeAsync` and `PairwiseDeviceEncryptor.EncryptZeroRttPreKeyAsync`: resolve the local device's `RegistrationId` for the relay via `(await _relayDirectory.GetMailboxTokensAsync(ownerId, deviceId, relayIdentityId, ct)).Value!.RegistrationId` (`MailboxTokenTriad.RegistrationId` — verified field; fall back to `RegistrationId` value `1` in isolated unit tests), call `session.SetPendingPreKey(...)`, and install via `record.InstallLocalInitiation(session)`.
+     - In `PairwiseDeviceEncryptor.EncryptForTargetDevicesAsync` (when `record.ActiveSession is { } session`):
+       - If `session.PendingPreKey is { } pending`:
+         - If `_timeProvider.UtcNow - pending.EstablishedAtUtc > DirectRatchetSession.MaxUnacknowledgedAge`, archive the stale unacknowledged session (`record.ArchiveCurrentActiveSession()`) and fall through to fetch a fresh `PreKeyBundle`.
+         - Otherwise call `record.OnSend()`, step `session.StepSendingChain(_cryptoEngine)`, encrypt `job.Payload.Span` into `innerDirectBytes = _wirePacker.PackDirectRatchetMessage(ratchetHeader, ciphertext)` using 104-byte `BuildCanonicalAssociatedData`, save `record`, and wrap `innerDirectBytes` in `_wirePacker.PackHandshakeMessage(new HandshakeHeader(pending.LocalIdentityKey, pending.BaseKey, pending.SignedPreKeyId, pending.OneTimePreKeyId, pending.PqPreKeyId, pending.PqKemCiphertext, pending.SenderRegistrationId), innerDirectBytes)`!
+  3. **Same-`BaseKey` Dedup, Non-Destructive PreKey Read & Post-AEAD PreKey Commit in `HandshakeResponder`**:
+     - Extend `IPrivatePreKeyStore` ([IPrivatePreKeyStore.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Domain/Identities/Ports/IPrivatePreKeyStore.cs)), `SqlitePrivatePreKeyStore`, and both `InMemoryPrivatePreKeyStore` test doubles with:
+       - `Task<EphemeralPrivateKey?> GetOneTimePreKeyPrivateAsync(PublicIdentityId ownerId, DeviceId deviceId, uint keyId, CancellationToken cancellationToken = default);` (non-destructive read; returns owned clone if unconsumed).
+       - `Task<StoredPqPreKey?> GetPqOneTimePreKeyAsync(PublicIdentityId ownerId, DeviceId deviceId, PqPreKeyId keyId, CancellationToken cancellationToken = default);` (non-destructive read; returns owned clone if unconsumed).
+       - `Task<bool> TryRecordPreKeyHandshakeUsedAsync(PublicIdentityId ownerId, DeviceId deviceId, PqPreKeyId pqPreKeyId, SignedPreKeyId signedPreKeyId, DhPublicKey initiatorBaseKey, DateTimeOffset usedAtUtc, CancellationToken cancellationToken = default);` backed by `VaultUsedPreKeyBaseKeyEntity` (`vault_used_prekey_base_keys`, PK `(OwnerIdentityId, DeviceId, PqPreKeyId, SignedPreKeyId, BaseKey)` in `VaultKeyEntities.cs` & `PercolatorDbContext.cs`, matching `libsignal` `KyberPreKeyStore::mark_kyber_pre_key_used`).
+     - In `HandshakeResponder.ReceiveInvitationAsync` & `ProcessActiveInvitationAsync`:
+       - Move the `_replayFilter` check after checking `record.FindSessionByInitiatorBaseKey(envelope.SenderEphemeralKey)` so unacknowledged follow-up `PreKey` messages (`Counter = 1, 2, ...`) sharing the **same `SenderEphemeralKey`** (`BaseKey`) on a `Remote` session are **not** rejected as replays!
+       - **Case 1 (Existing session found in `record` by `InitiatorBaseKey`)**:
+         - If `matched.Session.Origin is RatchetSessionOrigin.LocalNew or RatchetSessionOrigin.LocalAcked`, reject fail-closed with `INVALID_PREKEY_SESSION_ORIGIN` (`tahini::may_match_retransmitted_initiation`).
+         - Verify `matched.Session.RemoteIdentityKey` matches `envelope.SenderIdentityKey` (`IDENTITY_KEY_MISMATCH` on mismatch).
+         - Do **not** run X3DH and do **not** touch `IPrivatePreKeyStore`! Unpack `envelope.EncryptedPayload` via `_wirePacker.UnpackDirectRatchetMessage(...)`, clone `matched.Session`, derive key via `ConsumeReceivingKey(inner.Header.EphemeralPublicKey, inner.Header.Counter, _cryptoEngine)` (returning `DUPLICATE_MESSAGE` quietly on duplicate), decrypt AEAD with 104-byte `BuildCanonicalAssociatedData`, update `record` (`OnReceiveActive()` or `OnReceiveInactive(...)`), `SaveRecordAsync`, record `envelope.SenderRegistrationId` (when `> 0`) in `IPeerDeviceRegistrationStore`, and dispatch plaintext!
+       - **Case 2 (Fresh `InitiatorBaseKey`)**:
+         - Read `signedPreKeyPriv`, `oneTimeKeyPriv` (`GetOneTimePreKeyPrivateAsync`), and `storedPqKey` (`GetPqOneTimePreKeyAsync ?? GetPqSignedPreKeyAsync`) **non-destructively**.
+         - Run `X3dhAgreement.Receive(...)`, build candidate `DirectRatchetSession`, and if `envelope.EncryptedPayload.Length > 0`, unpack inner `DirectSessionPackageProto`, call `session.ConsumeReceivingKey(inner.Header.EphemeralPublicKey, inner.Header.Counter, _cryptoEngine)` (so even if `PreKey` message `1` arrives before `PreKey` message `0`, key `0` is cached in `receiver_chains[0]` and decrypts when `0` arrives later!), and verify 104-byte AEAD! If X3DH or AEAD fails, dispose candidate keys and return `HANDSHAKE_DECRYPT_FAILED` — **zero pre-keys consumed, zero session saved**!
+         - Only **after** AEAD succeeds (inside `pairwiseLockId`): call `TryRecordPreKeyHandshakeUsedAsync(...)` (if `false`, return `HANDSHAKE_REPLAY_DETECTED`), consume `TryConsumeOneTimePreKeyPrivateAsync` and `TryConsumePqOneTimePreKeyAsync` (when `!storedPqKey.IsLastResort`), place via `record.DecidePeerInitiationPlacement` + `record.CommitPeerInitiation`, `SaveRecordAsync`, and upsert `SenderRegistrationId` (when `> 0`) into `IPeerDeviceRegistrationStore` so Bob's first reply never hits an avoidable `StaleDevices` round-trip!
+  4. **Tests**:
+     - `HandshakeServiceTests`: (a) corrupted AEAD ciphertext leaves EC `OPK` and `PQOPK` unconsumed in `IPrivatePreKeyStore`; (b) Alice sends 3 messages (`Counter = 0, 1, 2`) before Bob replies — all 3 are `PreKey`-wrapped, and Bob decrypts all 3 even if `Counter = 1` arrives before `Counter = 0`, burning only 1 OPK/PQOPK; once Bob replies, Alice clears `PendingPreKey` and sends standard `Whisper`; (c) durable `TryRecordPreKeyHandshakeUsedAsync` blocks last-resort `PQSPK` replay even after clearing in-memory `MemoryHandshakeReplayFilter`.
+- **Verify**:
+  - `dotnet build source/Percolator.sln --no-restore --nologo -v q` (`0` errors)
+  - `dotnet test source/Percolator.Domain.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Application.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~PrivatePreKey|FullyQualifiedName~RatchetSession|FullyQualifiedName~SessionWirePacker" --verbosity minimal`
+
+---
+
+### `INT-REF-04E` ⬜ — Domain, Application & Infrastructure: `RelayIdentityId`- & Device-Scoped Pending Ingress Spool (`ops_pending_ingress`), Bounded Quarantined Handshakes (`vault_pending_handshakes`) & `vault_auth_credentials`
+- **Dependencies**: `INT-REF-04B`.
+- **Allowed Projects**: `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.Chat`, `Percolator.Infrastructure`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure.Tests`.
+- **Root-Cause Diagnosis**:
+  1. **`ops_pending_ingress` omits `RelayIdentityId` and `RecipientDeviceId`** ([OpsEntities.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Entities/OpsEntities.cs#L34-L47), [MailboxDrainService.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Application/Delivery/MailboxDrainService.cs)):
+     - Dedup index `(OwnerIdentityId, QueueId)` collides across relays, `ToRecord` hardcodes `DeviceId.Primary`, and `ReplayPendingAsync(target)` loads spooled rows from **`RelayB`** during **`RelayA`**'s reconnect — unwrapping `RelayB`'s envelopes against `RelayA`'s `RelaySigningPublicKey`, getting `CORRUPTED_ENVELOPE`, and **permanently deleting `RelayB`'s spooled messages**!
+  2. **`vault_pending_handshakes` PK `(RecipientIdentityId, SenderIdentityId)` overwrites across relays and devices**:
+     - If stranger `SenderId` sends a contact request from `Device 1` and `Device 2` (or via `RelayA` and `RelayB`), the second overwrites the first; without a per-sender device cap, an unapproved sender could also flood device IDs.
+  3. **`vault_auth_credentials` (`IAuthCredentialStore`) keys by mutable `RelayEndpoint` string** ([SqliteAuthCredentialStore.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Repositories/SqliteAuthCredentialStore.cs)):
+     - `AuthCredentialWithPni` is issued by a relay's cryptographic `ServerSecretParams` (bound 1:1 to `RelayIdentityId`), not its mutable IP/port URL!
+- **Mechanical Implementation Steps**:
+  1. **Scope `IPendingIngressStore` & `OpsPendingIngressEnvelopeEntity` by `(OwnerIdentityId, RelayIdentityId, RecipientDeviceId)`**:
+     - Update `IPendingIngressStore` ([IPendingIngressStore.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Domain/Delivery/Ports/IPendingIngressStore.cs)):
+       - `Task<PendingIngressRecord> UpsertAsync(PublicIdentityId ownerId, PublicIdentityId relayIdentityId, DeviceId recipientDeviceId, QueuedMailboxEnvelope envelope, CancellationToken ct = default);`
+       - `Task<IReadOnlyList<PendingIngressRecord>> ListByTargetAsync(PublicIdentityId ownerId, PublicIdentityId relayIdentityId, DeviceId recipientDeviceId, CancellationToken ct = default);` (replaces `ListByOwnerAsync`).
+       - `Task DeleteAsync(PublicIdentityId ownerId, PublicIdentityId relayIdentityId, MailboxQueueId queueId, CancellationToken ct = default);`
+       - `Task RecordTransientFailureAsync(PublicIdentityId ownerId, PublicIdentityId relayIdentityId, MailboxQueueId queueId, DomainError error, CancellationToken ct = default);`
+     - On `OpsPendingIngressEnvelopeEntity` & `PercolatorDbContext`: add `public Guid RelayIdentityId { get; set; }` and `public uint RecipientDeviceId { get; set; } = 1u;`; set `ix_ops_pending_ingress_dedup` to `.HasIndex(e => new { e.OwnerIdentityId, e.RelayIdentityId, e.QueueId }).IsUnique()` and `ix_ops_pending_ingress_owner_order` to `.HasIndex(e => new { e.OwnerIdentityId, e.RelayIdentityId, e.RecipientDeviceId, e.SequenceNumber })`.
+     - Update `SqlitePendingIngressStore` (`ToRecord` restores `new DeviceId(entity.RecipientDeviceId)`), `MailboxDrainService` (passing `target.RelayIdentityId` and **`_localDeviceContext.LocalDeviceId`** — existing injected field at lines ~30/107, verified), and test doubles in `DrainSchedulerTests.cs` & `MailboxDrainServiceTests.cs`.
+  2. **Scope `IPendingHandshakeRepository` & `VaultPendingHandshakeEntity` by `(RecipientIdentityId, RelayIdentityId, SenderIdentityId, SenderDeviceId)` with Bounded Cap (`MaxDevicesPerSender = 5`)**:
+     - On `VaultPendingHandshakeEntity` & `PercolatorDbContext`: add `public Guid RelayIdentityId { get; set; }` and `public uint SenderDeviceId { get; set; } = 1u;`; set PK `entity.HasKey(e => new { e.RecipientIdentityId, e.RelayIdentityId, e.SenderIdentityId, e.SenderDeviceId })`; add `optional bytes relay_identity_id = 17;` (16B) to `PendingHandshakeEnvelopeProto`.
+     - Enforce `public const int MaxPendingHandshakesPerSender = 5;` (matching Signal's linked-device limit) in `SqlitePendingHandshakeRepository.SavePendingHandshakeAsync` and `InMemoryPendingHandshakeRepository`: when inserting a new `(RecipientIdentityId, RelayIdentityId, SenderIdentityId, SenderDeviceId)` row and existing rows for `(RecipientIdentityId, SenderIdentityId)` already equal `5`, evict (zeroize `EnvelopePayload` + delete) the oldest row by `CreatedAtUtc` so an unapproved stranger can never store unbounded blobs!
+     - Add `GetPendingHandshakesAsync(recipientId, senderId, ct)` + `DeletePendingHandshakesAsync(recipientId, senderId, ct)` (zeroizing `EnvelopePayload` via `ExecuteUpdateAsync` before removal) on `IPendingHandshakeRepository`; update `HandshakeResponder.CompletePendingHandshakeAsync` to iterate `GetPendingHandshakesAsync` results in `CreatedAtUtc` order, process each stored envelope, then `DeletePendingHandshakesAsync`; `InboundConnectionWorkflow.AcceptRequestAsync` proceeds with the existing `null`-capability path when `_routingRepo` has no UAK yet (verify it already tolerates `GetByPeerIdAsync → null` — no new branch needed).
+  3. **Key `IAuthCredentialStore` & `VaultAuthCredentialEntity` by `PublicIdentityId RelayIdentityId`**:
+     - Change `RelayEndpoint endpoint` to `PublicIdentityId relayIdentityId` on `IAuthCredentialStore.GetAsync` / `SaveAsync`, `VaultAuthCredentialEntity` (`Guid RelayIdentityId`, PK `(RelayIdentityId, OwnerIdentityId, RedemptionTimeEpochSeconds)`), `SqliteAuthCredentialStore`, `GroupLifecycleService` / `GroupStateSynchronizer` / `GroupSendEndorsementCoordinator` callers (resolving `relayIdentityId` from `IRelayDirectory` by endpoint), and test doubles.
+  4. **Tests**:
+     - `SqlitePendingIngressStoreTests` & `MailboxDrainServiceTests`: colliding `QueueId`s across `RelayA` and `RelayB` both persist, and `ReplayPendingAsync(targetRelayA)` leaves `RelayB`'s spooled envelopes untouched.
+     - `SqlitePendingHandshakeRepositoryTests` & `HandshakeServiceTests`: multi-device `(Device 1, Device 2)` quarantined handshakes both complete on `AcceptRequestAsync`, and a 6th distinct device ID from the same unapproved sender evicts the oldest row (`<= 5` rows retained).
+     - `SqliteAuthCredentialStoreTests`: cached zkgroup auth credentials survive a relay endpoint port/IP update because lookup is keyed by `RelayIdentityId`.
+- **Verify**:
+  - `dotnet build source/Percolator.sln --no-restore --nologo -v q` (`0` errors)
+  - `dotnet test source/Percolator.Application.Tests --no-restore --filter "FullyQualifiedName~MailboxDrain|FullyQualifiedName~DrainScheduler|FullyQualifiedName~Handshake|FullyQualifiedName~InboundConnection" --verbosity minimal`
+  - `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --filter "FullyQualifiedName~PendingIngress|FullyQualifiedName~PendingHandshake|FullyQualifiedName~AuthCredential" --verbosity minimal`
+
+---
+
+### `INT-REF-04F` ⬜ — PluginSdk, Application, Apps.Chat & Infrastructure: Multi-Persona Vault Isolation & `RelayIdentityId` Normalization on `peer_mailbox_routing` & `peer_device_registrations` (Retire Global `peer_identity_keys`)
+- **Dependencies**: `INT-REF-04D`, `INT-REF-04E`.
+- **Allowed Projects**: `Percolator.PluginSdk`, `Percolator.Application`, `Percolator.Apps.Chat`, `Percolator.Infrastructure`, `Percolator.Simulator`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure.Tests`, `Percolator.ApplicationIntegrationTests`.
+- **Privacy & Signal-Parity Diagnosis (Eliminating Cross-Persona Vault Leakage & URL Keying)**:
+  - Signal runs one account per client database; Percolator hosts **multiple independent personas inside one SQLite vault** with the explicit privacy guarantee that personas on different relays cannot be linked.
+  - Currently three tables in [PercolatorDbContext.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/PercolatorDbContext.cs) violate multi-persona isolation by omitting `OwnerIdentityId` (and key by mutable `RelayEndpoint` strings):
+    1. `peer_mailbox_routing` (`PK = (PeerId, RelayEndpoint)`): if Persona A receives Bob's `ProfileCapability` (`DeliveryToken` / UAK), Persona B (who has **never** met Bob!) queries `_routingRepo` and sends unauthenticated UAK traffic to Bob using Persona A's capability — **leaking cross-persona knowledge directly onto the network**!
+    2. `PeerDeviceRegistrations` (`PK = (PeerIdentityId, RelayEndpoint, DeviceId)`): shares learned device-set maps across local personas and orphans them on relay port/host edits.
+    3. `peer_identity_keys` (`PK = (PeerIdentityId)` on `IPeerDeviceRegistrationStore`): global non-owner-scoped identity-key table superseded by owner-scoped `peer_identity_key_pins` (`IPeerIdentityKeyPinStore`, `PK = (OwnerIdentityId, PeerIdentityId)`).
+- **Mechanical Implementation Steps**:
+  1. **Owner- & `RelayIdentityId`-Scope `PeerMailboxRoutingCapability` & `IPeerMailboxRoutingRepository`** ([IProfilePorts.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.PluginSdk/Profiles/IProfilePorts.cs), [PeerProfileEntities.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Entities/PeerProfileEntities.cs), [SqlitePeerMailboxRoutingRepository.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Repositories/SqlitePeerMailboxRoutingRepository.cs)):
+     - Update `PeerMailboxRoutingCapability` in `IProfilePorts.cs`:
+       `public sealed record PeerMailboxRoutingCapability(PublicIdentityId LocalOwnerIdentityId, PublicIdentityId PeerIdentityId, PublicIdentityId RelayIdentityId, DeliveryToken DeliveryToken, RelayEndpoint RelayEndpoint, DateTimeOffset LastObservedAtUtc = default, DateTimeOffset? LastSuccessAtUtc = null, DateTimeOffset? BackpressureCooldownUntilUtc = null);` (`RelayIdentityId` is the canonical key; `RelayEndpoint` is kept as a non-key dial hint updated whenever `RelayDirectoryEntry.Endpoint` changes).
+     - `IPeerMailboxRoutingRepository` signature changes (verbatim): `SaveAsync(PeerMailboxRoutingCapability capability, CancellationToken ct)` unchanged (capability now carries `LocalOwnerIdentityId` + `RelayIdentityId`); `GetByPeerIdAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, CancellationToken ct)`; `GetRoutesForPeerAsync(localOwnerId, peerId, ct)`; `GetBestRouteAsync(localOwnerId, peerId, DateTimeOffset nowUtc, ct)`; `GetRouteForExchangeAsync(localOwnerId, peerId, PublicIdentityId relayIdentityId, nowUtc, ct)`; `RecordBackpressureAsync(localOwnerId, peerId, relayIdentityId, TimeSpan retryAfter, nowUtc, ct)`; `RecordSuccessAsync(localOwnerId, peerId, relayIdentityId, nowUtc, ct)`.
+     - On `PeerMailboxRoutingEntity` & `PercolatorDbContext`: add `public Guid OwnerIdentityId { get; set; }` and `public Guid RelayIdentityId { get; set; }`, set PK `entity.HasKey(e => new { e.OwnerIdentityId, e.PeerId, e.RelayIdentityId })`, and index `(OwnerIdentityId, PeerId, LastObservedAtUtc)`.
+     - Thread `localOwnerId` and `relayIdentityId` through `IRoutingCoordinator.ResolveRouteAsync`, `ChatPayloadHandler.HandleProfileCapabilityAsync`, `InboundConnectionWorkflow`, `OutboundConnectionWorkflow`, `PairwisePayloadSender`, `PairwiseDeviceEncryptor`, `MismatchedDeviceHealer`, `HandshakeInitiator`, `InboundIngressPipeline`, `PeerConnectionService`, `PreKeyBundleProviderAdapter`, `GrpcDecryptionErrorReceiptSender`, `SimulatedPersonaHost`, and test doubles.
+  2. **Owner- & `RelayIdentityId`-Scope `IPeerDeviceRegistrationStore` & Retire Global `peer_identity_keys`** ([IPeerDeviceRegistrationStore.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Application/Ports/IPeerDeviceRegistrationStore.cs), [RelayEntities.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Entities/RelayEntities.cs), [SqlitePeerDeviceRegistrationStore.cs](file:///c:/Users/squir/source/repos/percolator/int-ref-04/source/Percolator.Infrastructure/Persistence/Repositories/SqlitePeerDeviceRegistrationStore.cs)):
+     - `IPeerDeviceRegistrationStore` signature changes (verbatim): `UpsertAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId, DeviceId deviceId, RegistrationId registrationId, CancellationToken ct)`; `GetDeviceMapAsync(localOwnerId, peerId, relayIdentityId, ct)` → `IReadOnlyDictionary<DeviceId, RegistrationId>`; `RemoveAsync(localOwnerId, peerId, relayIdentityId, deviceId, ct)` (drop `RelayEndpoint` from all three).
+     - **Delete** `UpsertIdentityKeyAsync` and `GetIdentityKeyAsync` from `IPeerDeviceRegistrationStore`, and delete `PeerIdentityKeyEntity` / `DbSet<PeerIdentityKeyEntity> PeerIdentityKeys` (`peer_identity_keys`) from `RelayEntities.cs` & `PercolatorDbContext.cs`.
+     - Rename table `"PeerDeviceRegistrations"` to snake_case `"peer_device_registrations"` with PK `(OwnerIdentityId, PeerIdentityId, RelayIdentityId, DeviceId)`.
+     - Change `IPeerIdentityKeyPinStore` registration in `InfrastructureServiceCollectionExtensions` from `AddScoped` to `AddSingleton<IPeerIdentityKeyPinStore, SqlitePeerIdentityKeyPinStore>()` (`REPO-001` compliant) and replace every remaining `_deviceStore.GetIdentityKeyAsync` / `UpsertIdentityKeyAsync` call (`TransportDispatcher`, `GrpcDecryptionErrorReceiptSender`, `PairwiseSessionEstablishment`, `HandshakeInitiator`, `HandshakeResponder`, `InboundIngressPipeline`, `PairwiseDeviceEncryptor`, `MismatchedDeviceHealer`, `GroupKeyDistributionService`) with owner-scoped `IPeerIdentityKeyPinStore` — `GetPinnedKeyAsync(localOwnerId, peerId, ct)` for reads, `VerifyOrPinAsync(localOwnerId, peerId, observedKey, observedAtUtc, ct)` for learned keys (verified API names).
+  3. **Tests**:
+     - `SqlitePeerMailboxRoutingRepositoryTests` & `SqlitePeerDeviceRegistrationStoreTests`: verify Persona A saving a `DeliveryToken` (UAK) and `RegistrationId` for `Bob` on `Relay1` returns `null` / empty map when queried by Persona B in the same SQLite database (`zero` cross-persona leakage), and survives a `RelayEndpoint` port update because the PK uses `RelayIdentityId`.
+     - Run all 4 E2E journeys in `Percolator.ApplicationIntegrationTests` to confirm multi-persona + multi-relay + multi-device flows pass end-to-end.
+- **Verify**:
+  - `dotnet build source/Percolator.sln --no-restore --nologo -v q` (`0` errors)
+  - `dotnet test source/Percolator.Application.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Apps.Chat.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.Infrastructure.Tests --no-restore --verbosity minimal`
+  - `dotnet test source/Percolator.ApplicationIntegrationTests --no-restore --verbosity minimal` (all tests passing)
 
 ---
 
@@ -454,3 +749,11 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 - **Verify**:
   - `dotnet test source/Percolator.Domain.IntegrationTests --no-restore --verbosity minimal` (all tests pass)
   - `dotnet build source/Percolator.sln --no-restore --nologo -v q` produces **zero** `error CS` lines (full-solution compile gate — adopt this as the standing check for every subsequent ticket)
+
+---
+
+### `INT-REF-03` ⬜ — Full-Solution Verification & QMS Hygiene Gate
+- **Dependencies**: `INT-FIX-06`, `INT-REF-04A`, `INT-REF-04B`, `INT-REF-04C`, `INT-REF-04D`, `INT-REF-04E`, `INT-REF-04F`.
+- Run `dotnet build source/Percolator.sln --no-restore --nologo -v q` (`0` warnings-as-errors, `0` compile errors).
+- Run `dotnet test source/Percolator.sln --no-restore --verbosity minimal` (`0` failed tests, `0` skipped tests; `Percolator.ApplicationIntegrationTests` executes all E2E journeys cleanly).
+- Run `source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1`.
