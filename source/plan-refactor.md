@@ -1,6 +1,6 @@
 # Percolator Integration Test Suite Refactor Plan (`plan-refactor.md`)
 
-**Status**: `INT-REF-01` ✅ Complete; `INT-REF-02` ✅ Harness Builders & 4 Replacement Journeys Authored; `INT-FIX-01..06` ✅ Complete; `INT-REF-04` ✅ Complete; `INT-REF-04A` ✅ Complete; `INT-REF-04B..04F` ⬜ Scheduled (Canonical Cryptographic `RelayIdentityId` + `libsignal` Single-Record `DirectRatchetSessionRecord` & `Tahini` Parity + Multi-Persona Vault Isolation); `INT-REF-03` ⬜ Final Solution Gate.
+**Status**: `INT-REF-01` ✅ Complete; `INT-REF-02` ✅ Harness Builders & 4 Replacement Journeys Authored; `INT-FIX-01..06` ✅ Complete; `INT-REF-04` ✅ Complete; `INT-REF-04A` ✅ Complete; `INT-REF-04B` ✅ Complete; `INT-REF-04C..04F` ⬜ Scheduled (Canonical Cryptographic `RelayIdentityId` + `libsignal` Single-Record `DirectRatchetSessionRecord` & `Tahini` Parity + Multi-Persona Vault Isolation); `INT-REF-03` ⬜ Final Solution Gate.
 
 ---
 
@@ -357,7 +357,7 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-REF-04B` ⬜ — Cryptographic `RelayIdentityId` Derivation, Persisted `RelaySigningPublicKey` Pinning & Out-of-Band Invitation Relay Pinning
+### `INT-REF-04B` ✅ — Cryptographic `RelayIdentityId` Derivation, Persisted `RelaySigningPublicKey` Pinning & Out-of-Band Invitation Relay Pinning
 - **Dependencies**: `INT-REF-04A`.
 - **Allowed Projects**: `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.Chat`, `Percolator.Infrastructure`, `Percolator.Desktop`, `Percolator.Simulator`, `Percolator.Domain.Tests`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure.Tests`, `Percolator.Desktop.Tests`, `Percolator.ApplicationIntegrationTests`.
 - **Signal Reference (`sealed_sender.proto` + `CertificateGenerator.java`) & P2P Root-Cause Diagnosis**:
@@ -756,3 +756,4 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 - Run `dotnet build source/Percolator.sln --no-restore --nologo -v q` (`0` warnings-as-errors, `0` compile errors).
 - Run `dotnet test source/Percolator.sln --no-restore --verbosity minimal` (`0` failed tests, `0` skipped tests; `Percolator.ApplicationIntegrationTests` executes all E2E journeys cleanly).
 - Run `source/.gemini/skills/qms-implementation-review-cycle/scripts/validate-qms-compliance.ps1`.
+
