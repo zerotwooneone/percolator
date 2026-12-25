@@ -14,6 +14,7 @@ using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.Model;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk;
@@ -378,13 +379,20 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         var pairwiseLockId = ChannelId.DeterministicForDirect(envelope.RecipientIdentityId, envelope.SenderIdentityId, relayIdentityId.Value);
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
-            await _sessionRepository.DeleteSessionAsync(
+            // Archive (not delete) the active session: in-flight packets encrypted under the
+            // old session must still decrypt until the peer's fresh handshake completes.
+            var record = await _sessionRepository.GetRecordAsync(
                 envelope.RecipientIdentityId,
                 localDeviceId,
                 envelope.SenderIdentityId,
                 envelope.SenderDeviceId,
-                endpoint,
+                relayIdentityId.Value,
                 ct).ConfigureAwait(false);
+            if (record != null)
+            {
+                record.ArchiveCurrentActiveSession();
+                await _sessionRepository.SaveRecordAsync(record, relayIdentityId.Value, ct).ConfigureAwait(false);
+            }
         }
 
         var route = await _mailboxRoutingRepository.GetRouteForExchangeAsync(
@@ -463,7 +471,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
             return filterResult;
         }
 
-        byte[] plaintext;
+        byte[] plaintext = null!;
 
         // Phase 3: Cryptography (Ratchet step & AES-GCM AD verification under per-relay pairwise lock).
         // Provenance-first resolution: trusted drain endpoint, then persisted channel
@@ -482,9 +490,9 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
             var recipientDeviceId = direct.RecipientDeviceId ?? _localDeviceContext.LocalDeviceId;
-            var session = await _sessionRepository.GetSessionAsync(
-                direct.RecipientIdentityId, recipientDeviceId, direct.SenderIdentityId, direct.SenderDeviceId, effectiveEndpoint, ct);
-            if (session == null)
+            var record = await _sessionRepository.GetRecordAsync(
+                direct.RecipientIdentityId, recipientDeviceId, direct.SenderIdentityId, direct.SenderDeviceId, effectiveRelayIdentityId.Value, ct);
+            if (record == null)
             {
                 return await FailWithDecryptionErrorReceiptAsync(
                     direct,
@@ -492,72 +500,76 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                     ct).ConfigureAwait(false);
             }
 
-            MessageKey messageKey;
-            var preRatchetSkipped = session.TryGetSkippedKey(direct.Header.Counter, direct.Header.EphemeralPublicKey);
-            if (preRatchetSkipped.IsSuccess)
+            // Trial-decrypt cloned candidates [active, ..archived] so no stored session is
+            // mutated unless the 104-byte AEAD verifies (libsignal message decryption).
+            var decrypted = false;
+            foreach (var candidate in record.GetSessionCandidates())
             {
-                messageKey = preRatchetSkipped.Value!;
-            }
-            else
-            {
-                // Advance DH ratchet if new ephemeral key received
-                if (session.RemoteEphemeralPublicKey != null && session.RemoteEphemeralPublicKey != direct.Header.EphemeralPublicKey)
+                var clone = candidate.Session.Clone();
+                var mkResult = clone.ConsumeReceivingKey(direct.Header.EphemeralPublicKey, direct.Header.Counter, _cryptoEngine);
+                if (mkResult.IsFailure && mkResult.Error.Code == "RECEIVER_CHAIN_NOT_FOUND")
                 {
-                    var dhResult = session.StepDhRatchet(
-                        direct.Header.EphemeralPublicKey,
-                        _cryptoEngine,
-                        direct.Header.PreviousChainLength);
-                    if (!dhResult.IsSuccess)
+                    var dhResult = clone.StepDhRatchet(direct.Header.EphemeralPublicKey, _cryptoEngine);
+                    if (dhResult.IsSuccess)
                     {
-                        return await FailWithDecryptionErrorReceiptAsync(direct, dhResult.Error!, ct).ConfigureAwait(false);
+                        mkResult = clone.ConsumeReceivingKey(direct.Header.EphemeralPublicKey, direct.Header.Counter, _cryptoEngine);
                     }
                 }
 
-                if (direct.Header.Counter >= session.ReceivingCounter)
+                if (mkResult.IsFailure)
                 {
-                    var stepResult = session.StepReceivingChain(_cryptoEngine, direct.Header.Counter);
-                    if (!stepResult.IsSuccess)
+                    clone.Dispose();
+                    if (mkResult.Error.Code == "DUPLICATE_MESSAGE")
                     {
-                        return await FailWithDecryptionErrorReceiptAsync(direct, stepResult.Error!, ct).ConfigureAwait(false);
+                        // Already consumed this message — silently suppress (no receipt).
+                        return DomainResult.Success();
                     }
 
-                    messageKey = stepResult.Value.Key;
+                    continue;
+                }
+
+                try
+                {
+                    using var expanded = mkResult.Value.Expand(direct.Header.Counter);
+                    plaintext = _cryptoEngine.DecryptAesGcm(
+                        expanded.CipherKey,
+                        expanded.Nonce,
+                        direct.Ciphertext.Span,
+                        DirectRatchetSession.BuildCanonicalAssociatedData(
+                            clone.RemoteIdentityKey, clone.LocalIdentityKey, direct.Header));
+                    mkResult.Value.Dispose();
+                }
+                catch (Exception)
+                {
+                    mkResult.Value.Dispose();
+                    clone.Dispose();
+                    continue;
+                }
+
+                if (candidate.IsActive)
+                {
+                    record.ReplaceActiveSession(clone);
+                    record.OnReceiveActive();
                 }
                 else
                 {
-                    var skippedResult = session.TryGetSkippedKey(direct.Header.Counter, direct.Header.EphemeralPublicKey);
-                    if (!skippedResult.IsSuccess)
-                    {
-                        return await FailWithDecryptionErrorReceiptAsync(direct, skippedResult.Error!, ct).ConfigureAwait(false);
-                    }
-
-                    messageKey = skippedResult.Value!;
+                    record.ReplaceArchivedSession(candidate.ArchivedIndex, clone);
+                    record.OnReceiveInactive(clone);
                 }
+
+                decrypted = true;
+                break;
             }
 
-            try
+            if (!decrypted)
             {
-                using var expanded = messageKey.Expand(direct.Header.Counter);
-                plaintext = _cryptoEngine.DecryptAesGcm(
-                    expanded.CipherKey,
-                    expanded.Nonce,
-                    direct.Ciphertext.Span,
-                    direct.Header.EphemeralPublicKey.Span);
-            }
-            catch (Exception ex)
-            {
-                messageKey.Dispose();
                 return await FailWithDecryptionErrorReceiptAsync(
                     direct,
-                    new DomainError("DECRYPTION_FAILED", $"Associated Data or ciphertext authentication failed: {ex.Message}"),
+                    new DomainError("DECRYPTION_FAILED", "Associated Data or ciphertext authentication failed on all session candidates."),
                     ct).ConfigureAwait(false);
             }
-            finally
-            {
-                messageKey.Dispose();
-            }
 
-            await _sessionRepository.SaveSessionAsync(session, effectiveEndpoint, ct);
+            await _sessionRepository.SaveRecordAsync(record, effectiveRelayIdentityId.Value, ct);
         }
 
         // Cryptographic turn activation: receiving an authenticated Double Ratchet message

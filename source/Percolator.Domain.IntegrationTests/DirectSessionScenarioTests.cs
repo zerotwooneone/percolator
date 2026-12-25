@@ -63,15 +63,15 @@ public sealed class DirectSessionScenarioTests
             // -------------------------------------------------------------------------
             // 4. ANTI-REPLAY DEFENSE
             // -------------------------------------------------------------------------
-            // Re-attempting to retrieve already consumed skipped key must fail
-            var replayAttempt = bobSession.TryGetSkippedKey(1);
+            // Re-attempting to consume an already-retrieved skipped key must fail closed
+            var replayAttempt = bobSession.ConsumeReceivingKey(aliceSession.LocalEphemeralPublicKey, 1, _engine);
             replayAttempt.IsFailure.Should().BeTrue();
-            replayAttempt.Error.Code.Should().Be("SKIPPED_KEY_NOT_FOUND");
+            replayAttempt.Error.Code.Should().Be("DUPLICATE_MESSAGE");
 
-            // Attempting to step receiving chain behind current counter must fail
-            var behindCounterAttempt = bobSession.StepReceivingChain(_engine, targetCounter: 2);
+            // Attempting to consume a counter behind the chain position must fail the same way
+            var behindCounterAttempt = bobSession.ConsumeReceivingKey(aliceSession.LocalEphemeralPublicKey, 2, _engine);
             behindCounterAttempt.IsFailure.Should().BeTrue();
-            behindCounterAttempt.Error.Code.Should().Be("COUNTER_ALREADY_PASSED");
+            behindCounterAttempt.Error.Code.Should().Be("DUPLICATE_MESSAGE");
 
             // -------------------------------------------------------------------------
             // 5. CONTINUOUS BIDIRECTIONAL MULTI-TURN RATCHETING (20 Alternating Turns)

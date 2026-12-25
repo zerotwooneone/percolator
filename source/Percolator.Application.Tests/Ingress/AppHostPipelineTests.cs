@@ -158,8 +158,19 @@ public sealed class AppHostPipelineTests
         _channelId = ChannelId.New();
     }
 
+    private (DirectRatchetSession AliceSession, DirectRatchetSession BobSession)? _sessionPairMasters;
+
     private (DirectRatchetSession AliceSession, DirectRatchetSession BobSession) CreateSessionPair()
     {
+        // Memoized masters + clones per call: GenerateEphemeralKeyPair produces a fresh
+        // pair per call, so a second pair would carry a different initiator base key that
+        // the stored record cannot ratchet to (matching production semantics). Clones keep
+        // the masters alive — trial-decrypt commit zeroizes whatever the repo stored.
+        if (_sessionPairMasters.HasValue)
+        {
+            return (_sessionPairMasters.Value.AliceSession.Clone(), _sessionPairMasters.Value.BobSession.Clone());
+        }
+
         var bobSignedPreKey = _cryptoEngine.GenerateEphemeralKeyPair();
 
         var bundle = new PreKeyBundle(
@@ -173,18 +184,22 @@ public sealed class AppHostPipelineTests
             PqTestKeys.DummyPublicKey(),
             PqTestKeys.DummySignature());
 
-        var aliceSession = DirectRatchetSession.InitiateOutbound(_aliceId, _aliceDeviceId, _bobId, bundle, _cryptoEngine).Value!;
+        var aliceSession = DirectRatchetSession.InitiateOutbound(
+            _aliceId, _aliceDeviceId, _bobId, bundle, IdentityKey.FromBytes(new byte[32]), _cryptoEngine).Value!;
 
         var bobSession = DirectRatchetSession.InitiateInbound(
             _bobId,
             _bobDeviceId,
             _aliceId,
             _aliceDeviceId,
+            IdentityKey.FromBytes(new byte[32]),
+            aliceSession.LocalIdentityKey,
             bobSignedPreKey.PrivateKey,
             aliceSession.LocalEphemeralPublicKey!,
             _cryptoEngine).Value!;
 
-        return (aliceSession, bobSession);
+        _sessionPairMasters = (aliceSession, bobSession);
+        return (aliceSession.Clone(), bobSession.Clone());
     }
 
     private InboundDirectEnvelope CreateDirectEnvelope(DirectRatchetSession senderSession, AppId appId, byte[] appContent)
@@ -203,7 +218,12 @@ public sealed class AppHostPipelineTests
         using (stepResult.Key)
         using (var expanded = stepResult.Key.Expand(stepResult.MessageCounter))
         {
-            ciphertext = _cryptoEngine.EncryptAesGcm(expanded.CipherKey, expanded.Nonce, inner, header.EphemeralPublicKey.Span);
+            ciphertext = _cryptoEngine.EncryptAesGcm(
+                expanded.CipherKey,
+                expanded.Nonce,
+                inner,
+                DirectRatchetSession.BuildCanonicalAssociatedData(
+                    senderSession.LocalIdentityKey, senderSession.RemoteIdentityKey, header));
         }
 
         return new InboundDirectEnvelope(
@@ -226,7 +246,9 @@ public sealed class AppHostPipelineTests
     {
         // Arrange
         var (_, bobSession) = CreateSessionPair();
-        await _sessionRepo.SaveSessionAsync(bobSession, RelayEndpointFallback.Canonical);
+        var bobRecord = new DirectRatchetSessionRecord(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        bobRecord.CommitPeerInitiation(bobSession, NewSessionPlacement.Active);
+        await _sessionRepo.SaveRecordAsync(bobRecord, TestRelayIdentityId);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
         var chatHandler = new FakeAppPayloadHandler(AppId.Chat);
@@ -252,7 +274,9 @@ public sealed class AppHostPipelineTests
     {
         // Arrange
         var (_, bobSession) = CreateSessionPair();
-        await _sessionRepo.SaveSessionAsync(bobSession, RelayEndpointFallback.Canonical);
+        var bobRecord = new DirectRatchetSessionRecord(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        bobRecord.CommitPeerInitiation(bobSession, NewSessionPlacement.Active);
+        await _sessionRepo.SaveRecordAsync(bobRecord, TestRelayIdentityId);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
         byte[] appContent = "Unregistered App Payload"u8.ToArray();
@@ -300,7 +324,9 @@ public sealed class AppHostPipelineTests
         _filterService.BlockIdentity(_aliceId);
 
         var (_, bobSession) = CreateSessionPair();
-        await _sessionRepo.SaveSessionAsync(bobSession, RelayEndpointFallback.Canonical);
+        var bobRecord = new DirectRatchetSessionRecord(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        bobRecord.CommitPeerInitiation(bobSession, NewSessionPlacement.Active);
+        await _sessionRepo.SaveRecordAsync(bobRecord, TestRelayIdentityId);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
         var envelope = CreateDirectEnvelope(aliceSessionForSending, AppId.Chat, "Blocked"u8.ToArray());
@@ -318,7 +344,9 @@ public sealed class AppHostPipelineTests
     {
         // Arrange
         var (_, bobSession) = CreateSessionPair();
-        await _sessionRepo.SaveSessionAsync(bobSession, RelayEndpointFallback.Canonical);
+        var bobRecord = new DirectRatchetSessionRecord(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        bobRecord.CommitPeerInitiation(bobSession, NewSessionPlacement.Active);
+        await _sessionRepo.SaveRecordAsync(bobRecord, TestRelayIdentityId);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
         var validEnvelope = CreateDirectEnvelope(aliceSessionForSending, AppId.Chat, "Tampered"u8.ToArray());
@@ -456,7 +484,9 @@ public sealed class AppHostPipelineTests
         // must be seeded under that same endpoint.
         var groupRelayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com");
         var (_, bobSession) = CreateSessionPair();
-        await _sessionRepo.SaveSessionAsync(bobSession, groupRelayEndpoint);
+        var bobRecord = new DirectRatchetSessionRecord(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        bobRecord.CommitPeerInitiation(bobSession, NewSessionPlacement.Active);
+        await _sessionRepo.SaveRecordAsync(bobRecord, TestRelayIdentityId);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
 

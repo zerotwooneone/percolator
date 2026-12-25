@@ -222,7 +222,7 @@ public sealed class HandshakeServiceTests
             _aliceDeviceId,
             _bobId,
             relayEndpoint,
-            PublicIdentityId.New(),
+            TestRelayIdentityId,
             bobBundle,
             AppId.Chat,
             "Initial Hello"u8.ToArray());
@@ -233,7 +233,7 @@ public sealed class HandshakeServiceTests
         session.OwnerIdentityId.Should().Be(_aliceId);
         session.RemotePeerId.Should().Be(_bobId);
 
-        var savedSession = await _sessionRepo.GetSessionAsync(_aliceId, _aliceDeviceId, _bobId, _bobDeviceId, relayEndpoint);
+        var savedSession = await _sessionRepo.GetActiveSessionAsync(_aliceId, _aliceDeviceId, _bobId, _bobDeviceId, TestRelayIdentityId);
         savedSession.Should().NotBeNull();
 
         _outboxRepo.AllJobs.Should().HaveCount(1);
@@ -358,7 +358,7 @@ public sealed class HandshakeServiceTests
         savedContact!.State.Should().Be(ContactState.PendingApproval);
 
         // Session should NOT be created yet
-        var session = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical);
+        var session = await _sessionRepo.GetActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId);
         session.Should().BeNull();
     }
 
@@ -392,6 +392,7 @@ public sealed class HandshakeServiceTests
             _bobDeviceId,
             x3dhInitResult,
             bobBundle.SignedPreKey,
+            bobBundle.IdentityKey,
             _cryptoEngine).Value!;
 
         var (counter, messageKey, _) = aliceSession.StepSendingChain(_cryptoEngine).Value;
@@ -426,7 +427,7 @@ public sealed class HandshakeServiceTests
         // Assert
         result.IsSuccess.Should().BeTrue();
 
-        var bobSession = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical);
+        var bobSession = await _sessionRepo.GetActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId);
         bobSession.Should().NotBeNull();
 
         chatHandler.HandledContexts.Should().HaveCount(1);
@@ -463,6 +464,7 @@ public sealed class HandshakeServiceTests
             _bobDeviceId,
             x3dhInitResult,
             bobBundle.SignedPreKey,
+            bobBundle.IdentityKey,
             _cryptoEngine).Value!;
 
         var (counter, messageKey, _) = aliceSession.StepSendingChain(_cryptoEngine).Value;
@@ -530,6 +532,7 @@ public sealed class HandshakeServiceTests
             _bobDeviceId,
             x3dhInitResult,
             bobBundle.SignedPreKey,
+            bobBundle.IdentityKey,
             _cryptoEngine).Value!;
 
         var (counter, messageKey, _) = aliceSession.StepSendingChain(_cryptoEngine).Value;
@@ -573,7 +576,7 @@ public sealed class HandshakeServiceTests
         pendingEnvelope!.EncryptedPayload.ToArray().Should().BeEquivalentTo(initialCiphertext);
 
         // No session created yet, handler not invoked yet
-        var sessionBefore = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical);
+        var sessionBefore = await _sessionRepo.GetActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId);
         sessionBefore.Should().BeNull();
         chatHandler.HandledContexts.Should().BeEmpty();
 
@@ -587,7 +590,7 @@ public sealed class HandshakeServiceTests
         completeResult.IsSuccess.Should().BeTrue();
 
         // Session is now created and saved
-        var sessionAfter = await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical);
+        var sessionAfter = await _sessionRepo.GetActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId);
         sessionAfter.Should().NotBeNull();
 
         // App payload was decrypted and dispatched!
@@ -614,6 +617,7 @@ public sealed class HandshakeServiceTests
             _bobDeviceId,
             x3dhInitResult,
             bobBundle.SignedPreKey,
+            bobBundle.IdentityKey,
             _cryptoEngine).Value!;
 
         var (counter, messageKey, _) = aliceSession.StepSendingChain(_cryptoEngine).Value;
@@ -777,7 +781,7 @@ public sealed class HandshakeServiceTests
         // Assert: session established directly, no 1:1 contact-request quarantine, and Alice's IdentityKey persisted.
         result.IsSuccess.Should().BeTrue();
         (await _pendingHandshakeRepo.GetPendingHandshakeAsync(_bobId, _aliceId)).Should().BeNull();
-        (await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical)).Should().NotBeNull();
+        (await _sessionRepo.GetActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().NotBeNull();
         (await _deviceRegistrationStore.GetIdentityKeyAsync(_aliceId)).Should().Be(envelope.SenderIdentityKey);
     }
 
@@ -818,7 +822,7 @@ public sealed class HandshakeServiceTests
         _groupStateSynchronizer.CallCount.Should().Be(1);
         (await _pendingHandshakeRepo.GetPendingHandshakeAsync(_bobId, _aliceId))
             .Should().BeNull("a group member confirmed active by reconcile must not be quarantined");
-        (await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical)).Should().NotBeNull();
+        (await _sessionRepo.GetActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().NotBeNull();
     }
 
     [Test]
@@ -849,7 +853,7 @@ public sealed class HandshakeServiceTests
         result.IsSuccess.Should().BeTrue();
         _groupStateSynchronizer.CallCount.Should().Be(1);
         (await _pendingHandshakeRepo.GetPendingHandshakeAsync(_bobId, _aliceId)).Should().NotBeNull();
-        (await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical)).Should().BeNull();
+        (await _sessionRepo.GetActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().BeNull();
     }
 
     [Test]
@@ -924,7 +928,7 @@ public sealed class HandshakeServiceTests
 
         (await _preKeyStore.CountAvailablePqOneTimePreKeysAsync(_bobId, DeviceId.Primary))
             .Should().Be(1, "the mismatch is rejected before any PQ pre-key is consumed");
-        (await _sessionRepo.GetSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, RelayEndpointFallback.Canonical)).Should().BeNull();
+        (await _sessionRepo.GetActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().BeNull();
 
         var updatedContact = await _contactRepo.GetByPeerIdAsync(_bobId, _aliceId);
         updatedContact!.State.Should().Be(ContactState.PendingOutbound);
@@ -946,3 +950,4 @@ public sealed class HandshakeServiceTests
         }
     }
 }
+

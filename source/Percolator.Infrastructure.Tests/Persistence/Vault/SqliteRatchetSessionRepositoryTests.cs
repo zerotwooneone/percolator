@@ -2,22 +2,20 @@ namespace Percolator.Infrastructure.Tests.Persistence.Vault;
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using FluentAssertions;
 using NUnit.Framework;
-using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Model;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 [TestFixture]
 public class SqliteRatchetSessionRepositoryTests
 {
-    private static readonly RelayEndpoint Endpoint1 = RelayEndpoint.Parse("percolator://relay1.example.test:5001");
-    private static readonly RelayEndpoint Endpoint2 = RelayEndpoint.Parse("percolator://relay2.example.test:5002");
-
     private SqliteTestDb _testDb = null!;
     private SqliteRatchetSessionRepository _repository = null!;
 
@@ -34,225 +32,216 @@ public class SqliteRatchetSessionRepositoryTests
         _testDb.Dispose();
     }
 
-    [Test]
-    public async Task SaveAndLoad_PreservesKeysAndState()
+    private static IdentityKey Ik(byte fill) => IdentityKey.FromSpan(Enumerable.Repeat(fill, 32).ToArray());
+    private static DhPublicKey Pub(byte fill) => DhPublicKey.FromSpan(Enumerable.Repeat(fill, 32).ToArray());
+
+    private static DirectRatchetSession CreateSession(
+        PublicIdentityId ownerId,
+        DeviceId ownerDevice,
+        PublicIdentityId remoteId,
+        DeviceId remoteDevice,
+        byte baseKeyFill,
+        RatchetSessionOrigin origin = RatchetSessionOrigin.LocalNew,
+        byte[]? sendingChainKey = null,
+        uint sendingCounter = 0,
+        IReadOnlyList<ReceiverChainSnapshot>? receiverChains = null)
     {
-        // Arrange
-        var ownerId = Domain.Identities.PublicIdentityId.New();
-        var remoteId = Domain.Identities.PublicIdentityId.New();
+        var snapshot = new DirectRatchetSessionSnapshot(
+            Enumerable.Repeat((byte)0x33, 32).ToArray(),
+            0,
+            sendingChainKey != null
+                ? new SenderChainSnapshot(Pub(0x55), Enumerable.Repeat((byte)0x66, 32).ToArray(), sendingChainKey, sendingCounter)
+                : null,
+            receiverChains ?? [],
+            Ik(0xA1),
+            Ik(0xB1),
+            Pub(baseKeyFill),
+            origin);
+
+        return DirectRatchetSession.Rehydrate(ownerId, ownerDevice, remoteId, remoteDevice, snapshot);
+    }
+
+    [Test]
+    public async Task SaveAndLoad_SingleRow_RoundTripsRecordState()
+    {
+        var ownerId = PublicIdentityId.New();
+        var remoteId = PublicIdentityId.New();
+        var relayId = PublicIdentityId.New();
         var ownerDevice = DeviceId.Primary;
         var remoteDevice = new DeviceId(2);
 
-        byte[] rootKeyBytes = new byte[32];
-        Array.Fill(rootKeyBytes, (byte)0x33);
-        byte[] sendKeyBytes = new byte[32];
-        Array.Fill(sendKeyBytes, (byte)0x44);
+        var skipped = new List<SkippedMessageKeySnapshot>
+        {
+            new(3, Enumerable.Repeat((byte)0x77, 32).ToArray()),
+            new(17, Enumerable.Repeat((byte)0x88, 32).ToArray())
+        };
+        var receiverChains = new List<ReceiverChainSnapshot>
+        {
+            new(Pub(0x10), Enumerable.Repeat((byte)0x44, 32).ToArray(), 2, skipped)
+        };
 
-        var session = new DirectRatchetSession(
-            ownerId,
-            ownerDevice,
-            remoteId,
-            remoteDevice,
-            ChainKey.FromSpan(rootKeyBytes),
-            ChainKey.FromSpan(sendKeyBytes),
-            receivingChainKey: null,
-            remoteEphemeralPublicKey: null,
-            localEphemeralPrivateKey: null,
-            localEphemeralPublicKey: null,
+        var record = new DirectRatchetSessionRecord(ownerId, ownerDevice, remoteId, remoteDevice, relayId);
+        record.InstallLocalInitiation(CreateSession(
+            ownerId, ownerDevice, remoteId, remoteDevice, 0x10,
+            sendingChainKey: Enumerable.Repeat((byte)0x44, 32).ToArray(),
             sendingCounter: 5,
-            receivingCounter: 2);
+            receiverChains: receiverChains));
+        record.CommitPeerInitiation(
+            CreateSession(ownerId, ownerDevice, remoteId, remoteDevice, 0x20, RatchetSessionOrigin.Remote),
+            NewSessionPlacement.Archived);
 
-        // Act - Save session
-        await _repository.SaveSessionAsync(session, Endpoint1);
+        await _repository.SaveRecordAsync(record, relayId);
 
-        // Assert - Direct raw DB inspection verifies root_key is stored directly as binary in SQLCipher store
-        await using var cmd = _testDb.Connection.CreateCommand();
-        cmd.CommandText = "SELECT root_key FROM vault_ratchet_sessions WHERE session_id = @sid;";
-        cmd.Parameters.AddWithValue("@sid", session.Id.ToString());
-        var rawBytes = (byte[]?)await cmd.ExecuteScalarAsync();
+        // Single atomic row for the 5-tuple.
+        await using (var countCmd = _testDb.Connection.CreateCommand())
+        {
+            countCmd.CommandText = "SELECT COUNT(*) FROM vault_ratchet_sessions;";
+            (await countCmd.ExecuteScalarAsync()).Should().Be(1L);
+        }
 
-        rawBytes.Should().NotBeNull();
-        rawBytes.Should().Equal(rootKeyBytes);
-
-        // Act - Reload via repository
         var newRepo = new SqliteRatchetSessionRepository(_testDb.ContextFactory);
-        var loaded = await newRepo.GetSessionAsync(ownerId, DeviceId.Primary, remoteId, remoteDevice, Endpoint1);
+        var loaded = await newRepo.GetRecordAsync(ownerId, ownerDevice, remoteId, remoteDevice, relayId);
 
-        // Assert - Reloaded roundtrip matches original session state
         loaded.Should().NotBeNull();
         loaded!.OwnerIdentityId.Should().Be(ownerId);
         loaded.RemotePeerId.Should().Be(remoteId);
-        loaded.SendingCounter.Should().Be(5);
-        loaded.ReceivingCounter.Should().Be(2);
-        var snapshot = loaded.ExportSnapshot();
-        snapshot.RootKeyBytes.Should().Equal(rootKeyBytes);
-        snapshot.SendingChainKeyBytes.Should().Equal(sendKeyBytes);
+        loaded.RelayIdentityId.Should().Be(relayId);
+        loaded.ActiveSession.Should().NotBeNull();
+        loaded.ActiveSession!.Origin.Should().Be(RatchetSessionOrigin.LocalNew);
+        loaded.ActiveSession.SendingCounter.Should().Be(5);
+        loaded.ActiveSession.ReceivingCounter.Should().Be(2);
+        loaded.ActiveSession.SkippedKeyCount.Should().Be(2);
+
+        var snapshot = loaded.ActiveSession.ExportSnapshot();
+        snapshot.SendingChain!.ChainKeyBytes.Should().Equal(Enumerable.Repeat((byte)0x44, 32).ToArray());
+        snapshot.ReceiverChains.Should().HaveCount(1);
+        snapshot.ReceiverChains[0].SkippedMessageKeys.Should().HaveCount(2);
+        snapshot.InitiatorBaseKey.Should().Be(Pub(0x10));
+
+        loaded.ArchivedSessions.Should().ContainSingle();
+        loaded.ArchivedSessions[0].Origin.Should().Be(RatchetSessionOrigin.Remote);
+        loaded.ArchivedSessions[0].InitiatorBaseKey.Should().Be(Pub(0x20));
     }
 
     [Test]
-    public async Task SaveSessionAsync_SupersededSession_ReplacesPreviousSessionOnSameRouteWithoutUniqueConstraintViolation()
+    public async Task SaveRecord_SameTuple_OverwritesTheSingleRow()
     {
-        // Arrange
-        var ownerId = Domain.Identities.PublicIdentityId.New();
-        var remoteId = Domain.Identities.PublicIdentityId.New();
-        var ownerDevice = DeviceId.Primary;
-        var remoteDevice = new DeviceId(2);
+        var ownerId = PublicIdentityId.New();
+        var remoteId = PublicIdentityId.New();
+        var relayId = PublicIdentityId.New();
 
-        byte[] rootKeyBytes1 = new byte[32];
-        Array.Fill(rootKeyBytes1, (byte)0x11);
-        var session1 = new DirectRatchetSession(
-            ownerId,
-            ownerDevice,
-            remoteId,
-            remoteDevice,
-            ChainKey.FromSpan(rootKeyBytes1),
-            sendingChainKey: null,
-            receivingChainKey: null,
-            remoteEphemeralPublicKey: null,
-            localEphemeralPrivateKey: null,
-            localEphemeralPublicKey: null);
+        var record = new DirectRatchetSessionRecord(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
+        record.InstallLocalInitiation(CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x10));
+        await _repository.SaveRecordAsync(record, relayId);
 
-        await _repository.SaveSessionAsync(session1, Endpoint1);
+        record.ArchiveCurrentActiveSession();
+        record.InstallLocalInitiation(CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x30));
+        await _repository.SaveRecordAsync(record, relayId);
 
-        // Act - Create and save session2 on the identical route (same owner, ownerDevice, remote, remoteDevice)
-        byte[] rootKeyBytes2 = new byte[32];
-        Array.Fill(rootKeyBytes2, (byte)0x22);
-        var session2 = new DirectRatchetSession(
-            ownerId,
-            ownerDevice,
-            remoteId,
-            remoteDevice,
-            ChainKey.FromSpan(rootKeyBytes2),
-            sendingChainKey: null,
-            receivingChainKey: null,
-            remoteEphemeralPublicKey: null,
-            localEphemeralPrivateKey: null,
-            localEphemeralPublicKey: null);
+        await using var cmd = _testDb.Connection.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM vault_ratchet_sessions;";
+        (await cmd.ExecuteScalarAsync()).Should().Be(1L, "a 5-tuple owns exactly one atomic row");
 
-        // This must not throw SQLite UNIQUE constraint violation
-        var act = async () => await _repository.SaveSessionAsync(session2, Endpoint1);
-        await act.Should().NotThrowAsync();
-
-        // Assert - Only session2 exists for this route
-        var newRepo = new SqliteRatchetSessionRepository(_testDb.ContextFactory);
-        var loaded = await newRepo.GetSessionAsync(ownerId, DeviceId.Primary, remoteId, remoteDevice, Endpoint1);
-
-        loaded.Should().NotBeNull();
-        loaded!.Id.Should().Be(session2.Id);
-        loaded.ExportSnapshot().RootKeyBytes.Should().Equal(rootKeyBytes2);
+        var loaded = await _repository.GetRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
+        loaded!.ActiveSession!.InitiatorBaseKey.Should().Be(Pub(0x30));
+        loaded.ArchivedSessions.Should().ContainSingle().Which.InitiatorBaseKey.Should().Be(Pub(0x10));
     }
 
     [Test]
-    public async Task SaveAndLoad_PreservesSkippedMessageKeys()
+    public async Task Records_AreIsolatedPerRelayIdentity()
     {
-        // Arrange: a session carrying skipped message keys for out-of-order delivery.
-        var ownerId = Domain.Identities.PublicIdentityId.New();
-        var remoteId = Domain.Identities.PublicIdentityId.New();
-        var ownerDevice = DeviceId.Primary;
-        var remoteDevice = new DeviceId(2);
+        var ownerId = PublicIdentityId.New();
+        var remoteId = PublicIdentityId.New();
+        var relay1 = PublicIdentityId.New();
+        var relay2 = PublicIdentityId.New();
 
-        byte[] rootKeyBytes = new byte[32];
-        Array.Fill(rootKeyBytes, (byte)0x55);
-        byte[] remotePubBytes = new byte[32];
-        Array.Fill(remotePubBytes, (byte)0x66);
-        byte[] skippedKey1 = new byte[32];
-        Array.Fill(skippedKey1, (byte)0x77);
-        byte[] skippedKey2 = new byte[32];
-        Array.Fill(skippedKey2, (byte)0x88);
+        var record1 = new DirectRatchetSessionRecord(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relay1);
+        record1.InstallLocalInitiation(CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x10));
+        var record2 = new DirectRatchetSessionRecord(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relay2);
+        record2.InstallLocalInitiation(CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x20));
 
-        var skipped = new List<KeyValuePair<uint, MessageKey>>
-        {
-            new(3, MessageKey.FromSpan(skippedKey1)),
-            new(17, MessageKey.FromSpan(skippedKey2))
-        };
+        await _repository.SaveRecordAsync(record1, relay1);
+        await _repository.SaveRecordAsync(record2, relay2);
 
-        var session = DirectRatchetSession.Rehydrate(
-            ownerId,
-            ownerDevice,
-            remoteId,
-            remoteDevice,
-            ChainKey.FromSpan(rootKeyBytes),
-            sendingChainKey: null,
-            receivingChainKey: null,
-            remoteEphemeralPublicKey: DhPublicKey.FromSpan(remotePubBytes),
-            skippedKeys: skipped);
+        var loaded1 = await _repository.GetRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relay1);
+        var loaded2 = await _repository.GetRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relay2);
 
-        // Act
-        await _repository.SaveSessionAsync(session, Endpoint1);
-        var newRepo = new SqliteRatchetSessionRepository(_testDb.ContextFactory);
-        var loaded = await newRepo.GetSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, Endpoint1);
+        loaded1!.ActiveSession!.InitiatorBaseKey.Should().Be(Pub(0x10));
+        loaded2!.ActiveSession!.InitiatorBaseKey.Should().Be(Pub(0x20));
 
-        // Assert
-        loaded.Should().NotBeNull();
-        var snapshot = loaded!.ExportSnapshot();
-        snapshot.SkippedMessageKeys.Should().HaveCount(2);
-        snapshot.SkippedMessageKeys[3].Should().Equal(skippedKey1);
-        snapshot.SkippedMessageKeys[17].Should().Equal(skippedKey2);
-    }
-
-    [Test]
-    public async Task SessionsOnSameRoute_AreIsolatedPerRelayEndpoint()
-    {
-        // Arrange: the identical owner/device/remote/device route exists on two relays.
-        var ownerId = Domain.Identities.PublicIdentityId.New();
-        var remoteId = Domain.Identities.PublicIdentityId.New();
-        var ownerDevice = DeviceId.Primary;
-        var remoteDevice = new DeviceId(2);
-
-        byte[] rootKeyBytes1 = new byte[32];
-        Array.Fill(rootKeyBytes1, (byte)0xA1);
-        byte[] rootKeyBytes2 = new byte[32];
-        Array.Fill(rootKeyBytes2, (byte)0xB2);
-
-        var relay1Session = new DirectRatchetSession(
-            ownerId,
-            ownerDevice,
-            remoteId,
-            remoteDevice,
-            ChainKey.FromSpan(rootKeyBytes1),
-            sendingChainKey: null,
-            receivingChainKey: null,
-            remoteEphemeralPublicKey: null,
-            localEphemeralPrivateKey: null,
-            localEphemeralPublicKey: null);
-
-        var relay2Session = new DirectRatchetSession(
-            ownerId,
-            ownerDevice,
-            remoteId,
-            remoteDevice,
-            ChainKey.FromSpan(rootKeyBytes2),
-            sendingChainKey: null,
-            receivingChainKey: null,
-            remoteEphemeralPublicKey: null,
-            localEphemeralPrivateKey: null,
-            localEphemeralPublicKey: null);
-
-        // Act: save both sessions on the same route but different relay endpoints.
-        await _repository.SaveSessionAsync(relay1Session, Endpoint1);
-        var act = async () => await _repository.SaveSessionAsync(relay2Session, Endpoint2);
-
-        // Assert: saving on relay2 must not evict or conflict with the relay1 session.
-        await act.Should().NotThrowAsync("sessions are keyed by relay endpoint, so no supersession or unique violation may occur across relays");
-
-        var loadedRelay1 = await _repository.GetSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, Endpoint1);
-        var loadedRelay2 = await _repository.GetSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, Endpoint2);
-
-        loadedRelay1.Should().NotBeNull();
-        loadedRelay2.Should().NotBeNull();
-        loadedRelay1!.Id.Should().Be(relay1Session.Id);
-        loadedRelay2!.Id.Should().Be(relay2Session.Id);
-        loadedRelay1.ExportSnapshot().RootKeyBytes.Should().Equal(rootKeyBytes1);
-        loadedRelay2.ExportSnapshot().RootKeyBytes.Should().Equal(rootKeyBytes2);
-
-        // A wrong-endpoint lookup must not leak the other relay's session.
-        var crossEndpoint = RelayEndpoint.Parse("percolator://relay3.example.test:5003");
-        (await _repository.GetSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, crossEndpoint))
-            .Should().BeNull("no session was ever established on this relay");
+        var crossRelay = PublicIdentityId.New();
+        (await _repository.GetRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), crossRelay))
+            .Should().BeNull("no record was ever established on this relay");
 
         // Deletion is also relay-scoped: deleting relay1 leaves relay2 intact.
-        await _repository.DeleteSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, Endpoint1);
-        (await _repository.GetSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, Endpoint1)).Should().BeNull();
-        (await _repository.GetSessionAsync(ownerId, ownerDevice, remoteId, remoteDevice, Endpoint2)).Should().NotBeNull();
+        await _repository.DeleteRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relay1);
+        (await _repository.GetRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relay1)).Should().BeNull();
+        (await _repository.GetRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relay2)).Should().NotBeNull();
+    }
+
+    [Test]
+    public async Task DeleteRecord_RemovesTheRow()
+    {
+        var ownerId = PublicIdentityId.New();
+        var remoteId = PublicIdentityId.New();
+        var relayId = PublicIdentityId.New();
+
+        var record = new DirectRatchetSessionRecord(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
+        record.InstallLocalInitiation(CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x10));
+        await _repository.SaveRecordAsync(record, relayId);
+
+        await _repository.DeleteRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
+
+        (await _repository.GetRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId)).Should().BeNull();
+
+        await using var cmd = _testDb.Connection.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM vault_ratchet_sessions;";
+        (await cmd.ExecuteScalarAsync()).Should().Be(0L);
+    }
+
+    [Test]
+    public async Task GetActiveSession_ReturnsOnlyTheActiveSession()
+    {
+        var ownerId = PublicIdentityId.New();
+        var remoteId = PublicIdentityId.New();
+        var relayId = PublicIdentityId.New();
+
+        var record = new DirectRatchetSessionRecord(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
+        record.InstallLocalInitiation(CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x10));
+        var active = CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x20);
+        record.InstallLocalInitiation(active);
+        await _repository.SaveRecordAsync(record, relayId);
+
+        var loadedActive = await _repository.GetActiveSessionAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
+
+        loadedActive.Should().NotBeNull();
+        loadedActive!.InitiatorBaseKey.Should().Be(Pub(0x20));
+    }
+
+    [Test]
+    public async Task SaveRecord_ZeroizedRecord_RoundTripsWithoutKeyMaterial()
+    {
+        var ownerId = PublicIdentityId.New();
+        var remoteId = PublicIdentityId.New();
+        var relayId = PublicIdentityId.New();
+
+        var record = new DirectRatchetSessionRecord(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
+        var session = CreateSession(
+            ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x10,
+            sendingChainKey: Enumerable.Repeat((byte)0x44, 32).ToArray(),
+            sendingCounter: 2,
+            receiverChains: [new ReceiverChainSnapshot(Pub(0x10), Enumerable.Repeat((byte)0x44, 32).ToArray(), 1,
+                [new SkippedMessageKeySnapshot(0, Enumerable.Repeat((byte)0x77, 32).ToArray())])]);
+        record.InstallLocalInitiation(session);
+        await _repository.SaveRecordAsync(record, relayId);
+
+        // Zeroize then persist — the stored blob must carry no key material.
+        record.Zeroize();
+        await _repository.SaveRecordAsync(record, relayId);
+
+        var loaded = await _repository.GetRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
+        loaded.Should().NotBeNull();
+        loaded!.ActiveSession.Should().BeNull("the zeroized record persisted no active session");
+        loaded.ArchivedSessions.Should().BeEmpty();
     }
 }

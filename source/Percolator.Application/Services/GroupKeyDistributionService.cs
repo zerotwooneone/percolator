@@ -384,8 +384,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         }
         if (remoteDeviceId.HasValue)
         {
-            var existingSession = await _ratchetSessionRepo.GetSessionAsync(
-                ownerId, ownerDeviceId, remotePeerId, remoteDeviceId.Value, relayEndpoint, ct).ConfigureAwait(false);
+            var existingSession = await _ratchetSessionRepo.GetActiveSessionAsync(ownerId, ownerDeviceId, remotePeerId, remoteDeviceId.Value, relayIdentityId.Value, ct).ConfigureAwait(false);
             if (existingSession != null)
             {
                 return DomainResult<DeviceId>.Success(remoteDeviceId.Value);
@@ -439,8 +438,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                         "IDENTITY_KEY_MISMATCH", "Remote pre-key bundle identity key does not match pinned identity key."));
                 }
 
-                var existingForDevice = await _ratchetSessionRepo.GetSessionAsync(
-                    ownerId, ownerDeviceId, remotePeerId, bundle.DeviceId, relayEndpoint, ct).ConfigureAwait(false);
+                var existingForDevice = await _ratchetSessionRepo.GetActiveSessionAsync(ownerId, ownerDeviceId, remotePeerId, bundle.DeviceId, relayIdentityId.Value, ct).ConfigureAwait(false);
                 if (existingForDevice != null)
                 {
                     await _deviceRegistrationStore.UpsertAsync(remotePeerId, relayEndpoint, bundle.DeviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
@@ -470,3 +468,4 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
             ownerId, ownerDeviceId, remotePeerId, relayEndpoint, relayIdentityId.Value, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, _deviceRegistrationStore, _peerContactRepo, _cryptoEngine, ct).ConfigureAwait(false);
     }
 }
+

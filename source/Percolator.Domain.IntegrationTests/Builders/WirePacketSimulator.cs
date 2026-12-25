@@ -93,55 +93,28 @@ public static class WirePacketSimulator
         WirePacket packet,
         ScenarioCryptoEngine engine)
     {
-        // First check if this packet belongs to a previously skipped key (e.g. from an earlier DH epoch)
-        var preRatchetSkipped = receiverSession.TryGetSkippedKey(packet.Counter, packet.EphemeralPublicKey);
-        if (preRatchetSkipped.IsSuccess)
+        // Consume the message key from the matching receiver chain; when the sender's
+        // ratchet key is unknown (new DH turn) step the ratchet first, which keeps every
+        // prior receiver chain live for delayed out-of-order packets.
+        var keyResult = receiverSession.ConsumeReceivingKey(packet.EphemeralPublicKey, packet.Counter, engine);
+        if (keyResult.IsFailure && keyResult.Error.Code == "RECEIVER_CHAIN_NOT_FOUND" && packet.EphemeralPublicKey != null)
         {
-            using var skippedKey = preRatchetSkipped.Value;
-            using var expandedSkipped = skippedKey.Expand(packet.Counter);
-            var decryptedSkipped = engine.DecryptAesGcm(
-                expandedSkipped.CipherKey,
-                expandedSkipped.Nonce,
-                packet.Ciphertext,
-                packet.AssociatedData ?? Encoding.UTF8.GetBytes($"aad-{packet.Counter}"));
-
-            return Encoding.UTF8.GetString(decryptedSkipped);
-        }
-
-        if (packet.EphemeralPublicKey != null && packet.EphemeralPublicKey != receiverSession.RemoteEphemeralPublicKey)
-        {
-            var ratchetResult = receiverSession.StepDhRatchet(
-                packet.EphemeralPublicKey,
-                engine,
-                packet.PreviousChainLength);
+            var ratchetResult = receiverSession.StepDhRatchet(packet.EphemeralPublicKey, engine);
             if (ratchetResult.IsFailure)
             {
                 throw new InvalidOperationException($"DH ratchet failed: {ratchetResult.Error.Description}");
             }
+
+            keyResult = receiverSession.ConsumeReceivingKey(packet.EphemeralPublicKey, packet.Counter, engine);
         }
 
-        MessageKey decryptionKey;
-        if (packet.Counter >= receiverSession.ReceivingCounter)
+        if (keyResult.IsFailure)
         {
-            var stepRecv = receiverSession.StepReceivingChain(engine, packet.Counter);
-            if (stepRecv.IsFailure)
-            {
-                throw new InvalidOperationException($"Step receiving chain failed: {stepRecv.Error.Description}");
-            }
-            decryptionKey = stepRecv.Value.Key;
-        }
-        else
-        {
-            var skipped = receiverSession.TryGetSkippedKey(packet.Counter, packet.EphemeralPublicKey);
-            if (skipped.IsFailure)
-            {
-                throw new InvalidOperationException($"Try get skipped key failed: {skipped.Error.Description}");
-            }
-            decryptionKey = skipped.Value;
+            throw new InvalidOperationException($"Consume receiving key failed: {keyResult.Error.Description}");
         }
 
-        using (decryptionKey)
-        using (var expanded = decryptionKey.Expand(packet.Counter))
+        using (keyResult.Value)
+        using (var expanded = keyResult.Value.Expand(packet.Counter))
         {
             var decryptedBytes = engine.DecryptAesGcm(
                 expanded.CipherKey,

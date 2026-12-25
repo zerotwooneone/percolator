@@ -190,22 +190,12 @@ public class PercolatorDbContext : DbContext
                 .HasForeignKey(e => e.OwnerIdentityId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
-        // 6. Vault Ratchet Sessions
+        // 6. Vault Ratchet Sessions (single atomic RecordStructure per 5-tuple)
         modelBuilder.Entity<VaultRatchetSessionEntity>(entity =>
         {
             entity.ToTable("vault_ratchet_sessions");
-            entity.HasKey(e => e.SessionId);
-            entity.Property(e => e.LocalEphemeralPub).HasColumnType("BLOB");
-            entity.Property(e => e.RemoteEphemeralPub).HasColumnType("BLOB");
-            entity.Property(e => e.RootKey).HasColumnType("BLOB");
-            entity.Property(e => e.SendChainKey).HasColumnType("BLOB");
-            entity.Property(e => e.RecvChainKey).HasColumnType("BLOB");
-            entity.Property(e => e.LocalEphemeralPriv).HasColumnType("BLOB");
-            entity.Property(e => e.RatchetStateBlob).HasColumnType("BLOB");
-            entity.Property(e => e.RelayEndpoint).HasMaxLength(256).IsRequired();
-            entity.HasIndex(e => new { e.OwnerIdentityId, e.OwnerDeviceId, e.RemotePeerId, e.RemoteDeviceId, e.RelayEndpoint })
-                .IsUnique()
-                .HasDatabaseName("ix_vault_ratchet_route");
+            entity.HasKey(e => new { e.OwnerIdentityId, e.OwnerDeviceId, e.RemotePeerId, e.RemoteDeviceId, e.RelayIdentityId });
+            entity.Property(e => e.RecordBytes).HasColumnType("BLOB");
         });
         // 7. Vault Sender Key Records (opaque native libsignal SenderKeyRecord blobs)
         modelBuilder.Entity<VaultSenderKeyRecordEntity>(entity =>

@@ -106,6 +106,8 @@ public sealed class PeerConnectionServiceTests
                 ownerDeviceId,
                 remotePeerId,
                 remoteBundle.DeviceId,
+                IdentityKey.FromBytes(new byte[32]),
+                remoteBundle.IdentityKey,
                 sharedKey,
                 remoteBundle.SignedPreKey,
                 crypto).Value!;

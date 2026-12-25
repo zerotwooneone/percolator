@@ -28,7 +28,7 @@ public static class PairwiseSessionEstablishment
         IHandshakeInitiator handshakeInitiator,
         CancellationToken ct)
     {
-        var session = await ratchetSessionRepo.GetSessionAsync(ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, relayEndpoint, ct).ConfigureAwait(false);
+        var session = await ratchetSessionRepo.GetActiveSessionAsync(ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, relayIdentityId, ct).ConfigureAwait(false);
         if (session is not null)
         {
             return DomainResult.Success();
@@ -106,8 +106,7 @@ public static class PairwiseSessionEstablishment
                 "INVALID_REMOTE_DEVICE_ID", "Relay returned a default-device bundle without a concrete non-zero device id."));
         }
 
-        var session = await ratchetSessionRepo.GetSessionAsync(
-            ownerId, ownerDeviceId, remotePeerId, bundle.DeviceId, relayEndpoint, ct).ConfigureAwait(false);
+        var session = await ratchetSessionRepo.GetActiveSessionAsync(ownerId, ownerDeviceId, remotePeerId, bundle.DeviceId, relayIdentityId, ct).ConfigureAwait(false);
         if (session is not null)
         {
             var contact = await peerContactRepo.GetByPeerIdAsync(ownerId, remotePeerId, ct).ConfigureAwait(false);
@@ -196,3 +195,4 @@ public static class PairwiseSessionEstablishment
         return await ResolveRecipientDevicesAsync(peerContactRepository, ownerId, remotePeerId, ct).ConfigureAwait(false);
     }
 }
+

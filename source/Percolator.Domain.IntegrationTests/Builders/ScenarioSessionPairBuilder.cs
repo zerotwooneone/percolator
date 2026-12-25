@@ -38,6 +38,7 @@ public sealed class ScenarioSessionPairBuilder
             _responder.DeviceId,
             x3dhInit,
             _responder.SignedPreKeyPublic,
+            _responder.IdentityPublicKey,
             _engine).Value!;
 
         var storedPqKey = _responder.PreKeyStore.GetPqSignedPreKeyAsync(
@@ -61,6 +62,10 @@ public sealed class ScenarioSessionPairBuilder
             _responder.DeviceId,
             _initiator.IdentityId,
             _initiator.DeviceId,
+            _responder.IdentityPublicKey,
+
+            _initiator.IdentityPublicKey,
+
             responderMasterSecret,
             x3dhInit.EphemeralPublicKey,
             _engine).Value!;
@@ -87,6 +92,7 @@ public sealed class ScenarioSessionPairBuilder
             _responder.DeviceId,
             x3dhInit,
             _responder.SignedPreKeyPublic,
+            _responder.IdentityPublicKey,
             _engine).Value!;
 
         var consumedOpkPriv = await _responder.PreKeyStore.TryConsumeOneTimePreKeyPrivateAsync(
@@ -113,6 +119,10 @@ public sealed class ScenarioSessionPairBuilder
             _responder.DeviceId,
             _initiator.IdentityId,
             _initiator.DeviceId,
+            _responder.IdentityPublicKey,
+
+            _initiator.IdentityPublicKey,
+
             responderMasterSecret,
             x3dhInit.EphemeralPublicKey,
             _engine).Value!;
@@ -146,6 +156,7 @@ public sealed class ScenarioSessionPairBuilder
             _responder.DeviceId,
             x3dhInit,
             consumedBundle.SignedPreKey,
+            _responder.IdentityPublicKey,
             _engine).Value!;
 
         var consumedOpkPriv = await _responder.PreKeyStore.TryConsumeOneTimePreKeyPrivateAsync(
@@ -176,6 +187,10 @@ public sealed class ScenarioSessionPairBuilder
             _responder.DeviceId,
             _initiator.IdentityId,
             _initiator.DeviceId,
+            _responder.IdentityPublicKey,
+
+            _initiator.IdentityPublicKey,
+
             responderMasterSecret,
             x3dhInit.EphemeralPublicKey,
             _engine).Value!;
@@ -183,3 +198,4 @@ public sealed class ScenarioSessionPairBuilder
         return (initSession, respSession);
     }
 }
+

@@ -337,6 +337,8 @@ public sealed class HandshakeResponder : IHandshakeResponder
             localDeviceId,
             envelope.SenderIdentityId,
             envelope.SenderDeviceId,
+            receiverIdentityPub,
+            envelope.SenderIdentityKey,
             masterSecret,
             envelope.SenderEphemeralKey,
             _cryptoEngine);
@@ -374,16 +376,16 @@ public sealed class HandshakeResponder : IHandshakeResponder
         {
             if (envelope.EncryptedPayload.Length > 0)
             {
-                var stepResult = session.StepReceivingChain(_cryptoEngine, 0);
+                var stepResult = session.ConsumeReceivingKey(envelope.SenderEphemeralKey, 0, _cryptoEngine);
                 if (!stepResult.IsSuccess)
                 {
                     return DomainResult.Failure(stepResult.Error!);
                 }
 
-                var (counter, messageKey) = stepResult.Value;
+                var messageKey = stepResult.Value;
                 try
                 {
-                    using var expanded = messageKey.Expand(counter);
+                    using var expanded = messageKey.Expand(0);
                     decryptedToDispatch = _cryptoEngine.DecryptAesGcm(
                         expanded.CipherKey,
                         expanded.Nonce,
@@ -401,7 +403,22 @@ public sealed class HandshakeResponder : IHandshakeResponder
                 }
             }
 
-            await _sessionRepo.SaveSessionAsync(session, effectiveRelayEndpoint, ct).ConfigureAwait(false);
+            var record = await _sessionRepo.GetRecordAsync(
+                    envelope.RecipientIdentityId,
+                    localDeviceId,
+                    envelope.SenderIdentityId,
+                    envelope.SenderDeviceId,
+                    envelope.RelayIdentityId.Value,
+                    ct).ConfigureAwait(false)
+                ?? new DirectRatchetSessionRecord(
+                    envelope.RecipientIdentityId,
+                    localDeviceId,
+                    envelope.SenderIdentityId,
+                    envelope.SenderDeviceId,
+                    envelope.RelayIdentityId.Value);
+            var placement = record.DecidePeerInitiationPlacement(envelope.SenderEphemeralKey, envelope.SenderIdentityKey);
+            record.CommitPeerInitiation(session, placement);
+            await _sessionRepo.SaveRecordAsync(record, envelope.RelayIdentityId.Value, ct).ConfigureAwait(false);
             await _deviceRegistrationStore.UpsertIdentityKeyAsync(envelope.SenderIdentityId, envelope.SenderIdentityKey, ct).ConfigureAwait(false);
         }
 
@@ -561,3 +578,4 @@ public sealed class HandshakeResponder : IHandshakeResponder
         return DomainResult.Success();
     }
 }
+

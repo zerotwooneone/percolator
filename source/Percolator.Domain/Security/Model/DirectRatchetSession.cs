@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.ComponentModel;
 using Percolator.Domain.Common;
 using Percolator.Domain.Identities.ValueObjects;
@@ -7,126 +8,258 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Domain.Security.Model;
 
-public readonly record struct SkippedMessageKeyId(DhPublicKey? EphemeralPublicKey, uint Counter);
+/// <summary>
+/// Session provenance mirroring libsignal <c>tahini.rs</c>: <c>LocalNew</c> is a locally
+/// initiated session the peer has not yet acknowledged; <c>LocalAcked</c> is a local
+/// initiation the peer replied on; <c>Remote</c> is a peer-initiated session. (Dev-only
+/// greenfield DBs — no <c>Legacy</c> migration state.)
+/// </summary>
+public enum RatchetSessionOrigin
+{
+    LocalNew = 1,
+    LocalAcked = 2,
+    Remote = 3
+}
+
+public sealed record SkippedMessageKeySnapshot(uint Counter, byte[] SeedBytes);
+
+public sealed record SenderChainSnapshot(
+    DhPublicKey RatchetPublicKey,
+    byte[]? EphemeralPrivateKeyBytes,
+    byte[]? ChainKeyBytes,
+    uint NextCounter);
+
+public sealed record ReceiverChainSnapshot(
+    DhPublicKey? SenderRatchetPublicKey,
+    byte[]? ChainKeyBytes,
+    uint NextCounter,
+    IReadOnlyList<SkippedMessageKeySnapshot> SkippedMessageKeys);
 
 public sealed record DirectRatchetSessionSnapshot(
-    SessionId SessionId,
-    PublicIdentityId OwnerIdentityId,
-    DeviceId OwnerDeviceId,
-    PublicIdentityId RemotePeerId,
-    DeviceId RemoteDeviceId,
-    byte[]? RootKeyBytes,
-    byte[]? SendingChainKeyBytes,
-    byte[]? ReceivingChainKeyBytes,
-    DhPublicKey? RemoteEphemeralPublicKey,
-    byte[]? LocalEphemeralPrivateKeyBytes,
-    DhPublicKey? LocalEphemeralPublicKey,
-    uint SendingCounter,
-    uint ReceivingCounter,
+    byte[] RootKey,
     uint PreviousSendingChainLength,
-    IReadOnlyDictionary<uint, byte[]> SkippedMessageKeys);
+    SenderChainSnapshot? SendingChain,
+    IReadOnlyList<ReceiverChainSnapshot> ReceiverChains,
+    IdentityKey LocalIdentityKey,
+    IdentityKey RemoteIdentityKey,
+    DhPublicKey InitiatorBaseKey,
+    RatchetSessionOrigin Origin);
 
+/// <summary>
+/// Single-session Double Ratchet state matching libsignal's <c>SessionStructure</c>:
+/// one sending chain plus up to <see cref="MaxReceiverChains"/> live receiver chains
+/// (keyed by the remote peer's sender ratchet public key) so out-of-order messages
+/// delayed across 2+ DH turns still decrypt after reload — prior <c>ChainKey</c>s are
+/// never killed on DH turns and <c>PN</c> is only authenticated, never used for staging.
+/// </summary>
 public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveSecret
 {
     public const uint MaxSkipThreshold = 2000;
-    public const int MaxTotalSkippedKeys = 1000;
+    public const int MaxReceiverChains = 5;
+    public const int MaxSkippedKeysPerChain = 2000;
+    public const uint MaxForwardJumps = 25_000;
+    public const int MaxArchivedSessions = 3;
+    public const int MaxDirectionChanges = 5;
+    public static readonly TimeSpan MaxUnacknowledgedAge = TimeSpan.FromDays(30);
 
     public override SessionId Id { get; }
     public PublicIdentityId OwnerIdentityId { get; }
     public DeviceId OwnerDeviceId { get; }
     public PublicIdentityId RemotePeerId { get; }
     public DeviceId RemoteDeviceId { get; }
-
-    private ChainKey? _rootKey;
-    private EphemeralPrivateKey? _localEphemeralPrivateKey;
-    public DhPublicKey? LocalEphemeralPublicKey { get; private set; }
-    public DhPublicKey? RemoteEphemeralPublicKey { get; private set; }
-    private ChainKey? _sendingChainKey;
-    private ChainKey? _receivingChainKey;
-    private readonly Dictionary<uint, MessageKey> _skippedMessageKeys = [];
-    private readonly Dictionary<SkippedMessageKeyId, MessageKey> _epochSkippedMessageKeys = [];
-    private readonly Queue<SkippedMessageKeyId> _skippedKeyOrder = new();
-
-    public uint SendingCounter { get; private set; }
-    public uint ReceivingCounter { get; private set; }
+    public IdentityKey LocalIdentityKey { get; }
+    public IdentityKey RemoteIdentityKey { get; }
+    /// <summary>The session's unique initiation ID (<c>alice_base_key</c>) used by the Tahini tie-breaker.</summary>
+    public DhPublicKey InitiatorBaseKey { get; }
+    public RatchetSessionOrigin Origin { get; private set; }
+    public bool IsKnownByPeer => Origin is RatchetSessionOrigin.LocalAcked or RatchetSessionOrigin.Remote;
+    /// <summary>Non-null while an unacknowledged local initiation must keep wrapping sends in PreKey headers (populated in INT-REF-04D).</summary>
+    public UnacknowledgedPreKeyState? PendingPreKey { get; private set; }
     public uint PreviousSendingChainLength { get; private set; }
     public bool IsZeroized { get; private set; }
-    public int SkippedKeyCount => _skippedMessageKeys.Count;
-    public int EpochSkippedKeyCount => _epochSkippedMessageKeys.Count;
 
-    public DirectRatchetSession(
+    private ChainKey? _rootKey;
+    private SenderChainState? _sendingChain;
+    private readonly List<ReceiverChainState> _receiverChains = [];
+
+    public DhPublicKey? LocalEphemeralPublicKey => _sendingChain?.RatchetPublicKey;
+    public DhPublicKey? RemoteEphemeralPublicKey => _receiverChains.Count > 0 ? _receiverChains[^1].SenderRatchetPublicKey : null;
+    public uint SendingCounter => _sendingChain?.NextCounter ?? 0;
+    public uint ReceivingCounter => _receiverChains.Count > 0 ? _receiverChains[^1].NextCounter : 0;
+    public int SkippedKeyCount => _receiverChains.Sum(static c => c.SkippedKeys.Count);
+    public int EpochSkippedKeyCount => SkippedKeyCount;
+
+    private DirectRatchetSession(
         PublicIdentityId ownerIdentityId,
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
-        ChainKey? rootKey,
-        ChainKey? sendingChainKey,
-        ChainKey? receivingChainKey,
-        DhPublicKey? remoteEphemeralPublicKey = null,
-        EphemeralPrivateKey? localEphemeralPrivateKey = null,
-        DhPublicKey? localEphemeralPublicKey = null,
-        uint sendingCounter = 0,
-        uint receivingCounter = 0,
-        SessionId? sessionId = null,
-        IEnumerable<KeyValuePair<uint, MessageKey>>? skippedKeys = null,
-        IEnumerable<KeyValuePair<SkippedMessageKeyId, MessageKey>>? epochSkippedKeys = null)
+        IdentityKey localIdentityKey,
+        IdentityKey remoteIdentityKey,
+        DhPublicKey initiatorBaseKey,
+        RatchetSessionOrigin origin,
+        SessionId? sessionId)
     {
+        if (!ownerIdentityId.IsValid) throw new ArgumentException("OwnerIdentityId cannot be empty.", nameof(ownerIdentityId));
+        if (!remotePeerId.IsValid) throw new ArgumentException("RemotePeerId cannot be empty.", nameof(remotePeerId));
+        if (ownerIdentityId == remotePeerId) throw new ArgumentException("Cannot create session with self.", nameof(remotePeerId));
+        if (!ownerDeviceId.IsValid) throw new ArgumentException("OwnerDeviceId cannot be empty.", nameof(ownerDeviceId));
+        if (!remoteDeviceId.IsValid) throw new ArgumentException("RemoteDeviceId cannot be empty.", nameof(remoteDeviceId));
+
         Id = sessionId ?? SessionId.New();
         OwnerIdentityId = ownerIdentityId;
         OwnerDeviceId = ownerDeviceId;
         RemotePeerId = remotePeerId;
         RemoteDeviceId = remoteDeviceId;
+        LocalIdentityKey = localIdentityKey ?? throw new ArgumentNullException(nameof(localIdentityKey));
+        RemoteIdentityKey = remoteIdentityKey ?? throw new ArgumentNullException(nameof(remoteIdentityKey));
+        InitiatorBaseKey = initiatorBaseKey ?? throw new ArgumentNullException(nameof(initiatorBaseKey));
+        Origin = origin;
+    }
 
-        _rootKey = rootKey != null ? ChainKey.FromSpan(rootKey.Span) : null;
-        _sendingChainKey = sendingChainKey != null ? ChainKey.FromSpan(sendingChainKey.Span) : null;
-        _receivingChainKey = receivingChainKey != null ? ChainKey.FromSpan(receivingChainKey.Span) : null;
-        _localEphemeralPrivateKey = localEphemeralPrivateKey != null ? EphemeralPrivateKey.FromSpan(localEphemeralPrivateKey.Span) : null;
-        LocalEphemeralPublicKey = localEphemeralPublicKey;
-        RemoteEphemeralPublicKey = remoteEphemeralPublicKey;
-        SendingCounter = sendingCounter;
-        ReceivingCounter = receivingCounter;
+    private sealed class SenderChainState
+    {
+        public SenderChainState(DhPublicKey ratchetPublicKey, EphemeralPrivateKey? privateKey, ChainKey? chainKey, uint nextCounter)
+        {
+            RatchetPublicKey = ratchetPublicKey;
+            PrivateKey = privateKey;
+            ChainKey = chainKey;
+            NextCounter = nextCounter;
+        }
 
-        if (epochSkippedKeys != null)
+        public DhPublicKey RatchetPublicKey { get; }
+        public EphemeralPrivateKey? PrivateKey { get; }
+        public ChainKey? ChainKey { get; set; }
+        public uint NextCounter { get; set; }
+
+        public SenderChainState Clone()
+            => new(
+                RatchetPublicKey,
+                PrivateKey != null ? EphemeralPrivateKey.FromSpan(PrivateKey.Span) : null,
+                ChainKey != null ? ChainKey.FromSpan(ChainKey.Span) : null,
+                NextCounter);
+
+        public void Zeroize()
         {
-            foreach (var kvp in epochSkippedKeys)
-            {
-                StoreSkippedKey(kvp.Key.EphemeralPublicKey, kvp.Key.Counter, MessageKey.FromSpan(kvp.Value.Span));
-            }
+            PrivateKey?.Dispose();
+            ChainKey?.Dispose();
         }
-        else if (skippedKeys != null)
+    }
+
+    private sealed class ReceiverChainState
+    {
+        public ReceiverChainState(DhPublicKey? senderRatchetPublicKey, ChainKey? chainKey, uint nextCounter)
         {
-            foreach (var kvp in skippedKeys)
-            {
-                StoreSkippedKey(remoteEphemeralPublicKey, kvp.Key, MessageKey.FromSpan(kvp.Value.Span));
-            }
+            SenderRatchetPublicKey = senderRatchetPublicKey;
+            ChainKey = chainKey;
+            NextCounter = nextCounter;
+            SkippedKeys = [];
         }
+
+        public ReceiverChainState(ReceiverChainState other)
+        {
+            SenderRatchetPublicKey = other.SenderRatchetPublicKey;
+            ChainKey = other.ChainKey != null ? ChainKey.FromSpan(other.ChainKey.Span) : null;
+            NextCounter = other.NextCounter;
+            SkippedKeys = other.SkippedKeys.ToDictionary(
+                static kvp => kvp.Key,
+                static kvp => MessageKey.FromSpan(kvp.Value.Span));
+        }
+
+        public DhPublicKey? SenderRatchetPublicKey { get; }
+        public ChainKey? ChainKey { get; set; }
+        public uint NextCounter { get; set; }
+        public Dictionary<uint, MessageKey> SkippedKeys { get; }
+
+        public void Zeroize()
+        {
+            ChainKey?.Dispose();
+            foreach (var key in SkippedKeys.Values)
+            {
+                key.Dispose();
+            }
+
+            SkippedKeys.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Deep-clones every chain key, ephemeral private key, and skipped message key so trial
+    /// decryption against candidate sessions never mutates a stored session unless AEAD
+    /// verification succeeds.
+    /// </summary>
+    public DirectRatchetSession Clone()
+    {
+        var clone = new DirectRatchetSession(
+            OwnerIdentityId,
+            OwnerDeviceId,
+            RemotePeerId,
+            RemoteDeviceId,
+            LocalIdentityKey,
+            RemoteIdentityKey,
+            InitiatorBaseKey,
+            Origin,
+            Id)
+        {
+            _rootKey = _rootKey != null ? ChainKey.FromSpan(_rootKey.Span) : null,
+            _sendingChain = _sendingChain?.Clone(),
+            PreviousSendingChainLength = PreviousSendingChainLength,
+            PendingPreKey = PendingPreKey
+        };
+
+        foreach (var chain in _receiverChains)
+        {
+            clone._receiverChains.Add(new ReceiverChainState(chain));
+        }
+
+        return clone;
+    }
+
+    /// <summary>
+    /// libsignal <c>SignalMessage::compute_mac</c> associated data:
+    /// <c>IK_sender (32B) || IK_receiver (32B) || RatchetPublicKey (32B) || Counter (4B BE) || PreviousChainLength (4B BE)</c>
+    /// — 104 bytes binding both peers' identities and the full header against tampering.
+    /// </summary>
+    public static byte[] BuildCanonicalAssociatedData(IdentityKey senderIdentityKey, IdentityKey receiverIdentityKey, RatchetHeader header)
+    {
+        var associatedData = new byte[104];
+        senderIdentityKey.Span.CopyTo(associatedData.AsSpan(0, 32));
+        receiverIdentityKey.Span.CopyTo(associatedData.AsSpan(32, 32));
+        header.EphemeralPublicKey.Span.CopyTo(associatedData.AsSpan(64, 32));
+        BinaryPrimitives.WriteUInt32BigEndian(associatedData.AsSpan(96, 4), header.Counter);
+        BinaryPrimitives.WriteUInt32BigEndian(associatedData.AsSpan(100, 4), header.PreviousChainLength);
+        return associatedData;
     }
 
     [EditorBrowsable(EditorBrowsableState.Never)]
     public DirectRatchetSessionSnapshot ExportSnapshot()
     {
-        var skippedDict = new Dictionary<uint, byte[]>(_skippedMessageKeys.Count);
-        foreach (var (k, v) in _skippedMessageKeys)
-        {
-            skippedDict[k] = v.Span.ToArray();
-        }
+        var receiverChains = _receiverChains
+            .Select(c => new ReceiverChainSnapshot(
+                c.SenderRatchetPublicKey,
+                !IsZeroized && c.ChainKey != null ? c.ChainKey.Span.ToArray() : null,
+                c.NextCounter,
+                c.SkippedKeys
+                    .OrderBy(static kvp => kvp.Key)
+                    .Select(kvp => new SkippedMessageKeySnapshot(kvp.Key, IsZeroized ? [] : kvp.Value.Span.ToArray()))
+                    .ToList()))
+            .ToList();
 
         return new DirectRatchetSessionSnapshot(
-            Id,
-            OwnerIdentityId,
-            OwnerDeviceId,
-            RemotePeerId,
-            RemoteDeviceId,
             _rootKey != null && !IsZeroized ? _rootKey.Span.ToArray() : [],
-            _sendingChainKey != null && !IsZeroized ? _sendingChainKey.Span.ToArray() : null,
-            _receivingChainKey != null && !IsZeroized ? _receivingChainKey.Span.ToArray() : null,
-            RemoteEphemeralPublicKey,
-            _localEphemeralPrivateKey != null && !IsZeroized ? _localEphemeralPrivateKey.Span.ToArray() : null,
-            LocalEphemeralPublicKey,
-            SendingCounter,
-            ReceivingCounter,
             PreviousSendingChainLength,
-            skippedDict);
+            _sendingChain != null
+                ? new SenderChainSnapshot(
+                    _sendingChain.RatchetPublicKey,
+                    !IsZeroized ? _sendingChain.PrivateKey?.Span.ToArray() : null,
+                    !IsZeroized ? _sendingChain.ChainKey?.Span.ToArray() : null,
+                    _sendingChain.NextCounter)
+                : null,
+            receiverChains,
+            LocalIdentityKey,
+            RemoteIdentityKey,
+            InitiatorBaseKey,
+            Origin);
     }
 
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -135,42 +268,47 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
-        ChainKey? rootKey,
-        ChainKey? sendingChainKey,
-        ChainKey? receivingChainKey,
-        DhPublicKey? remoteEphemeralPublicKey = null,
-        EphemeralPrivateKey? localEphemeralPrivateKey = null,
-        DhPublicKey? localEphemeralPublicKey = null,
-        uint sendingCounter = 0,
-        uint receivingCounter = 0,
-        uint previousSendingChainLength = 0,
-        SessionId? sessionId = null,
-        IEnumerable<KeyValuePair<uint, MessageKey>>? skippedKeys = null)
+        DirectRatchetSessionSnapshot snapshot,
+        SessionId? sessionId = null)
     {
-        if (!ownerIdentityId.IsValid) throw new ArgumentException("OwnerIdentityId cannot be empty.", nameof(ownerIdentityId));
-        if (!remotePeerId.IsValid) throw new ArgumentException("RemotePeerId cannot be empty.", nameof(remotePeerId));
-        if (ownerIdentityId == remotePeerId) throw new ArgumentException("Cannot rehydrate session with self.", nameof(remotePeerId));
-        if (!ownerDeviceId.IsValid) throw new ArgumentException("OwnerDeviceId cannot be empty.", nameof(ownerDeviceId));
-        if (!remoteDeviceId.IsValid) throw new ArgumentException("RemoteDeviceId cannot be empty.", nameof(remoteDeviceId));
+        ArgumentNullException.ThrowIfNull(snapshot);
 
         var session = new DirectRatchetSession(
             ownerIdentityId,
             ownerDeviceId,
             remotePeerId,
             remoteDeviceId,
-            rootKey,
-            sendingChainKey,
-            receivingChainKey,
-            remoteEphemeralPublicKey,
-            localEphemeralPrivateKey,
-            localEphemeralPublicKey,
-            sendingCounter,
-            receivingCounter,
-            sessionId,
-            skippedKeys)
+            snapshot.LocalIdentityKey,
+            snapshot.RemoteIdentityKey,
+            snapshot.InitiatorBaseKey,
+            snapshot.Origin,
+            sessionId)
         {
-            PreviousSendingChainLength = previousSendingChainLength
+            _rootKey = snapshot.RootKey.Length > 0 ? ChainKey.FromSpan(snapshot.RootKey) : null,
+            _sendingChain = snapshot.SendingChain != null
+                ? new SenderChainState(
+                    snapshot.SendingChain.RatchetPublicKey,
+                    snapshot.SendingChain.EphemeralPrivateKeyBytes != null ? EphemeralPrivateKey.FromSpan(snapshot.SendingChain.EphemeralPrivateKeyBytes) : null,
+                    snapshot.SendingChain.ChainKeyBytes != null ? ChainKey.FromSpan(snapshot.SendingChain.ChainKeyBytes) : null,
+                    snapshot.SendingChain.NextCounter)
+                : null,
+            PreviousSendingChainLength = snapshot.PreviousSendingChainLength
         };
+
+        foreach (var receiverSnapshot in snapshot.ReceiverChains)
+        {
+            var chain = new ReceiverChainState(
+                receiverSnapshot.SenderRatchetPublicKey,
+                receiverSnapshot.ChainKeyBytes != null ? ChainKey.FromSpan(receiverSnapshot.ChainKeyBytes) : null,
+                receiverSnapshot.NextCounter);
+
+            foreach (var skipped in receiverSnapshot.SkippedMessageKeys)
+            {
+                chain.SkippedKeys[skipped.Counter] = MessageKey.FromSpan(skipped.SeedBytes);
+            }
+
+            session._receiverChains.Add(chain);
+        }
 
         return session;
     }
@@ -186,6 +324,7 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
         DeviceId remoteDeviceId,
         X3dhInitiatorResult x3DhResult,
         DhPublicKey remoteSignedPreKey,
+        IdentityKey remoteIdentityKey,
         ICryptoEngine engine,
         SessionId? sessionId = null)
     {
@@ -197,6 +336,7 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
 
         ArgumentNullException.ThrowIfNull(x3DhResult);
         ArgumentNullException.ThrowIfNull(remoteSignedPreKey);
+        ArgumentNullException.ThrowIfNull(remoteIdentityKey);
         ArgumentNullException.ThrowIfNull(engine);
 
         using var initialRoot = ChainKey.FromSpan(x3DhResult.MasterSecret.Span);
@@ -207,16 +347,19 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
             ownerDeviceId,
             remotePeerId,
             remoteDeviceId,
-            rootKey: nextRoot,
-            sendingChainKey: sendingChain,
-            receivingChainKey: null,
-            remoteEphemeralPublicKey: remoteSignedPreKey,
-            localEphemeralPrivateKey: x3DhResult.EphemeralPrivateKey,
-            localEphemeralPublicKey: x3DhResult.EphemeralPublicKey,
-            sessionId: sessionId);
+            localIdentityKey: x3DhResult.InitiatorIdentityKey,
+            remoteIdentityKey: remoteIdentityKey,
+            initiatorBaseKey: x3DhResult.EphemeralPublicKey,
+            origin: RatchetSessionOrigin.LocalNew,
+            sessionId: sessionId)
+        {
+            _rootKey = nextRoot,
+            _sendingChain = new SenderChainState(x3DhResult.EphemeralPublicKey, x3DhResult.EphemeralPrivateKey, sendingChain, 0)
+        };
 
-        nextRoot.Dispose();
-        sendingChain.Dispose();
+        // Placeholder receiver chain keyed by the remote's signed pre-key: the peer's
+        // stand-in ratchet key until their first real ratchet turn arrives.
+        session._receiverChains.Add(new ReceiverChainState(remoteSignedPreKey, chainKey: null, nextCounter: 0));
 
         return DomainResult<DirectRatchetSession>.Success(session);
     }
@@ -230,6 +373,8 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
+        IdentityKey localIdentityKey,
+        IdentityKey remoteIdentityKey,
         SharedSecret masterSecret,
         DhPublicKey remoteEphemeralPublicKey,
         ICryptoEngine engine,
@@ -241,6 +386,8 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
                 "SELF_SESSION_NOT_ALLOWED", "Cannot initiate Double Ratchet session with self."));
         }
 
+        ArgumentNullException.ThrowIfNull(localIdentityKey);
+        ArgumentNullException.ThrowIfNull(remoteIdentityKey);
         ArgumentNullException.ThrowIfNull(masterSecret);
         ArgumentNullException.ThrowIfNull(remoteEphemeralPublicKey);
         ArgumentNullException.ThrowIfNull(engine);
@@ -253,14 +400,16 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
             ownerDeviceId,
             remotePeerId,
             remoteDeviceId,
-            rootKey: nextRoot,
-            sendingChainKey: null,
-            receivingChainKey: receivingChain,
-            remoteEphemeralPublicKey: remoteEphemeralPublicKey,
-            sessionId: sessionId);
+            localIdentityKey,
+            remoteIdentityKey,
+            initiatorBaseKey: remoteEphemeralPublicKey,
+            origin: RatchetSessionOrigin.Remote,
+            sessionId: sessionId)
+        {
+            _rootKey = nextRoot
+        };
 
-        nextRoot.Dispose();
-        receivingChain.Dispose();
+        session._receiverChains.Add(new ReceiverChainState(remoteEphemeralPublicKey, receivingChain, nextCounter: 0));
 
         return DomainResult<DirectRatchetSession>.Success(session);
     }
@@ -274,6 +423,7 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         PreKeyBundle peerBundle,
+        IdentityKey localIdentityKey,
         ICryptoEngine engine,
         SessionId? sessionId = null)
     {
@@ -283,6 +433,7 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
                 "NULL_PREKEY_BUNDLE", "Remote pre-key bundle cannot be null."));
         }
 
+        ArgumentNullException.ThrowIfNull(localIdentityKey);
         ArgumentNullException.ThrowIfNull(engine);
 
         if (ownerIdentityId == remotePeerId)
@@ -316,17 +467,17 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
             ownerDeviceId,
             remotePeerId,
             peerBundle.DeviceId,
-            rootKey: nextRoot,
-            sendingChainKey: sendingChain,
-            receivingChainKey: null,
-            remoteEphemeralPublicKey: peerBundle.SignedPreKey,
-            localEphemeralPrivateKey: ephemeralPriv,
-            localEphemeralPublicKey: ephemeralPub,
-            sessionId: sessionId);
+            localIdentityKey,
+            peerBundle.IdentityKey,
+            initiatorBaseKey: ephemeralPub,
+            origin: RatchetSessionOrigin.LocalNew,
+            sessionId: sessionId)
+        {
+            _rootKey = nextRoot,
+            _sendingChain = new SenderChainState(ephemeralPub, ephemeralPriv, sendingChain, 0)
+        };
 
-        nextRoot.Dispose();
-        sendingChain.Dispose();
-        ephemeralPriv.Dispose();
+        session._receiverChains.Add(new ReceiverChainState(peerBundle.SignedPreKey, chainKey: null, nextCounter: 0));
 
         return DomainResult<DirectRatchetSession>.Success(session);
     }
@@ -340,6 +491,8 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
+        IdentityKey localIdentityKey,
+        IdentityKey remoteIdentityKey,
         EphemeralPrivateKey localSignedPreKeyPriv,
         DhPublicKey remoteEphemeralPublicKey,
         ICryptoEngine engine,
@@ -350,6 +503,9 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
             return DomainResult<DirectRatchetSession>.Failure(new DomainError(
                 "SELF_SESSION_NOT_ALLOWED", "Cannot initiate Double Ratchet session with self."));
         }
+
+        ArgumentNullException.ThrowIfNull(localIdentityKey);
+        ArgumentNullException.ThrowIfNull(remoteIdentityKey);
 
         // Perform initial DH between Bob's signed pre-key private key and Alice's ephemeral public key
         using var dhSecret = engine.ComputeDiffieHellman(localSignedPreKeyPriv.Span, remoteEphemeralPublicKey.Span);
@@ -364,17 +520,39 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
             ownerDeviceId,
             remotePeerId,
             remoteDeviceId,
-            rootKey: nextRoot,
-            sendingChainKey: null,
-            receivingChainKey: receivingChain,
-            remoteEphemeralPublicKey: remoteEphemeralPublicKey,
-            sessionId: sessionId);
+            localIdentityKey,
+            remoteIdentityKey,
+            initiatorBaseKey: remoteEphemeralPublicKey,
+            origin: RatchetSessionOrigin.Remote,
+            sessionId: sessionId)
+        {
+            _rootKey = nextRoot
+        };
 
-        nextRoot.Dispose();
-        receivingChain.Dispose();
+        session._receiverChains.Add(new ReceiverChainState(remoteEphemeralPublicKey, receivingChain, nextCounter: 0));
 
         return DomainResult<DirectRatchetSession>.Success(session);
     }
+
+    public void SetOrigin(RatchetSessionOrigin origin) => Origin = origin;
+
+    public void SetPendingPreKey(UnacknowledgedPreKeyState pendingPreKey) => PendingPreKey = pendingPreKey;
+
+    /// <summary>
+    /// The peer proved receipt of this session: clears any <see cref="PendingPreKey"/> and
+    /// transitions <c>LocalNew → LocalAcked</c> (idempotent for <c>Remote</c> sessions).
+    /// </summary>
+    public void MarkAcknowledgedByPeer()
+    {
+        PendingPreKey = null;
+        if (Origin == RatchetSessionOrigin.LocalNew)
+        {
+            Origin = RatchetSessionOrigin.LocalAcked;
+        }
+    }
+
+    /// <summary>Clears unacknowledged pre-key wrapping when the session moves to the archive list.</summary>
+    internal void OnArchive() => PendingPreKey = null;
 
     public DomainResult<(uint MessageCounter, MessageKey Key, DhPublicKey? EphemeralPublicKey)> StepSendingChain(ICryptoEngine engine)
     {
@@ -383,7 +561,7 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
             return DomainResult<(uint, MessageKey, DhPublicKey?)>.Failure(new DomainError("INVALID_SESSION_STATE", "Sending chain key is not available or has been zeroized."));
         }
 
-        if (_sendingChainKey == null && RemoteEphemeralPublicKey != null)
+        if (_sendingChain?.ChainKey == null && RemoteEphemeralPublicKey != null)
         {
             var ratchetResult = StepDhRatchet(RemoteEphemeralPublicKey, engine);
             if (ratchetResult.IsFailure)
@@ -392,66 +570,101 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
             }
         }
 
-        if (_sendingChainKey == null)
+        if (_sendingChain?.ChainKey == null)
         {
             return DomainResult<(uint, MessageKey, DhPublicKey?)>.Failure(new DomainError("INVALID_SESSION_STATE", "Sending chain key is not available or has been zeroized."));
         }
 
-        var previousChainKey = _sendingChainKey;
+        var previousChainKey = _sendingChain.ChainKey;
         var (nextChainKey, messageKey) = engine.StepRatchet(previousChainKey);
 
-        _sendingChainKey = nextChainKey;
+        _sendingChain.ChainKey = nextChainKey;
         previousChainKey.Dispose();
 
-        uint counter = SendingCounter++;
+        uint counter = _sendingChain.NextCounter++;
         return DomainResult<(uint, MessageKey, DhPublicKey?)>.Success((counter, messageKey, LocalEphemeralPublicKey));
     }
 
-    public DomainResult<(uint MessageCounter, MessageKey Key)> StepReceivingChain(ICryptoEngine engine, uint targetCounter)
+    /// <summary>
+    /// Derives the <see cref="MessageKey"/> for (<paramref name="senderEphemeralKey"/>, <paramref name="counter"/>)
+    /// from the matching live receiver chain: pops a staged skipped key for counters behind
+    /// <c>NextCounter</c> (<see langword="DUPLICATE_MESSAGE"/> when already consumed), or steps
+    /// the chain forward staging intermediate keys when the counter is ahead.
+    /// </summary>
+    public DomainResult<MessageKey> ConsumeReceivingKey(DhPublicKey? senderEphemeralKey, uint counter, ICryptoEngine engine)
     {
-        if (IsZeroized || _receivingChainKey == null)
+        if (IsZeroized)
         {
-            return DomainResult<(uint, MessageKey)>.Failure(new DomainError("INVALID_SESSION_STATE", "Receiving chain key is not available or has been zeroized."));
+            return DomainResult<MessageKey>.Failure(new DomainError("INVALID_SESSION_STATE", "Session has been zeroized."));
         }
 
-        if (targetCounter < ReceivingCounter)
+        ArgumentNullException.ThrowIfNull(engine);
+
+        var chain = FindReceiverChain(senderEphemeralKey);
+        if (chain == null)
         {
-            return DomainResult<(uint, MessageKey)>.Failure(new DomainError("COUNTER_ALREADY_PASSED", $"Counter {targetCounter} is behind receiving counter {ReceivingCounter}."));
+            return DomainResult<MessageKey>.Failure(new DomainError(
+                "RECEIVER_CHAIN_NOT_FOUND", "No receiver chain exists for the supplied sender ratchet key."));
         }
 
-        if (targetCounter - ReceivingCounter > MaxSkipThreshold)
+        if (counter < chain.NextCounter)
         {
-            return DomainResult<(uint, MessageKey)>.Failure(new DomainError("SKIP_THRESHOLD_EXCEEDED", $"Skipping {targetCounter - ReceivingCounter} messages exceeds max threshold of {MaxSkipThreshold}."));
+            if (chain.SkippedKeys.Remove(counter, out var skippedKey))
+            {
+                return DomainResult<MessageKey>.Success(skippedKey);
+            }
+
+            return DomainResult<MessageKey>.Failure(new DomainError(
+                "DUPLICATE_MESSAGE", $"Message counter {counter} was already consumed on this receiver chain."));
         }
 
-        // Cache all skipped keys between current ReceivingCounter and targetCounter
-        while (ReceivingCounter < targetCounter)
+        var forwardJump = counter - chain.NextCounter;
+        if (forwardJump > MaxForwardJumps)
         {
-            var prevKey = _receivingChainKey;
-            var (nextChainKey, skippedMessageKey) = engine.StepRatchet(prevKey);
-
-            _receivingChainKey = nextChainKey;
-            prevKey.Dispose();
-
-            StoreSkippedKey(RemoteEphemeralPublicKey, ReceivingCounter, skippedMessageKey);
-            ReceivingCounter++;
+            return DomainResult<MessageKey>.Failure(new DomainError(
+                "FORWARD_JUMPS_EXCEEDED", $"Forward jump of {forwardJump} exceeds max of {MaxForwardJumps}."));
         }
 
-        // Step for the targetCounter itself
-        var currentKey = _receivingChainKey;
-        var (nextTargetChainKey, targetMessageKey) = engine.StepRatchet(currentKey);
+        if (chain.SkippedKeys.Count + forwardJump > MaxSkippedKeysPerChain)
+        {
+            return DomainResult<MessageKey>.Failure(new DomainError(
+                "SKIP_THRESHOLD_EXCEEDED", $"Skipping {forwardJump} messages exceeds max of {MaxSkippedKeysPerChain} per receiver chain."));
+        }
 
-        _receivingChainKey = nextTargetChainKey;
-        currentKey.Dispose();
+        if (chain.ChainKey == null)
+        {
+            return DomainResult<MessageKey>.Failure(new DomainError(
+                "INVALID_SESSION_STATE", "Receiving chain key is not available or has been zeroized."));
+        }
 
-        uint current = ReceivingCounter++;
-        return DomainResult<(uint, MessageKey)>.Success((current, targetMessageKey));
+        while (chain.NextCounter < counter)
+        {
+            var stagedChainKey = chain.ChainKey;
+            var (stagedNext, stagedMessageKey) = engine.StepRatchet(stagedChainKey);
+
+            chain.ChainKey = stagedNext;
+            stagedChainKey.Dispose();
+            chain.SkippedKeys[chain.NextCounter] = stagedMessageKey;
+            chain.NextCounter++;
+        }
+
+        var currentChainKey = chain.ChainKey;
+        var (nextChainKey, messageKey) = engine.StepRatchet(currentChainKey);
+
+        chain.ChainKey = nextChainKey;
+        currentChainKey.Dispose();
+        chain.NextCounter = counter + 1;
+
+        return DomainResult<MessageKey>.Success(messageKey);
     }
 
-    public DomainResult StepDhRatchet(
-        DhPublicKey newRemoteEphemeralKey,
-        ICryptoEngine engine,
-        uint previousChainLength = 0)
+    /// <summary>
+    /// Finds-or-appends the receiver chain for <paramref name="newRemoteEphemeralKey"/> (rotating
+    /// the root key through a DH receive step), then resets the sending chain via a DH send step.
+    /// Prior receiver chains stay live for out-of-order delivery; the oldest beyond
+    /// <see cref="MaxReceiverChains"/> is zeroized and evicted.
+    /// </summary>
+    public DomainResult StepDhRatchet(DhPublicKey newRemoteEphemeralKey, ICryptoEngine engine)
     {
         if (IsZeroized || _rootKey == null)
         {
@@ -463,147 +676,59 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
             return DomainResult.Failure(new DomainError("NULL_EPHEMERAL_KEY", "Remote ephemeral public key cannot be null."));
         }
 
-        if (RemoteEphemeralPublicKey != null && RemoteEphemeralPublicKey == newRemoteEphemeralKey && _sendingChainKey != null)
+        var existingChain = FindReceiverChain(newRemoteEphemeralKey);
+        if (existingChain is { ChainKey: not null } && _sendingChain?.ChainKey != null)
         {
-            // Already ratcheted to this ephemeral key and sending chain is ready
+            // Already ratcheted to this ephemeral key and sending chain is ready.
             return DomainResult.Success();
         }
 
-        // Signal Double Ratchet specification: Before replacing the receiving chain on a DH ratchet step,
-        // stage any remaining skipped message keys from the previous receiving chain up to PN (previousChainLength).
-        if (_receivingChainKey != null && RemoteEphemeralPublicKey != newRemoteEphemeralKey && previousChainLength > ReceivingCounter)
+        // DH receive step: existing local ratchet private key + new remote ratchet key.
+        // Prior receiver chains are NOT killed — out-of-order messages still decrypt.
+        if (existingChain?.ChainKey == null && _sendingChain?.PrivateKey != null)
         {
-            if (previousChainLength - ReceivingCounter > MaxSkipThreshold)
-            {
-                return DomainResult.Failure(new DomainError(
-                    "SKIP_THRESHOLD_EXCEEDED",
-                    $"Skipping {previousChainLength - ReceivingCounter} previous-chain messages exceeds max threshold of {MaxSkipThreshold}."));
-            }
-
-            while (ReceivingCounter < previousChainLength)
-            {
-                var prevKey = _receivingChainKey;
-                var (nextChainKey, skippedMessageKey) = engine.StepRatchet(prevKey);
-
-                _receivingChainKey = nextChainKey;
-                prevKey.Dispose();
-
-                StoreSkippedKey(RemoteEphemeralPublicKey, ReceivingCounter, skippedMessageKey);
-                ReceivingCounter++;
-            }
-        }
-
-        // 1. DH Receive step using existing local private key and new remote public key
-        if (_localEphemeralPrivateKey != null && RemoteEphemeralPublicKey != newRemoteEphemeralKey)
-        {
-            using var dhRecv = engine.ComputeDiffieHellman(_localEphemeralPrivateKey.Span, newRemoteEphemeralKey.Span);
+            using var dhRecv = engine.ComputeDiffieHellman(_sendingChain.PrivateKey.Span, newRemoteEphemeralKey.Span);
             var (r1, receivingChain) = engine.KdfRk(_rootKey, dhRecv);
 
             _rootKey.Dispose();
             _rootKey = r1;
 
-            _receivingChainKey?.Dispose();
-            _receivingChainKey = receivingChain;
+            if (existingChain == null)
+            {
+                _receiverChains.Add(new ReceiverChainState(newRemoteEphemeralKey, receivingChain, nextCounter: 0));
+                while (_receiverChains.Count > MaxReceiverChains)
+                {
+                    _receiverChains[0].Zeroize();
+                    _receiverChains.RemoveAt(0);
+                }
+            }
+            else
+            {
+                // Placeholder receiver chain (e.g. initiator's signed pre-key stand-in) gains its live chain key.
+                existingChain.ChainKey = receivingChain;
+            }
 
-            PreviousSendingChainLength = SendingCounter;
-            SendingCounter = 0;
-            ReceivingCounter = 0;
-
-            _localEphemeralPrivateKey.Dispose();
-            _localEphemeralPrivateKey = null;
-            LocalEphemeralPublicKey = null;
+            PreviousSendingChainLength = _sendingChain.NextCounter;
         }
 
-        RemoteEphemeralPublicKey = newRemoteEphemeralKey;
+        // DH send step: generate new local ratchet pair, DH with the new remote key.
+        _sendingChain?.Zeroize();
 
-        // 2. DH Send step: generate new local ephemeral pair, perform DH with new remote public key
         var (newLocalPriv, newLocalPub) = engine.GenerateEphemeralKeyPair();
-        _localEphemeralPrivateKey = newLocalPriv;
-        LocalEphemeralPublicKey = newLocalPub;
 
-        using var dhSend = engine.ComputeDiffieHellman(_localEphemeralPrivateKey.Span, RemoteEphemeralPublicKey.Span);
+        using var dhSend = engine.ComputeDiffieHellman(newLocalPriv.Span, newRemoteEphemeralKey.Span);
         var (r2, sendingChain) = engine.KdfRk(_rootKey, dhSend);
 
         _rootKey.Dispose();
         _rootKey = r2;
 
-        _sendingChainKey?.Dispose();
-        _sendingChainKey = sendingChain;
+        _sendingChain = new SenderChainState(newLocalPub, newLocalPriv, sendingChain, nextCounter: 0);
 
         return DomainResult.Success();
     }
 
-    public DomainResult<MessageKey> TryGetSkippedKey(uint counter, DhPublicKey? remoteEphemeralKey = null)
-    {
-        if (IsZeroized)
-        {
-            return DomainResult<MessageKey>.Failure(new DomainError("INVALID_SESSION_STATE", "Session has been zeroized."));
-        }
-
-        // 1. If explicit header ephemeral key is provided, look up exact (ephemeralKey, counter) pair
-        if (remoteEphemeralKey != null)
-        {
-            var exactId = new SkippedMessageKeyId(remoteEphemeralKey, counter);
-            if (_epochSkippedMessageKeys.Remove(exactId, out var exactKey))
-            {
-                if (_skippedMessageKeys.TryGetValue(counter, out var currentIndexed) && ReferenceEquals(currentIndexed, exactKey))
-                {
-                    _skippedMessageKeys.Remove(counter);
-                }
-
-                return DomainResult<MessageKey>.Success(exactKey);
-            }
-        }
-
-        // 2. Check current RemoteEphemeralPublicKey + counter
-        var currentChainId = new SkippedMessageKeyId(RemoteEphemeralPublicKey, counter);
-        if (_epochSkippedMessageKeys.Remove(currentChainId, out var key))
-        {
-            _skippedMessageKeys.Remove(counter);
-            return DomainResult<MessageKey>.Success(key);
-        }
-
-        // 3. Fallback when caller omitted remoteEphemeralKey: check _skippedMessageKeys index
-        if (remoteEphemeralKey == null && _skippedMessageKeys.Remove(counter, out var fallbackKey))
-        {
-            var matchingEntry = _epochSkippedMessageKeys.FirstOrDefault(kvp => kvp.Key.Counter == counter && ReferenceEquals(kvp.Value, fallbackKey));
-            if (matchingEntry.Value != null)
-            {
-                _epochSkippedMessageKeys.Remove(matchingEntry.Key);
-            }
-
-            return DomainResult<MessageKey>.Success(fallbackKey);
-        }
-
-        return DomainResult<MessageKey>.Failure(new DomainError("SKIPPED_KEY_NOT_FOUND", $"No skipped key cached for counter {counter}."));
-    }
-
-    private void StoreSkippedKey(DhPublicKey? ephemeralKey, uint counter, MessageKey key)
-    {
-        while (_epochSkippedMessageKeys.Count >= MaxTotalSkippedKeys && _skippedKeyOrder.TryDequeue(out var oldestId))
-        {
-            if (_epochSkippedMessageKeys.Remove(oldestId, out var evictedKey))
-            {
-                if (_skippedMessageKeys.TryGetValue(oldestId.Counter, out var indexed) && ReferenceEquals(indexed, evictedKey))
-                {
-                    _skippedMessageKeys.Remove(oldestId.Counter);
-                }
-
-                evictedKey.Dispose();
-                break;
-            }
-        }
-
-        var id = new SkippedMessageKeyId(ephemeralKey, counter);
-        if (_epochSkippedMessageKeys.Remove(id, out var existingKey))
-        {
-            existingKey.Dispose();
-        }
-
-        _epochSkippedMessageKeys[id] = key;
-        _skippedMessageKeys[counter] = key;
-        _skippedKeyOrder.Enqueue(id);
-    }
+    private ReceiverChainState? FindReceiverChain(DhPublicKey? senderRatchetKey)
+        => _receiverChains.FirstOrDefault(c => c.SenderRatchetPublicKey == senderRatchetKey);
 
     public void Zeroize()
     {
@@ -612,30 +737,16 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
         _rootKey?.Dispose();
         _rootKey = null;
 
-        _localEphemeralPrivateKey?.Dispose();
-        _localEphemeralPrivateKey = null;
-        LocalEphemeralPublicKey = null;
-        RemoteEphemeralPublicKey = null;
+        _sendingChain?.Zeroize();
+        _sendingChain = null;
 
-        _sendingChainKey?.Dispose();
-        _sendingChainKey = null;
-
-        _receivingChainKey?.Dispose();
-        _receivingChainKey = null;
-
-        foreach (var key in _epochSkippedMessageKeys.Values)
+        foreach (var chain in _receiverChains)
         {
-            key.Dispose();
+            chain.Zeroize();
         }
 
-        foreach (var key in _skippedMessageKeys.Values)
-        {
-            key.Dispose();
-        }
-
-        _epochSkippedMessageKeys.Clear();
-        _skippedMessageKeys.Clear();
-        _skippedKeyOrder.Clear();
+        _receiverChains.Clear();
+        PendingPreKey = null;
 
         IsZeroized = true;
     }

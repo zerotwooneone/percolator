@@ -135,6 +135,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             remoteBundle.DeviceId,
             initiatorResult,
             remoteBundle.SignedPreKey,
+            remoteBundle.IdentityKey,
             _cryptoEngine);
 
         if (!sessionResult.IsSuccess)
@@ -181,7 +182,11 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         var pairwiseLockId = ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayIdentityId);
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
-            await _sessionRepo.SaveSessionAsync(session, relayEndpoint, ct);
+            var record = await _sessionRepo.GetRecordAsync(
+                    ownerId, ownerDeviceId, remotePeerId, remoteBundle.DeviceId, relayIdentityId, ct).ConfigureAwait(false)
+                ?? new DirectRatchetSessionRecord(ownerId, ownerDeviceId, remotePeerId, remoteBundle.DeviceId, relayIdentityId);
+            record.InstallLocalInitiation(session);
+            await _sessionRepo.SaveRecordAsync(record, relayIdentityId, ct).ConfigureAwait(false);
         }
 
         // Assemble handshake outbox package
