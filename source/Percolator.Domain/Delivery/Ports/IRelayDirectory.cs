@@ -35,6 +35,7 @@ public interface IRelayDirectory
         PublicIdentityId relayIdentityId,
         RelayEndpoint endpoint,
         CertificatePin? pinnedCertificate = null,
+        IdentityKey? relaySigningPublicKey = null,
         CancellationToken ct = default);
     Task<DomainResult<RelayMailboxBinding>> LinkIdentityAsync(
         PublicIdentityId relayIdentityId,
