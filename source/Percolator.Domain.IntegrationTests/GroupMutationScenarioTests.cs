@@ -43,7 +43,7 @@ public sealed class GroupMutationScenarioTests
 
         var context = await ScenarioGroupBuilder
             .Create("Strategy HQ", alice, _cryptoEngine, _zkEngine, _timeProvider)
-            .WithMember(bob)
+            .WithMember(bob, ChannelRole.Admin)
             .BuildAsync(_credentialsRepo);
 
         using (context)
@@ -73,45 +73,23 @@ public sealed class GroupMutationScenarioTests
             ledger.CurrentEpoch.Value.Should().Be(0);
             channel.CurrentEpoch.Value.Should().Be(3); // Genesis(0) -> InviteBob(1) -> PromoteBob(2) -> RoleAdmin(3)
 
-            // Role-set helpers — the encrypted-UUID sets mirror the channel roster state
-            // through the scenario's deterministic ciphertext mapping.
-            HashSet<UuidCiphertextBytes> AdminSet() => new()
-            {
-                ScenarioZkProofEngine.CiphertextFor(alice.IdentityId),
-                ScenarioZkProofEngine.CiphertextFor(bob.IdentityId)
-            };
-            HashSet<UuidCiphertextBytes> ActiveSet() => new()
-            {
-                ScenarioZkProofEngine.CiphertextFor(alice.IdentityId),
-                ScenarioZkProofEngine.CiphertextFor(bob.IdentityId)
-            };
-            HashSet<UuidCiphertextBytes> PendingWithCharlie() => new()
-            {
-                ScenarioZkProofEngine.CiphertextFor(charlie.IdentityId)
-            };
-
             // -------------------------------------------------------------------------
             // 2. CONCURRENT MUTATION ATTEMPT:
             //    Alice adds Charlie (Epoch 0 -> Epoch 1)
             //    Bob simultaneously renames the room to "War Room" (Epoch 0 -> Epoch 1)
             // -------------------------------------------------------------------------
-            var aliceNewBlob = EncryptedEntriesBlob.FromSpan(new byte[160]);
             var aliceProof = _zkEngine.CreateScenarioPresentation(alice.IdentityId);
 
             // Alice submits to Relay Ledger -> Committed! CurrentEpoch becomes 1.
-            // As an admin mutation she supplies the replacement role sets: Charlie enters
-            // the pending set, and Bob's co-admin promotion is reflected in the admin set.
+            // As an active admin she may add pending members; Charlie enters the ledger's
+            // internal pending-member table via the AddPending delta.
             var aliceCommit = ledger.CommitMutation(
                 EpochNumber.Genesis,
-                GroupLedgerMutationKind.AddPending,
-                aliceNewBlob,
+                new RelayMutationDelta.AddPending(ScenarioZkProofEngine.CiphertextFor(charlie.IdentityId), ChannelRole.Member),
                 aliceProof,
                 ScenarioGroupBuilder.ScenarioServerSecretParams,
                 _zkEngine,
-                _timeProvider,
-                AdminSet(),
-                ActiveSet(),
-                PendingWithCharlie());
+                _timeProvider);
 
             aliceCommit.IsSuccess.Should().BeTrue();
             ledger.CurrentEpoch.Value.Should().Be(1);
@@ -119,21 +97,16 @@ public sealed class GroupMutationScenarioTests
             // -------------------------------------------------------------------------
             // 3. BOB'S MUTATION ENCOUNTERS EPOCH_CONFLICT
             // -------------------------------------------------------------------------
-            var bobNewBlob = EncryptedEntriesBlob.FromSpan(new byte[140]);
             var bobProof = _zkEngine.CreateScenarioPresentation(bob.IdentityId);
 
             // Bob submits against baseEpoch = 0, stale since Alice's commit.
             var bobCommit = ledger.CommitMutation(
                 EpochNumber.Genesis,
-                GroupLedgerMutationKind.ModifyTitle,
-                bobNewBlob,
+                new RelayMutationDelta.SetTitle(EncryptedFieldBytes.FromSpan(new byte[140])),
                 bobProof,
                 ScenarioGroupBuilder.ScenarioServerSecretParams,
                 _zkEngine,
-                _timeProvider,
-                AdminSet(),
-                ActiveSet(),
-                PendingWithCharlie());
+                _timeProvider);
 
             bobCommit.IsFailure.Should().BeTrue();
             bobCommit.Error.Code.Should().Be("EPOCH_CONFLICT");
@@ -151,7 +124,7 @@ public sealed class GroupMutationScenarioTests
                 new(charlie.IdentityId, ChannelRole.Member, activeState)
             };
 
-            bobChannel.Rebase(ledger.CurrentEpoch, updatedMembers, _timeProvider);
+            bobChannel.Rebase(ledger.CurrentEpoch, updatedMembers, _cryptoEngine, _timeProvider);
             bobChannel.CurrentEpoch.Value.Should().Be(1);
             bobChannel.Members.Should().HaveCount(3);
 
@@ -160,21 +133,16 @@ public sealed class GroupMutationScenarioTests
             bobChannel.Name.Should().Be("War Room");
 
             // Bob retries against Epoch 1. His presentation verifies to his ciphertext,
-            // which is now in the ledger's admin set thanks to Alice's replacement sets.
-            var finalBlob = EncryptedEntriesBlob.FromSpan(new byte[180]);
+            // which is an active admin in the ledger's member table (seeded at genesis).
             var retryProof = _zkEngine.CreateScenarioPresentation(bob.IdentityId);
 
             var retryCommit = ledger.CommitMutation(
                 ledger.CurrentEpoch,
-                GroupLedgerMutationKind.ModifyTitle,
-                finalBlob,
+                new RelayMutationDelta.SetTitle(EncryptedFieldBytes.FromSpan(new byte[180])),
                 retryProof,
                 ScenarioGroupBuilder.ScenarioServerSecretParams,
                 _zkEngine,
-                _timeProvider,
-                AdminSet(),
-                ActiveSet(),
-                PendingWithCharlie());
+                _timeProvider);
 
             retryCommit.IsSuccess.Should().BeTrue("Rebased mutation against Epoch 1 must succeed.");
             ledger.CurrentEpoch.Value.Should().Be(2);
@@ -197,23 +165,16 @@ public sealed class GroupMutationScenarioTests
             var ledger = context.Ledger;
 
             // Bob is a plain member — active but never admin. His presentation verifies,
-            // yet the admin-only mutation must be rejected by the role-set check.
+            // yet the admin-only mutation must be rejected by the ledger's internal
+            // member-table authorization (there is no externally supplied role set).
             var bobProof = _zkEngine.CreateScenarioPresentation(bob.IdentityId);
             var commit = ledger.CommitMutation(
                 ledger.CurrentEpoch,
-                GroupLedgerMutationKind.ModifyTitle,
-                EncryptedEntriesBlob.FromSpan(new byte[140]),
+                new RelayMutationDelta.SetTitle(EncryptedFieldBytes.FromSpan(new byte[140])),
                 bobProof,
                 ScenarioGroupBuilder.ScenarioServerSecretParams,
                 _zkEngine,
-                _timeProvider,
-                new HashSet<UuidCiphertextBytes> { ScenarioZkProofEngine.CiphertextFor(alice.IdentityId) },
-                new HashSet<UuidCiphertextBytes>
-                {
-                    ScenarioZkProofEngine.CiphertextFor(alice.IdentityId),
-                    ScenarioZkProofEngine.CiphertextFor(bob.IdentityId)
-                },
-                new HashSet<UuidCiphertextBytes>());
+                _timeProvider);
 
             commit.IsFailure.Should().BeTrue();
             commit.Error.Code.Should().Be("UNAUTHORIZED_MUTATION");
@@ -222,7 +183,7 @@ public sealed class GroupMutationScenarioTests
     }
 
     [Test]
-    public async Task InvalidPresentation_IsRejectedBeforeRoleChecks()
+    public async Task InvalidPresentation_IsRejectedBeforeAuthorization()
     {
         using var alice = ScenarioParticipant.Create("Alice", _cryptoEngine);
 
@@ -235,18 +196,16 @@ public sealed class GroupMutationScenarioTests
             var ledger = context.Ledger;
             _zkEngine.ShouldFailValidation = true;
 
+            // Presentation verification still runs before authorization — there are no
+            // longer separate role-set checks after it.
             var proof = _zkEngine.CreateScenarioPresentation(alice.IdentityId);
             var commit = ledger.CommitMutation(
                 ledger.CurrentEpoch,
-                GroupLedgerMutationKind.ModifyTitle,
-                EncryptedEntriesBlob.FromSpan(new byte[140]),
+                new RelayMutationDelta.SetTitle(EncryptedFieldBytes.FromSpan(new byte[140])),
                 proof,
                 ScenarioGroupBuilder.ScenarioServerSecretParams,
                 _zkEngine,
-                _timeProvider,
-                new HashSet<UuidCiphertextBytes> { ScenarioZkProofEngine.CiphertextFor(alice.IdentityId) },
-                new HashSet<UuidCiphertextBytes> { ScenarioZkProofEngine.CiphertextFor(alice.IdentityId) },
-                new HashSet<UuidCiphertextBytes>());
+                _timeProvider);
 
             commit.IsFailure.Should().BeTrue();
             commit.Error.Code.Should().Be("INVALID_ZK_PROOF");

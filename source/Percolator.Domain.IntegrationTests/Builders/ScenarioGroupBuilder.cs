@@ -50,6 +50,7 @@ public sealed class ScenarioGroupBuilder
     private readonly string _name;
     private readonly ScenarioParticipant _admin;
     private readonly List<ScenarioParticipant> _members = new();
+    private readonly Dictionary<ScenarioParticipant, ChannelRole> _ledgerRoles = new();
     private readonly ScenarioCryptoEngine _cryptoEngine;
     private readonly ScenarioZkProofEngine _zkEngine;
     private readonly IDateTimeProvider _timeProvider;
@@ -85,11 +86,12 @@ public sealed class ScenarioGroupBuilder
         IDateTimeProvider timeProvider)
         => new(name, admin, cryptoEngine, zkEngine, timeProvider);
 
-    public ScenarioGroupBuilder WithMember(ScenarioParticipant member)
+    public ScenarioGroupBuilder WithMember(ScenarioParticipant member, ChannelRole ledgerRole = ChannelRole.Member)
     {
         if (!_members.Contains(member))
         {
             _members.Add(member);
+            _ledgerRoles[member] = ledgerRole;
         }
         return this;
     }
@@ -121,28 +123,26 @@ public sealed class ScenarioGroupBuilder
         var credentials = GroupCredentials.CreateGenesis(channelId, masterKey, publicParams).Value!;
         await repo.SaveAsync(credentials);
 
-        // 3. RelayGroupLedger — genesis role sets derived from the scenario participants
-        // through the deterministic scenario ciphertext mapping. The admin is in both the
-        // admin and active sets; regular members start active (the builder promotes them
-        // immediately above, mirroring the channel-side flow).
-        var genesisBlob = EncryptedEntriesBlob.FromSpan(new byte[128]);
+        // 3. RelayGroupLedger — seed member state directly. Mutation authorization is
+        // internal to the ledger (Groups V2 model): a member's ledger-side role is fixed
+        // at genesis because roles cannot be injected per-commit.
+        var activeEntries = _members.Select(m => new RelayMemberEntry(
+            ScenarioZkProofEngine.CiphertextFor(m.IdentityId),
+            m == _admin ? ChannelRole.Admin : _ledgerRoles.GetValueOrDefault(m, ChannelRole.Member),
+            EpochNumber.Genesis,
+            _timeProvider.UtcNow,
+            null)).ToList();
 
-        var adminSet = new HashSet<UuidCiphertextBytes> { ScenarioZkProofEngine.CiphertextFor(_admin.IdentityId) };
-        var activeSet = new HashSet<UuidCiphertextBytes>(_members.Select(m => ScenarioZkProofEngine.CiphertextFor(m.IdentityId)));
-        var pendingSet = new HashSet<UuidCiphertextBytes>();
-
-        var ledger = RelayGroupLedger.CreateGenesis(
+        var ledger = RelayGroupLedger.Rehydrate(
             channelId,
             relay,
-            genesisBlob,
+            EpochNumber.Genesis,
+            EncryptedFieldBytes.FromSpan(new byte[128]),
+            EncryptedFieldBytes.FromSpan(new byte[128]),
             publicParams,
-            adminSet,
-            activeSet,
-            pendingSet,
-            _zkEngine.CreateScenarioPresentation(_admin.IdentityId),
-            ScenarioServerSecretParams,
-            _zkEngine,
-            _timeProvider).Value!;
+            activeEntries,
+            Array.Empty<RelayPendingMemberEntry>(),
+            _timeProvider.UtcNow);
 
         return new ScenarioGroupContext(channel, ledger, credentials, _admin, _members);
     }

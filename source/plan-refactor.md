@@ -324,7 +324,7 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-FIX-06` ⬜ — Domain Integration Tests: Migrate `GroupMutationScenarioTests` & `ScenarioGroupBuilder` onto the `RelayMutationDelta` Ledger API
+### `INT-FIX-06` ✅ — Domain Integration Tests: Migrate `GroupMutationScenarioTests` & `ScenarioGroupBuilder` onto the `RelayMutationDelta` Ledger API
 - **Dependencies**: none (pre-existing breakage — must land **before** `INT-REF-03`, whose full-solution gate cannot pass while these files fail to compile).
 - **Allowed Projects**: `Percolator.Domain.IntegrationTests` **only**. Do not modify `Percolator.Domain` production code.
 - **Context (why the build is broken)**: The Groups V2 ledger refactor migrated `RelayGroupLedger` from an externally-supplied role-set model to a self-contained member-table model, but the two consumer files in this test project were never migrated. They fail to compile with `CS0103: The name 'EncryptedEntriesBlob' does not exist` (6x) and `CS7036` on `GroupChannel.Rebase` (1x). `EncryptedEntriesBlob` is deleted from the codebase — do not reintroduce it.
