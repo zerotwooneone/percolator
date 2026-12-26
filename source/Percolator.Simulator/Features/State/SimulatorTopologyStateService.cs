@@ -6,11 +6,14 @@ using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using ObservableCollections;
 using Percolator.Application.Ports;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Simulator.Features.Logging;
 using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Features.RelayedChat;
 using Percolator.Simulator.Features.State.Models;
@@ -21,6 +24,7 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
 {
     private readonly ISimulatedNodeFactory _nodeFactory;
     private readonly IPortReservationService? _portReservationService;
+    private readonly ISimulatorLogSink? _logSink;
     private readonly ObservableList<ExchangeSummary> _exchanges = new();
     private readonly ObservableList<PersonaSummary> _personas = new();
     private readonly ReactiveProperty<SelectedNodeRef?> _selectedNode = new(null);
@@ -43,10 +47,68 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
 
     internal SimulatorTopologyStateService(
         ISimulatedNodeFactory nodeFactory,
-        IPortReservationService? portReservationService = null)
+        IPortReservationService? portReservationService = null,
+        ISimulatorLogSink? logSink = null)
     {
         _nodeFactory = nodeFactory ?? throw new ArgumentNullException(nameof(nodeFactory));
         _portReservationService = portReservationService;
+        _logSink = logSink;
+    }
+
+    /// <summary>
+    /// Per-node reactive refresh pump: a bounded drop-write signal channel + a single
+    /// background reader, so bursts of state events coalesce into one trailing refresh
+    /// instead of queueing an unbounded Task.Run per event.
+    /// </summary>
+    internal sealed class CoalescingNodeRefreshLoop : IDisposable
+    {
+        private readonly Channel<bool> _signal = Channel.CreateBounded<bool>(
+            new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
+        private readonly CancellationTokenSource _cts = new();
+        private readonly Task _runTask;
+
+        public CoalescingNodeRefreshLoop(Func<CancellationToken, Task> refresh, Action<Exception> onError)
+        {
+            _runTask = RunAsync(refresh, onError);
+        }
+
+        public void RequestRefresh() => _signal.Writer.TryWrite(true);
+
+        private async Task RunAsync(Func<CancellationToken, Task> refresh, Action<Exception> onError)
+        {
+            try
+            {
+                while (await _signal.Reader.WaitToReadAsync(_cts.Token).ConfigureAwait(false))
+                {
+                    while (_signal.Reader.TryRead(out _))
+                    {
+                    }
+
+                    try
+                    {
+                        await refresh(_cts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        onError(ex);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        public void Dispose()
+        {
+            _cts.Cancel();
+            _signal.Writer.TryComplete();
+            _cts.Dispose();
+        }
     }
 
     private void EnterBusy()
@@ -93,16 +155,16 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
                 _exchanges.Add(summary);
             }
 
-            // Bind reactive state tracking out of lock
+            // Bind reactive state tracking out of lock: one coalescing refresh pump per node.
             var composite = new CompositeDisposable();
-            composite.Add(host.IsOnline.Subscribe(_ =>
-            {
-                Task.Run(async () => await RefreshExchangeSummaryAsync(nodeId).ConfigureAwait(false));
-            }));
-            composite.Add(facade.Events.Subscribe(_ =>
-            {
-                Task.Run(async () => await RefreshExchangeSummaryAsync(nodeId).ConfigureAwait(false));
-            }));
+            var refreshLoop = new CoalescingNodeRefreshLoop(
+                c => RefreshExchangeSummaryAsync(nodeId, c),
+                ex => _logSink?.Log(new SimulatorLogEntry(
+                    DateTimeOffset.UtcNow, LogLevel.Warning, displayName, nodeId, "TopologyRefresh",
+                    $"Exchange summary refresh failed: {ex.Message}")));
+            composite.Add(refreshLoop);
+            composite.Add(host.IsOnline.Subscribe(_ => refreshLoop.RequestRefresh()));
+            composite.Add(facade.Events.Subscribe(_ => refreshLoop.RequestRefresh()));
             _nodeSubscriptions[nodeId] = composite;
 
             // Auto-select if first node
@@ -154,14 +216,14 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
             }
 
             var composite = new CompositeDisposable();
-            composite.Add(host.IsListening.Subscribe(_ =>
-            {
-                Task.Run(async () => await RefreshPersonaSummaryAsync(nodeId).ConfigureAwait(false));
-            }));
-            composite.Add(facade.Events.Subscribe(_ =>
-            {
-                Task.Run(async () => await RefreshPersonaSummaryAsync(nodeId).ConfigureAwait(false));
-            }));
+            var refreshLoop = new CoalescingNodeRefreshLoop(
+                c => RefreshPersonaSummaryAsync(nodeId, c),
+                ex => _logSink?.Log(new SimulatorLogEntry(
+                    DateTimeOffset.UtcNow, LogLevel.Warning, displayName, nodeId, "TopologyRefresh",
+                    $"Persona summary refresh failed: {ex.Message}")));
+            composite.Add(refreshLoop);
+            composite.Add(host.IsListening.Subscribe(_ => refreshLoop.RequestRefresh()));
+            composite.Add(facade.Events.Subscribe(_ => refreshLoop.RequestRefresh()));
             _nodeSubscriptions[nodeId] = composite;
 
             if (_selectedNode.Value == null)
@@ -297,9 +359,11 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
                 {
                     await persona.DisposeAsync().ConfigureAwait(false);
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Continue tearing down remaining nodes
+                    _logSink?.Log(new SimulatorLogEntry(
+                        DateTimeOffset.UtcNow, LogLevel.Warning, persona.DisplayName, persona.Id,
+                        "TopologyReset", $"Error disposing node during reset: {ex.Message}"));
                 }
             }
             _personaHosts.Clear();
@@ -311,9 +375,11 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
                 {
                     await relay.DisposeAsync().ConfigureAwait(false);
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Continue tearing down remaining nodes
+                    _logSink?.Log(new SimulatorLogEntry(
+                        DateTimeOffset.UtcNow, LogLevel.Warning, relay.DisplayName, relay.Id,
+                        "TopologyReset", $"Error disposing node during reset: {ex.Message}"));
                 }
             }
             _relayHosts.Clear();
@@ -390,12 +456,12 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
             unread);
     }
 
-    private async Task RefreshExchangeSummaryAsync(SimulatedNodeId id)
+    private async Task RefreshExchangeSummaryAsync(SimulatedNodeId id, CancellationToken ct = default)
     {
         if (!_relayHosts.TryGetValue(id, out var host) || !_exchangeFacades.TryGetValue(id, out var facade)) return;
         try
         {
-            var summary = await CreateExchangeSummaryAsync(host, facade, CancellationToken.None).ConfigureAwait(false);
+            var summary = await CreateExchangeSummaryAsync(host, facade, ct).ConfigureAwait(false);
 
             lock (_lock)
             {
@@ -421,12 +487,12 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
         }
     }
 
-    private async Task RefreshPersonaSummaryAsync(SimulatedNodeId id)
+    private async Task RefreshPersonaSummaryAsync(SimulatedNodeId id, CancellationToken ct = default)
     {
         if (!_personaHosts.TryGetValue(id, out var host) || !_personaFacades.TryGetValue(id, out var facade)) return;
         try
         {
-            var summary = await CreatePersonaSummaryAsync(host, facade, CancellationToken.None).ConfigureAwait(false);
+            var summary = await CreatePersonaSummaryAsync(host, facade, ct).ConfigureAwait(false);
 
             lock (_lock)
             {

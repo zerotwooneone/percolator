@@ -86,7 +86,8 @@ public partial class App : Avalonia.Application
         services.AddSingleton<ISimulatedNodeFactory, SimulatedNodeFactory>();
         services.AddSingleton<ISimulatorTopologyStateService>(sp => new SimulatorTopologyStateService(
             sp.GetRequiredService<ISimulatedNodeFactory>(),
-            sp.GetRequiredService<IPortReservationService>()));
+            sp.GetRequiredService<IPortReservationService>(),
+            sp.GetRequiredService<ISimulatorLogSink>()));
 
         // Scenario Presets
         services.AddSingleton<Percolator.Simulator.Features.Scenarios.Presets.ISimulatorPresetRunner, Percolator.Simulator.Features.Scenarios.Presets.SimulatorPresetRunner>();

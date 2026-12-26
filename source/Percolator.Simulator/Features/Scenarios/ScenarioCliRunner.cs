@@ -92,7 +92,8 @@ internal static class ScenarioCliRunner
         services.AddSingleton<ISimulatedNodeFactory, SimulatedNodeFactory>();
         services.AddSingleton<ISimulatorTopologyStateService>(sp => new SimulatorTopologyStateService(
             sp.GetRequiredService<ISimulatedNodeFactory>(),
-            sp.GetRequiredService<IPortReservationService>()));
+            sp.GetRequiredService<IPortReservationService>(),
+            sp.GetRequiredService<ISimulatorLogSink>()));
 
         services.AddSingleton<ScenarioRunnerService>();
 
