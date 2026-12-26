@@ -583,39 +583,68 @@ public sealed class InMemoryGroupCredentialsRepository : IGroupCredentialsReposi
 
 public sealed class InMemoryRatchetSessionRepository : IRatchetSessionRepository
 {
-    private readonly Dictionary<(PublicIdentityId, DeviceId, PublicIdentityId, DeviceId, RelayEndpoint), DirectRatchetSession> _sessions = [];
+    private readonly Dictionary<(PublicIdentityId, DeviceId, PublicIdentityId, DeviceId, PublicIdentityId), DirectRatchetSessionRecord> _records = [];
 
     public int SaveCount { get; private set; }
 
-    public Task<DirectRatchetSession?> GetSessionAsync(
+    public Task<DirectRatchetSessionRecord?> GetRecordAsync(
         PublicIdentityId ownerId,
-        DeviceId senderDeviceId,
+        DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
-        RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         CancellationToken cancellationToken = default)
     {
-        _sessions.TryGetValue((ownerId, senderDeviceId, remotePeerId, remoteDeviceId, relayEndpoint), out var session);
-        return Task.FromResult(session);
+        _records.TryGetValue((ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, relayIdentityId), out var record);
+        return Task.FromResult(record == null ? null : RoundTrip(record));
     }
 
-    public Task SaveSessionAsync(DirectRatchetSession session, RelayEndpoint relayEndpoint, CancellationToken cancellationToken = default)
+    public Task SaveRecordAsync(DirectRatchetSessionRecord record, CancellationToken cancellationToken = default)
     {
         SaveCount++;
-        _sessions[(session.OwnerIdentityId, session.OwnerDeviceId, session.RemotePeerId, session.RemoteDeviceId, relayEndpoint)] = session;
+        _records[(record.OwnerIdentityId, record.OwnerDeviceId, record.RemotePeerId, record.RemoteDeviceId, record.RelayIdentityId)] = record;
         return Task.CompletedTask;
     }
 
-    public Task DeleteSessionAsync(
+    public Task DeleteRecordAsync(
         PublicIdentityId ownerId,
-        DeviceId senderDeviceId,
+        DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
-        RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         CancellationToken cancellationToken = default)
     {
-        _sessions.Remove((ownerId, senderDeviceId, remotePeerId, remoteDeviceId, relayEndpoint));
+        _records.Remove((ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, relayIdentityId));
         return Task.CompletedTask;
+    }
+
+    public async Task<bool> HasActiveSessionAsync(
+        PublicIdentityId ownerId,
+        DeviceId ownerDeviceId,
+        PublicIdentityId remotePeerId,
+        DeviceId remoteDeviceId,
+        PublicIdentityId relayIdentityId,
+        CancellationToken cancellationToken = default)
+    {
+        var record = await GetRecordAsync(ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, relayIdentityId, cancellationToken).ConfigureAwait(false);
+        return record?.ActiveSession != null;
+    }
+
+    private static DirectRatchetSessionRecord RoundTrip(DirectRatchetSessionRecord record)
+    {
+        var active = record.ActiveSession?.ExportSnapshot();
+        var archived = record.ArchivedSessions.Select(s => s.ExportSnapshot()).ToList();
+
+        return DirectRatchetSessionRecord.Rehydrate(
+            record.OwnerIdentityId,
+            record.OwnerDeviceId,
+            record.RemotePeerId,
+            record.RemoteDeviceId,
+            record.RelayIdentityId,
+            active != null ? DirectRatchetSession.Rehydrate(record.OwnerIdentityId, record.OwnerDeviceId, record.RemotePeerId, record.RemoteDeviceId, active) : null,
+            archived.Select(s => DirectRatchetSession.Rehydrate(record.OwnerIdentityId, record.OwnerDeviceId, record.RemotePeerId, record.RemoteDeviceId, s)).ToList(),
+            record.LastAct,
+            record.DirectionChangeCount);
     }
 }
 

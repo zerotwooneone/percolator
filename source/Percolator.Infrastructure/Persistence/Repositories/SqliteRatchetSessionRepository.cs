@@ -1,22 +1,24 @@
 using Percolator.Application.Ports;
-using Percolator.Infrastructure.Serialization;
 
 // SPECIFICATION GOVERNANCE: Read Percolator.Infrastructure/spec/repository.spec.md before modifying this file.
 
 namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
-using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Model;
-using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Persistence.Entities;
+using Percolator.Infrastructure.Serialization;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
+/// <summary>
+/// Single-blob persistence for <see cref="DirectRatchetSessionRecord"/> — one atomic row
+/// per (owner, owner-device, peer, peer-device, relay-identity) tuple holding the active
+/// session, newest-first archive, and Tahini state (libsignal <c>RecordStructure</c> parity).
+/// </summary>
 public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
 {
     private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
@@ -26,19 +28,18 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
         _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
-    public async Task<DirectRatchetSession?> GetSessionAsync(
-        Domain.Identities.PublicIdentityId ownerId,
+    public async Task<DirectRatchetSessionRecord?> GetRecordAsync(
+        PublicIdentityId ownerId,
         DeviceId ownerDeviceId,
-        Domain.Identities.PublicIdentityId remotePeerId,
+        PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
-        RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(relayEndpoint);
-        var endpointValue = relayEndpoint.Value;
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
         var remoteGuid = remotePeerId.Value;
+        var relayGuid = relayIdentityId.Value;
 
         var entity = await db.VaultRatchetSessions
             .AsNoTracking()
@@ -47,7 +48,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
                      s.OwnerDeviceId == ownerDeviceId.Value &&
                      s.RemotePeerId == remoteGuid &&
                      s.RemoteDeviceId == remoteDeviceId.Value &&
-                     s.RelayEndpoint == endpointValue,
+                     s.RelayIdentityId == relayGuid,
                 ct);
 
         if (entity == null)
@@ -55,151 +56,93 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
             return null;
         }
 
-        var rootKey = entity.RootKey.Length > 0 ? ChainKey.FromSpan(entity.RootKey) : null;
-        var sendKey = entity.SendChainKey != null && entity.SendChainKey.Length > 0 ? ChainKey.FromSpan(entity.SendChainKey) : null;
-        var recvKey = entity.RecvChainKey != null && entity.RecvChainKey.Length > 0 ? ChainKey.FromSpan(entity.RecvChainKey) : null;
-        var localPriv = entity.LocalEphemeralPriv != null && entity.LocalEphemeralPriv.Length > 0 ? EphemeralPrivateKey.FromSpan(entity.LocalEphemeralPriv) : null;
-        var localPub = entity.LocalEphemeralPub != null && entity.LocalEphemeralPub.Length > 0 ? DhPublicKey.FromSpan(entity.LocalEphemeralPub) : null;
-        var remotePub = entity.RemoteEphemeralPub != null && entity.RemoteEphemeralPub.Length > 0 ? DhPublicKey.FromSpan(entity.RemoteEphemeralPub) : null;
-
-        var skippedKeys = RatchetSkippedKeysStorageSerializer.Deserialize(entity.RatchetStateBlob);
-        var sessionId = SessionId.Parse(entity.SessionId, null);
-
-        return DirectRatchetSession.Rehydrate(
-            new Domain.Identities.PublicIdentityId(entity.OwnerIdentityId),
-            new DeviceId(entity.OwnerDeviceId),
-            new Domain.Identities.PublicIdentityId(entity.RemotePeerId),
-            new DeviceId(entity.RemoteDeviceId),
-            rootKey,
-            sendKey,
-            recvKey,
-            remotePub,
-            localPriv,
-            localPub,
-            entity.SendingCounter,
-            entity.ReceivingCounter,
-            entity.PreviousChainLength,
-            sessionId,
-            skippedKeys);
+        return RatchetSessionRecordStorageSerializer.Deserialize(
+            entity.RecordBytes, ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, relayIdentityId);
     }
 
-    public async Task SaveSessionAsync(DirectRatchetSession session, RelayEndpoint relayEndpoint, CancellationToken ct = default)
+    public async Task SaveRecordAsync(DirectRatchetSessionRecord record, CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(session);
-        ArgumentNullException.ThrowIfNull(relayEndpoint);
-        var endpointValue = relayEndpoint.Value;
+        ArgumentNullException.ThrowIfNull(record);
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        var ownerGuid = session.OwnerIdentityId.Value;
-        var remoteGuid = session.RemotePeerId.Value;
-        var sessionIdStr = session.Id.ToString();
-        var ownerDevVal = session.OwnerDeviceId.Value;
-        var remoteDevVal = session.RemoteDeviceId.Value;
+        var recordBytes = RatchetSessionRecordStorageSerializer.Serialize(record);
+        var ownerGuid = record.OwnerIdentityId.Value;
+        var ownerDevice = record.OwnerDeviceId.Value;
+        var remoteGuid = record.RemotePeerId.Value;
+        var remoteDevice = record.RemoteDeviceId.Value;
+        var relayGuid = record.RelayIdentityId.Value;
 
-        var snapshot = session.ExportSnapshot();
-        var rootBytes = snapshot.RootKeyBytes ?? Array.Empty<byte>();
-        var sendBytes = snapshot.SendingChainKeyBytes;
-        var recvBytes = snapshot.ReceivingChainKeyBytes;
-        var privBytes = snapshot.LocalEphemeralPrivateKeyBytes;
-        var localPubBytes = snapshot.LocalEphemeralPublicKey != null ? snapshot.LocalEphemeralPublicKey.Span.ToArray() : null;
-        var remotePubBytes = snapshot.RemoteEphemeralPublicKey != null ? snapshot.RemoteEphemeralPublicKey.Span.ToArray() : null;
-        var stateBlob = RatchetSkippedKeysStorageSerializer.Serialize(snapshot.SkippedMessageKeys);
+        var entity = await db.VaultRatchetSessions
+            .FirstOrDefaultAsync(
+                s => s.OwnerIdentityId == ownerGuid &&
+                     s.OwnerDeviceId == ownerDevice &&
+                     s.RemotePeerId == remoteGuid &&
+                     s.RemoteDeviceId == remoteDevice &&
+                     s.RelayIdentityId == relayGuid,
+                ct);
 
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-
-        var existing = await db.VaultRatchetSessions
-            .FirstOrDefaultAsync(s => s.SessionId == sessionIdStr, ct);
-
-        // Evict any superseded session on this route (same relay only — sessions on
-        // other relays are independent and must not be evicted)
-        var superseded = await db.VaultRatchetSessions
-            .Where(s => s.OwnerIdentityId == ownerGuid &&
-                        s.OwnerDeviceId == ownerDevVal &&
-                        s.RemotePeerId == remoteGuid &&
-                        s.RemoteDeviceId == remoteDevVal &&
-                        s.RelayEndpoint == endpointValue &&
-                        s.SessionId != sessionIdStr)
-            .ToListAsync(ct);
-
-        if (superseded.Count > 0)
+        if (entity == null)
         {
-            db.VaultRatchetSessions.RemoveRange(superseded);
-        }
-
-        if (existing == null)
-        {
-            var entity = new VaultRatchetSessionEntity
+            await db.VaultRatchetSessions.AddAsync(new VaultRatchetSessionEntity
             {
-                SessionId = sessionIdStr,
                 OwnerIdentityId = ownerGuid,
-                OwnerDeviceId = ownerDevVal,
+                OwnerDeviceId = ownerDevice,
                 RemotePeerId = remoteGuid,
-                RemoteDeviceId = remoteDevVal,
-                RelayEndpoint = endpointValue,
-                RootKey = rootBytes,
-                SendChainKey = sendBytes,
-                RecvChainKey = recvBytes,
-                LocalEphemeralPriv = privBytes,
-                LocalEphemeralPub = localPubBytes,
-                RemoteEphemeralPub = remotePubBytes,
-                SendingCounter = session.SendingCounter,
-                ReceivingCounter = session.ReceivingCounter,
-                PreviousChainLength = session.PreviousSendingChainLength,
-                RatchetStateBlob = stateBlob,
+                RemoteDeviceId = remoteDevice,
+                RelayIdentityId = relayGuid,
+                RecordBytes = recordBytes,
                 UpdatedAtUtc = DateTimeOffset.UtcNow
-            };
-            await db.VaultRatchetSessions.AddAsync(entity, ct);
+            }, ct);
         }
         else
         {
-            existing.OwnerIdentityId = ownerGuid;
-            existing.OwnerDeviceId = ownerDevVal;
-            existing.RemotePeerId = remoteGuid;
-            existing.RemoteDeviceId = remoteDevVal;
-            existing.RelayEndpoint = endpointValue;
-            existing.RootKey = rootBytes;
-            existing.SendChainKey = sendBytes;
-            existing.RecvChainKey = recvBytes;
-            existing.LocalEphemeralPriv = privBytes;
-            existing.LocalEphemeralPub = localPubBytes;
-            existing.RemoteEphemeralPub = remotePubBytes;
-            existing.SendingCounter = session.SendingCounter;
-            existing.ReceivingCounter = session.ReceivingCounter;
-            existing.PreviousChainLength = session.PreviousSendingChainLength;
-            existing.RatchetStateBlob = stateBlob;
-            existing.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            entity.RecordBytes = recordBytes;
+            entity.UpdatedAtUtc = DateTimeOffset.UtcNow;
         }
 
         await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
     }
 
-    public async Task DeleteSessionAsync(
-        Domain.Identities.PublicIdentityId ownerId,
+    public async Task DeleteRecordAsync(
+        PublicIdentityId ownerId,
         DeviceId ownerDeviceId,
-        Domain.Identities.PublicIdentityId remotePeerId,
+        PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
-        RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(relayEndpoint);
-        var endpointValue = relayEndpoint.Value;
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
         var remoteGuid = remotePeerId.Value;
+        var relayGuid = relayIdentityId.Value;
 
-        var matches = await db.VaultRatchetSessions
+        // Zeroize the stored secret blob before row removal (defense in depth on SQLCipher pages).
+        await db.VaultRatchetSessions
             .Where(s => s.OwnerIdentityId == ownerGuid &&
                         s.OwnerDeviceId == ownerDeviceId.Value &&
                         s.RemotePeerId == remoteGuid &&
                         s.RemoteDeviceId == remoteDeviceId.Value &&
-                        s.RelayEndpoint == endpointValue)
-            .ToListAsync(ct);
+                        s.RelayIdentityId == relayGuid)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.RecordBytes, new byte[32]), ct);
 
-        if (matches.Count > 0)
-        {
-            db.VaultRatchetSessions.RemoveRange(matches);
-            await db.SaveChangesAsync(ct);
-        }
+        await db.VaultRatchetSessions
+            .Where(s => s.OwnerIdentityId == ownerGuid &&
+                        s.OwnerDeviceId == ownerDeviceId.Value &&
+                        s.RemotePeerId == remoteGuid &&
+                        s.RemoteDeviceId == remoteDeviceId.Value &&
+                        s.RelayIdentityId == relayGuid)
+            .ExecuteDeleteAsync(ct);
+    }
+
+    public async Task<bool> HasActiveSessionAsync(
+        PublicIdentityId ownerId,
+        DeviceId ownerDeviceId,
+        PublicIdentityId remotePeerId,
+        DeviceId remoteDeviceId,
+        PublicIdentityId relayIdentityId,
+        CancellationToken ct = default)
+    {
+        var record = await GetRecordAsync(ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, relayIdentityId, ct).ConfigureAwait(false);
+        return record?.ActiveSession != null;
     }
 }

@@ -42,6 +42,7 @@ public sealed class MismatchedDeviceHealer
     private readonly ILocalDeviceContext _localDeviceContext;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
+    private readonly IChannelLockService _channelLockService;
     private readonly ILogger<MismatchedDeviceHealer> _logger;
 
     public MismatchedDeviceHealer(
@@ -56,6 +57,7 @@ public sealed class MismatchedDeviceHealer
         ILocalDeviceContext localDeviceContext,
         IDateTimeProvider timeProvider,
         IPeerIdentityKeyPinStore identityKeyPinStore,
+        IChannelLockService channelLockService,
         ILogger<MismatchedDeviceHealer> logger)
     {
         _deviceStore = deviceStore ?? throw new ArgumentNullException(nameof(deviceStore));
@@ -69,6 +71,7 @@ public sealed class MismatchedDeviceHealer
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
+        _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -86,12 +89,16 @@ public sealed class MismatchedDeviceHealer
         var targetId = mismatch.TargetIdentityId;
         var healedBundles = new Dictionary<DeviceId, PreKeyBundle>();
 
+        var pairwiseLockId = ChannelId.DeterministicForDirect(ownerId, targetId, relayIdentityId);
         foreach (var device in mismatch.ExtraDevices)
         {
             await TryStepAsync($"extra-device removal for {targetId}:{device.Value}", async () =>
             {
                 await _deviceStore.RemoveAsync(targetId, endpoint, device, ct).ConfigureAwait(false);
-                await _sessionRepo.DeleteSessionAsync(ownerId, senderDeviceId, targetId, device, endpoint, ct).ConfigureAwait(false);
+                using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
+                {
+                    await _sessionRepo.DeleteRecordAsync(ownerId, senderDeviceId, targetId, device, relayIdentityId, ct).ConfigureAwait(false);
+                }
             }).ConfigureAwait(false);
         }
 
@@ -99,7 +106,20 @@ public sealed class MismatchedDeviceHealer
         {
             await TryStepAsync($"stale-device session reset for {targetId}:{device.Value}", async () =>
             {
-                await _sessionRepo.DeleteSessionAsync(ownerId, senderDeviceId, targetId, device, endpoint, ct).ConfigureAwait(false);
+                // Archive rather than delete: the peer may still hold this session active
+                // (e.g. responder side never learned our relay RegistrationId, so the first
+                // outbound send trips a spurious stale signal) and in-flight messages must
+                // remain decryptable — libsignal keeps previous_sessions for exactly this.
+                using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
+                {
+                    var record = await _sessionRepo.GetRecordAsync(
+                        ownerId, senderDeviceId, targetId, device, relayIdentityId, ct).ConfigureAwait(false);
+                    if (record != null)
+                    {
+                        record.ArchiveCurrentActiveSession();
+                        await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
+                    }
+                }
                 var bundle = await FetchAndVerifyBundleAsync(ownerId, targetId, device, endpoint, groupChannelId, ct).ConfigureAwait(false);
                 if (bundle != null)
                 {
@@ -243,3 +263,4 @@ public sealed class MismatchedDeviceHealer
         }
     }
 }
+

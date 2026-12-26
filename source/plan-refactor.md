@@ -449,7 +449,7 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-REF-04C` ⬜ — Domain, Application & Infrastructure: `libsignal`-Parity Single-Row `DirectRatchetSessionRecord` (`RecordStructure` + `Tahini` Tie-Breaker/Deadlock State + `MAX_RECEIVER_CHAINS = 5` + 104-Byte Canonical AAD)
+### `INT-REF-04C` ✅ — Domain, Application & Infrastructure: `libsignal`-Parity Single-Row `DirectRatchetSessionRecord` (`RecordStructure` + `Tahini` Tie-Breaker/Deadlock State + `MAX_RECEIVER_CHAINS = 5` + 104-Byte Canonical AAD)
 - **Dependencies**: `INT-REF-04B`.
 - **Allowed Projects**: `Percolator.Domain`, `Percolator.Application`, `Percolator.Infrastructure`, `Percolator.Domain.Tests`, `Percolator.Domain.IntegrationTests`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure.Tests`.
 - **Signal Reference (`libsignal` `storage.proto`, `double_ratchet.rs`, `tahini.rs`, `protocol.rs`)**:

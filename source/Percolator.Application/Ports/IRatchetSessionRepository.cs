@@ -1,4 +1,3 @@
-using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Model;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -6,33 +5,54 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 namespace Percolator.Application.Ports;
 
 /// <summary>
-/// Persists <see cref="DirectRatchetSession"/>s keyed by
-/// (owner, owner-device, peer, peer-device, relay). Sessions are per-relay: the same peer
-/// device pair maintains independent sessions on each relay, while sessions on one relay
-/// are shared between the 1:1 channel and same-relay group co-member traffic.
+/// Persists <see cref="DirectRatchetSessionRecord"/>s — each a single atomic
+/// libsignal <c>RecordStructure</c> (active session + newest-first archive + Tahini
+/// state) keyed by (owner, owner-device, peer, peer-device, relay-identity). Sessions
+/// are per-relay: the same peer device pair maintains independent records on each relay,
+/// while records on one relay are shared between the 1:1 channel and same-relay group
+/// co-member traffic.
 /// </summary>
 public interface IRatchetSessionRepository
 {
-    Task<DirectRatchetSession?> GetSessionAsync(
+    Task<DirectRatchetSessionRecord?> GetRecordAsync(
         PublicIdentityId ownerId,
-        DeviceId senderDeviceId,
+        DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
-        RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         CancellationToken ct = default);
 
-    Task SaveSessionAsync(DirectRatchetSession session, RelayEndpoint relayEndpoint, CancellationToken ct = default);
+    /// <summary>
+    /// Persists the record under its own key tuple — the record carries
+    /// <see cref="DirectRatchetSessionRecord.RelayIdentityId"/>, so callers cannot
+    /// accidentally save under a mismatched key.
+    /// </summary>
+    Task SaveRecordAsync(DirectRatchetSessionRecord record, CancellationToken ct = default);
 
     /// <summary>
-    /// Deletes the session for a specific (owner, owner-device, peer, peer-device, relay) tuple.
-    /// Used for stale-device healing: a registration-id mismatch means the remote device
-    /// re-registered, so the prior session state is worthless and a fresh handshake is required.
+    /// Deletes the record for a specific (owner, owner-device, peer, peer-device, relay-identity)
+    /// tuple, zeroizing stored record bytes first. Used for stale-device healing: a
+    /// registration-id mismatch means the remote device re-registered, so prior session
+    /// state is worthless and a fresh handshake is required.
     /// </summary>
-    Task DeleteSessionAsync(
+    Task DeleteRecordAsync(
         PublicIdentityId ownerId,
-        DeviceId senderDeviceId,
+        DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
         DeviceId remoteDeviceId,
-        RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Read-only existence check — returning a bool rather than a detached mutable
+    /// <see cref="DirectRatchetSession"/> keeps callers from mutating a session that
+    /// will never be persisted back through the record.
+    /// </summary>
+    Task<bool> HasActiveSessionAsync(
+        PublicIdentityId ownerId,
+        DeviceId ownerDeviceId,
+        PublicIdentityId remotePeerId,
+        DeviceId remoteDeviceId,
+        PublicIdentityId relayIdentityId,
         CancellationToken ct = default);
 }

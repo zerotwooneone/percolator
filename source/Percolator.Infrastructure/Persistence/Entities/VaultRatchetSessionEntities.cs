@@ -4,22 +4,12 @@ using System;
 
 public sealed class VaultRatchetSessionEntity
 {
-    public string SessionId { get; set; } = string.Empty;
     public Guid OwnerIdentityId { get; set; }
     public uint OwnerDeviceId { get; set; }
     public Guid RemotePeerId { get; set; }
     public uint RemoteDeviceId { get; set; }
-    public string RelayEndpoint { get; set; } = string.Empty;
-    public byte[] RootKey { get; set; } = Array.Empty<byte>();
-    public byte[]? SendChainKey { get; set; }
-    public byte[]? RecvChainKey { get; set; }
-    public byte[]? LocalEphemeralPriv { get; set; }
-    public byte[]? LocalEphemeralPub { get; set; }
-    public byte[]? RemoteEphemeralPub { get; set; }
-    public uint SendingCounter { get; set; }
-    public uint ReceivingCounter { get; set; }
-    public uint PreviousChainLength { get; set; }
-    public byte[]? RatchetStateBlob { get; set; }
+    public Guid RelayIdentityId { get; set; }
+    public byte[] RecordBytes { get; set; } = Array.Empty<byte>();
     public DateTimeOffset UpdatedAtUtc { get; set; }
 }
 

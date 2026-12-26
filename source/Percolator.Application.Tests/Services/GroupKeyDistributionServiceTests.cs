@@ -238,16 +238,25 @@ public sealed class GroupKeyDistributionServiceTests
             DeviceId.Primary,
             RegistrationId.GenerateRandom());
 
-        using var chainKey = ChainKey.FromSpan(new byte[32]);
-        var existingSession = new DirectRatchetSession(
+        var existingSession = DirectRatchetSession.Rehydrate(
             _senderId,
             DeviceId.Primary,
             _member1,
             DeviceId.Primary,
-            rootKey: chainKey,
-            sendingChainKey: null,
-            receivingChainKey: null);
-        await _ratchetSessionRepo.SaveSessionAsync(existingSession, RelayEndpoint.Parse("percolator://relay.example.com"));
+            new DirectRatchetSessionSnapshot(
+                new byte[32],
+                0,
+                null,
+                [],
+                IdentityKey.FromBytes(new byte[32]),
+                IdentityKey.FromBytes(new byte[32]),
+                DhPublicKey.FromBytes(new byte[32]),
+                RatchetSessionOrigin.LocalAcked,
+                PendingPreKey: null));
+        var existingRecord = new DirectRatchetSessionRecord(
+            _senderId, DeviceId.Primary, _member1, DeviceId.Primary, group.RelayIdentityId!.Value);
+        existingRecord.InstallLocalInitiation(existingSession);
+        await _ratchetSessionRepo.SaveRecordAsync(existingRecord);
 
         var result = await _service.EnsureSenderKeyDistributedAsync(group, _senderId);
 

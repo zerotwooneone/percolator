@@ -126,6 +126,7 @@ public sealed class OutboxDispatchHostTests
             NoOpInterfaceProxy.Create<Percolator.Application.Ports.ILocalDeviceContext>(),
             timeProvider,
             NoOpInterfaceProxy.Create<Percolator.Application.Ports.IPeerIdentityKeyPinStore>(),
+            NoOpInterfaceProxy.Create<Percolator.Application.Ports.IChannelLockService>(),
             NullLogger<MismatchedDeviceHealer>.Instance);
         services.AddScoped(sp => new OutboxWorker(
             repo,

@@ -125,8 +125,9 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
                 }
 
                 // 2) Existing Double Ratchet session -> step sending chain & pack DirectRatchetMessage (Whisper).
-                var session = await _sessionRepo.GetSessionAsync(
-                    job.OwnerIdentityId, job.SenderDeviceId, targetId, deviceId, relayEndpoint, ct).ConfigureAwait(false);
+                var record = await _sessionRepo.GetRecordAsync(
+                    job.OwnerIdentityId, job.SenderDeviceId, targetId, deviceId, job.Route.RelayIdentityId, ct).ConfigureAwait(false);
+                var session = record?.ActiveSession;
                 if (session != null)
                 {
                     var stepResult = session.StepSendingChain(_cryptoEngine);
@@ -149,10 +150,12 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
                             expanded.CipherKey,
                             expanded.Nonce,
                             job.Payload.Span,
-                            header.EphemeralPublicKey.Span);
+                            DirectRatchetSession.BuildCanonicalAssociatedData(
+                                session.LocalIdentityKey, session.RemoteIdentityKey, header));
                     }
 
-                    await _sessionRepo.SaveSessionAsync(session, relayEndpoint, ct).ConfigureAwait(false);
+                    record!.OnSend();
+                    await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
                     var wireBytes = _wirePacker.PackDirectRatchetMessage(header, ciphertext);
                     job.SetCachedDevicePayload(deviceId, regId, wireBytes);
                     continue;
@@ -308,6 +311,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
             bundle.DeviceId,
             x3dh.Value!,
             bundle.SignedPreKey,
+            bundle.IdentityKey,
             _cryptoEngine);
         if (sessionResult.IsFailure)
         {
@@ -333,7 +337,12 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
                 HandshakeInitiator.BuildAssociatedData(ownerPublicKey, bundle.IdentityKey, bundle.PqPreKeyPublic));
         }
 
-        await _sessionRepo.SaveSessionAsync(session, job.Route.RelayEndpoint, ct).ConfigureAwait(false);
+        var record = await _sessionRepo.GetRecordAsync(
+                job.OwnerIdentityId, job.SenderDeviceId, targetId, bundle.DeviceId, job.Route.RelayIdentityId, ct).ConfigureAwait(false)
+            ?? new DirectRatchetSessionRecord(job.OwnerIdentityId, job.SenderDeviceId, targetId, bundle.DeviceId, job.Route.RelayIdentityId);
+        record.InstallLocalInitiation(session);
+        record.OnSend();
+        await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
         await _deviceStore.UpsertAsync(targetId, job.Route.RelayEndpoint, bundle.DeviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
         await _deviceStore.UpsertIdentityKeyAsync(targetId, bundle.IdentityKey, ct).ConfigureAwait(false);
 

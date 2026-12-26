@@ -31,10 +31,10 @@ public sealed class AdvancedSessionScenarioTests
         using (bobSession)
         {
             // Bob's receiving counter starts at 0.
-            // Attacker or desynchronized peer claims to send counter 2001 (threshold is 2000).
-            const uint attackCounter = DirectRatchetSession.MaxSkipThreshold + 1;
+            // Attacker or desynchronized peer claims to send counter 2001 (per-chain bound is 2000).
+            const uint attackCounter = DirectRatchetSession.MaxSkippedKeysPerChain + 1;
 
-            var result = bobSession.StepReceivingChain(_engine, targetCounter: attackCounter);
+            var result = bobSession.ConsumeReceivingKey(aliceSession.LocalEphemeralPublicKey, attackCounter, _engine);
 
             result.IsFailure.Should().BeTrue();
             result.Error.Code.Should().Be("SKIP_THRESHOLD_EXCEEDED");
@@ -43,7 +43,7 @@ public sealed class AdvancedSessionScenarioTests
     }
 
     [Test]
-    public void SkippedKey_BoundedLruEviction_EvictsOldestWhenLimitExceeded()
+    public void SkippedKey_PerChainBound_RetainsAllWithinWindow_AndConsumedKeysAreSingleUse()
     {
         using var alice = ScenarioParticipant.Create("Alice", _engine);
         using var bob = ScenarioParticipant.Create("Bob", _engine);
@@ -55,31 +55,29 @@ public sealed class AdvancedSessionScenarioTests
         using (aliceSession)
         using (bobSession)
         {
-            // Advance directly to counter 1050 (MaxTotalSkippedKeys is 1000).
-            // This skips keys 0..1049 (1050 skipped keys total).
+            // Advance directly to counter 1050 (below the 2000 per-chain bound).
+            // This stages skipped keys 0..1049 on the live receiver chain — no eviction.
             const uint targetCounter = 1050;
-            var stepResult = bobSession.StepReceivingChain(_engine, targetCounter: targetCounter);
-            stepResult.IsSuccess.Should().BeTrue();
-            using (stepResult.Value.Key) { }
+            var consumeResult = bobSession.ConsumeReceivingKey(aliceSession.LocalEphemeralPublicKey, targetCounter, _engine);
+            consumeResult.IsSuccess.Should().BeTrue();
+            using (consumeResult.Value) { }
 
             bobSession.ReceivingCounter.Should().Be(targetCounter + 1);
+            bobSession.SkippedKeyCount.Should().Be((int)targetCounter);
 
-            // Keys 0..49 must have been evicted to preserve the 1000 key limit.
-            for (uint i = 0; i < 50; i++)
-            {
-                var evicted = bobSession.TryGetSkippedKey(i);
-                evicted.IsFailure.Should().BeTrue($"Key {i} should be evicted by LRU bounded cache.");
-                evicted.Error.Code.Should().Be("SKIPPED_KEY_NOT_FOUND");
-            }
+            // Every staged key in the window remains retrievable.
+            var retainedKey0 = bobSession.ConsumeReceivingKey(aliceSession.LocalEphemeralPublicKey, 0, _engine);
+            retainedKey0.IsSuccess.Should().BeTrue("Key 0 should be retained in the bounded per-chain window.");
+            retainedKey0.Value.Dispose();
 
-            // Keys 50..1049 should still be accessible.
-            var retainedKey50 = bobSession.TryGetSkippedKey(50);
-            retainedKey50.IsSuccess.Should().BeTrue("Key 50 should be retained in bounded LRU window.");
-            retainedKey50.Value.Dispose();
-
-            var retainedKey1049 = bobSession.TryGetSkippedKey(1049);
-            retainedKey1049.IsSuccess.Should().BeTrue("Key 1049 should be retained in bounded LRU window.");
+            var retainedKey1049 = bobSession.ConsumeReceivingKey(aliceSession.LocalEphemeralPublicKey, 1049, _engine);
+            retainedKey1049.IsSuccess.Should().BeTrue("Key 1049 should be retained in the bounded per-chain window.");
             retainedKey1049.Value.Dispose();
+
+            // A consumed skipped key is single-use (anti-replay).
+            var replay = bobSession.ConsumeReceivingKey(aliceSession.LocalEphemeralPublicKey, 0, _engine);
+            replay.IsFailure.Should().BeTrue();
+            replay.Error.Code.Should().Be("DUPLICATE_MESSAGE");
         }
     }
 
@@ -173,28 +171,13 @@ public sealed class AdvancedSessionScenarioTests
             aliceSession.IsZeroized.Should().BeTrue();
 
             // 3. Hydrate a brand new DirectRatchetSession from the snapshot
-            using var rootKey = snapshot.RootKeyBytes != null && snapshot.RootKeyBytes.Length > 0 ? ChainKey.FromSpan(snapshot.RootKeyBytes) : null;
-            using var sendingChain = snapshot.SendingChainKeyBytes != null ? ChainKey.FromSpan(snapshot.SendingChainKeyBytes) : null;
-            using var receivingChain = snapshot.ReceivingChainKeyBytes != null ? ChainKey.FromSpan(snapshot.ReceivingChainKeyBytes) : null;
-            using var localEphemPriv = snapshot.LocalEphemeralPrivateKeyBytes != null ? EphemeralPrivateKey.FromSpan(snapshot.LocalEphemeralPrivateKeyBytes) : null;
-            var skipped = snapshot.SkippedMessageKeys.Select(k => new KeyValuePair<uint, MessageKey>(k.Key, MessageKey.FromSpan(k.Value)));
-
             using var hydratedAliceSession = DirectRatchetSession.Rehydrate(
-                snapshot.OwnerIdentityId,
-                snapshot.OwnerDeviceId,
-                snapshot.RemotePeerId,
-                snapshot.RemoteDeviceId,
-                rootKey: rootKey,
-                sendingChainKey: sendingChain,
-                receivingChainKey: receivingChain,
-                remoteEphemeralPublicKey: snapshot.RemoteEphemeralPublicKey,
-                localEphemeralPrivateKey: localEphemPriv,
-                localEphemeralPublicKey: snapshot.LocalEphemeralPublicKey,
-                sendingCounter: snapshot.SendingCounter,
-                receivingCounter: snapshot.ReceivingCounter,
-                previousSendingChainLength: snapshot.PreviousSendingChainLength,
-                sessionId: snapshot.SessionId,
-                skippedKeys: skipped);
+                aliceSession.OwnerIdentityId,
+                aliceSession.OwnerDeviceId,
+                aliceSession.RemotePeerId,
+                aliceSession.RemoteDeviceId,
+                snapshot,
+                aliceSession.Id);
 
             // 4. Continue communication seamlessly from hydrated session
             const string postHydrationMessage = "Turn 5 post-hydration message from Alice";

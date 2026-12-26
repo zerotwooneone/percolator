@@ -1,0 +1,58 @@
+syntax = "proto3";
+
+package percolator.infrastructure;
+
+option csharp_namespace = "Percolator.Infrastructure.Protos";
+
+// Storage-only message — NOT a wire format; evolves independently (see INT-REF-04).
+// Single atomic RecordStructure per (owner, owner_device, peer, peer_device, relay_identity):
+// current session + newest-first archive + tahini state machine, mirroring libsignal storage.proto.
+message RatchetSessionRecordProto {
+  optional RatchetSessionStateProto current_session = 1;
+  repeated RatchetSessionStateProto previous_sessions = 2; // newest-first, max 3
+  uint32 tahini_last_act = 3;                              // TahiniLastAct enum
+  uint32 tahini_direction_change_count = 4;
+}
+
+message RatchetSessionStateProto {
+  string session_id = 1;
+  bytes local_identity_public = 2;
+  bytes remote_identity_public = 3;
+  bytes root_key = 4;
+  uint32 previous_sending_chain_length = 5;
+  optional SenderChainProto sender_chain = 6;
+  repeated ReceiverChainProto receiver_chains = 7;         // oldest-first, max 5
+  bytes initiator_base_key = 8;                            // 32-byte alice_base_key
+  uint32 origin = 9;                                       // RatchetSessionOrigin
+  optional PendingPreKeyStateProto pending_pre_key = 10;   // populated in INT-REF-04D
+}
+
+message SenderChainProto {
+  optional bytes ratchet_private_key = 1;
+  optional bytes ratchet_public_key = 2;
+  optional bytes chain_key = 3;
+  uint32 next_counter = 4;
+}
+
+message ReceiverChainProto {
+  optional bytes sender_ratchet_public_key = 1;
+  optional bytes chain_key = 2;
+  uint32 next_counter = 3;
+  repeated SkippedMessageKeyProto message_keys = 4;        // oldest-first, max 2000
+}
+
+message SkippedMessageKeyProto {
+  uint32 counter = 1;
+  bytes seed = 2;
+}
+
+message PendingPreKeyStateProto {
+  bytes local_identity_key = 1;
+  bytes base_key = 2;
+  uint32 signed_pre_key_id = 3;
+  optional uint32 one_time_pre_key_id = 4;
+  uint32 pq_pre_key_id = 5;
+  bytes pq_kem_ciphertext = 6;
+  int64 established_at_unix_ms = 7;
+  uint32 sender_registration_id = 8;
+}

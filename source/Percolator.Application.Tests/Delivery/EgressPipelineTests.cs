@@ -37,6 +37,7 @@ public sealed class EgressPipelineTests
     private PublicIdentityId _bobId;
     private DeviceId _bobDeviceId;
     private ChannelId _channelId;
+    private PublicIdentityId _relayIdentityId;
 
     [SetUp]
     public void SetUp()
@@ -88,6 +89,7 @@ public sealed class EgressPipelineTests
         _bobId = PublicIdentityId.New();
         _bobDeviceId = new DeviceId(2);
         _channelId = ChannelId.New();
+        _relayIdentityId = PublicIdentityId.New();
     }
 
     private async Task<DirectRatchetSession> SetupActiveRatchetSessionAsync()
@@ -104,8 +106,11 @@ public sealed class EgressPipelineTests
             PqTestKeys.DummyPublicKey(),
             PqTestKeys.DummySignature());
 
-        var aliceSession = DirectRatchetSession.InitiateOutbound(_aliceId, _aliceDeviceId, _bobId, bundle, _cryptoEngine).Value!;
-        await _sessionRepo.SaveSessionAsync(aliceSession, RelayEndpoint.Parse("percolator://relay.example.com"));
+        var aliceSession = DirectRatchetSession.InitiateOutbound(
+            _aliceId, _aliceDeviceId, _bobId, bundle, IdentityKey.FromBytes(new byte[32]), _cryptoEngine).Value!;
+        var record = new DirectRatchetSessionRecord(_aliceId, _aliceDeviceId, _bobId, _bobDeviceId, _relayIdentityId);
+        record.InstallLocalInitiation(aliceSession);
+        await _sessionRepo.SaveRecordAsync(record);
         return aliceSession;
     }
 
@@ -115,7 +120,7 @@ public sealed class EgressPipelineTests
         // Arrange
         await SetupActiveRatchetSessionAsync();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
-        var directChannel = DirectChannel.Create(_channelId, _aliceId, _bobId, _timeProvider, relayEndpoint: relayEndpoint, relayIdentityId: PublicIdentityId.New()).Value!;
+        var directChannel = DirectChannel.Create(_channelId, _aliceId, _bobId, _timeProvider, relayEndpoint: relayEndpoint, relayIdentityId: _relayIdentityId).Value!;
         await _channelRepo.SaveDirectAsync(directChannel);
         await _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(_bobId, DeliveryToken.FromBytesOwned(new byte[16]), relayEndpoint, _timeProvider.UtcNow));
 
@@ -167,7 +172,7 @@ public sealed class EgressPipelineTests
 
         await SetupActiveRatchetSessionAsync();
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
-        var groupChannel = GroupChannel.CreateGenesis(_channelId, _aliceId, "Test Group", _timeProvider, relayEndpoint: relayEndpoint, relayIdentityId: PublicIdentityId.New()).Value!;
+        var groupChannel = GroupChannel.CreateGenesis(_channelId, _aliceId, "Test Group", _timeProvider, relayEndpoint: relayEndpoint, relayIdentityId: _relayIdentityId).Value!;
         await _channelRepo.SaveGroupAsync(groupChannel);
         await _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(_bobId, DeliveryToken.FromBytesOwned(new byte[16]), relayEndpoint, _timeProvider.UtcNow));
 
@@ -196,7 +201,7 @@ public sealed class EgressPipelineTests
     {
         // Arrange
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
-        var groupChannel = GroupChannel.CreateGenesis(_channelId, _aliceId, "Test Group", _timeProvider, relayEndpoint: relayEndpoint, relayIdentityId: PublicIdentityId.New()).Value!;
+        var groupChannel = GroupChannel.CreateGenesis(_channelId, _aliceId, "Test Group", _timeProvider, relayEndpoint: relayEndpoint, relayIdentityId: _relayIdentityId).Value!;
         await _channelRepo.SaveGroupAsync(groupChannel);
 
         var distributionResult = await _groupCipher.CreateDistributionMessageAsync(
@@ -225,3 +230,4 @@ public sealed class EgressPipelineTests
         _groupCipher.EncryptCallCount.Should().Be(1);
     }
 }
+
