@@ -11,15 +11,15 @@ message RatchetSessionRecordProto {
   optional RatchetSessionStateProto current_session = 1;
   repeated RatchetSessionStateProto previous_sessions = 2; // newest-first, max 3
   uint32 tahini_last_act = 3;                              // TahiniLastAct enum
-  uint32 tahini_direction_change_count = 4;
+  uint32 tahini_direction_change_count = 4; // required: 0 when no tie-breaker state
 }
 
 message RatchetSessionStateProto {
-  string session_id = 1;
-  bytes local_identity_public = 2;
-  bytes remote_identity_public = 3;
-  bytes root_key = 4;
-  uint32 previous_sending_chain_length = 5;
+  string session_id = 1;              // required
+  bytes local_identity_public = 2;    // required: 32-byte IdentityKey
+  bytes remote_identity_public = 3;   // required: 32-byte IdentityKey
+  bytes root_key = 4;                 // required: 32-byte root chain key
+  uint32 previous_sending_chain_length = 5; // required: 0 is valid
   optional SenderChainProto sender_chain = 6;
   repeated ReceiverChainProto receiver_chains = 7;         // oldest-first, max 5
   bytes initiator_base_key = 8;                            // 32-byte alice_base_key
@@ -31,28 +31,28 @@ message SenderChainProto {
   optional bytes ratchet_private_key = 1;
   optional bytes ratchet_public_key = 2;
   optional bytes chain_key = 3;
-  uint32 next_counter = 4;
+  uint32 next_counter = 4;            // required: next sending counter
 }
 
 message ReceiverChainProto {
   optional bytes sender_ratchet_public_key = 1;
   optional bytes chain_key = 2;
-  uint32 next_counter = 3;
+  uint32 next_counter = 3;            // required: next receiving counter
   repeated SkippedMessageKeyProto message_keys = 4;        // oldest-first, max 2000
 }
 
 message SkippedMessageKeyProto {
-  uint32 counter = 1;
-  bytes seed = 2;
+  uint32 counter = 1;                 // required: message counter
+  bytes seed = 2;                     // required: 32-byte skipped-message seed
 }
 
 message PendingPreKeyStateProto {
-  bytes local_identity_key = 1;
-  bytes base_key = 2;
-  uint32 signed_pre_key_id = 3;
+  bytes local_identity_key = 1;       // required: 32-byte IdentityKey
+  bytes base_key = 2;                 // required: 32-byte X3DH base key
+  uint32 signed_pre_key_id = 3;       // required
   optional uint32 one_time_pre_key_id = 4;
-  uint32 pq_pre_key_id = 5;
-  bytes pq_kem_ciphertext = 6;
-  int64 established_at_unix_ms = 7;
-  uint32 sender_registration_id = 8;
+  uint32 pq_pre_key_id = 5;           // required
+  bytes pq_kem_ciphertext = 6;        // required: 1569-byte ML-KEM-1024 ciphertext
+  int64 established_at_unix_ms = 7;   // required
+  uint32 sender_registration_id = 8;  // required: sender relay registration id (1..16383)
 }

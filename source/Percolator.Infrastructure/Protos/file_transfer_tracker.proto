@@ -21,7 +21,7 @@ message SwarmAnnounceRequestProto {
 }
 
 message SwarmAnnounceResponseProto {
-    repeated bytes active_ephemeral_peer_ids = 1;
+    repeated bytes active_ephemeral_peer_ids = 1; // required: may be empty
     optional string stun_host = 2;          // present only when the Exchange bound an embedded STUN listener
     optional uint32 stun_port = 3;          // paired with stun_host
     bool supports_transfer_pipe = 4;        // required
@@ -33,7 +33,7 @@ message SwarmUnregisterRequestProto {
 }
 
 message SwarmUnregisterResponseProto {
-    bool removed = 1;
+    bool removed = 1;                  // required: false when the peer was not tracked
 }
 
 message PipeChunkProto {

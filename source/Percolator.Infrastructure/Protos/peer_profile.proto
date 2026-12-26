@@ -11,14 +11,14 @@ option csharp_namespace = "Percolator.Infrastructure.Protos";
 // empty/zero sentinels.
 message PeerProfileBlobReferenceProto {
   string id = 1;                              // BlobId hex digest
-  bytes ciphertext_sha256 = 2;
-  bytes encryption_key = 3;
-  bytes base_nonce = 4;
-  int64 plaintext_size_bytes = 5;
-  int64 ciphertext_size_bytes = 6;
+  bytes ciphertext_sha256 = 2;          // required: 32-byte SHA-256
+  bytes encryption_key = 3;            // required: 32-byte AEAD key
+  bytes base_nonce = 4;                // required: 12-byte AEAD base nonce
+  int64 plaintext_size_bytes = 5;      // required
+  int64 ciphertext_size_bytes = 6;     // required
   optional string mime_type = 7;
-  int64 expires_at_unix_seconds = 8;
-  uint32 storage_mode = 9;
+  int64 expires_at_unix_seconds = 8;   // required
+  uint32 storage_mode = 9;             // required: ProfileStorageMode enum value
   optional string relay_endpoint_uri = 10;
   optional string blur_hash = 11;
   optional bytes inline_thumbnail = 12;
@@ -29,9 +29,9 @@ message PeerProfileBlobReferenceProto {
 }
 
 message PeerProfileMetadataProto {
-  string display_name = 1;
+  string display_name = 1;            // required: may be empty string when redacted
   optional string status_bio = 2;
-  uint32 revision = 3;
+  uint32 revision = 3;                // required: profile revision
   optional bytes avatar_bytes = 4;
-  PeerProfileBlobReferenceProto avatar_reference = 5;
+  PeerProfileBlobReferenceProto avatar_reference = 5; // absent = no remote avatar
 }

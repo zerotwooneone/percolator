@@ -44,15 +44,15 @@ message EnqueueMailboxRequestProto {
 }
 
 message MismatchedDevicesProto {
-    repeated uint32 missing_devices = 1;
-    repeated uint32 extra_devices = 2;
-    repeated uint32 stale_devices = 3;
+    repeated uint32 missing_devices = 1;   // required: may be empty
+    repeated uint32 extra_devices = 2;    // required: may be empty
+    repeated uint32 stale_devices = 3;   // required: may be empty
 }
 
 message EnqueueMailboxResponseProto {
-    bool success = 1;
+    bool success = 1;            // required: request outcome flag
     optional string error_message = 2; // present only when success == false
-    MismatchedDevicesProto mismatched_devices = 3;
+    MismatchedDevicesProto mismatched_devices = 3; // absent = all devices accepted
 }
 
 message SendMultiRecipientMessageRequestProto {
@@ -64,13 +64,13 @@ message SendMultiRecipientMessageRequestProto {
 
 message RecipientMismatchedDevicesProto {
     bytes target_identity_id = 1;    // required: 16-byte recipient account ACI
-    MismatchedDevicesProto mismatched_devices = 2;
+    MismatchedDevicesProto mismatched_devices = 2; // absent = all devices accepted
 }
 
 message SendMultiRecipientMessageResponseProto {
-    bool success = 1;
+    bool success = 1;            // required: request outcome flag
     optional string error_message = 2; // present only when success == false
-    repeated RecipientMismatchedDevicesProto mismatched_recipients = 3;
+    repeated RecipientMismatchedDevicesProto mismatched_recipients = 3; // required: may be empty
     repeated bytes unregistered_recipient_ids = 4; // Signal uuids404
 }
 
@@ -102,7 +102,7 @@ message ProfileFetchRequestProto {
 }
 
 message ProfileFetchResponseProto {
-    bool found = 1;
+    bool found = 1;              // required: false when no bundle is hosted
     optional bytes nonce = 2;          // 12-byte AEAD Nonce; present only when found
     optional bytes ciphertext = 3;     // AEAD CiphertextPackage (fixed 1040-byte padded block); present only when found
     optional uint32 revision = 4;      // present only when found
@@ -120,7 +120,7 @@ message ProfileUploadRequestProto {
 }
 
 message ProfileUploadResponseProto {
-    bool success = 1;
+    bool success = 1;            // required: request outcome flag
     optional string error_message = 2; // present only when success == false
 }
 
@@ -130,7 +130,7 @@ message ProfileDeleteRequestProto {
 }
 
 message ProfileDeleteResponseProto {
-    bool success = 1;
+    bool success = 1;            // required: request outcome flag
     optional string error_message = 2; // present only when success == false
 }
 
@@ -147,7 +147,7 @@ message BlindBlobChunkProto {
 }
 
 message BlindBlobUploadResponseProto {
-    bool success = 1;
+    bool success = 1;            // required: request outcome flag
     optional string error_message = 2; // present only when success == false
     optional string blob_uri = 3;      // present only when success == true
 }

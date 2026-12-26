@@ -1,6 +1,6 @@
 # Percolator Integration Test Suite Refactor Plan (`plan-refactor.md`)
 
-**Status**: `INT-REF-01` ✅ Complete; `INT-REF-02` ✅ Harness Builders & 4 Replacement Journeys Authored; `INT-FIX-01..06` ✅ Complete; `INT-REF-04` ✅ Complete; `INT-REF-04A` ✅ Complete; `INT-REF-04B` ✅ Complete; `INT-REF-04C..04F` ✅ Complete; `INT-REF-04G` ⬜ Scheduled (Canonical Cryptographic `RelayIdentityId` + `libsignal` Single-Record `DirectRatchetSessionRecord` & `Tahini` Parity + Multi-Persona Vault Isolation + Proto3 `optional` Presence & Compatibility Audit); `INT-REF-03` ⬜ Final Solution Gate.
+**Status**: `INT-REF-01` ✅ Complete; `INT-REF-02` ✅ Harness Builders & 4 Replacement Journeys Authored; `INT-FIX-01..06` ✅ Complete; `INT-REF-04` ✅ Complete; `INT-REF-04A` ✅ Complete; `INT-REF-04B` ✅ Complete; `INT-REF-04C..04G` ✅ Complete (Canonical Cryptographic `RelayIdentityId` + `libsignal` Single-Record `DirectRatchetSessionRecord` & `Tahini` Parity + Multi-Persona Vault Isolation + Proto3 `optional` Presence & Compatibility Audit); `INT-REF-03` ✅ Final Solution Gate.
 
 ---
 
@@ -756,7 +756,7 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-REF-03` ⬜ — Full-Solution Verification & QMS Hygiene Gate
+### `INT-REF-03` ✅ — Full-Solution Verification & QMS Hygiene Gate (DONE)
 - **Dependencies**: `INT-FIX-06`, `INT-REF-04A`, `INT-REF-04B`, `INT-REF-04C`, `INT-REF-04D`, `INT-REF-04E`, `INT-REF-04F`, `INT-REF-04G`.
 - Run `dotnet build source/Percolator.sln --no-restore --nologo -v q` (`0` warnings-as-errors, `0` compile errors).
 - Run `dotnet test source/Percolator.sln --no-restore --verbosity minimal` (`0` failed tests, `0` skipped tests; `Percolator.ApplicationIntegrationTests` executes all E2E journeys cleanly).
@@ -764,7 +764,7 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-REF-04G` ⬜ — Infrastructure, Application & Apps.Chat: Proto3 `optional` Presence Audit & Required-Field Validation on All Wire & Storage Protos (Forward/Backward Compatibility)
+### `INT-REF-04G` ✅ — Infrastructure, Application & Apps.Chat: Proto3 `optional` Presence Audit & Required-Field Validation on All Wire & Storage Protos (Forward/Backward Compatibility) (DONE)
 - **Dependencies**: `INT-REF-04F` (scheduled last in the `04` series so this audit sweeps the final field set after all in-flight `.proto` edits in `INT-REF-04B`..`04F` land).
 - **Allowed Projects**: `Percolator.Infrastructure`, `Percolator.Application`, `Percolator.Apps.Chat`, `Percolator.Infrastructure.Tests`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`.
 - **Design Rationale**:

@@ -8,7 +8,7 @@ option csharp_namespace = "Percolator.Infrastructure.Protos";
 // Cached per-device pre-encrypted envelopes on an outbox job, so retry/redelivery
 // does not re-encrypt the plaintext for each registered recipient device.
 message CachedDevicePayloadsProto {
-  repeated CachedDevicePayload payloads = 1;
+  repeated CachedDevicePayload payloads = 1; // required: may be empty
 }
 
 message CachedDevicePayload {

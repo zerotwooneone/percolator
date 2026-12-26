@@ -27,7 +27,7 @@ message LinkPreviewProto {
   optional string title = 1;          // absent = untitled preview
   optional string description = 2;    // absent = no description
   optional string canonical_url = 3;  // absent = no canonical URL
-  BlobReferenceProto thumbnail_blob = 4;
+  BlobReferenceProto thumbnail_blob = 4;   // required: thumbnail descriptor; presence via message field
 }
 
 message MediaAttachmentProto {
@@ -39,7 +39,7 @@ message MediaAttachmentProto {
   optional int32 height = 6;
   optional bytes waveform = 7;
   optional bytes inline_bytes = 8;
-  BlobReferenceProto out_of_band_reference = 9;
+  BlobReferenceProto out_of_band_reference = 9; // absent = no out-of-band blob
 }
 
 message ChatMessageProto {
@@ -47,10 +47,10 @@ message ChatMessageProto {
   bytes channel_id = 2;            // required: 16-byte ChannelId
   uint64 timestamp_unix_ms = 4;    // required: never 0
   string content = 5;              // required: may be empty for attachment-only messages
-  ReplyContextProto reply_context = 6;
-  repeated MentionProto mentions = 7;
-  LinkPreviewProto link_preview = 8;
-  repeated MediaAttachmentProto attachments = 9;
+  ReplyContextProto reply_context = 6;   // absent = not a reply
+  repeated MentionProto mentions = 7;    // required: may be empty
+  LinkPreviewProto link_preview = 8;    // absent = no link preview
+  repeated MediaAttachmentProto attachments = 9; // required: may be empty
   optional uint64 edited_at_unix_ms = 11;
 }
 
@@ -58,7 +58,7 @@ message MessageEditProto {
   bytes target_payload_id = 1;     // required: 16-byte payload id
   bytes channel_id = 2;            // required: 16-byte ChannelId
   string new_content = 4;          // required
-  repeated MentionProto new_mentions = 5;
+  repeated MentionProto new_mentions = 5; // required: may be empty
   uint64 edited_at_unix_ms = 6;    // required: never 0
 }
 
@@ -101,12 +101,12 @@ message GroupInvitationProto {
   string group_name = 3;              // required: may be empty
   optional string relay_endpoint = 5;
   uint64 expires_at_unix_ms = 6;      // required
-  repeated bytes member_ids = 7;
+  repeated bytes member_ids = 7;        // required: 16-byte member ids; may be empty
   optional bytes group_master_key = 8;      // group master key ciphertext; absent until membership is finalized
   optional bytes group_public_params = 9;   // zkgroup public params; absent until membership is finalized
   uint32 revision = 10;               // required
   // required: 32-byte Ed25519 relay signing public key (TOFU pin for the canonical relay identity).
-  bytes relay_signing_public_key = 11;
+  bytes relay_signing_public_key = 11;  // required: 32-byte Ed25519 RelaySigningPublicKey
 }
 
 message GroupInvitationResponseProto {

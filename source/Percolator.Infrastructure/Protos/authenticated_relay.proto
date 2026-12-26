@@ -24,26 +24,26 @@ message AuthResponseProto {
 }
 
 message AuthResultProto {
-  bool authenticated = 1;
+  bool authenticated = 1; // required: false when challenge-response verification failed
   optional string reason = 2;   // present only when authenticated == false
 }
 
 message MailboxAckProto {
   string queue_id = 1;          // required
-  bool acknowledged = 2;
+  bool acknowledged = 2;  // required: false when the queue_id was unknown
 }
 
 message MailboxStreamClientMessage {
   oneof payload {
-    AuthResponseProto auth_response = 1;
-    MailboxAckProto ack = 2;
+    AuthResponseProto auth_response = 1; // oneof member: presence via payload case
+    MailboxAckProto ack = 2;             // oneof member: presence via payload case
   }
 }
 
 message MailboxStreamServerMessage {
   oneof payload {
-    AuthResultProto auth_result = 1;
-    QueuedSealedEnvelopeProto envelope = 2;
+    AuthResultProto auth_result = 1;   // oneof member: presence via payload case
+    QueuedSealedEnvelopeProto envelope = 2; // oneof member: presence via payload case
   }
   optional bool queue_empty = 4;          // set true only on the queue-drained marker message
   uint64 server_time_epoch_millis = 5;    // required: relay clock, always populated
@@ -67,8 +67,8 @@ enum RegistrationStatusProto {
 }
 
 message RegisterMailboxResponse {
-  bool success = 1;
-  RegistrationStatusProto registration_status = 2;
+  bool success = 1;   // required: request outcome flag
+  RegistrationStatusProto registration_status = 2; // required: present whenever success == true
   bytes relay_signing_public_key = 3;   // required: 32-byte Ed25519 relay signing key (canonical RelayIdentityId derivation input)
 }
 
@@ -110,14 +110,14 @@ message PublishPreKeyBundleRequest {
   uint32 signed_prekey_id = 5;          // required: Signed pre-key ID, never 0
   bytes signed_prekey = 6;              // required: 32-byte X25519 signed pre-key public key
   bytes prekey_signature = 7;           // required: 64-byte XEd25519(identity_key, signed_prekey) signature
-  repeated OneTimePreKeyProto one_time_prekeys = 8;
+  repeated OneTimePreKeyProto one_time_prekeys = 8; // required: may be empty
   PqPreKeyProto pq_last_resort_prekey = 9;         // last-resort PQSPK — dispensed (not deleted) when the PQOPK pool is empty
   repeated PqPreKeyProto pq_one_time_prekeys = 10; // single-use PQOPKs
   uint32 registration_id = 11;          // required: Signal 14-bit registration id (1..16383)
 }
 
 message PublishPreKeyBundleResponse {
-  bool success = 1;
+  bool success = 1;   // required: request outcome flag
 }
 
 // Drain-token-authenticated hosted bundle status — lets a publisher decide
@@ -129,7 +129,7 @@ message GetPreKeyStatusRequest {
 }
 
 message GetPreKeyStatusResponse {
-  bool found = 1;
+  bool found = 1;                        // required: false when no bundle is hosted
   optional uint32 one_time_prekey_count = 2;     // present only when found
   optional uint32 signed_prekey_id = 3;          // present only when found; never 0
   optional uint32 pq_one_time_prekey_count = 4;  // present only when found
@@ -232,7 +232,7 @@ message LinkDeviceRequest {
 }
 
 message LinkDeviceResponse {
-  bool success = 1;
+  bool success = 1;   // required: request outcome flag
 }
 
 message UnlinkDeviceRequest {
@@ -243,7 +243,7 @@ message UnlinkDeviceRequest {
 }
 
 message UnlinkDeviceResponse {
-  bool success = 1;
+  bool success = 1;   // required: request outcome flag
 }
 
 message ListDevicesRequest {
@@ -258,7 +258,7 @@ message LinkedDeviceProto {
 }
 
 message ListDevicesResponse {
-  repeated LinkedDeviceProto devices = 1;
+  repeated LinkedDeviceProto devices = 1; // required: may be empty
 }
 
 message DeleteAccountRequest {
@@ -270,7 +270,7 @@ message DeleteAccountRequest {
 }
 
 message DeleteAccountResponse {
-  bool success = 1;
+  bool success = 1;   // required: request outcome flag
 }
 
 service AuthenticatedRelayService {

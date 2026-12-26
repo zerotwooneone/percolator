@@ -19,7 +19,7 @@ message TransferManifestProto {
   int32 chunk_size_bytes = 4;      // required
   bytes merkle_root = 5;           // required: 32-byte SHA-256 root
   bytes concatenated_leaves = 6;   // required: contiguous N * 32-byte SHA-256 leaf hashes (zero per-leaf tag overhead)
-  repeated FileEntryProto files = 7;
+  repeated FileEntryProto files = 7;     // required: may be empty for a manifest-less offer
 }
 
 message TransferBundleSummaryProto {
@@ -43,8 +43,8 @@ message ManifestBlobDescriptorProto {
 message ManifestDistributionProto {
   uint32 kind = 1;                 // required: 1 = Inline, 2 = RemoteBlob
   oneof distribution {
-    bytes inline_manifest_data = 2;
-    ManifestBlobDescriptorProto remote_blob = 3;
+    bytes inline_manifest_data = 2;    // oneof member: presence via manifest case
+    ManifestBlobDescriptorProto remote_blob = 3; // oneof member: presence via manifest case
   }
 }
 
@@ -65,15 +65,15 @@ message FileTransferOfferProto {
   ManifestDistributionProto manifest = 3; // required
   bytes swarm_rendezvous_id = 4;   // required: 32-byte random SwarmRendezvousId
   bytes stream_auth_token = 6;     // required: 32-byte StreamAuthToken
-  RelayRendezvousDescriptorProto relay_rendezvous = 7;
-  repeated DirectEndpointCandidateProto direct_candidates = 8;
+  RelayRendezvousDescriptorProto relay_rendezvous = 7; // absent on direct-only offers
+  repeated DirectEndpointCandidateProto direct_candidates = 8; // required: may be empty
   optional bytes sender_cert_sha256 = 9;  // 32-byte E2E-pinned ephemeral ECDSA P-256 cert SHA-256; absent when direct WebRTC is not offered
   bool is_group_transfer = 10;     // required
 }
 
 message FileTransferAcceptProto {
   bytes transfer_session_id = 1;   // required: 16-byte UUID
-  repeated DirectEndpointCandidateProto receiver_candidates = 2;
+  repeated DirectEndpointCandidateProto receiver_candidates = 2; // required: may be empty
   uint32 routing_preference = 3;   // required: 1 = DirectPreferred, 2 = RelayOnly
   int32 total_chunks = 4;          // required
   optional bytes resumption_bitfield = 5;  // absent = no chunks yet received (fresh transfer)
