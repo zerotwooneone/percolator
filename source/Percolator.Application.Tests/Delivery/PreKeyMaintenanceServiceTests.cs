@@ -238,6 +238,48 @@ public sealed class PreKeyMaintenanceServiceTests
             .Should().BeTrue();
     }
 
+    [Test]
+    public async Task GetLocalPreKeyState_ReportsPersistedRepositoryState()
+    {
+        var result = await _service.GetLocalPreKeyStateAsync(OwnerId, DeviceId.Primary);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error!.ToString() : null);
+        var state = result.Value!;
+        state.CurrentSignedPreKeyId.Should().Be((int)SignedPreKeyId.First.Value,
+            "SetUp seeds the first signed pre-key generation");
+        state.CurrentSignedPreKeyPublic.Should().NotBeNull();
+        state.IdentityPublicKey.Should().NotBeNull();
+        state.AvailableOneTimePreKeyCount.Should().Be(0);
+        state.AvailablePqOneTimePreKeyCount.Should().Be(0);
+        state.CurrentPqSignedPreKeyId.Should().Be(0, "no PQ signed pre-key was seeded");
+    }
+
+    [Test]
+    public async Task GetLocalPreKeyState_UnknownIdentity_Fails()
+    {
+        var result = await _service.GetLocalPreKeyStateAsync(PublicIdentityId.New(), DeviceId.Primary);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("IDENTITY_KEYS_MISSING");
+    }
+
+    [Test]
+    public async Task ForceRotateSignedPreKey_StoresIncrementedGenerations()
+    {
+        var result = await _service.ForceRotateSignedPreKeyAsync(OwnerId, DeviceId.Primary);
+
+        result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error!.ToString() : null);
+
+        var rotated = await _preKeyStore.GetSignedPreKeyAsync(OwnerId, DeviceId.Primary);
+        rotated.Should().NotBeNull();
+        rotated!.KeyId.Should().Be(new SignedPreKeyId(2),
+            "rotation assigns the next monotonically increasing key id");
+
+        var pqRotated = await _preKeyStore.GetPqSignedPreKeyAsync(OwnerId, DeviceId.Primary);
+        pqRotated.Should().NotBeNull();
+        pqRotated!.KeyId.Should().Be(PqPreKeyId.First);
+    }
+
     private sealed class FakeProvisioner : IRelayMailboxProvisioner
     {
         public int StatusCalls { get; private set; }
@@ -289,7 +331,7 @@ public sealed class PreKeyMaintenanceServiceTests
         }
 
         public Task<IReadOnlyList<RelayDirectoryEntry>> ListAsync(CancellationToken ct = default) =>
-            throw new NotSupportedException();
+            Task.FromResult<IReadOnlyList<RelayDirectoryEntry>>(Array.Empty<RelayDirectoryEntry>());
         public Task<DomainResult> EnsureMailboxProvisionedAsync(
             PublicIdentityId relayIdentityId, PublicIdentityId ownerIdentityId, DeviceId deviceId, CancellationToken ct = default) =>
             throw new NotSupportedException();

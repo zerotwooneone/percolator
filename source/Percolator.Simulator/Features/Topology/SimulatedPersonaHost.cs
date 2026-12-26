@@ -1,12 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Data.Sqlite;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -15,6 +11,7 @@ using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Egress;
 using Percolator.Application.Handshake;
+using Percolator.Application.Identities;
 using Percolator.Application.Ports;
 using Percolator.Application.Ingress;
 using Percolator.Application.Profiles;
@@ -32,16 +29,11 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
-using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.DependencyInjection;
-using Percolator.Infrastructure.Persistence;
-using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Plugins.FileTransfer;
-using Percolator.Infrastructure.Security;
 using Percolator.Infrastructure.Transport;
 using Percolator.Infrastructure.Vault;
 #if WINDOWS
@@ -71,8 +63,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
     private readonly SemaphoreSlim _listeningGate = new(1, 1);
     private readonly SemaphoreSlim _drainGate = new(1, 1);
     private readonly string _nodeTempDirectory;
-    private readonly EphemeralPrivateKey _identityPrivateKey;
-    private readonly EphemeralPrivateKey _signedPreKeyPrivate;
     private readonly IProtocolTelemetrySink? _telemetrySink;
     private readonly INetworkControlPolicyProvider? _chaosPolicy;
     private IHost? _host;
@@ -85,19 +75,10 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
     public IServiceProvider Services => _host?.Services ?? throw new InvalidOperationException("Host not started.");
     public ReadOnlyReactiveProperty<bool> IsListening => _isListening;
     public PublicIdentityId PublicIdentityId { get; }
-    public IdentityKey IdentityPublicKey { get; }
-    public DhPublicKey SignedPreKeyPublic { get; }
-    public DeviceLinkProof SignedPreKeySignature { get; }
-    public EphemeralPrivateKey IdentityPrivateKey => _identityPrivateKey;
-    public PqPreKeyId PqSignedPreKeyId { get; private set; } = new PqPreKeyId(1u);
-    public PqPreKeyPublicBytes PqSignedPreKeyPublic { get; }
-    public DeviceLinkProof PqSignedPreKeySignature { get; }
-    private readonly PqPreKeyPrivateBytes _pqSignedPreKeyPrivate;
+    public IdentityKey IdentityPublicKey { get; private set; } = null!;
 
-    public DrainToken MailboxDrainToken { get; }
     public ISimulatedRelayHost? HomeRelay { get; private set; }
     public ISimulatedRelayHost? GetPrimaryLinkedRelay() => HomeRelay;
-    public ProfileKey ProfileKey { get; private set; }
     public uint ProfileRevision { get; private set; } = 1;
     public bool AutoAcceptGroupInvites { get; set; } = false;
     private bool _allowFileTransfers = false;
@@ -140,27 +121,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         Directory.CreateDirectory(_nodeTempDirectory);
         NodeDownloadsDirectory = Path.Combine(_nodeTempDirectory, "Downloads");
         Directory.CreateDirectory(NodeDownloadsDirectory);
-        // Procedural cryptographic identity initialization
-        var crypto = new SignalCryptoEngine(new CryptographyOptions());
-        var (ikPriv, ikPub) = crypto.GenerateEphemeralKeyPair();
-        _identityPrivateKey = ikPriv;
-        IdentityPublicKey = IdentityKey.FromSpan(ikPub.Span);
         PublicIdentityId = Domain.Identities.PublicIdentityId.New();
-        var (spkPriv, spkPub) = crypto.GenerateEphemeralKeyPair();
-        _signedPreKeyPrivate = spkPriv;
-        SignedPreKeyPublic = spkPub;
-        var sigBytes = crypto.SignEd25519(_identityPrivateKey.Span, SignedPreKeyPublic.Span);
-        SignedPreKeySignature = DeviceLinkProof.FromSpan(sigBytes);
-        // Post-quantum (ML-KEM-1024) last-resort signed pre-key
-        var (pqPriv, pqPub) = crypto.GeneratePqPreKeyPair();
-        _pqSignedPreKeyPrivate = pqPriv;
-        PqSignedPreKeyPublic = pqPub;
-        var pqSigBytes = crypto.SignEd25519(_identityPrivateKey.Span, pqPub.Span);
-        PqSignedPreKeySignature = DeviceLinkProof.FromSpan(pqSigBytes);
-        // ProfileKey
-        ProfileKey = ProfileKey.Generate();
-        // Relay tokens
-        MailboxDrainToken = DrainToken.GenerateRandom();
     }
     public async ValueTask StartAsync(CancellationToken ct = default)
     {
@@ -224,12 +185,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 lb.AddProvider(new NodeScopedLoggerProvider(DisplayName, Id, _logSink));
             });
             // 4. Platform & Cross-Host dependencies
-            services.AddSingleton<IChannelLockService, KeyedSemaphoreLockService>();
-            services.AddSingleton<IHandshakeReplayFilter, MemoryHandshakeReplayFilter>();
-            services.AddScoped<IContactRequestCoordinator, ContactRequestCoordinator>();
-            services.AddScoped<IRoutingCoordinator, RoutingCoordinator>();
-            services.AddScoped<IPayloadSender, OutboundEgressPipeline>();
-            services.AddScoped<IGroupKeyDistributionService, GroupKeyDistributionService>();
             services.AddScoped<IOutboundConnectionWorkflow, OutboundConnectionWorkflow>();
             services.AddScoped<IPeerConnectionService>(sp => new PeerConnectionService(
                 PublicIdentityId,
@@ -246,41 +201,29 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 sp.GetRequiredService<IRelayDirectory>()));
             // 4b. Simulator-only read-model query services (isolated from core application/domain layers)
             services.AddScoped<ISimulatorChatQueryService, SimulatorChatQueryService>();
-            services.AddScoped<ISimulatorRatchetQueryService, SimulatorRatchetQueryService>();
             services.AddScoped<IPeerProfileQueryService, PeerProfileQueryService>();
             // 5. Cross-Host Virtual Transport & Ingress Hooks
             services.AddScoped<IInboundConnectionWorkflow, InboundConnectionWorkflow>();
-            services.AddScoped<TransportDispatcher>();
-            services.AddScoped<ITransportDispatcher>(sp => sp.GetRequiredService<TransportDispatcher>());
-            services.AddScoped<RelayDirectoryService>();
-            services.AddScoped<IRelayDirectory>(sp => sp.GetRequiredService<RelayDirectoryService>());
         });
         _host = builder.Build();
-        // 1. Create SQLite tables and seed identity/prekey stores BEFORE starting background hosted services
+        // 1. Apply the vault schema and provision identity/prekey stores through the shared
+        //    provisioning service BEFORE starting background hosted services.
         using (var scope = _host.Services.CreateScope())
         {
-            var dbContext = scope.ServiceProvider.GetRequiredService<PercolatorDbContext>();
-            try
+            var migrateResult = await scope.ServiceProvider.GetRequiredService<IDatabaseMigrator>()
+                .MigrateAsync(_masterKeyHandle, ct).ConfigureAwait(false);
+            if (migrateResult.IsFailure)
             {
-                var creator = dbContext.GetService<IRelationalDatabaseCreator>();
-                await creator.CreateTablesAsync(ct);
+                throw new InvalidOperationException($"Persona vault migration failed: {migrateResult.Error.Code} - {migrateResult.Error.Description}");
             }
-            catch (SqliteException ex) when (ex.SqliteErrorCode == 1)
+
+            var provisioned = await scope.ServiceProvider.GetRequiredService<IPersonaProvisioningService>()
+                .ProvisionUserPersonaAsync(PublicIdentityId, DisplayName, DeviceId.Primary, ct).ConfigureAwait(false);
+            if (provisioned.IsFailure)
             {
-                // Idempotent: tables already created in a previous session
+                throw new InvalidOperationException($"Persona provisioning failed: {provisioned.Error.Code} - {provisioned.Error.Description}");
             }
-            var profileRepo = scope.ServiceProvider.GetRequiredService<IIdentityProfileRepository>();
-            var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
-            var profileResult = IdentityProfile.Create(PublicIdentityId, DisplayName, IdentityRole.UserPersona, timeProvider);
-            if (profileResult.IsSuccess)
-            {
-                await profileRepo.SaveAsync(profileResult.Value, ct);
-            }
-            var idKeyStore = scope.ServiceProvider.GetRequiredService<ILocalIdentityKeyStore>();
-            await idKeyStore.SaveIdentityKeysAsync(PublicIdentityId, _identityPrivateKey, IdentityPublicKey, ProfileKey, ct);
-            var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
-            await preKeyStore.StoreSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, _signedPreKeyPrivate, SignedPreKeyPublic, SignedPreKeySignature, ct);
-            PqSignedPreKeyId = await preKeyStore.StorePqSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, _pqSignedPreKeyPrivate, PqSignedPreKeyPublic, PqSignedPreKeySignature, ct);
+            IdentityPublicKey = provisioned.Value!.IdentityPublicKey;
         }
         // 2. Populate IActiveIdentitySet before hosted services start so the drain
         // scheduler's first reconciliation sees this persona; bridge IsListening so a
@@ -318,29 +261,19 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             "HostLifecycle",
             $"Persona host started (Identity: {PublicIdentityId})"));
     }
-    public void RotateProfileKey()
-    {
-        ProfileKey.Dispose();
-        if (_host != null)
-        {
-            // Persist the rotation in the identity key store so GetMailboxTokensAsync and
-            // DeliveryToken.DeriveFromProfileKey consumers observe the same key material.
-            using var scope = _host.Services.CreateScope();
-            ProfileKey = scope.ServiceProvider
-                .GetRequiredService<ILocalIdentityKeyStore>()
-                .RotateProfileKeyAsync(PublicIdentityId)
-                .GetAwaiter().GetResult();
-        }
-        else
-        {
-            ProfileKey = ProfileKey.Generate();
-        }
-    }
-    public void UpdateProfile(string newDisplayName, byte[] newIdenticonPng)
+    public async Task<DomainResult> RerollIdentityProfileAsync(string newDisplayName, byte[] newIdenticonPng, CancellationToken ct = default)
     {
         DisplayName = newDisplayName ?? throw new ArgumentNullException(nameof(newDisplayName));
         IdenticonPng = newIdenticonPng ?? throw new ArgumentNullException(nameof(newIdenticonPng));
-        RotateProfileKey();
+        if (_host is not null)
+        {
+            using var scope = _host.Services.CreateScope();
+            await scope.ServiceProvider
+                .GetRequiredService<ILocalIdentityKeyStore>()
+                .RotateProfileKeyAsync(PublicIdentityId, ct)
+                .ConfigureAwait(false);
+        }
+        return await PublishProfileAsync(advanceRevision: true, ct).ConfigureAwait(false);
     }
     public Task<DomainResult> PublishProfileAsync(CancellationToken ct)
         => PublishProfileAsync(advanceRevision: false, ct);
@@ -563,7 +496,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             await relayDirectory.RegisterRemoteRelayAsync(relayEndpoint, relay.RelaySigningPublicKey, ct: ct).ConfigureAwait(false);
         }
         await relayDirectory.LinkIdentityAsync(
-            relay.RelayIdentityId, PublicIdentityId, DeviceId.Primary, MailboxDrainToken, ct).ConfigureAwait(false);
+            relay.RelayIdentityId, PublicIdentityId, DeviceId.Primary, drainToken: null, ct).ConfigureAwait(false);
     }
     public Task StopDrainAsync(CancellationToken ct = default) => SetListeningAsync(false, ct);
     public Task ResumeDrainAsync(CancellationToken ct = default) => SetListeningAsync(true, ct);
@@ -656,11 +589,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         _drainGate.Dispose();
         _masterKeyHandle.Dispose();
         _isListening.Dispose();
-        _identityPrivateKey.Dispose();
-        _signedPreKeyPrivate.Dispose();
-        _pqSignedPreKeyPrivate.Dispose();
-        ProfileKey.Dispose();
-        MailboxDrainToken.Dispose();
         try
         {
             if (Directory.Exists(_nodeTempDirectory))

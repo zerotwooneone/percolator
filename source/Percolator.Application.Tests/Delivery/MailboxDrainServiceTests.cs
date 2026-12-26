@@ -451,5 +451,15 @@ public sealed class MailboxDrainServiceTests
 
         public Task EvaluateAsync(MailboxDrainTarget target, bool forced, CancellationToken ct = default)
             => Task.CompletedTask;
+
+        public Task<DomainResult<PersonaPreKeyStateReadModel>> GetLocalPreKeyStateAsync(PublicIdentityId ownerId, DeviceId deviceId, CancellationToken ct = default)
+            => Task.FromResult(DomainResult<PersonaPreKeyStateReadModel>.Failure(
+                new DomainError("NOT_IMPLEMENTED", "Recording stub.")));
+
+        public Task<DomainResult> ForceRotateSignedPreKeyAsync(PublicIdentityId ownerId, DeviceId deviceId, CancellationToken ct = default)
+            => Task.FromResult(DomainResult.Success());
+
+        public Task<DomainResult> ReplenishOneTimePreKeysAsync(PublicIdentityId ownerId, DeviceId deviceId, uint count, CancellationToken ct = default)
+            => Task.FromResult(DomainResult.Success());
     }
 }

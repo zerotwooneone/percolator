@@ -25,8 +25,6 @@ namespace Percolator.Desktop.Tests.Common;
 [TestFixture]
 public sealed class DirectoryServiceTests
 {
-    private static readonly IDateTimeProvider Time = SystemDateTimeProvider.Instance;
-
     private static IdentityProfile Profile(
         string name,
         IdentityRole role = IdentityRole.UserPersona,
@@ -45,28 +43,36 @@ public sealed class DirectoryServiceTests
     private static PersonaDirectoryService PersonaService(
         out Mock<IIdentityProfileRepository> profiles,
         out Mock<ILocalIdentityKeyStore> keys,
-        out Mock<IPrivatePreKeyStore> preKeys,
         out Mock<IDesktopSettingsRepository> settings)
     {
         profiles = new Mock<IIdentityProfileRepository>(MockBehavior.Strict);
         keys = new Mock<ILocalIdentityKeyStore>(MockBehavior.Strict);
-        preKeys = new Mock<IPrivatePreKeyStore>(MockBehavior.Strict);
-        var crypto = new Mock<ICryptoEngine>(MockBehavior.Strict);
         settings = new Mock<IDesktopSettingsRepository>(MockBehavior.Strict);
+        var provisioning = new Mock<Percolator.Application.Identities.IPersonaProvisioningService>(MockBehavior.Strict);
+        var provider = new Mock<IServiceProvider>(MockBehavior.Strict);
+        provider
+            .Setup(p => p.GetService(typeof(Percolator.Application.Identities.IPersonaProvisioningService)))
+            .Returns(provisioning.Object);
+        var scope = new Mock<Microsoft.Extensions.DependencyInjection.IServiceScope>(MockBehavior.Strict);
+        scope.SetupGet(s => s.ServiceProvider).Returns(provider.Object);
+        scope.Setup(s => s.Dispose());
         var scopeFactory = new Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(MockBehavior.Strict);
+        scopeFactory
+            .Setup(f => f.CreateScope())
+            .Returns(scope.Object);
         var relayDirectory = new Mock<Percolator.Domain.Delivery.Ports.IRelayDirectory>(MockBehavior.Strict);
         relayDirectory
             .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<Percolator.Domain.Delivery.Ports.RelayDirectoryEntry>());
         return new PersonaDirectoryService(
-            profiles.Object, keys.Object, preKeys.Object, crypto.Object, Time, settings.Object, scopeFactory.Object, relayDirectory.Object);
+            profiles.Object, keys.Object, settings.Object, scopeFactory.Object, relayDirectory.Object);
     }
 
     [Test]
     public async Task PersonaList_FiltersToUserPersonas_MergesSettings_AndOrders()
     {
         var svc = PersonaService(
-            out var profiles, out _, out _, out var settings);
+            out var profiles, out _, out var settings);
         var aliceId = new PublicIdentityId(Guid.NewGuid());
         var bobId = new PublicIdentityId(Guid.NewGuid());
         profiles
@@ -101,7 +107,7 @@ public sealed class DirectoryServiceTests
     public async Task PersonaRename_RehydratesPreservingRoleStateDates_AndSaves()
     {
         var svc = PersonaService(
-            out var profiles, out _, out _, out _);
+            out var profiles, out _, out _);
         var existing = Profile("Old Name");
         profiles
             .Setup(p => p.GetByIdAsync(existing.Id, It.IsAny<CancellationToken>()))
@@ -127,7 +133,7 @@ public sealed class DirectoryServiceTests
     public void PersonaRename_MissingPersona_Throws()
     {
         var svc = PersonaService(
-            out var profiles, out _, out _, out _);
+            out var profiles, out _, out _);
         profiles
             .Setup(p => p.GetByIdAsync(It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IdentityProfile?)null);
@@ -140,7 +146,7 @@ public sealed class DirectoryServiceTests
     public async Task PersonaShredAndDelete_RemovesKeysProfileAndSettings()
     {
         var svc = PersonaService(
-            out var profiles, out var keys, out _, out var settings);
+            out var profiles, out var keys, out var settings);
         var id = new PublicIdentityId(Guid.NewGuid());
         keys
             .Setup(k => k.DeleteIdentityKeysAsync(id, It.IsAny<CancellationToken>()))
@@ -177,9 +183,6 @@ public sealed class DirectoryServiceTests
             .Returns(Task.CompletedTask);
         var svc = new PersonaDirectoryService(
             profiles.Object, keys.Object,
-            new Mock<IPrivatePreKeyStore>(MockBehavior.Strict).Object,
-            new Mock<ICryptoEngine>(MockBehavior.Strict).Object,
-            Time,
             fakeSettings,
             new Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(MockBehavior.Strict).Object,
             new Mock<Percolator.Domain.Delivery.Ports.IRelayDirectory>(MockBehavior.Strict).Object);

@@ -4,6 +4,7 @@ using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
@@ -263,6 +264,211 @@ public sealed class PreKeyMaintenanceService : IPreKeyMaintenanceService
             //    failures above leave lastChecked untouched so the next reconnect
             //    or OPK-consumed notification retries promptly.
             _lastChecked[target] = _timeProvider.UtcNow;
+        }
+        finally
+        {
+            _evaluationGate.Release();
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<DomainResult<PersonaPreKeyStateReadModel>> GetLocalPreKeyStateAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        CancellationToken ct = default)
+    {
+        var identityPublic = await _identityKeyStore.GetIdentityPublicKeyAsync(ownerId, ct).ConfigureAwait(false);
+        if (identityPublic == null)
+        {
+            return DomainResult<PersonaPreKeyStateReadModel>.Failure(
+                new DomainError("IDENTITY_KEYS_MISSING", "Identity public key is unavailable for owner."));
+        }
+
+        var currentSpk = await _preKeyStore.GetSignedPreKeyAsync(ownerId, deviceId, ct).ConfigureAwait(false);
+        var opkCount = await _preKeyStore.CountAvailableOneTimePreKeysAsync(ownerId, deviceId, ct).ConfigureAwait(false);
+        var pqOpkCount = await _preKeyStore.CountAvailablePqOneTimePreKeysAsync(ownerId, deviceId, ct).ConfigureAwait(false);
+        var currentPqSpk = await _preKeyStore.GetPqSignedPreKeyAsync(ownerId, deviceId, cancellationToken: ct).ConfigureAwait(false);
+        try
+        {
+            return DomainResult<PersonaPreKeyStateReadModel>.Success(new PersonaPreKeyStateReadModel(
+                identityPublic,
+                currentSpk?.PublicKey,
+                currentSpk is { } spk ? (int)spk.KeyId.Value : 0,
+                opkCount,
+                pqOpkCount,
+                currentPqSpk is { } pq ? (int)pq.KeyId.Value : 0));
+        }
+        finally
+        {
+            currentSpk?.PrivateKey.Dispose();
+            currentPqSpk?.PrivateKey.Dispose();
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<DomainResult> ForceRotateSignedPreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        CancellationToken ct = default)
+    {
+        await _evaluationGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            using var identityPriv = await _identityKeyStore.GetIdentityPrivateKeyAsync(ownerId, ct).ConfigureAwait(false);
+            if (identityPriv == null)
+            {
+                return DomainResult.Failure(
+                    new DomainError("IDENTITY_KEYS_MISSING", "Local identity private key is unavailable."));
+            }
+
+            var (spkPriv, spkPub) = _cryptoEngine.GenerateEphemeralKeyPair();
+            var (pqPriv, pqPub) = _cryptoEngine.GeneratePqPreKeyPair();
+            try
+            {
+                var spkSignature = DeviceLinkProof.FromSpan(
+                    _cryptoEngine.SignEd25519(identityPriv.Span, spkPub.Span));
+                await _preKeyStore.StoreSignedPreKeyAsync(ownerId, deviceId, spkPriv, spkPub, spkSignature, ct).ConfigureAwait(false);
+
+                var pqSignature = DeviceLinkProof.FromSpan(
+                    _cryptoEngine.SignEd25519(identityPriv.Span, pqPub.Span));
+                await _preKeyStore.StorePqSignedPreKeyAsync(ownerId, deviceId, pqPriv, pqPub, pqSignature, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                spkPriv.Dispose();
+                pqPriv.Dispose();
+            }
+
+            foreach (var entry in await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+            {
+                if (!entry.EnabledOwnerIdentityIds.Contains(ownerId))
+                {
+                    continue;
+                }
+
+                var tokensResult = await _relayDirectory
+                    .GetMailboxTokensAsync(ownerId, deviceId, entry.RelayIdentityId, ct)
+                    .ConfigureAwait(false);
+                if (tokensResult.IsFailure)
+                {
+                    _logger.LogWarning(
+                        "Bundle republish skipped for {Owner} on relay {Relay}: token resolution failed ({Code}).",
+                        ownerId.Value, entry.RelayIdentityId.Value, tokensResult.Error.Code);
+                    continue;
+                }
+
+                var published = await _provisioner
+                    .PublishPreKeyBundleAsync(ownerId, deviceId, entry.Endpoint, tokensResult.Value!, 0u, 0u, ct)
+                    .ConfigureAwait(false);
+                if (published.IsFailure)
+                {
+                    _logger.LogWarning(
+                        "Bundle republish after forced rotation failed for {Owner} on relay {Relay}: {Description}",
+                        ownerId.Value, entry.RelayIdentityId.Value, published.Error.Description);
+                }
+            }
+
+            return DomainResult.Success();
+        }
+        finally
+        {
+            _evaluationGate.Release();
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<DomainResult> ReplenishOneTimePreKeysAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        uint count,
+        CancellationToken ct = default)
+    {
+        await _evaluationGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var enabledRelays = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+                .Where(e => e.EnabledOwnerIdentityIds.Contains(ownerId))
+                .ToArray();
+            if (enabledRelays.Length > 0)
+            {
+                foreach (var relay in enabledRelays)
+                {
+                    var tokensResult = await _relayDirectory
+                        .GetMailboxTokensAsync(ownerId, deviceId, relay.RelayIdentityId, ct)
+                        .ConfigureAwait(false);
+                    if (tokensResult.IsFailure)
+                    {
+                        _logger.LogWarning(
+                            "OPK replenish skipped for {Owner} on relay {Relay}: token resolution failed ({Code}).",
+                            ownerId.Value, relay.RelayIdentityId.Value, tokensResult.Error.Code);
+                        continue;
+                    }
+
+                    var published = await _provisioner
+                        .PublishPreKeyBundleAsync(ownerId, deviceId, relay.Endpoint, tokensResult.Value!, count, count, ct)
+                        .ConfigureAwait(false);
+                    if (published.IsFailure)
+                    {
+                        _logger.LogWarning(
+                            "OPK replenish publish failed for {Owner} on relay {Relay}: {Description}",
+                            ownerId.Value, relay.RelayIdentityId.Value, published.Error.Description);
+                    }
+                }
+
+                return DomainResult.Success();
+            }
+
+            using var identityPriv = await _identityKeyStore.GetIdentityPrivateKeyAsync(ownerId, ct).ConfigureAwait(false);
+            if (identityPriv == null)
+            {
+                return DomainResult.Failure(
+                    new DomainError("IDENTITY_KEYS_MISSING", "Local identity private key is unavailable."));
+            }
+
+            var generated = new List<OneTimePreKeyMaterial>((int)count);
+            var generatedPq = new List<PqPreKeyMaterial>((int)count);
+            try
+            {
+                if (count > 0)
+                {
+                    var startId = await _preKeyStore
+                        .GetNextOneTimePreKeyIdAsync(ownerId, deviceId, ct)
+                        .ConfigureAwait(false);
+                    for (var i = 0; i < count; i++)
+                    {
+                        var (opkPrivate, opkPublic) = _cryptoEngine.GenerateEphemeralKeyPair();
+                        generated.Add(new OneTimePreKeyMaterial(startId + (uint)i, opkPrivate, opkPublic));
+                    }
+
+                    var pqStartId = await _preKeyStore
+                        .GetNextPqPreKeyIdAsync(ownerId, deviceId, ct)
+                        .ConfigureAwait(false);
+                    for (var i = 0; i < count; i++)
+                    {
+                        var (pqPrivate, pqPublic) = _cryptoEngine.GeneratePqPreKeyPair();
+                        var keyId = new PqPreKeyId(pqStartId.Value + (uint)i);
+                        var signature = DeviceLinkProof.FromSpan(
+                            _cryptoEngine.SignEd25519(identityPriv.Span, pqPublic.Span));
+                        generatedPq.Add(new PqPreKeyMaterial(keyId, pqPrivate, pqPublic, signature));
+                    }
+
+                    await _preKeyStore.StoreOneTimePreKeysAsync(ownerId, deviceId, generated, ct).ConfigureAwait(false);
+                    await _preKeyStore.StorePqOneTimePreKeysAsync(ownerId, deviceId, generatedPq, ct).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                foreach (var material in generated)
+                {
+                    material.PrivateKey.Dispose();
+                }
+                foreach (var material in generatedPq)
+                {
+                    material.PrivateKey.Dispose();
+                }
+            }
+
+            return DomainResult.Success();
         }
         finally
         {

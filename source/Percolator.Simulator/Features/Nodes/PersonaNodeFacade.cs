@@ -227,7 +227,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         }
 
         var linkResult = await relayDirectory.LinkIdentityAsync(
-            relayIdentityId, PublicIdentityId, DeviceId.Primary, _personaHost.MailboxDrainToken, ct).ConfigureAwait(false);
+            relayIdentityId, PublicIdentityId, DeviceId.Primary, drainToken: null, ct).ConfigureAwait(false);
         if (linkResult.IsFailure)
         {
             return DomainResult.Failure(linkResult.Error);
@@ -282,24 +282,16 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     public async Task<DomainResult<string>> CreateInvitationAsync(RelayEndpoint endpoint, CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
+        var invitationService = scope.ServiceProvider.GetRequiredService<IPeerInvitationService>();
         var codec = scope.ServiceProvider.GetRequiredService<IPeerInvitationCodec>();
-        var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
-        var entries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
-        var relaySigningKey = entries.FirstOrDefault(e => e.Endpoint == endpoint)?.RelaySigningPublicKey;
-        if (relaySigningKey is null)
+        var invResult = await invitationService.CreatePeerInvitationAsync(PublicIdentityId, endpoint, ct).ConfigureAwait(false);
+        if (invResult.IsFailure)
         {
-            return DomainResult<string>.Failure(new DomainError(
-                "RELAY_SIGNING_KEY_MISSING", "Relay has no pinned signing key."));
+            return DomainResult<string>.Failure(invResult.Error);
         }
 
-        var payload = new PeerInvitationPayload(
-            PublicIdentityId,
-            _personaHost.IdentityPublicKey,
-            endpoint,
-            relaySigningKey);
-
-        var uriResult = codec.Encode(payload);
-        return await Task.FromResult(DomainResult<string>.Success(uriResult));
+        var uriResult = codec.Encode(PeerInvitationPayload.FromDomain(invResult.Value!));
+        return DomainResult<string>.Success(uriResult);
     }
 
     public async Task<DomainResult> ConnectWithInvitationAsync(string inviteUri, CancellationToken ct = default)
@@ -1066,9 +1058,9 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     public async Task<DomainResult> RerollProfileAsync(string? newDisplayName = null, CancellationToken ct = default)
     {
         var targetName = newDisplayName ?? DisplayName;
-        _personaHost.UpdateProfile(targetName, IdenticonPng);
-        var res = await _personaHost.PublishProfileAsync(advanceRevision: true, ct).ConfigureAwait(false);
-        _events.OnNext(new PersonaProfileUpdatedEvent(PublicIdentityId, targetName, IdenticonPng, DateTimeOffset.UtcNow));
+        var newIdenticon = IdenticonGenerator.CreatePng((uint)targetName.Trim().GetHashCode());
+        var res = await _personaHost.RerollIdentityProfileAsync(targetName, newIdenticon, ct).ConfigureAwait(false);
+        _events.OnNext(new PersonaProfileUpdatedEvent(PublicIdentityId, targetName, newIdenticon, DateTimeOffset.UtcNow));
         return res;
     }
 
@@ -1120,101 +1112,35 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     public async Task<PersonaCryptoStateReadModel> GetCryptoStateAsync(CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
-        var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
-
-        var opkCount = await preKeyStore.CountAvailableOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
-        var currentSpk = await preKeyStore.GetSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
-
-        var spkHex = currentSpk != null ? Convert.ToHexString(currentSpk.PublicKey.Span) : Convert.ToHexString(_personaHost.SignedPreKeyPublic.Span);
-        var spkId = currentSpk != null ? (int)currentSpk.KeyId.Value : 1;
-
-        var pqOpkCount = await preKeyStore.CountAvailablePqOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
-        var currentPqSpk = await preKeyStore.GetPqSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, cancellationToken: ct).ConfigureAwait(false);
-        var pqSpkId = currentPqSpk != null ? (int)currentPqSpk.KeyId.Value : 0;
+        var maintenance = scope.ServiceProvider.GetRequiredService<IPreKeyMaintenanceService>();
+        var stateResult = await maintenance.GetLocalPreKeyStateAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
+        var state = stateResult.Value!;
 
         return new PersonaCryptoStateReadModel(
-            Convert.ToHexString(_personaHost.IdentityPublicKey.Span),
-            spkHex,
-            spkId,
-            opkCount,
+            Convert.ToHexString(state.IdentityPublicKey.Span),
+            state.CurrentSignedPreKeyPublic is { } spk ? Convert.ToHexString(spk.Span) : string.Empty,
+            state.CurrentSignedPreKeyId,
+            state.AvailableOneTimePreKeyCount,
             1,
-            pqOpkCount,
-            pqSpkId);
+            state.AvailablePqOneTimePreKeyCount,
+            state.CurrentPqSignedPreKeyId);
     }
 
     public async Task<DomainResult> RotateSignedPreKeyAsync(CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
-        var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
-        var crypto = scope.ServiceProvider.GetRequiredService<ICryptoEngine>();
-
-        var (newSpkPriv, newSpkPub) = crypto.GenerateEphemeralKeyPair();
-        var sigBytes = crypto.SignEd25519(_personaHost.IdentityPrivateKey.Span, newSpkPub.Span);
-        var newSig = DeviceLinkProof.FromSpan(sigBytes);
-
-        await preKeyStore.StoreSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, newSpkPriv, newSpkPub, newSig, ct).ConfigureAwait(false);
-
-        var relayRepo = scope.ServiceProvider.GetRequiredService<IRelayRegistrationRepository>();
-        var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
-        var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
-        var regs = await relayRepo.GetByOwnerIdentityAsync(PublicIdentityId, ct).ConfigureAwait(false);
-        foreach (var reg in regs)
-        {
-            var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, DeviceId.Primary, reg.Id, ct).ConfigureAwait(false);
-            if (tokensResult.IsSuccess)
-            {
-                await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, reg.Endpoint, tokensResult.Value!, 0u, 0u, ct).ConfigureAwait(false);
-            }
-        }
-
+        var maintenance = scope.ServiceProvider.GetRequiredService<IPreKeyMaintenanceService>();
+        var result = await maintenance.ForceRotateSignedPreKeyAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
         _events.OnNext(new PersonaCryptoStateChangedEvent(PublicIdentityId, DateTimeOffset.UtcNow));
-        return DomainResult.Success();
+        return result;
     }
 
     public async Task<DomainResult> ReplenishOneTimePreKeysAsync(CancellationToken ct = default)
     {
         using var scope = _personaHost.Services.CreateScope();
-        var relayRepo = scope.ServiceProvider.GetRequiredService<IRelayRegistrationRepository>();
-        var regs = await relayRepo.GetByOwnerIdentityAsync(PublicIdentityId, ct).ConfigureAwait(false);
-
-        if (regs.Count > 0)
-        {
-            var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
-            var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
-            foreach (var reg in regs)
-            {
-                var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, DeviceId.Primary, reg.Id, ct).ConfigureAwait(false);
-                if (tokensResult.IsSuccess)
-                {
-                    await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, reg.Endpoint, tokensResult.Value!, 25u, 25u, ct).ConfigureAwait(false);
-                }
-            }
-        }
-        else
-        {
-            var preKeyStore = scope.ServiceProvider.GetRequiredService<IPrivatePreKeyStore>();
-            var crypto = scope.ServiceProvider.GetRequiredService<ICryptoEngine>();
-            var startId = await preKeyStore.GetNextOneTimePreKeyIdAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
-            var keys = new List<OneTimePreKeyMaterial>(25);
-            for (uint i = 0; i < 25; i++)
-            {
-                var (opkPriv, opkPub) = crypto.GenerateEphemeralKeyPair();
-                keys.Add(new OneTimePreKeyMaterial(startId + i, opkPriv, opkPub));
-            }
-            await preKeyStore.StoreOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, keys, ct).ConfigureAwait(false);
-
-            var pqStartId = (await preKeyStore.GetNextPqPreKeyIdAsync(PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false)).Value;
-            var pqKeys = new List<PqPreKeyMaterial>(25);
-            for (uint i = 0; i < 25; i++)
-            {
-                var (pqPriv, pqPub) = crypto.GeneratePqPreKeyPair();
-                var pqSig = crypto.SignEd25519(_personaHost.IdentityPrivateKey.Span, pqPub.Span);
-                pqKeys.Add(new PqPreKeyMaterial(new PqPreKeyId(pqStartId + i), pqPriv, pqPub, DeviceLinkProof.FromSpan(pqSig)));
-            }
-            await preKeyStore.StorePqOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, pqKeys, ct).ConfigureAwait(false);
-        }
-
+        var maintenance = scope.ServiceProvider.GetRequiredService<IPreKeyMaintenanceService>();
+        var result = await maintenance.ReplenishOneTimePreKeysAsync(PublicIdentityId, DeviceId.Primary, 25u, ct).ConfigureAwait(false);
         _events.OnNext(new PersonaCryptoStateChangedEvent(PublicIdentityId, DateTimeOffset.UtcNow));
-        return DomainResult.Success();
+        return result;
     }
 }

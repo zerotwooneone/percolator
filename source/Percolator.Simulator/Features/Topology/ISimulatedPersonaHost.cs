@@ -21,14 +21,9 @@ internal interface ISimulatedPersonaHost : IAsyncDisposable
 
     PublicIdentityId PublicIdentityId { get; }
     IdentityKey IdentityPublicKey { get; }
-    DhPublicKey SignedPreKeyPublic { get; }
-    DeviceLinkProof SignedPreKeySignature { get; }
 
-    EphemeralPrivateKey IdentityPrivateKey { get; }
-    DrainToken MailboxDrainToken { get; }
     ISimulatedRelayHost? HomeRelay { get; }
 
-    ProfileKey ProfileKey { get; }
     uint ProfileRevision { get; }
     bool AutoAcceptGroupInvites { get; set; }
     bool AllowFileTransfers { get; set; }
@@ -38,8 +33,7 @@ internal interface ISimulatedPersonaHost : IAsyncDisposable
     string NodeTempDirectory { get; }
     string NodeDownloadsDirectory { get; }
 
-    void RotateProfileKey();
-    void UpdateProfile(string newDisplayName, byte[] newIdenticonPng);
+    Task<DomainResult> RerollIdentityProfileAsync(string newDisplayName, byte[] newIdenticonPng, CancellationToken ct = default);
     Task<DomainResult> PublishProfileAsync(CancellationToken ct = default);
     Task<DomainResult> PublishProfileAsync(bool advanceRevision, CancellationToken ct = default);
 

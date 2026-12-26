@@ -61,6 +61,7 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<Percolator.Application.Groups.PendingGroupMembershipConfirmer>();
         services.AddScoped<PeerProfileQueryService>();
         services.AddScoped<IContactRequestCoordinator, ContactRequestCoordinator>();
+        services.AddScoped<Percolator.Application.Identities.IPersonaProvisioningService, Percolator.Application.Identities.PersonaProvisioningService>();
         services.AddScoped<IOutboundConnectionWorkflow, OutboundConnectionWorkflow>();
         services.AddScoped<IInboundConnectionWorkflow, InboundConnectionWorkflow>();
         services.AddScoped<IPeerInvitationService, PeerInvitationService>();

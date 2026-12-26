@@ -1,4 +1,7 @@
 using Percolator.Application.Delivery.Ports;
+using Percolator.Domain.Common;
+using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Application.Delivery;
 
@@ -13,4 +16,16 @@ public sealed class NullPreKeyMaintenanceService : IPreKeyMaintenanceService
 
     public Task EvaluateAsync(MailboxDrainTarget target, bool forced, CancellationToken ct = default)
         => Task.CompletedTask;
+
+    public Task<DomainResult<PersonaPreKeyStateReadModel>> GetLocalPreKeyStateAsync(PublicIdentityId ownerId, DeviceId deviceId, CancellationToken ct = default)
+        => Task.FromResult(DomainResult<PersonaPreKeyStateReadModel>.Failure(
+            new DomainError("NOT_IMPLEMENTED", "Pre-key maintenance is not active.")));
+
+    public Task<DomainResult> ForceRotateSignedPreKeyAsync(PublicIdentityId ownerId, DeviceId deviceId, CancellationToken ct = default)
+        => Task.FromResult(DomainResult.Failure(
+            new DomainError("NOT_IMPLEMENTED", "Pre-key maintenance is not active.")));
+
+    public Task<DomainResult> ReplenishOneTimePreKeysAsync(PublicIdentityId ownerId, DeviceId deviceId, uint count, CancellationToken ct = default)
+        => Task.FromResult(DomainResult.Failure(
+            new DomainError("NOT_IMPLEMENTED", "Pre-key maintenance is not active.")));
 }
