@@ -29,9 +29,9 @@ public sealed class FakeSessionWirePacker : ISessionWirePacker
 
     public ReadOnlyMemory<byte> PackHandshakeMessage(HandshakeHeader header, ReadOnlyMemory<byte> encryptedPayload)
     {
-        // Format: SenderIdentityKey (32) + SenderEphemeralKey (32) + SignedPreKeyId (4) + HasOneTimePreKey (1) + [OneTimePreKeyId (4)] + PqPreKeyId (4) + PqKemCiphertext (1569) + Payload
+        // Format: SenderIdentityKey (32) + SenderEphemeralKey (32) + SignedPreKeyId (4) + HasOneTimePreKey (1) + [OneTimePreKeyId (4)] + PqPreKeyId (4) + PqKemCiphertext (1569) + SenderRegistrationId (4) + Payload
         bool hasOpk = header.OneTimePreKeyId.HasValue;
-        int headerLen = 32 + 32 + 4 + 1 + (hasOpk ? 4 : 0) + 4 + 1569;
+        int headerLen = 32 + 32 + 4 + 1 + (hasOpk ? 4 : 0) + 4 + 1569 + 4;
         var result = new byte[headerLen + encryptedPayload.Length];
 
         header.SenderIdentityKey.Span.CopyTo(result.AsSpan(0, 32));
@@ -48,8 +48,9 @@ public sealed class FakeSessionWirePacker : ISessionWirePacker
 
         BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(pqOffset, 4), header.PqPreKeyId.Value);
         header.PqKemCiphertext.Span.CopyTo(result.AsSpan(pqOffset + 4, 1569));
+        BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(pqOffset + 4 + 1569, 4), header.SenderRegistrationId.Value);
 
-        encryptedPayload.Span.CopyTo(result.AsSpan(pqOffset + 4 + 1569));
+        encryptedPayload.Span.CopyTo(result.AsSpan(pqOffset + 4 + 1569 + 4));
         return result;
     }
 
@@ -159,14 +160,15 @@ public sealed class FakeSessionWirePacker : ISessionWirePacker
             pqOffset = 73;
         }
 
-        if (wireBytes.Length < pqOffset + 4 + 1569)
+        if (wireBytes.Length < pqOffset + 4 + 1569 + 4)
         {
             return DomainResult<InboundHandshakeEnvelope>.Failure(new DomainError("CORRUPT_WIRE", "Payload too short for PQ prekey material"));
         }
 
         var pqPreKeyId = new PqPreKeyId(BinaryPrimitives.ReadUInt32LittleEndian(wireBytes.Slice(pqOffset, 4).Span));
         var pqCiphertext = PqKemCiphertextBytes.FromSpan(wireBytes.Slice(pqOffset + 4, 1569).Span);
-        var encryptedPayload = wireBytes.Slice(pqOffset + 4 + 1569);
+        var registrationId = new RegistrationId(BinaryPrimitives.ReadUInt32LittleEndian(wireBytes.Slice(pqOffset + 4 + 1569, 4).Span));
+        var encryptedPayload = wireBytes.Slice(pqOffset + 4 + 1569 + 4);
 
         return DomainResult<InboundHandshakeEnvelope>.Success(new InboundHandshakeEnvelope(
             recipientId,
@@ -180,6 +182,7 @@ public sealed class FakeSessionWirePacker : ISessionWirePacker
             pqCiphertext,
             encryptedPayload,
             receivedAtUtc,
+            registrationId,
             GroupChannelId: groupChannelId));
     }
 }

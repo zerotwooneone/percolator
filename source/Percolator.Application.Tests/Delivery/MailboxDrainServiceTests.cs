@@ -75,7 +75,8 @@ public sealed class MailboxDrainServiceTests
             PqPreKeyId: PqPreKeyId.First,
             PqKemCiphertext: PqTestKeys.DummyCiphertext(),
             EncryptedPayload: new byte[] { 9, 9 },
-            ReceivedAtUtc: _timeProvider.UtcNow);
+            ReceivedAtUtc: _timeProvider.UtcNow,
+            SenderRegistrationId: new RegistrationId(1u));
 
     [Test]
     public async Task ReceiveAsync_PersistsBeforeAck_ThenProcessesAndDeletes()

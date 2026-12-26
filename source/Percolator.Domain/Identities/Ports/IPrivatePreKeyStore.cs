@@ -72,6 +72,16 @@ public interface IPrivatePreKeyStore
         uint keyId,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Non-destructive read of an unconsumed one-time pre-key's private half (owned clone).
+    /// The responder reads keys before AEAD verification and only consumes after success.
+    /// </summary>
+    Task<EphemeralPrivateKey?> GetOneTimePreKeyPrivateAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        uint keyId,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Returns the current signed pre-key (<c>IsCurrent</c>), or null when none exists.</summary>
     Task<StoredSignedPreKey?> GetSignedPreKeyAsync(
         PublicIdentityId ownerId,
@@ -167,6 +177,31 @@ public interface IPrivatePreKeyStore
         PublicIdentityId ownerId,
         DeviceId deviceId,
         PqPreKeyId keyId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Non-destructive read of an unconsumed PQ one-time pre-key (<c>PQOPK</c>) — owned clone,
+    /// or null when absent/consumed. The responder consumes only after AEAD verification.
+    /// </summary>
+    Task<StoredPqPreKey?> GetPqOneTimePreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId keyId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Durable replay gate (libsignal <c>KyberPreKeyStore::mark_kyber_pre_key_used</c>): records the
+    /// <c>(pqPreKeyId, signedPreKeyId, initiatorBaseKey)</c> triple of a handshake that passed AEAD
+    /// verification. Returns <c>false</c> when the triple was already recorded (replay detected);
+    /// survives restarts unlike the volatile in-memory filter.
+    /// </summary>
+    Task<bool> TryRecordPreKeyHandshakeUsedAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId pqPreKeyId,
+        SignedPreKeyId signedPreKeyId,
+        DhPublicKey initiatorBaseKey,
+        DateTimeOffset usedAtUtc,
         CancellationToken cancellationToken = default);
 
     Task StorePqOneTimePreKeysAsync(

@@ -15,6 +15,8 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
     private readonly Dictionary<(PublicIdentityId, DeviceId), uint> _currentPqSignedPreKeyIds = [];
     private readonly Dictionary<(PublicIdentityId, DeviceId, uint), StoredPqPreKey> _pqOneTimePreKeys = [];
     private readonly Dictionary<(PublicIdentityId, DeviceId), uint> _nextPqKeyIds = [];
+    private readonly HashSet<(PublicIdentityId, DeviceId, uint, uint, byte[])> _usedPreKeyBaseKeys =
+        new(new UsedBaseKeyComparer());
     private readonly IDateTimeProvider _timeProvider;
 
     public InMemoryPrivatePreKeyStore(IDateTimeProvider timeProvider)
@@ -57,6 +59,34 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
         }
 
         return Task.FromResult<EphemeralPrivateKey?>(null);
+    }
+
+    public Task<EphemeralPrivateKey?> GetOneTimePreKeyPrivateAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        uint keyId,
+        CancellationToken cancellationToken = default)
+    {
+        // Non-destructive read — owned clone; the responder consumes only after AEAD verifies.
+        if (_oneTimePreKeys.TryGetValue((ownerId, deviceId, keyId), out var material))
+        {
+            return Task.FromResult<EphemeralPrivateKey?>(EphemeralPrivateKey.FromSpan(material.PrivateKey.Span));
+        }
+
+        return Task.FromResult<EphemeralPrivateKey?>(null);
+    }
+
+    public Task<bool> TryRecordPreKeyHandshakeUsedAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId pqPreKeyId,
+        SignedPreKeyId signedPreKeyId,
+        DhPublicKey initiatorBaseKey,
+        DateTimeOffset usedAtUtc,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.FromResult(_usedPreKeyBaseKeys.Add(
+            (ownerId, deviceId, pqPreKeyId.Value, signedPreKeyId.Value, initiatorBaseKey.Span.ToArray())));
     }
 
     public Task<StoredSignedPreKey?> GetSignedPreKeyAsync(
@@ -263,6 +293,24 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
         return Task.FromResult<StoredPqPreKey?>(null);
     }
 
+    public Task<StoredPqPreKey?> GetPqOneTimePreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId keyId,
+        CancellationToken cancellationToken = default)
+    {
+        // Non-destructive read — owned clone; the responder consumes only after AEAD verifies.
+        if (_pqOneTimePreKeys.TryGetValue((ownerId, deviceId, keyId.Value), out var stored))
+        {
+            return Task.FromResult<StoredPqPreKey?>(stored with
+            {
+                PrivateKey = PqPreKeyPrivateBytes.FromBytesOwned(stored.PrivateKey.ToArray())
+            });
+        }
+
+        return Task.FromResult<StoredPqPreKey?>(null);
+    }
+
     public Task StorePqOneTimePreKeysAsync(
         PublicIdentityId ownerId,
         DeviceId deviceId,
@@ -327,5 +375,28 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
             .Select(k => (uint?)k.Item3)
             .Max() ?? 0u;
         return Math.Max(maxSigned, maxOneTime) + 1u;
+    }
+
+    private sealed class UsedBaseKeyComparer : IEqualityComparer<(PublicIdentityId, DeviceId, uint, uint, byte[])>
+    {
+        public bool Equals(
+            (PublicIdentityId, DeviceId, uint, uint, byte[]) x,
+            (PublicIdentityId, DeviceId, uint, uint, byte[]) y)
+            => x.Item1 == y.Item1 && x.Item2 == y.Item2 && x.Item3 == y.Item3 && x.Item4 == y.Item4
+                && x.Item5.AsSpan().SequenceEqual(y.Item5);
+
+        public int GetHashCode((PublicIdentityId, DeviceId, uint, uint, byte[]) obj)
+        {
+            var hash = new HashCode();
+            hash.Add(obj.Item1);
+            hash.Add(obj.Item2);
+            hash.Add(obj.Item3);
+            hash.Add(obj.Item4);
+            foreach (var b in obj.Item5)
+            {
+                hash.Add(b);
+            }
+            return hash.ToHashCode();
+        }
     }
 }

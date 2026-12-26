@@ -47,6 +47,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
     private readonly PendingGroupMembershipConfirmer _pendingMembershipConfirmer;
     private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
     private readonly IChannelLockService _channelLockService;
+    private readonly ISessionWirePacker _wirePacker;
 
     public HandshakeResponder(
         ILocalIdentityKeyStore identityKeyStore,
@@ -66,7 +67,8 @@ public sealed class HandshakeResponder : IHandshakeResponder
         IGroupKeyDistributionService groupKeyDistributionService,
         PendingGroupMembershipConfirmer pendingMembershipConfirmer,
         IPeerIdentityKeyPinStore identityKeyPinStore,
-        IChannelLockService channelLockService)
+        IChannelLockService channelLockService,
+        ISessionWirePacker wirePacker)
     {
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _preKeyStore = preKeyStore ?? throw new ArgumentNullException(nameof(preKeyStore));
@@ -86,22 +88,13 @@ public sealed class HandshakeResponder : IHandshakeResponder
         _pendingMembershipConfirmer = pendingMembershipConfirmer ?? throw new ArgumentNullException(nameof(pendingMembershipConfirmer));
         _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
         _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
+        _wirePacker = wirePacker ?? throw new ArgumentNullException(nameof(wirePacker));
     }
 
     public async ValueTask<DomainResult> ReceiveInvitationAsync(
         InboundHandshakeEnvelope envelope,
         CancellationToken ct = default)
     {
-        if (envelope.OneTimePreKeyId == null &&
-            !_replayFilter.TryRecordAndValidate(
-                envelope.SenderIdentityId,
-                envelope.SenderEphemeralKey,
-                envelope.ReceivedAtUtc))
-        {
-            return DomainResult.Failure(new DomainError(
-                "HANDSHAKE_REPLAY_DETECTED", "Handshake invitation contains duplicate or replayed ephemeral key."));
-        }
-
         var contact = await _contactRepo.GetByPeerIdAsync(envelope.RecipientIdentityId, envelope.SenderIdentityId, ct);
         if (contact != null && contact.TrustLevel == PeerTrustLevel.Blocked)
         {
@@ -258,103 +251,8 @@ public sealed class HandshakeResponder : IHandshakeResponder
     {
         var localDeviceId = envelope.RecipientDeviceId ?? _localDeviceContext.LocalDeviceId;
 
-        var signedPreKeyPriv = await _preKeyStore.GetSignedPreKeyPrivateAsync(
-            envelope.RecipientIdentityId,
-            localDeviceId,
-            new SignedPreKeyId(envelope.SignedPreKeyId),
-            ct);
-
-        if (signedPreKeyPriv == null)
-        {
-            return DomainResult.Failure(new DomainError("SIGNED_PREKEY_MISSING", "Signed pre-key private key is missing."));
-        }
-
-        EphemeralPrivateKey? oneTimeKeyPriv = null;
-        if (envelope.OneTimePreKeyId.HasValue)
-        {
-            oneTimeKeyPriv = await _preKeyStore.TryConsumeOneTimePreKeyPrivateAsync(
-                envelope.RecipientIdentityId, localDeviceId, envelope.OneTimePreKeyId.Value, ct);
-        }
-
-        // PQOPK-first lookup: atomically consume the one-time key; fall back to the
-        // last-resort PQSPK (retained, never deleted) when the id matches no one-time key.
-        var storedPqKey = await _preKeyStore.TryConsumePqOneTimePreKeyAsync(
-            envelope.RecipientIdentityId, localDeviceId, envelope.PqPreKeyId, ct);
-        storedPqKey ??= await _preKeyStore.GetPqSignedPreKeyAsync(
-            envelope.RecipientIdentityId, localDeviceId, envelope.PqPreKeyId, ct);
-
-        if (storedPqKey == null)
-        {
-            signedPreKeyPriv.Dispose();
-            oneTimeKeyPriv?.Dispose();
-            return DomainResult.Failure(new DomainError("PQ_PREKEY_MISSING", "PQ pre-key private key is missing."));
-        }
-
-        using var receiverIdentityPriv = await _identityKeyStore.GetIdentityPrivateKeyAsync(envelope.RecipientIdentityId, ct);
-        if (receiverIdentityPriv == null)
-        {
-            signedPreKeyPriv.Dispose();
-            oneTimeKeyPriv?.Dispose();
-            storedPqKey.PrivateKey.Dispose();
-            return DomainResult.Failure(new DomainError("IDENTITY_KEY_MISSING", "Receiver identity private key is missing."));
-        }
-
-        var receiverIdentityPub = await _identityKeyStore.GetIdentityPublicKeyAsync(envelope.RecipientIdentityId, ct);
-        if (receiverIdentityPub == null)
-        {
-            signedPreKeyPriv.Dispose();
-            oneTimeKeyPriv?.Dispose();
-            storedPqKey.PrivateKey.Dispose();
-            return DomainResult.Failure(new DomainError("IDENTITY_KEY_MISSING", "Receiver identity public key is missing."));
-        }
-
-        ReadOnlySpan<byte> opkSpan = oneTimeKeyPriv != null ? oneTimeKeyPriv.Span : default;
-
-        var masterSecretResult = X3dhAgreement.Receive(
-            receiverIdentityPriv.Span,
-            signedPreKeyPriv.Span,
-            opkSpan,
-            storedPqKey.PrivateKey,
-            envelope.SenderIdentityKey,
-            envelope.SenderEphemeralKey,
-            envelope.PqKemCiphertext,
-            _cryptoEngine);
-
-        signedPreKeyPriv.Dispose();
-        oneTimeKeyPriv?.Dispose();
-        // Owned clone per the IPrivatePreKeyStore contract — zeroizing here does not
-        // destroy a retained PQSPK generation.
-        storedPqKey.PrivateKey.Dispose();
-
-        if (!masterSecretResult.IsSuccess)
-        {
-            return DomainResult.Failure(masterSecretResult.Error!);
-        }
-
-        using var masterSecret = masterSecretResult.Value!;
-        var sessionResult = DirectRatchetSession.CreateFromX3dhResponder(
-            envelope.RecipientIdentityId,
-            localDeviceId,
-            envelope.SenderIdentityId,
-            envelope.SenderDeviceId,
-            receiverIdentityPub,
-            envelope.SenderIdentityKey,
-            masterSecret,
-            envelope.SenderEphemeralKey,
-            _cryptoEngine);
-
-        if (!sessionResult.IsSuccess)
-        {
-            return DomainResult.Failure(sessionResult.Error!);
-        }
-
-        var session = sessionResult.Value!;
-
-        // Responder-side per-exchange channel resolution. X3DH has succeeded at this point,
-        // so the sender is cryptographically authenticated; creating/activating the direct
-        // channel here does not reintroduce the ingress fabrication removed by SIM-008.
-        // RelayEndpoint provenance comes from the node's own trusted drain target, never
-        // from a peer-supplied field.
+        // Responder-side per-exchange channel resolution. RelayEndpoint provenance comes
+        // from the node's own trusted drain target, never from a peer-supplied field.
         // The effective endpoint is the trusted drain provenance when present; the canonical
         // fallback only applies to isolated unit tests constructing envelopes directly. Both
         // sides of a real exchange always resolve concrete endpoints, so channel ids,
@@ -374,35 +272,6 @@ public sealed class HandshakeResponder : IHandshakeResponder
         var pairwiseLockId = pairwiseScopedId;
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
-            if (envelope.EncryptedPayload.Length > 0)
-            {
-                var stepResult = session.ConsumeReceivingKey(envelope.SenderEphemeralKey, 0, _cryptoEngine);
-                if (!stepResult.IsSuccess)
-                {
-                    return DomainResult.Failure(stepResult.Error!);
-                }
-
-                var messageKey = stepResult.Value;
-                try
-                {
-                    using var expanded = messageKey.Expand(0);
-                    decryptedToDispatch = _cryptoEngine.DecryptAesGcm(
-                        expanded.CipherKey,
-                        expanded.Nonce,
-                        envelope.EncryptedPayload.Span,
-                        HandshakeInitiator.BuildAssociatedData(envelope.SenderIdentityKey, receiverIdentityPub, storedPqKey.PublicKey));
-                }
-                catch (Exception ex)
-                {
-                    messageKey.Dispose();
-                    return DomainResult.Failure(new DomainError("HANDSHAKE_DECRYPT_FAILED", ex.Message));
-                }
-                finally
-                {
-                    messageKey.Dispose();
-                }
-            }
-
             var record = await _sessionRepo.GetRecordAsync(
                     envelope.RecipientIdentityId,
                     localDeviceId,
@@ -416,16 +285,300 @@ public sealed class HandshakeResponder : IHandshakeResponder
                     envelope.SenderIdentityId,
                     envelope.SenderDeviceId,
                     envelope.RelayIdentityId.Value);
-            var placement = record.DecidePeerInitiationPlacement(envelope.SenderEphemeralKey, envelope.SenderIdentityKey);
-            record.CommitPeerInitiation(session, placement);
-            if (placement == NewSessionPlacement.Archived && decryptedToDispatch != null)
+
+            var matched = record.FindSessionByInitiatorBaseKey(envelope.SenderEphemeralKey);
+            if (matched.HasValue)
             {
-                // The authenticated 0-RTT payload was a receive on what just landed in the
-                // archive — tahini counts it toward the direction-change deadlock breaker.
-                record.OnReceiveInactive(session);
+                // Case 1: follow-up PreKey message on an existing session (libsignal
+                // may_match_retransmitted_initiation) — no X3DH, no pre-key consumption.
+                var matchedSession = matched.Value.Session;
+                if (matchedSession.Origin is RatchetSessionOrigin.LocalNew or RatchetSessionOrigin.LocalAcked)
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "INVALID_PREKEY_SESSION_ORIGIN",
+                        "PreKey message base key matches a locally initiated session."));
+                }
+
+                if (!matchedSession.RemoteIdentityKey.Equals(envelope.SenderIdentityKey))
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "IDENTITY_KEY_MISMATCH",
+                        "PreKey sender identity key does not match the session's remote identity key."));
+                }
+
+                if (envelope.EncryptedPayload.Length == 0)
+                {
+                    return DomainResult.Success();
+                }
+
+                var innerResult = _wirePacker.UnpackDirectRatchetMessage(
+                    channelId,
+                    envelope.RecipientIdentityId,
+                    envelope.SenderIdentityId,
+                    envelope.SenderDeviceId,
+                    envelope.EncryptedPayload,
+                    envelope.ReceivedAtUtc);
+                if (innerResult.IsFailure || innerResult.Value == null)
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "HANDSHAKE_DECRYPT_FAILED",
+                        innerResult.Error.Description));
+                }
+
+                var inner = innerResult.Value;
+                var trialSession = matchedSession.Clone();
+                var stepResult = trialSession.ConsumeReceivingKey(
+                    inner.Header.EphemeralPublicKey, inner.Header.Counter, _cryptoEngine);
+                if (!stepResult.IsSuccess)
+                {
+                    trialSession.Zeroize();
+                    if (stepResult.Error.Code == "DUPLICATE_MESSAGE")
+                    {
+                        return DomainResult.Success();
+                    }
+
+                    return DomainResult.Failure(stepResult.Error!);
+                }
+
+                var messageKey = stepResult.Value;
+                try
+                {
+                    using var expanded = messageKey.Expand(inner.Header.Counter);
+                    decryptedToDispatch = _cryptoEngine.DecryptAesGcm(
+                        expanded.CipherKey,
+                        expanded.Nonce,
+                        inner.Ciphertext.Span,
+                        DirectRatchetSession.BuildCanonicalAssociatedData(
+                            envelope.SenderIdentityKey, trialSession.LocalIdentityKey, inner.Header));
+                }
+                catch (Exception ex)
+                {
+                    trialSession.Zeroize();
+                    return DomainResult.Failure(new DomainError("HANDSHAKE_DECRYPT_FAILED", ex.Message));
+                }
+                finally
+                {
+                    messageKey.Dispose();
+                }
+
+                if (matched.Value.IsActive)
+                {
+                    record.ReplaceActiveSession(trialSession);
+                    record.OnReceiveActive();
+                }
+                else
+                {
+                    record.ReplaceArchivedSession(matched.Value.ArchivedIndex, trialSession);
+                    record.OnReceiveInactive(trialSession);
+                }
+
+                await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
+                await _deviceRegistrationStore.UpsertAsync(
+                    envelope.SenderIdentityId, effectiveRelayEndpoint,
+                    envelope.SenderDeviceId, envelope.SenderRegistrationId, ct).ConfigureAwait(false);
+                await _deviceRegistrationStore.UpsertIdentityKeyAsync(envelope.SenderIdentityId, envelope.SenderIdentityKey, ct).ConfigureAwait(false);
             }
-            await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
-            await _deviceRegistrationStore.UpsertIdentityKeyAsync(envelope.SenderIdentityId, envelope.SenderIdentityKey, ct).ConfigureAwait(false);
+            else
+            {
+                // Case 2: fresh InitiatorBaseKey — volatile replay filter, non-destructive
+                // pre-key reads, X3DH + AEAD verify on a candidate session; pre-keys are
+                // consumed only after AEAD succeeds.
+                if (!_replayFilter.TryRecordAndValidate(
+                        envelope.SenderIdentityId,
+                        envelope.SenderEphemeralKey,
+                        envelope.ReceivedAtUtc))
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "HANDSHAKE_REPLAY_DETECTED", "Handshake invitation contains duplicate or replayed ephemeral key."));
+                }
+
+                var signedPreKeyPriv = await _preKeyStore.GetSignedPreKeyPrivateAsync(
+                    envelope.RecipientIdentityId,
+                    localDeviceId,
+                    new SignedPreKeyId(envelope.SignedPreKeyId),
+                    ct);
+
+                if (signedPreKeyPriv == null)
+                {
+                    return DomainResult.Failure(new DomainError("SIGNED_PREKEY_MISSING", "Signed pre-key private key is missing."));
+                }
+
+                EphemeralPrivateKey? oneTimeKeyPriv = null;
+                if (envelope.OneTimePreKeyId.HasValue)
+                {
+                    oneTimeKeyPriv = await _preKeyStore.GetOneTimePreKeyPrivateAsync(
+                        envelope.RecipientIdentityId, localDeviceId, envelope.OneTimePreKeyId.Value, ct);
+                }
+
+                // PQOPK-first lookup — non-destructive; fall back to the last-resort PQSPK
+                // (retained, never deleted) when the id matches no one-time key.
+                var storedPqKey = await _preKeyStore.GetPqOneTimePreKeyAsync(
+                    envelope.RecipientIdentityId, localDeviceId, envelope.PqPreKeyId, ct);
+                storedPqKey ??= await _preKeyStore.GetPqSignedPreKeyAsync(
+                    envelope.RecipientIdentityId, localDeviceId, envelope.PqPreKeyId, ct);
+
+                if (storedPqKey == null)
+                {
+                    signedPreKeyPriv.Dispose();
+                    oneTimeKeyPriv?.Dispose();
+                    return DomainResult.Failure(new DomainError("PQ_PREKEY_MISSING", "PQ pre-key private key is missing."));
+                }
+
+                using var receiverIdentityPriv = await _identityKeyStore.GetIdentityPrivateKeyAsync(envelope.RecipientIdentityId, ct);
+                if (receiverIdentityPriv == null)
+                {
+                    signedPreKeyPriv.Dispose();
+                    oneTimeKeyPriv?.Dispose();
+                    storedPqKey.PrivateKey.Dispose();
+                    return DomainResult.Failure(new DomainError("IDENTITY_KEY_MISSING", "Receiver identity private key is missing."));
+                }
+
+                var receiverIdentityPub = await _identityKeyStore.GetIdentityPublicKeyAsync(envelope.RecipientIdentityId, ct);
+                if (receiverIdentityPub == null)
+                {
+                    signedPreKeyPriv.Dispose();
+                    oneTimeKeyPriv?.Dispose();
+                    storedPqKey.PrivateKey.Dispose();
+                    return DomainResult.Failure(new DomainError("IDENTITY_KEY_MISSING", "Receiver identity public key is missing."));
+                }
+
+                ReadOnlySpan<byte> opkSpan = oneTimeKeyPriv != null ? oneTimeKeyPriv.Span : default;
+
+                var masterSecretResult = X3dhAgreement.Receive(
+                    receiverIdentityPriv.Span,
+                    signedPreKeyPriv.Span,
+                    opkSpan,
+                    storedPqKey.PrivateKey,
+                    envelope.SenderIdentityKey,
+                    envelope.SenderEphemeralKey,
+                    envelope.PqKemCiphertext,
+                    _cryptoEngine);
+
+                signedPreKeyPriv.Dispose();
+                oneTimeKeyPriv?.Dispose();
+                // Owned clone per the IPrivatePreKeyStore contract — zeroizing here does not
+                // destroy a retained PQSPK generation.
+                storedPqKey.PrivateKey.Dispose();
+
+                if (!masterSecretResult.IsSuccess)
+                {
+                    return DomainResult.Failure(masterSecretResult.Error!);
+                }
+
+                using var masterSecret = masterSecretResult.Value!;
+                var sessionResult = DirectRatchetSession.CreateFromX3dhResponder(
+                    envelope.RecipientIdentityId,
+                    localDeviceId,
+                    envelope.SenderIdentityId,
+                    envelope.SenderDeviceId,
+                    receiverIdentityPub,
+                    envelope.SenderIdentityKey,
+                    masterSecret,
+                    envelope.SenderEphemeralKey,
+                    _cryptoEngine);
+
+                if (!sessionResult.IsSuccess)
+                {
+                    return DomainResult.Failure(sessionResult.Error!);
+                }
+
+                var session = sessionResult.Value!;
+
+                if (envelope.EncryptedPayload.Length > 0)
+                {
+                    var innerResult = _wirePacker.UnpackDirectRatchetMessage(
+                        channelId,
+                        envelope.RecipientIdentityId,
+                        envelope.SenderIdentityId,
+                        envelope.SenderDeviceId,
+                        envelope.EncryptedPayload,
+                        envelope.ReceivedAtUtc);
+                    if (innerResult.IsFailure || innerResult.Value == null)
+                    {
+                        session.Zeroize();
+                        return DomainResult.Failure(new DomainError(
+                            "HANDSHAKE_DECRYPT_FAILED",
+                            innerResult.Error.Description));
+                    }
+
+                    var inner = innerResult.Value;
+                    var stepResult = session.ConsumeReceivingKey(
+                        inner.Header.EphemeralPublicKey, inner.Header.Counter, _cryptoEngine);
+                    if (!stepResult.IsSuccess)
+                    {
+                        session.Zeroize();
+                        return DomainResult.Failure(new DomainError(
+                            "HANDSHAKE_DECRYPT_FAILED",
+                            stepResult.Error.Description));
+                    }
+
+                    var messageKey = stepResult.Value;
+                    try
+                    {
+                        using var expanded = messageKey.Expand(inner.Header.Counter);
+                        decryptedToDispatch = _cryptoEngine.DecryptAesGcm(
+                            expanded.CipherKey,
+                            expanded.Nonce,
+                            inner.Ciphertext.Span,
+                            DirectRatchetSession.BuildCanonicalAssociatedData(
+                                envelope.SenderIdentityKey, receiverIdentityPub, inner.Header));
+                    }
+                    catch (Exception ex)
+                    {
+                        session.Zeroize();
+                        return DomainResult.Failure(new DomainError("HANDSHAKE_DECRYPT_FAILED", ex.Message));
+                    }
+                    finally
+                    {
+                        messageKey.Dispose();
+                    }
+                }
+
+                // Post-AEAD commit: durable replay gate first, then consume the pre-keys
+                // the verified handshake actually referenced.
+                var recorded = await _preKeyStore.TryRecordPreKeyHandshakeUsedAsync(
+                    envelope.RecipientIdentityId,
+                    localDeviceId,
+                    envelope.PqPreKeyId,
+                    new SignedPreKeyId(envelope.SignedPreKeyId),
+                    envelope.SenderEphemeralKey,
+                    _timeProvider.UtcNow,
+                    ct).ConfigureAwait(false);
+                if (!recorded)
+                {
+                    session.Zeroize();
+                    return DomainResult.Failure(new DomainError(
+                        "HANDSHAKE_REPLAY_DETECTED", "Handshake invitation contains duplicate or replayed ephemeral key."));
+                }
+
+                if (envelope.OneTimePreKeyId.HasValue)
+                {
+                    var consumedOpk = await _preKeyStore.TryConsumeOneTimePreKeyPrivateAsync(
+                        envelope.RecipientIdentityId, localDeviceId, envelope.OneTimePreKeyId.Value, ct).ConfigureAwait(false);
+                    consumedOpk?.Dispose();
+                }
+
+                if (!storedPqKey.IsLastResort)
+                {
+                    var consumedPq = await _preKeyStore.TryConsumePqOneTimePreKeyAsync(
+                        envelope.RecipientIdentityId, localDeviceId, envelope.PqPreKeyId, ct).ConfigureAwait(false);
+                    consumedPq?.PrivateKey.Dispose();
+                }
+
+                var placement = record.DecidePeerInitiationPlacement(envelope.SenderEphemeralKey, envelope.SenderIdentityKey);
+                record.CommitPeerInitiation(session, placement);
+                if (placement == NewSessionPlacement.Archived && decryptedToDispatch != null)
+                {
+                    // The authenticated 0-RTT payload was a receive on what just landed in the
+                    // archive — tahini counts it toward the direction-change deadlock breaker.
+                    record.OnReceiveInactive(session);
+                }
+                await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
+                await _deviceRegistrationStore.UpsertAsync(
+                    envelope.SenderIdentityId, effectiveRelayEndpoint,
+                    envelope.SenderDeviceId, envelope.SenderRegistrationId, ct).ConfigureAwait(false);
+                await _deviceRegistrationStore.UpsertIdentityKeyAsync(envelope.SenderIdentityId, envelope.SenderIdentityKey, ct).ConfigureAwait(false);
+            }
         }
 
         // Channel/contact activation runs only after X3DH/PQXDH succeeded, the session is

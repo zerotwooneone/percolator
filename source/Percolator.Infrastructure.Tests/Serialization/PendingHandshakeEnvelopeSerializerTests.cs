@@ -49,6 +49,7 @@ public class PendingHandshakeEnvelopeSerializerTests
             PqKemCiphertext: PqKemCiphertextBytes.FromSpan(pqKemBytes),
             EncryptedPayload: payload,
             ReceivedAtUtc: new DateTimeOffset(2026, 12, 24, 10, 30, 15, 123, TimeSpan.Zero),
+            SenderRegistrationId: new RegistrationId(1u),
             GroupChannelId: groupChannelId)
         {
             RelayEndpoint = relayEndpoint,
@@ -163,6 +164,7 @@ public class PendingHandshakeEnvelopeSerializerTests
             envelope.PqKemCiphertext,
             ReadOnlyMemory<byte>.Empty,
             envelope.ReceivedAtUtc,
+            envelope.SenderRegistrationId,
             envelope.GroupChannelId)
         {
             RelayIdentityId = envelope.RelayIdentityId

@@ -31,6 +31,7 @@ message HandshakeInvitationPackageProto {
   optional bytes encrypted_payload = 5; // absent when the invitation carries no greeting ciphertext
   uint32 pq_prekey_id = 6;          // required: PQ pre-key id the initiator encapsulated against (PQOPK or last-resort PQSPK); never 0
   bytes pq_kem_ciphertext = 7;      // required: 1569-byte ML-KEM-1024 ciphertext
+  optional uint32 sender_registration_id = 8; // required at unwrap: sender's relay registration id (1..16383); absent/0 rejected fail-closed
 }
 
 message DecryptionErrorReceiptProto {

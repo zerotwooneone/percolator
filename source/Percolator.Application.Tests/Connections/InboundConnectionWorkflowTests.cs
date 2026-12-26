@@ -206,7 +206,8 @@ public sealed class InboundConnectionWorkflowTests
             PqPreKeyId: PqPreKeyId.First,
             PqKemCiphertext: TestDoubles.PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
-            ReceivedAtUtc: DateTimeOffset.UtcNow);
+            ReceivedAtUtc: DateTimeOffset.UtcNow,
+            SenderRegistrationId: new RegistrationId(1u));
 
         await _pendingHandshakeRepo.SavePendingHandshakeAsync(_personaId, _requesterId, envelope);
 
@@ -236,7 +237,8 @@ public sealed class InboundConnectionWorkflowTests
             PqPreKeyId: PqPreKeyId.First,
             PqKemCiphertext: TestDoubles.PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
-            ReceivedAtUtc: DateTimeOffset.UtcNow);
+            ReceivedAtUtc: DateTimeOffset.UtcNow,
+            SenderRegistrationId: new RegistrationId(1u));
 
         await _pendingHandshakeRepo.SavePendingHandshakeAsync(_personaId, _requesterId, envelope);
 

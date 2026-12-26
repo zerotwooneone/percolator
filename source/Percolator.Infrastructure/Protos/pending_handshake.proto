@@ -24,6 +24,6 @@ message PendingHandshakeEnvelopeProto {
   optional bytes sender_certificate_identity_key = 13; // Signal USMC: certificate identity key
   uint32 content_hint = 14;                      // required: Signal USMC content hint (byte value; 0 = unknown is valid)
   uint32 message_type = 15;                      // required: Signal USMC ciphertext type (byte value)
-  // field 16 reserved for INT-REF-04D (sender_registration_id)
+  uint32 sender_registration_id = 16;          // required: sender's relay registration id (1..16383); 0 rejected fail-closed on load
   bytes relay_identity_id = 17;                  // required: P2P provenance: canonical relay identity (16-byte, required)
 }

@@ -94,7 +94,8 @@ public sealed class ProtobufSessionWirePackerTests
             SignedPreKeyId: 3u,
             OneTimePreKeyId: 5u,
             new PqPreKeyId(pqKeyId),
-            PqKemCiphertextBytes.FromSpan(ct));
+            PqKemCiphertextBytes.FromSpan(ct),
+            new RegistrationId(1u));
     }
 
     [Test]

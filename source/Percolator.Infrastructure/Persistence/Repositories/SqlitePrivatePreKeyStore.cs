@@ -75,6 +75,72 @@ public sealed class SqlitePrivatePreKeyStore : IPrivatePreKeyStore
         return privateKey;
     }
 
+    public async Task<EphemeralPrivateKey?> GetOneTimePreKeyPrivateAsync(
+        Domain.Identities.PublicIdentityId ownerId,
+        DeviceId deviceId,
+        uint keyId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var ownerGuid = ownerId.Value;
+        var entity = await db.VaultOneTimePreKeys
+            .AsNoTracking()
+            .FirstOrDefaultAsync(k => k.OwnerIdentityId == ownerGuid && k.DeviceId == deviceId.Value && k.KeyId == keyId, cancellationToken);
+
+        if (entity == null || entity.IsConsumed || entity.PrivateKey.Length == 0)
+        {
+            return null;
+        }
+
+        return EphemeralPrivateKey.FromSpan(entity.PrivateKey);
+    }
+
+    public async Task<bool> TryRecordPreKeyHandshakeUsedAsync(
+        Domain.Identities.PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId pqPreKeyId,
+        SignedPreKeyId signedPreKeyId,
+        DhPublicKey initiatorBaseKey,
+        DateTimeOffset usedAtUtc,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var ownerGuid = ownerId.Value;
+        var baseKeyBytes = initiatorBaseKey.Span.ToArray();
+        var alreadyUsed = await db.VaultUsedPreKeyBaseKeys
+            .AnyAsync(k => k.OwnerIdentityId == ownerGuid
+                && k.DeviceId == deviceId.Value
+                && k.PqPreKeyId == pqPreKeyId.Value
+                && k.SignedPreKeyId == signedPreKeyId.Value
+                && k.BaseKey == baseKeyBytes,
+                cancellationToken);
+        if (alreadyUsed)
+        {
+            return false;
+        }
+
+        db.VaultUsedPreKeyBaseKeys.Add(new VaultUsedPreKeyBaseKeyEntity
+        {
+            OwnerIdentityId = ownerGuid,
+            DeviceId = deviceId.Value,
+            PqPreKeyId = pqPreKeyId.Value,
+            SignedPreKeyId = signedPreKeyId.Value,
+            BaseKey = baseKeyBytes,
+            UsedAtUtc = usedAtUtc
+        });
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        catch (DbUpdateException)
+        {
+            // Unique-key race: another handshake recorded the same triple concurrently.
+            return false;
+        }
+    }
+
     public async Task<StoredSignedPreKey?> GetSignedPreKeyAsync(
         Domain.Identities.PublicIdentityId ownerId,
         DeviceId deviceId,
@@ -407,6 +473,32 @@ public sealed class SqlitePrivatePreKeyStore : IPrivatePreKeyStore
 
         await db.SaveChangesAsync(cancellationToken);
         return consumed;
+    }
+
+    public async Task<StoredPqPreKey?> GetPqOneTimePreKeyAsync(
+        Domain.Identities.PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId keyId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync(cancellationToken);
+        var ownerGuid = ownerId.Value;
+        var entity = await db.VaultPqOneTimePreKeys
+            .AsNoTracking()
+            .FirstOrDefaultAsync(k => k.OwnerIdentityId == ownerGuid && k.DeviceId == deviceId.Value && k.KeyId == keyId.Value, cancellationToken);
+
+        if (entity == null || entity.IsConsumed || entity.PrivateKey.Length == 0)
+        {
+            return null;
+        }
+
+        return new StoredPqPreKey(
+            new PqPreKeyId(entity.KeyId),
+            PqPreKeyPrivateBytes.FromBytesOwned(entity.PrivateKey.ToArray()),
+            PqPreKeyPublicBytes.FromBytesOwned(entity.PublicKey.ToArray()),
+            DeviceLinkProof.FromSpan(entity.Signature),
+            IsLastResort: false,
+            entity.CreatedAtUtc);
     }
 
     public async Task StorePqOneTimePreKeysAsync(

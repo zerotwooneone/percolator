@@ -124,7 +124,8 @@ public sealed class AppHostPipelineTests
             _groupKeyDistributionService,
             pendingMembershipConfirmer,
             pinStore,
-            _channelLockService);
+            _channelLockService,
+            new FakeSessionWirePacker());
 
         _pipeline = new InboundIngressPipeline(
             _filterService,

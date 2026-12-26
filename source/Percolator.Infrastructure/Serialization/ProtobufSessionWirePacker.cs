@@ -51,7 +51,8 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
             InitiatorEphemeralKey = ByteString.CopyFrom(header.SenderEphemeralKey.Span),
             SignedPrekeyId = header.SignedPreKeyId,
             PqPrekeyId = header.PqPreKeyId.Value,
-            PqKemCiphertext = ByteString.CopyFrom(header.PqKemCiphertext.Span)
+            PqKemCiphertext = ByteString.CopyFrom(header.PqKemCiphertext.Span),
+            SenderRegistrationId = header.SenderRegistrationId.Value
         };
 
         if (!encryptedPayload.IsEmpty)
@@ -180,6 +181,13 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
                     "Handshake is missing a valid PQ pre-key id or 1569-byte ML-KEM ciphertext."));
             }
 
+            if (!proto.HasSenderRegistrationId || proto.SenderRegistrationId == 0)
+            {
+                return DomainResult<InboundHandshakeEnvelope>.Failure(new DomainError(
+                    "PACKER_MISSING_REGISTRATION_ID",
+                    "Handshake is missing a valid sender registration id."));
+            }
+
             var identityKey = IdentityKey.FromSpan(proto.InitiatorIdentityKey.Span);
             var ephemeralKey = DhPublicKey.FromSpan(proto.InitiatorEphemeralKey.Span);
             uint? opkId = proto.HasOnetimePrekeyId ? proto.OnetimePrekeyId : null;
@@ -197,6 +205,7 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
                 PqKemCiphertextBytes.FromSpan(proto.PqKemCiphertext.Span),
                 encryptedPayload,
                 receivedAtUtc,
+                new RegistrationId(proto.SenderRegistrationId),
                 GroupChannelId: groupChannelId));
         }
         catch (Exception ex)

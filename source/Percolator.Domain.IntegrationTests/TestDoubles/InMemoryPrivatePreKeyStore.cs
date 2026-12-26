@@ -14,6 +14,9 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
 
     private static string OwnerKey(PublicIdentityId ownerId, DeviceId deviceId) => $"{ownerId}:{deviceId}";
     private static string SpkKey(PublicIdentityId ownerId, DeviceId deviceId, uint keyId) => $"{ownerId}:{deviceId}:{keyId}";
+    private static string UsedBaseKeyKey(
+        PublicIdentityId ownerId, DeviceId deviceId, uint pqPreKeyId, uint signedPreKeyId, DhPublicKey baseKey)
+        => $"{ownerId}:{deviceId}:{pqPreKeyId}:{signedPreKeyId}:{Convert.ToBase64String(baseKey.Span)}";
 
     public Task<EphemeralPrivateKey?> GetSignedPreKeyPrivateAsync(
         PublicIdentityId ownerId,
@@ -46,6 +49,18 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
         var key = $"{ownerId}:{deviceId}:{keyId}";
         _oneTimePreKeys.TryRemove(key, out var material);
         return Task.FromResult(material?.PrivateKey);
+    }
+
+    public Task<EphemeralPrivateKey?> GetOneTimePreKeyPrivateAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        uint keyId,
+        CancellationToken cancellationToken = default)
+    {
+        // Non-destructive read — owned clone; the responder consumes only after AEAD verifies.
+        var key = $"{ownerId}:{deviceId}:{keyId}";
+        _oneTimePreKeys.TryGetValue(key, out var material);
+        return Task.FromResult(material == null ? null : EphemeralPrivateKey.FromSpan(material.PrivateKey.Span));
     }
 
     public Task<StoredSignedPreKey?> GetSignedPreKeyAsync(
@@ -279,6 +294,33 @@ public sealed class InMemoryPrivatePreKeyStore : IPrivatePreKeyStore
         var consumed = ClonePqKey(stored);
         stored.PrivateKey.Dispose();
         return Task.FromResult<StoredPqPreKey?>(consumed);
+    }
+
+    public Task<StoredPqPreKey?> GetPqOneTimePreKeyAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId keyId,
+        CancellationToken cancellationToken = default)
+    {
+        // Non-destructive read — owned clone; the responder consumes only after AEAD verifies.
+        var key = $"{ownerId}:{deviceId}:{keyId.Value}";
+        _pqOneTimePreKeys.TryGetValue(key, out var stored);
+        return Task.FromResult(stored == null ? null : ClonePqKey(stored));
+    }
+
+    private readonly ConcurrentDictionary<string, byte> _usedPreKeyBaseKeys = new();
+
+    public Task<bool> TryRecordPreKeyHandshakeUsedAsync(
+        PublicIdentityId ownerId,
+        DeviceId deviceId,
+        PqPreKeyId pqPreKeyId,
+        SignedPreKeyId signedPreKeyId,
+        DhPublicKey initiatorBaseKey,
+        DateTimeOffset usedAtUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var key = UsedBaseKeyKey(ownerId, deviceId, pqPreKeyId.Value, signedPreKeyId.Value, initiatorBaseKey);
+        return Task.FromResult(_usedPreKeyBaseKeys.TryAdd(key, 0));
     }
 
     public Task StorePqOneTimePreKeysAsync(

@@ -1,3 +1,5 @@
+using Percolator.Application.Delivery;
+using Percolator.Application.Egress;
 using Percolator.Application.Handshake;
 using Percolator.Application.Services;
 using Percolator.Application.Ingress;
@@ -88,7 +90,8 @@ public sealed class HandshakeServiceTests
             _routingCoordinator,
             _deviceRegistrationStore,
             _contactRepo,
-            new Percolator.Application.Services.KeyedSemaphoreLockService());
+            new Percolator.Application.Services.KeyedSemaphoreLockService(),
+            new FakeRelayDirectory());
 
         var gkd = new GroupKeyDistributionService(
             new FakeSignalGroupCipher(),
@@ -132,7 +135,8 @@ public sealed class HandshakeServiceTests
                 maxAttempts: 3,
                 retryDelay: TimeSpan.FromMilliseconds(1)),
             new InMemoryPeerIdentityKeyPinStore(),
-            new Percolator.Application.Services.KeyedSemaphoreLockService());
+            new Percolator.Application.Services.KeyedSemaphoreLockService(),
+            _wirePacker);
 
         _aliceId = PublicIdentityId.New();
         _aliceDeviceId = DeviceId.Primary;
@@ -151,16 +155,6 @@ public sealed class HandshakeServiceTests
         bobPub[0] = 0x0B;
         _bobIdentityKey = IdentityKey.FromSpan(bobPub);
         _identityKeyStore.RegisterKey(_bobId, EphemeralPrivateKey.FromSpan(_bobPrivKey), _bobIdentityKey);
-    }
-
-    /// <summary>AD for the initial 0-RTT handshake AEAD: IK_Alice (32) || IK_Bob (32) || PQPK_Bob (1569).</summary>
-    private byte[] BuildHandshakeAd(PqPreKeyPublicBytes bobPqPreKeyPublic)
-    {
-        var ad = new byte[1633];
-        _aliceIdentityKey.Span.CopyTo(ad.AsSpan(0, 32));
-        _bobIdentityKey.Span.CopyTo(ad.AsSpan(32, 32));
-        bobPqPreKeyPublic.Span.CopyTo(ad.AsSpan(64, 1569));
-        return ad;
     }
 
     private PreKeyBundle CreateBobPreKeyBundle(
@@ -292,7 +286,8 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: PqPreKeyId.First,
             PqKemCiphertext: PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
-            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
+            ReceivedAtUtc: DateTimeOffset.UtcNow,
+            SenderRegistrationId: new RegistrationId(1u)) { RelayIdentityId = TestRelayIdentityId };
 
         // Act
         var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
@@ -303,9 +298,11 @@ public sealed class HandshakeServiceTests
     }
 
     [Test]
-    public async Task ReceiveInvitationAsync_WhenEphemeralKeyReplayed_ReturnsFailure()
+    public async Task ReceiveInvitationAsync_WhenEphemeralKeyReplayed_QuarantineSaveIsIdempotent()
     {
-        // Arrange
+        // Arrange — no contact exists, so the envelope defers to the coordinator. The
+        // replay filter only runs on the fresh-initiation path; a retransmitted
+        // stranger invite re-hits the idempotent quarantine save.
         var (_, ephPub) = _cryptoEngine.GenerateEphemeralKeyPair();
         var envelope = new InboundHandshakeEnvelope(
             RecipientIdentityId: _bobId,
@@ -318,16 +315,22 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: PqPreKeyId.First,
             PqKemCiphertext: PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
-            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
+            ReceivedAtUtc: DateTimeOffset.UtcNow,
+            SenderRegistrationId: new RegistrationId(1u)) { RelayIdentityId = TestRelayIdentityId };
 
         // First attempt succeeds (deferred to coordinator)
         var firstResult = await _handshakeResponder.ReceiveInvitationAsync(envelope);
         firstResult.IsSuccess.Should().BeTrue();
 
-        // Second attempt with exact same ephemeral key is rejected by replay filter
+        // Second attempt with exact same envelope succeeds idempotently — no session,
+        // no second contact.
         var replayResult = await _handshakeResponder.ReceiveInvitationAsync(envelope);
-        replayResult.IsSuccess.Should().BeFalse();
-        replayResult.Error!.Code.Should().Be("HANDSHAKE_REPLAY_DETECTED");
+        replayResult.IsSuccess.Should().BeTrue();
+        var contacts = await _contactRepo.GetByPeerIdAsync(_bobId, _aliceId);
+        contacts.Should().NotBeNull();
+        contacts!.State.Should().Be(ContactState.PendingApproval);
+        (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId))
+            .Should().BeFalse();
     }
 
     [Test]
@@ -346,7 +349,8 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: PqPreKeyId.First,
             PqKemCiphertext: PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
-            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
+            ReceivedAtUtc: DateTimeOffset.UtcNow,
+            SenderRegistrationId: new RegistrationId(1u)) { RelayIdentityId = TestRelayIdentityId };
 
         // Act
         var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
@@ -395,7 +399,8 @@ public sealed class HandshakeServiceTests
             bobBundle.IdentityKey,
             _cryptoEngine).Value!;
 
-        var (counter, messageKey, _) = aliceSession.StepSendingChain(_cryptoEngine).Value;
+        var (counter, messageKey, localEphemeralKey) = aliceSession.StepSendingChain(_cryptoEngine).Value;
+        var ratchetHeader = new RatchetHeader(localEphemeralKey ?? aliceSession.LocalEphemeralPublicKey!, counter, aliceSession.PreviousSendingChainLength);
         byte[] payloadData = "Piggybacked Hello"u8.ToArray();
         byte[] inner = new byte[1 + payloadData.Length];
         inner[0] = AppId.Chat.Value;
@@ -405,7 +410,8 @@ public sealed class HandshakeServiceTests
         using (messageKey)
         using (var expanded = messageKey.Expand(counter))
         {
-            initialCiphertext = _cryptoEngine.EncryptAesGcm(expanded.CipherKey, expanded.Nonce, inner, BuildHandshakeAd(bobBundle.PqPreKeyPublic));
+            var aeadCiphertext = _cryptoEngine.EncryptAesGcm(expanded.CipherKey, expanded.Nonce, inner, DirectRatchetSession.BuildCanonicalAssociatedData(_aliceIdentityKey, _bobIdentityKey, ratchetHeader));
+            initialCiphertext = _wirePacker.PackDirectRatchetMessage(ratchetHeader, aeadCiphertext).ToArray();
         }
 
         var envelope = new InboundHandshakeEnvelope(
@@ -419,7 +425,8 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: bobBundle.PqPreKeyId,
             PqKemCiphertext: x3dhInitResult.PqKemCiphertext,
             EncryptedPayload: initialCiphertext,
-            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
+            ReceivedAtUtc: DateTimeOffset.UtcNow,
+            SenderRegistrationId: new RegistrationId(1u)) { RelayIdentityId = TestRelayIdentityId };
 
         // Act
         var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
@@ -467,7 +474,8 @@ public sealed class HandshakeServiceTests
             bobBundle.IdentityKey,
             _cryptoEngine).Value!;
 
-        var (counter, messageKey, _) = aliceSession.StepSendingChain(_cryptoEngine).Value;
+        var (counter, messageKey, localEphemeralKey) = aliceSession.StepSendingChain(_cryptoEngine).Value;
+        var ratchetHeader = new RatchetHeader(localEphemeralKey ?? aliceSession.LocalEphemeralPublicKey!, counter, aliceSession.PreviousSendingChainLength);
         byte[] payloadData = "second-relay hello"u8.ToArray();
         byte[] inner = new byte[1 + payloadData.Length];
         inner[0] = AppId.Chat.Value;
@@ -477,7 +485,8 @@ public sealed class HandshakeServiceTests
         using (messageKey)
         using (var expanded = messageKey.Expand(counter))
         {
-            initialCiphertext = _cryptoEngine.EncryptAesGcm(expanded.CipherKey, expanded.Nonce, inner, BuildHandshakeAd(bobBundle.PqPreKeyPublic));
+            var aeadCiphertext = _cryptoEngine.EncryptAesGcm(expanded.CipherKey, expanded.Nonce, inner, DirectRatchetSession.BuildCanonicalAssociatedData(_aliceIdentityKey, _bobIdentityKey, ratchetHeader));
+            initialCiphertext = _wirePacker.PackDirectRatchetMessage(ratchetHeader, aeadCiphertext).ToArray();
         }
 
         var relayEndpoint = RelayEndpoint.Create("percolator://relay2.example.test:9443").Value!;
@@ -494,7 +503,8 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: bobBundle.PqPreKeyId,
             PqKemCiphertext: x3dhInitResult.PqKemCiphertext,
             EncryptedPayload: initialCiphertext,
-            ReceivedAtUtc: DateTimeOffset.UtcNow)
+            ReceivedAtUtc: DateTimeOffset.UtcNow,
+            SenderRegistrationId: new RegistrationId(1u))
         { RelayEndpoint = relayEndpoint, RelayIdentityId = TestRelayIdentityId };
 
         // Act
@@ -535,7 +545,8 @@ public sealed class HandshakeServiceTests
             bobBundle.IdentityKey,
             _cryptoEngine).Value!;
 
-        var (counter, messageKey, _) = aliceSession.StepSendingChain(_cryptoEngine).Value;
+        var (counter, messageKey, localEphemeralKey) = aliceSession.StepSendingChain(_cryptoEngine).Value;
+        var ratchetHeader = new RatchetHeader(localEphemeralKey ?? aliceSession.LocalEphemeralPublicKey!, counter, aliceSession.PreviousSendingChainLength);
         byte[] payloadData = "Greeting while stranger"u8.ToArray();
         byte[] inner = new byte[1 + payloadData.Length];
         inner[0] = AppId.Chat.Value;
@@ -545,7 +556,8 @@ public sealed class HandshakeServiceTests
         using (messageKey)
         using (var expanded = messageKey.Expand(counter))
         {
-            initialCiphertext = _cryptoEngine.EncryptAesGcm(expanded.CipherKey, expanded.Nonce, inner, BuildHandshakeAd(bobBundle.PqPreKeyPublic));
+            var aeadCiphertext = _cryptoEngine.EncryptAesGcm(expanded.CipherKey, expanded.Nonce, inner, DirectRatchetSession.BuildCanonicalAssociatedData(_aliceIdentityKey, _bobIdentityKey, ratchetHeader));
+            initialCiphertext = _wirePacker.PackDirectRatchetMessage(ratchetHeader, aeadCiphertext).ToArray();
         }
 
         var envelope = new InboundHandshakeEnvelope(
@@ -559,7 +571,8 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: bobBundle.PqPreKeyId,
             PqKemCiphertext: x3dhInitResult.PqKemCiphertext,
             EncryptedPayload: initialCiphertext,
-            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
+            ReceivedAtUtc: DateTimeOffset.UtcNow,
+            SenderRegistrationId: new RegistrationId(1u)) { RelayIdentityId = TestRelayIdentityId };
 
         // Act 1: Alice is stranger -> ReceiveInvitationAsync defers to PendingApproval
         var receiveResult = await _handshakeResponder.ReceiveInvitationAsync(envelope);
@@ -620,7 +633,8 @@ public sealed class HandshakeServiceTests
             bobBundle.IdentityKey,
             _cryptoEngine).Value!;
 
-        var (counter, messageKey, _) = aliceSession.StepSendingChain(_cryptoEngine).Value;
+        var (counter, messageKey, localEphemeralKey) = aliceSession.StepSendingChain(_cryptoEngine).Value;
+        var ratchetHeader = new RatchetHeader(localEphemeralKey ?? aliceSession.LocalEphemeralPublicKey!, counter, aliceSession.PreviousSendingChainLength);
         byte[] inner = new byte[1 + payloadData.Length];
         inner[0] = AppId.Chat.Value;
         Buffer.BlockCopy(payloadData, 0, inner, 1, payloadData.Length);
@@ -629,8 +643,10 @@ public sealed class HandshakeServiceTests
         using (messageKey)
         using (var expanded = messageKey.Expand(counter))
         {
-            initialCiphertext = _cryptoEngine.EncryptAesGcm(
-                expanded.CipherKey, expanded.Nonce, inner, BuildHandshakeAd(bobBundle.PqPreKeyPublic));
+            var aeadCiphertext = _cryptoEngine.EncryptAesGcm(
+                expanded.CipherKey, expanded.Nonce, inner,
+                DirectRatchetSession.BuildCanonicalAssociatedData(_aliceIdentityKey, _bobIdentityKey, ratchetHeader));
+            initialCiphertext = _wirePacker.PackDirectRatchetMessage(ratchetHeader, aeadCiphertext).ToArray();
         }
 
         return new InboundHandshakeEnvelope(
@@ -644,7 +660,8 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: bobBundle.PqPreKeyId,
             PqKemCiphertext: x3dhInitResult.PqKemCiphertext,
             EncryptedPayload: initialCiphertext,
-            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
+            ReceivedAtUtc: DateTimeOffset.UtcNow,
+            SenderRegistrationId: new RegistrationId(1u)) { RelayIdentityId = TestRelayIdentityId };
     }
 
     private async Task MakeAliceTrustedContactAsync()
@@ -718,38 +735,6 @@ public sealed class HandshakeServiceTests
         chatHandler.HandledContexts.Should().HaveCount(2);
         (await _preKeyStore.GetPqSignedPreKeyAsync(_bobId, DeviceId.Primary, bobBundle.PqPreKeyId))
             .Should().NotBeNull("the last-resort PQSPK is retained after use");
-    }
-
-    [Test]
-    public async Task ReceiveInvitationAsync_WhenResponderPqKeyDiffersFromInitiator_AdMismatchRejectsDecryption()
-    {
-        // Arrange: the initiator encapsulated against (and bound AD to) the bundle's PQ
-        // public key, but Bob's store holds a DIFFERENT PQ key under the same id — the
-        // reconstructed responder AD mismatches and AEAD authentication must fail.
-        await MakeAliceTrustedContactAsync();
-        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
-        pqMaterial.PrivateKey.Dispose();
-
-        await _preKeyStore.StoreSignedPreKeyAsync(_bobId, DeviceId.Primary, bobSpkPriv, bobBundle.SignedPreKey, bobBundle.SignedPreKeySignature);
-        await _preKeyStore.StoreOneTimePreKeysAsync(_bobId, DeviceId.Primary, [new OneTimePreKeyMaterial(42, bobOpkPriv, bobBundle.OneTimePreKey!)]);
-
-        var (wrongPqPriv, wrongPqPub) = _cryptoEngine.GeneratePqPreKeyPair();
-        var wrongSig = DeviceLinkProof.FromBytes(_cryptoEngine.SignEd25519(_bobPrivKey, wrongPqPub.Span));
-        await _preKeyStore.StorePqOneTimePreKeysAsync(_bobId, DeviceId.Primary,
-            [new PqPreKeyMaterial(bobBundle.PqPreKeyId, wrongPqPriv, wrongPqPub, wrongSig)]);
-        wrongPqPriv.Dispose();
-
-        var chatHandler = new FakeAppPayloadHandler(AppId.Chat);
-        _appRouter.RegisterHandler(chatHandler);
-
-        // Act
-        var result = await _handshakeResponder.ReceiveInvitationAsync(
-            BuildAliceEnvelope(bobBundle, "tampered"u8.ToArray()));
-
-        // Assert
-        result.IsSuccess.Should().BeFalse();
-        result.Error!.Code.Should().Be("HANDSHAKE_DECRYPT_FAILED");
-        chatHandler.HandledContexts.Should().BeEmpty();
     }
 
     [Test]
@@ -917,7 +902,8 @@ public sealed class HandshakeServiceTests
             PqPreKeyId: bobBundle.PqPreKeyId,
             PqKemCiphertext: PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
-            ReceivedAtUtc: DateTimeOffset.UtcNow) { RelayIdentityId = TestRelayIdentityId };
+            ReceivedAtUtc: DateTimeOffset.UtcNow,
+            SenderRegistrationId: new RegistrationId(1u)) { RelayIdentityId = TestRelayIdentityId };
 
         // Act
         var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
@@ -932,6 +918,221 @@ public sealed class HandshakeServiceTests
 
         var updatedContact = await _contactRepo.GetByPeerIdAsync(_bobId, _aliceId);
         updatedContact!.State.Should().Be(ContactState.PendingOutbound);
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_CorruptedInnerCiphertext_LeavesPreKeysUnconsumed()
+    {
+        await MakeAliceTrustedContactAsync();
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+
+        var envelope = BuildAliceEnvelope(bobBundle, "corrupt me"u8.ToArray());
+        var corrupted = envelope.EncryptedPayload.ToArray();
+        corrupted[40] ^= 0xFF; // inside the inner AEAD ciphertext — any real/fake auth failure
+        envelope = envelope with { EncryptedPayload = corrupted };
+
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        result.IsSuccess.Should().BeFalse();
+        result.Error!.Code.Should().Be("HANDSHAKE_DECRYPT_FAILED");
+        (await _preKeyStore.CountAvailableOneTimePreKeysAsync(_bobId, DeviceId.Primary))
+            .Should().Be(1, "the OPK must not be consumed when AEAD verification fails");
+        (await _preKeyStore.CountAvailablePqOneTimePreKeysAsync(_bobId, DeviceId.Primary))
+            .Should().Be(1, "the PQOPK must not be consumed when AEAD verification fails");
+        (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId))
+            .Should().BeFalse();
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_OutOfOrderPreKeyMessages_DecryptsAll_BurningPreKeysOnce()
+    {
+        await MakeAliceTrustedContactAsync();
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+
+        var chatHandler = new FakeAppPayloadHandler(AppId.Chat);
+        _appRouter.RegisterHandler(chatHandler);
+
+        // One X3DH initiation -> one base key shared by all three PreKey envelopes.
+        var x3dh = X3dhAgreement.Initiate(_alicePrivKey, _aliceIdentityKey, bobBundle, _cryptoEngine).Value!;
+        var aliceSession = DirectRatchetSession.CreateFromX3dhInitiator(
+            _aliceId, _aliceDeviceId, _bobId, _bobDeviceId, x3dh,
+            bobBundle.SignedPreKey, bobBundle.IdentityKey, _cryptoEngine).Value!;
+
+        InboundHandshakeEnvelope EnvelopeFor(byte[] payloadData)
+        {
+            var (counter, messageKey, localEphemeralKey) = aliceSession.StepSendingChain(_cryptoEngine).Value;
+            var inner = new byte[1 + payloadData.Length];
+            inner[0] = AppId.Chat.Value;
+            Buffer.BlockCopy(payloadData, 0, inner, 1, payloadData.Length);
+            var ratchetHeader = new RatchetHeader(
+                localEphemeralKey ?? aliceSession.LocalEphemeralPublicKey!,
+                counter,
+                aliceSession.PreviousSendingChainLength);
+            byte[] packed;
+            using (messageKey)
+            using (var expanded = messageKey.Expand(counter))
+            {
+                var aead = _cryptoEngine.EncryptAesGcm(
+                    expanded.CipherKey, expanded.Nonce, inner,
+                    DirectRatchetSession.BuildCanonicalAssociatedData(_aliceIdentityKey, _bobIdentityKey, ratchetHeader));
+                packed = _wirePacker.PackDirectRatchetMessage(ratchetHeader, aead).ToArray();
+            }
+
+            return new InboundHandshakeEnvelope(
+                RecipientIdentityId: _bobId,
+                SenderIdentityId: _aliceId,
+                SenderDeviceId: _aliceDeviceId,
+                SenderIdentityKey: _aliceIdentityKey,
+                SenderEphemeralKey: x3dh.EphemeralPublicKey,
+                SignedPreKeyId: 1,
+                OneTimePreKeyId: 42,
+                PqPreKeyId: bobBundle.PqPreKeyId,
+                PqKemCiphertext: x3dh.PqKemCiphertext,
+                EncryptedPayload: packed,
+                ReceivedAtUtc: DateTimeOffset.UtcNow,
+                SenderRegistrationId: new RegistrationId(1u)) { RelayIdentityId = TestRelayIdentityId };
+        }
+
+        var env0 = EnvelopeFor("msg0"u8.ToArray());
+        var env1 = EnvelopeFor("msg1"u8.ToArray());
+        var env2 = EnvelopeFor("msg2"u8.ToArray());
+
+        // Out of order: counter 1 arrives first, then 0, then 2.
+        (await _handshakeResponder.ReceiveInvitationAsync(env1)).IsSuccess.Should().BeTrue();
+        (await _handshakeResponder.ReceiveInvitationAsync(env0)).IsSuccess.Should().BeTrue();
+        (await _handshakeResponder.ReceiveInvitationAsync(env2)).IsSuccess.Should().BeTrue();
+
+        chatHandler.CopiedPayloads.Should().HaveCount(3);
+        chatHandler.CopiedPayloads[0].Should().BeEquivalentTo("msg1"u8.ToArray());
+        chatHandler.CopiedPayloads[1].Should().BeEquivalentTo("msg0"u8.ToArray());
+        chatHandler.CopiedPayloads[2].Should().BeEquivalentTo("msg2"u8.ToArray());
+
+        // The first (Case-2) envelope consumed exactly one OPK + one PQOPK; the Case-1
+        // follow-ups touched no pre-keys at all.
+        (await _preKeyStore.CountAvailableOneTimePreKeysAsync(_bobId, DeviceId.Primary)).Should().Be(0);
+        (await _preKeyStore.CountAvailablePqOneTimePreKeysAsync(_bobId, DeviceId.Primary)).Should().Be(0);
+    }
+
+    [Test]
+    public async Task EncryptForTargetDevicesAsync_UnacknowledgedSession_WrapsPreKey_UntilPeerReplies()
+    {
+        var bobBundle = CreateBobPreKeyBundle(out _, out _, out var pqMaterial);
+        pqMaterial.PrivateKey.Dispose();
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
+
+        // Alice initiates -> the active session carries PendingPreKey; the 0-RTT greeting
+        // consumed counter 0 on the sending chain.
+        var initResult = await _handshakeInitiator.InitiateHandshakeAsync(
+            _aliceId, _aliceDeviceId, _bobId, relayEndpoint, TestRelayIdentityId, bobBundle,
+            AppId.Chat, "first"u8.ToArray());
+        initResult.IsSuccess.Should().BeTrue();
+
+        var encryptor = new PairwiseDeviceEncryptor(
+            _deviceRegistrationStore,
+            _contactRepo,
+            _sessionRepo,
+            _identityKeyStore,
+            _cryptoEngine,
+            _wirePacker,
+            new Percolator.Application.Services.KeyedSemaphoreLockService(),
+            new FakeRelayAnonymousPreKeyClient(),
+            _routingRepo,
+            _channelRepo,
+            new GroupSendEndorsementCoordinator(
+                new InMemoryGroupSendEndorsementStore(),
+                new FakeZkProofEngine(),
+                new InMemoryGroupCredentialsRepository(),
+                _channelRepo,
+                _timeProvider),
+            _timeProvider,
+            new InMemoryPeerIdentityKeyPinStore(),
+            new FakeRelayDirectory());
+
+        var pairwiseChannelId = ChannelId.DeterministicForDirect(_aliceId, _bobId, TestRelayIdentityId);
+        var route = Percolator.Application.Delivery.DeliveryRoute.RelayedOneToOne(
+            _bobId, relayEndpoint, TestRelayIdentityId);
+
+        OutboxJob NewJob(byte[] payload) => OutboxJob.Create(
+            pairwiseChannelId, _aliceId, _aliceDeviceId, _bobId, _bobDeviceId, route,
+            payload, _timeProvider, payloadKind: OutboxPayloadKind.PairwisePlaintext).Value!;
+
+        // While unacknowledged, outgoing payloads are wrapped in a PreKey envelope
+        // (the fake handshake header alone is 1650 bytes).
+        var job1 = NewJob("second"u8.ToArray());
+        (await encryptor.EncryptForTargetDevicesAsync(job1)).IsSuccess.Should().BeTrue();
+        var wire1 = job1.CachedDevicePayloads[_bobDeviceId].WireBytes;
+        wire1.Length.Should().BeGreaterThan(1600, "an unacknowledged session wraps every message in a PreKey envelope");
+
+        var outer1 = _wirePacker.UnpackHandshakeMessage(
+            _bobId, _aliceId, _aliceDeviceId, wire1, _timeProvider.UtcNow).Value!;
+        outer1.SenderRegistrationId.Value.Should().Be(1u);
+        var inner1 = _wirePacker.UnpackDirectRatchetMessage(
+            pairwiseChannelId, _bobId, _aliceId, _aliceDeviceId,
+            outer1.EncryptedPayload, _timeProvider.UtcNow).Value!;
+        inner1.Header.Counter.Should().Be(1u, "counter 0 was consumed by the 0-RTT greeting");
+
+        // Bob replies -> the record acknowledges the active session, clearing PendingPreKey.
+        var record = await _sessionRepo.GetRecordAsync(
+            _aliceId, _aliceDeviceId, _bobId, _bobDeviceId, TestRelayIdentityId);
+        record!.OnReceiveActive();
+        await _sessionRepo.SaveRecordAsync(record);
+        record.ActiveSession!.PendingPreKey.Should().BeNull();
+
+        // After acknowledgement, outgoing payloads are plain Whisper messages.
+        var job2 = NewJob("third"u8.ToArray());
+        (await encryptor.EncryptForTargetDevicesAsync(job2)).IsSuccess.Should().BeTrue();
+        var wire2 = job2.CachedDevicePayloads[_bobDeviceId].WireBytes;
+        wire2.Length.Should().BeLessThan(200, "an acknowledged session emits a bare DirectSessionPackageProto");
+        var inner2 = _wirePacker.UnpackDirectRatchetMessage(
+            pairwiseChannelId, _bobId, _aliceId, _aliceDeviceId, wire2, _timeProvider.UtcNow).Value!;
+        inner2.Header.Counter.Should().Be(2u);
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_LastResortPqSpkReplay_BlockedByDurableGate()
+    {
+        await MakeAliceTrustedContactAsync();
+
+        // Bob's PQ key is a last-resort PQSPK — retained (never consumed) across handshakes.
+        var spkPair = _cryptoEngine.GenerateEphemeralKeyPair();
+        var opkPair = _cryptoEngine.GenerateEphemeralKeyPair();
+        var (pqPriv, pqPub) = _cryptoEngine.GeneratePqPreKeyPair();
+        var spkSig = DeviceLinkProof.FromBytes(_cryptoEngine.SignEd25519(_bobPrivKey, spkPair.PublicKey.Span));
+        var pqSig = DeviceLinkProof.FromBytes(_cryptoEngine.SignEd25519(_bobPrivKey, pqPub.Span));
+
+        await _preKeyStore.StoreSignedPreKeyAsync(_bobId, DeviceId.Primary, spkPair.PrivateKey, spkPair.PublicKey, spkSig);
+        await _preKeyStore.StoreOneTimePreKeysAsync(_bobId, DeviceId.Primary,
+            [new OneTimePreKeyMaterial(42, opkPair.PrivateKey, opkPair.PublicKey)]);
+        var pqSpkId = await _preKeyStore.StorePqSignedPreKeyAsync(_bobId, DeviceId.Primary, pqPriv, pqPub, pqSig);
+
+        var bobBundle = new PreKeyBundle(
+            _bobDeviceId,
+            RegistrationId.GenerateRandom(),
+            _bobIdentityKey,
+            spkPair.PublicKey,
+            spkSig,
+            SignedPreKeyId.First,
+            pqSpkId,
+            pqPub,
+            pqSig,
+            OneTimePreKeyId: 42,
+            OneTimePreKey: opkPair.PublicKey);
+
+        var envelope = BuildAliceEnvelope(bobBundle, "first"u8.ToArray());
+        (await _handshakeResponder.ReceiveInvitationAsync(envelope)).IsSuccess.Should().BeTrue();
+        (await _preKeyStore.GetPqSignedPreKeyAsync(_bobId, DeviceId.Primary, pqSpkId))
+            .Should().NotBeNull("the last-resort PQSPK is retained after a successful handshake");
+
+        // Session state lost (record deleted) and the volatile replay filter cleared —
+        // only the durable used-base-key gate can still catch the replay.
+        await _sessionRepo.DeleteRecordAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId);
+        _replayFilter.AllowAll = true;
+
+        var replay = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+        replay.IsSuccess.Should().BeFalse();
+        replay.Error!.Code.Should().Be("HANDSHAKE_REPLAY_DETECTED");
     }
 
     private sealed class NoOpGroupStateSynchronizer : Percolator.Application.Ports.IGroupStateSynchronizer

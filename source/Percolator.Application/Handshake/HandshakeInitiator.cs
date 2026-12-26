@@ -7,6 +7,7 @@ using Percolator.Application.Routing;
 using Percolator.Application.Security;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
@@ -38,6 +39,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
     private readonly IPeerContactRepository _contactRepo;
     private readonly IChannelLockService _channelLockService;
+    private readonly IRelayDirectory _relayDirectory;
 
     public HandshakeInitiator(
         ILocalIdentityKeyStore identityKeyStore,
@@ -50,7 +52,8 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         IRoutingCoordinator routingCoordinator,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
         IPeerContactRepository contactRepo,
-        IChannelLockService channelLockService)
+        IChannelLockService channelLockService,
+        IRelayDirectory relayDirectory)
     {
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _sessionRepo = sessionRepo ?? throw new ArgumentNullException(nameof(sessionRepo));
@@ -64,6 +67,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         ArgumentNullException.ThrowIfNull(contactRepo);
         _contactRepo = contactRepo;
         _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
     }
 
     public async ValueTask<DomainResult<DirectRatchetSession>> InitiateHandshakeAsync(
@@ -145,6 +149,14 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
 
         var session = sessionResult.Value!;
 
+        var tokensResult = await _relayDirectory.GetMailboxTokensAsync(ownerId, ownerDeviceId, relayIdentityId, ct).ConfigureAwait(false);
+        if (tokensResult.IsFailure || tokensResult.Value == null)
+        {
+            return DomainResult<DirectRatchetSession>.Failure(new DomainError(
+                "MAILBOX_TOKENS_MISSING",
+                "Cannot send a PreKey handshake without the local device's mailbox token triad for the relay."));
+        }
+
         byte[]? encryptedInitialPayload = null;
         if (initialAppId.HasValue && initialPayload.HasValue && initialPayload.Value.Length > 0)
         {
@@ -154,22 +166,27 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
                 return DomainResult<DirectRatchetSession>.Failure(stepResult.Error!);
             }
 
-            var (counter, messageKey, _) = stepResult.Value;
+            var (counter, messageKey, localEphemeralKey) = stepResult.Value;
             var inner = new byte[1 + initialPayload.Value.Length];
             inner[0] = initialAppId.Value.Value;
             initialPayload.Value.Span.CopyTo(inner.AsSpan(1));
 
             var padded = PayloadPadding.ApplyPadding(inner);
+            var ratchetHeader = new RatchetHeader(
+                localEphemeralKey ?? session.LocalEphemeralPublicKey!,
+                counter,
+                session.PreviousSendingChainLength);
             try
             {
                 using (messageKey)
                 using (var expanded = messageKey.Expand(counter))
                 {
-                    encryptedInitialPayload = _cryptoEngine.EncryptAesGcm(
+                    var aeadCiphertext = _cryptoEngine.EncryptAesGcm(
                         expanded.CipherKey,
                         expanded.Nonce,
                         padded,
-                        BuildAssociatedData(ownerPublicKey, remoteBundle.IdentityKey, remoteBundle.PqPreKeyPublic));
+                        DirectRatchetSession.BuildCanonicalAssociatedData(ownerPublicKey, remoteBundle.IdentityKey, ratchetHeader));
+                    encryptedInitialPayload = _wirePacker.PackDirectRatchetMessage(ratchetHeader, aeadCiphertext).ToArray();
                 }
             }
             finally
@@ -179,19 +196,28 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             }
         }
 
+        // Assemble handshake outbox package
+        uint signedPreKeyId = remoteBundle.SignedPreKeyId.Value;
+        uint? oneTimePreKeyId = remoteBundle.OneTimePreKey != null ? remoteBundle.OneTimePreKeyId : null;
+
         var pairwiseLockId = ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayIdentityId);
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
             var record = await _sessionRepo.GetRecordAsync(
                     ownerId, ownerDeviceId, remotePeerId, remoteBundle.DeviceId, relayIdentityId, ct).ConfigureAwait(false)
                 ?? new DirectRatchetSessionRecord(ownerId, ownerDeviceId, remotePeerId, remoteBundle.DeviceId, relayIdentityId);
+            session.SetPendingPreKey(new UnacknowledgedPreKeyState(
+                ownerPublicKey,
+                initiatorResult.EphemeralPublicKey,
+                remoteBundle.SignedPreKeyId,
+                oneTimePreKeyId,
+                remoteBundle.PqPreKeyId,
+                initiatorResult.PqKemCiphertext,
+                _timeProvider.UtcNow,
+                tokensResult.Value.RegistrationId));
             record.InstallLocalInitiation(session);
             await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
         }
-
-        // Assemble handshake outbox package
-        uint signedPreKeyId = remoteBundle.SignedPreKeyId.Value;
-        uint? oneTimePreKeyId = remoteBundle.OneTimePreKey != null ? remoteBundle.OneTimePreKeyId : null;
 
         var header = new HandshakeHeader(
             ownerPublicKey,
@@ -199,7 +225,8 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             signedPreKeyId,
             oneTimePreKeyId,
             remoteBundle.PqPreKeyId,
-            initiatorResult.PqKemCiphertext);
+            initiatorResult.PqKemCiphertext,
+            tokensResult.Value.RegistrationId);
 
         var packed = _wirePacker.PackHandshakeMessage(header, encryptedInitialPayload ?? ReadOnlyMemory<byte>.Empty);
         var handshakePackage = packed.ToArray();
@@ -249,22 +276,5 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             new OutboxJobEnqueuedEvent(jobResult.Value!.Id, ownerId, _timeProvider.UtcNow), ct);
 
         return DomainResult<DirectRatchetSession>.Success(session);
-    }
-
-    /// <summary>
-    /// PQXDH associated data for the initial 0-RTT handshake AEAD message only:
-    /// <c>AD = IK_A (32) || IK_B (32) || PQPK_B (1569)</c> — 1,633 bytes. Public key material,
-    /// so no zeroization is required.
-    /// </summary>
-    internal static byte[] BuildAssociatedData(
-        IdentityKey initiatorIdentityKey,
-        IdentityKey responderIdentityKey,
-        PqPreKeyPublicBytes responderPqPreKeyPublic)
-    {
-        var ad = new byte[1633];
-        initiatorIdentityKey.Span.CopyTo(ad.AsSpan(0, 32));
-        responderIdentityKey.Span.CopyTo(ad.AsSpan(32, 32));
-        responderPqPreKeyPublic.Span.CopyTo(ad.AsSpan(64, 1569));
-        return ad;
     }
 }

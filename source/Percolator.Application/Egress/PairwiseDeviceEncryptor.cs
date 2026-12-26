@@ -7,6 +7,7 @@ using Percolator.Application.Services;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Ports;
@@ -51,6 +52,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
+    private readonly IRelayDirectory _relayDirectory;
 
     public PairwiseDeviceEncryptor(
         IPeerDeviceRegistrationStore deviceStore,
@@ -65,7 +67,8 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
         IChannelRepository channelRepo,
         GroupSendEndorsementCoordinator endorsementCoordinator,
         IDateTimeProvider timeProvider,
-        IPeerIdentityKeyPinStore identityKeyPinStore)
+        IPeerIdentityKeyPinStore identityKeyPinStore,
+        IRelayDirectory relayDirectory)
     {
         _deviceStore = deviceStore ?? throw new ArgumentNullException(nameof(deviceStore));
         _contactRepo = contactRepo ?? throw new ArgumentNullException(nameof(contactRepo));
@@ -80,6 +83,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
     }
 
     public async ValueTask<DomainResult> EncryptForTargetDevicesAsync(
@@ -125,40 +129,65 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
                 }
 
                 // 2) Existing Double Ratchet session -> step sending chain & pack DirectRatchetMessage (Whisper).
+                //    While the session's PreKey initiation is still unacknowledged, wrap the inner
+                //    DirectSessionPackageProto in a PreKey envelope so the responder can always
+                //    reconstruct the session (libsignal UnacknowledgedPreKeyState).
                 var record = await _sessionRepo.GetRecordAsync(
                     job.OwnerIdentityId, job.SenderDeviceId, targetId, deviceId, job.Route.RelayIdentityId, ct).ConfigureAwait(false);
                 var session = record?.ActiveSession;
                 if (session != null)
                 {
-                    var stepResult = session.StepSendingChain(_cryptoEngine);
-                    if (stepResult.IsFailure)
+                    var pending = session.PendingPreKey;
+                    if (pending != null && _timeProvider.UtcNow - pending.EstablishedAtUtc > DirectRatchetSession.MaxUnacknowledgedAge)
                     {
-                        return DomainResult.Failure(stepResult.Error!);
+                        record!.ArchiveCurrentActiveSession();
+                        await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
+                        session = null;
                     }
-
-                    var (msgCounter, msgKey, localEphemeralKey) = stepResult.Value;
-                    var header = new RatchetHeader(
-                        localEphemeralKey ?? session.LocalEphemeralPublicKey!,
-                        msgCounter,
-                        session.PreviousSendingChainLength);
-
-                    byte[] ciphertext;
-                    using (msgKey)
-                    using (var expanded = msgKey.Expand(msgCounter))
+                    else
                     {
-                        ciphertext = _cryptoEngine.EncryptAesGcm(
-                            expanded.CipherKey,
-                            expanded.Nonce,
-                            job.Payload.Span,
-                            DirectRatchetSession.BuildCanonicalAssociatedData(
-                                session.LocalIdentityKey, session.RemoteIdentityKey, header));
-                    }
+                        record!.OnSend();
+                        var stepResult = session.StepSendingChain(_cryptoEngine);
+                        if (stepResult.IsFailure)
+                        {
+                            return DomainResult.Failure(stepResult.Error!);
+                        }
 
-                    record!.OnSend();
-                    await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
-                    var wireBytes = _wirePacker.PackDirectRatchetMessage(header, ciphertext);
-                    job.SetCachedDevicePayload(deviceId, regId, wireBytes);
-                    continue;
+                        var (msgCounter, msgKey, localEphemeralKey) = stepResult.Value;
+                        var header = new RatchetHeader(
+                            localEphemeralKey ?? session.LocalEphemeralPublicKey!,
+                            msgCounter,
+                            session.PreviousSendingChainLength);
+
+                        byte[] ciphertext;
+                        using (msgKey)
+                        using (var expanded = msgKey.Expand(msgCounter))
+                        {
+                            ciphertext = _cryptoEngine.EncryptAesGcm(
+                                expanded.CipherKey,
+                                expanded.Nonce,
+                                job.Payload.Span,
+                                DirectRatchetSession.BuildCanonicalAssociatedData(
+                                    session.LocalIdentityKey, session.RemoteIdentityKey, header));
+                        }
+
+                        await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
+                        var innerDirectBytes = _wirePacker.PackDirectRatchetMessage(header, ciphertext);
+                        var wireBytes = pending != null
+                            ? _wirePacker.PackHandshakeMessage(
+                                new HandshakeHeader(
+                                    pending.LocalIdentityKey,
+                                    pending.BaseKey,
+                                    pending.SignedPreKeyId.Value,
+                                    pending.OneTimePreKeyId,
+                                    pending.PqPreKeyId,
+                                    pending.PqKemCiphertext,
+                                    pending.SenderRegistrationId),
+                                innerDirectBytes)
+                            : innerDirectBytes;
+                        job.SetCachedDevicePayload(deviceId, regId, wireBytes);
+                        continue;
+                    }
                 }
 
                 // 3) No active session (newly linked MissingDevice or reset StaleDevice) ->
@@ -319,41 +348,65 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
         }
 
         var session = sessionResult.Value!;
+        var tokensResult = await _relayDirectory.GetMailboxTokensAsync(
+            job.OwnerIdentityId, job.SenderDeviceId, job.Route.RelayIdentityId, ct).ConfigureAwait(false);
+        if (tokensResult.IsFailure || tokensResult.Value == null)
+        {
+            return DomainResult<ReadOnlyMemory<byte>>.Failure(new DomainError(
+                "MAILBOX_TOKENS_MISSING",
+                "Cannot send a PreKey handshake without the local device's mailbox token triad for the relay."));
+        }
+
         var stepResult = session.StepSendingChain(_cryptoEngine);
         if (stepResult.IsFailure)
         {
             return DomainResult<ReadOnlyMemory<byte>>.Failure(stepResult.Error!);
         }
 
-        var (counter, messageKey, _) = stepResult.Value;
+        var (counter, messageKey, localEphemeralKey) = stepResult.Value;
+        var ratchetHeader = new RatchetHeader(
+            localEphemeralKey ?? session.LocalEphemeralPublicKey!,
+            counter,
+            session.PreviousSendingChainLength);
         byte[] encryptedInitialPayload;
         using (messageKey)
         using (var expanded = messageKey.Expand(counter))
         {
-            encryptedInitialPayload = _cryptoEngine.EncryptAesGcm(
+            var aeadCiphertext = _cryptoEngine.EncryptAesGcm(
                 expanded.CipherKey,
                 expanded.Nonce,
                 job.Payload.Span,
-                HandshakeInitiator.BuildAssociatedData(ownerPublicKey, bundle.IdentityKey, bundle.PqPreKeyPublic));
+                DirectRatchetSession.BuildCanonicalAssociatedData(ownerPublicKey, bundle.IdentityKey, ratchetHeader));
+            encryptedInitialPayload = _wirePacker.PackDirectRatchetMessage(ratchetHeader, aeadCiphertext).ToArray();
         }
 
+        uint? opkId = bundle.OneTimePreKey != null ? bundle.OneTimePreKeyId : null;
         var record = await _sessionRepo.GetRecordAsync(
                 job.OwnerIdentityId, job.SenderDeviceId, targetId, bundle.DeviceId, job.Route.RelayIdentityId, ct).ConfigureAwait(false)
             ?? new DirectRatchetSessionRecord(job.OwnerIdentityId, job.SenderDeviceId, targetId, bundle.DeviceId, job.Route.RelayIdentityId);
+        session.SetPendingPreKey(new UnacknowledgedPreKeyState(
+            ownerPublicKey,
+            x3dh.Value!.EphemeralPublicKey,
+            bundle.SignedPreKeyId,
+            opkId,
+            bundle.PqPreKeyId,
+            x3dh.Value!.PqKemCiphertext,
+            _timeProvider.UtcNow,
+            tokensResult.Value.RegistrationId));
         record.InstallLocalInitiation(session);
         record.OnSend();
         await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
         await _deviceStore.UpsertAsync(targetId, job.Route.RelayEndpoint, bundle.DeviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
         await _deviceStore.UpsertIdentityKeyAsync(targetId, bundle.IdentityKey, ct).ConfigureAwait(false);
 
-        uint? opkId = bundle.OneTimePreKey != null ? bundle.OneTimePreKeyId : null;
         var header = new HandshakeHeader(
             ownerPublicKey,
             x3dh.Value!.EphemeralPublicKey,
             bundle.SignedPreKeyId.Value,
             opkId,
             bundle.PqPreKeyId,
-            x3dh.Value!.PqKemCiphertext);
+            x3dh.Value!.PqKemCiphertext,
+            tokensResult.Value.RegistrationId);
 
         var packed = _wirePacker.PackHandshakeMessage(header, encryptedInitialPayload);
         return DomainResult<ReadOnlyMemory<byte>>.Success(packed);

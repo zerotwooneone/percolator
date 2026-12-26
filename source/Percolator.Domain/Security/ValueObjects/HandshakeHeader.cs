@@ -11,4 +11,5 @@ public sealed record HandshakeHeader(
     uint SignedPreKeyId,
     uint? OneTimePreKeyId,
     PqPreKeyId PqPreKeyId,
-    PqKemCiphertextBytes PqKemCiphertext);
+    PqKemCiphertextBytes PqKemCiphertext,
+    RegistrationId SenderRegistrationId);

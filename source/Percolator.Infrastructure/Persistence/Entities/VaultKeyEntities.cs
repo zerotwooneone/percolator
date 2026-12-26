@@ -69,3 +69,19 @@ public sealed class VaultPqOneTimePreKeyEntity
     public DateTimeOffset? ConsumedAtUtc { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
 }
+
+/// <summary>
+/// Durable replay gate for responder-side PQXDH pre-key usage (libsignal
+/// <c>KyberPreKeyStore::mark_kyber_pre_key_used</c>): once a <c>(PqPreKeyId, SignedPreKeyId, BaseKey)</c>
+/// triple has produced a verified handshake, any retransmitted initiation with the same
+/// triple is rejected — surviving app restarts, unlike the volatile in-memory replay filter.
+/// </summary>
+public sealed class VaultUsedPreKeyBaseKeyEntity
+{
+    public Guid OwnerIdentityId { get; set; }
+    public uint DeviceId { get; set; }
+    public uint PqPreKeyId { get; set; }
+    public uint SignedPreKeyId { get; set; }
+    public byte[] BaseKey { get; set; } = Array.Empty<byte>();   // 32-byte initiator ephemeral (base) key
+    public DateTimeOffset UsedAtUtc { get; set; }
+}

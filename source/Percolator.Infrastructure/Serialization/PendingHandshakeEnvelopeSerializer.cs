@@ -31,6 +31,7 @@ internal static class PendingHandshakeEnvelopeSerializer
             PqPreKeyId = envelope.PqPreKeyId.Value,
             PqKemCiphertext = ByteString.CopyFrom(envelope.PqKemCiphertext.Span),
             EncryptedPayload = ByteString.CopyFrom(envelope.EncryptedPayload.Span),
+            SenderRegistrationId = envelope.SenderRegistrationId.Value,
             ReceivedAtUnixMs = envelope.ReceivedAtUtc.ToUnixTimeMilliseconds(),
             ContentHint = envelope.ContentHint,
             MessageType = envelope.MessageType
@@ -84,7 +85,8 @@ internal static class PendingHandshakeEnvelopeSerializer
         // ids can.
         if (proto.SenderDeviceId == 0 || proto.SenderIdentityKey.IsEmpty ||
             proto.SenderEphemeralKey.IsEmpty || proto.SignedPreKeyId == 0 ||
-            proto.PqPreKeyId == 0 || proto.PqKemCiphertext.IsEmpty)
+            proto.PqPreKeyId == 0 || proto.PqKemCiphertext.IsEmpty ||
+            proto.SenderRegistrationId == 0)
         {
             throw new InvalidDataException(
                 "PendingHandshakeEnvelopeProto is missing a required field.");
@@ -106,6 +108,7 @@ internal static class PendingHandshakeEnvelopeSerializer
             PqKemCiphertextBytes.FromSpan(proto.PqKemCiphertext.Span),
             proto.EncryptedPayload.ToByteArray(),
             DateTimeOffset.FromUnixTimeMilliseconds(proto.ReceivedAtUnixMs),
+            new RegistrationId(proto.SenderRegistrationId),
             groupChannelId)
         {
             RelayEndpoint = proto.HasRelayEndpoint ? RelayEndpoint.Parse(proto.RelayEndpoint) : null,

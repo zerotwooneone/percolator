@@ -79,6 +79,7 @@ public sealed record InboundHandshakeEnvelope(
     PqKemCiphertextBytes PqKemCiphertext,
     ReadOnlyMemory<byte> EncryptedPayload,
     DateTimeOffset ReceivedAtUtc,
+    RegistrationId SenderRegistrationId,
     ChannelId? GroupChannelId = null)
     : InboundEnvelope(GroupChannelId ?? new ChannelId(), RecipientIdentityId, SenderIdentityId, SenderDeviceId, ReceivedAtUtc);
 

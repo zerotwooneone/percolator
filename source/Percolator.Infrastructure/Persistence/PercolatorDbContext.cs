@@ -25,6 +25,7 @@ public class PercolatorDbContext : DbContext
     public DbSet<VaultOneTimePreKeyEntity> VaultOneTimePreKeys => Set<VaultOneTimePreKeyEntity>();
     public DbSet<VaultPqSignedPreKeyEntity> VaultPqSignedPreKeys => Set<VaultPqSignedPreKeyEntity>();
     public DbSet<VaultPqOneTimePreKeyEntity> VaultPqOneTimePreKeys => Set<VaultPqOneTimePreKeyEntity>();
+    public DbSet<VaultUsedPreKeyBaseKeyEntity> VaultUsedPreKeyBaseKeys => Set<VaultUsedPreKeyBaseKeyEntity>();
     public DbSet<VaultRatchetSessionEntity> VaultRatchetSessions => Set<VaultRatchetSessionEntity>();
     public DbSet<VaultSenderKeyRecordEntity> VaultSenderKeyRecords => Set<VaultSenderKeyRecordEntity>();
     public DbSet<VaultGroupCredentialsEntity> VaultGroupCredentials => Set<VaultGroupCredentialsEntity>();
@@ -185,6 +186,17 @@ public class PercolatorDbContext : DbContext
             entity.Property(e => e.PrivateKey).HasColumnType("BLOB");
             entity.HasIndex(e => new { e.OwnerIdentityId, e.DeviceId, e.IsConsumed })
                 .HasDatabaseName("ix_vault_pqopk_unconsumed");
+            entity.HasOne<VaultIdentityKeyEntity>()
+                .WithMany()
+                .HasForeignKey(e => e.OwnerIdentityId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+        // 5c. Vault Used PreKey Base Keys (durable responder replay gate)
+        modelBuilder.Entity<VaultUsedPreKeyBaseKeyEntity>(entity =>
+        {
+            entity.ToTable("vault_used_prekey_base_keys");
+            entity.HasKey(e => new { e.OwnerIdentityId, e.DeviceId, e.PqPreKeyId, e.SignedPreKeyId, e.BaseKey });
+            entity.Property(e => e.BaseKey).HasColumnType("BLOB");
             entity.HasOne<VaultIdentityKeyEntity>()
                 .WithMany()
                 .HasForeignKey(e => e.OwnerIdentityId)

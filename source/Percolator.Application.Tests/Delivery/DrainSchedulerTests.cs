@@ -784,7 +784,7 @@ public sealed class DrainSchedulerTests
                 recipientId, PublicIdentityId.New(), DeviceId.Primary,
                 IdentityKey.FromSpan(new byte[32]),
                 DhPublicKey.FromSpan(new byte[32]),
-                1, null, PqPreKeyId.First, PqTestKeys.DummyCiphertext(), new byte[] { 1 }, DateTimeOffset.UtcNow));
+                1, null, PqPreKeyId.First, PqTestKeys.DummyCiphertext(), new byte[] { 1 }, DateTimeOffset.UtcNow, new RegistrationId(1u)));
 
         public DomainResult<InboundEnvelope> UnwrapDirect(ReadOnlyMemory<byte> payloadBytes, PublicIdentityId recipientId) =>
             throw new NotSupportedException();
