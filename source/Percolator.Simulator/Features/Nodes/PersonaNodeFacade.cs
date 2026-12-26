@@ -198,52 +198,17 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         return list;
     }
 
-    public Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default)
-        => LinkExchangeAsync(endpoint, relaySigningPublicKey: null, ct);
-
-    public async Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, IdentityKey? relaySigningPublicKey, CancellationToken ct = default)
+    public async Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         using var scope = _personaHost.Services.CreateScope();
-        var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
-        if (relaySigningPublicKey is null)
-        {
-            // Resolve the pinned key from an existing registration; a never-registered
-            // relay must supply its signing key out-of-band (fail-closed).
-            var entries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
-            relaySigningPublicKey = entries.FirstOrDefault(e => e.Endpoint == endpoint)?.RelaySigningPublicKey;
-            if (relaySigningPublicKey is null)
-            {
-                return DomainResult.Failure(new DomainError(
-                    "RELAY_SIGNING_KEY_MISSING", "Relay has no pinned signing key to derive its canonical identity."));
-            }
-        }
-
-        var relayIdentityId = RelayRegistration.DeriveRelayIdentityId(relaySigningPublicKey);
-        var regResult = await relayDirectory.RegisterRemoteRelayAsync(endpoint, relaySigningPublicKey, ct: ct).ConfigureAwait(false);
-        if (regResult.IsFailure && regResult.Error.Code != "RELAY_ALREADY_REGISTERED")
-        {
-            return DomainResult.Failure(regResult.Error);
-        }
-
-        var linkResult = await relayDirectory.LinkIdentityAsync(
-            relayIdentityId, PublicIdentityId, DeviceId.Primary, drainToken: null, ct).ConfigureAwait(false);
+        var linkWorkflow = scope.ServiceProvider.GetRequiredService<Percolator.Application.Delivery.IRelayLinkWorkflow>();
+        var linkResult = await linkWorkflow
+            .LinkAndBootstrapRemoteRelayAsync(PublicIdentityId, DeviceId.Primary, endpoint, 20u, ct)
+            .ConfigureAwait(false);
         if (linkResult.IsFailure)
         {
             return DomainResult.Failure(linkResult.Error);
-        }
-
-        var provResult = await relayDirectory.EnsureMailboxProvisionedAsync(relayIdentityId, PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
-        if (provResult.IsFailure)
-        {
-            return DomainResult.Failure(provResult.Error);
-        }
-
-        var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
-        var tokensResult = await relayDirectory.GetMailboxTokensAsync(PublicIdentityId, DeviceId.Primary, relayIdentityId, ct).ConfigureAwait(false);
-        if (tokensResult.IsSuccess)
-        {
-            await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, endpoint, tokensResult.Value!, 0u, 0u, ct).ConfigureAwait(false);
         }
 
         var publishResult = await _personaHost.PublishProfileAsync(advanceRevision: false, ct).ConfigureAwait(false);
@@ -256,7 +221,6 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
 
         return DomainResult.Success();
     }
-
     public async Task<DomainResult> UnlinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
@@ -361,35 +325,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         using var scope = _personaHost.Services.CreateScope();
         var workflow = scope.ServiceProvider.GetRequiredService<IInboundConnectionWorkflow>();
         var result = await workflow.AcceptRequestAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
-        if (!result.IsSuccess)
-        {
-            return DomainResult.Failure(result.Error);
-        }
-
-        // Relay protocol flow: Send inviter's Profile Capability to requester
-        // so the requester acquires the inviter's authentic DeliveryToken on this Exchange.
-        // Best-effort: the contact is already approved, so a share failure must not fail the approval.
-        try
-        {
-            var routingRepo = scope.ServiceProvider.GetRequiredService<IPeerMailboxRoutingRepository>();
-            var route = await routingRepo.GetByPeerIdAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
-            var profileSync = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
-            var shareRes = await profileSync.ShareProfileWithPeerAsync(
-                PublicIdentityId, requesterId, _personaHost.ProfileRevision,
-                relayEndpoint: route?.RelayEndpoint, ct: ct).ConfigureAwait(false);
-            if (!shareRes.IsSuccess)
-            {
-                var logger = scope.ServiceProvider.GetService<ILogger<PersonaNodeFacade>>();
-                logger?.LogWarning("Failed to dispatch ProfileCapability reply: {ErrorCode} - {ErrorDescription}", shareRes.Error.Code, shareRes.Error.Description);
-            }
-        }
-        catch (Exception ex)
-        {
-            var logger = scope.ServiceProvider.GetService<ILogger<PersonaNodeFacade>>();
-            logger?.LogWarning(ex, "Failed to dispatch ProfileCapability reply: {Message}", ex.Message);
-        }
-
-        return DomainResult.Success();
+        return result.IsSuccess ? DomainResult.Success() : DomainResult.Failure(result.Error);
     }
 
     public async Task<DomainResult> RejectInboundRequestAsync(PublicIdentityId requesterId, CancellationToken ct = default)

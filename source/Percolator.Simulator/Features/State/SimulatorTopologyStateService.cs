@@ -136,10 +136,15 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
 
             if (initialRelay != null)
             {
-                var relayKey = _exchangeFacades.Values
-                    .FirstOrDefault(e => e.Endpoint == initialRelay)
-                    ?.RelaySigningPublicKey;
-                await facade.LinkExchangeAsync(initialRelay, relayKey, ct).ConfigureAwait(false);
+                var linkResult = await facade.LinkExchangeAsync(initialRelay, ct).ConfigureAwait(false);
+                if (linkResult.IsFailure)
+                {
+                    _personaHosts.TryRemove(nodeId, out _);
+                    _personaFacades.TryRemove(nodeId, out _);
+                    await host.DisposeAsync().ConfigureAwait(false);
+                    throw new InvalidOperationException(
+                        $"Failed to link persona '{displayName}' to exchange {initialRelay}: {linkResult.Error.Code} - {linkResult.Error.Description}");
+                }
             }
 
             var summary = await CreatePersonaSummaryAsync(host, facade, ct).ConfigureAwait(false);

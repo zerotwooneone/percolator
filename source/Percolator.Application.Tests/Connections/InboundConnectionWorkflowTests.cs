@@ -31,6 +31,9 @@ public sealed class InboundConnectionWorkflowTests
     private InMemoryPeerMailboxRoutingRepository _routingRepo = null!;
     private TestDateTimeProvider _timeProvider = null!;
     private FakeEventPublisher _eventPublisher = null!;
+    private StubInitialHandshakePayloadProvider _initialPayloadProvider = null!;
+    private FakePayloadSender _payloadSender = null!;
+    private FakeLocalDeviceContext _localDeviceContext = null!;
     private InboundConnectionWorkflow _sut = null!;
 
     private FakeRelayDirectory _relayDirectory = null!;
@@ -50,6 +53,9 @@ public sealed class InboundConnectionWorkflowTests
         _routingRepo = new InMemoryPeerMailboxRoutingRepository();
         _timeProvider = new TestDateTimeProvider();
         _eventPublisher = new FakeEventPublisher();
+        _initialPayloadProvider = new StubInitialHandshakePayloadProvider();
+        _payloadSender = new FakePayloadSender();
+        _localDeviceContext = new FakeLocalDeviceContext();
 
         _personaId = PublicIdentityId.New();
         _requesterId = PublicIdentityId.New();
@@ -81,6 +87,9 @@ public sealed class InboundConnectionWorkflowTests
             _relayDirectory,
             _timeProvider,
             _eventPublisher,
+            _initialPayloadProvider,
+            _payloadSender,
+            _localDeviceContext,
             NullLogger<InboundConnectionWorkflow>.Instance);
     }
 
@@ -89,15 +98,18 @@ public sealed class InboundConnectionWorkflowTests
     {
         var logger = NullLogger<InboundConnectionWorkflow>.Instance;
 
-        Action act1 = () => new InboundConnectionWorkflow(null!, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, logger);
-        Action act2 = () => new InboundConnectionWorkflow(_contactCoordinator, null!, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, logger);
-        Action act3 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, null!, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, logger);
-        Action act4 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, null!, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, logger);
-        Action act5 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, null!, _relayDirectory, _timeProvider, _eventPublisher, logger);
-        Action act6 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, null!, _timeProvider, _eventPublisher, logger);
-        Action act7 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, null!, _eventPublisher, logger);
-        Action act8 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, null!, logger);
-        Action act9 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, null!);
+        Action act1 = () => new InboundConnectionWorkflow(null!, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, _initialPayloadProvider, _payloadSender, _localDeviceContext, logger);
+        Action act2 = () => new InboundConnectionWorkflow(_contactCoordinator, null!, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, _initialPayloadProvider, _payloadSender, _localDeviceContext, logger);
+        Action act3 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, null!, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, _initialPayloadProvider, _payloadSender, _localDeviceContext, logger);
+        Action act4 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, null!, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, _initialPayloadProvider, _payloadSender, _localDeviceContext, logger);
+        Action act5 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, null!, _relayDirectory, _timeProvider, _eventPublisher, _initialPayloadProvider, _payloadSender, _localDeviceContext, logger);
+        Action act6 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, null!, _timeProvider, _eventPublisher, _initialPayloadProvider, _payloadSender, _localDeviceContext, logger);
+        Action act7 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, null!, _eventPublisher, _initialPayloadProvider, _payloadSender, _localDeviceContext, logger);
+        Action act8 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, null!, _initialPayloadProvider, _payloadSender, _localDeviceContext, logger);
+        Action act9 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, null!, _payloadSender, _localDeviceContext, logger);
+        Action act10 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, _initialPayloadProvider, null!, _localDeviceContext, logger);
+        Action act11 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, _initialPayloadProvider, _payloadSender, null!, logger);
+        Action act12 = () => new InboundConnectionWorkflow(_contactCoordinator, _handshakeService, _pendingHandshakeRepo, _channelRepo, _routingRepo, _relayDirectory, _timeProvider, _eventPublisher, _initialPayloadProvider, _payloadSender, _localDeviceContext, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -108,6 +120,9 @@ public sealed class InboundConnectionWorkflowTests
         act7.Should().Throw<ArgumentNullException>();
         act8.Should().Throw<ArgumentNullException>();
         act9.Should().Throw<ArgumentNullException>();
+        act10.Should().Throw<ArgumentNullException>();
+        act11.Should().Throw<ArgumentNullException>();
+        act12.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
@@ -283,6 +298,49 @@ public sealed class InboundConnectionWorkflowTests
 
         public ValueTask<DomainResult<PeerContact>> HandleInboundRequestAsync(PublicIdentityId ownerId, PublicIdentityId remotePeerId, IdentityKey peerPublicKey, string proposedNickname, CancellationToken ct = default)
             => throw new NotImplementedException();
+    }
+
+    [Test]
+    public async Task AcceptRequestAsync_DispatchesInitialHandshakePayloadToRequester()
+    {
+        var result = await _sut.AcceptRequestAsync(_personaId, _requesterId);
+
+        result.IsSuccess.Should().BeTrue();
+        _payloadSender.SentPayloads.Should().ContainSingle(
+            "accepting a request shares the approver's initial capability back over the new channel");
+        var ctx = _payloadSender.SentPayloads[0];
+        ctx.ChannelId.Should().Be(Domain.Channels.ValueObjects.ChannelId.DeterministicForDirect(_personaId, _requesterId, _relayIdentityId));
+        ctx.SenderIdentityId.Should().Be(_personaId);
+        ctx.RecipientIdentityId.Should().Be(_requesterId);
+        ctx.AppId.Should().Be(StubInitialHandshakePayloadProvider.StubAppId);
+        ctx.Route.Should().Be(DeliveryRoute.RelayedOneToOne);
+        ctx.Payload.ToArray().Should().BeEquivalentTo(StubInitialHandshakePayloadProvider.StubPayload);
+    }
+
+    [Test]
+    public async Task AcceptRequestAsync_WhenNoInitialPayload_SendsNothing()
+    {
+        _initialPayloadProvider.NextPayload = null;
+
+        var result = await _sut.AcceptRequestAsync(_personaId, _requesterId);
+
+        result.IsSuccess.Should().BeTrue();
+        _payloadSender.SentPayloads.Should().BeEmpty();
+    }
+
+    private sealed class StubInitialHandshakePayloadProvider : IInitialHandshakePayloadProvider
+    {
+        public static readonly AppId StubAppId = new(42);
+        public static readonly byte[] StubPayload = { 0xDE, 0xAD, 0xBE, 0xEF };
+
+        public (AppId AppId, ReadOnlyMemory<byte> Payload)? NextPayload { get; set; } =
+            (StubAppId, StubPayload);
+
+        public ValueTask<(AppId AppId, ReadOnlyMemory<byte> Payload)?> CreateInitialPayloadAsync(
+            PublicIdentityId localIdentityId,
+            Domain.Channels.ValueObjects.ChannelId channelId,
+            CancellationToken ct = default)
+            => ValueTask.FromResult(NextPayload);
     }
 
     private sealed class FakeHandshakeService : IHandshakeResponder

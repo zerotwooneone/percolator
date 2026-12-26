@@ -112,8 +112,16 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
         }
 
         // Link both personas to both exchanges
-        await alice.LinkExchangeAsync(relayBeta.Endpoint, relayBeta.RelaySigningPublicKey, ct).ConfigureAwait(false);
-        await bob.LinkExchangeAsync(relayAlpha.Endpoint, relayAlpha.RelaySigningPublicKey, ct).ConfigureAwait(false);
+        var aliceBetaLink = await alice.LinkExchangeAsync(relayBeta.Endpoint, ct).ConfigureAwait(false);
+        if (!aliceBetaLink.IsSuccess)
+        {
+            throw new InvalidOperationException($"Failed to link Alice to Relay-Beta: {aliceBetaLink.Error.Description}");
+        }
+        var bobAlphaLink = await bob.LinkExchangeAsync(relayAlpha.Endpoint, ct).ConfigureAwait(false);
+        if (!bobAlphaLink.IsSuccess)
+        {
+            throw new InvalidOperationException($"Failed to link Bob to Relay-Alpha: {bobAlphaLink.Error.Description}");
+        }
 
         // Channel 1 over Relay-Alpha
         var invAlpha = await alice.CreateInvitationAsync(relayAlpha.Endpoint, ct).ConfigureAwait(false);

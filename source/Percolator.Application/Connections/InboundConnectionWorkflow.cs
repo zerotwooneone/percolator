@@ -13,6 +13,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Model;
+using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
 using Percolator.PluginSdk.Profiles;
 
@@ -30,6 +31,9 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
     private readonly IRelayDirectory _relayDirectory;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IEventPublisher _eventPublisher;
+    private readonly IInitialHandshakePayloadProvider _initialPayloadProvider;
+    private readonly IPayloadSender _payloadSender;
+    private readonly ILocalDeviceContext _localDeviceContext;
     private readonly ILogger<InboundConnectionWorkflow> _logger;
 
     public InboundConnectionWorkflow(
@@ -41,6 +45,9 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
         IRelayDirectory relayDirectory,
         IDateTimeProvider timeProvider,
         IEventPublisher eventPublisher,
+        IInitialHandshakePayloadProvider initialPayloadProvider,
+        IPayloadSender payloadSender,
+        ILocalDeviceContext localDeviceContext,
         ILogger<InboundConnectionWorkflow> logger)
     {
         _contactCoordinator = contactCoordinator ?? throw new ArgumentNullException(nameof(contactCoordinator));
@@ -51,6 +58,9 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
+        _initialPayloadProvider = initialPayloadProvider ?? throw new ArgumentNullException(nameof(initialPayloadProvider));
+        _payloadSender = payloadSender ?? throw new ArgumentNullException(nameof(payloadSender));
+        _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -156,6 +166,34 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
         finally
         {
             channel.ClearDomainEvents();
+        }
+
+        try
+        {
+            var initialPayload = await _initialPayloadProvider.CreateInitialPayloadAsync(personaId, channel.Id, ct).ConfigureAwait(false);
+            if (initialPayload.HasValue)
+            {
+                var sendRes = await _payloadSender.SendPayloadAsync(
+                    new OutboundPayloadContext(
+                        channel.Id,
+                        personaId,
+                        requesterId,
+                        _localDeviceContext.LocalDeviceId,
+                        initialPayload.Value.AppId,
+                        initialPayload.Value.Payload,
+                        DeliveryRoute.RelayedOneToOne),
+                    ct).ConfigureAwait(false);
+                if (sendRes.IsFailure)
+                {
+                    _logger.LogWarning(
+                        "Initial profile capability share-back after accepting {RequesterId} failed: {Code} - {Description}",
+                        requesterId, sendRes.Error.Code, sendRes.Error.Description);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Non-fatal error sharing profile capability after accepting {RequesterId}.", requesterId);
         }
 
         return DomainResult<bool>.Success(true);

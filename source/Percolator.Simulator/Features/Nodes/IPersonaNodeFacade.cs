@@ -28,7 +28,6 @@ public interface IPersonaNodeFacade
     Task SetDrainActiveAsync(bool active);
     Task<IReadOnlyList<LinkedExchangeReadModel>> GetLinkedExchangesAsync(CancellationToken ct = default);
     Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default);
-    Task<DomainResult> LinkExchangeAsync(RelayEndpoint endpoint, IdentityKey? relaySigningPublicKey, CancellationToken ct = default);
     Task<DomainResult> UnlinkExchangeAsync(RelayEndpoint endpoint, CancellationToken ct = default);
     Task<DomainResult> ForceReDrainAsync(RelayEndpoint endpoint, CancellationToken ct = default);
 
