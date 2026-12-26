@@ -337,6 +337,20 @@ public sealed class HandshakeResponder : IHandshakeResponder
 
                 decryptedToDispatch = decryptResult.Value;
 
+                // Identity-key pin — post-AEAD (a forged claimed key is never written to
+                // the pin store) but pre-commit, so a KeyMismatch leaves zero side effects.
+                var keyPinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+                    envelope.RecipientIdentityId,
+                    envelope.SenderIdentityId,
+                    envelope.SenderIdentityKey,
+                    _timeProvider.UtcNow,
+                    ct).ConfigureAwait(false);
+                if (keyPinOutcome == IdentityPinOutcome.KeyMismatch)
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "IDENTITY_KEY_MISMATCH", "Sender identity key does not match pinned identity key."));
+                }
+
                 if (matched.Value.IsActive)
                 {
                     record.ReplaceActiveSession(trialSession);
@@ -352,17 +366,6 @@ public sealed class HandshakeResponder : IHandshakeResponder
                 await _deviceRegistrationStore.UpsertAsync(
                     envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope.RelayIdentityId.Value,
                     envelope.SenderDeviceId, envelope.SenderRegistrationId, ct).ConfigureAwait(false);
-                var keyPinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
-                    envelope.RecipientIdentityId,
-                    envelope.SenderIdentityId,
-                    envelope.SenderIdentityKey,
-                    _timeProvider.UtcNow,
-                    ct).ConfigureAwait(false);
-                if (keyPinOutcome == IdentityPinOutcome.KeyMismatch)
-                {
-                    return DomainResult.Failure(new DomainError(
-                        "IDENTITY_KEY_MISMATCH", "Sender identity key does not match pinned identity key."));
-                }
             }
             else
             {
@@ -488,7 +491,23 @@ public sealed class HandshakeResponder : IHandshakeResponder
                 }
 
                 // Post-AEAD commit — only now, with the handshake cryptographically
-                // verified, may anything record or consume:
+                // verified, may anything record or consume. The identity-key pin comes
+                // first: post-AEAD so a forged claimed key is never written to the pin
+                // store, pre-commit so a KeyMismatch consumes no pre-keys and commits no
+                // session.
+                var keyPinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+                    envelope.RecipientIdentityId,
+                    envelope.SenderIdentityId,
+                    envelope.SenderIdentityKey,
+                    _timeProvider.UtcNow,
+                    ct).ConfigureAwait(false);
+                if (keyPinOutcome == IdentityPinOutcome.KeyMismatch)
+                {
+                    session.Zeroize();
+                    return DomainResult.Failure(new DomainError(
+                        "IDENTITY_KEY_MISMATCH", "Sender identity key does not match pinned identity key."));
+                }
+
                 // 1. Volatile replay filter — needed only for OPK-less invitations, which
                 //    have no single-use token; OPK-carrying invites are already single-use
                 //    via atomic consumption. Running it after AEAD means a corrupted first
@@ -563,17 +582,6 @@ public sealed class HandshakeResponder : IHandshakeResponder
                 await _deviceRegistrationStore.UpsertAsync(
                     envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope.RelayIdentityId.Value,
                     envelope.SenderDeviceId, envelope.SenderRegistrationId, ct).ConfigureAwait(false);
-                var keyPinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
-                    envelope.RecipientIdentityId,
-                    envelope.SenderIdentityId,
-                    envelope.SenderIdentityKey,
-                    _timeProvider.UtcNow,
-                    ct).ConfigureAwait(false);
-                if (keyPinOutcome == IdentityPinOutcome.KeyMismatch)
-                {
-                    return DomainResult.Failure(new DomainError(
-                        "IDENTITY_KEY_MISMATCH", "Sender identity key does not match pinned identity key."));
-                }
             }
         }
 

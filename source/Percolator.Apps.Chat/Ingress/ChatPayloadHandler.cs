@@ -254,7 +254,9 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                     : DeliveryToken.DeriveFromProfileKey(profileKey);
 
                 var capabilityRelayIdentityId = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
-                    .FirstOrDefault(entry => entry.Endpoint == relayEndpoint)
+                    .FirstOrDefault(entry =>
+                        string.Equals(entry.Endpoint.Host, relayEndpoint.Host, StringComparison.OrdinalIgnoreCase) &&
+                        entry.Endpoint.Port == relayEndpoint.Port)
                     ?.RelayIdentityId;
                 if (capabilityRelayIdentityId.HasValue)
                 {

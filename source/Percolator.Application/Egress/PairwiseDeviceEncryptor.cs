@@ -281,7 +281,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
             ?? await _identityKeyPinStore.GetPinnedKeyAsync(job.OwnerIdentityId, targetId, ct).ConfigureAwait(false);
         // For a pinned contact or previously seen peer, strictly enforce key equality;
         // for a first-ever Group V2 co-member (authenticated via GroupSendFullToken), TOFU-verify
-        // the bundle's self-signatures and pin bundle.IdentityKey in _deviceStore below.
+        // the bundle's self-signatures and pin bundle.IdentityKey in _identityKeyPinStore below.
         var verificationKey = pinnedKey ?? (gseToken != null ? bundle.IdentityKey : null);
         if (verificationKey == null ||
             (pinnedKey != null && !bundle.IdentityKey.Equals(pinnedKey)) ||

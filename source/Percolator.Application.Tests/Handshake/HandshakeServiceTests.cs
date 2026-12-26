@@ -3,6 +3,7 @@ using Percolator.Application.Egress;
 using Percolator.Application.Handshake;
 using Percolator.Application.Services;
 using Percolator.Application.Ingress;
+using Percolator.Application.Ports;
 using Percolator.Application.Profiles;
 using Percolator.Application.Routing;
 using Percolator.Application.Tests.TestDoubles;
@@ -712,6 +713,37 @@ public sealed class HandshakeServiceTests
             .Should().BeTrue();
         (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, device2, TestRelayIdentityId))
             .Should().BeTrue();
+    }
+
+    [Test]
+    public async Task CompletePendingHandshakeAsync_PinMismatch_LeavesNoSideEffects()
+    {
+        // A stranger invite quarantines carrying Alice's key X.
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+        var envelope = BuildAliceEnvelope(bobBundle, "hi"u8.ToArray());
+        (await _handshakeResponder.ReceiveInvitationAsync(envelope)).IsSuccess.Should().BeTrue();
+
+        // Before approval, a different key Y gets pinned for Alice — e.g. via a group
+        // co-member invite processed while the 1:1 envelope sat in quarantine.
+        var otherKey = IdentityKey.FromSpan(new byte[32].Select((_, i) => i == 0 ? (byte)0x77 : (byte)0).ToArray());
+        (await _identityKeyPinStore.VerifyOrPinAsync(_bobId, _aliceId, otherKey, _timeProvider.UtcNow))
+            .Should().Be(IdentityPinOutcome.PinnedFirstUse);
+
+        // Approval + completion now fails the pin check — after AEAD verification but
+        // before any commit, so nothing may be recorded or consumed.
+        var approveResult = await _coordinator.ApproveRequestAsync(_bobId, _aliceId);
+        approveResult.IsSuccess.Should().BeTrue();
+        var result = await _handshakeResponder.CompletePendingHandshakeAsync(_bobId, _aliceId);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("IDENTITY_KEY_MISMATCH");
+        (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId))
+            .Should().BeFalse("a rejected invitation must not leave a committed session");
+        (await _preKeyStore.CountAvailableOneTimePreKeysAsync(_bobId, DeviceId.Primary)).Should().Be(1);
+        (await _preKeyStore.CountAvailablePqOneTimePreKeysAsync(_bobId, DeviceId.Primary)).Should().Be(1);
+        (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId))
+            .Should().ContainSingle("a failed completion retains the quarantined envelope");
     }
 
     /// <summary>

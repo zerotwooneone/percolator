@@ -215,6 +215,20 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             _timeProvider.UtcNow,
             tokensResult.Value.RegistrationId);
 
+        // Pin the remote identity key before installing the session — a KeyMismatch must
+        // abort the initiation with zero committed state (no session, no outbox job).
+        var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+            ownerId,
+            remotePeerId,
+            remoteBundle.IdentityKey,
+            _timeProvider.UtcNow,
+            ct).ConfigureAwait(false);
+        if (pinOutcome == IdentityPinOutcome.KeyMismatch)
+        {
+            return DomainResult<DirectRatchetSession>.Failure(new DomainError(
+                "IDENTITY_KEY_MISMATCH", "Remote pre-key bundle identity key does not match pinned identity key."));
+        }
+
         var pairwiseLockId = ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayIdentityId);
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
@@ -257,18 +271,6 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         if (jobResult.IsFailure)
         {
             return DomainResult<DirectRatchetSession>.Failure(jobResult.Error!);
-        }
-
-        var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
-            ownerId,
-            remotePeerId,
-            remoteBundle.IdentityKey,
-            _timeProvider.UtcNow,
-            ct).ConfigureAwait(false);
-        if (pinOutcome == IdentityPinOutcome.KeyMismatch)
-        {
-            return DomainResult<DirectRatchetSession>.Failure(new DomainError(
-                "IDENTITY_KEY_MISMATCH", "Remote pre-key bundle identity key does not match pinned identity key."));
         }
 
         await _outboxRepo.SaveAsync(jobResult.Value!, ct);
