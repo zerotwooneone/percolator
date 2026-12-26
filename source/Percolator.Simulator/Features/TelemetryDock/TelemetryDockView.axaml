@@ -328,11 +328,18 @@
                                             BorderThickness="1"
                                             CornerRadius="{DynamicResource ControlCornerRadius}"
                                             Padding="8">
-                                        <SelectableTextBlock Text="{Binding RawDetailsJson, FallbackValue='(No payload details captured)'}"
-                                                             FontFamily="{DynamicResource MonospaceFont}"
-                                                             FontSize="10"
-                                                             Foreground="{DynamicResource TextPrimary}"
-                                                             TextWrapping="Wrap" />
+                                        <TextBox Text="{Binding RawDetailsJson, Mode=OneWay, FallbackValue='(No payload details captured)'}"
+                                                 IsReadOnly="True"
+                                                 AcceptsReturn="True"
+                                                 TextWrapping="Wrap"
+                                                 MaxHeight="220"
+                                                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                                 Background="Transparent"
+                                                 BorderThickness="0"
+                                                 Padding="0"
+                                                 FontFamily="{DynamicResource MonospaceFont}"
+                                                 FontSize="10"
+                                                 Foreground="{DynamicResource TextPrimary}" />
                                     </Border>
 
                                     <TextBlock Text="Wire Hex Preview:"
@@ -344,11 +351,18 @@
                                             BorderThickness="1"
                                             CornerRadius="{DynamicResource ControlCornerRadius}"
                                             Padding="8">
-                                        <SelectableTextBlock Text="{Binding RawPayloadHexPreview, FallbackValue='(No hex dump)'}"
-                                                             FontFamily="{DynamicResource MonospaceFont}"
-                                                             FontSize="10"
-                                                             Foreground="{DynamicResource TextMonospace}"
-                                                             TextWrapping="Wrap" />
+                                        <TextBox Text="{Binding RawPayloadHexPreview, Mode=OneWay, FallbackValue='(No hex dump)'}"
+                                                 IsReadOnly="True"
+                                                 AcceptsReturn="True"
+                                                 TextWrapping="Wrap"
+                                                 MaxHeight="220"
+                                                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                                 Background="Transparent"
+                                                 BorderThickness="0"
+                                                 Padding="0"
+                                                 FontFamily="{DynamicResource MonospaceFont}"
+                                                 FontSize="10"
+                                                 Foreground="{DynamicResource TextMonospace}" />
                                     </Border>
                                 </StackPanel>
                             </ScrollViewer>
