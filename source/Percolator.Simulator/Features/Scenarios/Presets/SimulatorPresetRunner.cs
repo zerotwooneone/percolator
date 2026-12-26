@@ -61,13 +61,11 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
         }
 
         // Wait for Bob's inbound handshake to arrive and approve it
-        var approveResult = await WaitAndApproveInboundRequestAsync(alice, bob.PublicIdentityId, ct).ConfigureAwait(false);
+        var approveResult = await WaitAndApproveInboundRequestAsync(alice, bob, bob.PublicIdentityId, ct).ConfigureAwait(false);
         if (!approveResult.IsSuccess)
         {
             throw new InvalidOperationException($"Alice approval failed: {approveResult.Error.Description}");
         }
-
-        await Task.Delay(500, ct).ConfigureAwait(false);
 
         // Alice sends message to Bob
         var aliceConvs = await alice.GetConversationsAsync(ct).ConfigureAwait(false);
@@ -75,7 +73,22 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
         if (aliceChannel != null)
         {
             await alice.SendDirectMessageAsync(aliceChannel.ChannelId, "Hello Bob! E2EE Double Ratchet session initialized.", ct: ct).ConfigureAwait(false);
-            await Task.Delay(400, ct).ConfigureAwait(false);
+            await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+                bob,
+                async c =>
+                {
+                    var convs = await bob.GetConversationsAsync(c).ConfigureAwait(false);
+                    var conv = convs.FirstOrDefault();
+                    if (conv == null)
+                    {
+                        return false;
+                    }
+                    var transcript = await bob.GetTranscriptAsync(conv.ChannelId, c).ConfigureAwait(false);
+                    return transcript.Any(m => m.Text.Contains("Hello Bob!"));
+                },
+                TimeSpan.FromSeconds(10),
+                "Alice's first message to arrive in Bob's transcript",
+                ct).ConfigureAwait(false);
 
             var bobConvs = await bob.GetConversationsAsync(ct).ConfigureAwait(false);
             var bobChannel = bobConvs.FirstOrDefault();
@@ -126,14 +139,26 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
         // Channel 1 over Relay-Alpha
         var invAlpha = await alice.CreateInvitationAsync(relayAlpha.Endpoint, ct).ConfigureAwait(false);
         await bob.ConnectWithInvitationAsync(invAlpha.Value, ct).ConfigureAwait(false);
-        await WaitAndApproveInboundRequestAsync(alice, bob.PublicIdentityId, ct).ConfigureAwait(false);
+        await WaitAndApproveInboundRequestAsync(alice, bob, bob.PublicIdentityId, ct).ConfigureAwait(false);
 
         // Channel 2 over Relay-Beta
         var invBeta = await bob.CreateInvitationAsync(relayBeta.Endpoint, ct).ConfigureAwait(false);
         await alice.ConnectWithInvitationAsync(invBeta.Value, ct).ConfigureAwait(false);
-        await WaitAndApproveInboundRequestAsync(bob, alice.PublicIdentityId, ct).ConfigureAwait(false);
+        await WaitAndApproveInboundRequestAsync(bob, alice, alice.PublicIdentityId, ct).ConfigureAwait(false);
 
-        await Task.Delay(500, ct).ConfigureAwait(false);
+        // Both channels fully established on both sides before declaring completion.
+        await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+            alice,
+            async c => (await alice.GetConversationsAsync(c).ConfigureAwait(false)).Count >= 2,
+            TimeSpan.FromSeconds(10),
+            "both exchange channels to be established",
+            ct).ConfigureAwait(false);
+        await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+            bob,
+            async c => (await bob.GetConversationsAsync(c).ConfigureAwait(false)).Count >= 2,
+            TimeSpan.FromSeconds(10),
+            "both exchange channels to be established",
+            ct).ConfigureAwait(false);
         _toast.Show("Preset Complete", "Multi-Exchange Shared Mailboxes (Option 3A) established.", ToastSeverity.Success);
     }
 
@@ -160,9 +185,11 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
 
         var inv = await alice.CreateInvitationAsync(endpoint, ct).ConfigureAwait(false);
         await bob.ConnectWithInvitationAsync(inv.Value, ct).ConfigureAwait(false);
-        await Task.Delay(250, ct).ConfigureAwait(false);
-        await alice.ApproveInboundRequestAsync(bob.PublicIdentityId, ct).ConfigureAwait(false);
-        await Task.Delay(400, ct).ConfigureAwait(false);
+        var approval = await WaitAndApproveInboundRequestAsync(alice, bob, bob.PublicIdentityId, ct).ConfigureAwait(false);
+        if (!approval.IsSuccess)
+        {
+            throw new InvalidOperationException($"Alice approval failed: {approval.Error.Description}");
+        }
 
         var aliceConvs = await alice.GetConversationsAsync(ct).ConfigureAwait(false);
         var channel = aliceConvs.FirstOrDefault() ?? throw new InvalidOperationException("Channel not found.");
@@ -176,13 +203,39 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
         await alice.SendDirectMessageAsync(channel.ChannelId, "Buffered message #2: Awaiting recipient drain", ct: ct).ConfigureAwait(false);
         await alice.SendDirectMessageAsync(channel.ChannelId, "Buffered message #3: Queue order preserved", ct: ct).ConfigureAwait(false);
 
-        await Task.Delay(500, ct).ConfigureAwait(false);
+        await NodeConvergenceWaiter.WaitUntilExchangeAsync(
+            relay,
+            async c => (await relay.GetMailboxQueuesAsync(c).ConfigureAwait(false)).Sum(q => q.HeldEnvelopeCount) >= 3,
+            TimeSpan.FromSeconds(10),
+            "3 envelopes to be held in Bob's mailbox while offline",
+            ct).ConfigureAwait(false);
 
         // Bob comes back online
         _toast.Show("Recovery", "Bob reconnected. Draining buffered envelopes from Relay-Buffer...", ToastSeverity.Information);
         await bob.SetDrainActiveAsync(true).ConfigureAwait(false);
 
-        await Task.Delay(800, ct).ConfigureAwait(false);
+        await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+            bob,
+            async c =>
+            {
+                var convs = await bob.GetConversationsAsync(c).ConfigureAwait(false);
+                var conv = convs.FirstOrDefault();
+                if (conv == null)
+                {
+                    return false;
+                }
+                var transcript = await bob.GetTranscriptAsync(conv.ChannelId, c).ConfigureAwait(false);
+                return transcript.Count >= 3;
+            },
+            TimeSpan.FromSeconds(15),
+            "all 3 buffered messages to drain into Bob's transcript",
+            ct).ConfigureAwait(false);
+        await NodeConvergenceWaiter.WaitUntilExchangeAsync(
+            relay,
+            async c => (await relay.GetMailboxQueuesAsync(c).ConfigureAwait(false)).Sum(q => q.HeldEnvelopeCount) == 0,
+            TimeSpan.FromSeconds(10),
+            "mailbox to be fully drained",
+            ct).ConfigureAwait(false);
         _toast.Show("Preset Complete", "Offline messages buffered and successfully drained on reconnection.", ToastSeverity.Success);
     }
 
@@ -212,13 +265,11 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
         // Establish pairwise 1:1 channels for group key distribution
         var invBob = await alice.CreateInvitationAsync(endpoint, ct).ConfigureAwait(false);
         await bob.ConnectWithInvitationAsync(invBob.Value, ct).ConfigureAwait(false);
-        await WaitAndApproveInboundRequestAsync(alice, bob.PublicIdentityId, ct).ConfigureAwait(false);
+        await WaitAndApproveInboundRequestAsync(alice, bob, bob.PublicIdentityId, ct).ConfigureAwait(false);
 
         var invCharlie = await alice.CreateInvitationAsync(endpoint, ct).ConfigureAwait(false);
         await charlie.ConnectWithInvitationAsync(invCharlie.Value, ct).ConfigureAwait(false);
-        await WaitAndApproveInboundRequestAsync(alice, charlie.PublicIdentityId, ct).ConfigureAwait(false);
-
-        await Task.Delay(400, ct).ConfigureAwait(false);
+        await WaitAndApproveInboundRequestAsync(alice, charlie, charlie.PublicIdentityId, ct).ConfigureAwait(false);
 
         // Alice creates Group V2
         var groupResult = await alice.CreateGroupAsync(
@@ -236,20 +287,16 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
             // the roster, generate credentials, and commit the promotion over gRPC.
             foreach (var (persona, name) in new[] { (bob, "Bob"), (charlie, "Charlie") })
             {
-                string? invitationId = null;
-                var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
-                while (DateTimeOffset.UtcNow < deadline)
-                {
-                    var pending = await persona.GetPendingGroupInvitesAsync(ct).ConfigureAwait(false);
-                    var invite = pending.FirstOrDefault(i => i.TargetGroupChannelId == groupId);
-                    if (invite != null)
-                    {
-                        invitationId = invite.InvitationId;
-                        break;
-                    }
-                    await Task.Delay(150, ct).ConfigureAwait(false);
-                }
+                await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+                    persona,
+                    async c => (await persona.GetPendingGroupInvitesAsync(c).ConfigureAwait(false))
+                        .Any(i => i.TargetGroupChannelId == groupId),
+                    TimeSpan.FromSeconds(15),
+                    "group invitation arrival",
+                    ct).ConfigureAwait(false);
 
+                var pending = await persona.GetPendingGroupInvitesAsync(ct).ConfigureAwait(false);
+                var invitationId = pending.FirstOrDefault(i => i.TargetGroupChannelId == groupId)?.InvitationId;
                 if (invitationId == null)
                 {
                     throw new InvalidOperationException($"{name} never received the group invitation within the timeout.");
@@ -262,16 +309,36 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
                 }
             }
 
-            await Task.Delay(300, ct).ConfigureAwait(false);
+            // Both invitees self-promoted into the group; wait for their epoch state to exist.
+            foreach (var persona in new[] { bob, charlie })
+            {
+                await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+                    persona,
+                    async c => (await persona.GetGroupEpochAsync(groupId, c).ConfigureAwait(false)) is >= 1,
+                    TimeSpan.FromSeconds(15),
+                    "group epoch 1 membership state",
+                    ct).ConfigureAwait(false);
+            }
 
             // Send message in Epoch 1
             await alice.SendGroupMessageAsync(groupId, "Welcome everyone to Epoch 1!", ct).ConfigureAwait(false);
-            await Task.Delay(400, ct).ConfigureAwait(false);
+            await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+                bob,
+                async c => (await bob.GetTranscriptAsync(groupId, c).ConfigureAwait(false))
+                    .Any(m => m.Text.Contains("Epoch 1")),
+                TimeSpan.FromSeconds(10),
+                "Epoch 1 group message to arrive on Bob",
+                ct).ConfigureAwait(false);
 
             // Alice evicts Charlie (advances to Epoch 2)
             _toast.Show("Group V2", "Evicting Charlie to trigger SenderKey Epoch 2 rotation...", ToastSeverity.Information);
             await alice.EvictGroupMemberAsync(groupId, charlie.PublicIdentityId, ct).ConfigureAwait(false);
-            await Task.Delay(400, ct).ConfigureAwait(false);
+            await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+                bob,
+                async c => (await bob.GetGroupEpochAsync(groupId, c).ConfigureAwait(false)) == 2,
+                TimeSpan.FromSeconds(15),
+                "Bob's group epoch to rotate to 2 after Charlie's eviction",
+                ct).ConfigureAwait(false);
 
             // Send message in Epoch 2
             await alice.SendGroupMessageAsync(groupId, "Charlie was evicted. SenderKeys rotated to Epoch 2.", ct).ConfigureAwait(false);
@@ -282,20 +349,32 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
 
     private static async Task<Percolator.Domain.Common.DomainResult> WaitAndApproveInboundRequestAsync(
         Percolator.Simulator.Features.Nodes.IPersonaNodeFacade approver,
+        Percolator.Simulator.Features.Nodes.IPersonaNodeFacade requester,
         Percolator.Domain.Identities.PublicIdentityId senderId,
         CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-        Percolator.Domain.Common.DomainResult lastResult = default;
-        while (DateTimeOffset.UtcNow < deadline)
+        await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+            approver,
+            async c => (await approver.GetPendingInboundRequestsAsync(c).ConfigureAwait(false))
+                .Any(r => r.RequesterId == senderId),
+            TimeSpan.FromSeconds(10),
+            "inbound request arrival",
+            ct).ConfigureAwait(false);
+
+        var result = await approver.ApproveInboundRequestAsync(senderId, ct).ConfigureAwait(false);
+        if (result.IsFailure)
         {
-            lastResult = await approver.ApproveInboundRequestAsync(senderId, ct).ConfigureAwait(false);
-            if (lastResult.IsSuccess)
-            {
-                return lastResult;
-            }
-            await Task.Delay(100, ct).ConfigureAwait(false);
+            return result;
         }
-        return lastResult;
+
+        // Approval share-back: wait until the requester has an established conversation.
+        await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+            requester,
+            async c => (await requester.GetConversationsAsync(c).ConfigureAwait(false)).Any(),
+            TimeSpan.FromSeconds(10),
+            "active conversation establishment after approval",
+            ct).ConfigureAwait(false);
+
+        return result;
     }
 }

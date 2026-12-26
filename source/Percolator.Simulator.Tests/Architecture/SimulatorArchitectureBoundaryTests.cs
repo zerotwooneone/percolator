@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
@@ -224,6 +225,49 @@ public sealed class SimulatorArchitectureBoundaryTests
 
         violations.Should().BeEmpty(
             "simulator types must not call the ingress pipeline, sealed-envelope unwrapper, or persistence Rehydrate methods directly");
+    }
+
+    [Test]
+    public void PresetAndScenarioRunners_NeverCallTaskDelay()
+    {
+        var runnerTypes = new[]
+        {
+            "Percolator.Simulator.Features.Scenarios.Presets.SimulatorPresetRunner",
+            "Percolator.Simulator.Features.Scenarios.ScenarioRunnerService",
+            "Percolator.Simulator.Features.Scenarios.NodeConvergenceWaiter"
+        };
+
+        var violations = new List<string>();
+        foreach (var typeName in runnerTypes)
+        {
+            var type = SimAssembly.GetType(typeName);
+            Assert.That(type, Is.Not.Null, $"expected type '{typeName}' in {SimAssembly.GetName().Name}");
+
+            // Include compiler-generated nested types: async methods compile their bodies
+            // into MoveNext() on a <MethodName>d__N state machine, which is where Task.Delay
+            // call sites actually live.
+            var typesToScan = new List<Type> { type! };
+            typesToScan.AddRange(type!.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic));
+
+            foreach (var scanType in typesToScan)
+            {
+                foreach (var method in scanType.GetMethods(
+                             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+                             BindingFlags.Static | BindingFlags.DeclaredOnly))
+                {
+                    foreach (var called in GetCalledMethods(method))
+                    {
+                        if (called.DeclaringType == typeof(Task) && called.Name == nameof(Task.Delay))
+                        {
+                            violations.Add($"{scanType.FullName}.{method.Name} -> Task.Delay");
+                        }
+                    }
+                }
+            }
+        }
+
+        violations.Should().BeEmpty(
+            "preset/scenario runners must use NodeConvergenceWaiter event-driven waits; Task.Delay synchronization sleeps are banned");
     }
 
     private static IEnumerable<MethodBase> GetCalledMethods(MethodBase method)

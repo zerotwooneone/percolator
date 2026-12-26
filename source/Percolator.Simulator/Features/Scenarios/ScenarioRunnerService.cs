@@ -17,6 +17,7 @@ using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 using Percolator.Simulator.Features.Logging;
 using Percolator.Simulator.Features.Nodes;
 using Percolator.Simulator.Features.RichChatAndProfiles;
@@ -216,24 +217,24 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Connect with invitation failed: {connectRes.Error.Description}");
                 }
 
-                await Task.Delay(250, ct).ConfigureAwait(false);
+                await WaitForStepAsync(
+                    target,
+                    async c => (await target.GetPendingInboundRequestsAsync(c).ConfigureAwait(false))
+                        .Any(p => p.RequesterId == initiator.PublicIdentityId),
+                    $"inbound handshake request from '{s.InitiatorAlias}' on '{s.TargetAlias}'",
+                    ct).ConfigureAwait(false);
                 break;
 
             case ApprovePendingHandshakeStep s:
                 var owner = GetPersona(ctx, s.OwnerAlias);
                 var sender = GetPersona(ctx, s.SenderAlias);
 
-                // Wait up to 10 seconds for the inbound request to arrive and be recorded in SQLite
-                var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-                while (DateTimeOffset.UtcNow < deadline && !ct.IsCancellationRequested)
-                {
-                    var pending = await owner.GetPendingInboundRequestsAsync(ct).ConfigureAwait(false);
-                    if (pending.Any(p => p.RequesterId == sender.PublicIdentityId))
-                    {
-                        break;
-                    }
-                    await Task.Delay(200, ct).ConfigureAwait(false);
-                }
+                await WaitForStepAsync(
+                    owner,
+                    async c => (await owner.GetPendingInboundRequestsAsync(c).ConfigureAwait(false))
+                        .Any(p => p.RequesterId == sender.PublicIdentityId),
+                    $"inbound request from '{s.SenderAlias}' to arrive on '{s.OwnerAlias}'",
+                    ct).ConfigureAwait(false);
 
                 var approveRes = await owner.ApproveInboundRequestAsync(sender.PublicIdentityId, ct).ConfigureAwait(false);
                 if (!approveRes.IsSuccess)
@@ -241,23 +242,23 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Approve handshake failed: {approveRes.Error.Description}");
                 }
 
-                await Task.Delay(500, ct).ConfigureAwait(false);
+                await WaitForStepAsync(
+                    sender,
+                    async c => (await sender.GetConversationsAsync(c).ConfigureAwait(false)).Any(),
+                    $"active conversation on '{s.SenderAlias}' after approval",
+                    ct).ConfigureAwait(false);
                 break;
 
             case RejectPendingHandshakeStep s:
                 var rejOwner = GetPersona(ctx, s.OwnerAlias);
                 var rejSender = GetPersona(ctx, s.SenderAlias);
 
-                var rejDeadline = DateTimeOffset.UtcNow.AddSeconds(10);
-                while (DateTimeOffset.UtcNow < rejDeadline && !ct.IsCancellationRequested)
-                {
-                    var pending = await rejOwner.GetPendingInboundRequestsAsync(ct).ConfigureAwait(false);
-                    if (pending.Any(p => p.RequesterId == rejSender.PublicIdentityId))
-                    {
-                        break;
-                    }
-                    await Task.Delay(200, ct).ConfigureAwait(false);
-                }
+                await WaitForStepAsync(
+                    rejOwner,
+                    async c => (await rejOwner.GetPendingInboundRequestsAsync(c).ConfigureAwait(false))
+                        .Any(p => p.RequesterId == rejSender.PublicIdentityId),
+                    $"inbound request from '{s.SenderAlias}' to arrive on '{s.OwnerAlias}'",
+                    ct).ConfigureAwait(false);
 
                 if (s.Block)
                 {
@@ -280,7 +281,12 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Send direct message failed: {sendRes.Error.Description}");
                 }
 
-                await Task.Delay(350, ct).ConfigureAwait(false);
+                await WaitForDirectTranscriptStateAsync(
+                    msgRecipient,
+                    msgSender.PublicIdentityId,
+                    transcript => transcript.Any(m => m.Text == s.Text || m.Text.Contains(s.Text)),
+                    $"message delivery to '{s.RecipientAlias}'",
+                    ct).ConfigureAwait(false);
                 break;
 
             case SendDisappearingMessageStep s:
@@ -318,7 +324,12 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Disable disappearing timer failed: {disableTimerRes.Error.Description}");
                 }
 
-                await Task.Delay(350, ct).ConfigureAwait(false);
+                await WaitForDirectTranscriptStateAsync(
+                    disRecipient,
+                    disSender.PublicIdentityId,
+                    transcript => transcript.Any(m => m.Text == s.Text || m.Text.Contains(s.Text)),
+                    $"disappearing message delivery to '{s.RecipientAlias}'",
+                    ct).ConfigureAwait(false);
                 break;
 
             case AddReactionStep s:
@@ -333,7 +344,12 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Add reaction failed: {reactRes.Error.Description}");
                 }
 
-                await Task.Delay(250, ct).ConfigureAwait(false);
+                await WaitForDirectTranscriptStateAsync(
+                    reactRecipient,
+                    reactSender.PublicIdentityId,
+                    transcript => transcript.Any(m => m.Text == s.TargetMessageText && m.Reactions.ContainsKey(s.Emoji)),
+                    $"reaction '{s.Emoji}' propagation to '{s.RecipientAlias}'",
+                    ct).ConfigureAwait(false);
                 break;
 
             case EditMessageStep s:
@@ -348,7 +364,12 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Edit message failed: {editRes.Error.Description}");
                 }
 
-                await Task.Delay(250, ct).ConfigureAwait(false);
+                await WaitForDirectTranscriptStateAsync(
+                    editRecipient,
+                    editSender.PublicIdentityId,
+                    transcript => transcript.Any(m => m.IsEdited && (m.Text == s.NewText || m.Text.Contains(s.NewText))),
+                    $"edit propagation to '{s.RecipientAlias}'",
+                    ct).ConfigureAwait(false);
                 break;
 
             case DeleteMessageStep s:
@@ -363,12 +384,17 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Delete message failed: {delRes.Error.Description}");
                 }
 
-                await Task.Delay(250, ct).ConfigureAwait(false);
+                await WaitForDirectTranscriptStateAsync(
+                    delRecipient,
+                    delSender.PublicIdentityId,
+                    transcript => !transcript.Any(m => m.Text == s.TargetMessageText),
+                    $"tombstone propagation to '{s.RecipientAlias}'",
+                    ct).ConfigureAwait(false);
                 break;
 
             case AdvanceVirtualTimeStep s:
                 await _networkControl.AdvanceVirtualTimeAsync(TimeSpan.FromSeconds(s.Seconds), ct).ConfigureAwait(false);
-                await Task.Delay(250, ct).ConfigureAwait(false);
+                await DrainAllPersonasAsync(ctx, ct).ConfigureAwait(false);
                 break;
 
             case DuplicateRelayEnvelopeStep s:
@@ -394,7 +420,31 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Reroll profile failed: {rerollRes.Error.Code} - {rerollRes.Error.Description}");
                 }
 
-                await Task.Delay(350, ct).ConfigureAwait(false);
+                if (s.NewDisplayName != null)
+                {
+                    foreach (var (alias, nodeId) in ctx.Personas)
+                    {
+                        if (string.Equals(alias, s.PersonaAlias, StringComparison.OrdinalIgnoreCase) ||
+                            !_topology.TryGetPersonaFacade(nodeId, out var observer))
+                        {
+                            continue;
+                        }
+
+                        await WaitForStepAsync(
+                            observer,
+                            async c => string.Equals(
+                                await observer.GetPeerProfileDisplayNameAsync(rerollPersona.PublicIdentityId, c).ConfigureAwait(false),
+                                s.NewDisplayName,
+                                StringComparison.Ordinal),
+                            $"profile name sync of '{s.PersonaAlias}' to '{alias}'",
+                            ct,
+                            timeoutSeconds: 15).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    await DrainAllPersonasAsync(ctx, ct).ConfigureAwait(false);
+                }
                 break;
 
             case CreateGroupStep s:
@@ -409,7 +459,19 @@ internal sealed class ScenarioRunnerService
                 }
 
                 ctx.GroupChannels[s.GroupName] = groupRes.Value;
-                await Task.Delay(350, ct).ConfigureAwait(false);
+                foreach (var memberAlias in s.MemberAliases)
+                {
+                    var member = GetPersona(ctx, memberAlias);
+                    await WaitForStepAsync(
+                        member,
+                        async c =>
+                            (await member.GetPendingGroupInvitesAsync(c).ConfigureAwait(false))
+                                .Any(i => i.TargetGroupChannelId == groupRes.Value) ||
+                            (await member.GetGroupEpochAsync(groupRes.Value, c).ConfigureAwait(false)) is >= 1,
+                        $"group invitation '{s.GroupName}' arrival on '{memberAlias}'",
+                        ct,
+                        timeoutSeconds: 15).ConfigureAwait(false);
+                }
                 break;
 
             case SendGroupMessageStep s:
@@ -425,7 +487,11 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Send group message failed: {grpSendRes.Error.Description}");
                 }
 
-                await Task.Delay(350, ct).ConfigureAwait(false);
+                await WaitForGroupMessageAsync(
+                    ctx, s.GroupName, grpChannelId, s.SenderAlias,
+                    m => m.Text == s.Text || m.Text.Contains(s.Text),
+                    $"group message delivery for '{s.GroupName}'",
+                    ct).ConfigureAwait(false);
                 break;
 
             case FloodGroupMessagesStep s:
@@ -439,7 +505,11 @@ internal sealed class ScenarioRunnerService
                 {
                     await floodSender.SendGroupMessageAsync(floodChannelId, $"Flood message #{i}", ct).ConfigureAwait(false);
                 }
-                await Task.Delay(500, ct).ConfigureAwait(false);
+                await WaitForGroupMessageAsync(
+                    ctx, s.GroupName, floodChannelId, s.SenderAlias,
+                    m => m.Text == $"Flood message #{s.Count}",
+                    $"flood message #{s.Count} delivery for '{s.GroupName}'",
+                    ct).ConfigureAwait(false);
                 break;
 
             case EvictGroupMemberStep s:
@@ -450,6 +520,22 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Group '{s.GroupName}' not found.");
                 }
 
+                var preEvictEpochs = new Dictionary<string, ulong?>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (memberAlias, memberNodeId) in ctx.Personas)
+                {
+                    if (string.Equals(memberAlias, s.EvictedMemberAlias, StringComparison.OrdinalIgnoreCase) ||
+                        !_topology.TryGetPersonaFacade(memberNodeId, out var memberFacade))
+                    {
+                        continue;
+                    }
+
+                    var memberConvs = await memberFacade.GetConversationsAsync(ct).ConfigureAwait(false);
+                    if (memberConvs.Any(ch => ch.ChannelId == evictChannelId))
+                    {
+                        preEvictEpochs[memberAlias] = await memberFacade.GetGroupEpochAsync(evictChannelId, ct).ConfigureAwait(false);
+                    }
+                }
+
                 var evictRes = await evictAdmin.EvictGroupMemberAsync(evictChannelId, evicted.PublicIdentityId, ct).ConfigureAwait(false);
                 if (!evictRes.IsSuccess)
                 {
@@ -457,7 +543,17 @@ internal sealed class ScenarioRunnerService
                 }
 
                 ctx.EvictedGroupMembers.Add((s.GroupName, s.EvictedMemberAlias));
-                await Task.Delay(400, ct).ConfigureAwait(false);
+                foreach (var (memberAlias, preEpoch) in preEvictEpochs)
+                {
+                    var member = GetPersona(ctx, memberAlias);
+                    await WaitForStepAsync(
+                        member,
+                        async c => (await member.GetGroupEpochAsync(evictChannelId, c).ConfigureAwait(false)) is { } epoch
+                            && (preEpoch is ulong pre ? epoch > pre : true),
+                        $"epoch rotation past {preEpoch?.ToString() ?? "none"} on '{memberAlias}' after evicting '{s.EvictedMemberAlias}'",
+                        ct,
+                        timeoutSeconds: 15).ConfigureAwait(false);
+                }
                 break;
 
             case InitiateFileTransferStep s:
@@ -514,20 +610,27 @@ internal sealed class ScenarioRunnerService
                 var invitee = GetPersona(ctx, s.PersonaAlias);
                 if (ctx.GroupChannels.TryGetValue(s.GroupName, out var targetChannelId))
                 {
-                    var inviteDeadline = DateTimeOffset.UtcNow.AddSeconds(10);
-                    DomainResult acceptRes = DomainResult.Failure(new DomainError("TIMEOUT", $"Waiting for group invitation '{s.GroupName}' to arrive over the wire."));
-                    while (DateTimeOffset.UtcNow < inviteDeadline)
-                    {
-                        acceptRes = await invitee.AcceptGroupInviteAsync(targetChannelId, s.GroupName, ct).ConfigureAwait(false);
-                        if (acceptRes.IsSuccess) break;
-                        await Task.Delay(100, ct).ConfigureAwait(false);
-                    }
+                    await WaitForStepAsync(
+                        invitee,
+                        async c => (await invitee.GetPendingGroupInvitesAsync(c).ConfigureAwait(false))
+                            .Any(i => i.TargetGroupChannelId == targetChannelId ||
+                                      string.Equals(i.GroupName, s.GroupName, StringComparison.OrdinalIgnoreCase)),
+                        $"group invitation '{s.GroupName}' arrival on '{s.PersonaAlias}'",
+                        ct).ConfigureAwait(false);
+
+                    var acceptRes = await invitee.AcceptGroupInviteAsync(targetChannelId, s.GroupName, ct).ConfigureAwait(false);
                     if (acceptRes.IsFailure)
                     {
                         throw new ScenarioExecutionException($"Accept group invite failed on '{s.PersonaAlias}': {acceptRes.Error.Description}");
                     }
+
+                    await WaitForStepAsync(
+                        invitee,
+                        async c => (await invitee.GetGroupEpochAsync(targetChannelId, c).ConfigureAwait(false)) is >= 1,
+                        $"group membership activation on '{s.PersonaAlias}' for '{s.GroupName}'",
+                        ct,
+                        timeoutSeconds: 15).ConfigureAwait(false);
                 }
-                await Task.Delay(250, ct).ConfigureAwait(false);
                 break;
 
             case DeclineGroupInviteStep s:
@@ -537,28 +640,35 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Group '{s.GroupName}' not found in scenario context.");
                 }
 
-                var declineDeadline = DateTimeOffset.UtcNow.AddSeconds(10);
-                DomainResult declineRes = DomainResult.Failure(new DomainError("TIMEOUT", $"Waiting for group invitation '{s.GroupName}' to arrive over the wire."));
-                while (DateTimeOffset.UtcNow < declineDeadline && !ct.IsCancellationRequested)
+                await WaitForStepAsync(
+                    decliner,
+                    async c => (await decliner.GetPendingGroupInvitesAsync(c).ConfigureAwait(false))
+                        .Any(i => i.TargetGroupChannelId == declineChannelId ||
+                                  string.Equals(i.GroupName, s.GroupName, StringComparison.OrdinalIgnoreCase)),
+                    $"group invitation '{s.GroupName}' arrival on '{s.PersonaAlias}'",
+                    ct).ConfigureAwait(false);
+
+                var pendingInvites = await decliner.GetPendingGroupInvitesAsync(ct).ConfigureAwait(false);
+                var invite = pendingInvites.FirstOrDefault(i =>
+                    i.TargetGroupChannelId == declineChannelId ||
+                    string.Equals(i.GroupName, s.GroupName, StringComparison.OrdinalIgnoreCase));
+                if (invite == null)
                 {
-                    var pendingInvites = await decliner.GetPendingGroupInvitesAsync(ct).ConfigureAwait(false);
-                    var invite = pendingInvites.FirstOrDefault(i =>
-                        i.TargetGroupChannelId == declineChannelId ||
-                        string.Equals(i.GroupName, s.GroupName, StringComparison.OrdinalIgnoreCase));
-                    if (invite != null)
-                    {
-                        declineRes = await decliner.DeclineGroupInviteAsync(invite.InvitationId, ct).ConfigureAwait(false);
-                        break;
-                    }
-                    await Task.Delay(100, ct).ConfigureAwait(false);
+                    throw new ScenarioExecutionException($"Group invitation '{s.GroupName}' disappeared before '{s.PersonaAlias}' could decline it.");
                 }
 
+                var declineRes = await decliner.DeclineGroupInviteAsync(invite.InvitationId, ct).ConfigureAwait(false);
                 if (declineRes.IsFailure)
                 {
                     throw new ScenarioExecutionException($"Decline group invite failed on '{s.PersonaAlias}': {declineRes.Error.Description}");
                 }
 
-                await Task.Delay(250, ct).ConfigureAwait(false);
+                await WaitForStepAsync(
+                    decliner,
+                    async c => !(await decliner.GetPendingGroupInvitesAsync(c).ConfigureAwait(false))
+                        .Any(i => i.InvitationId == invite.InvitationId),
+                    $"declined invitation '{s.GroupName}' to clear on '{s.PersonaAlias}'",
+                    ct).ConfigureAwait(false);
                 break;
 
             case RenameGroupStep s:
@@ -580,7 +690,28 @@ internal sealed class ScenarioRunnerService
                 ctx.GroupChannels.Remove(s.GroupName);
                 ctx.GroupChannels[s.NewGroupName] = renameChannelId;
 
-                await Task.Delay(350, ct).ConfigureAwait(false);
+                foreach (var (memberAlias, memberNodeId) in ctx.Personas)
+                {
+                    if (string.Equals(memberAlias, s.AdminAlias, StringComparison.OrdinalIgnoreCase) ||
+                        ctx.EvictedGroupMembers.Contains((s.GroupName, memberAlias)) ||
+                        !_topology.TryGetPersonaFacade(memberNodeId, out var memberFacade))
+                    {
+                        continue;
+                    }
+
+                    var memberConvs = await memberFacade.GetConversationsAsync(ct).ConfigureAwait(false);
+                    if (!memberConvs.Any(ch => ch.ChannelId == renameChannelId))
+                    {
+                        continue;
+                    }
+
+                    await WaitForStepAsync(
+                        memberFacade,
+                        async c => (await memberFacade.GetConversationsAsync(c).ConfigureAwait(false))
+                            .Any(ch => ch.ChannelId == renameChannelId && ch.Title == s.NewGroupName),
+                        $"group rename to '{s.NewGroupName}' observed on '{memberAlias}'",
+                        ct).ConfigureAwait(false);
+                }
                 break;
 
             case MarkConversationReadStep s:
@@ -613,9 +744,11 @@ internal sealed class ScenarioRunnerService
 
             case InjectLateDownloaderStep s:
                 var activeDownloader = GetPersona(ctx, s.ActiveDownloaderAlias);
-                await PollUntilAsync(async () =>
+                await PollUntilAsync(
+                    activeDownloader.Events,
+                    async c =>
                 {
-                    var matches = GetScenarioTransferMatches(await activeDownloader.GetFileTransfersAsync(ct).ConfigureAwait(false), ctx);
+                    var matches = GetScenarioTransferMatches(await activeDownloader.GetFileTransfersAsync(c).ConfigureAwait(false), ctx);
                     if (matches.Count > 1)
                     {
                         throw new ScenarioExecutionException($"Active downloader '{s.ActiveDownloaderAlias}' has {matches.Count} matching file-transfer sessions; progress threshold is ambiguous.");
@@ -714,57 +847,54 @@ internal sealed class ScenarioRunnerService
 
             case AssertMessageDeliveredAssertion a:
                 var recipient = GetPersona(ctx, a.RecipientAlias);
-                var deadline = DateTimeOffset.UtcNow.AddSeconds(12);
-                bool delivered = false;
-
-                while (DateTimeOffset.UtcNow < deadline && !ct.IsCancellationRequested)
-                {
-                    var convs = await recipient.GetConversationsAsync(ct).ConfigureAwait(false);
-                    foreach (var conv in convs)
+                await PollUntilAsync(
+                    recipient.Events,
+                    async c =>
                     {
-                        var transcript = await recipient.GetTranscriptAsync(conv.ChannelId, ct).ConfigureAwait(false);
-                        if (transcript.Any(m => m.Text == a.ExpectedText || m.Text.Contains(a.ExpectedText)))
+                        var convs = await recipient.GetConversationsAsync(c).ConfigureAwait(false);
+                        foreach (var conv in convs)
                         {
-                            delivered = true;
-                            break;
+                            var transcript = await recipient.GetTranscriptAsync(conv.ChannelId, c).ConfigureAwait(false);
+                            if (transcript.Any(m => m.Text == a.ExpectedText || m.Text.Contains(a.ExpectedText)))
+                            {
+                                return true;
+                            }
                         }
-                    }
-
-                    if (delivered) break;
-                    await Task.Delay(200, ct).ConfigureAwait(false);
-                }
-
-                if (!delivered)
-                {
-                    throw new ScenarioAssertionException($"Message \"{a.ExpectedText}\" was not delivered to '{a.RecipientAlias}'.");
-                }
+                        return false;
+                    },
+                    $"Message \"{a.ExpectedText}\" was not delivered to '{a.RecipientAlias}'.",
+                    ct).ConfigureAwait(false);
                 break;
 
             case AssertHostedOpkCountAssertion a:
                 var relay = GetRelay(ctx, a.RelayAlias);
                 var persona = GetPersona(ctx, a.PersonaAlias);
-                await PollUntilAsync(async () =>
-                {
-                    var opkSummaries = await relay.GetHostedPreKeySummariesAsync(ct).ConfigureAwait(false);
-                    var exchanges = await persona.GetLinkedExchangesAsync(ct).ConfigureAwait(false);
-                    var linkedExchange = exchanges.FirstOrDefault(e => e.Endpoint == relay.Endpoint);
-                    var routingHex = linkedExchange?.RoutingTokenHex;
-                    var match = opkSummaries.FirstOrDefault(s => string.Equals(s.RoutingTokenHex, routingHex, StringComparison.OrdinalIgnoreCase));
-                    return match != null && match.OneTimePreKeyCount >= a.ExpectedCount;
-                },
-                $"Hosted OPK count for '{a.PersonaAlias}' on '{a.RelayAlias}' did not reach expected count {a.ExpectedCount}.",
-                ct).ConfigureAwait(false);
+                await PollUntilAsync(
+                    relay.Events,
+                    async c =>
+                    {
+                        var opkSummaries = await relay.GetHostedPreKeySummariesAsync(c).ConfigureAwait(false);
+                        var exchanges = await persona.GetLinkedExchangesAsync(c).ConfigureAwait(false);
+                        var linkedExchange = exchanges.FirstOrDefault(e => e.Endpoint == relay.Endpoint);
+                        var routingHex = linkedExchange?.RoutingTokenHex;
+                        var match = opkSummaries.FirstOrDefault(s => string.Equals(s.RoutingTokenHex, routingHex, StringComparison.OrdinalIgnoreCase));
+                        return match != null && match.OneTimePreKeyCount >= a.ExpectedCount;
+                    },
+                    $"Hosted OPK count for '{a.PersonaAlias}' on '{a.RelayAlias}' did not reach expected count {a.ExpectedCount}.",
+                    ct).ConfigureAwait(false);
                 break;
 
             case AssertMailboxQueueDepthAssertion a:
                 var qRelay = GetRelay(ctx, a.RelayAlias);
-                await PollUntilAsync(async () =>
-                {
-                    var queues = await qRelay.GetMailboxQueuesAsync(ct).ConfigureAwait(false);
-                    return queues.Sum(q => q.HeldEnvelopeCount) == a.ExpectedDepth;
-                },
-                $"Mailbox queue depth on '{a.RelayAlias}' did not converge to expected depth {a.ExpectedDepth}.",
-                ct).ConfigureAwait(false);
+                await PollUntilAsync(
+                    qRelay.Events,
+                    async c =>
+                    {
+                        var queues = await qRelay.GetMailboxQueuesAsync(c).ConfigureAwait(false);
+                        return queues.Sum(q => q.HeldEnvelopeCount) == a.ExpectedDepth;
+                    },
+                    $"Mailbox queue depth on '{a.RelayAlias}' did not converge to expected depth {a.ExpectedDepth}.",
+                    ct).ConfigureAwait(false);
                 break;
 
             case AssertMessageExpiredAssertion a:
@@ -804,41 +934,36 @@ internal sealed class ScenarioRunnerService
             case AssertProfileSyncedAssertion a:
                 var obsPersona = GetPersona(ctx, a.ObserverAlias);
                 var targetPersona = GetPersona(ctx, a.TargetAlias);
-                await PollUntilAsync(async () =>
-                {
-                    var displayName = await obsPersona.GetPeerProfileDisplayNameAsync(targetPersona.PublicIdentityId, ct).ConfigureAwait(false);
-                    return string.Equals(displayName, a.ExpectedDisplayName, StringComparison.Ordinal);
-                },
-                $"Profile for '{a.TargetAlias}' did not sync to '{a.ObserverAlias}' as \"{a.ExpectedDisplayName}\".",
-                ct).ConfigureAwait(false);
+                await PollUntilAsync(
+                    obsPersona.Events,
+                    async c =>
+                    {
+                        var displayName = await obsPersona.GetPeerProfileDisplayNameAsync(targetPersona.PublicIdentityId, c).ConfigureAwait(false);
+                        return string.Equals(displayName, a.ExpectedDisplayName, StringComparison.Ordinal);
+                    },
+                    $"Profile for '{a.TargetAlias}' did not sync to '{a.ObserverAlias}' as \"{a.ExpectedDisplayName}\".",
+                    ct).ConfigureAwait(false);
                 break;
 
             case AssertGroupMessageDeliveredAssertion a:
                 var grpRecip = GetPersona(ctx, a.PersonaAlias);
-                var grpDeadline = DateTimeOffset.UtcNow.AddSeconds(12);
-                bool grpDelivered = false;
-
-                while (DateTimeOffset.UtcNow < grpDeadline && !ct.IsCancellationRequested)
-                {
-                    var grpConvs = await grpRecip.GetConversationsAsync(ct).ConfigureAwait(false);
-                    foreach (var conv in grpConvs)
+                await PollUntilAsync(
+                    grpRecip.Events,
+                    async c =>
                     {
-                        var transcript = await grpRecip.GetTranscriptAsync(conv.ChannelId, ct).ConfigureAwait(false);
-                        if (transcript.Any(m => m.Text.Contains(a.ExpectedText)))
+                        var grpConvs = await grpRecip.GetConversationsAsync(c).ConfigureAwait(false);
+                        foreach (var conv in grpConvs)
                         {
-                            grpDelivered = true;
-                            break;
+                            var transcript = await grpRecip.GetTranscriptAsync(conv.ChannelId, c).ConfigureAwait(false);
+                            if (transcript.Any(m => m.Text.Contains(a.ExpectedText)))
+                            {
+                                return true;
+                            }
                         }
-                    }
-
-                    if (grpDelivered) break;
-                    await Task.Delay(200, ct).ConfigureAwait(false);
-                }
-
-                if (!grpDelivered)
-                {
-                    throw new ScenarioAssertionException($"Group message \"{a.ExpectedText}\" was not delivered to '{a.PersonaAlias}'.");
-                }
+                        return false;
+                    },
+                    $"Group message \"{a.ExpectedText}\" was not delivered to '{a.PersonaAlias}'.",
+                    ct).ConfigureAwait(false);
 
                 _logSink?.Log(new SimulatorLogEntry(
                     DateTimeOffset.UtcNow,
@@ -855,70 +980,60 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioAssertionException($"Group '{a.GroupName}' not found in scenario context.");
                 }
 
-                var epochDeadline = DateTimeOffset.UtcNow.AddSeconds(12);
-                var epochConverged = false;
-                string epochStatus = "relay ledger not found";
+                var epochStatus = "relay ledger not found";
                 var channelHex = epochChannelId.Value.ToString("N");
 
-                while (DateTimeOffset.UtcNow < epochDeadline && !ct.IsCancellationRequested)
-                {
-                    // Relay side: find the exchange hosting this group's ledger and compare epochs.
-                    var relayMatches = false;
-                    foreach (var relayNodeId in ctx.Relays.Values)
+                await WaitForScenarioConvergenceAsync(
+                    ctx,
+                    async c =>
                     {
-                        if (!_topology.TryGetExchangeFacade(relayNodeId, out var relayFacade))
+                        // Relay side: find the exchange hosting this group's ledger and compare epochs.
+                        var relayMatches = false;
+                        foreach (var relayNodeId in ctx.Relays.Values)
                         {
-                            continue;
+                            if (!_topology.TryGetExchangeFacade(relayNodeId, out var relayFacade))
+                            {
+                                continue;
+                            }
+
+                            var ledgers = await relayFacade.GetHostedGroupLedgersAsync(c).ConfigureAwait(false);
+                            var ledger = ledgers.FirstOrDefault(l =>
+                                string.Equals(l.GroupIdHex, channelHex, StringComparison.OrdinalIgnoreCase));
+                            if (ledger != null)
+                            {
+                                relayMatches = ledger.CurrentEpoch == a.ExpectedEpoch;
+                                epochStatus = $"relay epoch {ledger.CurrentEpoch}, expected {a.ExpectedEpoch}";
+                                break;
+                            }
                         }
 
-                        var ledgers = await relayFacade.GetHostedGroupLedgersAsync(ct).ConfigureAwait(false);
-                        var ledger = ledgers.FirstOrDefault(l =>
-                            string.Equals(l.GroupIdHex, channelHex, StringComparison.OrdinalIgnoreCase));
-                        if (ledger != null)
+                        // Persona side: every persona that is an ACTIVE member must agree.
+                        var personasMatch = true;
+                        foreach (var (personaAlias, personaNodeId) in ctx.Personas)
                         {
-                            relayMatches = ledger.CurrentEpoch == a.ExpectedEpoch;
-                            epochStatus = $"relay epoch {ledger.CurrentEpoch}, expected {a.ExpectedEpoch}";
-                            break;
-                        }
-                    }
+                            if (ctx.EvictedGroupMembers.Contains((a.GroupName, personaAlias)))
+                            {
+                                continue;
+                            }
 
-                    // Persona side: every persona that is an ACTIVE member must agree.
-                    var personasMatch = true;
-                    foreach (var (personaAlias, personaNodeId) in ctx.Personas)
-                    {
-                        if (ctx.EvictedGroupMembers.Contains((a.GroupName, personaAlias)))
-                        {
-                            continue;
-                        }
+                            if (!_topology.TryGetPersonaFacade(personaNodeId, out var personaFacade))
+                            {
+                                continue;
+                            }
 
-                        if (!_topology.TryGetPersonaFacade(personaNodeId, out var personaFacade))
-                        {
-                            continue;
+                            var personaEpoch = await personaFacade.GetGroupEpochAsync(epochChannelId, c).ConfigureAwait(false);
+                            if (personaEpoch.HasValue && personaEpoch.Value != a.ExpectedEpoch)
+                            {
+                                personasMatch = false;
+                                epochStatus += $"; active member '{personaAlias}' at epoch {personaEpoch.Value}";
+                                break;
+                            }
                         }
 
-                        var personaEpoch = await personaFacade.GetGroupEpochAsync(epochChannelId, ct).ConfigureAwait(false);
-                        if (personaEpoch.HasValue && personaEpoch.Value != a.ExpectedEpoch)
-                        {
-                            personasMatch = false;
-                            epochStatus += $"; active member '{personaAlias}' at epoch {personaEpoch.Value}";
-                            break;
-                        }
-                    }
-
-                    if (relayMatches && personasMatch)
-                    {
-                        epochConverged = true;
-                        break;
-                    }
-
-                    await Task.Delay(250, ct).ConfigureAwait(false);
-                }
-
-                if (!epochConverged)
-                {
-                    throw new ScenarioAssertionException(
-                        $"Group '{a.GroupName}' epoch did not converge to {a.ExpectedEpoch} within timeout ({epochStatus}).");
-                }
+                        return relayMatches && personasMatch;
+                    },
+                    () => $"Group '{a.GroupName}' epoch did not converge to {a.ExpectedEpoch} within timeout ({epochStatus}).",
+                    ct).ConfigureAwait(false);
                 break;
 
             case AssertMemberCannotDecryptAssertion a:
@@ -936,22 +1051,28 @@ internal sealed class ScenarioRunnerService
                     await excludedPersona.ForceReDrainAsync(linked.Endpoint, ct).ConfigureAwait(false);
                 }
 
-                // Verify zero plaintext from the forbidden window exists in the persona's own
-                // local transcript — polled over a settling window so late-arriving ciphertext
-                // still fails the assertion.
-                var settleDeadline = DateTimeOffset.UtcNow.AddSeconds(4);
-                do
+                // Event-driven settling window: any late-arriving ciphertext wakes the
+                // wait and fails the assertion; the timeout is the pass condition.
+                try
                 {
-                    var transcript = await excludedPersona.GetTranscriptAsync(excludedChannelId, ct).ConfigureAwait(false);
-                    if (transcript.Any(m => m.Text.Contains(a.ExpectedText)))
-                    {
-                        throw new ScenarioAssertionException(
-                            $"Forward secrecy violated: '{a.PersonaAlias}' decrypted \"{a.ExpectedText}\" in '{a.GroupName}' but must not be able to.");
-                    }
+                    await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+                        excludedPersona,
+                        async c =>
+                        {
+                            var transcript = await excludedPersona.GetTranscriptAsync(excludedChannelId, c).ConfigureAwait(false);
+                            return transcript.Any(m => m.Text.Contains(a.ExpectedText));
+                        },
+                        TimeSpan.FromSeconds(4),
+                        $"settling window for forbidden ciphertext on '{a.PersonaAlias}'",
+                        ct).ConfigureAwait(false);
 
-                    await Task.Delay(200, ct).ConfigureAwait(false);
+                    throw new ScenarioAssertionException(
+                        $"Forward secrecy violated: '{a.PersonaAlias}' decrypted \"{a.ExpectedText}\" in '{a.GroupName}' but must not be able to.");
                 }
-                while (DateTimeOffset.UtcNow < settleDeadline && !ct.IsCancellationRequested);
+                catch (TimeoutException)
+                {
+                    // Quiescent: no forbidden plaintext arrived during the window.
+                }
 
                 _logSink?.Log(new SimulatorLogEntry(
                     DateTimeOffset.UtcNow,
@@ -964,15 +1085,20 @@ internal sealed class ScenarioRunnerService
 
             case AssertLogContainsCodeAssertion a:
                 RequireCaptureServices();
-                await PollUntilAsync(() =>
                 {
                     var expectedCodes = SplitExpectedCodes(a.ExpectedCode);
-                    return Task.FromResult(expectedCodes.Any(code =>
-                        ctx.CapturedLogEntries.Any(entry => LogEntryContains(entry, code)) ||
-                        ctx.CapturedTelemetryEvents.Any(evt => TelemetryEventContains(evt, code))));
-                },
-                $"Expected log/telemetry code \"{a.ExpectedCode}\" was not captured during this scenario run.",
-                ct).ConfigureAwait(false);
+                    using var captureWake = new Subject<Unit>();
+                    using var captureSubs = new CompositeDisposable();
+                    captureSubs.Add(_logSink!.LogStream.Subscribe(_ => captureWake.OnNext(Unit.Default)));
+                    captureSubs.Add(_telemetry!.EventRecorded.Subscribe(_ => captureWake.OnNext(Unit.Default)));
+                    await PollUntilAsync(
+                        captureWake,
+                        c => Task.FromResult(expectedCodes.Any(code =>
+                            ctx.CapturedLogEntries.Any(entry => LogEntryContains(entry, code)) ||
+                            ctx.CapturedTelemetryEvents.Any(evt => TelemetryEventContains(evt, code)))),
+                        $"Expected log/telemetry code \"{a.ExpectedCode}\" was not captured during this scenario run.",
+                        ct).ConfigureAwait(false);
+                }
                 break;
 
             case AssertMessageReadAssertion a:
@@ -986,7 +1112,8 @@ internal sealed class ScenarioRunnerService
 
             case AssertZeroErrorsAssertion:
                 RequireCaptureServices();
-                await Task.Delay(500, ct).ConfigureAwait(false);
+                // Flush every persona's mailbox so deferred error telemetry has landed.
+                await DrainAllPersonasAsync(ctx, ct).ConfigureAwait(false);
                 var capturedErrorLogs = ctx.CapturedLogEntries.Where(entry => entry.Level >= LogLevel.Error).ToList();
                 var capturedErrorTelemetry = ctx.CapturedTelemetryEvents.Where(evt => evt.IsError).ToList();
                 if (capturedErrorLogs.Count > 0 || capturedErrorTelemetry.Count > 0)
@@ -1004,9 +1131,11 @@ internal sealed class ScenarioRunnerService
 
             case AssertFileTransferProgressAssertion a:
                 var progressPersona = GetPersona(ctx, a.PersonaAlias);
-                await PollUntilAsync(async () =>
+                await PollUntilAsync(
+                    progressPersona.Events,
+                    async c =>
                 {
-                    var matches = GetScenarioTransferMatches(await progressPersona.GetFileTransfersAsync(ct).ConfigureAwait(false), ctx);
+                    var matches = GetScenarioTransferMatches(await progressPersona.GetFileTransfersAsync(c).ConfigureAwait(false), ctx);
                     if (matches.Count > 1)
                     {
                         throw new ScenarioAssertionException($"File-transfer progress assertion on '{a.PersonaAlias}' matched {matches.Count} sessions; assertion is ambiguous.");
@@ -1029,9 +1158,11 @@ internal sealed class ScenarioRunnerService
             case AssertFileTransferCompletedAssertion a:
                 var completedPersona = GetPersona(ctx, a.PersonaAlias);
                 var completedDestination = GetTransferDestination(ctx, a.PersonaAlias);
-                await PollUntilAsync(async () =>
+                await PollUntilAsync(
+                    completedPersona.Events,
+                    async c =>
                 {
-                    var matches = GetScenarioTransferMatches(await completedPersona.GetFileTransfersAsync(ct).ConfigureAwait(false), ctx);
+                    var matches = GetScenarioTransferMatches(await completedPersona.GetFileTransfersAsync(c).ConfigureAwait(false), ctx);
                     if (matches.Count > 1)
                     {
                         throw new ScenarioAssertionException($"File-transfer completion assertion on '{a.PersonaAlias}' matched {matches.Count} sessions; assertion is ambiguous.");
@@ -1085,29 +1216,42 @@ internal sealed class ScenarioRunnerService
         string recipientAlias,
         CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
         var lastMatchCount = 0;
+        TransferSessionReadModel? matched = null;
 
-        while (DateTimeOffset.UtcNow < deadline && !ct.IsCancellationRequested)
+        try
         {
-            var transfers = await recipient.GetFileTransfersAsync(ct).ConfigureAwait(false);
-            var matches = GetScenarioTransferMatches(transfers, ctx)
-                .Where(transfer => transfer.Status == TransferSessionState.PendingConsent)
-                .ToList();
-            lastMatchCount = matches.Count;
+            await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+                recipient,
+                async c =>
+                {
+                    var transfers = await recipient.GetFileTransfersAsync(c).ConfigureAwait(false);
+                    var matches = GetScenarioTransferMatches(transfers, ctx)
+                        .Where(transfer => transfer.Status == TransferSessionState.PendingConsent)
+                        .ToList();
+                    lastMatchCount = matches.Count;
 
-            if (matches.Count == 1)
-            {
-                return matches[0];
-            }
+                    if (matches.Count == 1)
+                    {
+                        matched = matches[0];
+                        return true;
+                    }
 
-            await Task.Delay(200, ct).ConfigureAwait(false);
+                    return false;
+                },
+                TimeSpan.FromSeconds(15),
+                $"pending file-transfer offer on '{recipientAlias}'",
+                ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            throw new ScenarioExecutionException(
+                lastMatchCount == 0
+                    ? $"No matching pending file-transfer offer arrived on '{recipientAlias}' within 15 seconds."
+                    : $"'{recipientAlias}' has {lastMatchCount} matching pending file-transfer offers; offer selection is ambiguous.");
         }
 
-        throw new ScenarioExecutionException(
-            lastMatchCount == 0
-                ? $"No matching pending file-transfer offer arrived on '{recipientAlias}' within 15 seconds."
-                : $"'{recipientAlias}' has {lastMatchCount} matching pending file-transfer offers; offer selection is ambiguous.");
+        return matched!;
     }
 
     private List<TransferSessionReadModel> GetScenarioTransferMatches(
@@ -1243,24 +1387,152 @@ internal sealed class ScenarioRunnerService
         }
     }
 
-    private static async Task PollUntilAsync(
-        Func<Task<bool>> condition,
+    private static async Task PollUntilAsync<TEvent>(
+        Observable<TEvent> events,
+        Func<CancellationToken, Task<bool>> condition,
         string failureMessage,
         CancellationToken ct,
         int timeoutSeconds = 12)
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(timeoutSeconds);
-        while (DateTimeOffset.UtcNow < deadline && !ct.IsCancellationRequested)
+        try
         {
-            if (await condition().ConfigureAwait(false))
+            await NodeConvergenceWaiter.WaitUntilAsync(
+                events, condition, TimeSpan.FromSeconds(timeoutSeconds), failureMessage, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new ScenarioAssertionException(ex.Message);
+        }
+    }
+
+    private static async Task WaitForStepAsync(
+        IPersonaNodeFacade persona,
+        Func<CancellationToken, Task<bool>> condition,
+        string description,
+        CancellationToken ct,
+        int timeoutSeconds = 10)
+    {
+        try
+        {
+            await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+                persona, condition, TimeSpan.FromSeconds(timeoutSeconds), description, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new ScenarioExecutionException(ex.Message);
+        }
+    }
+
+    private static async Task WaitForDirectTranscriptStateAsync(
+        IPersonaNodeFacade persona,
+        PublicIdentityId peerId,
+        Func<IReadOnlyList<ChatMessageReadModel>, bool> transcriptCheck,
+        string description,
+        CancellationToken ct,
+        int timeoutSeconds = 10)
+    {
+        await WaitForStepAsync(
+            persona,
+            async c =>
             {
-                return;
+                var convs = await persona.GetConversationsAsync(c).ConfigureAwait(false);
+                var conv = convs.FirstOrDefault(ch => !ch.IsGroup && ch.RemotePeerId == peerId);
+                if (conv == null)
+                {
+                    return false;
+                }
+
+                var transcript = await persona.GetTranscriptAsync(conv.ChannelId, c).ConfigureAwait(false);
+                return transcriptCheck(transcript);
+            },
+            description,
+            ct,
+            timeoutSeconds).ConfigureAwait(false);
+    }
+
+    private async Task WaitForGroupMessageAsync(
+        ScenarioContext ctx,
+        string groupName,
+        ChannelId groupChannelId,
+        string senderAlias,
+        Func<ChatMessageReadModel, bool> match,
+        string description,
+        CancellationToken ct)
+    {
+        foreach (var (memberAlias, memberNodeId) in ctx.Personas)
+        {
+            if (string.Equals(memberAlias, senderAlias, StringComparison.OrdinalIgnoreCase) ||
+                ctx.EvictedGroupMembers.Contains((groupName, memberAlias)) ||
+                !_topology.TryGetPersonaFacade(memberNodeId, out var member))
+            {
+                continue;
             }
 
-            await Task.Delay(200, ct).ConfigureAwait(false);
+            var convs = await member.GetConversationsAsync(ct).ConfigureAwait(false);
+            if (!convs.Any(ch => ch.ChannelId == groupChannelId))
+            {
+                continue;
+            }
+
+            await WaitForStepAsync(
+                member,
+                async c => (await member.GetTranscriptAsync(groupChannelId, c).ConfigureAwait(false)).Any(match),
+                $"{description} (member '{memberAlias}')",
+                ct,
+                timeoutSeconds: 15).ConfigureAwait(false);
+        }
+    }
+
+    private async Task DrainAllPersonasAsync(ScenarioContext ctx, CancellationToken ct)
+    {
+        foreach (var (_, nodeId) in ctx.Personas)
+        {
+            if (!_topology.TryGetPersonaFacade(nodeId, out var persona))
+            {
+                continue;
+            }
+
+            var linked = await persona.GetLinkedExchangesAsync(ct).ConfigureAwait(false);
+            foreach (var exchange in linked)
+            {
+                await persona.ForceReDrainAsync(exchange.Endpoint, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task WaitForScenarioConvergenceAsync(
+        ScenarioContext ctx,
+        Func<CancellationToken, Task<bool>> condition,
+        Func<string> timeoutMessage,
+        CancellationToken ct,
+        int timeoutSeconds = 12)
+    {
+        using var wake = new Subject<Unit>();
+        using var subs = new CompositeDisposable();
+        foreach (var (_, nodeId) in ctx.Personas)
+        {
+            if (_topology.TryGetPersonaFacade(nodeId, out var facade))
+            {
+                subs.Add(facade.Events.Subscribe(_ => wake.OnNext(Unit.Default)));
+            }
+        }
+        foreach (var (_, nodeId) in ctx.Relays)
+        {
+            if (_topology.TryGetExchangeFacade(nodeId, out var facade))
+            {
+                subs.Add(facade.Events.Subscribe(_ => wake.OnNext(Unit.Default)));
+            }
         }
 
-        throw new ScenarioAssertionException(failureMessage);
+        try
+        {
+            await NodeConvergenceWaiter.WaitUntilAsync(
+                wake, condition, TimeSpan.FromSeconds(timeoutSeconds), timeoutMessage, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new ScenarioAssertionException(ex.Message);
+        }
     }
 
     private static async Task<IReadOnlyList<ChatMessageReadModel>> GetExactDirectMessagesAsync(
@@ -1287,23 +1559,25 @@ internal sealed class ScenarioRunnerService
         CancellationToken ct)
     {
         ChatMessageReadModel? matched = null;
-        await PollUntilAsync(async () =>
-        {
-            var matches = await GetExactDirectMessagesAsync(persona, expectedText, ct).ConfigureAwait(false);
-            if (matches.Count > 1)
+        await PollUntilAsync(
+            persona.Events,
+            async c =>
             {
-                throw new ScenarioAssertionException(
-                    $"Exact message text \"{expectedText}\" matched {matches.Count} distinct direct messages on '{persona.DisplayName}'; assertion is ambiguous.");
-            }
+                var matches = await GetExactDirectMessagesAsync(persona, expectedText, c).ConfigureAwait(false);
+                if (matches.Count > 1)
+                {
+                    throw new ScenarioAssertionException(
+                        $"Exact message text \"{expectedText}\" matched {matches.Count} distinct direct messages on '{persona.DisplayName}'; assertion is ambiguous.");
+                }
 
-            if (matches.Count == 1 && predicate(matches[0]))
-            {
-                matched = matches[0];
-                return true;
-            }
+                if (matches.Count == 1 && predicate(matches[0]))
+                {
+                    matched = matches[0];
+                    return true;
+                }
 
-            return false;
-        }, failureMessage, ct).ConfigureAwait(false);
+                return false;
+            }, failureMessage, ct).ConfigureAwait(false);
 
         return matched!;
     }
@@ -1314,11 +1588,13 @@ internal sealed class ScenarioRunnerService
         string failureMessage,
         CancellationToken ct)
     {
-        await PollUntilAsync(async () =>
-        {
-            var matches = await GetExactDirectMessagesAsync(persona, expectedText, ct).ConfigureAwait(false);
-            return matches.Count == 0;
-        }, failureMessage, ct).ConfigureAwait(false);
+        await PollUntilAsync(
+            persona.Events,
+            async c =>
+            {
+                var matches = await GetExactDirectMessagesAsync(persona, expectedText, c).ConfigureAwait(false);
+                return matches.Count == 0;
+            }, failureMessage, ct).ConfigureAwait(false);
     }
 
     private static IReadOnlyList<string> SplitExpectedCodes(string expectedCode)
@@ -1367,21 +1643,24 @@ internal sealed class ScenarioRunnerService
         IPersonaNodeFacade recipient,
         CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-        while (DateTimeOffset.UtcNow < deadline && !ct.IsCancellationRequested)
+        try
         {
-            var convs = await sender.GetConversationsAsync(ct).ConfigureAwait(false);
-            var match = convs.FirstOrDefault(c =>
-                !c.IsGroup && c.RemotePeerId == recipient.PublicIdentityId);
-            if (match != null)
-            {
-                return match.ChannelId;
-            }
-            await Task.Delay(200, ct).ConfigureAwait(false);
+            await NodeConvergenceWaiter.WaitUntilPersonaAsync(
+                sender,
+                async c => (await sender.GetConversationsAsync(c).ConfigureAwait(false))
+                    .Any(ch => !ch.IsGroup && ch.RemotePeerId == recipient.PublicIdentityId),
+                TimeSpan.FromSeconds(10),
+                $"direct channel between '{sender.DisplayName}' and '{recipient.DisplayName}'",
+                ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            throw new ScenarioExecutionException(
+                $"No direct channel exists between '{sender.DisplayName}' and '{recipient.DisplayName}'.");
         }
 
-        throw new ScenarioExecutionException(
-            $"No direct channel exists between '{sender.DisplayName}' and '{recipient.DisplayName}'.");
+        var convs = await sender.GetConversationsAsync(ct).ConfigureAwait(false);
+        return convs.First(c => !c.IsGroup && c.RemotePeerId == recipient.PublicIdentityId).ChannelId;
     }
 
     private static async Task<ChatMessageReadModel> FindMessageInTranscriptAsync(
