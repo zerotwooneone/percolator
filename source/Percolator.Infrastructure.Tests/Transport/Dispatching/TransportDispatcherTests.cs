@@ -119,6 +119,7 @@ public sealed class TransportDispatcherTests
     {
         public Task<DirectChannel?> GetDirectByIdAsync(ChannelId channelId, CancellationToken ct = default) => Task.FromResult<DirectChannel?>(null);
         public Task<DirectChannel?> GetDirectByPeerAsync(PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct = default) => Task.FromResult<DirectChannel?>(null);
+        public Task<IReadOnlyList<DirectChannel>> GetDirectChannelsByPeerAsync(PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<DirectChannel>>(Array.Empty<DirectChannel>());
         public Task<GroupChannel?> GetGroupByIdAsync(ChannelId channelId, CancellationToken ct = default) => Task.FromResult<GroupChannel?>(null);
         public Task<IReadOnlyList<GroupChannel>> GetAllGroupsForOwnerAsync(PublicIdentityId ownerId, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<GroupChannel>>(Array.Empty<GroupChannel>());
         public Task SaveDirectAsync(DirectChannel channel, CancellationToken ct = default) => Task.CompletedTask;

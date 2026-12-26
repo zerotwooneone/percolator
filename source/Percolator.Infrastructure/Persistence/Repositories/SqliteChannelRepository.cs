@@ -84,6 +84,36 @@ public sealed class SqliteChannelRepository : IChannelRepository
             entity.DisappearingMessageTimerSeconds, entity.RelayIdentityId.HasValue ? new Domain.Identities.PublicIdentityId(entity.RelayIdentityId.Value) : null);
     }
 
+    public async Task<IReadOnlyList<DirectChannel>> GetDirectChannelsByPeerAsync(Domain.Identities.PublicIdentityId ownerId, Domain.Identities.PublicIdentityId remotePeerId, CancellationToken cancellationToken = default)
+    {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var ownerGuid = ownerId.Value;
+        var remoteGuid = remotePeerId.Value;
+
+        var entities = await db.ChatChannels
+            .AsNoTracking()
+            .Where(c => c.Type == 0 && c.OwnerIdentityId == ownerGuid && c.RemotePeerId == remoteGuid)
+            .ToListAsync(cancellationToken);
+
+        var channels = new List<DirectChannel>(entities.Count);
+        foreach (var entity in entities)
+        {
+            var payloads = await LoadPayloadsAsync(db, entity.Id, cancellationToken);
+            channels.Add(DirectChannel.Rehydrate(
+                new ChannelId(entity.Id),
+                ownerId,
+                remotePeerId,
+                entity.CreatedAtUtc,
+                entity.LastActivityUtc,
+                payloads,
+                (DirectChannelStatus)entity.Status,
+                !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null,
+                entity.DisappearingMessageTimerSeconds, entity.RelayIdentityId.HasValue ? new Domain.Identities.PublicIdentityId(entity.RelayIdentityId.Value) : null));
+        }
+
+        return channels;
+    }
+
     public async Task<GroupChannel?> GetGroupByIdAsync(ChannelId id, CancellationToken cancellationToken = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);

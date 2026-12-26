@@ -1051,6 +1051,43 @@ public class ChatPayloadHandlerTests
     }
 
     [Test]
+    public async Task HandleInboundAsync_ProfileCapability_RelayLinkedOnlyByAnotherPersona_DoesNotPersistRoutingCapability()
+    {
+        // The relay endpoint is linked only by Persona B in the same vault; the capability is
+        // delivered to Persona A. Matching must consult Persona A's links only — zero
+        // cross-persona capability persistence.
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var profileKey = ProfileKey.Generate();
+        var locator = BlindedProfileLocator.FromBytes(new byte[32]);
+        var authorKey = IdentityKey.FromSpan(new byte[32]);
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value!;
+        var otherPersonaId = PublicIdentityId.New();
+        _relayDirectory.SeedLink(relayEndpoint, otherPersonaId);
+
+        var dto = new ProfileCapabilityDto(
+            channel.Id,
+            channel.RemotePeerId,
+            profileKey.ToArray(),
+            locator.ToArray(),
+            Revision: 1,
+            _timeProvider.UtcNowUnixMs,
+            authorKey.Span.ToArray(),
+            SourceEndpoint: "percolator://relay.example.com",
+            SourceType: ProfileSourceType.Relay);
+
+        var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.ProfileCapability, _serializer.Serialize(dto), Array.Empty<byte>());
+        var context = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(envelope), _timeProvider.UtcNow);
+
+        var result = await _sut.HandleInboundAsync(context);
+
+        result.IsSuccess.Should().BeTrue();
+        var savedRoute = await _peerMailboxRoutingRepo.GetByPeerIdAsync(channel.OwnerIdentityId, channel.RemotePeerId);
+        savedRoute.Should().BeNull();
+    }
+
+    [Test]
     public async Task HandleInboundAsync_ProfileCapability_WithoutSourceEndpoint_DoesNotUpdateChannelRelayEndpoint()
     {
         var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);

@@ -31,6 +31,7 @@ public sealed class ChatInitialPayloadProvider : IInitialHandshakePayloadProvide
     private readonly IDateTimeProvider _timeProvider;
     private readonly IChannelRepository _channelRepository;
     private readonly ILocalDeviceContext _localDeviceContext;
+    private readonly IIdentityProfileRepository _identityProfileRepository;
 
     public ChatInitialPayloadProvider(
         ILocalIdentityKeyStore keyStore,
@@ -39,7 +40,8 @@ public sealed class ChatInitialPayloadProvider : IInitialHandshakePayloadProvide
         IPayloadSerializer serializer,
         IDateTimeProvider timeProvider,
         IChannelRepository channelRepository,
-        ILocalDeviceContext localDeviceContext)
+        ILocalDeviceContext localDeviceContext,
+        IIdentityProfileRepository identityProfileRepository)
     {
         _keyStore = keyStore ?? throw new ArgumentNullException(nameof(keyStore));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
@@ -48,6 +50,7 @@ public sealed class ChatInitialPayloadProvider : IInitialHandshakePayloadProvide
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _channelRepository = channelRepository ?? throw new ArgumentNullException(nameof(channelRepository));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
+        _identityProfileRepository = identityProfileRepository ?? throw new ArgumentNullException(nameof(identityProfileRepository));
     }
 
     public async ValueTask<(AppId AppId, ReadOnlyMemory<byte> Payload)?> CreateInitialPayloadAsync(
@@ -69,8 +72,9 @@ public sealed class ChatInitialPayloadProvider : IInitialHandshakePayloadProvide
                 return null;
             }
 
-            // Initial 0-RTT capability advertises revision 1 as the baseline profile revision
-            const uint revision = 1;
+            // Advertise the real profile revision so re-handshakes propagate updates (F-6).
+            var identityProfile = await _identityProfileRepository.GetByIdAsync(localIdentityId, ct).ConfigureAwait(false);
+            var revision = identityProfile?.ProfileRevision ?? 1u;
 
             var blindedLocator = BlindedProfileLocator.Derive(identityPublicKey, profileKey, _cryptoEngine);
 
@@ -80,13 +84,22 @@ public sealed class ChatInitialPayloadProvider : IInitialHandshakePayloadProvide
             try
             {
                 var directChannel = await _channelRepository.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
-                var relays = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+                var ownerRelays = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+                    .Where(r => r.LinkedOwnerIdentityIds.Contains(localIdentityId))
+                    .ToArray();
                 RelayDirectoryEntry? linkedRelay = null;
-                if (directChannel?.RelayEndpoint != null)
+                if (directChannel?.RelayIdentityId is { } channelRelayId)
                 {
-                    linkedRelay = relays.FirstOrDefault(r => r.Endpoint == directChannel.RelayEndpoint && r.LinkedOwnerIdentityIds.Contains(localIdentityId));
+                    linkedRelay = ownerRelays.FirstOrDefault(r => r.RelayIdentityId == channelRelayId);
                 }
-                linkedRelay ??= relays.FirstOrDefault(r => r.LinkedOwnerIdentityIds.Contains(localIdentityId));
+                if (linkedRelay == null && directChannel?.RelayEndpoint != null)
+                {
+                    linkedRelay = ownerRelays.FirstOrDefault(r => r.Endpoint == directChannel.RelayEndpoint);
+                }
+                if (linkedRelay == null && directChannel == null && ownerRelays.Length == 1)
+                {
+                    linkedRelay = ownerRelays[0];
+                }
                 if (linkedRelay != null)
                 {
                     sourceEndpoint = linkedRelay.Endpoint.Value;

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Apps.Chat.Tests.TestDoubles;
 using Percolator.Application.Sessions;
@@ -75,7 +76,8 @@ public class ProfileSyncWorkflowTests
     private async Task SeedRouteAsync(PublicIdentityId ownerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId)
     {
         var channel = DirectChannel.Create(
-            ChannelId.New(), ownerId, peerId, _timeProvider, relayEndpoint: Endpoint).Value!;
+            ChannelId.DeterministicForDirect(ownerId, peerId, relayIdentityId), ownerId, peerId, _timeProvider,
+            relayEndpoint: Endpoint, relayIdentityId: relayIdentityId).Value!;
         await _channelRepo.SaveDirectAsync(channel);
     }
 
@@ -157,6 +159,106 @@ public class ProfileSyncWorkflowTests
         result.Value.Should().Be(1);
         _chatService.ShareProfileCommands.Should().HaveCount(1);
         _chatService.ShareProfileCommands[0].RecipientIdentityId.Should().Be(activePeer);
+    }
+
+    [Test]
+    public async Task BroadcastProfileToActiveContactsAsync_SendsCapabilityOnEverySharedExchange()
+    {
+        // One contact reachable on two Exchanges: the capability must go out on BOTH
+        // active DirectChannels, not an arbitrary single channel.
+        var ownerId = PublicIdentityId.New();
+        var peerId = PublicIdentityId.New();
+        var relayAIdentityId = PublicIdentityId.New();
+        var relayBIdentityId = PublicIdentityId.New();
+        var endpointA = RelayEndpoint.FromHostAndPort("127.0.0.1", 5300);
+        var endpointB = RelayEndpoint.FromHostAndPort("127.0.0.1", 5400);
+        await SeedOwnerKeysAsync(ownerId);
+
+        foreach (var (endpoint, relayId) in new[] { (endpointA, relayAIdentityId), (endpointB, relayBIdentityId) })
+        {
+            _relayDirectory.SeedLink(endpoint, ownerId, relayId);
+            _relayDirectory.SeedTokens(ownerId, relayId, new MailboxTokenTriad(
+                ownerId,
+                DeviceId.Primary,
+                DeliveryToken.DeriveFromProfileKey(ProfileKey.Generate()),
+                DrainToken.GenerateRandom(),
+                RegistrationId.GenerateRandom()));
+            var channel = DirectChannel.Create(
+                ChannelId.DeterministicForDirect(ownerId, peerId, relayId),
+                ownerId, peerId, _timeProvider,
+                status: DirectChannelStatus.Active,
+                relayEndpoint: endpoint,
+                relayIdentityId: relayId).Value!;
+            await _channelRepo.SaveDirectAsync(channel);
+        }
+
+        await _contactRepo.SaveAsync(new PeerContact(
+            ownerId, peerId, ContactNickname.Create("Peer", peerId), PeerTrustLevel.Tofu, _timeProvider.UtcNow,
+            state: ContactState.Active));
+
+        var result = await _sut.BroadcastProfileToActiveContactsAsync(ownerId, 3u);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Should().Be(2);
+        _chatService.ShareProfileCommands.Should().HaveCount(2);
+        _chatService.ShareProfileCommands.Select(c => c.SourceEndpoint)
+            .Should().BeEquivalentTo(endpointA.Value, endpointB.Value);
+    }
+
+    [Test]
+    public async Task ChatInitialPayloadProvider_AdvertisesStoredRevision_AndSelectsChannelRelayIdentity()
+    {
+        // A persona linked to [RelayA, RelayB] whose channel lives on RelayB must advertise
+        // RelayB as SourceEndpoint (RelayIdentityId-first resolution, not FirstOrDefault),
+        // and must advertise the real stored ProfileRevision rather than a hardcoded 1.
+        var ownerId = PublicIdentityId.New();
+        var peerId = PublicIdentityId.New();
+        var relayAIdentityId = PublicIdentityId.New();
+        var relayBIdentityId = PublicIdentityId.New();
+        var endpointA = RelayEndpoint.FromHostAndPort("127.0.0.1", 5300);
+        var endpointB = RelayEndpoint.FromHostAndPort("127.0.0.1", 5400);
+        await SeedOwnerKeysAsync(ownerId);
+        _relayDirectory.SeedLink(endpointA, ownerId, relayAIdentityId);
+        _relayDirectory.SeedLink(endpointB, ownerId, relayBIdentityId);
+        _relayDirectory.SeedTokens(ownerId, relayBIdentityId, new MailboxTokenTriad(
+            ownerId,
+            DeviceId.Primary,
+            DeliveryToken.DeriveFromProfileKey(ProfileKey.Generate()),
+            DrainToken.GenerateRandom(),
+            RegistrationId.GenerateRandom()));
+
+        var channel = DirectChannel.Create(
+            ChannelId.DeterministicForDirect(ownerId, peerId, relayBIdentityId),
+            ownerId, peerId, _timeProvider,
+            relayEndpoint: endpointB,
+            relayIdentityId: relayBIdentityId).Value!;
+        await _channelRepo.SaveDirectAsync(channel);
+
+        const uint storedRevision = 7u;
+        _identityProfileRepo.Seed(IdentityProfile.Rehydrate(
+            ownerId, "Alice", IdentityRole.UserPersona, IdentityState.Active,
+            _timeProvider.UtcNow, disabledAtUtc: null, profileRevision: storedRevision));
+
+        var serializer = new TestPayloadSerializer();
+        var provider = new ChatInitialPayloadProvider(
+            _keyStore,
+            _relayDirectory,
+            _cryptoEngine,
+            serializer,
+            _timeProvider,
+            _channelRepo,
+            new PrimaryLocalDeviceContext(),
+            _identityProfileRepo);
+
+        var payload = await provider.CreateInitialPayloadAsync(ownerId, channel.Id);
+
+        payload.Should().NotBeNull();
+        var envelope = serializer.Deserialize<ChatPayloadEnvelopeDto>(payload!.Value.Payload).Value!;
+        envelope.Type.Should().Be(ChatPayloadType.ProfileCapability);
+        var dto = serializer.Deserialize<ProfileCapabilityDto>(envelope.Data).Value!;
+        dto.Revision.Should().Be(storedRevision);
+        dto.SourceEndpoint.Should().Be(endpointB.Value);
+        dto.DeliveryTokenBytes.Should().NotBeNullOrEmpty();
     }
 }
 

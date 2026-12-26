@@ -28,6 +28,14 @@ public sealed class InMemoryChannelRepository : IChannelRepository
         return Task.FromResult(channel);
     }
 
+    public Task<IReadOnlyList<DirectChannel>> GetDirectChannelsByPeerAsync(PublicIdentityId ownerId, PublicIdentityId remotePeerId, CancellationToken cancellationToken = default)
+    {
+        var channels = _directChannels.Values
+            .Where(c => c.OwnerIdentityId == ownerId && c.RemotePeerId == remotePeerId)
+            .ToList();
+        return Task.FromResult<IReadOnlyList<DirectChannel>>(channels);
+    }
+
     public Task<GroupChannel?> GetGroupByIdAsync(ChannelId id, CancellationToken cancellationToken = default)
     {
         _groupChannels.TryGetValue(id, out var channel);

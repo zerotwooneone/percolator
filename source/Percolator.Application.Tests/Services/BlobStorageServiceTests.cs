@@ -274,6 +274,9 @@ public sealed class BlobStorageServiceTests
         public Task<DirectChannel?> GetDirectByPeerAsync(PublicIdentityId ownerId, PublicIdentityId remotePeerId, CancellationToken cancellationToken = default) =>
             Task.FromResult(_directs.Values.FirstOrDefault(d => d.OwnerIdentityId == ownerId && d.RemotePeerId == remotePeerId));
 
+        public Task<IReadOnlyList<DirectChannel>> GetDirectChannelsByPeerAsync(PublicIdentityId ownerId, PublicIdentityId remotePeerId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<DirectChannel>>(_directs.Values.Where(d => d.OwnerIdentityId == ownerId && d.RemotePeerId == remotePeerId).ToList());
+
         public Task<GroupChannel?> GetGroupByIdAsync(ChannelId id, CancellationToken cancellationToken = default) =>
             Task.FromResult(_groups.GetValueOrDefault(id));
 

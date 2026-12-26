@@ -229,6 +229,10 @@ public sealed class RelayBlobClientTests
         public Task<DirectChannel?> GetDirectByIdAsync(ChannelId id, CancellationToken cancellationToken = default) =>
             Task.FromResult<DirectChannel?>(null);
 
+        public Task<IReadOnlyList<DirectChannel>> GetDirectChannelsByPeerAsync(
+            PublicIdentityId ownerId, PublicIdentityId remotePeerId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<DirectChannel>>(Array.Empty<DirectChannel>());
+
         public Task<DirectChannel?> GetDirectByPeerAsync(
             PublicIdentityId ownerId, PublicIdentityId remotePeerId, CancellationToken cancellationToken = default) =>
             Task.FromResult<DirectChannel?>(null);

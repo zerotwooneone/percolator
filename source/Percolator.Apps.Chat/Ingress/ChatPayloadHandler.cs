@@ -187,6 +187,12 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var hasRemoteProfileEndpoint = sourceEndpoint is not null &&
             !string.Equals(sourceEndpoint, "relay", StringComparison.Ordinal);
 
+        // Only relays linked by the receiving persona are candidates — an unfiltered directory
+        // listing would let one vault persona match another persona's relay (cross-persona leak).
+        var ownerLinkedRelays = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+            .Where(e => e.LinkedOwnerIdentityIds.Contains(context.RecipientIdentityId))
+            .ToArray();
+
         var sourceEndpointValidation = EndpointValidationResult.AllowedTrusted;
         if (hasRemoteProfileEndpoint)
         {
@@ -213,8 +219,10 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                 var epResult = RelayEndpoint.Create(sourceEndpoint);
                 if (epResult.IsSuccess)
                 {
-                    var relayIdentityId = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
-                        .FirstOrDefault(entry => entry.Endpoint == epResult.Value)
+                    var relayIdentityId = ownerLinkedRelays
+                        .FirstOrDefault(entry =>
+                            string.Equals(entry.Endpoint.Host, epResult.Value.Host, StringComparison.OrdinalIgnoreCase) &&
+                            entry.Endpoint.Port == epResult.Value.Port)
                         ?.RelayIdentityId;
                     if (relayIdentityId.HasValue)
                     {
@@ -253,11 +261,32 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                     ? DeliveryToken.FromBytes(dto.DeliveryTokenBytes)
                     : DeliveryToken.DeriveFromProfileKey(profileKey);
 
-                var capabilityRelayIdentityId = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
-                    .FirstOrDefault(entry =>
-                        string.Equals(entry.Endpoint.Host, relayEndpoint.Host, StringComparison.OrdinalIgnoreCase) &&
-                        entry.Endpoint.Port == relayEndpoint.Port)
-                    ?.RelayIdentityId;
+                var targetChannelId = (dto.ChannelId != default && dto.ChannelId != context.ChannelId)
+                    ? dto.ChannelId
+                    : context.ChannelId;
+
+                // Aggregate forgery removed (SIM-008): ingress never fabricates a DirectChannel.
+                // Only pre-existing channels are updated with fresh relay endpoints; capabilities
+                // for unknown channels are still processed for routing/profile purposes below.
+                var directChannel = await _channelRepo.GetDirectByIdAsync(targetChannelId, ct).ConfigureAwait(false);
+
+                // RelayIdentityId is authoritative: the channel's recorded relay id wins, and the
+                // endpoint host/port match only consults relays linked by the receiving persona.
+                PublicIdentityId? capabilityRelayIdentityId = null;
+                if (directChannel?.RelayIdentityId is { } channelRelayId
+                    && ownerLinkedRelays.Any(r => r.RelayIdentityId == channelRelayId))
+                {
+                    capabilityRelayIdentityId = channelRelayId;
+                }
+                else
+                {
+                    capabilityRelayIdentityId = ownerLinkedRelays
+                        .FirstOrDefault(entry =>
+                            string.Equals(entry.Endpoint.Host, relayEndpoint.Host, StringComparison.OrdinalIgnoreCase) &&
+                            entry.Endpoint.Port == relayEndpoint.Port)
+                        ?.RelayIdentityId;
+                }
+
                 if (capabilityRelayIdentityId.HasValue)
                 {
                     var capability = new PeerMailboxRoutingCapability(
@@ -276,14 +305,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                         context.ChannelId, relayEndpoint.Value);
                 }
 
-                var targetChannelId = (dto.ChannelId != default && dto.ChannelId != context.ChannelId)
-                    ? dto.ChannelId
-                    : context.ChannelId;
-
-                // Aggregate forgery removed (SIM-008): ingress never fabricates a DirectChannel.
-                // Only pre-existing channels are updated with fresh relay endpoints; capabilities
-                // for unknown channels are still processed for routing/profile purposes below.
-                var directChannel = await _channelRepo.GetDirectByIdAsync(targetChannelId, ct).ConfigureAwait(false);
                 if (directChannel != null)
                 {
                     if (directChannel.RelayEndpoint != relayEndpoint)
@@ -292,10 +313,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                     }
                     if (directChannel.Status != DirectChannelStatus.Active)
                     {
-                        var relayIdentityId = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
-                            .FirstOrDefault(entry => entry.Endpoint == relayEndpoint)
-                            ?.RelayIdentityId;
-                        directChannel.Activate(_timeProvider, relayEndpoint, relayIdentityId);
+                        directChannel.Activate(_timeProvider, relayEndpoint, capabilityRelayIdentityId);
                     }
                     await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
                 }
