@@ -181,6 +181,10 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 lb.AddProvider(new NodeScopedLoggerProvider(DisplayName, Id, _logSink));
             });
             // 4. Platform & Cross-Host dependencies
+            services.AddScoped<Percolator.Application.Identities.IPersonaProvisioningService,
+                Percolator.Application.Identities.PersonaProvisioningService>();
+            services.AddScoped<Percolator.Application.Delivery.IRelayLinkWorkflow,
+                Percolator.Application.Delivery.RelayLinkWorkflow>();
             services.AddScoped<IOutboundConnectionWorkflow, OutboundConnectionWorkflow>();
             services.AddScoped<IPeerConnectionService>(sp => new PeerConnectionService(
                 PublicIdentityId,
