@@ -23,6 +23,22 @@ public sealed class InMemoryPeerProfileRepository : IPeerProfileRepository
         return Task.FromResult(record);
     }
 
+    public Task<IReadOnlyDictionary<PublicIdentityId, PeerProfileRecord>> GetByPeerIdsAsync(
+        PublicIdentityId ownerIdentityId,
+        IReadOnlyCollection<PublicIdentityId> peerIds,
+        CancellationToken ct = default)
+    {
+        var result = new Dictionary<PublicIdentityId, PeerProfileRecord>();
+        foreach (var peerId in peerIds)
+        {
+            if (_profiles.TryGetValue((ownerIdentityId, peerId), out var record))
+            {
+                result[peerId] = record;
+            }
+        }
+        return Task.FromResult<IReadOnlyDictionary<PublicIdentityId, PeerProfileRecord>>(result);
+    }
+
     public Task SaveSourceSnapshotAsync(PeerProfileSourceSnapshot snapshot, int maxSnapshotsPerPeer = 5, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(snapshot);

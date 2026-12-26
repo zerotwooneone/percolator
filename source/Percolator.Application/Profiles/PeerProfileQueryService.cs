@@ -50,14 +50,18 @@ public sealed class PeerProfileQueryService : IPeerProfileQueryService
     public async Task<IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel>> GetProfilesAsync(
         PublicIdentityId ownerIdentityId, IEnumerable<PublicIdentityId> peerIds, CancellationToken ct = default)
     {
-        var result = new Dictionary<PublicIdentityId, PeerProfileReadModel>();
-        foreach (var peerId in peerIds)
+        var distinctIds = peerIds.Distinct().ToArray();
+        var records = await _repository.GetByPeerIdsAsync(ownerIdentityId, distinctIds, ct).ConfigureAwait(false);
+        var result = new Dictionary<PublicIdentityId, PeerProfileReadModel>(records.Count);
+        foreach (var (peerId, record) in records)
         {
-            var profile = await GetProfileAsync(ownerIdentityId, peerId, ct);
-            if (profile != null)
-            {
-                result[peerId] = profile;
-            }
+            result[peerId] = new PeerProfileReadModel(
+                record.PeerId,
+                record.DisplayName,
+                record.StatusBio,
+                record.AvatarReference != null,
+                record.Revision,
+                record.UpdatedAtUtc);
         }
         return result;
     }

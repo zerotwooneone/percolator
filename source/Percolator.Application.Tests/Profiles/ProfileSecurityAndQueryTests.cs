@@ -151,6 +151,21 @@ public sealed class ProfileSecurityAndQueryTests
     }
 
     [Test]
+    public async Task GetProfilesAsync_DedupesInputIds_AndDoesNotLeakAcrossOwners()
+    {
+        var ownerId = PublicIdentityId.New();
+        var otherOwnerId = PublicIdentityId.New();
+        var peerId = PublicIdentityId.New();
+
+        await _profileRepo.SaveAsync(new PeerProfileRecord(
+            otherOwnerId, peerId, "OtherPersonaPeer", null, null, 1, DateTimeOffset.UtcNow));
+
+        var batch = await _queryService.GetProfilesAsync(ownerId, new[] { peerId, peerId });
+
+        batch.Should().BeEmpty();
+    }
+
+    [Test]
     public async Task GetAvatarAsync_CachedTrustedBlob_ReturnsPngBytes()
     {
         var peerId = PublicIdentityId.New();

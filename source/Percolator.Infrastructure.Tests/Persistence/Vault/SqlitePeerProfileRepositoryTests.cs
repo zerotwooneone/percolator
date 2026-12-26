@@ -155,6 +155,37 @@ public class SqlitePeerProfileRepositoryTests
     }
 
     [Test]
+    public async Task GetByPeerIdsAsync_ReturnsMatchingRecordsOnly_AndScopesToOwner()
+    {
+        var ownerId = PublicIdentityId.New();
+        var otherOwnerId = PublicIdentityId.New();
+        var peerA = PublicIdentityId.New();
+        var peerB = PublicIdentityId.New();
+        var peerC = PublicIdentityId.New();
+
+        await _repository.SaveAsync(new PeerProfileRecord(ownerId, peerA, "A", null, null, 1, DateTimeOffset.UtcNow));
+        await _repository.SaveAsync(new PeerProfileRecord(ownerId, peerB, "B", "bio-b", null, 2, DateTimeOffset.UtcNow));
+        // Same peer id under a different owner must not leak into the result.
+        await _repository.SaveAsync(new PeerProfileRecord(otherOwnerId, peerC, "C-other", null, null, 3, DateTimeOffset.UtcNow));
+
+        var result = await _repository.GetByPeerIdsAsync(ownerId, new[] { peerA, peerB, peerC });
+
+        result.Should().HaveCount(2);
+        result[peerA].DisplayName.Should().Be("A");
+        result[peerB].DisplayName.Should().Be("B");
+        result[peerB].StatusBio.Should().Be("bio-b");
+        result.Should().NotContainKey(peerC);
+    }
+
+    [Test]
+    public async Task GetByPeerIdsAsync_EmptyInput_ReturnsEmptyDictionary()
+    {
+        var result = await _repository.GetByPeerIdsAsync(PublicIdentityId.New(), Array.Empty<PublicIdentityId>());
+
+        result.Should().BeEmpty();
+    }
+
+    [Test]
     public async Task SaveAndLoadSourceSnapshot_AbsentOptionalMetadata_PreservesNulls()
     {
         var ownerId = PublicIdentityId.New();

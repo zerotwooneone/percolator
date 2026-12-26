@@ -46,6 +46,10 @@ public interface IPeerProfileRepository
 {
     Task SaveAsync(PeerProfileRecord record, CancellationToken ct = default);
     Task<PeerProfileRecord?> GetByPeerIdAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default);
+    Task<IReadOnlyDictionary<PublicIdentityId, PeerProfileRecord>> GetByPeerIdsAsync(
+        PublicIdentityId ownerIdentityId,
+        IReadOnlyCollection<PublicIdentityId> peerIds,
+        CancellationToken ct = default);
 
     Task SaveSourceSnapshotAsync(PeerProfileSourceSnapshot snapshot, int maxSnapshotsPerPeer = 5, CancellationToken ct = default);
     Task<IReadOnlyList<PeerProfileSourceSnapshot>> GetSourceSnapshotsAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default);

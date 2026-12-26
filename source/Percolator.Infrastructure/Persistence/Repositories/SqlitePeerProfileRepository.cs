@@ -56,6 +56,46 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
             entity.UpdatedAtUtc);
     }
 
+    public async Task<IReadOnlyDictionary<Domain.Identities.PublicIdentityId, PeerProfileRecord>> GetByPeerIdsAsync(
+        Domain.Identities.PublicIdentityId ownerIdentityId,
+        IReadOnlyCollection<Domain.Identities.PublicIdentityId> peerIds,
+        CancellationToken ct = default)
+    {
+        var result = new Dictionary<Domain.Identities.PublicIdentityId, PeerProfileRecord>();
+        if (peerIds.Count == 0)
+        {
+            return result;
+        }
+
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var ownerGuid = ownerIdentityId.Value;
+        var peerGuids = peerIds.Select(id => id.Value).Distinct().ToList();
+
+        var entities = await db.PeerProfiles
+            .AsNoTracking()
+            .Where(p => p.OwnerIdentityId == ownerGuid && peerGuids.Contains(p.PeerId))
+            .ToListAsync(ct);
+
+        foreach (var entity in entities)
+        {
+            BlobReference? avatarRef = entity.AvatarReferenceBlob is { Length: > 0 }
+                ? PeerProfileMetadataStorageSerializer.DeserializeAvatarReference(entity.AvatarReferenceBlob)
+                : null;
+
+            var peerId = new Domain.Identities.PublicIdentityId(entity.PeerId);
+            result[peerId] = new PeerProfileRecord(
+                ownerIdentityId,
+                peerId,
+                entity.DisplayName,
+                entity.StatusBio,
+                avatarRef,
+                entity.Revision,
+                entity.UpdatedAtUtc);
+        }
+
+        return result;
+    }
+
     public async Task SaveAsync(PeerProfileRecord record, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(record);
