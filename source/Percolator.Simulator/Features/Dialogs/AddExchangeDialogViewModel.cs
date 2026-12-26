@@ -37,7 +37,7 @@ public sealed partial class AddExchangeDialogViewModel : ViewModelBase
     private int _customPort = 5100;
 
     [ObservableProperty]
-    private bool _listenOnLan;
+    private bool _listenOnLan = true;
 
     [ObservableProperty]
     private string _advertisedHost = LanAddressDetector.DetectPrimaryLanIpv4();
