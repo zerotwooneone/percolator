@@ -21,12 +21,11 @@ internal interface ISimulatedRelayHost : IAsyncDisposable
     Uri BoundEndpoint { get; }
     RelayEndpoint Endpoint { get; }
     RelayHostingPolicy Policy { get; set; }
-    IServiceProvider Services { get; }
     PublicIdentityId RelayIdentityId { get; }
     IdentityKey RelaySigningPublicKey { get; }
     ReadOnlyReactiveProperty<bool> IsOnline { get; }
 
-    IRelayMailboxCapabilityStore MailboxStore { get; }
+    Task PurgeMailboxAsync(RelayDeviceAccountId account, CancellationToken ct = default);
     ISimulatorRelayQueryService QueryService { get; }
     IRelayQueueChaosController ChaosController { get; }
     IExchangeRegistrationModerationService ModerationService { get; }

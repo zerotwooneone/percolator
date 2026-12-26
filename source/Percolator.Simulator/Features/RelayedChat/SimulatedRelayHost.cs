@@ -92,13 +92,20 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         get => _policyHolder.GetPolicy();
         set => _policyHolder.UpdatePolicy(value);
     }
-    public IServiceProvider Services => _app?.Services ?? throw new InvalidOperationException("Relay host not started.");
+    public async Task PurgeMailboxAsync(RelayDeviceAccountId account, CancellationToken ct = default)
+    {
+        if (_chaosCapabilityStore is null)
+        {
+            throw new InvalidOperationException("Relay host not started.");
+        }
+        await _chaosCapabilityStore.PurgeMailboxAsync(account, ct).ConfigureAwait(false);
+    }
     private PublicIdentityId? _relayIdentityId;
     public PublicIdentityId RelayIdentityId => _relayIdentityId ?? throw new InvalidOperationException("Relay host not started.");
     private IdentityKey? _relaySigningPublicKey;
     public IdentityKey RelaySigningPublicKey => _relaySigningPublicKey ?? throw new InvalidOperationException("Relay host not started.");
 
-    public IRelayMailboxCapabilityStore MailboxStore => _chaosCapabilityStore ?? throw new InvalidOperationException("Relay host not started.");
+
     public ISimulatorRelayQueryService QueryService => _queryService ?? throw new InvalidOperationException("Relay host not started.");
     public IRelayPreKeyRepository PreKeyRepository => _preKeyRepository ?? throw new InvalidOperationException("Relay host not started.");
     public IRelayQueueChaosController ChaosController => _capabilityStore ?? throw new InvalidOperationException("Relay host not started.");

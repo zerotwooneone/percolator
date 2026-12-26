@@ -5,7 +5,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
-using Percolator.Simulator.Features.RelayedChat;
+using Percolator.PluginSdk.Events;
 using R3;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -16,13 +16,9 @@ internal interface ISimulatedPersonaHost : IAsyncDisposable
     SimulatedNodeId Id { get; }
     string DisplayName { get; }
     byte[] IdenticonPng { get; }
-    IServiceProvider Services { get; }
-    ISimulatedRelayHost? GetPrimaryLinkedRelay();
 
     PublicIdentityId PublicIdentityId { get; }
     IdentityKey IdentityPublicKey { get; }
-
-    ISimulatedRelayHost? HomeRelay { get; }
 
     uint ProfileRevision { get; }
     bool AutoAcceptGroupInvites { get; set; }
@@ -43,13 +39,18 @@ internal interface ISimulatedPersonaHost : IAsyncDisposable
     Task ResumeDrainAsync(CancellationToken ct = default);
 
     /// <summary>
-    /// Assigns <see cref="HomeRelay"/> and records the binding in the relay directory
-    /// (register-remote + link) so the drain scheduler sees it.
+    /// Registers event subscriptions against the persona's scoped <see cref="IEventSubscriber"/>
+    /// without exposing the service provider itself.
     /// </summary>
-    Task AssignHomeRelayAsync(ISimulatedRelayHost relay, CancellationToken ct = default);
+    void RegisterEventSubscriptions(Action<IEventSubscriber> configure);
+
+    /// <summary>
+    /// Executes <paramref name="action"/> inside a scoped resolution of the persona's container,
+    /// restricted to driving-port and query-port interfaces (<see cref="ISimulatorScopedPorts"/>).
+    /// </summary>
+    Task<TResult> ExecuteScopedAsync<TResult>(Func<ISimulatorScopedPorts, Task<TResult>> action);
 
     Task<int> DrainMailboxAsync(CancellationToken ct = default);
-    ValueTask<DomainResult> IngestGroupBroadcastAsync(byte[] framedPayload, CancellationToken ct = default);
 
     ValueTask StartAsync(CancellationToken ct = default);
     ValueTask StopAsync(CancellationToken ct = default);

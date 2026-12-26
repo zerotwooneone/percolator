@@ -107,7 +107,7 @@ internal sealed class ExchangeNodeFacade : IExchangeNodeFacade
                 if (bytes.Length == 16)
                 {
                     var account = new RelayDeviceAccountId(new PublicIdentityId(new Guid(bytes)), deviceId);
-                    await _relayHost.MailboxStore.PurgeMailboxAsync(account, ct).ConfigureAwait(false);
+                    await _relayHost.PurgeMailboxAsync(account, ct).ConfigureAwait(false);
                 }
             }
             catch (FormatException)

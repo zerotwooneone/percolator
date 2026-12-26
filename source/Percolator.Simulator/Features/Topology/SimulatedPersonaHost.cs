@@ -47,7 +47,6 @@ using Percolator.Simulator.Features.Telemetry;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
 using Percolator.PluginSdk.Profiles;
-using Percolator.Simulator.Features.DirectChat;
 using Percolator.Simulator.Features.Logging;
 using Percolator.Simulator.Features.RelayedChat;
 using R3;
@@ -72,13 +71,10 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
     public SimulatedNodeId Id { get; }
     public string DisplayName { get; private set; }
     public byte[] IdenticonPng { get; private set; }
-    public IServiceProvider Services => _host?.Services ?? throw new InvalidOperationException("Host not started.");
     public ReadOnlyReactiveProperty<bool> IsListening => _isListening;
     public PublicIdentityId PublicIdentityId { get; }
     public IdentityKey IdentityPublicKey { get; private set; } = null!;
 
-    public ISimulatedRelayHost? HomeRelay { get; private set; }
-    public ISimulatedRelayHost? GetPrimaryLinkedRelay() => HomeRelay;
     public uint ProfileRevision { get; private set; } = 1;
     public bool AutoAcceptGroupInvites { get; set; } = false;
     private bool _allowFileTransfers = false;
@@ -200,7 +196,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 sp.GetRequiredService<IOutboundConnectionWorkflow>(),
                 sp.GetRequiredService<IRelayDirectory>()));
             // 4b. Simulator-only read-model query services (isolated from core application/domain layers)
-            services.AddScoped<ISimulatorChatQueryService, SimulatorChatQueryService>();
             services.AddScoped<IPeerProfileQueryService, PeerProfileQueryService>();
             // 5. Cross-Host Virtual Transport & Ingress Hooks
             services.AddScoped<IInboundConnectionWorkflow, InboundConnectionWorkflow>();
@@ -244,15 +239,21 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 activeIdentities.Remove(PublicIdentityId);
             }
         });
-        if (HomeRelay != null)
-        {
-            await AssignHomeRelayAsync(HomeRelay, ct);
-        }
         await _host.StartAsync(ct);
         var ftFilter = _host.Services.GetRequiredService<FileTransferIngressFilter>();
         ftFilter.IsEnabled = _allowFileTransfers;
         // 3a. Publish initial profile (revision 1) and avatar blind blob
-        await PublishProfileAsync(advanceRevision: false, ct);
+        var pubRes = await PublishProfileAsync(advanceRevision: false, ct);
+        if (pubRes.IsFailure && pubRes.Error.Code != "NO_RELAY")
+        {
+            _logSink.Log(new SimulatorLogEntry(
+                DateTimeOffset.UtcNow,
+                LogLevel.Warning,
+                DisplayName,
+                Id,
+                "HostLifecycle",
+                $"Initial profile publish failed: {pubRes.Error.Code} - {pubRes.Error.Description}"));
+        }
         _logSink.Log(new SimulatorLogEntry(
             DateTimeOffset.UtcNow,
             LogLevel.Information,
@@ -289,17 +290,20 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             using var scope = _host.Services.CreateScope();
             var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
             var relayEntries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
-            var linkedRelay = relayEntries.FirstOrDefault(e => e.LinkedOwnerIdentityIds.Contains(PublicIdentityId));
-            if (linkedRelay == null)
+            var linkedRelays = relayEntries.Where(e => e.LinkedOwnerIdentityIds.Contains(PublicIdentityId)).ToArray();
+            if (linkedRelays.Length == 0)
             {
                 return DomainResult.Failure(new DomainError("NO_RELAY", "No relay available for profile publication."));
             }
 
-            var provisionResult = await relayDirectory.EnsureMailboxProvisionedAsync(
-                linkedRelay.RelayIdentityId, PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
-            if (provisionResult.IsFailure)
+            foreach (var relay in linkedRelays)
             {
-                return DomainResult.Failure(provisionResult.Error);
+                var provisionResult = await relayDirectory.EnsureMailboxProvisionedAsync(
+                    relay.RelayIdentityId, PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
+                if (provisionResult.IsFailure)
+                {
+                    return DomainResult.Failure(provisionResult.Error);
+                }
             }
 
             var profileSync = scope.ServiceProvider.GetRequiredService<Percolator.Apps.Chat.Features.Profiles.IProfileSyncWorkflow>();
@@ -326,7 +330,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 DisplayName,
                 Id,
                 "ProfileSync",
-                $"Published profile revision {ProfileRevision} to {linkedRelay.Endpoint.ToUri()}"));
+                $"Published profile revision {ProfileRevision} to {linkedRelays.Length} linked relay(s)"));
             return DomainResult.Success();
         }
         catch (Exception ex)
@@ -343,7 +347,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
     }
     public async Task<int> DrainMailboxAsync(CancellationToken ct = default)
     {
-        if (!_isListening.CurrentValue || HomeRelay == null || _host == null || _disposed)
+        if (!_isListening.CurrentValue || _host == null || _disposed)
         {
             return 0;
         }
@@ -357,7 +361,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         }
         try
         {
-            if (!_isListening.CurrentValue || HomeRelay == null || _host == null || _disposed)
+            if (!_isListening.CurrentValue || _host == null || _disposed)
             {
                 return 0;
             }
@@ -365,22 +369,40 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             var scheduler = scope.ServiceProvider.GetRequiredService<DrainScheduler>();
             var store = scope.ServiceProvider.GetRequiredService<IPendingIngressStore>();
             var localDeviceId = scope.ServiceProvider.GetRequiredService<ILocalDeviceContext>().LocalDeviceId;
-            var relayEndpoint = RelayEndpoint.FromHostAndPort(HomeRelay.BoundEndpoint.Host, HomeRelay.BoundPort);
-            var target = new MailboxDrainTarget(PublicIdentityId, HomeRelay.RelayIdentityId, relayEndpoint);
+            var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
+            var entries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
+            var activeRelays = entries.Where(e => e.EnabledOwnerIdentityIds.Contains(PublicIdentityId)).ToArray();
+            if (activeRelays.Length == 0)
+            {
+                return 0;
+            }
+            var targets = activeRelays
+                .Select(e => new MailboxDrainTarget(PublicIdentityId, e.RelayIdentityId, e.Endpoint))
+                .ToArray();
 
             // The DRAIN-06 scheduler stream owns the relay queue AND the pending-ingress
             // spool: this is a drain-completion wait, purely observational — any
             // ProcessPersistedAsync call here would race the stream's in-flight
             // ReceiveAsync on the same row and double-process it (SKIPPED_KEY_NOT_FOUND
-            // + AssertZeroErrors failures). Wait until the session is established and
-            // the spool is empty and stable, then flush the outbox (ingress processing
-            // can queue replies) and refresh views.
+            // + AssertZeroErrors failures). Wait until every linked relay's session is
+            // established and its spool is empty and stable, then flush the outbox
+            // (ingress processing can queue replies) and refresh views.
             var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
             var stableSince = DateTimeOffset.MinValue;
             while (!ct.IsCancellationRequested)
             {
-                var pending = await store.ListByTargetAsync(PublicIdentityId, HomeRelay.RelayIdentityId, localDeviceId, ct).ConfigureAwait(false);
-                if (pending.Count == 0 && scheduler.HasEstablishedSession(target))
+                var allDrained = true;
+                foreach (var target in targets)
+                {
+                    var pending = await store.ListByTargetAsync(PublicIdentityId, target.RelayIdentityId, localDeviceId, ct).ConfigureAwait(false);
+                    if (pending.Count != 0 || !scheduler.HasEstablishedSession(target))
+                    {
+                        allDrained = false;
+                        break;
+                    }
+                }
+
+                if (allDrained)
                 {
                     if (stableSince == DateTimeOffset.MinValue)
                     {
@@ -432,72 +454,59 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             }
         }
     }
-    public async ValueTask<DomainResult> IngestGroupBroadcastAsync(byte[] framedPayload, CancellationToken ct = default)
+    public void RegisterEventSubscriptions(Action<IEventSubscriber> configure)
     {
-        if (!_isListening.CurrentValue || _host == null || _disposed)
-        {
-            return DomainResult.Failure(new DomainError("HOST_INACTIVE", "Persona host is not listening or disposed."));
-        }
-        using var scope = _host.Services.CreateScope();
-        var unwrapper = scope.ServiceProvider.GetRequiredService<ISealedEnvelopeUnwrapper>();
-        var ingress = scope.ServiceProvider.GetRequiredService<IInboundIngressPipeline>();
-        var mailboxEnvelope = new MailboxEnvelope(
-            EnvelopeId.New(),
-            new RelayDeviceAccountId(PublicIdentityId, DeviceId.Primary),
-            framedPayload,
-            DateTimeOffset.UtcNow,
-            DateTimeOffset.UtcNow.AddDays(7));
-        var unwrapEndpoint = HomeRelay?.Endpoint ?? RelayEndpoint.FromHostAndPort("127.0.0.1", 1);
-        var unwrapResult = unwrapper.Unwrap(mailboxEnvelope, PublicIdentityId, unwrapEndpoint);
-        if (unwrapResult.IsFailure)
-        {
-            _logSink.Log(new SimulatorLogEntry(
-                DateTimeOffset.UtcNow,
-                LogLevel.Warning,
-                DisplayName,
-                Id,
-                "GroupIngress",
-                $"Group broadcast unwrap failed: {unwrapResult.Error.Code} - {unwrapResult.Error.Description}"));
-            return DomainResult.Failure(unwrapResult.Error);
-        }
-        var ingressResult = await ingress.ProcessInboundAsync(unwrapResult.Value!, ct);
-        if (ingressResult.IsFailure)
-        {
-            var logLevel = ingressResult.Error.Code == "EXPIRED_OR_DUPLICATE_MESSAGE"
-                ? LogLevel.Debug
-                : LogLevel.Warning;
-            _logSink.Log(new SimulatorLogEntry(
-                DateTimeOffset.UtcNow,
-                logLevel,
-                DisplayName,
-                Id,
-                "GroupIngress",
-                $"Group broadcast ingress failed: {ingressResult.Error.Code} - {ingressResult.Error.Description}"));
-            return DomainResult.Failure(ingressResult.Error);
-        }
-        return DomainResult.Success();
-    }
-    public async Task AssignHomeRelayAsync(ISimulatedRelayHost relay, CancellationToken ct = default)
-    {
-        HomeRelay = relay;
+        ArgumentNullException.ThrowIfNull(configure);
         if (_host is null)
         {
-            return;
+            throw new InvalidOperationException("Host not started.");
+        }
+        var subscriber = _host.Services.GetService<IEventSubscriber>();
+        if (subscriber != null)
+        {
+            configure(subscriber);
+        }
+    }
+
+    public async Task<TResult> ExecuteScopedAsync<TResult>(Func<ISimulatorScopedPorts, Task<TResult>> action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (_host is null)
+        {
+            throw new InvalidOperationException("Host not started.");
+        }
+        using var scope = _host.Services.CreateScope();
+        return await action(new SimulatorScopedPorts(scope.ServiceProvider)).ConfigureAwait(false);
+    }
+
+    private sealed class SimulatorScopedPorts : ISimulatorScopedPorts
+    {
+        private readonly IServiceProvider _provider;
+
+        public SimulatorScopedPorts(IServiceProvider provider)
+        {
+            _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         }
 
-        using var scope = _host.Services.CreateScope();
-        var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
-        var relayEndpoint = RelayEndpoint.FromHostAndPort(relay.BoundEndpoint.Host, relay.BoundPort);
-        // Skip registration when the relay is already known; the registration alone
-        // carries no bindings, so LinkIdentityAsync is always the goal.
-        var entries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
-        if (entries.All(e => e.RelayIdentityId != relay.RelayIdentityId))
+        public T Resolve<T>() where T : class
         {
-            await relayDirectory.RegisterRemoteRelayAsync(relayEndpoint, relay.RelaySigningPublicKey, ct: ct).ConfigureAwait(false);
+            ValidateDrivingOrQueryPort(typeof(T));
+            return _provider.GetRequiredService<T>();
         }
-        await relayDirectory.LinkIdentityAsync(
-            relay.RelayIdentityId, PublicIdentityId, DeviceId.Primary, drainToken: null, ct).ConfigureAwait(false);
     }
+
+    internal static void ValidateDrivingOrQueryPort(Type t)
+    {
+        if (t == typeof(IServiceProvider)
+            || t == typeof(IServiceScopeFactory)
+            || t == typeof(IInboundIngressPipeline)
+            || t == typeof(ISealedEnvelopeUnwrapper)
+            || t.Namespace?.StartsWith("Percolator.Infrastructure", StringComparison.Ordinal) == true)
+        {
+            throw new InvalidOperationException($"Type '{t.FullName}' is forbidden outside host internals.");
+        }
+    }
+
     public Task StopDrainAsync(CancellationToken ct = default) => SetListeningAsync(false, ct);
     public Task ResumeDrainAsync(CancellationToken ct = default) => SetListeningAsync(true, ct);
 
@@ -517,10 +526,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 {
                     await activeSet.AddAsync(PublicIdentityId, ct).ConfigureAwait(false);
                 }
-                if (HomeRelay != null)
-                {
-                    await DrainMailboxAsync(ct).ConfigureAwait(false);
-                }
+                await DrainMailboxAsync(ct).ConfigureAwait(false);
                 _logSink.Log(new SimulatorLogEntry(
                     DateTimeOffset.UtcNow,
                     LogLevel.Information,
