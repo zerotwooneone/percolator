@@ -42,18 +42,7 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
             return null;
         }
 
-        BlobReference? avatarRef = entity.AvatarReferenceBlob is { Length: > 0 }
-            ? PeerProfileMetadataStorageSerializer.DeserializeAvatarReference(entity.AvatarReferenceBlob)
-            : null;
-
-        return new PeerProfileRecord(
-            ownerIdentityId,
-            peerId,
-            entity.DisplayName,
-            entity.StatusBio,
-            avatarRef,
-            entity.Revision,
-            entity.UpdatedAtUtc);
+        return ToRecord(ownerIdentityId, entity);
     }
 
     public async Task<IReadOnlyDictionary<Domain.Identities.PublicIdentityId, PeerProfileRecord>> GetByPeerIdsAsync(
@@ -78,22 +67,28 @@ public sealed class SqlitePeerProfileRepository : IPeerProfileRepository
 
         foreach (var entity in entities)
         {
-            BlobReference? avatarRef = entity.AvatarReferenceBlob is { Length: > 0 }
-                ? PeerProfileMetadataStorageSerializer.DeserializeAvatarReference(entity.AvatarReferenceBlob)
-                : null;
-
-            var peerId = new Domain.Identities.PublicIdentityId(entity.PeerId);
-            result[peerId] = new PeerProfileRecord(
-                ownerIdentityId,
-                peerId,
-                entity.DisplayName,
-                entity.StatusBio,
-                avatarRef,
-                entity.Revision,
-                entity.UpdatedAtUtc);
+            var record = ToRecord(ownerIdentityId, entity);
+            result[record.PeerId] = record;
         }
 
         return result;
+    }
+
+    private static PeerProfileRecord ToRecord(
+        Domain.Identities.PublicIdentityId ownerIdentityId,
+        PeerProfileEntity entity)
+    {
+        BlobReference? avatarRef = entity.AvatarReferenceBlob is { Length: > 0 }
+            ? PeerProfileMetadataStorageSerializer.DeserializeAvatarReference(entity.AvatarReferenceBlob)
+            : null;
+        return new PeerProfileRecord(
+            ownerIdentityId,
+            new Domain.Identities.PublicIdentityId(entity.PeerId),
+            entity.DisplayName,
+            entity.StatusBio,
+            avatarRef,
+            entity.Revision,
+            entity.UpdatedAtUtc);
     }
 
     public async Task SaveAsync(PeerProfileRecord record, CancellationToken ct = default)

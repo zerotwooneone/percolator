@@ -51,7 +51,7 @@ public class CoalescingNodeRefreshLoopTests
         // Disposal (node removal) cancels the loop: subsequent signals are dropped.
         loop.Dispose();
         loop.RequestRefresh();
-        await Task.Delay(100);
+        await loop.Completion;
         executions.Should().Be(2);
     }
 }

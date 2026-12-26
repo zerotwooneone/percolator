@@ -69,13 +69,13 @@ internal static class NodeConvergenceWaiter
         // Subscribe before the initial check to prevent missed-event races.
         using var subscription = events.Subscribe(_ => wake.Writer.TryWrite(true));
 
-        if (await condition(linkedCts.Token).ConfigureAwait(false))
-        {
-            return;
-        }
-
         try
         {
+            if (await condition(linkedCts.Token).ConfigureAwait(false))
+            {
+                return;
+            }
+
             while (await wake.Reader.WaitToReadAsync(linkedCts.Token).ConfigureAwait(false))
             {
                 while (wake.Reader.TryRead(out _))

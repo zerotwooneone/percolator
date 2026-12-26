@@ -280,6 +280,25 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         RelayEndpoint? relayEndpoint = null,
         CancellationToken ct = default)
     {
+        return await ShareProfileWithPeerCoreAsync(
+            ownerId, peerId, revision, relayEndpoint,
+            await ListOwnerRelaysAsync(ownerId, ct).ConfigureAwait(false),
+            ct).ConfigureAwait(false);
+    }
+
+    private async Task<RelayDirectoryEntry[]> ListOwnerRelaysAsync(PublicIdentityId ownerId, CancellationToken ct)
+        => (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+            .Where(r => r.LinkedOwnerIdentityIds.Contains(ownerId))
+            .ToArray();
+
+    private async ValueTask<DomainResult> ShareProfileWithPeerCoreAsync(
+        PublicIdentityId ownerId,
+        PublicIdentityId peerId,
+        uint revision,
+        RelayEndpoint? relayEndpoint,
+        RelayDirectoryEntry[] ownerRelays,
+        CancellationToken ct)
+    {
         var profileKey = await _identityKeyStore.GetProfileKeyAsync(ownerId, ct).ConfigureAwait(false);
         var pubKey = await _identityKeyStore.GetIdentityPublicKeyAsync(ownerId, ct).ConfigureAwait(false);
         if (profileKey == null || pubKey == null)
@@ -290,8 +309,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         PublicIdentityId? relayIdentityId = null;
         if (relayEndpoint != null)
         {
-            relayIdentityId = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
-                .Where(entry => entry.LinkedOwnerIdentityIds.Contains(ownerId))
+            relayIdentityId = ownerRelays
                 .FirstOrDefault(entry => entry.Endpoint == relayEndpoint)
                 ?.RelayIdentityId;
             if (!relayIdentityId.HasValue)
@@ -315,12 +333,9 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
             return DomainResult.Failure(new DomainError("RELAY_ENDPOINT_MISSING", "Direct channel has no relay endpoint."));
         }
 
-        var relays = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
-            .Where(r => r.LinkedOwnerIdentityIds.Contains(ownerId))
-            .ToArray();
         var relay = directChannel.RelayIdentityId is { } channelRelayId
-            ? relays.FirstOrDefault(r => r.RelayIdentityId == channelRelayId)
-            : relays.FirstOrDefault(r => r.Endpoint == directChannel.RelayEndpoint);
+            ? ownerRelays.FirstOrDefault(r => r.RelayIdentityId == channelRelayId)
+            : ownerRelays.FirstOrDefault(r => r.Endpoint == directChannel.RelayEndpoint);
         if (relay == null)
         {
             return DomainResult.Failure(new DomainError("RELAY_NOT_FOUND", "No linked relay matches the direct channel endpoint."));
@@ -361,6 +376,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         }
 
         var contacts = await _contactRepository.GetAllForOwnerAsync(ownerId, ct).ConfigureAwait(false);
+        var ownerRelays = await ListOwnerRelaysAsync(ownerId, ct).ConfigureAwait(false);
         var sentCount = 0;
         foreach (var contact in contacts)
         {
@@ -377,7 +393,8 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
                     continue;
                 }
 
-                var sendRes = await ShareProfileWithPeerAsync(ownerId, contact.RemotePeerId, revision, channel.RelayEndpoint, ct).ConfigureAwait(false);
+                var sendRes = await ShareProfileWithPeerCoreAsync(
+                    ownerId, contact.RemotePeerId, revision, channel.RelayEndpoint, ownerRelays, ct).ConfigureAwait(false);
                 if (sendRes.IsSuccess)
                 {
                     sentCount++;
@@ -395,9 +412,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         }
 
         using var privKey = await _identityKeyStore.GetIdentityPrivateKeyAsync(ownerId, ct).ConfigureAwait(false);
-        var relays = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
-            .Where(r => r.LinkedOwnerIdentityIds.Contains(ownerId))
-            .ToArray();
+        var relays = ownerRelays;
         var locator = BlindedProfileLocator.Derive(pubKey, profileKey, _cryptoEngine);
         var groups = await _channelRepository.GetAllGroupsForOwnerAsync(ownerId, ct).ConfigureAwait(false);
         foreach (var group in groups)

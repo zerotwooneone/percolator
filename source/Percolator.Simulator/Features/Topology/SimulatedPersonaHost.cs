@@ -501,10 +501,18 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
 
     internal static void ValidateDrivingOrQueryPort(Type t)
     {
+        // The facade may resolve only driving ports (workflows, services, codecs,
+        // providers) and CQRS query services. Driven persistence ports (repositories),
+        // secret-bearing stores (key stores, pre-key stores, ingress envelope stores),
+        // the ingress pipeline, and Infrastructure internals are host-private.
         if (t == typeof(IServiceProvider)
             || t == typeof(IServiceScopeFactory)
             || t == typeof(IInboundIngressPipeline)
             || t == typeof(ISealedEnvelopeUnwrapper)
+            || t.Name.EndsWith("Repository", StringComparison.Ordinal)
+            || t.Name.EndsWith("KeyStore", StringComparison.Ordinal)
+            || t.Name.EndsWith("PreKeyStore", StringComparison.Ordinal)
+            || t.Name.EndsWith("IngressStore", StringComparison.Ordinal)
             || t.Namespace?.StartsWith("Percolator.Infrastructure", StringComparison.Ordinal) == true)
         {
             throw new InvalidOperationException($"Type '{t.FullName}' is forbidden outside host internals.");

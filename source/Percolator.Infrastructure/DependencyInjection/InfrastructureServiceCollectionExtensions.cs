@@ -404,6 +404,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IGroupMemberQueryService, SqlGroupMemberQueryService>();
         services.AddSingleton<IGroupInvitationRepository, SqlGroupInvitationRepository>();
         services.AddSingleton<IGroupInvitationQueryService, SqlGroupInvitationQueryService>();
+        services.AddSingleton<IGroupEpochQueryService, SqlGroupEpochQueryService>();
         services.AddSingleton<IPeerIntroductionConsentRepository, SqlPeerIntroductionConsentRepository>();
         services.AddSingleton<IUnknownGroupMessageCacheRepository, SqlUnknownGroupMessageCacheRepository>();
 

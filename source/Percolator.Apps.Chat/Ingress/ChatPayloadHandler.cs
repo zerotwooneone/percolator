@@ -220,9 +220,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                 if (epResult.IsSuccess)
                 {
                     var relayIdentityId = ownerLinkedRelays
-                        .FirstOrDefault(entry =>
-                            string.Equals(entry.Endpoint.Host, epResult.Value.Host, StringComparison.OrdinalIgnoreCase) &&
-                            entry.Endpoint.Port == epResult.Value.Port)
+                        .FirstOrDefault(entry => EndpointMatches(entry, epResult.Value))
                         ?.RelayIdentityId;
                     if (relayIdentityId.HasValue)
                     {
@@ -281,9 +279,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                 else
                 {
                     capabilityRelayIdentityId = ownerLinkedRelays
-                        .FirstOrDefault(entry =>
-                            string.Equals(entry.Endpoint.Host, relayEndpoint.Host, StringComparison.OrdinalIgnoreCase) &&
-                            entry.Endpoint.Port == relayEndpoint.Port)
+                        .FirstOrDefault(entry => EndpointMatches(entry, relayEndpoint))
                         ?.RelayIdentityId;
                 }
 
@@ -1374,5 +1370,8 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
         return DomainResult.Success();
     }
-}
 
+    private static bool EndpointMatches(RelayDirectoryEntry entry, RelayEndpoint endpoint)
+        => string.Equals(entry.Endpoint.Host, endpoint.Host, StringComparison.OrdinalIgnoreCase)
+            && entry.Endpoint.Port == endpoint.Port;
+}

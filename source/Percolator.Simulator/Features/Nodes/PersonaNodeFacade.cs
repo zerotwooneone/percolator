@@ -24,7 +24,6 @@ using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.IngressControl;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
-using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Model;
@@ -32,9 +31,7 @@ using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Model;
-using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
-using Percolator.Domain.Security.Ports;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
 using Percolator.PluginSdk.Profiles;
@@ -290,12 +287,12 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
-            var contactRepo = ports.Resolve<IPeerContactRepository>();
-            var contacts = await contactRepo.GetAllForOwnerAsync(PublicIdentityId, ct).ConfigureAwait(false);
+            var contacts = await ports.Resolve<IPeerContactQueryService>()
+                .GetContactSummariesAsync(PublicIdentityId, ct).ConfigureAwait(false);
 
             var pending = contacts
                 .Where(c => c.State == ContactState.PendingApproval)
-                .Select(c => new PendingInboundRequestReadModel(c.RemotePeerId, c.Nickname.Value, c.CreatedAtUtc))
+                .Select(c => new PendingInboundRequestReadModel(c.IdentityId, c.DisplayName, c.AddedAtUtc))
                 .ToList();
 
             var profileQuery = ports.Resolve<IPeerProfileQueryService>();
@@ -450,8 +447,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
-            var channelRepo = ports.Resolve<IChannelRepository>();
-            var channel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+            var channel = await FindDirectConversationAsync(ports, PublicIdentityId, channelId, ct).ConfigureAwait(false);
             if (channel == null)
             {
                 return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Direct channel not found."));
@@ -486,8 +482,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
-            var channelRepo = ports.Resolve<IChannelRepository>();
-            var channel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+            var channel = await FindDirectConversationAsync(ports, PublicIdentityId, channelId, ct).ConfigureAwait(false);
             if (channel == null)
             {
                 return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Direct channel not found."));
@@ -524,27 +519,15 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
 
             var latest = transcript[^1];
 
-            var channelRepo = ports.Resolve<IChannelRepository>();
-            var directChannel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
-
-            PublicIdentityId? recipientIdentityId;
-            DeliveryRoute route;
-            if (directChannel != null)
+            var conversation = await FindChannelConversationAsync(ports, PublicIdentityId, channelId, ct).ConfigureAwait(false);
+            if (conversation == null)
             {
-                recipientIdentityId = directChannel.RemotePeerId;
-                route = DeliveryRoute.RelayedOneToOne;
+                return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Channel not found."));
             }
-            else
-            {
-                var group = await channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
-                if (group == null)
-                {
-                    return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Channel not found."));
-                }
 
-                recipientIdentityId = null;
-                route = DeliveryRoute.RelayedGroup;
-            }
+            var isDirect = conversation.Kind == ConversationChannelKind.Direct;
+            PublicIdentityId? recipientIdentityId = isDirect ? conversation.RemotePeerId : null;
+            var route = isDirect ? DeliveryRoute.RelayedOneToOne : DeliveryRoute.RelayedGroup;
 
             var chatService = ports.Resolve<IChatService>();
             var command = new MarkAsReadCommand(
@@ -562,8 +545,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
-            var channelRepo = ports.Resolve<IChannelRepository>();
-            var channel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+            var channel = await FindDirectConversationAsync(ports, PublicIdentityId, channelId, ct).ConfigureAwait(false);
             if (channel == null)
             {
                 return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Direct channel not found."));
@@ -588,8 +570,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
-            var channelRepo = ports.Resolve<IChannelRepository>();
-            var channel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+            var channel = await FindDirectConversationAsync(ports, PublicIdentityId, channelId, ct).ConfigureAwait(false);
             if (channel == null)
             {
                 return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Direct channel not found."));
@@ -622,17 +603,17 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                 ftFilter.IsEnabled = true;
             }
 
-            var channelRepo = ports.Resolve<IChannelRepository>();
-            var directChannel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+            var conversation = await FindChannelConversationAsync(ports, PublicIdentityId, channelId, ct).ConfigureAwait(false);
             IReadOnlyList<PublicIdentityId> recipients;
-            if (directChannel != null)
+            if (conversation?.Kind == ConversationChannelKind.Direct)
             {
-                recipients = new[] { directChannel.RemotePeerId };
+                recipients = new[] { conversation.RemotePeerId!.Value };
             }
             else
             {
-                var grp = await channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
-                recipients = grp?.Members.Where(m => m.Id != PublicIdentityId).Select(m => m.Id).ToList() ?? (IReadOnlyList<PublicIdentityId>)Array.Empty<PublicIdentityId>();
+                recipients = conversation?.Kind == ConversationChannelKind.Group
+                    ? await GetOtherGroupMembersAsync(ports, PublicIdentityId, channelId, ct).ConfigureAwait(false)
+                    : (IReadOnlyList<PublicIdentityId>)Array.Empty<PublicIdentityId>();
             }
 
             var ftHandler = ports.Resolve<IFileTransferActionHandler>();
@@ -687,29 +668,23 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
 
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
-            var channelRepo = ports.Resolve<IChannelRepository>();
-            var directChannel = await channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
+            var conversation = await FindChannelConversationAsync(ports, PublicIdentityId, channelId, ct).ConfigureAwait(false);
 
             IReadOnlyList<PublicIdentityId> recipients;
             bool isGroupTransfer;
-            if (directChannel != null)
+            if (conversation?.Kind == ConversationChannelKind.Direct)
             {
-                recipients = new[] { directChannel.RemotePeerId };
+                recipients = new[] { conversation.RemotePeerId!.Value };
                 isGroupTransfer = false;
+            }
+            else if (conversation?.Kind == ConversationChannelKind.Group)
+            {
+                recipients = await GetOtherGroupMembersAsync(ports, PublicIdentityId, channelId, ct).ConfigureAwait(false);
+                isGroupTransfer = true;
             }
             else
             {
-                var groupChannel = await channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
-                if (groupChannel == null)
-                {
-                    return DomainResult<TransferSessionId>.Failure(new DomainError("CHANNEL_NOT_FOUND", "Transfer channel was not found in the persona's own channel repository."));
-                }
-
-                recipients = groupChannel.Members
-                    .Where(m => m.Id != PublicIdentityId)
-                    .Select(m => m.Id)
-                    .ToList();
-                isGroupTransfer = true;
+                return DomainResult<TransferSessionId>.Failure(new DomainError("CHANNEL_NOT_FOUND", "Transfer channel was not found in the persona's own channel repository."));
             }
 
             var ftHandler = ports.Resolve<IFileTransferActionHandler>();
@@ -794,10 +769,10 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
-            var inviteRepo = ports.Resolve<IGroupInvitationRepository>();
-            var contactRepo = ports.Resolve<IPeerContactRepository>();
+            var inviteQuery = ports.Resolve<IGroupInvitationQueryService>();
+            var contactQuery = ports.Resolve<IPeerContactQueryService>();
 
-            var pending = await inviteRepo.GetAllPendingAsync(ct).ConfigureAwait(false);
+            var pending = await inviteQuery.GetPendingInvitationsAsync(ct).ConfigureAwait(false);
             var result = new List<PendingGroupInviteReadModel>();
 
             foreach (var inv in pending)
@@ -807,8 +782,8 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                     continue;
                 }
 
-                var contact = await contactRepo.GetByPeerIdAsync(PublicIdentityId, inv.InviterId, ct).ConfigureAwait(false);
-                var inviterName = contact?.Nickname.Value ?? ("#" + inv.InviterId.ToString()[..8]);
+                var contact = await contactQuery.GetContactDetailAsync(PublicIdentityId, inv.InviterId, ct).ConfigureAwait(false);
+                var inviterName = contact?.DisplayName ?? ("#" + inv.InviterId.ToString()[..8]);
                 var expiresAt = DateTimeOffset.FromUnixTimeMilliseconds((long)inv.ExpiresAtUnixMs);
 
                 result.Add(new PendingGroupInviteReadModel(
@@ -828,11 +803,12 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
-            var inviteRepo = ports.Resolve<IGroupInvitationRepository>();
+            var inviteQuery = ports.Resolve<IGroupInvitationQueryService>();
             var lifecycle = ports.Resolve<IGroupLifecycleService>();
 
             var invId = new InvitationId(invitationId);
-            var invitation = await inviteRepo.GetByIdAsync(invId, ct).ConfigureAwait(false);
+            var invitation = (await inviteQuery.GetPendingInvitationsAsync(ct).ConfigureAwait(false))
+                .FirstOrDefault(i => i.InvitationId == invId);
             if (invitation == null)
             {
                 return DomainResult.Failure(new DomainError("INVITATION_NOT_FOUND", "Group invitation was not found."));
@@ -854,11 +830,12 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
-            var inviteRepo = ports.Resolve<IGroupInvitationRepository>();
+            var inviteQuery = ports.Resolve<IGroupInvitationQueryService>();
             var lifecycle = ports.Resolve<IGroupLifecycleService>();
 
             var invId = new InvitationId(invitationId);
-            var invitation = await inviteRepo.GetByIdAsync(invId, ct).ConfigureAwait(false);
+            var invitation = (await inviteQuery.GetPendingInvitationsAsync(ct).ConfigureAwait(false))
+                .FirstOrDefault(i => i.InvitationId == invId);
             if (invitation == null)
             {
                 return DomainResult.Failure(new DomainError("INVITATION_NOT_FOUND", "Group invitation was not found."));
@@ -873,9 +850,9 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
-            var inviteRepo = ports.Resolve<IGroupInvitationRepository>();
+            var inviteQuery = ports.Resolve<IGroupInvitationQueryService>();
 
-            var pendingInvites = await inviteRepo.GetAllPendingAsync(ct).ConfigureAwait(false);
+            var pendingInvites = await inviteQuery.GetPendingInvitationsAsync(ct).ConfigureAwait(false);
             var invite = pendingInvites.FirstOrDefault(i => i.TargetGroupChannelId == channelId || string.Equals(i.GroupName, groupName, StringComparison.OrdinalIgnoreCase));
             if (invite == null)
             {
@@ -991,24 +968,17 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
-            var channelRepo = ports.Resolve<IChannelRepository>();
-            var credRepo = ports.Resolve<IGroupCredentialsRepository>();
-
-            var group = await channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
-            if (group == null)
-            {
-                return null;
-            }
-
             // Epoch is only meaningful for members who can still decrypt: active members.
-            var self = group.Members.FirstOrDefault(m => m.Id == PublicIdentityId);
+            var members = await ports.Resolve<IGroupMemberQueryService>()
+                .GetGroupMembersAsync(channelId, ct).ConfigureAwait(false);
+            var self = members.FirstOrDefault(m => m.MemberId == PublicIdentityId);
             if (self == null || self.State is not MembershipState.Active)
             {
                 return null;
             }
 
-            var cred = await credRepo.GetAsync(channelId, ct).ConfigureAwait(false);
-            return cred?.CurrentEpoch.Value;
+            return await ports.Resolve<IGroupEpochQueryService>()
+                .GetCurrentEpochAsync(channelId, ct).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
 
@@ -1025,13 +995,12 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
-            var contactRepo = ports.Resolve<IPeerContactRepository>();
-            var channelRepo = ports.Resolve<IChannelRepository>();
             var chatService = ports.Resolve<IChatService>();
 
-            var contact = await contactRepo.GetByPeerIdAsync(PublicIdentityId, peerB, ct).ConfigureAwait(false);
-            var candidateDisplayName = contact?.Nickname.Value ?? peerB.ToString()[..8];
-            var forwardChannelId = (await channelRepo.GetDirectByPeerAsync(PublicIdentityId, peerB, ct).ConfigureAwait(false))?.Id;
+            var contact = await ports.Resolve<IPeerContactQueryService>()
+                .GetContactDetailAsync(PublicIdentityId, peerB, ct).ConfigureAwait(false);
+            var candidateDisplayName = contact?.DisplayName ?? peerB.ToString()[..8];
+            var forwardChannelId = await FindDirectChannelIdForPeerAsync(ports, PublicIdentityId, peerB, ct).ConfigureAwait(false);
 
             var command = new RequestIntroductionConsentCommand(
                 channelId,
@@ -1151,4 +1120,40 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             return result;
         }).ConfigureAwait(false);
     }
+
+    private static async Task<Percolator.Apps.Chat.Features.Messaging.ConversationSummaryReadModel?> FindChannelConversationAsync(
+        ISimulatorScopedPorts ports, PublicIdentityId ownerId, ChannelId channelId, CancellationToken ct)
+    {
+        var convQuery = ports.Resolve<IConversationListQueryService>();
+        var timeProvider = ports.Resolve<IDateTimeProvider>();
+        var convs = await convQuery.GetConversationsAsync(
+            ownerId, (ulong)timeProvider.UtcNow.ToUnixTimeMilliseconds(), ct).ConfigureAwait(false);
+        return convs.FirstOrDefault(c => c.ChannelId == channelId);
+    }
+
+    private static async Task<Percolator.Apps.Chat.Features.Messaging.ConversationSummaryReadModel?> FindDirectConversationAsync(
+        ISimulatorScopedPorts ports, PublicIdentityId ownerId, ChannelId channelId, CancellationToken ct)
+    {
+        var conversation = await FindChannelConversationAsync(ports, ownerId, channelId, ct).ConfigureAwait(false);
+        return conversation?.Kind == ConversationChannelKind.Direct ? conversation : null;
+    }
+
+    private static async Task<ChannelId?> FindDirectChannelIdForPeerAsync(
+        ISimulatorScopedPorts ports, PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct)
+    {
+        var convQuery = ports.Resolve<IConversationListQueryService>();
+        var timeProvider = ports.Resolve<IDateTimeProvider>();
+        var convs = await convQuery.GetConversationsAsync(
+            ownerId, (ulong)timeProvider.UtcNow.ToUnixTimeMilliseconds(), ct).ConfigureAwait(false);
+        return convs.FirstOrDefault(c => c.Kind == ConversationChannelKind.Direct && c.RemotePeerId == peerId)?.ChannelId;
+    }
+
+    private static async Task<IReadOnlyList<PublicIdentityId>> GetOtherGroupMembersAsync(
+        ISimulatorScopedPorts ports, PublicIdentityId ownerId, ChannelId channelId, CancellationToken ct)
+    {
+        var members = await ports.Resolve<IGroupMemberQueryService>()
+            .GetGroupMembersAsync(channelId, ct).ConfigureAwait(false);
+        return members.Where(m => m.MemberId != ownerId).Select(m => m.MemberId).ToList();
+    }
+
 }

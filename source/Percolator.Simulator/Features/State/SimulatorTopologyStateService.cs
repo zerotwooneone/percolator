@@ -74,6 +74,9 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
 
         public void RequestRefresh() => _signal.Writer.TryWrite(true);
 
+        /// <summary>Completes when the refresh loop has fully exited (tests may await it after Dispose).</summary>
+        internal Task Completion => _runTask;
+
         private async Task RunAsync(Func<CancellationToken, Task> refresh, Action<Exception> onError)
         {
             try
@@ -107,7 +110,21 @@ public sealed class SimulatorTopologyStateService : ISimulatorTopologyStateServi
         {
             _cts.Cancel();
             _signal.Writer.TryComplete();
-            _cts.Dispose();
+
+            // Defer _cts.Dispose() until RunAsync has fully exited: an in-flight
+            // WaitToReadAsync/refresh may still read _cts.Token, and disposing the
+            // source first turns that into ObjectDisposedException. The continuation
+            // also observes the task so its completion is not unobserved.
+            _ = _runTask.ContinueWith(
+                static (t, state) =>
+                {
+                    _ = t.Exception;
+                    ((CancellationTokenSource)state!).Dispose();
+                },
+                _cts,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
     }
 

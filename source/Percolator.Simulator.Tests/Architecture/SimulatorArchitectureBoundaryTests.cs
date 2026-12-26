@@ -44,14 +44,6 @@ public sealed class SimulatorArchitectureBoundaryTests
         var violations = new List<string>();
         foreach (var type in SimulatorTypes)
         {
-            // ViewModels are the UI composition layer — they legitimately reference facades of
-            // multiple nodes. The guard targets simulated-host seams (hosts, facades, factories,
-            // query services), not orchestration/UI types.
-            if (type.Name.EndsWith("ViewModel", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
             // Compiler-generated closures/state machines inherit the identity of the outermost
             // declaring type (async hoisting leaks local variables as fields on d__ types).
             var classificationType = type;
@@ -60,19 +52,30 @@ public sealed class SimulatorArchitectureBoundaryTests
                 classificationType = classificationType.DeclaringType;
             }
 
+            // ViewModels are the UI composition layer — they legitimately reference facades of
+            // multiple nodes. The guard targets simulated-host seams (hosts, facades, factories,
+            // query services), not orchestration/UI types.
+            if (classificationType.Name.EndsWith("ViewModel", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             var isPersonaType = classificationType.Name.Contains("Persona", StringComparison.Ordinal)
                 || (classificationType.Namespace?.Contains("Persona", StringComparison.Ordinal) ?? false);
             var isRelayType = classificationType.Name.Contains("Relay", StringComparison.Ordinal)
                 || classificationType.Name.Contains("Exchange", StringComparison.Ordinal)
                 || (classificationType.Namespace?.Contains("RelayedChat", StringComparison.Ordinal) ?? false);
 
-            var forbidden = isPersonaType ? relayTypes : isRelayType ? personaTypes : null;
-            if (forbidden == null)
+            // A type classified as both (e.g. "PersonaRelayBridge") must satisfy BOTH
+            // directions — skip would hide real violations on exactly the risky seams.
+            var forbidden = (isPersonaType, isRelayType) switch
             {
-                continue;
-            }
-
-            if (isPersonaType && isRelayType)
+                (true, true) => relayTypes.Concat(personaTypes).ToArray(),
+                (true, false) => relayTypes,
+                (false, true) => personaTypes,
+                _ => null
+            };
+            if (forbidden == null)
             {
                 continue;
             }
@@ -112,6 +115,23 @@ public sealed class SimulatorArchitectureBoundaryTests
                     if (forbidden.Any(f => f.IsAssignableFrom(p.ParameterType) || f == p.ParameterType))
                     {
                         violations.Add($"{type.FullName}.{method.Name} param {p.Name} : {p.ParameterType.Name}");
+                    }
+                }
+
+                // IL-level: calling a method declared on a forbidden type, or resolving one
+                // through a generic call (e.g. GetRequiredService<ISimulatedRelayHost>),
+                // is a peek even when no field/property/signature references it.
+                foreach (var called in GetCalledMethods(method))
+                {
+                    if (called.DeclaringType != null &&
+                        forbidden.Any(f => f.IsAssignableFrom(called.DeclaringType) || f == called.DeclaringType))
+                    {
+                        violations.Add($"{type.FullName}.{method.Name} calls {called.DeclaringType?.Name}.{called.Name}");
+                    }
+                    if (called is MethodInfo { IsGenericMethod: true } genericCall &&
+                        genericCall.GetGenericArguments().Any(g => forbidden.Any(f => f.IsAssignableFrom(g) || f == g)))
+                    {
+                        violations.Add($"{type.FullName}.{method.Name} generic call {called.Name}<{string.Join(",", genericCall.GetGenericArguments().Select(g => g.Name))}>");
                     }
                 }
             }
@@ -246,8 +266,20 @@ public sealed class SimulatorArchitectureBoundaryTests
             // Include compiler-generated nested types: async methods compile their bodies
             // into MoveNext() on a <MethodName>d__N state machine, which is where Task.Delay
             // call sites actually live.
-            var typesToScan = new List<Type> { type! };
-            typesToScan.AddRange(type!.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic));
+            // Compiler-generated nested types nest arbitrarily deep (closures inside
+            // async state machines, local-function display classes): recurse.
+            var typesToScan = new List<Type>();
+            var pending = new Stack<Type>();
+            pending.Push(type!);
+            while (pending.Count > 0)
+            {
+                var current = pending.Pop();
+                typesToScan.Add(current);
+                foreach (var nested in current.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+                {
+                    pending.Push(nested);
+                }
+            }
 
             foreach (var scanType in typesToScan)
             {
@@ -257,9 +289,11 @@ public sealed class SimulatorArchitectureBoundaryTests
                 {
                     foreach (var called in GetCalledMethods(method))
                     {
-                        if (called.DeclaringType == typeof(Task) && called.Name == nameof(Task.Delay))
+                        if ((called.DeclaringType == typeof(Task) && called.Name == nameof(Task.Delay)) ||
+                            (called.DeclaringType == typeof(Thread) && called.Name == nameof(Thread.Sleep)) ||
+                            called.DeclaringType == typeof(PeriodicTimer))
                         {
-                            violations.Add($"{scanType.FullName}.{method.Name} -> Task.Delay");
+                            violations.Add($"{scanType.FullName}.{method.Name} -> {called.DeclaringType?.Name}.{called.Name}");
                         }
                     }
                 }
@@ -292,8 +326,8 @@ public sealed class SimulatorArchitectureBoundaryTests
         for (int i = 0; i < il.Length; i++)
         {
             byte op = il[i];
-            // call is 0x28, callvirt is 0x6F
-            if (op == 0x28 || op == 0x6F)
+            // call is 0x28, callvirt is 0x6F, newobj is 0x73
+            if (op == 0x28 || op == 0x6F || op == 0x73)
             {
                 if (i + 4 < il.Length)
                 {
