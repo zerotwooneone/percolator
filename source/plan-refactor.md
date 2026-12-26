@@ -566,7 +566,7 @@ Running the 4 E2E journeys validated **Journeys 2 & 3 (Passing ✅)** and **Phas
 
 ---
 
-### `INT-REF-04D` ⬜ — Domain, Application & Infrastructure: `libsignal`-Parity `PreKeySignalMessage` Wrapping (`UnacknowledgedPreKeyState` + `SenderRegistrationId`), Post-AEAD PreKey Consumption & Durable PQ Replay Gate
+### `INT-REF-04D` ✅ — Domain, Application & Infrastructure: `libsignal`-Parity `PreKeySignalMessage` Wrapping (`UnacknowledgedPreKeyState` + `SenderRegistrationId`), Post-AEAD PreKey Consumption & Durable PQ Replay Gate
 - **Dependencies**: `INT-REF-04C`.
 - **Allowed Projects**: `Percolator.Domain`, `Percolator.Application`, `Percolator.Infrastructure`, `Percolator.Domain.Tests`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure.Tests`.
 - **Signal Reference (`libsignal` `wire.proto` + `session_management.rs`) & Root-Cause Diagnosis**:
