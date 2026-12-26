@@ -276,27 +276,27 @@
                                     DataContext="{Binding SelectedEvent}">
                                 <StackPanel Spacing="4">
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Grid.Column="0"
+                                        <SelectableTextBlock Grid.Column="0"
                                                    Text="{Binding RpcOrEventName}"
                                                    FontFamily="{DynamicResource MonospaceFont}"
                                                    FontSize="12"
                                                    FontWeight="Bold"
                                                    Foreground="{DynamicResource AccentPrimary}" />
-                                        <TextBlock Grid.Column="1"
+                                        <SelectableTextBlock Grid.Column="1"
                                                    Text="{Binding FormattedDuration}"
                                                    FontSize="11"
                                                    Foreground="{DynamicResource TextSecondary}" />
                                     </Grid>
                                     <Grid ColumnDefinitions="Auto,*">
                                         <TextBlock Grid.Column="0" Text="Route: " FontSize="10" Foreground="{DynamicResource TextSecondary}" />
-                                        <TextBlock Grid.Column="1"
+                                        <SelectableTextBlock Grid.Column="1"
                                                    Text="{Binding SourceLabel, StringFormat='{}{0} ➔ '}"
                                                    FontSize="10"
                                                    Foreground="{DynamicResource TextPrimary}" />
                                     </Grid>
                                     <Grid ColumnDefinitions="Auto,*">
                                         <TextBlock Grid.Column="0" Text="Target: " FontSize="10" Foreground="{DynamicResource TextSecondary}" />
-                                        <TextBlock Grid.Column="1"
+                                        <SelectableTextBlock Grid.Column="1"
                                                    Text="{Binding TargetOrPayloadId}"
                                                    FontFamily="{DynamicResource MonospaceFont}"
                                                    FontSize="10"
@@ -305,10 +305,11 @@
                                     </Grid>
                                     <Grid ColumnDefinitions="Auto,*">
                                         <TextBlock Grid.Column="0" Text="Status: " FontSize="10" Foreground="{DynamicResource TextSecondary}" />
-                                        <TextBlock Grid.Column="1"
+                                        <SelectableTextBlock Grid.Column="1"
                                                    Text="{Binding StatusText}"
                                                    FontSize="10"
                                                    FontWeight="SemiBold"
+                                                   TextWrapping="Wrap"
                                                    Foreground="{Binding StatusColor}" />
                                     </Grid>
                                 </StackPanel>

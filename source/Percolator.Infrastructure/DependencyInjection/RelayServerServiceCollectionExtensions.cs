@@ -3,11 +3,13 @@ namespace Percolator.Infrastructure.DependencyInjection;
 using System;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Percolator.Application.Ports;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Security.Ports;
 using Percolator.Infrastructure.Security;
+using Percolator.Infrastructure.Serialization;
 using Percolator.Infrastructure.Transport;
 using Percolator.Infrastructure.Transport.Endpoints;
 using Percolator.Infrastructure.Transport.Relay;
@@ -35,6 +37,8 @@ public static class RelayServerServiceCollectionExtensions
         services.TryAddSingleton<IZkGroupVerifier>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
         services.TryAddSingleton<IZkProofEngine>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
         services.TryAddSingleton<IZkGroupCryptoOperations>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
+
+        services.TryAddSingleton<IGroupWireCodec, ProtobufGroupWireCodec>();
 
         services.TryAddScoped<AuthenticatedRelayEndpoint>();
         services.TryAddScoped<UnauthenticatedDeliveryEndpoint>();
