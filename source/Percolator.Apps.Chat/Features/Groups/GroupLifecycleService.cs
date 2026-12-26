@@ -1331,20 +1331,22 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         CancellationToken ct)
     {
         var relayEntries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
-        var isLinked = relayEntries.Any(entry =>
+        var relayEntry = relayEntries.FirstOrDefault(entry =>
             entry.Endpoint == endpoint &&
             entry.EnabledOwnerIdentityIds.Contains(ownerIdentityId));
-        if (!isLinked)
+        if (relayEntry == null)
         {
             return DomainResult<CachedAuthCredential>.Failure(new DomainError(
                 "RELAY_NOT_LINKED",
                 $"Identity {ownerIdentityId} is not linked to relay endpoint {endpoint.Value}."));
         }
 
+        var relayIdentityId = relayEntry.RelayIdentityId;
+
         var unixSeconds = _timeProvider.UtcNow.ToUnixTimeSeconds();
         var redemptionTime = (ulong)(unixSeconds / 86400) * 86400;
 
-        var cached = await _authCredentialStore.GetAsync(endpoint, ownerIdentityId, redemptionTime, ct).ConfigureAwait(false);
+        var cached = await _authCredentialStore.GetAsync(relayIdentityId, ownerIdentityId, redemptionTime, ct).ConfigureAwait(false);
         if (cached is not null)
         {
             return DomainResult<CachedAuthCredential>.Success(cached);
@@ -1372,7 +1374,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             issuance.ServerPublicParams,
             receiveResult.Value!,
             redemptionTime);
-        await _authCredentialStore.SaveAsync(endpoint, ownerIdentityId, credential, ct).ConfigureAwait(false);
+        await _authCredentialStore.SaveAsync(relayIdentityId, ownerIdentityId, credential, ct).ConfigureAwait(false);
         return DomainResult<CachedAuthCredential>.Success(credential);
     }
 

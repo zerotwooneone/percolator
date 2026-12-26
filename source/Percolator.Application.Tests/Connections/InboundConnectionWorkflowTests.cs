@@ -207,7 +207,10 @@ public sealed class InboundConnectionWorkflowTests
             PqKemCiphertext: TestDoubles.PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
             ReceivedAtUtc: DateTimeOffset.UtcNow,
-            SenderRegistrationId: new RegistrationId(1u));
+            SenderRegistrationId: new RegistrationId(1u))
+        {
+            RelayIdentityId = _relayIdentityId
+        };
 
         await _pendingHandshakeRepo.SavePendingHandshakeAsync(_personaId, _requesterId, envelope);
 
@@ -216,7 +219,7 @@ public sealed class InboundConnectionWorkflowTests
         result.IsSuccess.Should().BeTrue();
         result.Value.Should().BeTrue();
 
-        (await _pendingHandshakeRepo.GetPendingHandshakeAsync(_personaId, _requesterId)).Should().BeNull();
+        (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_personaId, _requesterId)).Should().BeEmpty();
         _contactCoordinator.LastRejected.Should().NotBeNull();
         _contactCoordinator.LastRejected!.Value.PersonaId.Should().Be(_personaId);
         _contactCoordinator.LastRejected.Value.ContactId.Should().Be(_requesterId);
@@ -238,7 +241,10 @@ public sealed class InboundConnectionWorkflowTests
             PqKemCiphertext: TestDoubles.PqTestKeys.DummyCiphertext(),
             EncryptedPayload: ReadOnlyMemory<byte>.Empty,
             ReceivedAtUtc: DateTimeOffset.UtcNow,
-            SenderRegistrationId: new RegistrationId(1u));
+            SenderRegistrationId: new RegistrationId(1u))
+        {
+            RelayIdentityId = _relayIdentityId
+        };
 
         await _pendingHandshakeRepo.SavePendingHandshakeAsync(_personaId, _requesterId, envelope);
 
@@ -247,7 +253,7 @@ public sealed class InboundConnectionWorkflowTests
         result.IsSuccess.Should().BeTrue();
         result.Value.Should().BeTrue();
 
-        (await _pendingHandshakeRepo.GetPendingHandshakeAsync(_personaId, _requesterId)).Should().BeNull();
+        (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_personaId, _requesterId)).Should().BeEmpty();
         _contactCoordinator.LastRejected.Should().NotBeNull();
         _contactCoordinator.LastRejected!.Value.PersonaId.Should().Be(_personaId);
         _contactCoordinator.LastRejected.Value.ContactId.Should().Be(_requesterId);

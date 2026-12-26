@@ -175,7 +175,7 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
 
         try
         {
-            await _pendingHandshakeRepo.DeletePendingHandshakeAsync(personaId, requesterId, ct).ConfigureAwait(false);
+            await _pendingHandshakeRepo.DeletePendingHandshakesAsync(personaId, requesterId, ct).ConfigureAwait(false);
             var rejectResult = await _contactCoordinator.RejectRequestAsync(personaId, requesterId, block: false, ct).ConfigureAwait(false);
             if (!rejectResult.IsSuccess)
             {
@@ -205,7 +205,7 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
 
         try
         {
-            await _pendingHandshakeRepo.DeletePendingHandshakeAsync(personaId, requesterId, ct).ConfigureAwait(false);
+            await _pendingHandshakeRepo.DeletePendingHandshakesAsync(personaId, requesterId, ct).ConfigureAwait(false);
             var rejectResult = await _contactCoordinator.RejectRequestAsync(personaId, requesterId, block: true, ct).ConfigureAwait(false);
             if (!rejectResult.IsSuccess)
             {

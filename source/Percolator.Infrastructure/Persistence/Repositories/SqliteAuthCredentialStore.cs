@@ -7,14 +7,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Percolator.Application.Ports;
-using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Persistence.Entities;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 /// <summary>
 /// SQLite-backed cache of received zkgroup <c>AuthCredentialWithPni</c> credentials, keyed by
-/// relay endpoint, owner identity, and UTC-midnight redemption time.
+/// the relay's cryptographic <see cref="PublicIdentityId"/>, owner identity, and UTC-midnight
+/// redemption time — credentials survive mutable relay endpoint (host/port) edits.
 /// </summary>
 public sealed class SqliteAuthCredentialStore : IAuthCredentialStore
 {
@@ -26,22 +26,26 @@ public sealed class SqliteAuthCredentialStore : IAuthCredentialStore
     }
 
     public async Task<CachedAuthCredential?> GetAsync(
-        RelayEndpoint endpoint,
+        PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
         ulong redemptionTimeEpochSeconds,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(endpoint);
+        if (!relayIdentityId.IsValid)
+        {
+            throw new ArgumentException("Relay identity ID must be valid.", nameof(relayIdentityId));
+        }
+
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        var endpointKey = endpoint.Value;
+        var relayGuid = relayIdentityId.Value;
         var ownerGuid = ownerIdentityId.Value;
         var redemption = checked((long)redemptionTimeEpochSeconds);
 
         var entity = await db.VaultAuthCredentials
             .AsNoTracking()
             .FirstOrDefaultAsync(
-                c => c.RelayEndpoint == endpointKey && c.OwnerIdentityId == ownerGuid && c.RedemptionTimeEpochSeconds == redemption,
+                c => c.RelayIdentityId == relayGuid && c.OwnerIdentityId == ownerGuid && c.RedemptionTimeEpochSeconds == redemption,
                 ct)
             .ConfigureAwait(false);
 
@@ -57,22 +61,26 @@ public sealed class SqliteAuthCredentialStore : IAuthCredentialStore
     }
 
     public async Task SaveAsync(
-        RelayEndpoint endpoint,
+        PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
         CachedAuthCredential credential,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(endpoint);
+        if (!relayIdentityId.IsValid)
+        {
+            throw new ArgumentException("Relay identity ID must be valid.", nameof(relayIdentityId));
+        }
+
         ArgumentNullException.ThrowIfNull(credential);
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        var endpointKey = endpoint.Value;
+        var relayGuid = relayIdentityId.Value;
         var ownerGuid = ownerIdentityId.Value;
         var redemption = checked((long)credential.RedemptionTimeEpochSeconds);
 
         var existing = await db.VaultAuthCredentials
             .FirstOrDefaultAsync(
-                c => c.RelayEndpoint == endpointKey && c.OwnerIdentityId == ownerGuid && c.RedemptionTimeEpochSeconds == redemption,
+                c => c.RelayIdentityId == relayGuid && c.OwnerIdentityId == ownerGuid && c.RedemptionTimeEpochSeconds == redemption,
                 ct)
             .ConfigureAwait(false);
 
@@ -80,7 +88,7 @@ public sealed class SqliteAuthCredentialStore : IAuthCredentialStore
         {
             await db.VaultAuthCredentials.AddAsync(new VaultAuthCredentialEntity
             {
-                RelayEndpoint = endpointKey,
+                RelayIdentityId = relayGuid,
                 OwnerIdentityId = ownerGuid,
                 RedemptionTimeEpochSeconds = redemption,
                 ServerPublicParams = credential.ServerPublicParams.Span.ToArray(),

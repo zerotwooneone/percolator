@@ -228,20 +228,30 @@ public sealed class HandshakeResponder : IHandshakeResponder
         PublicIdentityId senderId,
         CancellationToken ct = default)
     {
-        var envelope = await _pendingHandshakeRepo.GetPendingHandshakeAsync(recipientId, senderId, ct);
-        if (envelope == null)
+        var envelopes = await _pendingHandshakeRepo.GetPendingHandshakesAsync(recipientId, senderId, ct);
+        if (envelopes.Count == 0)
         {
             return DomainResult.Failure(new DomainError(
                 "PENDING_HANDSHAKE_NOT_FOUND", $"No pending handshake envelope found for sender '{senderId}'."));
         }
 
-        var result = await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: false, ct);
-        if (result.IsSuccess)
+        DomainResult? firstFailure = null;
+        foreach (var envelope in envelopes)
         {
-            await _pendingHandshakeRepo.DeletePendingHandshakeAsync(recipientId, senderId, ct);
+            var result = await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: false, ct);
+            if (result.IsFailure && firstFailure == null)
+            {
+                firstFailure = result;
+            }
         }
 
-        return result;
+        if (firstFailure != null)
+        {
+            return firstFailure.Value;
+        }
+
+        await _pendingHandshakeRepo.DeletePendingHandshakesAsync(recipientId, senderId, ct);
+        return DomainResult.Success();
     }
 
     private async ValueTask<DomainResult> ProcessActiveInvitationAsync(

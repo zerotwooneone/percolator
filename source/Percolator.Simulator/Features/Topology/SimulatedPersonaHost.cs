@@ -605,6 +605,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             using var scope = _host.Services.CreateScope();
             var scheduler = scope.ServiceProvider.GetRequiredService<DrainScheduler>();
             var store = scope.ServiceProvider.GetRequiredService<IPendingIngressStore>();
+            var localDeviceId = scope.ServiceProvider.GetRequiredService<ILocalDeviceContext>().LocalDeviceId;
             var relayEndpoint = RelayEndpoint.FromHostAndPort(HomeRelay.BoundEndpoint.Host, HomeRelay.BoundPort);
             var target = new MailboxDrainTarget(PublicIdentityId, HomeRelay.RelayIdentityId, relayEndpoint);
 
@@ -619,7 +620,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
             var stableSince = DateTimeOffset.MinValue;
             while (!ct.IsCancellationRequested)
             {
-                var pending = await store.ListByOwnerAsync(PublicIdentityId, ct).ConfigureAwait(false);
+                var pending = await store.ListByTargetAsync(PublicIdentityId, HomeRelay.RelayIdentityId, localDeviceId, ct).ConfigureAwait(false);
                 if (pending.Count == 0 && scheduler.HasEstablishedSession(target))
                 {
                     if (stableSince == DateTimeOffset.MinValue)

@@ -197,10 +197,10 @@ public sealed class MailboxDrainServiceTests
     {
         // Push the record to Attempts = MaxAttempts - 1 so this delivery exhausts the budget.
         var queued = Queued("q-1");
-        await _store.UpsertAsync(Owner, queued);
+        await _store.UpsertAsync(Owner, _target.RelayIdentityId, DeviceId.Primary, queued);
         for (var i = 0; i < MailboxDrainService.MaxAttempts - 1; i++)
         {
-            await _store.RecordTransientFailureAsync(Owner, queued.QueueId, new DomainError("E", "x"));
+            await _store.RecordTransientFailureAsync(Owner, _target.RelayIdentityId, queued.QueueId, new DomainError("E", "x"));
         }
 
         _callOrder.Clear();
@@ -256,9 +256,9 @@ public sealed class MailboxDrainServiceTests
     [Test]
     public async Task ReplayPendingAsync_ProcessesSpoolInReceiveOrder()
     {
-        await _store.UpsertAsync(Owner, Queued("q-3"));
-        await _store.UpsertAsync(Owner, Queued("q-1"));
-        await _store.UpsertAsync(Owner, Queued("q-2"));
+        await _store.UpsertAsync(Owner, _target.RelayIdentityId, DeviceId.Primary, Queued("q-3"));
+        await _store.UpsertAsync(Owner, _target.RelayIdentityId, DeviceId.Primary, Queued("q-1"));
+        await _store.UpsertAsync(Owner, _target.RelayIdentityId, DeviceId.Primary, Queued("q-2"));
 
         var result = await _service.ReplayPendingAsync(_target);
 
@@ -272,7 +272,7 @@ public sealed class MailboxDrainServiceTests
     public async Task ReplayPendingAsync_TransientFailure_RetainsRow_AndIsNotCounted()
     {
         var queued = Queued("q-1");
-        await _store.UpsertAsync(Owner, queued);
+        await _store.UpsertAsync(Owner, _target.RelayIdentityId, DeviceId.Primary, queued);
         _ingress.Fault = new InvalidOperationException("still broken");
 
         var result = await _service.ReplayPendingAsync(_target);
@@ -281,6 +281,21 @@ public sealed class MailboxDrainServiceTests
         result.Value.Should().Be(0);
         var record = _store.ListAll(Owner).Should().ContainSingle().Subject;
         record.Attempts.Should().Be(1);
+    }
+
+    [Test]
+    public async Task ReplayPendingAsync_LeavesOtherRelaysSpoolUntouched()
+    {
+        var relayB = PublicIdentityId.New();
+        await _store.UpsertAsync(Owner, _target.RelayIdentityId, DeviceId.Primary, Queued("q-a"));
+        await _store.UpsertAsync(Owner, relayB, DeviceId.Primary, Queued("q-b"));
+
+        var result = await _service.ReplayPendingAsync(_target);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.Should().Be(1);
+        _store.ListAll(Owner).Should().ContainSingle()
+            .Which.QueueId.Value.Should().Be("q-b");
     }
 
     [Test]
@@ -296,8 +311,8 @@ public sealed class MailboxDrainServiceTests
 
     private sealed class InMemoryPendingIngressStore : IPendingIngressStore
     {
-        private readonly List<(Guid Owner, string QueueId)> _order = new();
-        private readonly Dictionary<(Guid Owner, string QueueId), PendingIngressRecord> _rows = new();
+        private readonly List<(Guid Owner, Guid Relay, uint Device, string QueueId)> _order = new();
+        private readonly Dictionary<(Guid Owner, Guid Relay, uint Device, string QueueId), PendingIngressRecord> _rows = new();
         private readonly List<string> _callOrder;
 
         public InMemoryPendingIngressStore(List<string> callOrder) => _callOrder = callOrder;
@@ -306,7 +321,8 @@ public sealed class MailboxDrainServiceTests
         public Exception? ListFault { get; set; }
 
         public Task<PendingIngressRecord> UpsertAsync(
-            PublicIdentityId ownerId, QueuedMailboxEnvelope envelope, CancellationToken ct = default)
+            PublicIdentityId ownerId, PublicIdentityId relayIdentityId, DeviceId recipientDeviceId,
+            QueuedMailboxEnvelope envelope, CancellationToken ct = default)
         {
             _callOrder.Add("upsert");
             if (UpsertFault != null)
@@ -314,7 +330,7 @@ public sealed class MailboxDrainServiceTests
                 throw UpsertFault;
             }
 
-            var key = (ownerId.Value, envelope.QueueId.Value);
+            var key = (ownerId.Value, relayIdentityId.Value, recipientDeviceId.Value, envelope.QueueId.Value);
             if (_rows.TryGetValue(key, out var existing))
             {
                 return Task.FromResult(existing);
@@ -326,8 +342,9 @@ public sealed class MailboxDrainServiceTests
             return Task.FromResult(record);
         }
 
-        public Task<IReadOnlyList<PendingIngressRecord>> ListByOwnerAsync(
-            PublicIdentityId ownerId, CancellationToken ct = default)
+        public Task<IReadOnlyList<PendingIngressRecord>> ListByTargetAsync(
+            PublicIdentityId ownerId, PublicIdentityId relayIdentityId, DeviceId recipientDeviceId,
+            CancellationToken ct = default)
         {
             if (ListFault != null)
             {
@@ -335,26 +352,26 @@ public sealed class MailboxDrainServiceTests
             }
 
             IReadOnlyList<PendingIngressRecord> records = _order
-                .Where(k => k.Owner == ownerId.Value)
+                .Where(k => k.Owner == ownerId.Value && k.Relay == relayIdentityId.Value && k.Device == recipientDeviceId.Value)
                 .Select(k => _rows[k])
                 .ToList();
             return Task.FromResult(records);
         }
 
-        public Task DeleteAsync(PublicIdentityId ownerId, MailboxQueueId queueId, CancellationToken ct = default)
+        public Task DeleteAsync(PublicIdentityId ownerId, PublicIdentityId relayIdentityId, MailboxQueueId queueId, CancellationToken ct = default)
         {
             _callOrder.Add("delete");
-            var key = (ownerId.Value, queueId.Value);
+            var key = _order.FirstOrDefault(k => k.Owner == ownerId.Value && k.Relay == relayIdentityId.Value && k.QueueId == queueId.Value);
             _rows.Remove(key);
             _order.Remove(key);
             return Task.CompletedTask;
         }
 
         public Task RecordTransientFailureAsync(
-            PublicIdentityId ownerId, MailboxQueueId queueId, DomainError error, CancellationToken ct = default)
+            PublicIdentityId ownerId, PublicIdentityId relayIdentityId, MailboxQueueId queueId, DomainError error, CancellationToken ct = default)
         {
             _callOrder.Add("fail");
-            var key = (ownerId.Value, queueId.Value);
+            var key = _order.FirstOrDefault(k => k.Owner == ownerId.Value && k.Relay == relayIdentityId.Value && k.QueueId == queueId.Value);
             if (_rows.TryGetValue(key, out var record))
             {
                 _rows[key] = record with { Attempts = record.Attempts + 1, LastError = error };

@@ -10,19 +10,21 @@ public sealed record CachedAuthCredential(
     ulong RedemptionTimeEpochSeconds);
 
 /// <summary>
-/// Driven port for caching received auth credentials by relay endpoint, owner identity,
-/// and UTC-midnight redemption time.
+/// Driven port for caching received auth credentials by relay identity, owner identity,
+/// and UTC-midnight redemption time. Keyed by the relay's cryptographic identity rather
+/// than its mutable <see cref="RelayEndpoint"/> URL — an <c>AuthCredentialWithPni</c> is
+/// issued by the relay's <c>ServerSecretParams</c> and stays valid across endpoint edits.
 /// </summary>
 public interface IAuthCredentialStore
 {
     Task<CachedAuthCredential?> GetAsync(
-        RelayEndpoint endpoint,
+        PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
         ulong redemptionTimeEpochSeconds,
         CancellationToken ct = default);
 
     Task SaveAsync(
-        RelayEndpoint endpoint,
+        PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
         CachedAuthCredential credential,
         CancellationToken ct = default);

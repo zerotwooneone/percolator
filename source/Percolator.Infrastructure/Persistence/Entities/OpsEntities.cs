@@ -36,7 +36,9 @@ public sealed class OpsPendingIngressEnvelopeEntity
     /// <summary>PK AUTOINCREMENT — preserves relay receive order for replay scans.</summary>
     public long SequenceNumber { get; set; }
     public Guid OwnerIdentityId { get; set; }
-    /// <summary>Opaque relay-assigned ack key (<c>MailboxQueueId.Value</c>) — the (OwnerIdentityId, QueueId) dedup key.</summary>
+    public Guid RelayIdentityId { get; set; }
+    public uint RecipientDeviceId { get; set; } = 1u;
+    /// <summary>Opaque relay-assigned ack key (<c>MailboxQueueId.Value</c>) — the (OwnerIdentityId, RelayIdentityId, QueueId) dedup key.</summary>
     public string QueueId { get; set; } = string.Empty;
     public byte[] RoutingToken { get; set; } = Array.Empty<byte>();
     public byte[] Ciphertext { get; set; } = Array.Empty<byte>();

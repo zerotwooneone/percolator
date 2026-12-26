@@ -12,7 +12,7 @@ namespace Percolator.Application.Delivery;
 /// Persist-then-ack mailbox drain (DEC-PENDING-INGRESS-SPOOL). An envelope is ACKed
 /// to the relay only after it is durably written to the local pending-ingress spool,
 /// so a crash between relay delivery and local processing replays instead of dropping
-/// the message — relay redelivery dedupes on (OwnerIdentityId, QueueId).
+/// the message — relay redelivery dedupes on (OwnerIdentityId, RelayIdentityId, QueueId).
 /// Processing is idempotent: terminal outcomes (success, deterministic domain
 /// rejection, expiry, self-echo, unwrappable envelope) delete the spool row;
 /// transient exceptions record a failure and retain the row for retry up to
@@ -64,7 +64,7 @@ public sealed class MailboxDrainService
         ArgumentNullException.ThrowIfNull(queued);
         ArgumentNullException.ThrowIfNull(session);
 
-        var record = await _pendingStore.UpsertAsync(target.OwnerIdentityId, queued, ct)
+        var record = await _pendingStore.UpsertAsync(target.OwnerIdentityId, target.RelayIdentityId, session.LocalDeviceId, queued, ct)
             .ConfigureAwait(false);
 
         var ack = await session.AcknowledgeAsync(queued.QueueId, ct).ConfigureAwait(false);
@@ -90,7 +90,7 @@ public sealed class MailboxDrainService
         IReadOnlyList<PendingIngressRecord> pending;
         try
         {
-            pending = await _pendingStore.ListByOwnerAsync(target.OwnerIdentityId, ct)
+            pending = await _pendingStore.ListByTargetAsync(target.OwnerIdentityId, target.RelayIdentityId, _localDeviceContext.LocalDeviceId, ct)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -102,8 +102,8 @@ public sealed class MailboxDrainService
         var resolved = 0;
         foreach (var record in pending)
         {
-            // Replays have no live stream; the spool is per-owner, so fall back to the
-            // running device's identity for recipient-device threading.
+            // Replays have no live stream; the spool is per-(owner, relay, device), so fall
+            // back to the running device's identity for recipient-device threading.
             var result = await ProcessPersistedAsync(target, record, _localDeviceContext.LocalDeviceId, ct).ConfigureAwait(false);
             if (result.IsSuccess)
             {
@@ -131,7 +131,7 @@ public sealed class MailboxDrainService
 
         if (envelope.ExpiresAtUtc <= _timeProvider.UtcNow)
         {
-            await _pendingStore.DeleteAsync(ownerId, queueId, ct).ConfigureAwait(false);
+            await _pendingStore.DeleteAsync(ownerId, target.RelayIdentityId, queueId, ct).ConfigureAwait(false);
             return DomainResult.Success();
         }
 
@@ -141,7 +141,7 @@ public sealed class MailboxDrainService
             _logger.LogWarning(
                 "Dropping malformed mailbox envelope {QueueId} for owner {OwnerId}: {ErrorCode} {ErrorDescription}",
                 queueId.Value, ownerId.Value, unwrap.Error.Code, unwrap.Error.Description);
-            await _pendingStore.DeleteAsync(ownerId, queueId, ct).ConfigureAwait(false);
+            await _pendingStore.DeleteAsync(ownerId, target.RelayIdentityId, queueId, ct).ConfigureAwait(false);
             return DomainResult.Success();
         }
 
@@ -158,7 +158,7 @@ public sealed class MailboxDrainService
 
         if (inbound.SenderIdentityId == ownerId)
         {
-            await _pendingStore.DeleteAsync(ownerId, queueId, ct).ConfigureAwait(false);
+            await _pendingStore.DeleteAsync(ownerId, target.RelayIdentityId, queueId, ct).ConfigureAwait(false);
             return DomainResult.Success();
         }
 
@@ -178,12 +178,12 @@ public sealed class MailboxDrainService
                 _logger.LogError(ex,
                     "Dropping mailbox envelope {QueueId} for owner {OwnerId} after {MaxAttempts} failed attempts",
                     queueId.Value, ownerId.Value, MaxAttempts);
-                await _pendingStore.DeleteAsync(ownerId, queueId, ct).ConfigureAwait(false);
+                await _pendingStore.DeleteAsync(ownerId, target.RelayIdentityId, queueId, ct).ConfigureAwait(false);
                 return DomainResult.Success();
             }
 
             var transientError = new DomainError("INGRESS_TRANSIENT_FAILURE", ex.Message);
-            await _pendingStore.RecordTransientFailureAsync(ownerId, queueId, transientError, ct)
+            await _pendingStore.RecordTransientFailureAsync(ownerId, target.RelayIdentityId, queueId, transientError, ct)
                 .ConfigureAwait(false);
 
             return DomainResult.Failure(transientError);
@@ -194,11 +194,11 @@ public sealed class MailboxDrainService
             _logger.LogWarning(
                 "Dropping rejected mailbox envelope {QueueId} for owner {OwnerId}: {ErrorCode} {ErrorDescription}",
                 queueId.Value, ownerId.Value, ingressResult.Error.Code, ingressResult.Error.Description);
-            await _pendingStore.DeleteAsync(ownerId, queueId, ct).ConfigureAwait(false);
+            await _pendingStore.DeleteAsync(ownerId, target.RelayIdentityId, queueId, ct).ConfigureAwait(false);
             return DomainResult.Success();
         }
 
-        await _pendingStore.DeleteAsync(ownerId, queueId, ct).ConfigureAwait(false);
+        await _pendingStore.DeleteAsync(ownerId, target.RelayIdentityId, queueId, ct).ConfigureAwait(false);
         if (inbound is InboundHandshakeEnvelope { OneTimePreKeyId: not null })
         {
             _preKeyMaintenance.NotifyOneTimePreKeyConsumed(target);

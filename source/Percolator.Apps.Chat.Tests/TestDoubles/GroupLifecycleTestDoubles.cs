@@ -371,30 +371,30 @@ public sealed class FakeGroupWireCodec : IGroupWireCodec
 
 public sealed class InMemoryAuthCredentialStore : IAuthCredentialStore
 {
-    private readonly Dictionary<(RelayEndpoint, PublicIdentityId, ulong), CachedAuthCredential> _credentials = [];
+    private readonly Dictionary<(PublicIdentityId, PublicIdentityId, ulong), CachedAuthCredential> _credentials = [];
 
     public int GetCount { get; private set; }
     public int SaveCount { get; private set; }
 
     public Task<CachedAuthCredential?> GetAsync(
-        RelayEndpoint endpoint,
+        PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
         ulong redemptionTimeEpochSeconds,
         CancellationToken ct = default)
     {
         GetCount++;
-        _credentials.TryGetValue((endpoint, ownerIdentityId, redemptionTimeEpochSeconds), out var credential);
+        _credentials.TryGetValue((relayIdentityId, ownerIdentityId, redemptionTimeEpochSeconds), out var credential);
         return Task.FromResult(credential);
     }
 
     public Task SaveAsync(
-        RelayEndpoint endpoint,
+        PublicIdentityId relayIdentityId,
         PublicIdentityId ownerIdentityId,
         CachedAuthCredential credential,
         CancellationToken ct = default)
     {
         SaveCount++;
-        _credentials[(endpoint, ownerIdentityId, credential.RedemptionTimeEpochSeconds)] = credential;
+        _credentials[(relayIdentityId, ownerIdentityId, credential.RedemptionTimeEpochSeconds)] = credential;
         return Task.CompletedTask;
     }
 }

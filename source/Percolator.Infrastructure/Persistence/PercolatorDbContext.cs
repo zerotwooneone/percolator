@@ -229,8 +229,7 @@ public class PercolatorDbContext : DbContext
         modelBuilder.Entity<VaultAuthCredentialEntity>(entity =>
         {
             entity.ToTable("vault_auth_credentials");
-            entity.HasKey(e => new { e.RelayEndpoint, e.OwnerIdentityId, e.RedemptionTimeEpochSeconds });
-            entity.Property(e => e.RelayEndpoint).HasMaxLength(256);
+            entity.HasKey(e => new { e.RelayIdentityId, e.OwnerIdentityId, e.RedemptionTimeEpochSeconds });
             entity.Property(e => e.ServerPublicParams).HasColumnType("BLOB");
             entity.Property(e => e.Credential).HasColumnType("BLOB");
         });
@@ -238,7 +237,7 @@ public class PercolatorDbContext : DbContext
         modelBuilder.Entity<VaultPendingHandshakeEntity>(entity =>
         {
             entity.ToTable("vault_pending_handshakes");
-            entity.HasKey(e => new { e.RecipientIdentityId, e.SenderIdentityId });
+            entity.HasKey(e => new { e.RecipientIdentityId, e.RelayIdentityId, e.SenderIdentityId, e.SenderDeviceId });
             entity.Property(e => e.EnvelopePayload).HasColumnType("BLOB");
         });
         // 11. Ops Outbox Jobs
@@ -266,10 +265,10 @@ public class PercolatorDbContext : DbContext
             entity.Property(e => e.QueueId).HasMaxLength(128).IsRequired();
             entity.Property(e => e.RoutingToken).HasColumnType("BLOB");
             entity.Property(e => e.Ciphertext).HasColumnType("BLOB");
-            entity.HasIndex(e => new { e.OwnerIdentityId, e.QueueId })
+            entity.HasIndex(e => new { e.OwnerIdentityId, e.RelayIdentityId, e.QueueId })
                 .IsUnique()
                 .HasDatabaseName("ix_ops_pending_ingress_dedup");
-            entity.HasIndex(e => new { e.OwnerIdentityId, e.SequenceNumber })
+            entity.HasIndex(e => new { e.OwnerIdentityId, e.RelayIdentityId, e.RecipientDeviceId, e.SequenceNumber })
                 .HasDatabaseName("ix_ops_pending_ingress_owner_order");
         });
         // 13. Peer Contacts

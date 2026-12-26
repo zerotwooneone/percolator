@@ -632,9 +632,9 @@ public sealed class HandshakeServiceTests
         contact!.State.Should().Be(ContactState.PendingApproval);
 
         // Envelope is persisted in pending repository
-        var pendingEnvelope = await _pendingHandshakeRepo.GetPendingHandshakeAsync(_bobId, _aliceId);
-        pendingEnvelope.Should().NotBeNull();
-        pendingEnvelope!.EncryptedPayload.ToArray().Should().BeEquivalentTo(initialCiphertext);
+        var pendingEnvelopes = await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId);
+        pendingEnvelopes.Should().ContainSingle();
+        pendingEnvelopes[0].EncryptedPayload.ToArray().Should().BeEquivalentTo(initialCiphertext);
 
         // No session created yet, handler not invoked yet
         var sessionBefore = await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId);
@@ -659,8 +659,56 @@ public sealed class HandshakeServiceTests
         chatHandler.CopiedPayloads[0].Should().BeEquivalentTo(payloadData);
 
         // Pending envelope is purged
-        var pendingAfter = await _pendingHandshakeRepo.GetPendingHandshakeAsync(_bobId, _aliceId);
-        pendingAfter.Should().BeNull();
+        var pendingAfter = await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId);
+        pendingAfter.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task CompletePendingHandshakeAsync_MultiDeviceStranger_CompletesAllQuarantinedEnvelopes()
+    {
+        // Arrange: the same unapproved sender (Alice) quarantines handshakes from two
+        // distinct devices. Each initiation needs its own PQ one-time pre-key — a PQOPK
+        // is single-use — and an OPK-less X3DH must not claim OneTimePreKeyId.
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+
+        var (pqPriv2, pqPub2) = _cryptoEngine.GeneratePqPreKeyPair();
+        var pqSig2 = DeviceLinkProof.FromBytes(_cryptoEngine.SignEd25519(_bobPrivKey, pqPub2.Span));
+        await _preKeyStore.StorePqOneTimePreKeysAsync(_bobId, DeviceId.Primary,
+            [new PqPreKeyMaterial(new PqPreKeyId(8), pqPriv2, pqPub2, pqSig2)]);
+        pqPriv2.Dispose();
+
+        var device1Bundle = bobBundle with { OneTimePreKey = null, OneTimePreKeyId = 0 };
+        var device2Bundle = device1Bundle with
+        {
+            PqPreKeyId = new PqPreKeyId(8),
+            PqPreKeyPublic = pqPub2,
+            PqPreKeySignature = pqSig2,
+        };
+        var device2 = new DeviceId(2);
+
+        var first = await _handshakeResponder.ReceiveInvitationAsync(
+            BuildAliceEnvelope(device1Bundle, "d1"u8.ToArray(), oneTimePreKeyId: null));
+        var second = await _handshakeResponder.ReceiveInvitationAsync(
+            BuildAliceEnvelope(device2Bundle, "d2"u8.ToArray(), oneTimePreKeyId: null)
+                with { SenderDeviceId = device2 });
+
+        first.IsSuccess.Should().BeTrue();
+        second.IsSuccess.Should().BeTrue();
+        (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId))
+            .Should().HaveCount(2, "device 1 and device 2 quarantine under distinct PKs");
+
+        // Act: approving the contact completes every quarantined envelope, not just one.
+        var approveResult = await _coordinator.ApproveRequestAsync(_bobId, _aliceId);
+        approveResult.IsSuccess.Should().BeTrue();
+        var completeResult = await _handshakeResponder.CompletePendingHandshakeAsync(_bobId, _aliceId);
+
+        completeResult.IsSuccess.Should().BeTrue();
+        (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId)).Should().BeEmpty();
+        (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId))
+            .Should().BeTrue();
+        (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, device2, TestRelayIdentityId))
+            .Should().BeTrue();
     }
 
     /// <summary>
@@ -814,7 +862,7 @@ public sealed class HandshakeServiceTests
 
         // Assert: session established directly, no 1:1 contact-request quarantine, and Alice's IdentityKey persisted.
         result.IsSuccess.Should().BeTrue();
-        (await _pendingHandshakeRepo.GetPendingHandshakeAsync(_bobId, _aliceId)).Should().BeNull();
+        (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId)).Should().BeEmpty();
         (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().BeTrue();
         (await _deviceRegistrationStore.GetIdentityKeyAsync(_aliceId)).Should().Be(envelope.SenderIdentityKey);
     }
@@ -854,8 +902,8 @@ public sealed class HandshakeServiceTests
         // Assert
         result.IsSuccess.Should().BeTrue();
         _groupStateSynchronizer.CallCount.Should().Be(1);
-        (await _pendingHandshakeRepo.GetPendingHandshakeAsync(_bobId, _aliceId))
-            .Should().BeNull("a group member confirmed active by reconcile must not be quarantined");
+        (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId))
+            .Should().BeEmpty("a group member confirmed active by reconcile must not be quarantined");
         (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().BeTrue();
     }
 
@@ -886,7 +934,7 @@ public sealed class HandshakeServiceTests
         // Assert
         result.IsSuccess.Should().BeTrue();
         _groupStateSynchronizer.CallCount.Should().Be(1);
-        (await _pendingHandshakeRepo.GetPendingHandshakeAsync(_bobId, _aliceId)).Should().NotBeNull();
+        (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId)).Should().NotBeEmpty();
         (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().BeFalse();
     }
 

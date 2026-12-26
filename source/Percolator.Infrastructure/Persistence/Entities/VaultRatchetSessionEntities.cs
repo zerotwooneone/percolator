@@ -34,7 +34,7 @@ public sealed class VaultGroupCredentialsEntity
 
 public sealed class VaultAuthCredentialEntity
 {
-    public string RelayEndpoint { get; set; } = string.Empty;
+    public Guid RelayIdentityId { get; set; }
     public Guid OwnerIdentityId { get; set; }
     public long RedemptionTimeEpochSeconds { get; set; }
     public byte[] ServerPublicParams { get; set; } = Array.Empty<byte>();
@@ -45,7 +45,9 @@ public sealed class VaultAuthCredentialEntity
 public sealed class VaultPendingHandshakeEntity
 {
     public Guid RecipientIdentityId { get; set; }
+    public Guid RelayIdentityId { get; set; }
     public Guid SenderIdentityId { get; set; }
+    public uint SenderDeviceId { get; set; } = 1u;
     public byte[] EnvelopePayload { get; set; } = Array.Empty<byte>();
     public DateTimeOffset CreatedAtUtc { get; set; }
 }

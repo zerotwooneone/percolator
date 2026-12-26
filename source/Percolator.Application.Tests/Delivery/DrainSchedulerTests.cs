@@ -723,13 +723,14 @@ public sealed class DrainSchedulerTests
 
     private sealed class RecordingIngressStore : IPendingIngressStore
     {
-        private readonly Dictionary<(Guid, string), PendingIngressRecord> _rows = new();
+        private readonly Dictionary<(Guid, Guid, string), PendingIngressRecord> _rows = new();
         public List<string> CallOrder { get; } = new();
         public int UpsertCalls { get; private set; }
         public TaskCompletionSource<PendingIngressRecord>? UpsertGate { get; set; }
 
         public async Task<PendingIngressRecord> UpsertAsync(
-            PublicIdentityId ownerId, QueuedMailboxEnvelope envelope, CancellationToken ct = default)
+            PublicIdentityId ownerId, PublicIdentityId relayIdentityId, DeviceId recipientDeviceId,
+            QueuedMailboxEnvelope envelope, CancellationToken ct = default)
         {
             lock (CallOrder) { CallOrder.Add("upsert"); UpsertCalls++; }
             if (UpsertGate != null)
@@ -737,7 +738,7 @@ public sealed class DrainSchedulerTests
                 return await UpsertGate.Task.WaitAsync(ct);
             }
             var record = new PendingIngressRecord(envelope.QueueId, envelope, 0, null);
-            lock (_rows) { _rows[(ownerId.Value, envelope.QueueId.Value)] = record; }
+            lock (_rows) { _rows[(ownerId.Value, relayIdentityId.Value, envelope.QueueId.Value)] = record; }
             return record;
         }
 
@@ -754,8 +755,9 @@ public sealed class DrainSchedulerTests
             UpsertGate!.TrySetResult(record);
         }
 
-        public Task<IReadOnlyList<PendingIngressRecord>> ListByOwnerAsync(
-            PublicIdentityId ownerId, CancellationToken ct = default)
+        public Task<IReadOnlyList<PendingIngressRecord>> ListByTargetAsync(
+            PublicIdentityId ownerId, PublicIdentityId relayIdentityId, DeviceId recipientDeviceId,
+            CancellationToken ct = default)
         {
             lock (CallOrder) { CallOrder.Add("list"); }
             IReadOnlyList<PendingIngressRecord> rows;
@@ -763,14 +765,14 @@ public sealed class DrainSchedulerTests
             return Task.FromResult(rows);
         }
 
-        public Task DeleteAsync(PublicIdentityId ownerId, MailboxQueueId queueId, CancellationToken ct = default)
+        public Task DeleteAsync(PublicIdentityId ownerId, PublicIdentityId relayIdentityId, MailboxQueueId queueId, CancellationToken ct = default)
         {
-            lock (_rows) { _rows.Remove((ownerId.Value, queueId.Value)); }
+            lock (_rows) { _rows.Remove((ownerId.Value, relayIdentityId.Value, queueId.Value)); }
             return Task.CompletedTask;
         }
 
         public Task RecordTransientFailureAsync(
-            PublicIdentityId ownerId, MailboxQueueId queueId, DomainError error, CancellationToken ct = default) =>
+            PublicIdentityId ownerId, PublicIdentityId relayIdentityId, MailboxQueueId queueId, DomainError error, CancellationToken ct = default) =>
             Task.CompletedTask;
     }
 

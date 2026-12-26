@@ -13,6 +13,7 @@ using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence.Entities;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -33,6 +34,8 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
 
     public async Task<PendingIngressRecord> UpsertAsync(
         PublicIdentityId ownerId,
+        PublicIdentityId relayIdentityId,
+        DeviceId recipientDeviceId,
         QueuedMailboxEnvelope envelope,
         CancellationToken ct = default)
     {
@@ -41,15 +44,21 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
             throw new ArgumentException("Owner identity ID must be valid.", nameof(ownerId));
         }
 
+        if (!relayIdentityId.IsValid)
+        {
+            throw new ArgumentException("Relay identity ID must be valid.", nameof(relayIdentityId));
+        }
+
         ArgumentNullException.ThrowIfNull(envelope);
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var ownerGuid = ownerId.Value;
+        var relayGuid = relayIdentityId.Value;
         var queueId = envelope.QueueId.Value;
 
         var existing = await db.OpsPendingIngressEnvelopes
             .AsNoTracking()
-            .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.QueueId == queueId, ct)
+            .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.RelayIdentityId == relayGuid && e.QueueId == queueId, ct)
             .ConfigureAwait(false);
         if (existing != null)
         {
@@ -59,6 +68,8 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
         var entity = new OpsPendingIngressEnvelopeEntity
         {
             OwnerIdentityId = ownerGuid,
+            RelayIdentityId = relayGuid,
+            RecipientDeviceId = recipientDeviceId.Value,
             QueueId = queueId,
             RoutingToken = envelope.Envelope.Recipient.OwnerIdentityId.ToByteArray(),
             Ciphertext = envelope.Envelope.Ciphertext.ToArray(),
@@ -78,7 +89,7 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
             db.Entry(entity).State = EntityState.Detached;
             existing = await db.OpsPendingIngressEnvelopes
                 .AsNoTracking()
-                .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.QueueId == queueId, ct)
+                .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.RelayIdentityId == relayGuid && e.QueueId == queueId, ct)
                 .ConfigureAwait(false);
             if (existing != null)
             {
@@ -90,8 +101,10 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
         return ToRecord(entity);
     }
 
-    public async Task<IReadOnlyList<PendingIngressRecord>> ListByOwnerAsync(
+    public async Task<IReadOnlyList<PendingIngressRecord>> ListByTargetAsync(
         PublicIdentityId ownerId,
+        PublicIdentityId relayIdentityId,
+        DeviceId recipientDeviceId,
         CancellationToken ct = default)
     {
         if (!ownerId.IsValid)
@@ -99,11 +112,18 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
             throw new ArgumentException("Owner identity ID must be valid.", nameof(ownerId));
         }
 
+        if (!relayIdentityId.IsValid)
+        {
+            throw new ArgumentException("Relay identity ID must be valid.", nameof(relayIdentityId));
+        }
+
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var ownerGuid = ownerId.Value;
+        var relayGuid = relayIdentityId.Value;
+        var deviceId = recipientDeviceId.Value;
         var rows = await db.OpsPendingIngressEnvelopes
             .AsNoTracking()
-            .Where(e => e.OwnerIdentityId == ownerGuid)
+            .Where(e => e.OwnerIdentityId == ownerGuid && e.RelayIdentityId == relayGuid && e.RecipientDeviceId == deviceId)
             .OrderBy(e => e.SequenceNumber)
             .ToListAsync(ct)
             .ConfigureAwait(false);
@@ -113,6 +133,7 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
 
     public async Task DeleteAsync(
         PublicIdentityId ownerId,
+        PublicIdentityId relayIdentityId,
         MailboxQueueId queueId,
         CancellationToken ct = default)
     {
@@ -121,12 +142,18 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
             throw new ArgumentException("Owner identity ID must be valid.", nameof(ownerId));
         }
 
+        if (!relayIdentityId.IsValid)
+        {
+            throw new ArgumentException("Relay identity ID must be valid.", nameof(relayIdentityId));
+        }
+
         ArgumentNullException.ThrowIfNull(queueId);
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var ownerGuid = ownerId.Value;
+        var relayGuid = relayIdentityId.Value;
         var entity = await db.OpsPendingIngressEnvelopes
-            .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.QueueId == queueId.Value, ct)
+            .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.RelayIdentityId == relayGuid && e.QueueId == queueId.Value, ct)
             .ConfigureAwait(false);
         if (entity == null)
         {
@@ -137,7 +164,7 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
         // Remove, so without the UPDATE the freed cell keeps the ciphertext.
         CryptographicOperations.ZeroMemory(entity.Ciphertext);
         await db.OpsPendingIngressEnvelopes
-            .Where(e => e.OwnerIdentityId == ownerGuid && e.QueueId == queueId.Value)
+            .Where(e => e.OwnerIdentityId == ownerGuid && e.RelayIdentityId == relayGuid && e.QueueId == queueId.Value)
             .ExecuteUpdateAsync(s => s.SetProperty(e => e.Ciphertext, new byte[0]), ct)
             .ConfigureAwait(false);
         db.OpsPendingIngressEnvelopes.Remove(entity);
@@ -146,6 +173,7 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
 
     public async Task RecordTransientFailureAsync(
         PublicIdentityId ownerId,
+        PublicIdentityId relayIdentityId,
         MailboxQueueId queueId,
         DomainError error,
         CancellationToken ct = default)
@@ -155,12 +183,18 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
             throw new ArgumentException("Owner identity ID must be valid.", nameof(ownerId));
         }
 
+        if (!relayIdentityId.IsValid)
+        {
+            throw new ArgumentException("Relay identity ID must be valid.", nameof(relayIdentityId));
+        }
+
         ArgumentNullException.ThrowIfNull(queueId);
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var ownerGuid = ownerId.Value;
+        var relayGuid = relayIdentityId.Value;
         var entity = await db.OpsPendingIngressEnvelopes
-            .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.QueueId == queueId.Value, ct)
+            .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.RelayIdentityId == relayGuid && e.QueueId == queueId.Value, ct)
             .ConfigureAwait(false);
         if (entity == null)
         {
@@ -180,7 +214,7 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
         // spool's dedup key is QueueId, which persists.
         var envelope = new MailboxEnvelope(
             EnvelopeId.New(),
-            new RelayDeviceAccountId(new PublicIdentityId(entity.OwnerIdentityId), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary),
+            new RelayDeviceAccountId(new PublicIdentityId(entity.OwnerIdentityId), new DeviceId(entity.RecipientDeviceId)),
             entity.Ciphertext,
             entity.EnqueuedAtUtc,
             entity.ExpiresAtUtc);
