@@ -261,6 +261,54 @@ public sealed class HandshakeServiceTests
     }
 
     [Test]
+    public async Task InitiateHandshakeAsync_WithoutGreeting_StillAttachesVerifiableInnerPayload()
+    {
+        var bobBundle = CreateBobPreKeyBundle(out _, out _, out var pqMaterial);
+        pqMaterial.PrivateKey.Dispose();
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
+
+        var result = await _handshakeInitiator.InitiateHandshakeAsync(
+            _aliceId, _aliceDeviceId, _bobId, relayEndpoint, TestRelayIdentityId, bobBundle);
+
+        result.IsSuccess.Should().BeTrue();
+        var wire = _outboxRepo.AllJobs.Single().Payload;
+        var outer = _wirePacker.UnpackHandshakeMessage(
+            _bobId, _aliceId, _aliceDeviceId, wire, _timeProvider.UtcNow).Value!;
+        outer.EncryptedPayload.Length.Should().BeGreaterThan(0,
+            "a greeting-less initiation must still carry an AEAD-verifiable inner payload");
+        var pairwiseChannelId = ChannelId.DeterministicForDirect(_aliceId, _bobId, TestRelayIdentityId);
+        _wirePacker.UnpackDirectRatchetMessage(
+                pairwiseChannelId, _bobId, _aliceId, _aliceDeviceId,
+                outer.EncryptedPayload, _timeProvider.UtcNow)
+            .IsSuccess.Should().BeTrue("the inner payload is a packed DirectRatchetMessage");
+    }
+
+    [Test]
+    public async Task ReceiveInvitationAsync_EmptyPayloadFreshInitiation_RejectedBeforeConsumingPreKeys()
+    {
+        await MakeAliceTrustedContactAsync();
+
+        var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
+        await StoreBobPreKeysAsync(bobBundle, bobSpkPriv, bobOpkPriv, pqMaterial);
+
+        // A forged greeting-less envelope: X3DH alone proves no eph_priv possession, so
+        // a fresh initiation without an inner payload must fail closed.
+        var envelope = BuildAliceEnvelope(bobBundle, "ignored"u8.ToArray()) with
+        {
+            EncryptedPayload = ReadOnlyMemory<byte>.Empty
+        };
+
+        var result = await _handshakeResponder.ReceiveInvitationAsync(envelope);
+
+        result.IsSuccess.Should().BeFalse();
+        result.Error!.Code.Should().Be("HANDSHAKE_PAYLOAD_REQUIRED");
+        (await _preKeyStore.CountAvailableOneTimePreKeysAsync(_bobId, DeviceId.Primary)).Should().Be(1);
+        (await _preKeyStore.CountAvailablePqOneTimePreKeysAsync(_bobId, DeviceId.Primary)).Should().Be(1);
+        (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId))
+            .Should().BeFalse("no session may be committed for an unverifiable invitation");
+    }
+
+    [Test]
     public async Task ReceiveInvitationAsync_WhenSenderBlocked_ReturnsFailure()
     {
         // Arrange

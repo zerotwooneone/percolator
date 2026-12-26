@@ -346,9 +346,22 @@ public sealed class HandshakeResponder : IHandshakeResponder
             }
             else
             {
-                // Case 2: fresh InitiatorBaseKey — non-destructive pre-key reads, X3DH +
-                // AEAD verify on a candidate session; the replay filters and pre-key
-                // consumption only run after AEAD succeeds.
+                // Case 2: fresh InitiatorBaseKey — a greeting-less initiation is
+                // unverifiable: X3DH alone proves no eph_priv possession (the KEM
+                // ciphertext is forgeable with the public key), so committing here
+                // would install a session an attacker could have fabricated and burn
+                // the referenced pre-keys. libsignal's PreKeySignalMessage always
+                // carries an inner message — reject fail-closed before any pre-key work.
+                if (envelope.EncryptedPayload.Length == 0)
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "HANDSHAKE_PAYLOAD_REQUIRED",
+                        "Fresh PreKey initiations must carry an encrypted inner payload."));
+                }
+
+                // Non-destructive pre-key reads, X3DH + AEAD verify on a candidate
+                // session; the replay filters and pre-key consumption only run after
+                // AEAD succeeds.
                 var signedPreKeyPriv = await _preKeyStore.GetSignedPreKeyPrivateAsync(
                     envelope.RecipientIdentityId,
                     localDeviceId,

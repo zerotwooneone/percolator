@@ -157,43 +157,46 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
                 "Cannot send a PreKey handshake without the local device's mailbox token triad for the relay."));
         }
 
-        byte[]? encryptedInitialPayload = null;
-        if (initialAppId.HasValue && initialPayload.HasValue && initialPayload.Value.Length > 0)
+        // Every initiation carries an inner AEAD payload — a greeting-less PreKey message
+        // leaves the responder nothing to verify (X3DH alone proves no eph_priv possession),
+        // so callers that don't supply a greeting get a no-op control frame instead.
+        var greetingAppId = initialAppId ?? AppId.SessionGreeting;
+        var greetingPayload = initialPayload ?? ReadOnlyMemory<byte>.Empty;
+
+        var stepResult = session.StepSendingChain(_cryptoEngine);
+        if (!stepResult.IsSuccess)
         {
-            var stepResult = session.StepSendingChain(_cryptoEngine);
-            if (!stepResult.IsSuccess)
-            {
-                return DomainResult<DirectRatchetSession>.Failure(stepResult.Error!);
-            }
+            return DomainResult<DirectRatchetSession>.Failure(stepResult.Error!);
+        }
 
-            var (counter, messageKey, localEphemeralKey) = stepResult.Value;
-            var inner = new byte[1 + initialPayload.Value.Length];
-            inner[0] = initialAppId.Value.Value;
-            initialPayload.Value.Span.CopyTo(inner.AsSpan(1));
+        var (counter, messageKey, localEphemeralKey) = stepResult.Value;
+        var inner = new byte[1 + greetingPayload.Length];
+        inner[0] = greetingAppId.Value;
+        greetingPayload.Span.CopyTo(inner.AsSpan(1));
 
-            var padded = PayloadPadding.ApplyPadding(inner);
-            var ratchetHeader = new RatchetHeader(
-                localEphemeralKey ?? session.LocalEphemeralPublicKey!,
-                counter,
-                session.PreviousSendingChainLength);
-            try
+        var padded = PayloadPadding.ApplyPadding(inner);
+        var ratchetHeader = new RatchetHeader(
+            localEphemeralKey ?? session.LocalEphemeralPublicKey!,
+            counter,
+            session.PreviousSendingChainLength);
+        byte[] encryptedInitialPayload;
+        try
+        {
+            using (messageKey)
+            using (var expanded = messageKey.Expand(counter))
             {
-                using (messageKey)
-                using (var expanded = messageKey.Expand(counter))
-                {
-                    var aeadCiphertext = _cryptoEngine.EncryptAesGcm(
-                        expanded.CipherKey,
-                        expanded.Nonce,
-                        padded,
-                        DirectRatchetSession.BuildCanonicalAssociatedData(ownerPublicKey, remoteBundle.IdentityKey, ratchetHeader));
-                    encryptedInitialPayload = _wirePacker.PackDirectRatchetMessage(ratchetHeader, aeadCiphertext).ToArray();
-                }
+                var aeadCiphertext = _cryptoEngine.EncryptAesGcm(
+                    expanded.CipherKey,
+                    expanded.Nonce,
+                    padded,
+                    DirectRatchetSession.BuildCanonicalAssociatedData(ownerPublicKey, remoteBundle.IdentityKey, ratchetHeader));
+                encryptedInitialPayload = _wirePacker.PackDirectRatchetMessage(ratchetHeader, aeadCiphertext).ToArray();
             }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(inner);
-                CryptographicOperations.ZeroMemory(padded);
-            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(inner);
+            CryptographicOperations.ZeroMemory(padded);
         }
 
         // Assemble handshake outbox package
@@ -220,7 +223,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
         }
 
-        var packed = _wirePacker.PackHandshakeMessage(pending.ToHandshakeHeader(), encryptedInitialPayload ?? ReadOnlyMemory<byte>.Empty);
+        var packed = _wirePacker.PackHandshakeMessage(pending.ToHandshakeHeader(), encryptedInitialPayload);
         var handshakePackage = packed.ToArray();
 
         var channelId = groupChannelId.HasValue && groupChannelId.Value.IsValid
