@@ -5,7 +5,7 @@ using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
-namespace Percolator.Infrastructure.Persistence.Repositories;
+namespace Percolator.Infrastructure.Serialization;
 
 /// <summary>
 /// Storage-only protobuf serializer for <see cref="DirectRatchetSessionRecord"/>s (REPO-011).
@@ -66,6 +66,11 @@ internal static class RatchetSessionRecordStorageSerializer
         var archived = proto.PreviousSessions
             .Select(p => FromProto(p, ownerId, ownerDeviceId, remotePeerId, remoteDeviceId))
             .ToList();
+
+        if (!Enum.IsDefined(typeof(TahiniLastAct), (int)proto.TahiniLastAct))
+        {
+            throw new InvalidDataException($"RatchetSessionRecordProto carries unknown TahiniLastAct value {proto.TahiniLastAct}.");
+        }
 
         return DirectRatchetSessionRecord.Rehydrate(
             ownerId,
@@ -222,22 +227,16 @@ internal static class RatchetSessionRecordStorageSerializer
             IdentityKey.FromSpan(proto.LocalIdentityPublic.Span),
             IdentityKey.FromSpan(proto.RemoteIdentityPublic.Span),
             DhPublicKey.FromSpan(proto.InitiatorBaseKey.Span),
-            origin);
+            origin,
+            proto.PendingPreKey != null ? FromPendingPreKeyProto(proto.PendingPreKey) : null);
 
-        var session = DirectRatchetSession.Rehydrate(
+        return DirectRatchetSession.Rehydrate(
             ownerId,
             ownerDeviceId,
             remotePeerId,
             remoteDeviceId,
             snapshot,
             string.IsNullOrEmpty(proto.SessionId) ? null : SessionId.Parse(proto.SessionId, null));
-
-        if (proto.PendingPreKey != null)
-        {
-            session.SetPendingPreKey(FromPendingPreKeyProto(proto.PendingPreKey));
-        }
-
-        return session;
     }
 
     private static UnacknowledgedPreKeyState FromPendingPreKeyProto(PendingPreKeyStateProto proto)

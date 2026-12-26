@@ -186,7 +186,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
                     ownerId, ownerDeviceId, remotePeerId, remoteBundle.DeviceId, relayIdentityId, ct).ConfigureAwait(false)
                 ?? new DirectRatchetSessionRecord(ownerId, ownerDeviceId, remotePeerId, remoteBundle.DeviceId, relayIdentityId);
             record.InstallLocalInitiation(session);
-            await _sessionRepo.SaveRecordAsync(record, relayIdentityId, ct).ConfigureAwait(false);
+            await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
         }
 
         // Assemble handshake outbox package

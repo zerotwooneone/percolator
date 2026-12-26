@@ -40,7 +40,8 @@ public class DirectRatchetSessionRecordTests
             _aliceIdentityKey,
             _bobIdentityKey,
             DhPublicKey.FromSpan(baseKeyBytes),
-            origin);
+            origin,
+            PendingPreKey: null);
 
         return DirectRatchetSession.Rehydrate(_aliceId, _device1, _bobId, _device1, snapshot);
     }

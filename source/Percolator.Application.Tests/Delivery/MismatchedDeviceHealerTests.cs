@@ -125,6 +125,7 @@ public sealed class MismatchedDeviceHealerTests
             new FakeLocalDeviceContext(DeviceId.Primary),
             time,
             new InMemoryPeerIdentityKeyPinStore(),
+            new NoOpChannelLockService(),
             NullLogger<MismatchedDeviceHealer>.Instance);
 
         var mismatch = new MismatchedDeviceSet(targetId, new[] { new DeviceId(2) }, Array.Empty<DeviceId>(), Array.Empty<DeviceId>());

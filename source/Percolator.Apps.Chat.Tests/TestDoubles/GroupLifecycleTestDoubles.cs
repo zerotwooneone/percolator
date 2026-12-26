@@ -596,13 +596,13 @@ public sealed class InMemoryRatchetSessionRepository : IRatchetSessionRepository
         CancellationToken cancellationToken = default)
     {
         _records.TryGetValue((ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, relayIdentityId), out var record);
-        return Task.FromResult(record);
+        return Task.FromResult(record == null ? null : RoundTrip(record));
     }
 
-    public Task SaveRecordAsync(DirectRatchetSessionRecord record, PublicIdentityId relayIdentityId, CancellationToken cancellationToken = default)
+    public Task SaveRecordAsync(DirectRatchetSessionRecord record, CancellationToken cancellationToken = default)
     {
         SaveCount++;
-        _records[(record.OwnerIdentityId, record.OwnerDeviceId, record.RemotePeerId, record.RemoteDeviceId, relayIdentityId)] = record;
+        _records[(record.OwnerIdentityId, record.OwnerDeviceId, record.RemotePeerId, record.RemoteDeviceId, record.RelayIdentityId)] = record;
         return Task.CompletedTask;
     }
 
@@ -618,7 +618,7 @@ public sealed class InMemoryRatchetSessionRepository : IRatchetSessionRepository
         return Task.CompletedTask;
     }
 
-    public async Task<DirectRatchetSession?> GetActiveSessionAsync(
+    public async Task<bool> HasActiveSessionAsync(
         PublicIdentityId ownerId,
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
@@ -627,7 +627,24 @@ public sealed class InMemoryRatchetSessionRepository : IRatchetSessionRepository
         CancellationToken cancellationToken = default)
     {
         var record = await GetRecordAsync(ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, relayIdentityId, cancellationToken).ConfigureAwait(false);
-        return record?.ActiveSession;
+        return record?.ActiveSession != null;
+    }
+
+    private static DirectRatchetSessionRecord RoundTrip(DirectRatchetSessionRecord record)
+    {
+        var active = record.ActiveSession?.ExportSnapshot();
+        var archived = record.ArchivedSessions.Select(s => s.ExportSnapshot()).ToList();
+
+        return DirectRatchetSessionRecord.Rehydrate(
+            record.OwnerIdentityId,
+            record.OwnerDeviceId,
+            record.RemotePeerId,
+            record.RemoteDeviceId,
+            record.RelayIdentityId,
+            active != null ? DirectRatchetSession.Rehydrate(record.OwnerIdentityId, record.OwnerDeviceId, record.RemotePeerId, record.RemoteDeviceId, active) : null,
+            archived.Select(s => DirectRatchetSession.Rehydrate(record.OwnerIdentityId, record.OwnerDeviceId, record.RemotePeerId, record.RemoteDeviceId, s)).ToList(),
+            record.LastAct,
+            record.DirectionChangeCount);
     }
 }
 

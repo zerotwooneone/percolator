@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Model;
 using Percolator.Infrastructure.Persistence.Entities;
+using Percolator.Infrastructure.Serialization;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 /// <summary>
@@ -59,7 +60,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
             entity.RecordBytes, ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, relayIdentityId);
     }
 
-    public async Task SaveRecordAsync(DirectRatchetSessionRecord record, PublicIdentityId relayIdentityId, CancellationToken ct = default)
+    public async Task SaveRecordAsync(DirectRatchetSessionRecord record, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(record);
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
@@ -69,7 +70,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
         var ownerDevice = record.OwnerDeviceId.Value;
         var remoteGuid = record.RemotePeerId.Value;
         var remoteDevice = record.RemoteDeviceId.Value;
-        var relayGuid = relayIdentityId.Value;
+        var relayGuid = record.RelayIdentityId.Value;
 
         var entity = await db.VaultRatchetSessions
             .FirstOrDefaultAsync(
@@ -114,7 +115,6 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
         var ownerGuid = ownerId.Value;
         var remoteGuid = remotePeerId.Value;
         var relayGuid = relayIdentityId.Value;
-       
 
         // Zeroize the stored secret blob before row removal (defense in depth on SQLCipher pages).
         await db.VaultRatchetSessions
@@ -134,7 +134,7 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
             .ExecuteDeleteAsync(ct);
     }
 
-    public async Task<DirectRatchetSession?> GetActiveSessionAsync(
+    public async Task<bool> HasActiveSessionAsync(
         PublicIdentityId ownerId,
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,
@@ -143,6 +143,6 @@ public sealed class SqliteRatchetSessionRepository : IRatchetSessionRepository
         CancellationToken ct = default)
     {
         var record = await GetRecordAsync(ownerId, ownerDeviceId, remotePeerId, remoteDeviceId, relayIdentityId, ct).ConfigureAwait(false);
-        return record?.ActiveSession;
+        return record?.ActiveSession != null;
     }
 }

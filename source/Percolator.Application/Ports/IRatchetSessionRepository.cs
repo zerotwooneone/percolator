@@ -22,7 +22,12 @@ public interface IRatchetSessionRepository
         PublicIdentityId relayIdentityId,
         CancellationToken ct = default);
 
-    Task SaveRecordAsync(DirectRatchetSessionRecord record, PublicIdentityId relayIdentityId, CancellationToken ct = default);
+    /// <summary>
+    /// Persists the record under its own key tuple — the record carries
+    /// <see cref="DirectRatchetSessionRecord.RelayIdentityId"/>, so callers cannot
+    /// accidentally save under a mismatched key.
+    /// </summary>
+    Task SaveRecordAsync(DirectRatchetSessionRecord record, CancellationToken ct = default);
 
     /// <summary>
     /// Deletes the record for a specific (owner, owner-device, peer, peer-device, relay-identity)
@@ -39,10 +44,11 @@ public interface IRatchetSessionRepository
         CancellationToken ct = default);
 
     /// <summary>
-    /// Read-only active-session check without the caller owning record lifecycle —
-    /// <see cref="GroupKeyDistributionService"/> only needs to know whether a session exists.
+    /// Read-only existence check — returning a bool rather than a detached mutable
+    /// <see cref="DirectRatchetSession"/> keeps callers from mutating a session that
+    /// will never be persisted back through the record.
     /// </summary>
-    Task<DirectRatchetSession?> GetActiveSessionAsync(
+    Task<bool> HasActiveSessionAsync(
         PublicIdentityId ownerId,
         DeviceId ownerDeviceId,
         PublicIdentityId remotePeerId,

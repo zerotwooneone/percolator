@@ -155,7 +155,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
                     }
 
                     record!.OnSend();
-                    await _sessionRepo.SaveRecordAsync(record, job.Route.RelayIdentityId, ct).ConfigureAwait(false);
+                    await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
                     var wireBytes = _wirePacker.PackDirectRatchetMessage(header, ciphertext);
                     job.SetCachedDevicePayload(deviceId, regId, wireBytes);
                     continue;
@@ -342,7 +342,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
             ?? new DirectRatchetSessionRecord(job.OwnerIdentityId, job.SenderDeviceId, targetId, bundle.DeviceId, job.Route.RelayIdentityId);
         record.InstallLocalInitiation(session);
         record.OnSend();
-        await _sessionRepo.SaveRecordAsync(record, job.Route.RelayIdentityId, ct).ConfigureAwait(false);
+        await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
         await _deviceStore.UpsertAsync(targetId, job.Route.RelayEndpoint, bundle.DeviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
         await _deviceStore.UpsertIdentityKeyAsync(targetId, bundle.IdentityKey, ct).ConfigureAwait(false);
 

@@ -251,11 +251,12 @@ public sealed class GroupKeyDistributionServiceTests
                 IdentityKey.FromBytes(new byte[32]),
                 IdentityKey.FromBytes(new byte[32]),
                 DhPublicKey.FromBytes(new byte[32]),
-                RatchetSessionOrigin.LocalAcked));
+                RatchetSessionOrigin.LocalAcked,
+                PendingPreKey: null));
         var existingRecord = new DirectRatchetSessionRecord(
             _senderId, DeviceId.Primary, _member1, DeviceId.Primary, group.RelayIdentityId!.Value);
         existingRecord.InstallLocalInitiation(existingSession);
-        await _ratchetSessionRepo.SaveRecordAsync(existingRecord, group.RelayIdentityId!.Value);
+        await _ratchetSessionRepo.SaveRecordAsync(existingRecord);
 
         var result = await _service.EnsureSenderKeyDistributedAsync(group, _senderId);
 

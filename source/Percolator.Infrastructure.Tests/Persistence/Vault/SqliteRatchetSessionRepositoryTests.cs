@@ -56,7 +56,8 @@ public class SqliteRatchetSessionRepositoryTests
             Ik(0xA1),
             Ik(0xB1),
             Pub(baseKeyFill),
-            origin);
+            origin,
+            PendingPreKey: null);
 
         return DirectRatchetSession.Rehydrate(ownerId, ownerDevice, remoteId, remoteDevice, snapshot);
     }
@@ -90,7 +91,7 @@ public class SqliteRatchetSessionRepositoryTests
             CreateSession(ownerId, ownerDevice, remoteId, remoteDevice, 0x20, RatchetSessionOrigin.Remote),
             NewSessionPlacement.Archived);
 
-        await _repository.SaveRecordAsync(record, relayId);
+        await _repository.SaveRecordAsync(record);
 
         // Single atomic row for the 5-tuple.
         await using (var countCmd = _testDb.Connection.CreateCommand())
@@ -132,11 +133,11 @@ public class SqliteRatchetSessionRepositoryTests
 
         var record = new DirectRatchetSessionRecord(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
         record.InstallLocalInitiation(CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x10));
-        await _repository.SaveRecordAsync(record, relayId);
+        await _repository.SaveRecordAsync(record);
 
         record.ArchiveCurrentActiveSession();
         record.InstallLocalInitiation(CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x30));
-        await _repository.SaveRecordAsync(record, relayId);
+        await _repository.SaveRecordAsync(record);
 
         await using var cmd = _testDb.Connection.CreateCommand();
         cmd.CommandText = "SELECT COUNT(*) FROM vault_ratchet_sessions;";
@@ -160,8 +161,8 @@ public class SqliteRatchetSessionRepositoryTests
         var record2 = new DirectRatchetSessionRecord(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relay2);
         record2.InstallLocalInitiation(CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x20));
 
-        await _repository.SaveRecordAsync(record1, relay1);
-        await _repository.SaveRecordAsync(record2, relay2);
+        await _repository.SaveRecordAsync(record1);
+        await _repository.SaveRecordAsync(record2);
 
         var loaded1 = await _repository.GetRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relay1);
         var loaded2 = await _repository.GetRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relay2);
@@ -188,7 +189,7 @@ public class SqliteRatchetSessionRepositoryTests
 
         var record = new DirectRatchetSessionRecord(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
         record.InstallLocalInitiation(CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x10));
-        await _repository.SaveRecordAsync(record, relayId);
+        await _repository.SaveRecordAsync(record);
 
         await _repository.DeleteRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
 
@@ -210,12 +211,13 @@ public class SqliteRatchetSessionRepositoryTests
         record.InstallLocalInitiation(CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x10));
         var active = CreateSession(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), 0x20);
         record.InstallLocalInitiation(active);
-        await _repository.SaveRecordAsync(record, relayId);
+        await _repository.SaveRecordAsync(record);
 
-        var loadedActive = await _repository.GetActiveSessionAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
+        var loadedActive = (await _repository.GetRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId))?.ActiveSession;
 
         loadedActive.Should().NotBeNull();
         loadedActive!.InitiatorBaseKey.Should().Be(Pub(0x20));
+        (await _repository.HasActiveSessionAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId)).Should().BeTrue();
     }
 
     [Test]
@@ -233,11 +235,11 @@ public class SqliteRatchetSessionRepositoryTests
             receiverChains: [new ReceiverChainSnapshot(Pub(0x10), Enumerable.Repeat((byte)0x44, 32).ToArray(), 1,
                 [new SkippedMessageKeySnapshot(0, Enumerable.Repeat((byte)0x77, 32).ToArray())])]);
         record.InstallLocalInitiation(session);
-        await _repository.SaveRecordAsync(record, relayId);
+        await _repository.SaveRecordAsync(record);
 
         // Zeroize then persist — the stored blob must carry no key material.
         record.Zeroize();
-        await _repository.SaveRecordAsync(record, relayId);
+        await _repository.SaveRecordAsync(record);
 
         var loaded = await _repository.GetRecordAsync(ownerId, DeviceId.Primary, remoteId, new DeviceId(2), relayId);
         loaded.Should().NotBeNull();

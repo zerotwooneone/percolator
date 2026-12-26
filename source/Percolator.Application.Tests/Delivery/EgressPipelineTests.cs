@@ -110,7 +110,7 @@ public sealed class EgressPipelineTests
             _aliceId, _aliceDeviceId, _bobId, bundle, IdentityKey.FromBytes(new byte[32]), _cryptoEngine).Value!;
         var record = new DirectRatchetSessionRecord(_aliceId, _aliceDeviceId, _bobId, _bobDeviceId, _relayIdentityId);
         record.InstallLocalInitiation(aliceSession);
-        await _sessionRepo.SaveRecordAsync(record, _relayIdentityId);
+        await _sessionRepo.SaveRecordAsync(record);
         return aliceSession;
     }
 

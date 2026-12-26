@@ -43,7 +43,8 @@ public sealed record DirectRatchetSessionSnapshot(
     IdentityKey LocalIdentityKey,
     IdentityKey RemoteIdentityKey,
     DhPublicKey InitiatorBaseKey,
-    RatchetSessionOrigin Origin);
+    RatchetSessionOrigin Origin,
+    UnacknowledgedPreKeyState? PendingPreKey);
 
 /// <summary>
 /// Single-session Double Ratchet state matching libsignal's <c>SessionStructure</c>:
@@ -52,7 +53,7 @@ public sealed record DirectRatchetSessionSnapshot(
 /// delayed across 2+ DH turns still decrypt after reload — prior <c>ChainKey</c>s are
 /// never killed on DH turns and <c>PN</c> is only authenticated, never used for staging.
 /// </summary>
-public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveSecret
+public sealed class DirectRatchetSession : IEntity<SessionId>, ISensitiveSecret
 {
     public const uint MaxSkipThreshold = 2000;
     public const int MaxReceiverChains = 5;
@@ -62,7 +63,7 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
     public const int MaxDirectionChanges = 5;
     public static readonly TimeSpan MaxUnacknowledgedAge = TimeSpan.FromDays(30);
 
-    public override SessionId Id { get; }
+    public SessionId Id { get; }
     public PublicIdentityId OwnerIdentityId { get; }
     public DeviceId OwnerDeviceId { get; }
     public PublicIdentityId RemotePeerId { get; }
@@ -87,7 +88,6 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
     public uint SendingCounter => _sendingChain?.NextCounter ?? 0;
     public uint ReceivingCounter => _receiverChains.Count > 0 ? _receiverChains[^1].NextCounter : 0;
     public int SkippedKeyCount => _receiverChains.Sum(static c => c.SkippedKeys.Count);
-    public int EpochSkippedKeyCount => SkippedKeyCount;
 
     private DirectRatchetSession(
         PublicIdentityId ownerIdentityId,
@@ -259,7 +259,8 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
             LocalIdentityKey,
             RemoteIdentityKey,
             InitiatorBaseKey,
-            Origin);
+            Origin,
+            PendingPreKey);
     }
 
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -292,7 +293,8 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
                     snapshot.SendingChain.ChainKeyBytes != null ? ChainKey.FromSpan(snapshot.SendingChain.ChainKeyBytes) : null,
                     snapshot.SendingChain.NextCounter)
                 : null,
-            PreviousSendingChainLength = snapshot.PreviousSendingChainLength
+            PreviousSendingChainLength = snapshot.PreviousSendingChainLength,
+            PendingPreKey = snapshot.PendingPreKey
         };
 
         foreach (var receiverSnapshot in snapshot.ReceiverChains)
@@ -339,6 +341,12 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
         ArgumentNullException.ThrowIfNull(remoteIdentityKey);
         ArgumentNullException.ThrowIfNull(engine);
 
+        // Documented deviation from libsignal's `create_chain`: it performs a fresh
+        // DH(base_priv, SPK_pub) as the KDF_RK input. The X3DH master secret already
+        // incorporates that very DH (dh3) alongside dh1/dh2/dh4 and the PQ KEM secret,
+        // so re-DHing adds no entropy or binding — we feed the master secret itself as
+        // the DH-equivalent input. Both sides derive identically; deviation is in KDF
+        // input formatting only, never in wire state.
         using var initialRoot = ChainKey.FromSpan(x3DhResult.MasterSecret.Span);
         var (nextRoot, sendingChain) = engine.KdfRk(initialRoot, x3DhResult.MasterSecret);
 
@@ -392,6 +400,9 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
         ArgumentNullException.ThrowIfNull(remoteEphemeralPublicKey);
         ArgumentNullException.ThrowIfNull(engine);
 
+        // Same documented deviation as CreateFromX3dhInitiator: KDF_RK's DH input is the
+        // master secret itself (which already binds DH(eph, SPK) via X3DH dh3) rather
+        // than a redundant re-computation of that DH.
         using var initialRoot = ChainKey.FromSpan(masterSecret.Span);
         var (nextRoot, receivingChain) = engine.KdfRk(initialRoot, masterSecret);
 
@@ -534,8 +545,12 @@ public sealed class DirectRatchetSession : AggregateRoot<SessionId>, ISensitiveS
         return DomainResult<DirectRatchetSession>.Success(session);
     }
 
+    /// <summary>Framework-facing mutator — only the owning <see cref="DirectRatchetSessionRecord"/> stamps origins.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public void SetOrigin(RatchetSessionOrigin origin) => Origin = origin;
 
+    /// <summary>Framework-facing mutator — only the record serializer restores pending pre-key state.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
     public void SetPendingPreKey(UnacknowledgedPreKeyState pendingPreKey) => PendingPreKey = pendingPreKey;
 
     /// <summary>

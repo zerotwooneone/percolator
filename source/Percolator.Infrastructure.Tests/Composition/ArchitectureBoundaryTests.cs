@@ -85,6 +85,7 @@ public sealed class ArchitectureBoundaryTests
                         string declaringNs = type.Namespace ?? string.Empty;
                         bool isAllowedRepository = declaringNs.StartsWith("Percolator.Infrastructure.Persistence.Repositories", StringComparison.Ordinal)
                             || declaringNs.StartsWith("Percolator.Infrastructure.Plugins.FileTransfer", StringComparison.Ordinal)
+                            || declaringNs.StartsWith("Percolator.Infrastructure.Serialization", StringComparison.Ordinal)
                             || type.Name.Contains("Repository", StringComparison.Ordinal);
 
                         if (!isAllowedRepository)

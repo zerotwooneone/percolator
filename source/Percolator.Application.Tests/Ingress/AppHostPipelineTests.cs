@@ -248,7 +248,7 @@ public sealed class AppHostPipelineTests
         var (_, bobSession) = CreateSessionPair();
         var bobRecord = new DirectRatchetSessionRecord(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
         bobRecord.CommitPeerInitiation(bobSession, NewSessionPlacement.Active);
-        await _sessionRepo.SaveRecordAsync(bobRecord, TestRelayIdentityId);
+        await _sessionRepo.SaveRecordAsync(bobRecord);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
         var chatHandler = new FakeAppPayloadHandler(AppId.Chat);
@@ -276,7 +276,7 @@ public sealed class AppHostPipelineTests
         var (_, bobSession) = CreateSessionPair();
         var bobRecord = new DirectRatchetSessionRecord(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
         bobRecord.CommitPeerInitiation(bobSession, NewSessionPlacement.Active);
-        await _sessionRepo.SaveRecordAsync(bobRecord, TestRelayIdentityId);
+        await _sessionRepo.SaveRecordAsync(bobRecord);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
         byte[] appContent = "Unregistered App Payload"u8.ToArray();
@@ -326,7 +326,7 @@ public sealed class AppHostPipelineTests
         var (_, bobSession) = CreateSessionPair();
         var bobRecord = new DirectRatchetSessionRecord(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
         bobRecord.CommitPeerInitiation(bobSession, NewSessionPlacement.Active);
-        await _sessionRepo.SaveRecordAsync(bobRecord, TestRelayIdentityId);
+        await _sessionRepo.SaveRecordAsync(bobRecord);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
         var envelope = CreateDirectEnvelope(aliceSessionForSending, AppId.Chat, "Blocked"u8.ToArray());
@@ -346,7 +346,7 @@ public sealed class AppHostPipelineTests
         var (_, bobSession) = CreateSessionPair();
         var bobRecord = new DirectRatchetSessionRecord(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
         bobRecord.CommitPeerInitiation(bobSession, NewSessionPlacement.Active);
-        await _sessionRepo.SaveRecordAsync(bobRecord, TestRelayIdentityId);
+        await _sessionRepo.SaveRecordAsync(bobRecord);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
         var validEnvelope = CreateDirectEnvelope(aliceSessionForSending, AppId.Chat, "Tampered"u8.ToArray());
@@ -486,7 +486,7 @@ public sealed class AppHostPipelineTests
         var (_, bobSession) = CreateSessionPair();
         var bobRecord = new DirectRatchetSessionRecord(_bobId, _bobDeviceId, _aliceId, _aliceDeviceId, TestRelayIdentityId);
         bobRecord.CommitPeerInitiation(bobSession, NewSessionPlacement.Active);
-        await _sessionRepo.SaveRecordAsync(bobRecord, TestRelayIdentityId);
+        await _sessionRepo.SaveRecordAsync(bobRecord);
 
         var (aliceSessionForSending, _) = CreateSessionPair();
 

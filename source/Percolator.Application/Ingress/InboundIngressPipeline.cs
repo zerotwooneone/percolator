@@ -391,7 +391,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
             if (record != null)
             {
                 record.ArchiveCurrentActiveSession();
-                await _sessionRepository.SaveRecordAsync(record, relayIdentityId.Value, ct).ConfigureAwait(false);
+                await _sessionRepository.SaveRecordAsync(record, ct).ConfigureAwait(false);
             }
         }
 
@@ -487,6 +487,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                 "MISSING_RELAY_IDENTITY", "No relay identity resolvable for this direct envelope."));
         }
         var pairwiseLockId = ChannelId.DeterministicForDirect(direct.RecipientIdentityId, direct.SenderIdentityId, effectiveRelayIdentityId.Value);
+        DomainError? decryptionFailure = null;
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
         {
             var recipientDeviceId = direct.RecipientDeviceId ?? _localDeviceContext.LocalDeviceId;
@@ -494,12 +495,10 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                 direct.RecipientIdentityId, recipientDeviceId, direct.SenderIdentityId, direct.SenderDeviceId, effectiveRelayIdentityId.Value, ct);
             if (record == null)
             {
-                return await FailWithDecryptionErrorReceiptAsync(
-                    direct,
-                    new DomainError("SESSION_NOT_FOUND", "No active ratchet session exists for sender."),
-                    ct).ConfigureAwait(false);
+                decryptionFailure = new DomainError("SESSION_NOT_FOUND", "No active ratchet session exists for sender.");
             }
-
+            else
+            {
             // Trial-decrypt cloned candidates [active, ..archived] so no stored session is
             // mutated unless the 104-byte AEAD verifies (libsignal message decryption).
             var decrypted = false;
@@ -539,7 +538,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
                             clone.RemoteIdentityKey, clone.LocalIdentityKey, direct.Header));
                     mkResult.Value.Dispose();
                 }
-                catch (Exception)
+                catch (CryptographicException)
                 {
                     mkResult.Value.Dispose();
                     clone.Dispose();
@@ -563,13 +562,18 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
 
             if (!decrypted)
             {
-                return await FailWithDecryptionErrorReceiptAsync(
-                    direct,
-                    new DomainError("DECRYPTION_FAILED", "Associated Data or ciphertext authentication failed on all session candidates."),
-                    ct).ConfigureAwait(false);
+                decryptionFailure = new DomainError("DECRYPTION_FAILED", "Associated Data or ciphertext authentication failed on all session candidates.");
             }
+            else
+            {
+                await _sessionRepository.SaveRecordAsync(record, ct);
+            }
+            }
+        }
 
-            await _sessionRepository.SaveRecordAsync(record, effectiveRelayIdentityId.Value, ct);
+        if (decryptionFailure != null)
+        {
+            return await FailWithDecryptionErrorReceiptAsync(direct, decryptionFailure.Value, ct).ConfigureAwait(false);
         }
 
         // Cryptographic turn activation: receiving an authenticated Double Ratchet message

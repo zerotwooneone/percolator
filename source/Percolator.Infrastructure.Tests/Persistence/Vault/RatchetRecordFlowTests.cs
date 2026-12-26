@@ -2,6 +2,7 @@ namespace Percolator.Infrastructure.Tests.Persistence.Vault;
 
 using System;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading.Tasks;
 using FluentAssertions;
 using NUnit.Framework;
@@ -15,7 +16,7 @@ using Percolator.Infrastructure.Tests.Persistence.TestSupport;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 [TestFixture]
-public sealed class RatchetRecordFlowReproTests
+public sealed class RatchetRecordFlowTests
 {
     private SqliteTestDb _testDb = null!;
     private SqliteRatchetSessionRepository _repo = null!;
@@ -83,7 +84,7 @@ public sealed class RatchetRecordFlowReproTests
                         clone.RemoteIdentityKey, clone.LocalIdentityKey, header));
                 mkResult.Value.Dispose();
             }
-            catch (Exception)
+            catch (CryptographicException)
             {
                 mkResult.Value.Dispose();
                 clone.Dispose();
@@ -101,7 +102,7 @@ public sealed class RatchetRecordFlowReproTests
                 record.OnReceiveInactive(clone);
             }
 
-            await _repo.SaveRecordAsync(record, Relay);
+            await _repo.SaveRecordAsync(record);
             return plaintext;
         }
 
@@ -130,7 +131,7 @@ public sealed class RatchetRecordFlowReproTests
                     session.LocalIdentityKey, session.RemoteIdentityKey, header));
         }
         record.OnSend();
-        await _repo.SaveRecordAsync(record, Relay);
+        await _repo.SaveRecordAsync(record);
         return (header, ct);
     }
 
@@ -147,7 +148,7 @@ public sealed class RatchetRecordFlowReproTests
         bobInitiator.StepSendingChain(_engine).Value.Key.Dispose();
         var bobRecord = new DirectRatchetSessionRecord(Bob, Dev1, Alice, Dev1, Relay);
         bobRecord.InstallLocalInitiation(bobInitiator);
-        await _repo.SaveRecordAsync(bobRecord, Relay);
+        await _repo.SaveRecordAsync(bobRecord);
 
         // Alice: responder session; decrypt 0-RTT payload (counter 0 on bob_eph0 chain).
         var aliceResponder = DirectRatchetSession.CreateFromX3dhResponder(
@@ -158,7 +159,7 @@ public sealed class RatchetRecordFlowReproTests
         var aliceRecord = new DirectRatchetSessionRecord(Alice, Dev1, Bob, Dev1, Relay);
         var placement = aliceRecord.DecidePeerInitiationPlacement(bobEph0Pub, BobIk);
         aliceRecord.CommitPeerInitiation(aliceResponder, placement);
-        await _repo.SaveRecordAsync(aliceRecord, Relay);
+        await _repo.SaveRecordAsync(aliceRecord);
 
         // Alice sends first reply (DH-send -> new pub a1).
         var aliceMsg = await SendAsync(Alice, Bob, [0x01]);
@@ -185,7 +186,7 @@ public sealed class RatchetRecordFlowReproTests
         bobInitiator.StepSendingChain(_engine).Value.Key.Dispose();
         var bobRecord = new DirectRatchetSessionRecord(Bob, Dev1, Alice, Dev1, Relay);
         bobRecord.InstallLocalInitiation(bobInitiator);
-        await _repo.SaveRecordAsync(bobRecord, Relay);
+        await _repo.SaveRecordAsync(bobRecord);
 
         var aliceResponder = DirectRatchetSession.CreateFromX3dhResponder(
             Alice, Dev1, Bob, Dev1, AliceIk, BobIk, Ms(0x42), bobEph0Pub, _engine).Value!;
@@ -193,7 +194,7 @@ public sealed class RatchetRecordFlowReproTests
         var aliceRecord = new DirectRatchetSessionRecord(Alice, Dev1, Bob, Dev1, Relay);
         aliceRecord.CommitPeerInitiation(
             aliceResponder, aliceRecord.DecidePeerInitiationPlacement(bobEph0Pub, BobIk));
-        await _repo.SaveRecordAsync(aliceRecord, Relay);
+        await _repo.SaveRecordAsync(aliceRecord);
 
         // Group handshake: Alice RE-INITIATES to Bob (group-channel scoped).
         var (aliceEphGPriv, aliceEphGPub) = _engine.GenerateEphemeralKeyPair();
@@ -204,7 +205,7 @@ public sealed class RatchetRecordFlowReproTests
         aliceGroupInitiator.StepSendingChain(_engine).Value.Key.Dispose();
         var reloadedAlice = await _repo.GetRecordAsync(Alice, Dev1, Bob, Dev1, Relay);
         reloadedAlice!.InstallLocalInitiation(aliceGroupInitiator);
-        await _repo.SaveRecordAsync(reloadedAlice, Relay);
+        await _repo.SaveRecordAsync(reloadedAlice);
 
         // Bob responds to the group handshake -> new responder session -> placement.
         var bobResponder2 = DirectRatchetSession.CreateFromX3dhResponder(
@@ -213,7 +214,7 @@ public sealed class RatchetRecordFlowReproTests
         var reloadedBob = await _repo.GetRecordAsync(Bob, Dev1, Alice, Dev1, Relay);
         reloadedBob!.CommitPeerInitiation(
             bobResponder2, reloadedBob.DecidePeerInitiationPlacement(aliceEphGPub, AliceIk));
-        await _repo.SaveRecordAsync(reloadedBob, Relay);
+        await _repo.SaveRecordAsync(reloadedBob);
 
         // Bob's acceptance on the (now active) group responder session -> Alice must decrypt.
         var bobMsg = await SendAsync(Bob, Alice, [0x09]);

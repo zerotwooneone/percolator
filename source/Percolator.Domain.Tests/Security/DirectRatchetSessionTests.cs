@@ -49,7 +49,8 @@ public class DirectRatchetSessionTests
             _aliceIdentityKey,
             _bobIdentityKey,
             initiatorBaseKey ?? Pub(0x42),
-            origin);
+            origin,
+            PendingPreKey: null);
 
         return DirectRatchetSession.Rehydrate(_aliceId, _device1, _bobId, _device1, snapshot);
     }

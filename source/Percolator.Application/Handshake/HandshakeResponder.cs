@@ -418,7 +418,13 @@ public sealed class HandshakeResponder : IHandshakeResponder
                     envelope.RelayIdentityId.Value);
             var placement = record.DecidePeerInitiationPlacement(envelope.SenderEphemeralKey, envelope.SenderIdentityKey);
             record.CommitPeerInitiation(session, placement);
-            await _sessionRepo.SaveRecordAsync(record, envelope.RelayIdentityId.Value, ct).ConfigureAwait(false);
+            if (placement == NewSessionPlacement.Archived && decryptedToDispatch != null)
+            {
+                // The authenticated 0-RTT payload was a receive on what just landed in the
+                // archive — tahini counts it toward the direction-change deadlock breaker.
+                record.OnReceiveInactive(session);
+            }
+            await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
             await _deviceRegistrationStore.UpsertIdentityKeyAsync(envelope.SenderIdentityId, envelope.SenderIdentityKey, ct).ConfigureAwait(false);
         }
 
