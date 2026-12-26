@@ -81,7 +81,8 @@ endpoint-trust gate the group-roster path applies.
   bytes are immutable content-addressed payloads already funneled through `IPersonaNodeFacade`,
   and no peer-profile-changed event exists to drive reactive invalidation. Instead:
   (a) a **bounded LRU byte cache** on `PersonaNodeFacade` — `PersonaAvatarPngCache`, max **64**
-  entries per persona, keyed `peerId`, guarded by `Revision`, caches both hits and nulls;
+  entries per persona, keyed `peerId`, guarded by `Revision`, caches hits only (no negative
+  caching — a transient miss never pins a revision);
   (b) a static `ConditionalWeakTable<byte[], Bitmap>` in `PngBytesToBitmapConverter` — entries
   die with their byte[] keys, so the decode cache is inherently bounded by the LRU above.
 
@@ -150,461 +151,9 @@ user approval — same hard gate as the merge-to-`main` rule.)
   hosts at `SimulatedPersonaHost.cs:255`; `IBlobStorageService`/`IRelayDirectory`/`IPeerProfileRepository`
   already registered via `AddBlobStorageInfrastructure` / `AddAuthenticatedInfrastructure`).
 
-## Implementation Tickets
+## Implementation Tickets (T-1..T-8 — all complete)
 
-### T-1 — Query port: `GetAvatarAsync`
-
-**`source/Percolator.Application/Ports/IPeerProfileQueryService.cs`** — add to `IPeerProfileQueryService`
-(after `GetProfilesAsync`, line 23):
-
-```csharp
-    Task<byte[]?> GetAvatarAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default);
-```
-
-`PeerProfileReadModel` is unchanged.
-
-### T-2 — `PeerProfileQueryService.GetAvatarAsync` implementation
-
-**`source/Percolator.Application/Profiles/PeerProfileQueryService.cs`** — full replacement:
-
-```csharp
-using Microsoft.Extensions.Logging;
-using Percolator.Application.Ports;
-using Percolator.Domain.Delivery.Ports;
-using Percolator.Domain.Identities;
-using Percolator.PluginSdk;
-using Percolator.PluginSdk.Profiles;
-using Percolator.PluginSdk.Security;
-
-namespace Percolator.Application.Profiles;
-
-public sealed class PeerProfileQueryService : IPeerProfileQueryService
-{
-    private const int MaxAvatarBytes = 512 * 1024;
-    private static readonly byte[] PngMagic = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
-
-    private readonly IPeerProfileRepository _repository;
-    private readonly IBlobStorageService _blobStorage;
-    private readonly IRelayDirectory _relayDirectory;
-    private readonly ILogger<PeerProfileQueryService> _logger;
-
-    public PeerProfileQueryService(
-        IPeerProfileRepository repository,
-        IBlobStorageService blobStorage,
-        IRelayDirectory relayDirectory,
-        ILogger<PeerProfileQueryService> logger)
-    {
-        _repository = repository ?? throw new ArgumentNullException(nameof(repository));
-        _blobStorage = blobStorage ?? throw new ArgumentNullException(nameof(blobStorage));
-        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
-        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-    }
-
-    // ... GetProfileAsync and GetProfilesAsync unchanged ...
-
-    public async Task<byte[]?> GetAvatarAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
-    {
-        var record = await _repository.GetByPeerIdAsync(ownerIdentityId, peerId, ct).ConfigureAwait(false);
-        if (record is null)
-        {
-            return null;
-        }
-
-        if (record.AvatarReference is { } avatarRef &&
-            !string.IsNullOrWhiteSpace(avatarRef.RelayEndpointUri) &&
-            avatarRef.PlaintextSizeBytes <= MaxAvatarBytes &&
-            _blobStorage.IsCachedLocally(avatarRef.Id))
-        {
-            // Cache-only read path: IsCachedLocally guarantees DownloadBlobAsync takes the
-            // local fast path (BlobStorageService.cs:199-202). A CQRS read must never dial the
-            // network — cold misses rely on the ingest-time download having succeeded.
-            var linkedRelays = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
-                .Where(entry => entry.LinkedOwnerIdentityIds.Contains(ownerIdentityId))
-                .Select(entry => entry.Endpoint)
-                .ToArray();
-
-            if (TrustedEndpointValidator.Validate(avatarRef.RelayEndpointUri, channelRelayEndpoint: null, linkedRelays)
-                == EndpointValidationResult.AllowedTrusted)
-            {
-                var download = await _blobStorage.DownloadBlobAsync(new BlobDownloadRequest(avatarRef), ct: ct).ConfigureAwait(false);
-                if (download.IsSuccess)
-                {
-                    var bytes = await ReadCappedPngAsync(download.Value!, ct).ConfigureAwait(false);
-                    if (bytes is not null)
-                    {
-                        return bytes;
-                    }
-                }
-            }
-            else
-            {
-                _logger.LogWarning(
-                    "Skipped avatar fetch for {PeerId}: avatar RelayEndpointUri {Endpoint} is not trusted.",
-                    peerId, avatarRef.RelayEndpointUri);
-            }
-        }
-
-        // Inline-avatar fallback: snapshot metadata at the record's revision already persists
-        // Metadata.AvatarBytes via PeerProfileMetadataStorageSerializer.
-        var snapshots = await _repository.GetSourceSnapshotsAsync(ownerIdentityId, peerId, ct).ConfigureAwait(false);
-        var inline = snapshots
-            .Where(s => s.Metadata.Revision == record.Revision)
-            .Select(s => s.Metadata.AvatarBytes)
-            .FirstOrDefault(b => b is { Length: > 0 and <= MaxAvatarBytes } && HasPngMagic(b));
-
-        return inline;
-    }
-
-    private static async Task<byte[]?> ReadCappedPngAsync(BlobDownloadResult result, CancellationToken ct)
-    {
-        await using var stream = result.ContentStream;
-
-        if (result.ContentLength <= 0 || result.ContentLength > MaxAvatarBytes)
-        {
-            return null;
-        }
-
-        using var ms = new MemoryStream();
-        var buffer = new byte[64 * 1024];
-        var total = 0;
-        int read;
-        while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false)) > 0)
-        {
-            total += read;
-            if (total > MaxAvatarBytes)
-            {
-                return null;
-            }
-            await ms.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-        }
-
-        var bytes = ms.ToArray();
-        return HasPngMagic(bytes) ? bytes : null;
-    }
-
-    private static bool HasPngMagic(byte[] bytes) =>
-        bytes.Length >= PngMagic.Length && bytes.AsSpan(0, PngMagic.Length).SequenceEqual(PngMagic);
-}
-```
-
-Notes for the implementor: keep the existing `GetProfileAsync`/`GetProfilesAsync` bodies verbatim.
-`System.Linq` is needed for `Where`/`Select`/`FirstOrDefault`; `System.IO` for `MemoryStream`.
-
-### T-3 — `ChatPayloadHandler`: gate avatar download on endpoint trust
-
-**`source/Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs`** — replace lines 388-398 (the
-`if (decrypted.AvatarReference != null) { try { await _blobStorage.DownloadBlobAsync(...) ... } }`
-block) with:
-
-```csharp
-        if (decrypted.AvatarReference is { } avatarRef)
-        {
-            if (string.IsNullOrWhiteSpace(avatarRef.RelayEndpointUri))
-            {
-                _logger.LogWarning(
-                    "Skipped avatar download for channel {ChannelId}: avatar RelayEndpointUri was empty.",
-                    context.ChannelId);
-            }
-            else
-            {
-                var channelRelayEndpoint = await GetChannelRelayEndpointAsync(context.ChannelId, ct).ConfigureAwait(false);
-                var avatarValidation = await ValidatePeerEndpointAsync(
-                    avatarRef.RelayEndpointUri, channelRelayEndpoint, context.RecipientIdentityId, ct).ConfigureAwait(false);
-
-                if (avatarValidation != EndpointValidationResult.AllowedTrusted)
-                {
-                    _logger.LogWarning(
-                        "Skipped avatar download for channel {ChannelId}: avatar RelayEndpointUri {Endpoint} is not trusted.",
-                        context.ChannelId, avatarRef.RelayEndpointUri);
-                }
-                else
-                {
-                    try
-                    {
-                        await _blobStorage.DownloadBlobAsync(new BlobDownloadRequest(avatarRef), ct: ct).ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        // Non-fatal: avatar blob fetch failure must not reject valid profile capability ingestion
-                    }
-                }
-            }
-        }
-```
-
-No other lines in this file change. `GetChannelRelayEndpointAsync` (line 135) and
-`ValidatePeerEndpointAsync` (line 147) already exist.
-
-### T-4 — `ApproveInboundRequestAsync`: pass requester route `RelayEndpoint`
-
-**`source/Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs`** — inside
-`ApproveInboundRequestAsync`, in the existing `try` block around `ShareProfileWithPeerAsync`
-(lines 341-349), resolve the routing capability the accept path just required and pass its
-endpoint:
-
-```csharp
-        try
-        {
-            var routingRepo = scope.ServiceProvider.GetRequiredService<IPeerMailboxRoutingRepository>();
-            var route = await routingRepo.GetByPeerIdAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
-            var profileSync = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
-            var shareRes = await profileSync.ShareProfileWithPeerAsync(
-                PublicIdentityId, requesterId, _personaHost.ProfileRevision,
-                relayEndpoint: route?.RelayEndpoint, ct: ct).ConfigureAwait(false);
-```
-
-(`route` is guaranteed non-null on the success path — `InboundConnectionWorkflow.AcceptRequestAsync`
-fails with `MISSING_RELAY_ENDPOINT` when no routing capability exists — but `route?.RelayEndpoint`
-keeps the share attempt robust anyway; a null endpoint preserves today's fallback.)
-
-### T-5 — Facade read method: `GetPeerAvatarAsync`
-
-**`source/Percolator.Simulator/Features/Nodes/IPersonaNodeFacade.cs`** — add next to
-`GetPeerProfileDisplayNameAsync` (line 93):
-
-```csharp
-    Task<byte[]?> GetPeerAvatarAsync(PublicIdentityId peerId, CancellationToken ct = default);
-```
-
-**`source/Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs`** — implement beside
-`GetPeerProfileDisplayNameAsync` (lines 985-991):
-
-```csharp
-    public async Task<byte[]?> GetPeerAvatarAsync(PublicIdentityId peerId, CancellationToken ct = default)
-    {
-        using var scope = _personaHost.Services.CreateScope();
-        var profileQuery = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
-        return await GetAvatarPngCachedAsync(profileQuery, peerId, ct).ConfigureAwait(false);
-    }
-```
-
-**`source/Percolator.Simulator/Features/Nodes/PersonaAvatarPngCache.cs`** (new file, `internal`,
-same folder/namespace — `Percolator.Simulator.Features.Nodes`, `using Percolator.Domain.Identities;`):
-
-```csharp
-/// <summary>
-/// Bounded LRU cache of decoded peer avatar PNG bytes for one persona. Keyed by peer and
-/// guarded by profile revision so a newer profile never serves stale bytes. Caches both
-/// hits and misses (null) — a null entry suppresses repeated queries for avatar-less peers.
-/// </summary>
-internal sealed class PersonaAvatarPngCache
-{
-    private const int MaxEntries = 64;
-
-    private readonly object _lock = new();
-    private readonly Dictionary<PublicIdentityId, Entry> _entries = new();
-    private readonly LinkedList<PublicIdentityId> _mru = new();
-
-    private sealed record Entry(uint Revision, byte[]? Png, LinkedListNode<PublicIdentityId> Node);
-
-    public bool TryGet(PublicIdentityId peerId, uint revision, out byte[]? png)
-    {
-        lock (_lock)
-        {
-            if (_entries.TryGetValue(peerId, out var entry) && entry.Revision == revision)
-            {
-                _mru.Remove(entry.Node);
-                _mru.AddFirst(entry.Node);
-                png = entry.Png;
-                return true;
-            }
-
-            png = null;
-            return false;
-        }
-    }
-
-    public void Set(PublicIdentityId peerId, uint revision, byte[]? png)
-    {
-        lock (_lock)
-        {
-            if (_entries.TryGetValue(peerId, out var existing))
-            {
-                _mru.Remove(existing.Node);
-            }
-
-            var node = _mru.AddFirst(peerId);
-            _entries[peerId] = new Entry(revision, png, node);
-
-            while (_entries.Count > MaxEntries && _mru.Last is { } tail)
-            {
-                _entries.Remove(tail.Value);
-                _mru.RemoveLast();
-            }
-        }
-    }
-}
-```
-
-Add to `PersonaNodeFacade` (field beside `_events`, line 50):
-
-```csharp
-    private readonly PersonaAvatarPngCache _avatarCache = new();
-```
-
-Add private helper on `PersonaNodeFacade` (used by all three populate paths in T-6):
-
-```csharp
-    private async Task<byte[]?> GetAvatarPngCachedAsync(
-        IPeerProfileQueryService profileQuery, PublicIdentityId peerId, CancellationToken ct)
-    {
-        var profile = await profileQuery.GetProfileAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
-        if (profile is null)
-        {
-            return null;
-        }
-
-        if (_avatarCache.TryGet(peerId, profile.Revision, out var cached))
-        {
-            return cached;
-        }
-
-        var png = await profileQuery.GetAvatarAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
-        if (png is not null || !profile.HasAvatar)
-        {
-            // Only negative-cache when the peer genuinely has no avatar. A transient
-            // IsCachedLocally miss (blob still downloading / relay offline at ingest) must
-            // not pin null for the whole revision — the next read retries the cache gate.
-            _avatarCache.Set(peerId, profile.Revision, png);
-        }
-
-        return png;
-    }
-```
-
-Cache lifetime = facade lifetime = persona lifetime (facades are created once per persona in
-`SimulatorTopologyStateService` and destroyed on node removal) — teardown isolation is automatic.
-
-### T-6 — Simulator read models + facade population
-
-**`source/Percolator.Simulator/Features/Nodes/NodeModels.cs`** — add trailing optional fields:
-
-- `PendingInboundRequestReadModel`: `byte[]? AvatarPng = null` (after `RequestedAtUtc`).
-- `ConversationSummaryReadModel`: `byte[]? AvatarPng = null` (after `RemotePeerId`).
-- `ChatMessageReadModel`: `byte[]? SenderAvatarPng = null` (after `IsEdited`).
-
-**`source/Percolator.Simulator/Features/Nodes/PersonaNodeFacade.cs`**:
-
-- `GetConversationsAsync` (line 376): after building `summaries`/`list`, resolve
-  `var profileQuery = scope.ServiceProvider.GetService<IPeerProfileQueryService>();` and, when
-  non-null, for each item with `RemotePeerId != null` replace it with
-  `item with { AvatarPng = await GetAvatarPngCachedAsync(profileQuery, item.RemotePeerId.Value, ct) }`.
-- `GetPendingInboundRequestsAsync` (line 316): resolve `IPeerProfileQueryService` in the same scope;
-  map each contact with `AvatarPng = await GetAvatarPngCachedAsync(profileQuery, c.RemotePeerId, ct)`.
-- `GetTranscriptAsync` (line 412): resolve `IPeerProfileQueryService`; collect distinct remote
-  author ids (`m.AuthorId != PublicIdentityId`); fetch each once via `GetAvatarPngCachedAsync` into a
-  `Dictionary<PublicIdentityId, byte[]?>`; set
-  `SenderAvatarPng = m.AuthorId == PublicIdentityId ? IdenticonPng : map.GetValueOrDefault(m.AuthorId)`.
-  (`IdenticonPng` is a direct member of `PersonaNodeFacade` at line 55, delegating to
-  `_personaHost.IdenticonPng` — usable unqualified.)
-
-### T-7 — AXAML surfaces + converter decode cache (icon fallback)
-
-**`source/Percolator.Simulator/Converters/PngBytesToBitmapConverter.cs`**: cache decoded
-`Bitmap`s per byte-array instance so repeated binding evaluations and multiple bound Images
-referencing the same `byte[]` (e.g. transcript senders sharing an author's array) decode once.
-`ConditionalWeakTable` keys are weak — entries are GC'd with their byte[] keys, so the cache
-is inherently bounded by the live read-model bytes (themselves bounded by `PersonaAvatarPngCache`):
-
-```csharp
-using System.Runtime.CompilerServices;
-
-public sealed class PngBytesToBitmapConverter : IValueConverter
-{
-    public static readonly PngBytesToBitmapConverter Instance = new();
-
-    private readonly ConditionalWeakTable<byte[], Bitmap> _decoded = new();
-
-    public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
-    {
-        if (value is byte[] bytes && bytes.Length > 0)
-        {
-            try
-            {
-                return _decoded.GetValue(bytes, static b =>
-                {
-                    using var ms = new MemoryStream(b, writable: false);
-                    return new Bitmap(ms);
-                });
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        return null;
-    }
-
-    public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-        throw new NotSupportedException();
-}
-```
-
-Views use `IsVisible="{Binding X, Converter={x:Static ObjectConverters.IsNotNull}}"`.
-
-- **`PersonaConversationsTabView.axaml`** (conversation item template, line 28-47): add
-  `xmlns:converters="using:Percolator.Simulator.Converters"` and a `UserControl.Resources` block
-  declaring `<converters:PngBytesToBitmapConverter x:Key="PngBytesToBitmapConverter" />`. In the
-  roster item `Grid ColumnDefinitions="Auto,*"`, add a 20x20 rounded `Border`+`Image` bound to
-  `AvatarPng` (same grid cell as the emoji `TextBlock`s, declared AFTER them so it renders on top),
-  `IsVisible` = `AvatarPng IsNotNull`. The existing 👥/💬 emoji TextBlocks stay — they show
-  whenever `AvatarPng` is null (including all group rows).
-- **`PersonaConversationsTabView.axaml`** (message item template, line 105+): header grid
-  `ColumnDefinitions` `Auto,*,Auto` → `Auto,Auto,*,Auto`; insert 20x20 avatar `Border`+`Image`
-  bound to `SenderAvatarPng` (`IsVisible` IsNotNull) at column 0; `SenderDisplayName` moves to
-  column 1, timestamp to 2, badge to 3.
-- **`PersonaInboundRequestsTabView.axaml`** (request item template, line 59-66): same converters
-  xmlns + resource; overlay a 24x24 avatar `Image` bound to `AvatarPng` (IsNotNull) in
-  `Grid.Column="0"` after the existing 👤 `TextBlock` so the emoji remains the fallback.
-- `TopologyRailView.axaml` / `PersonaSummary` / `PersonaRailItemViewModel`: **no change** — the
-  rail shows the persona's own avatar, which is `IdenticonPng` (already bound at line 177).
-
-### T-8 — Tests + test-double updates
-
-- **`Percolator.Application.Tests/TestDoubles/StubBlobStorageService.cs`** (new): `IBlobStorageService`
-  impl with `public int DownloadCallCount`, `public bool CachedResult { get; set; }` returned from
-  `IsCachedLocally`, and `public DomainResult<BlobDownloadResult>? NextDownloadResult`,
-  default `Failure(new DomainError("BLOB_STORAGE_UNAVAILABLE", ...))` — mirror the shape of
-  `Percolator.Apps.Chat.Tests/TestDoubles/FakeBlobStorageService.cs`.
-- **`Percolator.Apps.Chat.Tests/TestDoubles/FakeBlobStorageService.cs`**: add
-  `public int DownloadCallCount { get; private set; }` (increment in `DownloadBlobAsync`) and
-  `public DomainResult<BlobDownloadResult>? NextDownloadResult { get; set; }` returned when set.
-- **`ProfileSecurityAndQueryTests.cs:24`**: `new PeerProfileQueryService(_profileRepo, _blobStorage,
-  _relayDirectory, NullLogger<PeerProfileQueryService>.Instance)` with `_blobStorage = new
-  StubBlobStorageService()` and `_relayDirectory = new FakeRelayDirectory()` in `SetUp`.
-- New tests in `ProfileSecurityAndQueryTests`:
-  1. `GetAvatarAsync` returns bytes when record has trusted `AvatarReference`, the stub reports
-     `CachedResult = true`, and stub returns a PNG stream (seed `FakeRelayDirectory` entry linked to owner matching
-     `RelayEndpoint.Create("percolator://relay.example.com")`; `RelayDirectoryEntry` ctor shape at
-     `InboundConnectionWorkflowTests.cs:60-65`).
-  2. Returns null and `DownloadCallCount == 0` when `RelayEndpointUri` is not a linked relay.
-  3. Returns null and `DownloadCallCount == 0` on cache miss (`CachedResult = false`) even for a
-     trusted URI — the read path never dials the network.
-  4. Returns inline `Metadata.AvatarBytes` (PNG-magic, ≤ cap) from a revision-matching snapshot
-     when `AvatarReference == null` OR when the blob is not cached.
-  5. Returns null for absent profile and for `ContentLength > MaxAvatarBytes`.
-- **`ChatPayloadHandlerTests`**: model on
-  `HandleInboundAsync_ProfileCapability_NewerRevision_FetchesDecryptsAndPersistsProfile` (line 801).
-  Set `_profileManager.OnDecryptProfile` to return `ProfileMetadata` with an `AvatarReference`
-  whose `RelayEndpointUri` equals the seeded relay → assert `blobStorage.DownloadCallCount == 1`.
-  Variant with `RelayEndpointUri = "percolator://untrusted.example.com"` (NOT seeded) → assert
-  `DownloadCallCount == 0` and `result.IsSuccess` (ingestion not rejected).
-- **`Percolator.Simulator.Tests/PersonaAvatarPngCacheTests.cs`** (new, NUnit + FluentAssertions,
-  same style as `PngBytesToBitmapConverterTests`; `PersonaAvatarPngCache` is `internal` so add
-  `[assembly: InternalsVisibleTo("Percolator.Simulator.Tests")]` to the Simulator project if not
-  already present — check `source/Percolator.Simulator/Properties/AssemblyInfo.cs` first):
-  1. `TryGet` returns cached bytes after `Set` (hit promotes entry to MRU).
-  2. `TryGet` misses when stored `Revision` differs (stale entry never served).
-  3. `Set` with `png: null` still caches — `TryGet` hits and returns `out png == null`
-     (suppresses repeat queries for avatar-less peers).
-  4. After `Set`-ing 65 distinct peers, the first-inserted peer is evicted (miss) and the
-     most-recently-used entries survive.
-- **`PngBytesToBitmapConverterTests`**: existing tests must stay green (same `byte[]` instance
-  now returns the *same* `Bitmap` instance — add a test asserting reference equality across two
-  `Convert` calls on one array; distinct-but-equal arrays each get their own decode).
-- `GroupRosterProfileSyncServiceTests`, `SqlitePeerProfileRepositoryTests`,
-  `PeerProfileMetadataStorageSerializerTests`: **no changes**.
+The eight tickets delivered the full peer-avatar pipeline end to end: `IPeerProfileQueryService.GetAvatarAsync` plus `DisplayName`/`AvatarPng`/`Revision` fields on `PeerProfileReadModel` resolve avatar bytes strictly from the local cache — trusted-relay blob via `IBlobStorageService` or revision-matched inline snapshot, never dialing the network from a read path (T-1/T-2). `ChatPayloadHandler` fetches avatar blobs only from trusted linked-relay endpoints during profile ingest and logs fetch failures (T-3). `ApproveInboundRequestAsync` shares the approver's profile capability back to the requester on approval via the learned `PeerMailboxRoutingCapability` route (T-4). `PersonaNodeFacade` populates `AvatarPng`/`DisplayName` across the conversation roster, inbound requests, and transcripts through a per-persona bounded `PersonaAvatarPngCache` (64 entries, revision-guarded, hits-only), fault-isolated so avatar failures degrade to null rather than breaking the read (T-5/T-6). All three AXAML surfaces overlay a peer `Image` — decoded through `PngBytesToBitmapConverter`'s static `ConditionalWeakTable` — over the existing emoji/identicon fallbacks (T-7). Coverage: query-service avatar cases, handler trust-gate tests, and cache MRU/eviction tests (T-8). Bring-up fixes folded in afterward: name-hash identicon seed parity, publish-profile-on-link via canonical `EnsureMailboxProvisionedAsync`, display-name resolution in transcripts and pending requests.
 
 ## Verification Gate (before merge)
 
@@ -616,3 +165,146 @@ Views use `IsVisible="{Binding X, Converter={x:Static ObjectConverters.IsNotNull
 - Manual sim check: 1 exchange + 2 personas, approve inbound request → peer avatar visible in
   conversation roster, inbound-request row, and transcript messages (identicon/emoji otherwise).
 - **HARD GATE: stop and ask for explicit approval before merging to `main`.**
+
+## Post-Implementation Audit — Follow-up Tickets
+
+Retrospective audit against `anti-shortcut-discipline` invariants after T-1..T-8 plus the
+publish-on-link / canonical-provisioning fixes. Ordered by severity.
+
+### F-1 — Eliminate cross-host RAM peeking in `SimulatedPersonaHost` + three functional fixes (invariants 2/13)
+
+`SimulatedPersonaHost` holds `HomeRelay` (`ISimulatedRelayHost` — a live object reference
+into another simulated node) and reads `BoundEndpoint`/`BoundPort`/`RelayIdentityId` off it
+at runtime. Values equal the advertised endpoint today (`SimulatedRelayHost.Endpoint`
+derives from the same fields), but a real client only knows what it recorded at link time —
+if advertised ≠ bound is ever exercised, the sim uses bound internals and hides the failure
+a real client would hit.
+
+Three functional defects ride along with the peeking and must be fixed in the same pass:
+
+1. **`DrainMailboxAsync` (~lines 413–455) no-ops for directory-linked personas.** The early
+   return `if (… || HomeRelay == null || …) return 0` fires whenever `LinkExchangeAsync`
+   was used instead of `AssignHomeRelayAsync` — `LinkExchangeAsync` never sets `HomeRelay`.
+   Fix: build drain targets from `IRelayDirectory.ListAsync` entries where
+   `EnabledOwnerIdentityIds.Contains(PublicIdentityId)` and await drain convergence across
+   **all** such entries (not `FirstOrDefault`) — multi-relay personas must drain every
+   linked mailbox.
+2. **`PublishProfileAsync` (~lines 360–369) provisions only the first linked relay** while
+   `PublishOwnProfileAsync` uploads to **all** linked relays (`foreach (var relay in
+   linkedRelays)`). Loop `EnsureMailboxProvisionedAsync` over every linked relay so each
+   upload target is provisioned.
+3. **`AssignHomeRelayAsync` (~line 565) calls `LinkIdentityAsync(…, MailboxDrainToken, ct)`
+   without a registration id**, reintroducing the binding-id divergence on the legacy path.
+   Route `AssignHomeRelayAsync` through the canonical link helper (or pass the canonical
+   registration id) so both paths converge on one registration identity.
+
+Keep `HomeRelay` strictly as harness wiring (address hand-off at link time is legitimate);
+remove all runtime reads of `Bound*` internals.
+
+### F-2 — Delete `IngestGroupBroadcastAsync` (dead transport-bypass surface)
+
+`SimulatedPersonaHost.IngestGroupBroadcastAsync` (~line 502) and its `ISimulatedPersonaHost`
+declaration have zero callers. It fabricates a `MailboxEnvelope` in-process (invented
+`EnvelopeId`, synthetic 7-day expiry, fallback `127.0.0.1:1` unwrap endpoint) and feeds
+unwrap+ingress directly — a synthetic wire object no real client can produce, bypassing
+relay mailbox enqueue, drain auth, ordering, and offline buffering (invariant 13). Delete
+from impl + interface; group delivery must arrive via real mailbox drain if re-added.
+
+### F-3 — Deterministic awaits in scenario/preset runners (invariant 15)
+
+`SimulatorPresetRunner` has ~14 `Task.Delay(100–800ms)` calls and `ScenarioRunnerService`
+~8 more (200–500ms) used as synchronization substitutes for protocol outcomes (delivery,
+drain, handshake completion). Replace with `ISimulatorStateBus.Signals` awaits /
+deterministic tokens per invariant 15. Phased: preset runner first (fewer sites), then the
+scenario action framework.
+
+### F-4 — Unanchored fire-and-forget `Task.Run` refresh fanouts
+
+`SimulatorTopologyStateService` (~lines 98–104, 152–158): every `IsOnline`/`Events` pulse
+spawns `Task.Run(async () => await Refresh…)` — exceptions unobserved (invariant 6), tasks
+outlive the disposed subscription anchor, and bursty event streams spawn unbounded
+concurrent refreshes on the same node. Use a **coalescing 1-item bounded channel
+(`BoundedChannelFullMode.DropWrite`) or a gated coalescing loop per node** — not a
+`SemaphoreSlim` queue, which would stack N sequential DB refreshes during an event burst.
+Observe/log failures.
+
+### F-5 — Surface discarded async results (invariant 6)
+
+- `SimulatorTopologyStateService.SpawnPersonaAsync` (~line 142): `LinkExchangeAsync`
+  result discarded — a persona whose link fails still "spawns" (no relay → profile never
+  hosted → peer name/avatar silently missing — exactly how the original bug stayed
+  invisible). Log + publish a failure signal; consider failing the spawn.
+- `SimulatedPersonaHost.StartAsync` (~line 312): `PublishProfileAsync` result discarded.
+  Still needed for the legacy `AssignHomeRelayAsync` path; log the failure result.
+
+### F-6 — `ChatInitialPayloadProvider` advertises hardcoded `revision = 1`
+
+`ChatInitialPayloadProvider.cs:73` (shared `Percolator.Apps.Chat` — affects Desktop too):
+0-RTT capability always claims revision 1. Benign for first fetch (`minRevision` guard +
+hosted revision wins), but a re-handshake can never signal a newer revision — peers rely
+solely on `ShareProfileWithPeerAsync` re-shares. Inject `IIdentityProfileRepository` and
+advertise `profile?.ProfileRevision ?? 1u`.
+
+### F-7 — Multi-relay endpoint/identity mismatches (DO NOT relax endpoint trust)
+
+**Rejected approach (recorded so it isn't re-proposed):** relaxing the shared-relay check
+in `HandleProfileCapabilityAsync` for "cross-relay" peers. Unsafe in Percolator P2P —
+unlike Signal's single hardcoded server, peers control `ProfileCapabilityDto.SourceEndpoint`
+and `AvatarReference.RelayEndpointUri`. Auto-fetching a profile/avatar or auto-sending UAK
+traffic to an unlinked peer-supplied server without consent violates
+**SYS-UNTRUSTED-ENDPOINT-CONSENT** and **HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK**: any peer could
+embed `percolator://attacker-ip-logger:5100` to silently deanonymize the victim's IP.
+Percolator Exchanges are **non-federated by design** — every DirectChannel/GroupChannel
+lives on a shared `RelayIdentityId` (`OutboundConnectionWorkflow` enforces
+`EXCHANGE_NOT_LINKED`). The shared-relay gate stays.
+
+The real defects are three endpoint-vs-identity matching bugs that make even
+*correctly-shared* relays fail the gate:
+
+1. **Wrong relay advertised on multi-relay handshakes** — `ChatInitialPayloadProvider.cs`
+   (~lines 87–89): matches `r.Endpoint == directChannel.RelayEndpoint` instead of
+   `r.RelayIdentityId == directChannel.RelayIdentityId`, then falls back to
+   `relays.FirstOrDefault(…)` — a persona linked to [RelayA, RelayB] initiating on RelayB
+   can advertise RelayA as `SourceEndpoint`, causing exactly the UAK/avatar rejection this
+   ticket originally mis-attributed to the trust gate. Match by `RelayIdentityId`; drop or
+   constrain the arbitrary fallback.
+2. **Cross-persona vault leak in `ChatPayloadHandler`** (~lines 216–218):
+   `_relayDirectory.ListAsync(ct)` is not filtered by
+   `entry.LinkedOwnerIdentityIds.Contains(context.RecipientIdentityId)` when resolving
+   `capabilityRelayIdentityId` from the endpoint — Persona 1 will match a relay linked only
+   by Persona 2 in the same vault. Filter by `context.RecipientIdentityId` and prefer
+   `directChannel?.RelayIdentityId` over endpoint string equality.
+3. **Single-channel broadcast limit in `ProfileSyncWorkflow`**:
+   `BroadcastProfileToActiveContactsAsync` (~line 366) calls
+   `ShareProfileWithPeerAsync(…, relayEndpoint: null)` → `GetDirectByPeerAsync`
+   (`FirstOrDefaultAsync`), updating only one arbitrary channel when two peers share
+   multiple Exchanges; ~line 317 and ~line 395 resolve relays by `r.Endpoint ==
+   directChannel.RelayEndpoint` / `group.RelayEndpoint` instead of `RelayIdentityId`.
+   Iterate every direct channel per peer and match by `RelayIdentityId`.
+
+### F-8 — `GetProfilesAsync` N+1 → batch repository method
+
+`PeerProfileQueryService.GetProfilesAsync` loops `GetByPeerIdAsync` per peer — N DB queries
+per transcript render. `IPeerProfileRepository` (PluginSdk) has no batch getter. Add
+`GetByPeerIdsAsync(owner, ids)` to the port + SQLite impl; rewrite the loop to one query.
+Also update **both** `InMemoryPeerProfileRepository` test doubles
+(`Percolator.Application.Tests` and `Percolator.Apps.Chat.Tests`) when the port changes.
+
+### F-9 — `UpdateProfile`/`RotateProfileKey` sync-over-async
+
+`SimulatedPersonaHost.RotateProfileKey` (~line 331) calls
+`RotateProfileKeyAsync(...).GetAwaiter().GetResult()` because `UpdateProfile` is
+synchronous. Works in sim (no sync context) but blocks a thread and is deadlock-prone if
+the context ever changes. Make `UpdateProfile` and its callers async end-to-end.
+
+### F-10 — Wire payload inspector: read-only `TextBox` for copyable payload text
+
+`TelemetryDockView.axaml` (~lines 331, 347): `SelectableTextBlock` for `RawDetailsJson` /
+`RawPayloadHexPreview` doesn't scroll and offers limited selection. Replace with
+`TextBox IsReadOnly="True" AcceptsReturn="True"` + scrollbars for select-all/copy and
+scrollable payload inspection.
+
+### F-11 — Minor cleanups
+
+- `ResetEnvironmentAsync` catch-all swallows dispose failures silently (~lines 295, 309) —
+  add a warning log.
