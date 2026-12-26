@@ -8,6 +8,9 @@ namespace Percolator.Apps.Chat.Tests.TestDoubles;
 /// </summary>
 public sealed class FakeBlobStorageService : IBlobStorageService
 {
+    public int DownloadCallCount { get; private set; }
+    public DomainResult<BlobDownloadResult>? NextDownloadResult { get; set; }
+
     public ValueTask<DomainResult<BlobUploadResult>> UploadBlobAsync(
         BlobUploadRequest request,
         IProgress<TransferProgress>? progress = null,
@@ -22,6 +25,12 @@ public sealed class FakeBlobStorageService : IBlobStorageService
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default)
     {
+        DownloadCallCount++;
+        if (NextDownloadResult is { } next)
+        {
+            return ValueTask.FromResult(next);
+        }
+
         return ValueTask.FromResult(DomainResult<BlobDownloadResult>.Failure(
             new DomainError("BLOB_STORAGE_UNAVAILABLE", "Fake blob storage has no stored blobs.")));
     }

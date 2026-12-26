@@ -2,8 +2,13 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Percolator.Simulator.Features.PersonaInspector"
              xmlns:nodes="using:Percolator.Simulator.Features.Nodes"
+             xmlns:converters="using:Percolator.Simulator.Converters"
              x:Class="Percolator.Simulator.Features.PersonaInspector.PersonaInboundRequestsTabView"
              x:DataType="vm:PersonaInboundRequestsTabViewModel">
+
+    <UserControl.Resources>
+        <converters:PngBytesToBitmapConverter x:Key="PngBytesToBitmapConverter" />
+    </UserControl.Resources>
 
     <Grid RowDefinitions="Auto,*,Auto" Margin="20">
         <!-- Header -->
@@ -63,6 +68,16 @@
                                         <Grid ColumnDefinitions="Auto,*,Auto">
                                             <!-- Avatar / Icon -->
                                             <TextBlock Grid.Column="0" Text="👤" FontSize="20" Margin="0,0,14,0" VerticalAlignment="Center" />
+                                            <Border Grid.Column="0"
+                                                    Width="24" Height="24"
+                                                    CornerRadius="4"
+                                                    ClipToBounds="True"
+                                                    Margin="0,0,14,0"
+                                                    Background="{DynamicResource BgSurface}"
+                                                    VerticalAlignment="Center"
+                                                    IsVisible="{Binding AvatarPng, Converter={x:Static ObjectConverters.IsNotNull}}">
+                                                <Image Source="{Binding AvatarPng, Converter={StaticResource PngBytesToBitmapConverter}}" />
+                                            </Border>
 
                                             <!-- Details -->
                                             <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">

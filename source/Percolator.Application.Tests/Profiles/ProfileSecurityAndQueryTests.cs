@@ -1,5 +1,9 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using Percolator.Application.Profiles;
 using Percolator.Application.Tests.TestDoubles;
+using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Profiles;
@@ -10,9 +14,14 @@ namespace Percolator.Application.Tests.Profiles;
 [TestFixture]
 public sealed class ProfileSecurityAndQueryTests
 {
+    private static readonly byte[] PngMagic = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+
     private ApplicationTestCryptoEngine _cryptoEngine = null!;
     private ProfileManager _profileManager = null!;
     private InMemoryPeerProfileRepository _profileRepo = null!;
+    private StubBlobStorageService _blobStorage = null!;
+    private FakeRelayDirectory _relayDirectory = null!;
+    private PublicIdentityId _ownerId;
     private PeerProfileQueryService _queryService = null!;
 
     [SetUp]
@@ -21,7 +30,17 @@ public sealed class ProfileSecurityAndQueryTests
         _cryptoEngine = new ApplicationTestCryptoEngine();
         _profileManager = new ProfileManager(new TestProfileMetadataSerializer());
         _profileRepo = new InMemoryPeerProfileRepository();
-        _queryService = new PeerProfileQueryService(_profileRepo);
+        _blobStorage = new StubBlobStorageService();
+        _relayDirectory = new FakeRelayDirectory();
+        _ownerId = PublicIdentityId.New();
+        _relayDirectory.AddEntry(new RelayDirectoryEntry(
+            PublicIdentityId.New(),
+            "Example Relay",
+            RelayEndpoint.Create("percolator://relay.example.com").Value,
+            false,
+            new[] { _ownerId }));
+        _queryService = new PeerProfileQueryService(
+            _profileRepo, _blobStorage, _relayDirectory, NullLogger<PeerProfileQueryService>.Instance);
     }
 
     [Test]
@@ -130,4 +149,164 @@ public sealed class ProfileSecurityAndQueryTests
         batch.Should().ContainKey(aliceId);
         batch.Should().NotContainKey(bobId);
     }
+
+    [Test]
+    public async Task GetAvatarAsync_CachedTrustedBlob_ReturnsPngBytes()
+    {
+        var peerId = PublicIdentityId.New();
+        var png = PngBytes();
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://relay.example.com", png.Length)));
+        _blobStorage.CachedResult = true;
+        _blobStorage.NextDownloadResult = DomainResult<BlobDownloadResult>.Success(
+            new BlobDownloadResult(new MemoryStream(png), "image/png", png.Length));
+
+        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+
+        bytes.Should().Equal(png);
+        _blobStorage.DownloadCallCount.Should().Be(1);
+    }
+
+    [Test]
+    public async Task GetAvatarAsync_UntrustedRelayUri_ReturnsNullAndDoesNotFetch()
+    {
+        var peerId = PublicIdentityId.New();
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://untrusted.example.com")));
+        _blobStorage.CachedResult = true;
+
+        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+
+        bytes.Should().BeNull();
+        _blobStorage.DownloadCallCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task GetAvatarAsync_EmptyRelayEndpointUri_ReturnsNullWithoutFetching()
+    {
+        var peerId = PublicIdentityId.New();
+        var avatarRef = AvatarRef("percolator://relay.example.com") with { RelayEndpointUri = null };
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId, avatarRef));
+        _blobStorage.CachedResult = true;
+
+        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+
+        bytes.Should().BeNull();
+        _blobStorage.DownloadCallCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task GetAvatarAsync_CacheMiss_ReturnsNullWithoutFetching()
+    {
+        var peerId = PublicIdentityId.New();
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://relay.example.com")));
+        _blobStorage.CachedResult = false;
+
+        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+
+        bytes.Should().BeNull();
+        _blobStorage.DownloadCallCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task GetAvatarAsync_InlineAvatarInRevisionMatchingSnapshot_ReturnsBytes()
+    {
+        var peerId = PublicIdentityId.New();
+        var png = PngBytes();
+        await _profileRepo.SaveAsync(new PeerProfileRecord(
+            _ownerId, peerId, "Peer", null, null, 3, DateTimeOffset.UtcNow));
+        await _profileRepo.SaveSourceSnapshotAsync(new PeerProfileSourceSnapshot(
+            _ownerId,
+            peerId,
+            "relay",
+            ProfileSourceType.Relay,
+            new ProfileMetadata("Peer", png, null, 3),
+            BlindedProfileLocator.FromBytes(new byte[32]),
+            DateTimeOffset.UtcNow));
+
+        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+
+        bytes.Should().Equal(png);
+        _blobStorage.DownloadCallCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task GetAvatarAsync_UncachedBlob_FallsBackToInlineSnapshotBytes()
+    {
+        var peerId = PublicIdentityId.New();
+        var png = PngBytes();
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://relay.example.com"), revision: 3));
+        _blobStorage.CachedResult = false;
+        await _profileRepo.SaveSourceSnapshotAsync(new PeerProfileSourceSnapshot(
+            _ownerId,
+            peerId,
+            "relay",
+            ProfileSourceType.Relay,
+            new ProfileMetadata("Peer", png, null, 3),
+            BlindedProfileLocator.FromBytes(new byte[32]),
+            DateTimeOffset.UtcNow));
+
+        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+
+        bytes.Should().Equal(png);
+        _blobStorage.DownloadCallCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task GetAvatarAsync_AbsentProfile_ReturnsNull()
+    {
+        var bytes = await _queryService.GetAvatarAsync(_ownerId, PublicIdentityId.New());
+        bytes.Should().BeNull();
+    }
+
+    [Test]
+    public async Task GetAvatarAsync_OversizedPlaintextSize_SkipsDownload()
+    {
+        var peerId = PublicIdentityId.New();
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId,
+            AvatarRef("percolator://relay.example.com", plaintextSize: 600 * 1024)));
+        _blobStorage.CachedResult = true;
+
+        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+
+        bytes.Should().BeNull();
+        _blobStorage.DownloadCallCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task GetAvatarAsync_OversizedContentLength_ReturnsNull()
+    {
+        var peerId = PublicIdentityId.New();
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://relay.example.com")));
+        _blobStorage.CachedResult = true;
+        _blobStorage.NextDownloadResult = DomainResult<BlobDownloadResult>.Success(
+            new BlobDownloadResult(new MemoryStream(new byte[64]), "image/png", 600 * 1024));
+
+        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+
+        bytes.Should().BeNull();
+    }
+
+    private static byte[] PngBytes(int length = 64)
+    {
+        var bytes = new byte[length];
+        PngMagic.CopyTo(bytes, 0);
+        return bytes;
+    }
+
+    private static PeerProfileRecord Record(
+        PublicIdentityId ownerId, PublicIdentityId peerId, BlobReference avatarRef, uint revision = 1) =>
+        new(ownerId, peerId, "Peer", null, avatarRef, revision, DateTimeOffset.UtcNow);
+
+    private static BlobReference AvatarRef(string relayEndpointUri, long plaintextSize = 64) => new()
+    {
+        Id = new BlobId(Guid.NewGuid().ToString("N")),
+        CiphertextSha256 = new byte[32],
+        EncryptionKey = new byte[32],
+        BaseNonce = new byte[12],
+        PlaintextSizeBytes = plaintextSize,
+        CiphertextSizeBytes = plaintextSize + 16,
+        MimeType = "image/png",
+        ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(7),
+        StorageMode = BlobStorageMode.PublicRelayBlob,
+        RelayEndpointUri = relayEndpointUri
+    };
 }

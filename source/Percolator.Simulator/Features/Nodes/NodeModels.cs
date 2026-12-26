@@ -16,7 +16,8 @@ public sealed record LinkedExchangeReadModel(
 public sealed record PendingInboundRequestReadModel(
     PublicIdentityId RequesterId,
     string DisplayName,
-    DateTimeOffset RequestedAtUtc);
+    DateTimeOffset RequestedAtUtc,
+    byte[]? AvatarPng = null);
 
 public sealed record ConversationSummaryReadModel(
     ChannelId ChannelId,
@@ -25,7 +26,8 @@ public sealed record ConversationSummaryReadModel(
     int UnreadCount,
     string? LastMessageSnippet,
     DateTimeOffset? LastMessageTimeUtc,
-    PublicIdentityId? RemotePeerId = null);
+    PublicIdentityId? RemotePeerId = null,
+    byte[]? AvatarPng = null);
 
 public sealed record ChatMessageReadModel(
     Guid MessageId,
@@ -38,7 +40,8 @@ public sealed record ChatMessageReadModel(
     string CryptoBadgeText,
     IReadOnlyDictionary<string, int> Reactions,
     bool IsRead = false,
-    bool IsEdited = false);
+    bool IsEdited = false,
+    byte[]? SenderAvatarPng = null);
 
 public sealed record PersonaCryptoStateReadModel(
     string IdentityKeyHex,

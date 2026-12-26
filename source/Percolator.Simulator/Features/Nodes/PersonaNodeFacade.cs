@@ -48,6 +48,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
 {
     private readonly ISimulatedPersonaHost _personaHost;
     private readonly Subject<PersonaDomainEvent> _events = new();
+    private readonly PersonaAvatarPngCache _avatarCache = new();
 
     public SimulatedNodeId NodeId => _personaHost.Id;
     public PublicIdentityId PublicIdentityId => _personaHost.PublicIdentityId;
@@ -319,10 +320,24 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var contactRepo = scope.ServiceProvider.GetRequiredService<IPeerContactRepository>();
         var contacts = await contactRepo.GetAllForOwnerAsync(PublicIdentityId, ct).ConfigureAwait(false);
 
-        return contacts
+        var pending = contacts
             .Where(c => c.State == ContactState.PendingApproval)
             .Select(c => new PendingInboundRequestReadModel(c.RemotePeerId, c.Nickname.Value, c.CreatedAtUtc))
             .ToList();
+
+        var profileQuery = scope.ServiceProvider.GetService<IPeerProfileQueryService>();
+        if (profileQuery != null)
+        {
+            for (var i = 0; i < pending.Count; i++)
+            {
+                pending[i] = pending[i] with
+                {
+                    AvatarPng = await GetAvatarPngCachedAsync(profileQuery, pending[i].RequesterId, ct).ConfigureAwait(false)
+                };
+            }
+        }
+
+        return pending;
     }
 
     public async Task<DomainResult> ApproveInboundRequestAsync(PublicIdentityId requesterId, CancellationToken ct = default)
@@ -340,8 +355,12 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         // Best-effort: the contact is already approved, so a share failure must not fail the approval.
         try
         {
+            var routingRepo = scope.ServiceProvider.GetRequiredService<IPeerMailboxRoutingRepository>();
+            var route = await routingRepo.GetByPeerIdAsync(PublicIdentityId, requesterId, ct).ConfigureAwait(false);
             var profileSync = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
-            var shareRes = await profileSync.ShareProfileWithPeerAsync(PublicIdentityId, requesterId, _personaHost.ProfileRevision, ct: ct).ConfigureAwait(false);
+            var shareRes = await profileSync.ShareProfileWithPeerAsync(
+                PublicIdentityId, requesterId, _personaHost.ProfileRevision,
+                relayEndpoint: route?.RelayEndpoint, ct: ct).ConfigureAwait(false);
             if (!shareRes.IsSuccess)
             {
                 var logger = scope.ServiceProvider.GetService<ILogger<PersonaNodeFacade>>();
@@ -381,7 +400,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         {
             var nowMs = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var summaries = await convQuery.GetConversationsAsync(PublicIdentityId, nowMs, ct).ConfigureAwait(false);
-            return summaries.Select(c => new ConversationSummaryReadModel(
+            var conversations = summaries.Select(c => new ConversationSummaryReadModel(
                 c.ChannelId,
                 c.Title,
                 IsGroup: c.Kind == ConversationChannelKind.Group,
@@ -389,6 +408,24 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                 LastMessageSnippet: c.LastMessageSnippet,
                 LastMessageTimeUtc: c.LastActivityTimestampUnixMs > 0 ? DateTimeOffset.FromUnixTimeMilliseconds((long)c.LastActivityTimestampUnixMs) : null,
                 RemotePeerId: c.RemotePeerId)).ToList();
+
+            var profileQuery = scope.ServiceProvider.GetService<IPeerProfileQueryService>();
+            if (profileQuery != null)
+            {
+                for (var i = 0; i < conversations.Count; i++)
+                {
+                    var item = conversations[i];
+                    if (item.RemotePeerId is { } remotePeerId)
+                    {
+                        conversations[i] = item with
+                        {
+                            AvatarPng = await GetAvatarPngCachedAsync(profileQuery, remotePeerId, ct).ConfigureAwait(false)
+                        };
+                    }
+                }
+            }
+
+            return conversations;
         }
 
         var channelRepo = scope.ServiceProvider.GetRequiredService<IChannelRepository>();
@@ -415,6 +452,16 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var chatQuery = scope.ServiceProvider.GetRequiredService<ISimulatorChatQueryService>();
         var transcript = await chatQuery.GetTranscriptAsync(channelId, ct).ConfigureAwait(false);
 
+        var avatarByAuthor = new Dictionary<PublicIdentityId, byte[]?>();
+        var profileQuery = scope.ServiceProvider.GetService<IPeerProfileQueryService>();
+        if (profileQuery != null)
+        {
+            foreach (var authorId in transcript.Select(m => m.AuthorId).Distinct().Where(id => id != PublicIdentityId))
+            {
+                avatarByAuthor[authorId] = await GetAvatarPngCachedAsync(profileQuery, authorId, ct).ConfigureAwait(false);
+            }
+        }
+
         return transcript.Select(m => new ChatMessageReadModel(
             m.MessageId,
             channelId,
@@ -426,7 +473,8 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             CryptoBadgeText: "[Double Ratchet: Active]",
             Reactions: m.Reactions.GroupBy(r => r).ToDictionary(g => g.Key, g => g.Count()),
             IsRead: m.ReadAtUnixMs.HasValue,
-            IsEdited: m.EditedAtUnixMs.HasValue)).ToList();
+            IsEdited: m.EditedAtUnixMs.HasValue,
+            SenderAvatarPng: m.AuthorId == PublicIdentityId ? IdenticonPng : avatarByAuthor.GetValueOrDefault(m.AuthorId))).ToList();
     }
 
     public async Task<DomainResult> SendDirectMessageAsync(ChannelId channelId, string text, TimeSpan? expireAfter = null, CancellationToken ct = default)
@@ -988,6 +1036,50 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var profileQuery = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
         var profile = await profileQuery.GetProfileAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
         return profile?.DisplayName;
+    }
+
+    public async Task<byte[]?> GetPeerAvatarAsync(PublicIdentityId peerId, CancellationToken ct = default)
+    {
+        using var scope = _personaHost.Services.CreateScope();
+        var profileQuery = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
+        return await GetAvatarPngCachedAsync(profileQuery, peerId, ct).ConfigureAwait(false);
+    }
+
+    private async Task<byte[]?> GetAvatarPngCachedAsync(
+        IPeerProfileQueryService profileQuery, PublicIdentityId peerId, CancellationToken ct)
+    {
+        try
+        {
+            var profile = await profileQuery.GetProfileAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
+            if (profile is null)
+            {
+                return null;
+            }
+
+            if (_avatarCache.TryGet(peerId, profile.Revision, out var cached))
+            {
+                return cached;
+            }
+
+            var png = await profileQuery.GetAvatarAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
+            if (png is not null || !profile.HasAvatar)
+            {
+                // Only negative-cache when the peer genuinely has no avatar. A transient
+                // IsCachedLocally miss (blob still downloading / relay offline at ingest) must
+                // not pin null for the whole revision — the next read retries the cache gate.
+                _avatarCache.Set(peerId, profile.Revision, png);
+            }
+
+            return png;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Avatar decoration is best-effort: a query failure must not fail the enclosing
+            // roster/request/transcript read.
+            var logger = _personaHost.Services.GetService<ILogger<PersonaNodeFacade>>();
+            logger?.LogWarning(ex, "Failed to resolve avatar for peer {PeerId}; rendering without avatar.", peerId);
+            return null;
+        }
     }
 
     public async Task<PersonaCryptoStateReadModel> GetCryptoStateAsync(CancellationToken ct = default)

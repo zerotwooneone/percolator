@@ -2,8 +2,13 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Percolator.Simulator.Features.PersonaInspector"
              xmlns:nodes="using:Percolator.Simulator.Features.Nodes"
+             xmlns:converters="using:Percolator.Simulator.Converters"
              x:Class="Percolator.Simulator.Features.PersonaInspector.PersonaConversationsTabView"
              x:DataType="vm:PersonaConversationsTabViewModel">
+
+    <UserControl.Resources>
+        <converters:PngBytesToBitmapConverter x:Key="PngBytesToBitmapConverter" />
+    </UserControl.Resources>
 
     <Grid ColumnDefinitions="220,1,*">
         <!-- Sub-Column 1: Conversations Roster (Width 220px) -->
@@ -30,6 +35,16 @@
                                 <Grid ColumnDefinitions="Auto,*">
                                     <TextBlock Grid.Column="0" Text="👥" IsVisible="{Binding IsGroup}" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center" />
                                     <TextBlock Grid.Column="0" Text="💬" IsVisible="{Binding !IsGroup}" FontSize="14" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                    <Border Grid.Column="0"
+                                            Width="20" Height="20"
+                                            CornerRadius="4"
+                                            ClipToBounds="True"
+                                            Margin="0,0,8,0"
+                                            Background="{DynamicResource BgSurface}"
+                                            VerticalAlignment="Center"
+                                            IsVisible="{Binding AvatarPng, Converter={x:Static ObjectConverters.IsNotNull}}">
+                                        <Image Source="{Binding AvatarPng, Converter={StaticResource PngBytesToBitmapConverter}}" />
+                                    </Border>
                                     <StackPanel Grid.Column="1" Spacing="2">
                                         <Grid ColumnDefinitions="*,Auto">
                                             <TextBlock Grid.Column="0" Text="{Binding Title}" FontWeight="SemiBold" FontSize="12" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" />
@@ -112,11 +127,21 @@
                                         MaxWidth="550"
                                         HorizontalAlignment="{Binding IsOutgoing, Converter={x:Null}, FallbackValue='Right'}">
                                     <StackPanel Spacing="4">
-                                        <!-- Header: Author + Timestamp + Crypto Badge -->
-                                        <Grid ColumnDefinitions="Auto,*,Auto">
-                                            <TextBlock Grid.Column="0" Text="{Binding SenderDisplayName}" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource TextPrimary}" Margin="0,0,8,0" />
-                                            <TextBlock Grid.Column="1" Text="{Binding SentAtUtc, StringFormat='{}{0:HH:mm:ss.fff}'}" FontSize="10" Foreground="{DynamicResource TextSecondary}" FontFamily="{DynamicResource MonospaceFont}" VerticalAlignment="Center" />
-                                            <Border Grid.Column="2" Background="{DynamicResource BgCanvas}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="4" Padding="4,1">
+                                        <!-- Header: Author Avatar + Name + Timestamp + Crypto Badge -->
+                                        <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+                                            <Border Grid.Column="0"
+                                                    Width="20" Height="20"
+                                                    CornerRadius="4"
+                                                    ClipToBounds="True"
+                                                    Margin="0,0,8,0"
+                                                    Background="{DynamicResource BgCanvas}"
+                                                    VerticalAlignment="Center"
+                                                    IsVisible="{Binding SenderAvatarPng, Converter={x:Static ObjectConverters.IsNotNull}}">
+                                                <Image Source="{Binding SenderAvatarPng, Converter={StaticResource PngBytesToBitmapConverter}}" />
+                                            </Border>
+                                            <TextBlock Grid.Column="1" Text="{Binding SenderDisplayName}" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource TextPrimary}" Margin="0,0,8,0" />
+                                            <TextBlock Grid.Column="2" Text="{Binding SentAtUtc, StringFormat='{}{0:HH:mm:ss.fff}'}" FontSize="10" Foreground="{DynamicResource TextSecondary}" FontFamily="{DynamicResource MonospaceFont}" VerticalAlignment="Center" />
+                                            <Border Grid.Column="3" Background="{DynamicResource BgCanvas}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="4" Padding="4,1">
                                                 <TextBlock Text="{Binding CryptoBadgeText}" FontSize="9" FontFamily="{DynamicResource MonospaceFont}" Foreground="{DynamicResource TextMonospace}" />
                                             </Border>
                                         </Grid>

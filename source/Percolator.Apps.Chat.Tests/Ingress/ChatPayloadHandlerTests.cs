@@ -38,6 +38,7 @@ public class ChatPayloadHandlerTests
     private InMemoryPeerContactRepository _contactRepo = null!;
     private FakeGroupLifecycleService _groupLifecycleService = null!;
     private FakeRelayDirectory _relayDirectory = null!;
+    private FakeBlobStorageService _blobStorage = null!;
     private ChatPayloadHandler _sut = null!;
 
     [SetUp]
@@ -61,6 +62,7 @@ public class ChatPayloadHandlerTests
 
         _groupLifecycleService = new FakeGroupLifecycleService();
         _relayDirectory = new FakeRelayDirectory();
+        _blobStorage = new FakeBlobStorageService();
 
         _sut = new ChatPayloadHandler(
             _chatRepo,
@@ -70,7 +72,7 @@ public class ChatPayloadHandlerTests
             _timeProvider,
             _payloadSender,
             _unknownGroupCache,
-            blobStorage: new FakeBlobStorageService(),
+            blobStorage: _blobStorage,
             _peerProfileRepo,
             _profileDeliveryClient,
             _profileManager,
@@ -840,6 +842,100 @@ public class ChatPayloadHandlerTests
         persisted.StatusBio.Should().Be("New status bio");
         persisted.Revision.Should().Be(5);
     }
+
+    [Test]
+    public async Task HandleInboundAsync_ProfileCapability_TrustedAvatarEndpoint_DownloadsBlob()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var profileKey = ProfileKey.Generate();
+        var locator = BlindedProfileLocator.FromBytes(new byte[32]);
+
+        _profileDeliveryClient.HostedProfiles[locator] = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
+        _profileDeliveryClient.HostedRevisions[locator] = 5;
+
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value!;
+        _relayDirectory.SeedLink(relayEndpoint, channel.OwnerIdentityId);
+
+        var avatarRef = AvatarReference(relayEndpoint.Value);
+        _profileManager.OnDecryptProfile = (pkg, key, engine, rev) =>
+            DomainResult<ProfileMetadata>.Success(
+                new ProfileMetadata("Bob", null, null, rev ?? 5, avatarRef));
+
+        var dto = new ProfileCapabilityDto(
+            channel.Id,
+            channel.RemotePeerId,
+            profileKey.ToArray(),
+            locator.ToArray(),
+            Revision: 5,
+            _timeProvider.UtcNowUnixMs,
+            SourceEndpoint: relayEndpoint.Value);
+
+        var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.ProfileCapability, _serializer.Serialize(dto), Array.Empty<byte>());
+        var context = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(envelope), _timeProvider.UtcNow);
+
+        var result = await _sut.HandleInboundAsync(context);
+
+        result.IsSuccess.Should().BeTrue();
+        _blobStorage.DownloadCallCount.Should().Be(1);
+    }
+
+    [Test]
+    public async Task HandleInboundAsync_ProfileCapability_UntrustedAvatarEndpoint_SkipsDownloadButIngests()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var profileKey = ProfileKey.Generate();
+        var locator = BlindedProfileLocator.FromBytes(new byte[32]);
+
+        _profileDeliveryClient.HostedProfiles[locator] = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
+        _profileDeliveryClient.HostedRevisions[locator] = 5;
+
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value!;
+        _relayDirectory.SeedLink(relayEndpoint, channel.OwnerIdentityId);
+
+        var avatarRef = AvatarReference("percolator://untrusted.example.com");
+        _profileManager.OnDecryptProfile = (pkg, key, engine, rev) =>
+            DomainResult<ProfileMetadata>.Success(
+                new ProfileMetadata("Bob", null, null, rev ?? 5, avatarRef));
+
+        var dto = new ProfileCapabilityDto(
+            channel.Id,
+            channel.RemotePeerId,
+            profileKey.ToArray(),
+            locator.ToArray(),
+            Revision: 5,
+            _timeProvider.UtcNowUnixMs,
+            SourceEndpoint: relayEndpoint.Value);
+
+        var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.ProfileCapability, _serializer.Serialize(dto), Array.Empty<byte>());
+        var context = new InboundPayloadContext(channel.Id, channel.OwnerIdentityId, channel.RemotePeerId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(envelope), _timeProvider.UtcNow);
+
+        var result = await _sut.HandleInboundAsync(context);
+
+        result.IsSuccess.Should().BeTrue();
+        _blobStorage.DownloadCallCount.Should().Be(0);
+
+        var persisted = await _peerProfileRepo.GetByPeerIdAsync(channel.OwnerIdentityId, channel.RemotePeerId);
+        persisted.Should().NotBeNull();
+        persisted!.AvatarReference.Should().NotBeNull();
+    }
+
+    private static BlobReference AvatarReference(string relayEndpointUri) => new()
+    {
+        Id = new BlobId(Guid.NewGuid().ToString("N")),
+        CiphertextSha256 = new byte[32],
+        EncryptionKey = new byte[32],
+        BaseNonce = new byte[12],
+        PlaintextSizeBytes = 64,
+        CiphertextSizeBytes = 80,
+        MimeType = "image/png",
+        ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(7),
+        StorageMode = BlobStorageMode.PublicRelayBlob,
+        RelayEndpointUri = relayEndpointUri
+    };
 
     [Test]
     public async Task HandleInboundAsync_ProfileCapability_HostedRevisionRollback_SkipsOverwrite()

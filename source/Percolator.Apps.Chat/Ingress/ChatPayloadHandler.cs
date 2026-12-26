@@ -385,15 +385,38 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
         await _peerProfileRepo.SaveAsync(record, ct).ConfigureAwait(false);
 
-        if (decrypted.AvatarReference != null)
+        if (decrypted.AvatarReference is { } avatarRef)
         {
-            try
+            if (string.IsNullOrWhiteSpace(avatarRef.RelayEndpointUri))
             {
-                await _blobStorage.DownloadBlobAsync(new BlobDownloadRequest(decrypted.AvatarReference), ct: ct).ConfigureAwait(false);
+                _logger.LogWarning(
+                    "Skipped avatar download for channel {ChannelId}: avatar RelayEndpointUri was empty.",
+                    context.ChannelId);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            else
             {
-                // Non-fatal: avatar blob fetch failure must not reject valid profile capability ingestion
+                var channelRelayEndpoint = await GetChannelRelayEndpointAsync(context.ChannelId, ct).ConfigureAwait(false);
+                var avatarValidation = await ValidatePeerEndpointAsync(
+                    avatarRef.RelayEndpointUri, channelRelayEndpoint, context.RecipientIdentityId, ct).ConfigureAwait(false);
+
+                if (avatarValidation != EndpointValidationResult.AllowedTrusted)
+                {
+                    _logger.LogWarning(
+                        "Skipped avatar download for channel {ChannelId}: avatar RelayEndpointUri {Endpoint} is not trusted.",
+                        context.ChannelId, avatarRef.RelayEndpointUri);
+                }
+                else
+                {
+                    try
+                    {
+                        await _blobStorage.DownloadBlobAsync(new BlobDownloadRequest(avatarRef), ct: ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // Non-fatal: avatar blob fetch failure must not reject valid profile capability ingestion
+                        _logger.LogWarning(ex, "Avatar blob download failed for channel {ChannelId}; profile capability ingested without avatar.", context.ChannelId);
+                    }
+                }
             }
         }
 
