@@ -345,6 +345,12 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         {
             // Non-fatal: if the remote peer's profile is not yet hosted or temporarily unavailable,
             // the handshake and channel capability reception must proceed cleanly without rejecting the envelope.
+            _logger.LogWarning(
+                "Profile fetch failed for peer {PeerId} (locator on {Endpoint}): {ErrorCode} - {ErrorDescription}. Continuing without profile record.",
+                context.SenderIdentityId,
+                fetchEndpointUri?.ToString() ?? "(none)",
+                fetchResult.Error.Code,
+                fetchResult.Error.Description);
             return DomainResult.Success();
         }
 

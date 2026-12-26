@@ -25,14 +25,11 @@ internal interface ISimulatedPersonaHost : IAsyncDisposable
     DeviceLinkProof SignedPreKeySignature { get; }
 
     EphemeralPrivateKey IdentityPrivateKey { get; }
-    RegistrationId RegistrationId { get; }
-    DeliveryToken MailboxDeliveryToken { get; }
     DrainToken MailboxDrainToken { get; }
     ISimulatedRelayHost? HomeRelay { get; }
 
     ProfileKey ProfileKey { get; }
     uint ProfileRevision { get; }
-    bool AutoShareProfile { get; set; }
     bool AutoAcceptGroupInvites { get; set; }
     bool AllowFileTransfers { get; set; }
     bool RelayOnlyRouting { get; set; }
@@ -57,7 +54,6 @@ internal interface ISimulatedPersonaHost : IAsyncDisposable
     /// </summary>
     Task AssignHomeRelayAsync(ISimulatedRelayHost relay, CancellationToken ct = default);
 
-    PreKeyBundle CreatePreKeyBundle(uint? oneTimeKeyId = null);
     Task<int> DrainMailboxAsync(CancellationToken ct = default);
     ValueTask<DomainResult> IngestGroupBroadcastAsync(byte[] framedPayload, CancellationToken ct = default);
 

@@ -37,7 +37,7 @@ internal sealed class SimulatedNodeFactory : ISimulatedNodeFactory
     {
         var nodeId = SimulatedNodeId.CreateNew();
         var name = string.IsNullOrWhiteSpace(displayName) ? WordPairNameGenerator.Generate() : displayName.Trim();
-        var seed = (uint)Random.Shared.Next();
+        var seed = (uint)name.GetHashCode();
         var identiconBytes = IdenticonGenerator.CreatePng(seed);
         var host = new SimulatedPersonaHost(nodeId, name, identiconBytes, _logSink, _virtualClock, _telemetrySink, _chaosPolicy);
         await host.StartAsync(ct);

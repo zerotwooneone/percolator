@@ -246,6 +246,14 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             await provisioner.PublishPreKeyBundleAsync(PublicIdentityId, DeviceId.Primary, endpoint, tokensResult.Value!, 0u, 0u, ct).ConfigureAwait(false);
         }
 
+        var publishResult = await _personaHost.PublishProfileAsync(advanceRevision: false, ct).ConfigureAwait(false);
+        if (publishResult.IsFailure)
+        {
+            var logger = scope.ServiceProvider.GetService<ILogger<PersonaNodeFacade>>();
+            logger?.LogWarning("Profile publication after exchange link failed: {ErrorCode} - {ErrorDescription}", publishResult.Error.Code, publishResult.Error.Description);
+            return DomainResult.Failure(publishResult.Error);
+        }
+
         return DomainResult.Success();
     }
 
@@ -328,11 +336,27 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var profileQuery = scope.ServiceProvider.GetService<IPeerProfileQueryService>();
         if (profileQuery != null)
         {
+            IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel>? profilesByRequester = null;
+            try
+            {
+                profilesByRequester = await profileQuery.GetProfilesAsync(PublicIdentityId, pending.Select(p => p.RequesterId), ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                scope.ServiceProvider.GetService<ILogger<PersonaNodeFacade>>()
+                    ?.LogWarning(ex, "Peer profile resolution failed for pending inbound requests");
+            }
+
             for (var i = 0; i < pending.Count; i++)
             {
                 pending[i] = pending[i] with
                 {
-                    AvatarPng = await GetAvatarPngCachedAsync(profileQuery, pending[i].RequesterId, ct).ConfigureAwait(false)
+                    AvatarPng = await GetAvatarPngCachedAsync(profileQuery, pending[i].RequesterId, ct).ConfigureAwait(false),
+                    DisplayName = profilesByRequester != null
+                        && profilesByRequester.TryGetValue(pending[i].RequesterId, out var requesterProfile)
+                        && !string.IsNullOrWhiteSpace(requesterProfile.DisplayName)
+                            ? requesterProfile.DisplayName
+                            : pending[i].DisplayName
                 };
             }
         }
@@ -453,10 +477,28 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         var transcript = await chatQuery.GetTranscriptAsync(channelId, ct).ConfigureAwait(false);
 
         var avatarByAuthor = new Dictionary<PublicIdentityId, byte[]?>();
+        var nameByAuthor = new Dictionary<PublicIdentityId, string>();
         var profileQuery = scope.ServiceProvider.GetService<IPeerProfileQueryService>();
         if (profileQuery != null)
         {
-            foreach (var authorId in transcript.Select(m => m.AuthorId).Distinct().Where(id => id != PublicIdentityId))
+            var authorIds = transcript.Select(m => m.AuthorId).Distinct().Where(id => id != PublicIdentityId).ToList();
+            try
+            {
+                foreach (var (peerId, profile) in await profileQuery.GetProfilesAsync(PublicIdentityId, authorIds, ct).ConfigureAwait(false))
+                {
+                    if (!string.IsNullOrWhiteSpace(profile.DisplayName))
+                    {
+                        nameByAuthor[peerId] = profile.DisplayName;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                scope.ServiceProvider.GetService<ILogger<PersonaNodeFacade>>()
+                    ?.LogWarning(ex, "Peer profile display-name resolution failed for channel {ChannelId}", channelId);
+            }
+
+            foreach (var authorId in authorIds)
             {
                 avatarByAuthor[authorId] = await GetAvatarPngCachedAsync(profileQuery, authorId, ct).ConfigureAwait(false);
             }
@@ -466,7 +508,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             m.MessageId,
             channelId,
             m.AuthorId,
-            m.AuthorId == PublicIdentityId ? DisplayName : m.AuthorId.ToString()[..8],
+            m.AuthorId == PublicIdentityId ? DisplayName : (nameByAuthor.TryGetValue(m.AuthorId, out var authorName) ? authorName : m.AuthorId.ToString()[..8]),
             m.Content,
             DateTimeOffset.FromUnixTimeMilliseconds((long)m.TimestampUnixMs),
             IsOutgoing: m.AuthorId == PublicIdentityId,

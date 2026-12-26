@@ -94,14 +94,11 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
     public DeviceLinkProof PqSignedPreKeySignature { get; }
     private readonly PqPreKeyPrivateBytes _pqSignedPreKeyPrivate;
 
-    public RegistrationId RegistrationId { get; }
-    public DeliveryToken MailboxDeliveryToken { get; private set; }
     public DrainToken MailboxDrainToken { get; }
     public ISimulatedRelayHost? HomeRelay { get; private set; }
     public ISimulatedRelayHost? GetPrimaryLinkedRelay() => HomeRelay;
     public ProfileKey ProfileKey { get; private set; }
     public uint ProfileRevision { get; private set; } = 1;
-    public bool AutoShareProfile { get; set; } = true;
     public bool AutoAcceptGroupInvites { get; set; } = false;
     private bool _allowFileTransfers = false;
     public bool AllowFileTransfers
@@ -163,9 +160,7 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         // ProfileKey
         ProfileKey = ProfileKey.Generate();
         // Relay tokens
-        RegistrationId = RegistrationId.GenerateRandom();
         MailboxDrainToken = DrainToken.GenerateRandom();
-        MailboxDeliveryToken = DeliveryToken.DeriveFromProfileKey(ProfileKey);
     }
     public async ValueTask StartAsync(CancellationToken ct = default)
     {
@@ -340,8 +335,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         {
             ProfileKey = ProfileKey.Generate();
         }
-        MailboxDeliveryToken.Dispose();
-        MailboxDeliveryToken = DeliveryToken.DeriveFromProfileKey(ProfileKey);
     }
     public void UpdateProfile(string newDisplayName, byte[] newIdenticonPng)
     {
@@ -369,10 +362,8 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 return DomainResult.Failure(new DomainError("NO_RELAY", "No relay available for profile publication."));
             }
 
-            var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
-            var mailboxTokens = new MailboxTokenTriad(PublicIdentityId, DeviceId.Primary, MailboxDeliveryToken, MailboxDrainToken, RegistrationId);
-            var provisionResult = await provisioner.ProvisionMailboxAsync(
-                PublicIdentityId, linkedRelay.RelayIdentityId, linkedRelay.Endpoint, mailboxTokens, ct).ConfigureAwait(false);
+            var provisionResult = await relayDirectory.EnsureMailboxProvisionedAsync(
+                linkedRelay.RelayIdentityId, PublicIdentityId, DeviceId.Primary, ct).ConfigureAwait(false);
             if (provisionResult.IsFailure)
             {
                 return DomainResult.Failure(provisionResult.Error);
@@ -405,156 +396,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 $"Published profile revision {ProfileRevision} to {linkedRelay.Endpoint.ToUri()}"));
             return DomainResult.Success();
         }
-        /*
-            using var scope = _host.Services.CreateScope();
-            var cryptoService = scope.ServiceProvider.GetRequiredService<IBlobCryptoService>();
-            var blobClient = scope.ServiceProvider.GetRequiredService<IRelayBlobClient>();
-            var profileManager = scope.ServiceProvider.GetRequiredService<IProfileManager>();
-            var cryptoEngine = scope.ServiceProvider.GetRequiredService<ICryptoEngine>();
-            var profileDeliveryClient = scope.ServiceProvider.GetRequiredService<IProfileDeliveryClient>();
-            var timeProvider = scope.ServiceProvider.GetRequiredService<IDateTimeProvider>();
-            var identityProfileRepo = scope.ServiceProvider.GetRequiredService<IIdentityProfileRepository>();
-            var domainIdentityProfile = await identityProfileRepo.GetByIdAsync(PublicIdentityId, ct).ConfigureAwait(false);
-            if (domainIdentityProfile is not null && domainIdentityProfile.ProfileRevision < ProfileRevision)
-            {
-                while (domainIdentityProfile.ProfileRevision < ProfileRevision)
-                {
-                    domainIdentityProfile.AdvanceProfileRevision();
-                }
-                await identityProfileRepo.SaveAsync(domainIdentityProfile, ct).ConfigureAwait(false);
-            }
-            // 1. Encrypt persona's 64x64 Identicon PNG via IBlobCryptoService
-            using var pngStream = new MemoryStream(IdenticonPng);
-            var encAvatarResult = await cryptoService.EncryptAndPackageAsync(pngStream, "image/png", ct).ConfigureAwait(false);
-            if (!encAvatarResult.IsSuccess)
-            {
-                return DomainResult.Failure(encAvatarResult.Error!);
-            }
-            var avatarPkg = encAvatarResult.Value;
-            var avatarBlobId = BlobId.FromSha256(avatarPkg.CiphertextSha256);
-            // Determine target upload endpoint from the relay directory — the same source of
-            // truth the drain scheduler uses. (Legacy HomeRelay is never assigned in the
-            // directory-based linking flow, so it cannot be relied on here.)
-            var relayDirectory = scope.ServiceProvider.GetRequiredService<IRelayDirectory>();
-            var relayEntries = await relayDirectory.ListAsync(ct).ConfigureAwait(false);
-            var linkedRelay = relayEntries.FirstOrDefault(e => e.LinkedOwnerIdentityIds.Contains(PublicIdentityId));
-            if (linkedRelay == null)
-            {
-                return DomainResult.Failure(new DomainError("NO_RELAY", "No relay available for blob upload."));
-            }
-
-            var targetRelayUri = linkedRelay.Endpoint.ToUri();
-            // 2. Provision mailbox first so UploadFormToken issuance succeeds
-            var provisioner = scope.ServiceProvider.GetRequiredService<IRelayMailboxProvisioner>();
-            var mailboxTokens = new MailboxTokenTriad(PublicIdentityId, DeviceId.Primary, MailboxDeliveryToken, MailboxDrainToken, RegistrationId);
-            var provisionResult = await provisioner.ProvisionMailboxAsync(
-                PublicIdentityId, linkedRelay.RelayIdentityId, linkedRelay.Endpoint, mailboxTokens, ct).ConfigureAwait(false);
-            if (provisionResult.IsFailure)
-            {
-                return DomainResult.Failure(provisionResult.Error);
-            }
-
-            // 2b. Request presigned UploadFormToken and upload avatar blind blob via IRelayBlobClient
-            var uploadFormClient = scope.ServiceProvider.GetRequiredService<IUploadFormClient>();
-            var uploadFormRes = await uploadFormClient.GetUploadFormAsync(
-                linkedRelay.Endpoint,
-                new RelayDeviceAccountId(PublicIdentityId, DeviceId.Primary),
-                MailboxDrainToken,
-                Math.Max(avatarPkg.CiphertextSize, 1040L),
-                ct).ConfigureAwait(false);
-            if (uploadFormRes.IsFailure)
-            {
-                return DomainResult.Failure(uploadFormRes.Error!);
-            }
-
-            var uploadBlobResult = await blobClient.UploadBlobAsync(
-                targetRelayUri,
-                avatarBlobId,
-                avatarPkg.CiphertextStream,
-                ChannelId.New(),
-                uploadFormRes.Value!,
-                ct: ct).ConfigureAwait(false);
-            if (!uploadBlobResult.IsSuccess)
-            {
-                return DomainResult.Failure(uploadBlobResult.Error!);
-            }
-            var avatarRef = new BlobReference
-            {
-                Id = avatarBlobId,
-                CiphertextSha256 = avatarPkg.CiphertextSha256,
-                EncryptionKey = avatarPkg.EncryptionKey,
-                BaseNonce = avatarPkg.BaseNonce,
-                PlaintextSizeBytes = avatarPkg.PlaintextSize,
-                CiphertextSizeBytes = avatarPkg.CiphertextSize,
-                MimeType = "image/png",
-                ExpiresAtUtc = timeProvider.UtcNow.AddDays(30),
-                StorageMode = BlobStorageMode.PublicRelayBlob,
-                RelayEndpointUri = targetRelayUri.ToString()
-            };
-            // 3. Encrypt ProfileMetadata into 1040-byte padded block via IProfileManager
-            var metadata = new ProfileMetadata(
-                DisplayName,
-                IdenticonPng,
-                $"Status bio for {DisplayName}",
-                ProfileRevision,
-                avatarRef);
-            var encProfileResult = profileManager.EncryptProfile(metadata, ProfileKey, cryptoEngine);
-            if (!encProfileResult.IsSuccess)
-            {
-                return DomainResult.Failure(encProfileResult.Error!);
-            }
-            var profilePkg = encProfileResult.Value;
-            var locator = BlindedProfileLocator.Derive(IdentityPublicKey, ProfileKey, cryptoEngine);
-            var writeToken = ProfileWriteToken.Derive(_identityPrivateKey, ProfileKey, cryptoEngine);
-            // 4. Request a fresh single-use UploadFormToken and upload profile via IProfileDeliveryClient
-            var profileUploadFormRes = await uploadFormClient.GetUploadFormAsync(
-                linkedRelay.Endpoint,
-                new RelayDeviceAccountId(PublicIdentityId, DeviceId.Primary),
-                MailboxDrainToken,
-                Math.Max(profilePkg.Ciphertext.Length + 64L, 2048L),
-                ct).ConfigureAwait(false);
-            if (profileUploadFormRes.IsFailure)
-            {
-                return DomainResult.Failure(profileUploadFormRes.Error!);
-            }
-
-            var uploadProfileResult = await profileDeliveryClient.UploadProfileAsync(
-                targetRelayUri,
-                locator,
-                writeToken,
-                profileUploadFormRes.Value!,
-                profilePkg,
-                ProfileRevision,
-                timeProvider.UtcNow.AddDays(30),
-                ct).ConfigureAwait(false);
-            if (!uploadProfileResult.IsSuccess)
-            {
-                return DomainResult.Failure(uploadProfileResult.Error!);
-            }
-            // Also save locally in IRelayProfileRepository for direct P2P queries
-            var localProfileRepo = scope.ServiceProvider.GetRequiredService<IRelayProfileRepository>();
-            var localSlot = RelayHostedProfileSlot.Create(locator, writeToken, profilePkg, ProfileRevision, timeProvider.UtcNow.AddDays(30));
-            if (localSlot.IsSuccess)
-            {
-                await localProfileRepo.SaveSlotAsync(localSlot.Value!, ct).ConfigureAwait(false);
-            }
-            // And update local identity profile
-            var idProfileRepo = scope.ServiceProvider.GetRequiredService<IIdentityProfileRepository>();
-            var identityProfile = IdentityProfile.Create(PublicIdentityId, DisplayName, IdentityRole.UserPersona, timeProvider);
-            if (identityProfile.IsSuccess)
-            {
-                await idProfileRepo.SaveAsync(identityProfile.Value!, ct).ConfigureAwait(false);
-            }
-            _logSink.Log(new SimulatorLogEntry(
-                DateTimeOffset.UtcNow,
-                LogLevel.Information,
-                DisplayName,
-                Id,
-                "ProfileSync",
-                $"Published profile revision {ProfileRevision} with locator {Convert.ToHexString(locator.Span)[..8]} and avatar blob {avatarBlobId} to {targetRelayUri}"));
-            return DomainResult.Success();
-        }
-        */
         catch (Exception ex)
         {
             _logSink.Log(new SimulatorLogEntry(
@@ -566,21 +407,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 $"Failed to publish profile: {ex.Message}"));
             return DomainResult.Failure(new DomainError("PROFILE_PUBLISH_FAILED", ex.Message));
         }
-    }
-    public PreKeyBundle CreatePreKeyBundle(uint? oneTimeKeyId = null)
-    {
-        return new PreKeyBundle(
-            DeviceId.Primary,
-            RegistrationId,
-            IdentityPublicKey,
-            SignedPreKeyPublic,
-            SignedPreKeySignature,
-            SignedPreKeyId.First,
-            PqSignedPreKeyId,
-            PqSignedPreKeyPublic,
-            PqSignedPreKeySignature,
-            OneTimePreKey: null,
-            OneTimePreKeyId: 0);
     }
     public async Task<int> DrainMailboxAsync(CancellationToken ct = default)
     {
@@ -834,7 +660,6 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
         _signedPreKeyPrivate.Dispose();
         _pqSignedPreKeyPrivate.Dispose();
         ProfileKey.Dispose();
-        MailboxDeliveryToken.Dispose();
         MailboxDrainToken.Dispose();
         try
         {
