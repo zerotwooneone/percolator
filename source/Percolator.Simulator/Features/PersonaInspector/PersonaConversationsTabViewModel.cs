@@ -105,6 +105,10 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
     {
         try
         {
+            // Capture the wanted id before Clear(): the view's TwoWay SelectedItem
+            // binding writes null back into SelectedConversation during the clear,
+            // which would otherwise re-trigger the select-first fallback.
+            var wantedId = SelectedConversation?.ChannelId;
             var list = await _facade.GetConversationsAsync();
             Conversations.Clear();
             foreach (var c in list)
@@ -112,15 +116,8 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
                 Conversations.Add(c);
             }
 
-            if (SelectedConversation == null && Conversations.Count > 0)
-            {
-                SelectedConversation = Conversations[0];
-            }
-            else if (SelectedConversation != null)
-            {
-                var match = Conversations.FirstOrDefault(c => c.ChannelId == SelectedConversation.ChannelId);
-                SelectedConversation = match;
-            }
+            SelectedConversation = Conversations.FirstOrDefault(c => c.ChannelId == wantedId)
+                ?? (wantedId == null ? Conversations.FirstOrDefault() : null);
             HasSelectedConversation = SelectedConversation != null;
         }
         catch (Exception ex)
