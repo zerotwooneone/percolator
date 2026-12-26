@@ -1,6 +1,6 @@
 # Simulator Avatar Retrieval — Implementation Plan
 
-**Status**: `⬜ Tickets refined — pending review gate`
+**Status**: `✅ Tickets refined — pending review gate`
 **Worktree**: `percolator\sim-avatars` (branch `sim-avatars`, cut from `beff5a46`)
 **Owner**: TBD — merged to `main` ONLY with explicit user approval.
 
@@ -188,7 +188,7 @@ Retrospective audit against `anti-shortcut-discipline`, strict DDD hexagonal bou
 
 ---
 
-### `SIM-ARCH-01` ⬜ — Shared `IPersonaProvisioningService`, Pre-Key Maintenance Operations & Removal of Cached Host Secrets (`F-9` + Desktop Missing-`PQSPK` Fix)
+### `SIM-ARCH-01` ✅ — Shared `IPersonaProvisioningService`, Pre-Key Maintenance Operations & Removal of Cached Host Secrets (`F-9` + Desktop Missing-`PQSPK` Fix)
 - **Dependencies**: `T-1..T-8`.
 - **Allowed Projects**: `Percolator.Application`, `Percolator.Desktop`, `Percolator.Simulator`, `Percolator.Application.Tests`, `Percolator.Desktop.Tests`, `Percolator.Simulator.Tests`.
 - **Root-Cause Diagnosis**:
@@ -296,7 +296,7 @@ Retrospective audit against `anti-shortcut-discipline`, strict DDD hexagonal bou
 
 ---
 
-### `SIM-ARCH-02` ⬜ — Shared `IRelayLinkWorkflow`, Automatic `InboundConnectionWorkflow` Profile Share-Back & gRPC PoP Relay Probing (`F-5` + `T-4` Promotion)
+### `SIM-ARCH-02` ✅ — Shared `IRelayLinkWorkflow`, Automatic `InboundConnectionWorkflow` Profile Share-Back & gRPC PoP Relay Probing (`F-5` + `T-4` Promotion)
 - **Dependencies**: `SIM-ARCH-01`.
 - **Allowed Projects**: `Percolator.Application`, `Percolator.Simulator`, `Percolator.Application.Tests`, `Percolator.Simulator.Tests`, `Percolator.ApplicationIntegrationTests`.
 - **Root-Cause Diagnosis**:
@@ -370,7 +370,7 @@ Retrospective audit against `anti-shortcut-discipline`, strict DDD hexagonal bou
 
 ---
 
-### `SIM-ARCH-03` ⬜ — Host Encapsulation, Cross-Host De-Seaming, CQRS Query Consolidation & IL Anti-Bypass Guardrails (`F-1` + `F-2` + `SimulatorArchitectureBoundaryTests`)
+### `SIM-ARCH-03` ✅ — Host Encapsulation, Cross-Host De-Seaming, CQRS Query Consolidation & IL Anti-Bypass Guardrails (`F-1` + `F-2` + `SimulatorArchitectureBoundaryTests`)
 - **Dependencies**: `SIM-ARCH-02`.
 - **Allowed Projects**: `Percolator.Infrastructure`, `Percolator.Simulator`, `Percolator.Simulator.Tests`.
 - **Root-Cause Diagnosis**:
@@ -413,7 +413,7 @@ Retrospective audit against `anti-shortcut-discipline`, strict DDD hexagonal bou
 
 ---
 
-### `SIM-ARCH-04` ⬜ — Multi-Relay & Multi-Persona Profile Capability Fixes (`F-6` + Corrected `F-7`, Preserving `SYS-UNTRUSTED-ENDPOINT-CONSENT`)
+### `SIM-ARCH-04` ✅ — Multi-Relay & Multi-Persona Profile Capability Fixes (`F-6` + Corrected `F-7`, Preserving `SYS-UNTRUSTED-ENDPOINT-CONSENT`)
 - **Dependencies**: `SIM-ARCH-03`.
 - **Allowed Projects**: `Percolator.Domain`, `Percolator.Apps.Chat`, `Percolator.Infrastructure`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure.Tests`, `Percolator.ApplicationIntegrationTests`.
 - **Security Constraint (DO NOT VIOLATE)**:
@@ -475,7 +475,7 @@ Retrospective audit against `anti-shortcut-discipline`, strict DDD hexagonal bou
 
 ---
 
-### `SIM-ARCH-05` ⬜ — Batch `IPeerProfileRepository.GetByPeerIdsAsync` (`F-8`)
+### `SIM-ARCH-05` ✅ — Batch `IPeerProfileRepository.GetByPeerIdsAsync` (`F-8`)
 - **Dependencies**: `SIM-ARCH-01`.
 - **Allowed Projects**: `Percolator.PluginSdk`, `Percolator.Application`, `Percolator.Infrastructure`, `Percolator.Application.Tests`, `Percolator.Apps.Chat.Tests`, `Percolator.Infrastructure.Tests`.
 - **Mechanical Implementation Steps**:
@@ -500,7 +500,7 @@ Retrospective audit against `anti-shortcut-discipline`, strict DDD hexagonal bou
 
 ---
 
-### `SIM-ARCH-06` ⬜ — Coalesced Per-Node Reactive Summary Refresh & Teardown Warning Logs (`F-4` + `F-11`)
+### `SIM-ARCH-06` ✅ — Coalesced Per-Node Reactive Summary Refresh & Teardown Warning Logs (`F-4` + `F-11`)
 - **Dependencies**: `SIM-ARCH-03`.
 - **Allowed Projects**: `Percolator.Simulator`, `Percolator.Simulator.Tests`.
 - **Mechanical Implementation Steps**:
@@ -519,7 +519,7 @@ Retrospective audit against `anti-shortcut-discipline`, strict DDD hexagonal bou
 
 ---
 
-### `SIM-ARCH-07` ⬜ — Event-Driven Deterministic Presets & Scenarios, `Task.Delay` IL Ban & CI Replay Smoke Suite (`F-3`)
+### `SIM-ARCH-07` ✅ — Event-Driven Deterministic Presets & Scenarios, `Task.Delay` IL Ban & CI Replay Smoke Suite (`F-3`)
 - **Dependencies**: `SIM-ARCH-03`, `SIM-ARCH-04`, `SIM-ARCH-06`.
 - **Allowed Projects**: `Percolator.Simulator`, `Percolator.Simulator.Tests`.
 - **Mechanical Implementation Steps**:
@@ -546,7 +546,7 @@ Retrospective audit against `anti-shortcut-discipline`, strict DDD hexagonal bou
 
 ---
 
-### `SIM-ARCH-08` ⬜ — Wire Payload Inspector Scrollable Read-Only `TextBox` (`F-10`)
+### `SIM-ARCH-08` ✅ — Wire Payload Inspector Scrollable Read-Only `TextBox` (`F-10`)
 - **Dependencies**: none (independent XAML polish).
 - **Allowed Projects**: `Percolator.Simulator`.
 - **Mechanical Implementation Steps**:
