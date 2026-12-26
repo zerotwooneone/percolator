@@ -5,8 +5,9 @@ using Percolator.Domain.Identities;
 
 /// <summary>
 /// Bounded LRU cache of decoded peer avatar PNG bytes for one persona. Keyed by peer and
-/// guarded by profile revision so a newer profile never serves stale bytes. Caches both
-/// hits and misses (null) — a null entry suppresses repeated queries for avatar-less peers.
+/// guarded by profile revision so a newer profile never serves stale bytes. Caches hits
+/// only — misses are not cached, so a blob that lands after a transient miss still resolves
+/// on the next refresh within the same revision.
 /// </summary>
 internal sealed class PersonaAvatarPngCache
 {
