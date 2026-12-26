@@ -85,7 +85,7 @@ public sealed class InboundConnectionWorkflow : IInboundConnectionWorkflow
             return DomainResult<bool>.Failure(completeResult.Error);
         }
 
-        var routing = await _routingRepo.GetByPeerIdAsync(requesterId, ct).ConfigureAwait(false);
+        var routing = await _routingRepo.GetByPeerIdAsync(personaId, requesterId, ct).ConfigureAwait(false);
         if (routing == null || routing.RelayEndpoint == null)
         {
             _logger.LogWarning("Missing relay routing capability for peer {RequesterId}", requesterId);

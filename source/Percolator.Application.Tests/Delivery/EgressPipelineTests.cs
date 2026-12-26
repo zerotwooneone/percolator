@@ -122,7 +122,7 @@ public sealed class EgressPipelineTests
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
         var directChannel = DirectChannel.Create(_channelId, _aliceId, _bobId, _timeProvider, relayEndpoint: relayEndpoint, relayIdentityId: _relayIdentityId).Value!;
         await _channelRepo.SaveDirectAsync(directChannel);
-        await _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(_bobId, DeliveryToken.FromBytesOwned(new byte[16]), relayEndpoint, _timeProvider.UtcNow));
+        await _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(_aliceId, _bobId, _relayIdentityId, DeliveryToken.FromBytesOwned(new byte[16]), relayEndpoint, _timeProvider.UtcNow));
 
         var context = new OutboundPayloadContext(
             _channelId,
@@ -174,7 +174,7 @@ public sealed class EgressPipelineTests
         var relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com").Value;
         var groupChannel = GroupChannel.CreateGenesis(_channelId, _aliceId, "Test Group", _timeProvider, relayEndpoint: relayEndpoint, relayIdentityId: _relayIdentityId).Value!;
         await _channelRepo.SaveGroupAsync(groupChannel);
-        await _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(_bobId, DeliveryToken.FromBytesOwned(new byte[16]), relayEndpoint, _timeProvider.UtcNow));
+        await _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(_aliceId, _bobId, _relayIdentityId, DeliveryToken.FromBytesOwned(new byte[16]), relayEndpoint, _timeProvider.UtcNow));
 
         var context = new OutboundPayloadContext(
             _channelId,

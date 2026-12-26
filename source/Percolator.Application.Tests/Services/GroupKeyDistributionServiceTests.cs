@@ -199,8 +199,9 @@ public sealed class GroupKeyDistributionServiceTests
 
         var secondaryDevice = new DeviceId(2);
         await _deviceRegistrationStore.UpsertAsync(
+            _senderId,
             _member1,
-            RelayEndpoint.Parse("percolator://relay.example.com"),
+            group.RelayIdentityId!.Value,
             secondaryDevice,
             RegistrationId.GenerateRandom());
 
@@ -233,8 +234,9 @@ public sealed class GroupKeyDistributionServiceTests
         var group = BuildActiveGroup();
 
         await _deviceRegistrationStore.UpsertAsync(
+            _senderId,
             _member1,
-            RelayEndpoint.Parse("percolator://relay.example.com"),
+            group.RelayIdentityId!.Value,
             DeviceId.Primary,
             RegistrationId.GenerateRandom());
 
@@ -268,10 +270,10 @@ public sealed class GroupKeyDistributionServiceTests
     public async Task EnsureSenderKeyDistributedAsync_BundleNotFound_RemovesStaleDeviceRegistrationsAndContinues()
     {
         var group = BuildActiveGroup();
-        var endpoint = RelayEndpoint.Parse("percolator://relay.example.com");
+        var relayIdentityId = group.RelayIdentityId!.Value;
         var secondaryDevice = new DeviceId(2);
-        await _deviceRegistrationStore.UpsertAsync(_member1, endpoint, DeviceId.Primary, RegistrationId.GenerateRandom());
-        await _deviceRegistrationStore.UpsertAsync(_member1, endpoint, secondaryDevice, RegistrationId.GenerateRandom());
+        await _deviceRegistrationStore.UpsertAsync(_senderId, _member1, relayIdentityId, DeviceId.Primary, RegistrationId.GenerateRandom());
+        await _deviceRegistrationStore.UpsertAsync(_senderId, _member1, relayIdentityId, secondaryDevice, RegistrationId.GenerateRandom());
 
         _preKeyBundleProvider.ErrorToReturn = new DomainError("PREKEY_BUNDLE_NOT_FOUND", "bundle gone");
 
@@ -279,7 +281,7 @@ public sealed class GroupKeyDistributionServiceTests
 
         result.IsSuccess.Should().BeTrue();
         _deviceRegistrationStore.RemoveCount.Should().Be(2, "each dead device's stale registration is dropped");
-        (await _deviceRegistrationStore.GetDeviceMapAsync(_member1, endpoint)).Should().BeEmpty();
+        (await _deviceRegistrationStore.GetDeviceMapAsync(_senderId, _member1, relayIdentityId)).Should().BeEmpty();
         _payloadSender.SentPayloads.Should().BeEmpty();
         _distributionRepo.AllRecords.Should().BeEmpty("skipped targets are not marked distributed");
     }

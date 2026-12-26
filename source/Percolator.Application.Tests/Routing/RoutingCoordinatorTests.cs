@@ -16,30 +16,30 @@ public sealed class TestPeerMailboxRoutingRepository : IPeerMailboxRoutingReposi
         return Task.CompletedTask;
     }
 
-    public Task<PeerMailboxRoutingCapability?> GetByPeerIdAsync(PublicIdentityId peerId, CancellationToken ct = default)
+    public Task<PeerMailboxRoutingCapability?> GetByPeerIdAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, CancellationToken ct = default)
     {
-        var found = _routes.Where(r => r.OwnerIdentityId == peerId).OrderByDescending(r => r.LastSuccessAtUtc ?? r.LastObservedAtUtc).FirstOrDefault();
+        var found = _routes.Where(r => r.LocalOwnerIdentityId == localOwnerId && r.PeerIdentityId == peerId).OrderByDescending(r => r.LastSuccessAtUtc ?? r.LastObservedAtUtc).FirstOrDefault();
         return Task.FromResult(found);
     }
 
-    public Task<IReadOnlyList<PeerMailboxRoutingCapability>> GetRoutesForPeerAsync(PublicIdentityId peerId, CancellationToken ct = default)
+    public Task<IReadOnlyList<PeerMailboxRoutingCapability>> GetRoutesForPeerAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, CancellationToken ct = default)
     {
-        IReadOnlyList<PeerMailboxRoutingCapability> list = _routes.Where(r => r.OwnerIdentityId == peerId).ToList();
+        IReadOnlyList<PeerMailboxRoutingCapability> list = _routes.Where(r => r.LocalOwnerIdentityId == localOwnerId && r.PeerIdentityId == peerId).ToList();
         return Task.FromResult(list);
     }
 
-    public Task<PeerMailboxRoutingCapability?> GetBestRouteAsync(PublicIdentityId peerId, DateTimeOffset nowUtc, CancellationToken ct = default)
+    public Task<PeerMailboxRoutingCapability?> GetBestRouteAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, DateTimeOffset nowUtc, CancellationToken ct = default)
     {
         var best = _routes
-            .Where(r => r.OwnerIdentityId == peerId && r.IsAvailable(nowUtc))
+            .Where(r => r.LocalOwnerIdentityId == localOwnerId && r.PeerIdentityId == peerId && r.IsAvailable(nowUtc))
             .OrderByDescending(r => r.LastSuccessAtUtc ?? r.LastObservedAtUtc)
             .FirstOrDefault();
         return Task.FromResult(best);
     }
 
-    public Task RecordBackpressureAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, TimeSpan retryAfter, DateTimeOffset nowUtc, CancellationToken ct = default)
+    public Task RecordBackpressureAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId, TimeSpan retryAfter, DateTimeOffset nowUtc, CancellationToken ct = default)
     {
-        var idx = _routes.FindIndex(r => r.OwnerIdentityId == peerId && r.RelayEndpoint != null && r.RelayEndpoint.Equals(relayEndpoint));
+        var idx = _routes.FindIndex(r => r.LocalOwnerIdentityId == localOwnerId && r.PeerIdentityId == peerId && r.RelayIdentityId == relayIdentityId);
         if (idx >= 0)
         {
             _routes[idx] = _routes[idx] with { BackpressureCooldownUntilUtc = nowUtc.Add(retryAfter) };
@@ -47,9 +47,9 @@ public sealed class TestPeerMailboxRoutingRepository : IPeerMailboxRoutingReposi
         return Task.CompletedTask;
     }
 
-    public Task RecordSuccessAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, DateTimeOffset nowUtc, CancellationToken ct = default)
+    public Task RecordSuccessAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId, DateTimeOffset nowUtc, CancellationToken ct = default)
     {
-        var idx = _routes.FindIndex(r => r.OwnerIdentityId == peerId && r.RelayEndpoint != null && r.RelayEndpoint.Equals(relayEndpoint));
+        var idx = _routes.FindIndex(r => r.LocalOwnerIdentityId == localOwnerId && r.PeerIdentityId == peerId && r.RelayIdentityId == relayIdentityId);
         if (idx >= 0)
         {
             _routes[idx] = _routes[idx] with { LastSuccessAtUtc = nowUtc, BackpressureCooldownUntilUtc = null };
@@ -65,7 +65,10 @@ public sealed class RoutingCoordinatorTests
     private TestDateTimeProvider _timeProvider = null!;
     private RoutingCoordinator _coordinator = null!;
 
+    private PublicIdentityId _localOwnerId;
     private PublicIdentityId _peerId;
+    private PublicIdentityId _relay1IdentityId;
+    private PublicIdentityId _relay2IdentityId;
     private DeliveryToken _deliveryToken1;
     private DeliveryToken _deliveryToken2;
 
@@ -76,7 +79,10 @@ public sealed class RoutingCoordinatorTests
         _timeProvider = new TestDateTimeProvider();
         _coordinator = new RoutingCoordinator(_routingRepo, _timeProvider);
 
+        _localOwnerId = PublicIdentityId.New();
         _peerId = PublicIdentityId.New();
+        _relay1IdentityId = PublicIdentityId.New();
+        _relay2IdentityId = PublicIdentityId.New();
         _deliveryToken1 = DeliveryToken.FromBytesOwned(new byte[16]);
         _deliveryToken2 = DeliveryToken.FromBytesOwned(new byte[16]);
     }
@@ -93,14 +99,16 @@ public sealed class RoutingCoordinatorTests
     {
         // Arrange
         var route = new PeerMailboxRoutingCapability(
+            _localOwnerId,
             _peerId,
+            _relay1IdentityId,
             _deliveryToken1,
             RelayEndpoint: RelayEndpoint.Parse("relay-1.example.com"),
             LastObservedAtUtc: _timeProvider.UtcNow);
         await _routingRepo.SaveAsync(route);
 
         // Act
-        var result = await _coordinator.ResolveRouteAsync(_peerId);
+        var result = await _coordinator.ResolveRouteAsync(_localOwnerId, _peerId);
 
         // Assert
         result.IsSuccess.Should().BeTrue();
@@ -117,14 +125,18 @@ public sealed class RoutingCoordinatorTests
 
         // Route 1 (Most recently observed)
         var primaryRoute = new PeerMailboxRoutingCapability(
+            _localOwnerId,
             _peerId,
+            _relay1IdentityId,
             _deliveryToken1,
             RelayEndpoint: RelayEndpoint.Parse("relay-1.example.com"),
             LastObservedAtUtc: _timeProvider.UtcNow);
 
         // Route 2 (Older observed route)
         var fallbackRoute = new PeerMailboxRoutingCapability(
+            _localOwnerId,
             _peerId,
+            _relay2IdentityId,
             _deliveryToken2,
             RelayEndpoint: RelayEndpoint.Parse("relay-2.example.com"),
             LastObservedAtUtc: _timeProvider.UtcNow.AddMinutes(-5));
@@ -133,10 +145,10 @@ public sealed class RoutingCoordinatorTests
         await _routingRepo.SaveAsync(primaryRoute);
 
         // Primary route is placed under 60-second backpressure cooldown
-        await _routingRepo.RecordBackpressureAsync(_peerId, RelayEndpoint.Parse("relay-1.example.com"), TimeSpan.FromSeconds(60), _timeProvider.UtcNow);
+        await _routingRepo.RecordBackpressureAsync(_localOwnerId, _peerId, _relay1IdentityId, TimeSpan.FromSeconds(60), _timeProvider.UtcNow);
 
         // Act
-        var result = await _coordinator.ResolveRouteAsync(_peerId);
+        var result = await _coordinator.ResolveRouteAsync(_localOwnerId, _peerId);
 
         // Assert: coordinator bypasses relay-1 and resolves to relay-2
         result.IsSuccess.Should().BeTrue();
@@ -150,7 +162,9 @@ public sealed class RoutingCoordinatorTests
     {
         // Arrange
         var route = new PeerMailboxRoutingCapability(
+            _localOwnerId,
             _peerId,
+            _relay1IdentityId,
             _deliveryToken1,
             RelayEndpoint: RelayEndpoint.Parse("relay-1.example.com"),
             LastObservedAtUtc: _timeProvider.UtcNow,
@@ -158,7 +172,28 @@ public sealed class RoutingCoordinatorTests
         await _routingRepo.SaveAsync(route);
 
         // Act
-        var result = await _coordinator.ResolveRouteAsync(_peerId);
+        var result = await _coordinator.ResolveRouteAsync(_localOwnerId, _peerId);
+
+        // Assert
+        result.IsSuccess.Should().BeFalse();
+        result.Error!.Code.Should().Be("NO_RELAY_ROUTE_AVAILABLE");
+    }
+
+    [Test]
+    public async Task ResolveRoute_WhenRouteExistsUnderDifferentOwner_ReturnsFailure()
+    {
+        // Arrange: same peer + relay identity, but owned by a different local persona
+        var route = new PeerMailboxRoutingCapability(
+            PublicIdentityId.New(),
+            _peerId,
+            _relay1IdentityId,
+            _deliveryToken1,
+            RelayEndpoint: RelayEndpoint.Parse("relay-1.example.com"),
+            LastObservedAtUtc: _timeProvider.UtcNow);
+        await _routingRepo.SaveAsync(route);
+
+        // Act
+        var result = await _coordinator.ResolveRouteAsync(_localOwnerId, _peerId);
 
         // Assert
         result.IsSuccess.Should().BeFalse();
@@ -171,7 +206,7 @@ public sealed class RoutingCoordinatorTests
         // Arrange
 
         // Act
-        var result = await _coordinator.ResolveRouteAsync(_peerId);
+        var result = await _coordinator.ResolveRouteAsync(_localOwnerId, _peerId);
 
         // Assert
         result.IsSuccess.Should().BeFalse();

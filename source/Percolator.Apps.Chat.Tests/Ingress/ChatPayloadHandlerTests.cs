@@ -947,9 +947,10 @@ public class ChatPayloadHandlerTests
         var updatedChannel = await _channelRepo.GetDirectByIdAsync(channel.Id);
         updatedChannel!.RelayEndpoint.Should().Be(RelayEndpoint.Create("percolator://relay.example.com").Value);
 
-        var savedRoute = await _peerMailboxRoutingRepo.GetByPeerIdAsync(channel.RemotePeerId);
+        var savedRoute = await _peerMailboxRoutingRepo.GetByPeerIdAsync(channel.OwnerIdentityId, channel.RemotePeerId);
         savedRoute.Should().NotBeNull();
-        savedRoute!.OwnerIdentityId.Should().Be(channel.RemotePeerId);
+        savedRoute!.LocalOwnerIdentityId.Should().Be(channel.OwnerIdentityId);
+        savedRoute.PeerIdentityId.Should().Be(channel.RemotePeerId);
         savedRoute.RelayEndpoint.Should().Be(RelayEndpoint.Create("percolator://relay.example.com").Value);
     }
 

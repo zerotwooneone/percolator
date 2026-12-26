@@ -105,7 +105,7 @@ public sealed class HandshakeResponder : IHandshakeResponder
         {
             if (await IsActiveGroupCoMemberAsync(envelope, ct).ConfigureAwait(false))
             {
-                var pinnedKey = await _deviceRegistrationStore.GetIdentityKeyAsync(envelope.SenderIdentityId, ct).ConfigureAwait(false);
+                var pinnedKey = await _identityKeyPinStore.GetPinnedKeyAsync(envelope.RecipientIdentityId, envelope.SenderIdentityId, ct).ConfigureAwait(false);
                 if (pinnedKey != null && !envelope.SenderIdentityKey.Equals(pinnedKey))
                 {
                     return DomainResult.Failure(new DomainError(
@@ -350,9 +350,19 @@ public sealed class HandshakeResponder : IHandshakeResponder
 
                 await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
                 await _deviceRegistrationStore.UpsertAsync(
-                    envelope.SenderIdentityId, effectiveRelayEndpoint,
+                    envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope.RelayIdentityId.Value,
                     envelope.SenderDeviceId, envelope.SenderRegistrationId, ct).ConfigureAwait(false);
-                await _deviceRegistrationStore.UpsertIdentityKeyAsync(envelope.SenderIdentityId, envelope.SenderIdentityKey, ct).ConfigureAwait(false);
+                var keyPinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+                    envelope.RecipientIdentityId,
+                    envelope.SenderIdentityId,
+                    envelope.SenderIdentityKey,
+                    _timeProvider.UtcNow,
+                    ct).ConfigureAwait(false);
+                if (keyPinOutcome == IdentityPinOutcome.KeyMismatch)
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "IDENTITY_KEY_MISMATCH", "Sender identity key does not match pinned identity key."));
+                }
             }
             else
             {
@@ -551,9 +561,19 @@ public sealed class HandshakeResponder : IHandshakeResponder
                 }
                 await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
                 await _deviceRegistrationStore.UpsertAsync(
-                    envelope.SenderIdentityId, effectiveRelayEndpoint,
+                    envelope.RecipientIdentityId, envelope.SenderIdentityId, envelope.RelayIdentityId.Value,
                     envelope.SenderDeviceId, envelope.SenderRegistrationId, ct).ConfigureAwait(false);
-                await _deviceRegistrationStore.UpsertIdentityKeyAsync(envelope.SenderIdentityId, envelope.SenderIdentityKey, ct).ConfigureAwait(false);
+                var keyPinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+                    envelope.RecipientIdentityId,
+                    envelope.SenderIdentityId,
+                    envelope.SenderIdentityKey,
+                    _timeProvider.UtcNow,
+                    ct).ConfigureAwait(false);
+                if (keyPinOutcome == IdentityPinOutcome.KeyMismatch)
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "IDENTITY_KEY_MISMATCH", "Sender identity key does not match pinned identity key."));
+                }
             }
         }
 

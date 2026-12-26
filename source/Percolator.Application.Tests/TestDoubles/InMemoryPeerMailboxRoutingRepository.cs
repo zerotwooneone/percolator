@@ -7,39 +7,48 @@ namespace Percolator.Application.Tests.TestDoubles;
 
 public sealed class InMemoryPeerMailboxRoutingRepository : IPeerMailboxRoutingRepository
 {
-    private readonly ConcurrentDictionary<PublicIdentityId, PeerMailboxRoutingCapability> _routes = new();
+    private readonly ConcurrentDictionary<(PublicIdentityId, PublicIdentityId, PublicIdentityId), PeerMailboxRoutingCapability> _routes = new();
 
     public Task SaveAsync(PeerMailboxRoutingCapability capability, CancellationToken ct = default)
     {
-        _routes[capability.OwnerIdentityId] = capability;
+        _routes[(capability.LocalOwnerIdentityId, capability.PeerIdentityId, capability.RelayIdentityId)] = capability;
         return Task.CompletedTask;
     }
 
-    public Task<PeerMailboxRoutingCapability?> GetByPeerIdAsync(PublicIdentityId peerId, CancellationToken ct = default)
+    public Task<PeerMailboxRoutingCapability?> GetByPeerIdAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, CancellationToken ct = default)
     {
-        _routes.TryGetValue(peerId, out var capability);
+        var capability = _routes.Values
+            .Where(r => r.LocalOwnerIdentityId == localOwnerId && r.PeerIdentityId == peerId)
+            .OrderByDescending(r => r.LastObservedAtUtc)
+            .FirstOrDefault();
         return Task.FromResult(capability);
     }
 
-    public Task<IReadOnlyList<PeerMailboxRoutingCapability>> GetRoutesForPeerAsync(PublicIdentityId peerId, CancellationToken ct = default)
+    public Task<IReadOnlyList<PeerMailboxRoutingCapability>> GetRoutesForPeerAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, CancellationToken ct = default)
     {
-        _routes.TryGetValue(peerId, out var capability);
-        IReadOnlyList<PeerMailboxRoutingCapability> list = capability != null ? [capability] : [];
+        IReadOnlyList<PeerMailboxRoutingCapability> list = _routes.Values
+            .Where(r => r.LocalOwnerIdentityId == localOwnerId && r.PeerIdentityId == peerId)
+            .OrderByDescending(r => r.LastObservedAtUtc)
+            .ToList();
         return Task.FromResult(list);
     }
 
-    public Task<PeerMailboxRoutingCapability?> GetBestRouteAsync(PublicIdentityId peerId, DateTimeOffset nowUtc, CancellationToken ct = default)
+    public Task<PeerMailboxRoutingCapability?> GetBestRouteAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, DateTimeOffset nowUtc, CancellationToken ct = default)
     {
-        _routes.TryGetValue(peerId, out var capability);
+        var capability = _routes.Values
+            .Where(r => r.LocalOwnerIdentityId == localOwnerId && r.PeerIdentityId == peerId && r.IsAvailable(nowUtc))
+            .OrderByDescending(r => r.LastSuccessAtUtc)
+            .ThenByDescending(r => r.LastObservedAtUtc)
+            .FirstOrDefault();
         return Task.FromResult(capability);
     }
 
-    public Task RecordBackpressureAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, TimeSpan retryAfter, DateTimeOffset nowUtc, CancellationToken ct = default)
+    public Task RecordBackpressureAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId, TimeSpan retryAfter, DateTimeOffset nowUtc, CancellationToken ct = default)
     {
         return Task.CompletedTask;
     }
 
-    public Task RecordSuccessAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, DateTimeOffset nowUtc, CancellationToken ct = default)
+    public Task RecordSuccessAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId, DateTimeOffset nowUtc, CancellationToken ct = default)
     {
         return Task.CompletedTask;
     }

@@ -55,7 +55,6 @@ public class PercolatorDbContext : DbContext
     public DbSet<PeerProfileSnapshotEntity> PeerProfileSnapshots => Set<PeerProfileSnapshotEntity>();
     public DbSet<PeerMailboxRoutingEntity> PeerMailboxRouting => Set<PeerMailboxRoutingEntity>();
     public DbSet<PeerDeviceRegistrationEntity> PeerDeviceRegistrations => Set<PeerDeviceRegistrationEntity>();
-    public DbSet<PeerIdentityKeyEntity> PeerIdentityKeys => Set<PeerIdentityKeyEntity>();
     // Chunk 4.1 Chat Messaging Entities
     public DbSet<ChatMessageEntity> ChatMessages => Set<ChatMessageEntity>();
     public DbSet<ChatReactionEntity> ChatReactions => Set<ChatReactionEntity>();
@@ -95,16 +94,8 @@ public class PercolatorDbContext : DbContext
         // 1. Identity Profiles
         modelBuilder.Entity<PeerDeviceRegistrationEntity>(entity =>
         {
-            entity.ToTable("PeerDeviceRegistrations");
-            entity.HasKey(e => new { e.PeerIdentityId, e.RelayEndpoint, e.DeviceId });
-            entity.Property(e => e.RelayEndpoint).HasMaxLength(256).IsRequired();
-        });
-
-        modelBuilder.Entity<PeerIdentityKeyEntity>(entity =>
-        {
-            entity.ToTable("peer_identity_keys");
-            entity.HasKey(e => e.PeerIdentityId);
-            entity.Property(e => e.IdentityKey).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
+            entity.ToTable("peer_device_registrations");
+            entity.HasKey(e => new { e.OwnerIdentityId, e.PeerIdentityId, e.RelayIdentityId, e.DeviceId });
         });
 
         modelBuilder.Entity<IdentityProfileEntity>(entity =>
@@ -470,9 +461,9 @@ public class PercolatorDbContext : DbContext
         modelBuilder.Entity<PeerMailboxRoutingEntity>(entity =>
         {
             entity.ToTable("peer_mailbox_routing");
-            entity.HasKey(e => new { e.PeerId, e.RelayEndpoint });
+            entity.HasKey(e => new { e.OwnerIdentityId, e.PeerId, e.RelayIdentityId });
             entity.Property(e => e.DeliveryToken).HasColumnType("BLOB");
-            entity.HasIndex(e => new { e.PeerId, e.LastObservedAtUtc })
+            entity.HasIndex(e => new { e.OwnerIdentityId, e.PeerId, e.LastObservedAtUtc })
                 .HasDatabaseName("ix_peer_mailbox_observed");
         });
         // 26. Chat Messages

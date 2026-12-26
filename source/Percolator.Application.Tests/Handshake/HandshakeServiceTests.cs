@@ -40,6 +40,7 @@ public sealed class HandshakeServiceTests
     private RoutingCoordinator _routingCoordinator = null!;
     private InMemoryChannelRepository _channelRepo = null!;
     private InMemoryPeerDeviceRegistrationStore _deviceRegistrationStore = null!;
+    private InMemoryPeerIdentityKeyPinStore _identityKeyPinStore = null!;
     private FakeLocalDeviceContext _localDeviceContext = null!;
     private NoOpGroupStateSynchronizer _groupStateSynchronizer = null!;
     private HandshakeInitiator _handshakeInitiator = null!;
@@ -75,6 +76,7 @@ public sealed class HandshakeServiceTests
         _routingCoordinator = new RoutingCoordinator(_routingRepo, _timeProvider);
         _channelRepo = new InMemoryChannelRepository();
         _deviceRegistrationStore = new InMemoryPeerDeviceRegistrationStore();
+        _identityKeyPinStore = new InMemoryPeerIdentityKeyPinStore();
         _groupStateSynchronizer = new NoOpGroupStateSynchronizer();
 
         _localDeviceContext = new FakeLocalDeviceContext(DeviceId.Primary);
@@ -91,7 +93,8 @@ public sealed class HandshakeServiceTests
             _deviceRegistrationStore,
             _contactRepo,
             new Percolator.Application.Services.KeyedSemaphoreLockService(),
-            new FakeRelayDirectory());
+            new FakeRelayDirectory(),
+            _identityKeyPinStore);
 
         var gkd = new GroupKeyDistributionService(
             new FakeSignalGroupCipher(),
@@ -108,7 +111,7 @@ public sealed class HandshakeServiceTests
             _cryptoEngine,
             new FakeRelayAnonymousPreKeyClient(),
             new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), _channelRepo, _timeProvider),
-            new InMemoryPeerIdentityKeyPinStore(),
+            _identityKeyPinStore,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupKeyDistributionService>.Instance);
 
         _handshakeResponder = new HandshakeResponder(
@@ -134,7 +137,7 @@ public sealed class HandshakeServiceTests
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Application.Groups.PendingGroupMembershipConfirmer>.Instance,
                 maxAttempts: 3,
                 retryDelay: TimeSpan.FromMilliseconds(1)),
-            new InMemoryPeerIdentityKeyPinStore(),
+            _identityKeyPinStore,
             new Percolator.Application.Services.KeyedSemaphoreLockService(),
             _wirePacker);
 
@@ -235,7 +238,7 @@ public sealed class HandshakeServiceTests
         job.OwnerIdentityId.Should().Be(_aliceId);
         job.RecipientIdentityId.Should().Be(_bobId);
 
-        var registrations = await _deviceRegistrationStore.GetDeviceMapAsync(_bobId, relayEndpoint);
+        var registrations = await _deviceRegistrationStore.GetDeviceMapAsync(_aliceId, _bobId, TestRelayIdentityId);
         registrations.Should().ContainKey(_bobDeviceId);
         registrations[_bobDeviceId].Should().Be(bobBundle.RegistrationId);
     }
@@ -257,7 +260,7 @@ public sealed class HandshakeServiceTests
 
         result.IsFailure.Should().BeTrue();
         result.Error!.Code.Should().Be("INVALID_REMOTE_DEVICE_ID");
-        (await _deviceRegistrationStore.GetDeviceMapAsync(_bobId, relayEndpoint)).Should().BeEmpty();
+        (await _deviceRegistrationStore.GetDeviceMapAsync(_aliceId, _bobId, TestRelayIdentityId)).Should().BeEmpty();
     }
 
     [Test]
@@ -864,7 +867,7 @@ public sealed class HandshakeServiceTests
         result.IsSuccess.Should().BeTrue();
         (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId)).Should().BeEmpty();
         (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId)).Should().BeTrue();
-        (await _deviceRegistrationStore.GetIdentityKeyAsync(_aliceId)).Should().Be(envelope.SenderIdentityKey);
+        (await _identityKeyPinStore.GetPinnedKeyAsync(_bobId, _aliceId)).Should().Be(envelope.SenderIdentityKey);
     }
 
     [Test]

@@ -94,7 +94,7 @@ public sealed class MismatchedDeviceHealer
         {
             await TryStepAsync($"extra-device removal for {targetId}:{device.Value}", async () =>
             {
-                await _deviceStore.RemoveAsync(targetId, endpoint, device, ct).ConfigureAwait(false);
+                await _deviceStore.RemoveAsync(ownerId, targetId, relayIdentityId, device, ct).ConfigureAwait(false);
                 using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
                 {
                     await _sessionRepo.DeleteRecordAsync(ownerId, senderDeviceId, targetId, device, relayIdentityId, ct).ConfigureAwait(false);
@@ -120,10 +120,10 @@ public sealed class MismatchedDeviceHealer
                         await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
                     }
                 }
-                var bundle = await FetchAndVerifyBundleAsync(ownerId, targetId, device, endpoint, groupChannelId, ct).ConfigureAwait(false);
+                var bundle = await FetchAndVerifyBundleAsync(ownerId, targetId, device, endpoint, relayIdentityId, groupChannelId, ct).ConfigureAwait(false);
                 if (bundle != null)
                 {
-                    await _deviceStore.UpsertAsync(targetId, endpoint, device, bundle.RegistrationId, ct).ConfigureAwait(false);
+                    await _deviceStore.UpsertAsync(ownerId, targetId, relayIdentityId, device, bundle.RegistrationId, ct).ConfigureAwait(false);
                     healedBundles[device] = bundle;
                 }
             }).ConfigureAwait(false);
@@ -133,13 +133,13 @@ public sealed class MismatchedDeviceHealer
         {
             await TryStepAsync($"missing-device session establishment for {targetId}:{device.Value}", async () =>
             {
-                var bundle = await FetchAndVerifyBundleAsync(ownerId, targetId, device, endpoint, groupChannelId, ct).ConfigureAwait(false);
+                var bundle = await FetchAndVerifyBundleAsync(ownerId, targetId, device, endpoint, relayIdentityId, groupChannelId, ct).ConfigureAwait(false);
                 if (bundle == null)
                 {
                     return;
                 }
 
-                await _deviceStore.UpsertAsync(targetId, endpoint, device, bundle.RegistrationId, ct).ConfigureAwait(false);
+                await _deviceStore.UpsertAsync(ownerId, targetId, relayIdentityId, device, bundle.RegistrationId, ct).ConfigureAwait(false);
                 healedBundles[device] = bundle;
 
                 if (establishEmptySessionForMissing)
@@ -177,10 +177,11 @@ public sealed class MismatchedDeviceHealer
         PublicIdentityId targetId,
         DeviceId device,
         RelayEndpoint endpoint,
+        PublicIdentityId relayIdentityId,
         ChannelId? groupChannelId,
         CancellationToken ct)
     {
-        var route = await _routingRepo.GetRouteForExchangeAsync(targetId, endpoint, _timeProvider.UtcNow, ct).ConfigureAwait(false);
+        var route = await _routingRepo.GetRouteForExchangeAsync(ownerId, targetId, relayIdentityId, _timeProvider.UtcNow, ct).ConfigureAwait(false);
         var uak = route?.DeliveryToken;
         GroupSendFullTokenBytes? singleMemberGroupToken = null;
         if (uak == null && groupChannelId.HasValue)
@@ -213,8 +214,7 @@ public sealed class MismatchedDeviceHealer
 
         var contact = await _contactRepo.GetByPeerIdAsync(ownerId, targetId, ct).ConfigureAwait(false);
         var pinnedKey = contact?.PrimaryPublicKey
-            ?? await _identityKeyPinStore.GetPinnedKeyAsync(ownerId, targetId, ct).ConfigureAwait(false)
-            ?? await _deviceStore.GetIdentityKeyAsync(targetId, ct).ConfigureAwait(false);
+            ?? await _identityKeyPinStore.GetPinnedKeyAsync(ownerId, targetId, ct).ConfigureAwait(false);
         if (pinnedKey == null)
         {
             _logger.LogWarning(
@@ -243,7 +243,15 @@ public sealed class MismatchedDeviceHealer
             return null;
         }
 
-        await _deviceStore.UpsertIdentityKeyAsync(targetId, bundle.IdentityKey, ct).ConfigureAwait(false);
+        var keyPinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+            ownerId, targetId, bundle.IdentityKey, _timeProvider.UtcNow, ct).ConfigureAwait(false);
+        if (keyPinOutcome == IdentityPinOutcome.KeyMismatch)
+        {
+            _logger.LogWarning(
+                "Bundle identity key mismatched pinned key during pin for {TargetId} device {DeviceId} — rejecting",
+                targetId.Value, device.Value);
+            return null;
+        }
         return bundle;
     }
 

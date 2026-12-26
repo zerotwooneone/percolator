@@ -191,11 +191,11 @@ public sealed class PreKeyBundleProviderAdapter : IPreKeyBundleProvider
         PeerMailboxRoutingCapability? routingCapability = null;
         if (relayEndpoint != null)
         {
-            var routes = await _routingRepository.GetRoutesForPeerAsync(peerId, ct).ConfigureAwait(false);
+            var routes = await _routingRepository.GetRoutesForPeerAsync(requesterId, peerId, ct).ConfigureAwait(false);
             routingCapability = routes.FirstOrDefault(r => r.RelayEndpoint == relayEndpoint);
         }
 
-        routingCapability ??= await _routingRepository.GetByPeerIdAsync(peerId, ct).ConfigureAwait(false);
+        routingCapability ??= await _routingRepository.GetByPeerIdAsync(requesterId, peerId, ct).ConfigureAwait(false);
         if (routingCapability == null)
         {
             return DomainResult<PreKeyBundle>.Failure(new DomainError(

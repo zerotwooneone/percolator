@@ -110,8 +110,11 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                 continue;
             }
 
-            var devices = await PairwiseSessionEstablishment.ResolveRecipientDevicesAsync(
-                _peerContactRepo, _deviceRegistrationStore, senderId, member.Id, group.RelayEndpoint, ct);
+            var devices = group.RelayIdentityId.HasValue
+                ? await PairwiseSessionEstablishment.ResolveRecipientDevicesAsync(
+                    _peerContactRepo, _deviceRegistrationStore, senderId, member.Id, group.RelayIdentityId.Value, ct)
+                : await PairwiseSessionEstablishment.ResolveRecipientDevicesAsync(
+                    _peerContactRepo, senderId, member.Id, ct);
             var bootstrappedDevices = new HashSet<DeviceId>();
             if (devices.Count == 0)
             {
@@ -187,10 +190,10 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                         recipientDevice.Value,
                         sessionEnsure.Error!.Code,
                         sessionEnsure.Error!.Description);
-                    if (sessionEnsure.Error!.Code == "PREKEY_BUNDLE_NOT_FOUND")
+                    if (sessionEnsure.Error!.Code == "PREKEY_BUNDLE_NOT_FOUND" && group.RelayIdentityId.HasValue)
                     {
                         await _deviceRegistrationStore.RemoveAsync(
-                            recipient, group.RelayEndpoint, recipientDevice, ct).ConfigureAwait(false);
+                            senderId, recipient, group.RelayIdentityId.Value, recipientDevice, ct).ConfigureAwait(false);
                     }
                     continue;
                 }
@@ -415,8 +418,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
 
                 var contact = await _peerContactRepo.GetByPeerIdAsync(ownerId, remotePeerId, ct).ConfigureAwait(false);
                 var pinnedKey = contact?.PrimaryPublicKey
-                    ?? await _identityKeyPinStore.GetPinnedKeyAsync(ownerId, remotePeerId, ct).ConfigureAwait(false)
-                    ?? await _deviceRegistrationStore.GetIdentityKeyAsync(remotePeerId, ct).ConfigureAwait(false);
+                    ?? await _identityKeyPinStore.GetPinnedKeyAsync(ownerId, remotePeerId, ct).ConfigureAwait(false);
                 if (pinnedKey != null && !bundle.IdentityKey.Equals(pinnedKey))
                 {
                     return DomainResult<DeviceId>.Failure(new DomainError(
@@ -441,8 +443,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                 var hasSessionForDevice = await _ratchetSessionRepo.HasActiveSessionAsync(ownerId, ownerDeviceId, remotePeerId, bundle.DeviceId, relayIdentityId.Value, ct).ConfigureAwait(false);
                 if (hasSessionForDevice)
                 {
-                    await _deviceRegistrationStore.UpsertAsync(remotePeerId, relayEndpoint, bundle.DeviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
-                    await _deviceRegistrationStore.UpsertIdentityKeyAsync(remotePeerId, bundle.IdentityKey, ct).ConfigureAwait(false);
+                    await _deviceRegistrationStore.UpsertAsync(ownerId, remotePeerId, relayIdentityId.Value, bundle.DeviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
                     return DomainResult<DeviceId>.Success(bundle.DeviceId);
                 }
 
@@ -465,7 +466,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         }
 
         return await PairwiseSessionEstablishment.EnsureSessionForUnknownDeviceAsync(
-            ownerId, ownerDeviceId, remotePeerId, relayEndpoint, relayIdentityId.Value, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, _deviceRegistrationStore, _peerContactRepo, _cryptoEngine, ct).ConfigureAwait(false);
+            ownerId, ownerDeviceId, remotePeerId, relayEndpoint, relayIdentityId.Value, _ratchetSessionRepo, _preKeyBundleProvider, _handshakeInitiator, _deviceRegistrationStore, _peerContactRepo, _identityKeyPinStore, _cryptoEngine, _timeProvider, ct).ConfigureAwait(false);
     }
 }
 

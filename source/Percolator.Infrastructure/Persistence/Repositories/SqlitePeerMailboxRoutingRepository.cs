@@ -22,14 +22,15 @@ public sealed class SqlitePeerMailboxRoutingRepository : IPeerMailboxRoutingRepo
         _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
-    public async Task<PeerMailboxRoutingCapability?> GetByPeerIdAsync(Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default)
+    public async Task<PeerMailboxRoutingCapability?> GetByPeerIdAsync(Domain.Identities.PublicIdentityId localOwnerId, Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var ownerGuid = localOwnerId.Value;
         var peerGuid = peerId.Value;
 
         var entity = await db.PeerMailboxRouting
             .AsNoTracking()
-            .Where(r => r.PeerId == peerGuid)
+            .Where(r => r.OwnerIdentityId == ownerGuid && r.PeerId == peerGuid)
             .OrderByDescending(r => r.LastSuccessAtUtc)
             .ThenByDescending(r => r.LastObservedAtUtc)
             .FirstOrDefaultAsync(ct);
@@ -37,28 +38,30 @@ public sealed class SqlitePeerMailboxRoutingRepository : IPeerMailboxRoutingRepo
         return entity != null ? MapEntityToDomain(entity) : null;
     }
 
-    public async Task<IReadOnlyList<PeerMailboxRoutingCapability>> GetRoutesForPeerAsync(Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default)
+    public async Task<IReadOnlyList<PeerMailboxRoutingCapability>> GetRoutesForPeerAsync(Domain.Identities.PublicIdentityId localOwnerId, Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var ownerGuid = localOwnerId.Value;
         var peerGuid = peerId.Value;
 
         var entities = await db.PeerMailboxRouting
             .AsNoTracking()
-            .Where(r => r.PeerId == peerGuid)
+            .Where(r => r.OwnerIdentityId == ownerGuid && r.PeerId == peerGuid)
             .OrderByDescending(r => r.LastObservedAtUtc)
             .ToListAsync(ct);
 
         return entities.Select(MapEntityToDomain).ToList();
     }
 
-    public async Task<PeerMailboxRoutingCapability?> GetBestRouteAsync(Domain.Identities.PublicIdentityId peerId, DateTimeOffset nowUtc, CancellationToken ct = default)
+    public async Task<PeerMailboxRoutingCapability?> GetBestRouteAsync(Domain.Identities.PublicIdentityId localOwnerId, Domain.Identities.PublicIdentityId peerId, DateTimeOffset nowUtc, CancellationToken ct = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var ownerGuid = localOwnerId.Value;
         var peerGuid = peerId.Value;
 
         var entities = await db.PeerMailboxRouting
             .AsNoTracking()
-            .Where(r => r.PeerId == peerGuid &&
+            .Where(r => r.OwnerIdentityId == ownerGuid && r.PeerId == peerGuid &&
                         (r.BackpressureCooldownUntilUtc == null || r.BackpressureCooldownUntilUtc <= nowUtc))
             .OrderByDescending(r => r.LastSuccessAtUtc)
             .ThenByDescending(r => r.LastObservedAtUtc)
@@ -73,22 +76,24 @@ public sealed class SqlitePeerMailboxRoutingRepository : IPeerMailboxRoutingRepo
         ArgumentNullException.ThrowIfNull(capability);
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        var peerGuid = capability.OwnerIdentityId.Value;
+        var ownerGuid = capability.LocalOwnerIdentityId.Value;
+        var peerGuid = capability.PeerIdentityId.Value;
+        var relayGuid = capability.RelayIdentityId.Value;
         var endpointStr = capability.RelayEndpoint?.ToString() ?? string.Empty;
-        var routingGuid = Guid.Empty;
         var deliveryBytes = capability.DeliveryToken.Span.ToArray();
         var now = DateTimeOffset.UtcNow;
 
         var existing = await db.PeerMailboxRouting
-            .FirstOrDefaultAsync(r => r.PeerId == peerGuid && r.RelayEndpoint == endpointStr, ct);
+            .FirstOrDefaultAsync(r => r.OwnerIdentityId == ownerGuid && r.PeerId == peerGuid && r.RelayIdentityId == relayGuid, ct);
 
         if (existing == null)
         {
             var entity = new PeerMailboxRoutingEntity
             {
+                OwnerIdentityId = ownerGuid,
                 PeerId = peerGuid,
+                RelayIdentityId = relayGuid,
                 RelayEndpoint = endpointStr,
-                RoutingToken = routingGuid,
                 DeliveryToken = deliveryBytes,
                 LastObservedAtUtc = capability.LastObservedAtUtc,
                 LastSuccessAtUtc = capability.LastSuccessAtUtc,
@@ -99,7 +104,7 @@ public sealed class SqlitePeerMailboxRoutingRepository : IPeerMailboxRoutingRepo
         }
         else
         {
-            existing.RoutingToken = routingGuid;
+            existing.RelayEndpoint = endpointStr;
             existing.DeliveryToken = deliveryBytes;
             existing.LastObservedAtUtc = capability.LastObservedAtUtc;
             existing.LastSuccessAtUtc = capability.LastSuccessAtUtc;
@@ -116,10 +121,10 @@ public sealed class SqlitePeerMailboxRoutingRepository : IPeerMailboxRoutingRepo
             // Concurrent insert race condition: reload existing entity and update
             db.ChangeTracker.Clear();
             var reloaded = await db.PeerMailboxRouting
-                .FirstOrDefaultAsync(r => r.PeerId == peerGuid && r.RelayEndpoint == endpointStr, ct);
+                .FirstOrDefaultAsync(r => r.OwnerIdentityId == ownerGuid && r.PeerId == peerGuid && r.RelayIdentityId == relayGuid, ct);
             if (reloaded != null)
             {
-                reloaded.RoutingToken = routingGuid;
+                reloaded.RelayEndpoint = endpointStr;
                 reloaded.DeliveryToken = deliveryBytes;
                 reloaded.LastObservedAtUtc = capability.LastObservedAtUtc;
                 reloaded.LastSuccessAtUtc = capability.LastSuccessAtUtc;
@@ -131,20 +136,21 @@ public sealed class SqlitePeerMailboxRoutingRepository : IPeerMailboxRoutingRepo
     }
 
     public async Task RecordBackpressureAsync(
+        Domain.Identities.PublicIdentityId localOwnerId,
         Domain.Identities.PublicIdentityId peerId,
-        RelayEndpoint relayEndpoint,
+        Domain.Identities.PublicIdentityId relayIdentityId,
         TimeSpan retryAfter,
         DateTimeOffset nowUtc,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(relayEndpoint);
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
+        var ownerGuid = localOwnerId.Value;
         var peerGuid = peerId.Value;
-        var endpointStr = relayEndpoint.ToString();
+        var relayGuid = relayIdentityId.Value;
 
         var existing = await db.PeerMailboxRouting
-            .FirstOrDefaultAsync(r => r.PeerId == peerGuid && r.RelayEndpoint == endpointStr, ct);
+            .FirstOrDefaultAsync(r => r.OwnerIdentityId == ownerGuid && r.PeerId == peerGuid && r.RelayIdentityId == relayGuid, ct);
 
         if (existing != null)
         {
@@ -155,19 +161,20 @@ public sealed class SqlitePeerMailboxRoutingRepository : IPeerMailboxRoutingRepo
     }
 
     public async Task RecordSuccessAsync(
+        Domain.Identities.PublicIdentityId localOwnerId,
         Domain.Identities.PublicIdentityId peerId,
-        RelayEndpoint relayEndpoint,
+        Domain.Identities.PublicIdentityId relayIdentityId,
         DateTimeOffset nowUtc,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(relayEndpoint);
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
+        var ownerGuid = localOwnerId.Value;
         var peerGuid = peerId.Value;
-        var endpointStr = relayEndpoint.ToString();
+        var relayGuid = relayIdentityId.Value;
 
         var existing = await db.PeerMailboxRouting
-            .FirstOrDefaultAsync(r => r.PeerId == peerGuid && r.RelayEndpoint == endpointStr, ct);
+            .FirstOrDefaultAsync(r => r.OwnerIdentityId == ownerGuid && r.PeerId == peerGuid && r.RelayIdentityId == relayGuid, ct);
 
         if (existing != null)
         {
@@ -180,12 +187,16 @@ public sealed class SqlitePeerMailboxRoutingRepository : IPeerMailboxRoutingRepo
 
     private static PeerMailboxRoutingCapability MapEntityToDomain(PeerMailboxRoutingEntity entity)
     {
+        var ownerId = new Domain.Identities.PublicIdentityId(entity.OwnerIdentityId);
         var peerId = new Domain.Identities.PublicIdentityId(entity.PeerId);
+        var relayIdentityId = new Domain.Identities.PublicIdentityId(entity.RelayIdentityId);
         var deliveryToken = DeliveryToken.FromSpan(entity.DeliveryToken);
         var relayEndpoint = RelayEndpoint.Parse(entity.RelayEndpoint);
 
         return new PeerMailboxRoutingCapability(
+            ownerId,
             peerId,
+            relayIdentityId,
             deliveryToken,
             relayEndpoint,
             entity.LastObservedAtUtc,

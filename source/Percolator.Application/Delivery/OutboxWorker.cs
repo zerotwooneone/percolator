@@ -217,10 +217,10 @@ public sealed class OutboxWorker
             var outcome = sendResult.Value!;
             foreach (var unregPeerId in outcome.UnregisteredRecipientIds)
             {
-                var staleMap = await _deviceStore.GetDeviceMapAsync(unregPeerId, job.Route.RelayEndpoint, ct).ConfigureAwait(false);
+                var staleMap = await _deviceStore.GetDeviceMapAsync(job.OwnerIdentityId, unregPeerId, job.Route.RelayIdentityId, ct).ConfigureAwait(false);
                 foreach (var devId in staleMap.Keys)
                 {
-                    await _deviceStore.RemoveAsync(unregPeerId, job.Route.RelayEndpoint, devId, ct).ConfigureAwait(false);
+                    await _deviceStore.RemoveAsync(job.OwnerIdentityId, unregPeerId, job.Route.RelayIdentityId, devId, ct).ConfigureAwait(false);
                 }
             }
 

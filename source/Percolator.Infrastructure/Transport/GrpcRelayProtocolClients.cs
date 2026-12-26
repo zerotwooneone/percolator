@@ -379,6 +379,7 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
     private readonly IPeerContactRepository _contactRepository;
     private readonly ILocalIdentityKeyStore _identityKeyStore;
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
+    private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
     private readonly Percolator.Application.Services.GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly Percolator.Domain.Channels.Ports.IChannelRepository _channelRepository;
     private readonly ILocalDeviceContext _localDeviceContext;
@@ -393,6 +394,7 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
         IPeerContactRepository contactRepository,
         ILocalIdentityKeyStore identityKeyStore,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
+        IPeerIdentityKeyPinStore identityKeyPinStore,
         Percolator.Application.Services.GroupSendEndorsementCoordinator endorsementCoordinator,
         Percolator.Domain.Channels.Ports.IChannelRepository channelRepository,
         ILocalDeviceContext localDeviceContext,
@@ -406,6 +408,7 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
         _contactRepository = contactRepository ?? throw new ArgumentNullException(nameof(contactRepository));
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
+        _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _channelRepository = channelRepository ?? throw new ArgumentNullException(nameof(channelRepository));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
@@ -453,7 +456,7 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
 
             var contact = await _contactRepository.GetByPeerIdAsync(ownerId, recipientId, ct).ConfigureAwait(false);
             var recipientKey = contact?.PrimaryPublicKey
-                ?? await _deviceRegistrationStore.GetIdentityKeyAsync(recipientId, ct).ConfigureAwait(false);
+                ?? await _identityKeyPinStore.GetPinnedKeyAsync(ownerId, recipientId, ct).ConfigureAwait(false);
             if (recipientKey == null)
             {
                 return DomainResult.Failure(new DomainError("MISSING_RECIPIENT_IDENTITY_KEY", "Recipient identity key unavailable for receipt."));
@@ -465,7 +468,7 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
                 return DomainResult.Failure(new DomainError("MISSING_SENDER_IDENTITY_KEY", "Local identity private key unavailable for receipt."));
             }
 
-            var route = await _routingRepository.GetRouteForExchangeAsync(recipientId, endpoint, _timeProvider.UtcNow, ct).ConfigureAwait(false);
+            var route = await _routingRepository.GetRouteForExchangeAsync(ownerId, recipientId, relayEntry.RelayIdentityId, _timeProvider.UtcNow, ct).ConfigureAwait(false);
             GroupSendFullTokenBytes? singleMemberGroupToken = null;
             if (route?.DeliveryToken == null)
             {
@@ -505,7 +508,7 @@ public sealed class GrpcDecryptionErrorReceiptSender : IDecryptionErrorReceiptSe
                 receiptProto.ToByteArray(),
                 channelId.ToByteArray());
 
-            var regMap = await _deviceRegistrationStore.GetDeviceMapAsync(recipientId, endpoint, ct).ConfigureAwait(false);
+            var regMap = await _deviceRegistrationStore.GetDeviceMapAsync(ownerId, recipientId, relayEntry.RelayIdentityId, ct).ConfigureAwait(false);
             regMap.TryGetValue(recipientDeviceId, out var regId);
 
             var enqueueReq = new EnqueueMailboxRequestProto

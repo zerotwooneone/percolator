@@ -24,8 +24,9 @@ public readonly record struct ResolvedDeliveryRoute(
 public interface IRoutingCoordinator
 {
     ValueTask<DomainResult<ResolvedDeliveryRoute>> ResolveRouteAsync(
+        PublicIdentityId localOwnerId,
         PublicIdentityId targetPeerId,
-        RelayEndpoint? relayEndpoint = null,
+        PublicIdentityId? relayIdentityId = null,
         CancellationToken ct = default);
 }
 
@@ -43,19 +44,20 @@ public sealed class RoutingCoordinator : IRoutingCoordinator
     }
 
     public async ValueTask<DomainResult<ResolvedDeliveryRoute>> ResolveRouteAsync(
+        PublicIdentityId localOwnerId,
         PublicIdentityId targetPeerId,
-        RelayEndpoint? relayEndpoint = null,
+        PublicIdentityId? relayIdentityId = null,
         CancellationToken ct = default)
     {
         PeerMailboxRoutingCapability? route = null;
 
-        if (relayEndpoint != null)
+        if (relayIdentityId != null)
         {
-            route = await _routingRepo.GetRouteForExchangeAsync(targetPeerId, relayEndpoint, _timeProvider.UtcNow, ct).ConfigureAwait(false);
+            route = await _routingRepo.GetRouteForExchangeAsync(localOwnerId, targetPeerId, relayIdentityId.Value, _timeProvider.UtcNow, ct).ConfigureAwait(false);
         }
         else
         {
-            route = await _routingRepo.GetBestRouteAsync(targetPeerId, _timeProvider.UtcNow, ct).ConfigureAwait(false);
+            route = await _routingRepo.GetBestRouteAsync(localOwnerId, targetPeerId, _timeProvider.UtcNow, ct).ConfigureAwait(false);
         }
 
         if (route != null)

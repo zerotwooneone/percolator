@@ -83,8 +83,10 @@ public sealed class MismatchedDeviceHealerTests
         var pqSig = DeviceLinkProof.FromBytes(crypto.SignEd25519(targetPriv.Span, pqPub.Span));
         targetPriv.Dispose();
 
+        var relayIdentityId = PublicIdentityId.New();
         var deviceStore = new InMemoryPeerDeviceRegistrationStore();
-        await deviceStore.UpsertIdentityKeyAsync(targetId, targetIk);
+        var pinStore = new InMemoryPeerIdentityKeyPinStore();
+        await pinStore.VerifyOrPinAsync(ownerId, targetId, targetIk, time.UtcNow);
 
         var endorsementStore = new InMemoryGroupSendEndorsementStore();
         endorsementStore.Set(
@@ -124,15 +126,15 @@ public sealed class MismatchedDeviceHealerTests
             crypto,
             new FakeLocalDeviceContext(DeviceId.Primary),
             time,
-            new InMemoryPeerIdentityKeyPinStore(),
+            pinStore,
             new NoOpChannelLockService(),
             NullLogger<MismatchedDeviceHealer>.Instance);
 
         var mismatch = new MismatchedDeviceSet(targetId, new[] { new DeviceId(2) }, Array.Empty<DeviceId>(), Array.Empty<DeviceId>());
-        await healer.HealAsync(ownerId, mismatch, endpoint, PublicIdentityId.New(), groupChannelId: groupId);
+        await healer.HealAsync(ownerId, mismatch, endpoint, relayIdentityId, groupChannelId: groupId);
 
         preKeyClient.LastGroupSendToken.Should().NotBeNull();
-        var map = await deviceStore.GetDeviceMapAsync(targetId, endpoint);
+        var map = await deviceStore.GetDeviceMapAsync(ownerId, targetId, relayIdentityId);
         map.Should().ContainKey(new DeviceId(2));
         map[new DeviceId(2)].Should().Be(new RegistrationId(555u));
     }

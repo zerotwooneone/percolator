@@ -87,8 +87,9 @@ public sealed class PairwisePayloadSender : IPairwisePayloadSender
         }
 
         var cap = await _routingRepo.GetRouteForExchangeAsync(
+            context.SenderIdentityId,
             targetId,
-            relayEndpoint,
+            relayIdentityId.Value,
             _timeProvider.UtcNow,
             ct).ConfigureAwait(false);
 

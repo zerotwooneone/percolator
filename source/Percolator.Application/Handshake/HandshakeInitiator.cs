@@ -40,6 +40,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
     private readonly IPeerContactRepository _contactRepo;
     private readonly IChannelLockService _channelLockService;
     private readonly IRelayDirectory _relayDirectory;
+    private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
 
     public HandshakeInitiator(
         ILocalIdentityKeyStore identityKeyStore,
@@ -53,7 +54,8 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         IPeerDeviceRegistrationStore deviceRegistrationStore,
         IPeerContactRepository contactRepo,
         IChannelLockService channelLockService,
-        IRelayDirectory relayDirectory)
+        IRelayDirectory relayDirectory,
+        IPeerIdentityKeyPinStore identityKeyPinStore)
     {
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _sessionRepo = sessionRepo ?? throw new ArgumentNullException(nameof(sessionRepo));
@@ -68,6 +70,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         _contactRepo = contactRepo;
         _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
     }
 
     public async ValueTask<DomainResult<DirectRatchetSession>> InitiateHandshakeAsync(
@@ -229,7 +232,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         var channelId = groupChannelId.HasValue && groupChannelId.Value.IsValid
             ? groupChannelId.Value
             : ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayIdentityId);
-        var routeResult = await _routingCoordinator.ResolveRouteAsync(remotePeerId, relayEndpoint, ct).ConfigureAwait(false);
+        var routeResult = await _routingCoordinator.ResolveRouteAsync(ownerId, remotePeerId, relayIdentityId, ct).ConfigureAwait(false);
         var deliveryToken = routeResult.IsSuccess
             ? routeResult.Value.TargetDeliveryToken
             : null;
@@ -256,16 +259,25 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             return DomainResult<DirectRatchetSession>.Failure(jobResult.Error!);
         }
 
-        await _outboxRepo.SaveAsync(jobResult.Value!, ct);
-        await _deviceRegistrationStore.UpsertAsync(
-            remotePeerId,
-            relayEndpoint,
-            remoteBundle.DeviceId,
-            remoteBundle.RegistrationId,
-            ct).ConfigureAwait(false);
-        await _deviceRegistrationStore.UpsertIdentityKeyAsync(
+        var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+            ownerId,
             remotePeerId,
             remoteBundle.IdentityKey,
+            _timeProvider.UtcNow,
+            ct).ConfigureAwait(false);
+        if (pinOutcome == IdentityPinOutcome.KeyMismatch)
+        {
+            return DomainResult<DirectRatchetSession>.Failure(new DomainError(
+                "IDENTITY_KEY_MISMATCH", "Remote pre-key bundle identity key does not match pinned identity key."));
+        }
+
+        await _outboxRepo.SaveAsync(jobResult.Value!, ct);
+        await _deviceRegistrationStore.UpsertAsync(
+            ownerId,
+            remotePeerId,
+            relayIdentityId,
+            remoteBundle.DeviceId,
+            remoteBundle.RegistrationId,
             ct).ConfigureAwait(false);
         await _eventPublisher.PublishAsync(
             new OutboxJobEnqueuedEvent(jobResult.Value!.Id, ownerId, _timeProvider.UtcNow), ct);

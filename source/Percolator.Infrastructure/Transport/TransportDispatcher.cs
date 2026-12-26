@@ -96,6 +96,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
     private readonly DeliveryCertificateProvider _deliveryCertificateProvider;
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IPeerDeviceRegistrationStore _deviceRegistrationStore;
+    private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
     private readonly IChannelRelayResolver _channelRelayResolver;
     private readonly IRelayDirectory _relayDirectory;
     private readonly IPeerContactRepository _contactRepository;
@@ -109,6 +110,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
         DeliveryCertificateProvider deliveryCertificateProvider,
         GroupSendEndorsementCoordinator endorsementCoordinator,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
+        IPeerIdentityKeyPinStore identityKeyPinStore,
         IChannelRelayResolver channelRelayResolver,
         IRelayDirectory relayDirectory,
         IPeerContactRepository contactRepository,
@@ -121,6 +123,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
         _deliveryCertificateProvider = deliveryCertificateProvider ?? throw new ArgumentNullException(nameof(deliveryCertificateProvider));
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _deviceRegistrationStore = deviceRegistrationStore ?? throw new ArgumentNullException(nameof(deviceRegistrationStore));
+        _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
         _channelRelayResolver = channelRelayResolver ?? throw new ArgumentNullException(nameof(channelRelayResolver));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _contactRepository = contactRepository ?? throw new ArgumentNullException(nameof(contactRepository));
@@ -250,8 +253,9 @@ public sealed class TransportDispatcher : ITransportDispatcher
             }
 
             var registrations = await _deviceRegistrationStore.GetDeviceMapAsync(
+                first.OwnerIdentityId,
                 targetIdentityId.Value,
-                route.RelayEndpoint,
+                route.RelayIdentityId,
                 ct).ConfigureAwait(false);
 
             // When no 1:1 UAK is present, check if this is a group-scoped pairwise send (e.g. SKDM
@@ -510,7 +514,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
                         $"Active group member {member.Id} has no known identity key for MRM sealing."));
                 }
 
-                var peerRegs = await _deviceRegistrationStore.GetDeviceMapAsync(member.Id, job.Route.RelayEndpoint, ct).ConfigureAwait(false);
+                var peerRegs = await _deviceRegistrationStore.GetDeviceMapAsync(job.OwnerIdentityId, member.Id, job.Route.RelayIdentityId, ct).ConfigureAwait(false);
                 if (peerRegs.Count == 0)
                 {
                     return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError(
@@ -619,7 +623,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
             return contact.PrimaryPublicKey;
         }
 
-        return await _deviceRegistrationStore.GetIdentityKeyAsync(peerId, ct).ConfigureAwait(false);
+        return await _identityKeyPinStore.GetPinnedKeyAsync(ownerId, peerId, ct).ConfigureAwait(false);
     }
 
     private byte[] SealOneToOne(

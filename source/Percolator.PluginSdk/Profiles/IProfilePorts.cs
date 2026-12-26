@@ -57,7 +57,9 @@ public interface IPeerProfileRepository
 /// 16-byte sealed-sender delivery token (UAK) derived from the peer's profile key.
 /// </summary>
 public sealed record PeerMailboxRoutingCapability(
-    PublicIdentityId OwnerIdentityId,
+    PublicIdentityId LocalOwnerIdentityId,
+    PublicIdentityId PeerIdentityId,
+    PublicIdentityId RelayIdentityId,
     DeliveryToken DeliveryToken,
     RelayEndpoint RelayEndpoint,
     DateTimeOffset LastObservedAtUtc = default,
@@ -74,16 +76,16 @@ public sealed record PeerMailboxRoutingCapability(
 public interface IPeerMailboxRoutingRepository
 {
     Task SaveAsync(PeerMailboxRoutingCapability capability, CancellationToken ct = default);
-    Task<PeerMailboxRoutingCapability?> GetByPeerIdAsync(PublicIdentityId peerId, CancellationToken ct = default);
-    Task<IReadOnlyList<PeerMailboxRoutingCapability>> GetRoutesForPeerAsync(PublicIdentityId peerId, CancellationToken ct = default);
-    Task<PeerMailboxRoutingCapability?> GetBestRouteAsync(PublicIdentityId peerId, DateTimeOffset nowUtc, CancellationToken ct = default);
-    async Task<PeerMailboxRoutingCapability?> GetRouteForExchangeAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, DateTimeOffset nowUtc, CancellationToken ct = default)
+    Task<PeerMailboxRoutingCapability?> GetByPeerIdAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, CancellationToken ct = default);
+    Task<IReadOnlyList<PeerMailboxRoutingCapability>> GetRoutesForPeerAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, CancellationToken ct = default);
+    Task<PeerMailboxRoutingCapability?> GetBestRouteAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, DateTimeOffset nowUtc, CancellationToken ct = default);
+    async Task<PeerMailboxRoutingCapability?> GetRouteForExchangeAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId, DateTimeOffset nowUtc, CancellationToken ct = default)
     {
-        var routes = await GetRoutesForPeerAsync(peerId, ct).ConfigureAwait(false);
-        return routes.FirstOrDefault(r => r.RelayEndpoint == relayEndpoint && r.IsAvailable(nowUtc));
+        var routes = await GetRoutesForPeerAsync(localOwnerId, peerId, ct).ConfigureAwait(false);
+        return routes.FirstOrDefault(r => r.RelayIdentityId == relayIdentityId && r.IsAvailable(nowUtc));
     }
-    Task RecordBackpressureAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, TimeSpan retryAfter, DateTimeOffset nowUtc, CancellationToken ct = default);
-    Task RecordSuccessAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, DateTimeOffset nowUtc, CancellationToken ct = default);
+    Task RecordBackpressureAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId, TimeSpan retryAfter, DateTimeOffset nowUtc, CancellationToken ct = default);
+    Task RecordSuccessAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId, DateTimeOffset nowUtc, CancellationToken ct = default);
 }
 
 /// <summary>

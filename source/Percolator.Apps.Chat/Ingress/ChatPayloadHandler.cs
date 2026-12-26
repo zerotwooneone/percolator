@@ -253,12 +253,26 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                     ? DeliveryToken.FromBytes(dto.DeliveryTokenBytes)
                     : DeliveryToken.DeriveFromProfileKey(profileKey);
 
-                var capability = new PeerMailboxRoutingCapability(
-                    context.SenderIdentityId,
-                    deliveryToken,
-                    relayEndpoint,
-                    _timeProvider.UtcNow);
-                await _peerMailboxRoutingRepo.SaveAsync(capability, ct).ConfigureAwait(false);
+                var capabilityRelayIdentityId = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+                    .FirstOrDefault(entry => entry.Endpoint == relayEndpoint)
+                    ?.RelayIdentityId;
+                if (capabilityRelayIdentityId.HasValue)
+                {
+                    var capability = new PeerMailboxRoutingCapability(
+                        context.RecipientIdentityId,
+                        context.SenderIdentityId,
+                        capabilityRelayIdentityId.Value,
+                        deliveryToken,
+                        relayEndpoint,
+                        _timeProvider.UtcNow);
+                    await _peerMailboxRoutingRepo.SaveAsync(capability, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    _logger.LogWarning(
+                        "Skipped mailbox routing capability for channel {ChannelId}: no linked relay matches endpoint {Endpoint}.",
+                        context.ChannelId, relayEndpoint.Value);
+                }
 
                 var targetChannelId = (dto.ChannelId != default && dto.ChannelId != context.ChannelId)
                     ? dto.ChannelId

@@ -331,7 +331,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IHandshakeResponder, HandshakeResponder>();
         services.AddScoped<IInboundIngressPipeline, InboundIngressPipeline>();
         services.AddScoped<IGroupStateSynchronizer, Percolator.Application.Groups.GroupStateSynchronizer>();
-        services.AddScoped<IPeerIdentityKeyPinStore, SqlitePeerIdentityKeyPinStore>();
+        services.AddSingleton<IPeerIdentityKeyPinStore, SqlitePeerIdentityKeyPinStore>();
         services.AddSingleton<IGroupStatePersistenceUnit, SqliteGroupStatePersistenceUnit>();
         services.AddSingleton<Percolator.Application.Groups.IGroupReconcileGate, Percolator.Application.Groups.GroupReconcileGate>();
         services.AddScoped<Percolator.Application.Groups.PendingGroupMembershipConfirmer>();

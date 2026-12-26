@@ -4,16 +4,11 @@ using System;
 
 public sealed class PeerDeviceRegistrationEntity
 {
+    public Guid OwnerIdentityId { get; set; }
     public Guid PeerIdentityId { get; set; }
-    public string RelayEndpoint { get; set; } = string.Empty;
+    public Guid RelayIdentityId { get; set; }
     public uint DeviceId { get; set; }
     public uint RegistrationId { get; set; }
-}
-
-public sealed class PeerIdentityKeyEntity
-{
-    public Guid PeerIdentityId { get; set; }
-    public byte[] IdentityKey { get; set; } = Array.Empty<byte>(); // 32 bytes
 }
 
 public sealed class RelayPreKeyEntity

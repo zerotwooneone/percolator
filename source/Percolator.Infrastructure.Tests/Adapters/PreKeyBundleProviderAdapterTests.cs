@@ -74,24 +74,24 @@ public sealed class PreKeyBundleProviderAdapterTests
 
         public Task SaveAsync(PeerMailboxRoutingCapability capability, CancellationToken ct = default)
         {
-            Capabilities.RemoveAll(c => c.OwnerIdentityId == capability.OwnerIdentityId && c.RelayEndpoint == capability.RelayEndpoint);
+            Capabilities.RemoveAll(c => c.LocalOwnerIdentityId == capability.LocalOwnerIdentityId && c.PeerIdentityId == capability.PeerIdentityId && c.RelayIdentityId == capability.RelayIdentityId);
             Capabilities.Add(capability);
             return Task.CompletedTask;
         }
 
-        public Task<PeerMailboxRoutingCapability?> GetByPeerIdAsync(Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default) =>
-            Task.FromResult(Capabilities.FirstOrDefault(c => c.OwnerIdentityId == peerId));
+        public Task<PeerMailboxRoutingCapability?> GetByPeerIdAsync(Domain.Identities.PublicIdentityId localOwnerId, Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default) =>
+            Task.FromResult(Capabilities.FirstOrDefault(c => c.LocalOwnerIdentityId == localOwnerId && c.PeerIdentityId == peerId));
 
-        public Task<IReadOnlyList<PeerMailboxRoutingCapability>> GetRoutesForPeerAsync(Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<PeerMailboxRoutingCapability>>(Capabilities.Where(c => c.OwnerIdentityId == peerId).ToList());
+        public Task<IReadOnlyList<PeerMailboxRoutingCapability>> GetRoutesForPeerAsync(Domain.Identities.PublicIdentityId localOwnerId, Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<PeerMailboxRoutingCapability>>(Capabilities.Where(c => c.LocalOwnerIdentityId == localOwnerId && c.PeerIdentityId == peerId).ToList());
 
-        public Task<PeerMailboxRoutingCapability?> GetBestRouteAsync(Domain.Identities.PublicIdentityId peerId, DateTimeOffset nowUtc, CancellationToken ct = default) =>
-            Task.FromResult(Capabilities.FirstOrDefault(c => c.OwnerIdentityId == peerId));
+        public Task<PeerMailboxRoutingCapability?> GetBestRouteAsync(Domain.Identities.PublicIdentityId localOwnerId, Domain.Identities.PublicIdentityId peerId, DateTimeOffset nowUtc, CancellationToken ct = default) =>
+            Task.FromResult(Capabilities.FirstOrDefault(c => c.LocalOwnerIdentityId == localOwnerId && c.PeerIdentityId == peerId));
 
-        public Task RecordBackpressureAsync(Domain.Identities.PublicIdentityId peerId, RelayEndpoint relayEndpoint, TimeSpan retryAfter, DateTimeOffset nowUtc, CancellationToken ct = default) =>
+        public Task RecordBackpressureAsync(Domain.Identities.PublicIdentityId localOwnerId, Domain.Identities.PublicIdentityId peerId, Domain.Identities.PublicIdentityId relayIdentityId, TimeSpan retryAfter, DateTimeOffset nowUtc, CancellationToken ct = default) =>
             Task.CompletedTask;
 
-        public Task RecordSuccessAsync(Domain.Identities.PublicIdentityId peerId, RelayEndpoint relayEndpoint, DateTimeOffset nowUtc, CancellationToken ct = default) =>
+        public Task RecordSuccessAsync(Domain.Identities.PublicIdentityId localOwnerId, Domain.Identities.PublicIdentityId peerId, Domain.Identities.PublicIdentityId relayIdentityId, DateTimeOffset nowUtc, CancellationToken ct = default) =>
             Task.CompletedTask;
     }
 
@@ -195,7 +195,9 @@ public sealed class PreKeyBundleProviderAdapterTests
         var routingRepo = new InMemoryRoutingRepo
         {
             Capability = new PeerMailboxRoutingCapability(
+                requesterId,
                 peerId,
+                Domain.Identities.PublicIdentityId.New(),
                 DeliveryToken.FromSpan(new byte[16]),
                 RelayEndpoint.FromHostAndPort("localhost", 50051),
                 LastObservedAtUtc: DateTimeOffset.UtcNow)
@@ -264,7 +266,9 @@ public sealed class PreKeyBundleProviderAdapterTests
         var routingRepo = new InMemoryRoutingRepo
         {
             Capability = new PeerMailboxRoutingCapability(
+                requesterId,
                 peerId,
+                relayId,
                 DeliveryToken.FromSpan(new byte[16]),
                 relayEndpoint,
                 LastObservedAtUtc: DateTimeOffset.UtcNow)
@@ -328,9 +332,9 @@ public sealed class PreKeyBundleProviderAdapterTests
         var preKeyRepo = new InMemoryPreKeyRepo { Bundle = hostedBundle };
         var routingRepo = new InMemoryRoutingRepo();
         await routingRepo.SaveAsync(new PeerMailboxRoutingCapability(
-            peerId, DeliveryToken.FromSpan(new byte[16]), relay1Endpoint, LastObservedAtUtc: DateTimeOffset.UtcNow));
+            requesterId, peerId, Domain.Identities.PublicIdentityId.New(), DeliveryToken.FromSpan(new byte[16]), relay1Endpoint, LastObservedAtUtc: DateTimeOffset.UtcNow));
         await routingRepo.SaveAsync(new PeerMailboxRoutingCapability(
-            peerId, DeliveryToken.FromSpan(new byte[16]), relay2Endpoint, LastObservedAtUtc: DateTimeOffset.UtcNow));
+            requesterId, peerId, Domain.Identities.PublicIdentityId.New(), DeliveryToken.FromSpan(new byte[16]), relay2Endpoint, LastObservedAtUtc: DateTimeOffset.UtcNow));
 
         var adapter = new PreKeyBundleProviderAdapter(routingRepo, new StubPeerGrpcChannelFactory(), new StubRelayDirectory(), new Percolator.Application.Sessions.PrimaryLocalDeviceContext(), preKeyRepo);
 

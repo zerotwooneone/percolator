@@ -26,9 +26,10 @@ public sealed class PeerProfileSnapshotEntity
 
 public sealed class PeerMailboxRoutingEntity
 {
+    public Guid OwnerIdentityId { get; set; }
     public Guid PeerId { get; set; }
+    public Guid RelayIdentityId { get; set; }
     public string RelayEndpoint { get; set; } = string.Empty;
-    public Guid RoutingToken { get; set; }
     public byte[] DeliveryToken { get; set; } = Array.Empty<byte>();
     public DateTimeOffset LastObservedAtUtc { get; set; }
     public DateTimeOffset? LastSuccessAtUtc { get; set; }

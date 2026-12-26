@@ -280,7 +280,7 @@ public sealed class OutboundConnectionWorkflowTests
 
         // Initial handshake does not fabricate a random 1:1 UAK route; the peer's real UAK
         // arrives post-approval via ProfileCapability.
-        var route = await _routingRepo.GetByPeerIdAsync(_peerId);
+        var route = await _routingRepo.GetByPeerIdAsync(_ownerId, _peerId);
         route.Should().BeNull();
     }
 

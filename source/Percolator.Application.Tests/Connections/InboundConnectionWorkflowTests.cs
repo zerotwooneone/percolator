@@ -65,7 +65,9 @@ public sealed class InboundConnectionWorkflowTests
             new[] { _personaId }));
 
         _routingRepo.SaveAsync(new PeerMailboxRoutingCapability(
+            _personaId,
             _requesterId,
+            _relayIdentityId,
             DeliveryToken.FromBytesOwned(new byte[16]),
             _relayEndpoint,
             _timeProvider.UtcNow)).GetAwaiter().GetResult();

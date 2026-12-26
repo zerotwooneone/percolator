@@ -157,8 +157,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
             ct).ConfigureAwait(false);
 
         var pinnedKey = contact?.PrimaryPublicKey
-            ?? await _identityKeyPinStore.GetPinnedKeyAsync(envelope.RecipientIdentityId, envelope.SenderIdentityId, ct).ConfigureAwait(false)
-            ?? await _deviceRegistrationStore.GetIdentityKeyAsync(envelope.SenderIdentityId, ct).ConfigureAwait(false);
+            ?? await _identityKeyPinStore.GetPinnedKeyAsync(envelope.RecipientIdentityId, envelope.SenderIdentityId, ct).ConfigureAwait(false);
 
         if (contact != null)
         {
@@ -339,8 +338,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         if (envelope.Receipt.ContentHint == DecryptionErrorContentHint.Resendable)
         {
             var pinnedKey = contact?.PrimaryPublicKey
-                ?? await _identityKeyPinStore.GetPinnedKeyAsync(envelope.RecipientIdentityId, envelope.SenderIdentityId, ct).ConfigureAwait(false)
-                ?? await _deviceRegistrationStore.GetIdentityKeyAsync(envelope.SenderIdentityId, ct).ConfigureAwait(false);
+                ?? await _identityKeyPinStore.GetPinnedKeyAsync(envelope.RecipientIdentityId, envelope.SenderIdentityId, ct).ConfigureAwait(false);
             if (pinnedKey == null)
             {
                 return DomainResult.Success();
@@ -396,8 +394,9 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
         }
 
         var route = await _mailboxRoutingRepository.GetRouteForExchangeAsync(
+            envelope.RecipientIdentityId,
             envelope.SenderIdentityId,
-            endpoint,
+            relayIdentityId.Value,
             _timeProvider.UtcNow,
             ct).ConfigureAwait(false);
 

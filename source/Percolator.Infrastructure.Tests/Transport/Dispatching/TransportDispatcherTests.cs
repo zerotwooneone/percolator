@@ -63,12 +63,18 @@ public sealed class TransportDispatcherTests
 
     private sealed class StubDeviceRegistrationStore : IPeerDeviceRegistrationStore
     {
-        public Task UpsertAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, DeviceId deviceId, RegistrationId registrationId, CancellationToken ct = default) => Task.CompletedTask;
-        public Task<IReadOnlyDictionary<DeviceId, RegistrationId>> GetDeviceMapAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, CancellationToken ct = default)
+        public Task UpsertAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId, DeviceId deviceId, RegistrationId registrationId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<IReadOnlyDictionary<DeviceId, RegistrationId>> GetDeviceMapAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyDictionary<DeviceId, RegistrationId>>(new Dictionary<DeviceId, RegistrationId>());
-        public Task RemoveAsync(PublicIdentityId peerId, RelayEndpoint relayEndpoint, DeviceId deviceId, CancellationToken ct = default) => Task.CompletedTask;
-        public Task UpsertIdentityKeyAsync(PublicIdentityId peerId, IdentityKey identityKey, CancellationToken ct = default) => Task.CompletedTask;
-        public Task<IdentityKey?> GetIdentityKeyAsync(PublicIdentityId peerId, CancellationToken ct = default) => Task.FromResult<IdentityKey?>(null);
+        public Task RemoveAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, PublicIdentityId relayIdentityId, DeviceId deviceId, CancellationToken ct = default) => Task.CompletedTask;
+    }
+
+    private sealed class StubPeerIdentityKeyPinStore : IPeerIdentityKeyPinStore
+    {
+        public Task<IdentityKey?> GetPinnedKeyAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, CancellationToken ct = default)
+            => Task.FromResult<IdentityKey?>(null);
+        public Task<IdentityPinOutcome> VerifyOrPinAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, IdentityKey observedKey, DateTimeOffset observedAtUtc, CancellationToken ct = default)
+            => Task.FromResult(IdentityPinOutcome.PinnedFirstUse);
     }
 
     private sealed class StubChannelRelayResolver : IChannelRelayResolver
@@ -149,6 +155,7 @@ public sealed class TransportDispatcherTests
             certProvider,
             endorsementCoordinator,
             new StubDeviceRegistrationStore(),
+            new StubPeerIdentityKeyPinStore(),
             new StubChannelRelayResolver(),
             new StubRelayDirectory(),
             new StubContactRepo(),

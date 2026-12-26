@@ -81,11 +81,15 @@ public static class PairwiseSessionEstablishment
         IHandshakeInitiator handshakeInitiator,
         IPeerDeviceRegistrationStore deviceRegistrationStore,
         IPeerContactRepository peerContactRepo,
+        IPeerIdentityKeyPinStore identityKeyPinStore,
         ICryptoEngine cryptoEngine,
+        IDateTimeProvider timeProvider,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(peerContactRepo);
+        ArgumentNullException.ThrowIfNull(identityKeyPinStore);
         ArgumentNullException.ThrowIfNull(cryptoEngine);
+        ArgumentNullException.ThrowIfNull(timeProvider);
 
         var bundleResult = await preKeyBundleProvider.FetchConsumableBundleAsync(
             ownerId, remotePeerId, deviceId: null, relayEndpoint, ct).ConfigureAwait(false);
@@ -133,15 +137,24 @@ public static class PairwiseSessionEstablishment
             }
 
             await deviceRegistrationStore.UpsertAsync(
+                ownerId,
                 remotePeerId,
-                relayEndpoint,
+                relayIdentityId,
                 bundle.DeviceId,
                 bundle.RegistrationId,
                 ct).ConfigureAwait(false);
-            await deviceRegistrationStore.UpsertIdentityKeyAsync(
+            var pinOutcome = await identityKeyPinStore.VerifyOrPinAsync(
+                ownerId,
                 remotePeerId,
                 bundle.IdentityKey,
+                timeProvider.UtcNow,
                 ct).ConfigureAwait(false);
+            if (pinOutcome == IdentityPinOutcome.KeyMismatch)
+            {
+                return DomainResult<DeviceId>.Failure(new DomainError(
+                    "IDENTITY_KEY_MISMATCH",
+                    "Remote pre-key bundle identity key does not match pinned identity key."));
+            }
             return DomainResult<DeviceId>.Success(bundle.DeviceId);
         }
 
@@ -183,10 +196,10 @@ public static class PairwiseSessionEstablishment
         IPeerDeviceRegistrationStore deviceRegistrationStore,
         PublicIdentityId ownerId,
         PublicIdentityId remotePeerId,
-        RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         CancellationToken ct)
     {
-        var stored = await deviceRegistrationStore.GetDeviceMapAsync(remotePeerId, relayEndpoint, ct).ConfigureAwait(false);
+        var stored = await deviceRegistrationStore.GetDeviceMapAsync(ownerId, remotePeerId, relayIdentityId, ct).ConfigureAwait(false);
         if (stored.Count > 0)
         {
             return stored.Keys.OrderBy(device => device.Value).ToArray();
