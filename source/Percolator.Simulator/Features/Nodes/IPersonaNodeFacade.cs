@@ -91,7 +91,6 @@ public interface IPersonaNodeFacade
 
     Task<DomainResult> RerollProfileAsync(string? newDisplayName = null, CancellationToken ct = default);
     Task<string?> GetPeerProfileDisplayNameAsync(PublicIdentityId peerId, CancellationToken ct = default);
-    Task<byte[]?> GetPeerAvatarAsync(PublicIdentityId peerId, CancellationToken ct = default);
     Task<PersonaCryptoStateReadModel> GetCryptoStateAsync(CancellationToken ct = default);
     Task<DomainResult> RotateSignedPreKeyAsync(CancellationToken ct = default);
     Task<DomainResult> ReplenishOneTimePreKeysAsync(CancellationToken ct = default);

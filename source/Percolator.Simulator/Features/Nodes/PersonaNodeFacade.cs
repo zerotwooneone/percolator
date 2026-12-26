@@ -1038,13 +1038,6 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         return profile?.DisplayName;
     }
 
-    public async Task<byte[]?> GetPeerAvatarAsync(PublicIdentityId peerId, CancellationToken ct = default)
-    {
-        using var scope = _personaHost.Services.CreateScope();
-        var profileQuery = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
-        return await GetAvatarPngCachedAsync(profileQuery, peerId, ct).ConfigureAwait(false);
-    }
-
     private async Task<byte[]?> GetAvatarPngCachedAsync(
         IPeerProfileQueryService profileQuery, PublicIdentityId peerId, CancellationToken ct)
     {
@@ -1062,11 +1055,11 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             }
 
             var png = await profileQuery.GetAvatarAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
-            if (png is not null || !profile.HasAvatar)
+            if (png is not null)
             {
-                // Only negative-cache when the peer genuinely has no avatar. A transient
-                // IsCachedLocally miss (blob still downloading / relay offline at ingest) must
-                // not pin null for the whole revision — the next read retries the cache gate.
+                // No negative caching: a null result can mean "no avatar", "blob not yet
+                // downloaded", or "snapshot not yet persisted" — none are safe to pin for a
+                // whole revision. The next read retries the cache gate.
                 _avatarCache.Set(peerId, profile.Revision, png);
             }
 
