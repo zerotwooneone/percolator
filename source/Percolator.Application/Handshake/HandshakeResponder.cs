@@ -311,55 +311,21 @@ public sealed class HandshakeResponder : IHandshakeResponder
                     return DomainResult.Success();
                 }
 
-                var innerResult = _wirePacker.UnpackDirectRatchetMessage(
-                    channelId,
-                    envelope.RecipientIdentityId,
-                    envelope.SenderIdentityId,
-                    envelope.SenderDeviceId,
-                    envelope.EncryptedPayload,
-                    envelope.ReceivedAtUtc);
-                if (innerResult.IsFailure || innerResult.Value == null)
-                {
-                    return DomainResult.Failure(new DomainError(
-                        "HANDSHAKE_DECRYPT_FAILED",
-                        innerResult.Error.Description));
-                }
-
-                var inner = innerResult.Value;
                 var trialSession = matchedSession.Clone();
-                var stepResult = trialSession.ConsumeReceivingKey(
-                    inner.Header.EphemeralPublicKey, inner.Header.Counter, _cryptoEngine);
-                if (!stepResult.IsSuccess)
+                var decryptResult = DecryptInnerHandshakePayload(
+                    trialSession, trialSession.LocalIdentityKey, channelId, envelope);
+                if (decryptResult.IsFailure)
                 {
                     trialSession.Zeroize();
-                    if (stepResult.Error.Code == "DUPLICATE_MESSAGE")
+                    if (decryptResult.Error.Code == "DUPLICATE_MESSAGE")
                     {
                         return DomainResult.Success();
                     }
 
-                    return DomainResult.Failure(stepResult.Error!);
+                    return DomainResult.Failure(decryptResult.Error);
                 }
 
-                var messageKey = stepResult.Value;
-                try
-                {
-                    using var expanded = messageKey.Expand(inner.Header.Counter);
-                    decryptedToDispatch = _cryptoEngine.DecryptAesGcm(
-                        expanded.CipherKey,
-                        expanded.Nonce,
-                        inner.Ciphertext.Span,
-                        DirectRatchetSession.BuildCanonicalAssociatedData(
-                            envelope.SenderIdentityKey, trialSession.LocalIdentityKey, inner.Header));
-                }
-                catch (Exception ex)
-                {
-                    trialSession.Zeroize();
-                    return DomainResult.Failure(new DomainError("HANDSHAKE_DECRYPT_FAILED", ex.Message));
-                }
-                finally
-                {
-                    messageKey.Dispose();
-                }
+                decryptedToDispatch = decryptResult.Value;
 
                 if (matched.Value.IsActive)
                 {
@@ -380,18 +346,9 @@ public sealed class HandshakeResponder : IHandshakeResponder
             }
             else
             {
-                // Case 2: fresh InitiatorBaseKey — volatile replay filter, non-destructive
-                // pre-key reads, X3DH + AEAD verify on a candidate session; pre-keys are
-                // consumed only after AEAD succeeds.
-                if (!_replayFilter.TryRecordAndValidate(
-                        envelope.SenderIdentityId,
-                        envelope.SenderEphemeralKey,
-                        envelope.ReceivedAtUtc))
-                {
-                    return DomainResult.Failure(new DomainError(
-                        "HANDSHAKE_REPLAY_DETECTED", "Handshake invitation contains duplicate or replayed ephemeral key."));
-                }
-
+                // Case 2: fresh InitiatorBaseKey — non-destructive pre-key reads, X3DH +
+                // AEAD verify on a candidate session; the replay filters and pre-key
+                // consumption only run after AEAD succeeds.
                 var signedPreKeyPriv = await _preKeyStore.GetSignedPreKeyPrivateAsync(
                     envelope.RecipientIdentityId,
                     localDeviceId,
@@ -486,56 +443,35 @@ public sealed class HandshakeResponder : IHandshakeResponder
 
                 if (envelope.EncryptedPayload.Length > 0)
                 {
-                    var innerResult = _wirePacker.UnpackDirectRatchetMessage(
-                        channelId,
-                        envelope.RecipientIdentityId,
-                        envelope.SenderIdentityId,
-                        envelope.SenderDeviceId,
-                        envelope.EncryptedPayload,
-                        envelope.ReceivedAtUtc);
-                    if (innerResult.IsFailure || innerResult.Value == null)
+                    var decryptResult = DecryptInnerHandshakePayload(
+                        session, receiverIdentityPub, channelId, envelope);
+                    if (decryptResult.IsFailure)
                     {
                         session.Zeroize();
-                        return DomainResult.Failure(new DomainError(
-                            "HANDSHAKE_DECRYPT_FAILED",
-                            innerResult.Error.Description));
+                        return DomainResult.Failure(decryptResult.Error);
                     }
 
-                    var inner = innerResult.Value;
-                    var stepResult = session.ConsumeReceivingKey(
-                        inner.Header.EphemeralPublicKey, inner.Header.Counter, _cryptoEngine);
-                    if (!stepResult.IsSuccess)
-                    {
-                        session.Zeroize();
-                        return DomainResult.Failure(new DomainError(
-                            "HANDSHAKE_DECRYPT_FAILED",
-                            stepResult.Error.Description));
-                    }
-
-                    var messageKey = stepResult.Value;
-                    try
-                    {
-                        using var expanded = messageKey.Expand(inner.Header.Counter);
-                        decryptedToDispatch = _cryptoEngine.DecryptAesGcm(
-                            expanded.CipherKey,
-                            expanded.Nonce,
-                            inner.Ciphertext.Span,
-                            DirectRatchetSession.BuildCanonicalAssociatedData(
-                                envelope.SenderIdentityKey, receiverIdentityPub, inner.Header));
-                    }
-                    catch (Exception ex)
-                    {
-                        session.Zeroize();
-                        return DomainResult.Failure(new DomainError("HANDSHAKE_DECRYPT_FAILED", ex.Message));
-                    }
-                    finally
-                    {
-                        messageKey.Dispose();
-                    }
+                    decryptedToDispatch = decryptResult.Value;
                 }
 
-                // Post-AEAD commit: durable replay gate first, then consume the pre-keys
-                // the verified handshake actually referenced.
+                // Post-AEAD commit — only now, with the handshake cryptographically
+                // verified, may anything record or consume:
+                // 1. Volatile replay filter — needed only for OPK-less invitations, which
+                //    have no single-use token; OPK-carrying invites are already single-use
+                //    via atomic consumption. Running it after AEAD means a corrupted first
+                //    delivery never burns the retry path.
+                if (envelope.OneTimePreKeyId == null &&
+                    !_replayFilter.TryRecordAndValidate(
+                        envelope.SenderIdentityId,
+                        envelope.SenderEphemeralKey,
+                        envelope.ReceivedAtUtc))
+                {
+                    session.Zeroize();
+                    return DomainResult.Failure(new DomainError(
+                        "HANDSHAKE_REPLAY_DETECTED", "Handshake invitation contains duplicate or replayed ephemeral key."));
+                }
+
+                // 2. Durable replay gate — survives restarts, unlike the volatile filter.
                 var recorded = await _preKeyStore.TryRecordPreKeyHandshakeUsedAsync(
                     envelope.RecipientIdentityId,
                     localDeviceId,
@@ -551,18 +487,35 @@ public sealed class HandshakeResponder : IHandshakeResponder
                         "HANDSHAKE_REPLAY_DETECTED", "Handshake invitation contains duplicate or replayed ephemeral key."));
                 }
 
+                // 3. Consume the pre-keys the verified handshake referenced — fail closed
+                //    when a concurrent handshake consumed one between read and commit,
+                //    never commit a session built on a pre-key another initiation spent.
                 if (envelope.OneTimePreKeyId.HasValue)
                 {
                     var consumedOpk = await _preKeyStore.TryConsumeOneTimePreKeyPrivateAsync(
                         envelope.RecipientIdentityId, localDeviceId, envelope.OneTimePreKeyId.Value, ct).ConfigureAwait(false);
-                    consumedOpk?.Dispose();
+                    if (consumedOpk == null)
+                    {
+                        session.Zeroize();
+                        return DomainResult.Failure(new DomainError(
+                            "PREKEY_ALREADY_CONSUMED",
+                            "One-time pre-key was consumed by a concurrent handshake before commit."));
+                    }
+                    consumedOpk.Dispose();
                 }
 
                 if (!storedPqKey.IsLastResort)
                 {
                     var consumedPq = await _preKeyStore.TryConsumePqOneTimePreKeyAsync(
                         envelope.RecipientIdentityId, localDeviceId, envelope.PqPreKeyId, ct).ConfigureAwait(false);
-                    consumedPq?.PrivateKey.Dispose();
+                    if (consumedPq == null)
+                    {
+                        session.Zeroize();
+                        return DomainResult.Failure(new DomainError(
+                            "PREKEY_ALREADY_CONSUMED",
+                            "PQ one-time pre-key was consumed by a concurrent handshake before commit."));
+                    }
+                    consumedPq.PrivateKey.Dispose();
                 }
 
                 var placement = record.DecidePeerInitiationPlacement(envelope.SenderEphemeralKey, envelope.SenderIdentityKey);
@@ -735,6 +688,61 @@ public sealed class HandshakeResponder : IHandshakeResponder
         }
 
         return DomainResult.Success();
+    }
+
+    /// <summary>
+    /// Unpacks the inner <c>DirectSessionPackageProto</c> inside a PreKey envelope, consumes
+    /// the receiving-chain message key on <paramref name="session"/> for the wire header's
+    /// (ratchet pub, counter), and AEAD-decrypts under the canonical 104-byte associated
+    /// data. Mutates <paramref name="session"/> only through the consumed receiving chain —
+    /// callers zeroize a discarded candidate/trial session on failure.
+    /// </summary>
+    private DomainResult<byte[]> DecryptInnerHandshakePayload(
+        DirectRatchetSession session,
+        IdentityKey responderIdentityKey,
+        ChannelId channelId,
+        InboundHandshakeEnvelope envelope)
+    {
+        var innerResult = _wirePacker.UnpackDirectRatchetMessage(
+            channelId,
+            envelope.RecipientIdentityId,
+            envelope.SenderIdentityId,
+            envelope.SenderDeviceId,
+            envelope.EncryptedPayload,
+            envelope.ReceivedAtUtc);
+        if (innerResult.IsFailure || innerResult.Value == null)
+        {
+            return DomainResult<byte[]>.Failure(new DomainError(
+                "HANDSHAKE_DECRYPT_FAILED", innerResult.Error.Description));
+        }
+
+        var inner = innerResult.Value;
+        var stepResult = session.ConsumeReceivingKey(
+            inner.Header.EphemeralPublicKey, inner.Header.Counter, _cryptoEngine);
+        if (!stepResult.IsSuccess)
+        {
+            return DomainResult<byte[]>.Failure(stepResult.Error);
+        }
+
+        var messageKey = stepResult.Value;
+        try
+        {
+            using var expanded = messageKey.Expand(inner.Header.Counter);
+            return DomainResult<byte[]>.Success(_cryptoEngine.DecryptAesGcm(
+                expanded.CipherKey,
+                expanded.Nonce,
+                inner.Ciphertext.Span,
+                DirectRatchetSession.BuildCanonicalAssociatedData(
+                    envelope.SenderIdentityKey, responderIdentityKey, inner.Header)));
+        }
+        catch (CryptographicException ex)
+        {
+            return DomainResult<byte[]>.Failure(new DomainError("HANDSHAKE_DECRYPT_FAILED", ex.Message));
+        }
+        finally
+        {
+            messageKey.Dispose();
+        }
     }
 }
 

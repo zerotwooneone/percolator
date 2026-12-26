@@ -197,8 +197,17 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
         }
 
         // Assemble handshake outbox package
-        uint signedPreKeyId = remoteBundle.SignedPreKeyId.Value;
         uint? oneTimePreKeyId = remoteBundle.OneTimePreKey != null ? remoteBundle.OneTimePreKeyId : null;
+
+        var pending = new UnacknowledgedPreKeyState(
+            ownerPublicKey,
+            initiatorResult.EphemeralPublicKey,
+            remoteBundle.SignedPreKeyId,
+            oneTimePreKeyId,
+            remoteBundle.PqPreKeyId,
+            initiatorResult.PqKemCiphertext,
+            _timeProvider.UtcNow,
+            tokensResult.Value.RegistrationId);
 
         var pairwiseLockId = ChannelId.DeterministicForDirect(ownerId, remotePeerId, relayIdentityId);
         using (await _channelLockService.AcquireLockAsync(pairwiseLockId, ct).ConfigureAwait(false))
@@ -206,29 +215,12 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             var record = await _sessionRepo.GetRecordAsync(
                     ownerId, ownerDeviceId, remotePeerId, remoteBundle.DeviceId, relayIdentityId, ct).ConfigureAwait(false)
                 ?? new DirectRatchetSessionRecord(ownerId, ownerDeviceId, remotePeerId, remoteBundle.DeviceId, relayIdentityId);
-            session.SetPendingPreKey(new UnacknowledgedPreKeyState(
-                ownerPublicKey,
-                initiatorResult.EphemeralPublicKey,
-                remoteBundle.SignedPreKeyId,
-                oneTimePreKeyId,
-                remoteBundle.PqPreKeyId,
-                initiatorResult.PqKemCiphertext,
-                _timeProvider.UtcNow,
-                tokensResult.Value.RegistrationId));
+            session.SetPendingPreKey(pending);
             record.InstallLocalInitiation(session);
             await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
         }
 
-        var header = new HandshakeHeader(
-            ownerPublicKey,
-            initiatorResult.EphemeralPublicKey,
-            signedPreKeyId,
-            oneTimePreKeyId,
-            remoteBundle.PqPreKeyId,
-            initiatorResult.PqKemCiphertext,
-            tokensResult.Value.RegistrationId);
-
-        var packed = _wirePacker.PackHandshakeMessage(header, encryptedInitialPayload ?? ReadOnlyMemory<byte>.Empty);
+        var packed = _wirePacker.PackHandshakeMessage(pending.ToHandshakeHeader(), encryptedInitialPayload ?? ReadOnlyMemory<byte>.Empty);
         var handshakePackage = packed.ToArray();
 
         var channelId = groupChannelId.HasValue && groupChannelId.Value.IsValid

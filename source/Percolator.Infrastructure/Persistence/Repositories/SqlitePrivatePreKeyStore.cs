@@ -134,7 +134,7 @@ public sealed class SqlitePrivatePreKeyStore : IPrivatePreKeyStore
             await db.SaveChangesAsync(cancellationToken);
             return true;
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex) when (ex.InnerException is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 19 })
         {
             // Unique-key race: another handshake recorded the same triple concurrently.
             return false;

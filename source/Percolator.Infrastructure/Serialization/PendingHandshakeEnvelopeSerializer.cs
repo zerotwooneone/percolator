@@ -86,7 +86,7 @@ internal static class PendingHandshakeEnvelopeSerializer
         if (proto.SenderDeviceId == 0 || proto.SenderIdentityKey.IsEmpty ||
             proto.SenderEphemeralKey.IsEmpty || proto.SignedPreKeyId == 0 ||
             proto.PqPreKeyId == 0 || proto.PqKemCiphertext.IsEmpty ||
-            proto.SenderRegistrationId == 0)
+            !new RegistrationId(proto.SenderRegistrationId).IsValid)
         {
             throw new InvalidDataException(
                 "PendingHandshakeEnvelopeProto is missing a required field.");

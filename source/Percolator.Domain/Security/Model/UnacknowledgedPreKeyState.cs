@@ -16,4 +16,13 @@ public sealed record UnacknowledgedPreKeyState(
     PqPreKeyId PqPreKeyId,
     PqKemCiphertextBytes PqKemCiphertext,
     DateTimeOffset EstablishedAtUtc,
-    RegistrationId SenderRegistrationId);
+    RegistrationId SenderRegistrationId)
+{
+    /// <summary>
+    /// Reassembles the wire <see cref="HandshakeHeader"/> this pending initiation wraps
+    /// outgoing messages with until the peer's first reply clears it — single source of
+    /// truth for the stored-state → wire-field mapping.
+    /// </summary>
+    public HandshakeHeader ToHandshakeHeader()
+        => new(LocalIdentityKey, BaseKey, SignedPreKeyId.Value, OneTimePreKeyId, PqPreKeyId, PqKemCiphertext, SenderRegistrationId);
+}

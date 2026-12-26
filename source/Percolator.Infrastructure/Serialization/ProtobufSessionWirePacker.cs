@@ -181,7 +181,7 @@ public sealed class ProtobufSessionWirePacker : ISessionWirePacker
                     "Handshake is missing a valid PQ pre-key id or 1569-byte ML-KEM ciphertext."));
             }
 
-            if (!proto.HasSenderRegistrationId || proto.SenderRegistrationId == 0)
+            if (!proto.HasSenderRegistrationId || !new RegistrationId(proto.SenderRegistrationId).IsValid)
             {
                 return DomainResult<InboundHandshakeEnvelope>.Failure(new DomainError(
                     "PACKER_MISSING_REGISTRATION_ID",

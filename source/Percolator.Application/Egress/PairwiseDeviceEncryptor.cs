@@ -174,16 +174,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
                         await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
                         var innerDirectBytes = _wirePacker.PackDirectRatchetMessage(header, ciphertext);
                         var wireBytes = pending != null
-                            ? _wirePacker.PackHandshakeMessage(
-                                new HandshakeHeader(
-                                    pending.LocalIdentityKey,
-                                    pending.BaseKey,
-                                    pending.SignedPreKeyId.Value,
-                                    pending.OneTimePreKeyId,
-                                    pending.PqPreKeyId,
-                                    pending.PqKemCiphertext,
-                                    pending.SenderRegistrationId),
-                                innerDirectBytes)
+                            ? _wirePacker.PackHandshakeMessage(pending.ToHandshakeHeader(), innerDirectBytes)
                             : innerDirectBytes;
                         job.SetCachedDevicePayload(deviceId, regId, wireBytes);
                         continue;
@@ -384,7 +375,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
         var record = await _sessionRepo.GetRecordAsync(
                 job.OwnerIdentityId, job.SenderDeviceId, targetId, bundle.DeviceId, job.Route.RelayIdentityId, ct).ConfigureAwait(false)
             ?? new DirectRatchetSessionRecord(job.OwnerIdentityId, job.SenderDeviceId, targetId, bundle.DeviceId, job.Route.RelayIdentityId);
-        session.SetPendingPreKey(new UnacknowledgedPreKeyState(
+        var pending = new UnacknowledgedPreKeyState(
             ownerPublicKey,
             x3dh.Value!.EphemeralPublicKey,
             bundle.SignedPreKeyId,
@@ -392,23 +383,15 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
             bundle.PqPreKeyId,
             x3dh.Value!.PqKemCiphertext,
             _timeProvider.UtcNow,
-            tokensResult.Value.RegistrationId));
+            tokensResult.Value.RegistrationId);
+        session.SetPendingPreKey(pending);
         record.InstallLocalInitiation(session);
         record.OnSend();
         await _sessionRepo.SaveRecordAsync(record, ct).ConfigureAwait(false);
         await _deviceStore.UpsertAsync(targetId, job.Route.RelayEndpoint, bundle.DeviceId, bundle.RegistrationId, ct).ConfigureAwait(false);
         await _deviceStore.UpsertIdentityKeyAsync(targetId, bundle.IdentityKey, ct).ConfigureAwait(false);
 
-        var header = new HandshakeHeader(
-            ownerPublicKey,
-            x3dh.Value!.EphemeralPublicKey,
-            bundle.SignedPreKeyId.Value,
-            opkId,
-            bundle.PqPreKeyId,
-            x3dh.Value!.PqKemCiphertext,
-            tokensResult.Value.RegistrationId);
-
-        var packed = _wirePacker.PackHandshakeMessage(header, encryptedInitialPayload);
+        var packed = _wirePacker.PackHandshakeMessage(pending.ToHandshakeHeader(), encryptedInitialPayload);
         return DomainResult<ReadOnlyMemory<byte>>.Success(packed);
     }
 }

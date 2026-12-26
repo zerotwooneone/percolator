@@ -620,7 +620,7 @@ public sealed class HandshakeServiceTests
     /// creation, and AD-bound encryption of the piggybacked chat payload. Each call
     /// generates a fresh ephemeral key, so successive envelopes pass the replay filter.
     /// </summary>
-    private InboundHandshakeEnvelope BuildAliceEnvelope(PreKeyBundle bobBundle, byte[] payloadData)
+    private InboundHandshakeEnvelope BuildAliceEnvelope(PreKeyBundle bobBundle, byte[] payloadData, uint? oneTimePreKeyId = 42)
     {
         var x3dhInitResult = X3dhAgreement.Initiate(_alicePrivKey, _aliceIdentityKey, bobBundle, _cryptoEngine).Value!;
         var aliceSession = DirectRatchetSession.CreateFromX3dhInitiator(
@@ -656,7 +656,7 @@ public sealed class HandshakeServiceTests
             SenderIdentityKey: _aliceIdentityKey,
             SenderEphemeralKey: x3dhInitResult.EphemeralPublicKey,
             SignedPreKeyId: 1,
-            OneTimePreKeyId: 42,
+            OneTimePreKeyId: oneTimePreKeyId,
             PqPreKeyId: bobBundle.PqPreKeyId,
             PqKemCiphertext: x3dhInitResult.PqKemCiphertext,
             EncryptedPayload: initialCiphertext,
@@ -723,11 +723,12 @@ public sealed class HandshakeServiceTests
         var chatHandler = new FakeAppPayloadHandler(AppId.Chat);
         _appRouter.RegisterHandler(chatHandler);
 
-        // Act: two successive handshakes both reference the PQSPK id
+        // Act: two successive handshakes both reference the PQSPK id — the second is an
+        // OPK-less initiation (exhausted pool), since the first handshake consumed OPK 42.
         var first = await _handshakeResponder.ReceiveInvitationAsync(
             BuildAliceEnvelope(bobBundle, "first"u8.ToArray()));
         var second = await _handshakeResponder.ReceiveInvitationAsync(
-            BuildAliceEnvelope(bobBundle, "second"u8.ToArray()));
+            BuildAliceEnvelope(bobBundle with { OneTimePreKey = null }, "second"u8.ToArray(), oneTimePreKeyId: null));
 
         // Assert: both succeed — the last-resort key is never consumed
         first.IsSuccess.Should().BeTrue();
@@ -1058,12 +1059,12 @@ public sealed class HandshakeServiceTests
             pairwiseChannelId, _aliceId, _aliceDeviceId, _bobId, _bobDeviceId, route,
             payload, _timeProvider, payloadKind: OutboxPayloadKind.PairwisePlaintext).Value!;
 
-        // While unacknowledged, outgoing payloads are wrapped in a PreKey envelope
-        // (the fake handshake header alone is 1650 bytes).
+        // While unacknowledged, outgoing payloads are wrapped in a PreKey envelope.
         var job1 = NewJob("second"u8.ToArray());
         (await encryptor.EncryptForTargetDevicesAsync(job1)).IsSuccess.Should().BeTrue();
         var wire1 = job1.CachedDevicePayloads[_bobDeviceId].WireBytes;
-        wire1.Length.Should().BeGreaterThan(1600, "an unacknowledged session wraps every message in a PreKey envelope");
+        _wirePacker.UnpackHandshakeMessage(_bobId, _aliceId, _aliceDeviceId, wire1, _timeProvider.UtcNow)
+            .IsSuccess.Should().BeTrue("an unacknowledged session wraps every message in a PreKey envelope");
 
         var outer1 = _wirePacker.UnpackHandshakeMessage(
             _bobId, _aliceId, _aliceDeviceId, wire1, _timeProvider.UtcNow).Value!;
@@ -1084,7 +1085,8 @@ public sealed class HandshakeServiceTests
         var job2 = NewJob("third"u8.ToArray());
         (await encryptor.EncryptForTargetDevicesAsync(job2)).IsSuccess.Should().BeTrue();
         var wire2 = job2.CachedDevicePayloads[_bobDeviceId].WireBytes;
-        wire2.Length.Should().BeLessThan(200, "an acknowledged session emits a bare DirectSessionPackageProto");
+        _wirePacker.UnpackHandshakeMessage(_bobId, _aliceId, _aliceDeviceId, wire2, _timeProvider.UtcNow)
+            .IsSuccess.Should().BeFalse("an acknowledged session emits a bare DirectSessionPackageProto, not a PreKey envelope");
         var inner2 = _wirePacker.UnpackDirectRatchetMessage(
             pairwiseChannelId, _bobId, _aliceId, _aliceDeviceId, wire2, _timeProvider.UtcNow).Value!;
         inner2.Header.Counter.Should().Be(2u);
