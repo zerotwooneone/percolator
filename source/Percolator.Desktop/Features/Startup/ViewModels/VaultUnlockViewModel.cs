@@ -116,8 +116,8 @@ public partial class VaultUnlockViewModel : ViewModelBase
 
     /// <summary>
     /// Single-persona auto-start bypass: when exactly one persona flagged "Always auto-start
-    /// with this persona on unlock", lease its port and skip straight to the shell.
-    /// Falls back to the gate when nothing is flagged or the port cannot be reserved.
+    /// with this persona on unlock", skip straight to the shell. Personas bind no local
+    /// port — falls back to the gate when nothing is flagged.
     /// </summary>
     private async Task TryAutoStartLaunchAsync(IAuthenticatedSession session, CancellationToken ct)
     {
