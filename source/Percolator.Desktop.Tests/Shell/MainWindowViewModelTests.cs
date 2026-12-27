@@ -12,6 +12,7 @@ using NUnit.Framework;
 using ObservableCollections;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Chats.ViewModels;
@@ -92,6 +93,9 @@ public sealed class MainWindowViewModelTests
         var fakeRelayView = fakeRelayList.CreateView(r => r);
         _relayStateServiceMock.Setup(r => r.Relays).Returns(fakeRelayView);
 
+        var fakeRailList = new ObservableList<RelayRailItemModel>();
+        _relayStateServiceMock.Setup(r => r.RailItems).Returns(fakeRailList.CreateView(r => r));
+
         _transportsSidebar = new TransportsSidebarViewModel(
             _navigationService,
             _relayStateServiceMock.Object,
@@ -111,6 +115,7 @@ public sealed class MainWindowViewModelTests
             _windowManagerMock.Object,
             _dialogServiceMock.Object,
             _peerDeletionWorkflowMock.Object,
+            new Mock<IDesktopSettingsRepository>().Object,
             NullLogger<ChatsSidebarViewModel>.Instance);
 
         var eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(

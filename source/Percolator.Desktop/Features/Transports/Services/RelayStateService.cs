@@ -7,6 +7,7 @@ namespace Percolator.Desktop.Features.Transports.Services;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -15,6 +16,7 @@ using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
@@ -23,19 +25,27 @@ using R3;
 
 /// <summary>
 /// Free-threaded UI presentation service tracking configured relays (post offices) for the active persona.
-/// Manages live status telemetry, Left Rail ordering, and encapsulates mutations behind semantic methods ([UISS-001], [UISS-005]).
+/// Manages live status telemetry, Left Rail ordering with collapsible folders, and encapsulates
+/// mutations behind semantic methods ([UISS-001], [UISS-005], [DESK-13]).
 /// </summary>
 public sealed class RelayStateService : IRelayStateService
 {
+    private const string SlotKindRelay = "Relay";
+    private const string SlotKindFolder = "Folder";
+    private const string DefaultFolderName = "Folder";
+
     private readonly IPersonaRelayQueryService _personaRelayQueryService;
     private readonly IRelayDirectory _relayDirectory;
     private readonly IRelayMailboxProvisioner _relayProvisioner;
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IShellNavigationStateService _navigationService;
+    private readonly IDesktopSettingsRepository _settings;
     private readonly ILogger<RelayStateService> _logger;
 
     private readonly ObservableList<RelayChannelModel> _relaysList = new();
+    private readonly ObservableList<RelayRailItemModel> _railItems = new();
     private readonly ISynchronizedView<RelayChannelModel, RelayChannelModel> _relaysView;
+    private readonly ISynchronizedView<RelayRailItemModel, RelayRailItemModel> _railItemsView;
     private readonly ReactiveProperty<int> _totalRelayUnreadCount = new(0);
     private readonly object _lock = new();
 
@@ -49,6 +59,7 @@ public sealed class RelayStateService : IRelayStateService
         IRelayMailboxProvisioner relayProvisioner,
         ICurrentPersonaService currentPersonaService,
         IShellNavigationStateService navigationService,
+        IDesktopSettingsRepository settings,
         ILogger<RelayStateService> logger)
     {
         _personaRelayQueryService = personaRelayQueryService ?? throw new ArgumentNullException(nameof(personaRelayQueryService));
@@ -56,9 +67,11 @@ public sealed class RelayStateService : IRelayStateService
         _relayProvisioner = relayProvisioner ?? throw new ArgumentNullException(nameof(relayProvisioner));
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
+        _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         _relaysView = _relaysList.CreateView(x => x);
+        _railItemsView = _railItems.CreateView(x => x);
 
         if (_currentPersonaService.CurrentPersona is { } initialPersona && initialPersona.IdentityId.IsValid)
         {
@@ -79,6 +92,7 @@ public sealed class RelayStateService : IRelayStateService
                     {
                         _activePersonaId = null;
                         _relaysList.Clear();
+                        _railItems.Clear();
                     }
                     _navigationService.ClearLeftRailSelection();
                 }
@@ -87,6 +101,8 @@ public sealed class RelayStateService : IRelayStateService
     }
 
     public ISynchronizedView<RelayChannelModel, RelayChannelModel> Relays => _relaysView;
+
+    public ISynchronizedView<RelayRailItemModel, RelayRailItemModel> RailItems => _railItemsView;
 
     public ReadOnlyReactiveProperty<int> TotalRelayUnreadCount => _totalRelayUnreadCount;
 
@@ -97,9 +113,11 @@ public sealed class RelayStateService : IRelayStateService
         _logger.LogInformation("Loading configured relays for persona {PersonaId}", personaId);
 
         IReadOnlyList<PersonaRelayLinkReadModel> links;
+        PersonaRelayLayoutDto? layout;
         try
         {
             links = await _personaRelayQueryService.GetRelayLinksForPersonaAsync(personaId, ct).ConfigureAwait(false);
+            layout = await LoadLayoutAsync(personaId, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -110,9 +128,8 @@ public sealed class RelayStateService : IRelayStateService
         lock (_lock)
         {
             _activePersonaId = personaId;
-            _relaysList.Clear();
 
-            int order = 0;
+            var pool = new List<RelayChannelModel>(links.Count);
             foreach (var link in links)
             {
                 var status = link.Status switch
@@ -122,20 +139,76 @@ public sealed class RelayStateService : IRelayStateService
                     _ => RelayConnectionStatus.Disconnected
                 };
 
-                var model = new RelayChannelModel(
+                pool.Add(new RelayChannelModel(
                     relayIdentityId: link.RelayIdentityId,
                     displayName: link.DisplayName,
                     endpoint: link.Endpoint,
                     status: status,
                     latencyMs: 0,
                     unreadCount: 0,
-                    folderId: null,
-                    displayOrder: order++,
-                    isLocalRelayHost: link.IsLocalRelayHost);
-
-                _relaysList.Add(model);
+                    displayOrder: 0,
+                    isLocalRelayHost: link.IsLocalRelayHost));
             }
+
+            var unplaced = new Dictionary<PublicIdentityId, RelayChannelModel>(pool.Count);
+            foreach (var model in pool)
+            {
+                unplaced[model.RelayIdentityId] = model;
+            }
+
+            _railItems.Clear();
+            if (layout?.Slots is { } slots)
+            {
+                foreach (var slot in slots)
+                {
+                    if (string.Equals(slot.Kind, SlotKindFolder, StringComparison.Ordinal) && slot.FolderId is { } folderGuid)
+                    {
+                        var folder = new RelayFolderModel(
+                            folderGuid,
+                            string.IsNullOrWhiteSpace(slot.FolderName) ? DefaultFolderName : slot.FolderName!,
+                            slot.IsExpanded);
+                        if (slot.MemberRelayIds is { } memberIds)
+                        {
+                            foreach (var memberGuid in memberIds)
+                            {
+                                var memberId = new PublicIdentityId(memberGuid);
+                                if (unplaced.Remove(memberId, out var member))
+                                {
+                                    folder.Relays.Add(member);
+                                }
+                            }
+                        }
+
+                        // Empty folders (every member unlinked) are auto-dissolved.
+                        if (folder.Relays.Count > 0)
+                        {
+                            _railItems.Add(folder);
+                        }
+                    }
+                    else if (slot.RelayId is { } relayGuid)
+                    {
+                        var relayId = new PublicIdentityId(relayGuid);
+                        if (unplaced.Remove(relayId, out var model))
+                        {
+                            _railItems.Add(model);
+                        }
+                    }
+                }
+            }
+
+            // Newly linked relays with no persisted slot append at the end, in link order.
+            foreach (var model in pool)
+            {
+                if (unplaced.ContainsKey(model.RelayIdentityId))
+                {
+                    _railItems.Add(model);
+                }
+            }
+
+            RebuildFlatListLocked();
         }
+
+        await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
 
         ReconcileLeftRailSelection();
         UpdateTotalUnread();
@@ -269,13 +342,14 @@ public sealed class RelayStateService : IRelayStateService
                 status: RelayConnectionStatus.Connected,
                 latencyMs: 0,
                 unreadCount: 0,
-                folderId: null,
                 displayOrder: _relaysList.Count,
                 isLocalRelayHost: entry?.IsLocalRelayHost ?? false);
 
-            _relaysList.Add(model);
+            _railItems.Add(model);
+            RebuildFlatListLocked();
         }
 
+        await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
         UpdateTotalUnread();
         return model;
     }
@@ -297,34 +371,182 @@ public sealed class RelayStateService : IRelayStateService
 
         lock (_lock)
         {
-            var match = _relaysList.FirstOrDefault(r => r.RelayIdentityId == relayId);
-            if (match != null)
-            {
-                _relaysList.Remove(match);
-            }
+            RemoveRelayFromRailLocked(relayId);
         }
 
+        await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
         UpdateTotalUnread();
     }
 
-    public Task ReorderRelaysAsync(PublicIdentityId personaId, IReadOnlyList<PublicIdentityId> orderedRelayIds, CancellationToken ct = default)
+    public async Task ReorderRailSlotsAsync(PublicIdentityId personaId, int fromIndex, int toIndex, CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(orderedRelayIds);
-
         lock (_lock)
         {
-            for (int i = 0; i < orderedRelayIds.Count; i++)
+            if (fromIndex < 0 || fromIndex >= _railItems.Count
+                || toIndex < 0 || toIndex >= _railItems.Count
+                || fromIndex == toIndex)
             {
-                var id = orderedRelayIds[i];
-                var model = _relaysList.FirstOrDefault(r => r.RelayIdentityId == id);
-                if (model != null)
-                {
-                    model.DisplayOrder = i;
-                }
+                return;
             }
+
+            _railItems.Move(fromIndex, toIndex);
+            RebuildFlatListLocked();
         }
 
-        return Task.CompletedTask;
+        await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
+    }
+
+    public async Task<Guid> GroupRelaysIntoFolderAsync(
+        PublicIdentityId personaId,
+        PublicIdentityId targetRelayId,
+        PublicIdentityId droppedRelayId,
+        string defaultName = DefaultFolderName,
+        CancellationToken ct = default)
+    {
+        RelayFolderModel folder;
+        lock (_lock)
+        {
+            var target = FindRootSlot(targetRelayId) as RelayChannelModel;
+            var dropped = FindRootSlot(droppedRelayId) as RelayChannelModel;
+            if (target is null || dropped is null || ReferenceEquals(target, dropped))
+            {
+                return Guid.Empty;
+            }
+
+            _railItems.Remove(dropped);
+            var insertAt = _railItems.IndexOf(target);
+            _railItems.RemoveAt(insertAt);
+
+            folder = new RelayFolderModel(Guid.NewGuid(), defaultName, isExpanded: true);
+            folder.Relays.Add(target);
+            folder.Relays.Add(dropped);
+            _railItems.Insert(insertAt, folder);
+            RebuildFlatListLocked();
+        }
+
+        await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
+        return folder.FolderId;
+    }
+
+    public async Task MoveRelayIntoFolderAsync(
+        PublicIdentityId personaId,
+        PublicIdentityId relayId,
+        Guid folderId,
+        int? insertIndex = null,
+        CancellationToken ct = default)
+    {
+        lock (_lock)
+        {
+            var folder = _railItems.OfType<RelayFolderModel>().FirstOrDefault(f => f.FolderId == folderId);
+            var item = FindRailItem(relayId) as RelayChannelModel;
+            if (folder is null || item is null)
+            {
+                return;
+            }
+
+            var sourceFolder = _railItems.OfType<RelayFolderModel>().FirstOrDefault(f => f.Relays.Contains(item));
+            if (ReferenceEquals(sourceFolder, folder))
+            {
+                // Reorder within the same folder.
+                var from = folder.Relays.IndexOf(item);
+                var to = Math.Clamp(insertIndex ?? folder.Relays.Count - 1, 0, folder.Relays.Count - 1);
+                if (from >= 0 && from != to)
+                {
+                    folder.Relays.Move(from, to);
+                }
+            }
+            else
+            {
+                RemoveRelayFromRailLocked(relayId);
+                var insertAt = Math.Clamp(insertIndex ?? folder.Relays.Count, 0, folder.Relays.Count);
+                folder.Relays.Insert(insertAt, item);
+            }
+
+            RebuildFlatListLocked();
+        }
+
+        await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
+    }
+
+    public async Task ExtractRelayFromFolderAsync(PublicIdentityId personaId, PublicIdentityId relayId, int targetRootIndex, CancellationToken ct = default)
+    {
+        lock (_lock)
+        {
+            var folder = _railItems.OfType<RelayFolderModel>().FirstOrDefault(f => f.Relays.Any(m => m.RelayIdentityId == relayId));
+            var member = folder?.Relays.FirstOrDefault(m => m.RelayIdentityId == relayId);
+            if (folder is null || member is null)
+            {
+                return;
+            }
+
+            folder.Relays.Remove(member);
+            if (folder.Relays.Count == 0)
+            {
+                _railItems.Remove(folder);
+            }
+
+            var insertAt = Math.Clamp(targetRootIndex, 0, _railItems.Count);
+            _railItems.Insert(insertAt, member);
+            RebuildFlatListLocked();
+        }
+
+        await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
+    }
+
+    public async Task RenameFolderAsync(PublicIdentityId personaId, Guid folderId, string newName, CancellationToken ct = default)
+    {
+        lock (_lock)
+        {
+            var folder = _railItems.OfType<RelayFolderModel>().FirstOrDefault(f => f.FolderId == folderId);
+            if (folder is null || string.IsNullOrWhiteSpace(newName))
+            {
+                return;
+            }
+
+            folder.Name = newName;
+            folder.EditName = newName;
+            folder.IsRenaming = false;
+        }
+
+        await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
+    }
+
+    public async Task UngroupFolderAsync(PublicIdentityId personaId, Guid folderId, CancellationToken ct = default)
+    {
+        lock (_lock)
+        {
+            var folder = _railItems.OfType<RelayFolderModel>().FirstOrDefault(f => f.FolderId == folderId);
+            if (folder is null)
+            {
+                return;
+            }
+
+            var index = _railItems.IndexOf(folder);
+            _railItems.RemoveAt(index);
+            foreach (var member in folder.Relays)
+            {
+                _railItems.Insert(index++, member);
+            }
+            RebuildFlatListLocked();
+        }
+
+        await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
+    }
+
+    public async Task SetFolderExpandedAsync(PublicIdentityId personaId, Guid folderId, bool isExpanded, CancellationToken ct = default)
+    {
+        lock (_lock)
+        {
+            var folder = _railItems.OfType<RelayFolderModel>().FirstOrDefault(f => f.FolderId == folderId);
+            if (folder is null || folder.IsExpanded == isExpanded)
+            {
+                return;
+            }
+
+            folder.IsExpanded = isExpanded;
+        }
+
+        await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
     }
 
     public void UpdateRelayStatus(PublicIdentityId relayId, RelayConnectionStatus status, int latencyMs)
@@ -337,6 +559,146 @@ public sealed class RelayStateService : IRelayStateService
                 model.Status = status;
                 model.LatencyMs = latencyMs;
             }
+        }
+    }
+
+    /// <summary>Removes a relay from wherever it sits in the rail — root slot or folder member — dissolving an emptied folder. Caller holds <see cref="_lock"/>.</summary>
+    private void RemoveRelayFromRailLocked(PublicIdentityId relayId)
+    {
+        for (var i = _railItems.Count - 1; i >= 0; i--)
+        {
+            switch (_railItems[i])
+            {
+                case RelayChannelModel relay when relay.RelayIdentityId == relayId:
+                    _railItems.RemoveAt(i);
+                    RebuildFlatListLocked();
+                    return;
+                case RelayFolderModel folder:
+                {
+                    var member = folder.Relays.FirstOrDefault(m => m.RelayIdentityId == relayId);
+                    if (member is not null)
+                    {
+                        folder.Relays.Remove(member);
+                        if (folder.Relays.Count == 0)
+                        {
+                            _railItems.RemoveAt(i);
+                        }
+                        RebuildFlatListLocked();
+                        return;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    private RelayRailItemModel? FindRootSlot(PublicIdentityId relayId) =>
+        _railItems.FirstOrDefault(i => i is RelayChannelModel r && r.RelayIdentityId == relayId);
+
+    private RelayRailItemModel? FindRailItem(PublicIdentityId relayId)
+    {
+        foreach (var item in _railItems)
+        {
+            switch (item)
+            {
+                case RelayChannelModel relay when relay.RelayIdentityId == relayId:
+                    return relay;
+                case RelayFolderModel folder:
+                    var member = folder.Relays.FirstOrDefault(m => m.RelayIdentityId == relayId);
+                    if (member is not null)
+                    {
+                        return member;
+                    }
+                    break;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Rebuilds the flat lookup list in rail display order. Caller holds <see cref="_lock"/>.</summary>
+    private void RebuildFlatListLocked()
+    {
+        _relaysList.Clear();
+        var order = 0;
+        foreach (var item in _railItems)
+        {
+            switch (item)
+            {
+                case RelayChannelModel relay:
+                    relay.DisplayOrder = order++;
+                    _relaysList.Add(relay);
+                    break;
+                case RelayFolderModel folder:
+                    foreach (var member in folder.Relays)
+                    {
+                        member.DisplayOrder = order++;
+                        _relaysList.Add(member);
+                    }
+                    break;
+            }
+        }
+    }
+
+    private PersonaRelayLayoutDto ToLayoutDto()
+    {
+        var slots = new List<RelayRailSlotDto>(_railItems.Count);
+        foreach (var item in _railItems)
+        {
+            switch (item)
+            {
+                case RelayChannelModel relay:
+                    slots.Add(new RelayRailSlotDto(SlotKindRelay, relay.RelayIdentityId.Value, null, null, false, null));
+                    break;
+                case RelayFolderModel folder:
+                    slots.Add(new RelayRailSlotDto(
+                        SlotKindFolder,
+                        null,
+                        folder.FolderId,
+                        folder.Name,
+                        folder.IsExpanded,
+                        folder.Relays.Select(m => m.RelayIdentityId.Value).ToList()));
+                    break;
+            }
+        }
+        return new PersonaRelayLayoutDto(slots);
+    }
+
+    private async Task<PersonaRelayLayoutDto?> LoadLayoutAsync(PublicIdentityId personaId, CancellationToken ct)
+    {
+        try
+        {
+            var json = await _settings.GetAppSettingAsync(SidebarLayoutKeys.Relays(personaId), ct).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(json))
+            {
+                return null;
+            }
+            return JsonSerializer.Deserialize<PersonaRelayLayoutDto>(json);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to read persisted rail layout for persona {PersonaId}; rebuilding flat", personaId);
+            return null;
+        }
+    }
+
+    private async Task PersistLayoutAsync(PublicIdentityId personaId, CancellationToken ct)
+    {
+        PersonaRelayLayoutDto layout;
+        lock (_lock)
+        {
+            layout = ToLayoutDto();
+        }
+
+        try
+        {
+            await _settings.SetAppSettingAsync(
+                SidebarLayoutKeys.Relays(personaId),
+                JsonSerializer.Serialize(layout),
+                ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to persist rail layout for persona {PersonaId}", personaId);
         }
     }
 
@@ -361,6 +723,7 @@ public sealed class RelayStateService : IRelayStateService
 
         _bag.Dispose();
         _relaysView.Dispose();
+        _railItemsView.Dispose();
         _totalRelayUnreadCount.Dispose();
     }
 }

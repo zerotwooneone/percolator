@@ -5,6 +5,7 @@
              xmlns:m="using:Percolator.Desktop.Features.Chats.Models"
              xmlns:ui="using:FluentAvalonia.UI.Controls"
              xmlns:controls="using:Percolator.Desktop.Common.Controls"
+             xmlns:behaviors="using:Percolator.Desktop.Common.Behaviors"
              x:Class="Percolator.Desktop.Features.Chats.Views.ChatsSidebarView"
              x:DataType="vm:ChatsSidebarViewModel">
 
@@ -49,7 +50,10 @@
                              IsVisible="{Binding IsDirectSectionExpanded}">
                         <ListBox.ItemTemplate>
                             <DataTemplate x:DataType="m:ConversationSummaryModel">
-                                <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
+                                <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4"
+                                      behaviors:SidebarDragDropBehavior.IsDragSource="True"
+                                      behaviors:SidebarDragDropBehavior.AcceptsDrop="True"
+                                      behaviors:SidebarDragDropBehavior.DropCommand="{Binding $parent[ListBox].((vm:ChatsSidebarViewModel)DataContext).DropConversationCommand}">
                                     <Grid.ContextFlyout>
                                         <MenuFlyout>
                                             <MenuItem Header="Delete Contact"
@@ -145,7 +149,10 @@
                              IsVisible="{Binding IsGroupsSectionExpanded}">
                         <ListBox.ItemTemplate>
                             <DataTemplate x:DataType="m:ConversationSummaryModel">
-                                <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
+                                <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4"
+                                      behaviors:SidebarDragDropBehavior.IsDragSource="True"
+                                      behaviors:SidebarDragDropBehavior.AcceptsDrop="True"
+                                      behaviors:SidebarDragDropBehavior.DropCommand="{Binding $parent[ListBox].((vm:ChatsSidebarViewModel)DataContext).DropConversationCommand}">
                                     <Border Grid.Column="0"
                                             Width="36" Height="36"
                                             CornerRadius="18"

@@ -7,13 +7,16 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Text.Json;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
 using Percolator.Application.Delivery.Ports;
+using Percolator.Application.Ports;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
@@ -79,7 +82,7 @@ public sealed class RelayStateServiceTests
         _navigationService.Dispose();
     }
 
-    private RelayStateService CreateService()
+    private RelayStateService CreateService(IDesktopSettingsRepository? settings = null)
     {
         return new RelayStateService(
             _queryServiceMock.Object,
@@ -87,20 +90,63 @@ public sealed class RelayStateServiceTests
             _provisionerMock.Object,
             _currentPersonaMock.Object,
             _navigationService,
+            settings ?? Mock.Of<IDesktopSettingsRepository>(),
             NullLogger<RelayStateService>.Instance);
     }
+
+    private sealed class RecordingSettingsRepository : IDesktopSettingsRepository
+    {
+        public readonly Dictionary<string, string> AppSettings = new();
+
+        public Task<IdentityLaunchSettings?> GetAsync(Guid identityId, CancellationToken ct = default) =>
+            Task.FromResult<IdentityLaunchSettings?>(null);
+
+        public Task<IReadOnlyList<(PublicIdentityId IdentityId, IdentityLaunchSettings Settings)>> GetAllAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<(PublicIdentityId, IdentityLaunchSettings)>>(Array.Empty<(PublicIdentityId, IdentityLaunchSettings)>());
+
+        public Task SaveAsync(Guid identityId, IdentityLaunchSettings settings, CancellationToken ct = default) =>
+            Task.CompletedTask;
+
+        public Task DeleteAsync(Guid identityId, CancellationToken ct = default) => Task.CompletedTask;
+
+        public Task<string?> GetAppSettingAsync(string key, CancellationToken ct = default) =>
+            Task.FromResult(AppSettings.TryGetValue(key, out var value) ? value : (string?)null);
+
+        public Task SetAppSettingAsync(string key, string value, CancellationToken ct = default)
+        {
+            AppSettings[key] = value;
+            return Task.CompletedTask;
+        }
+    }
+
+    private void SeedLinks(params (PublicIdentityId Id, string Name)[] relays)
+    {
+        _queryServiceMock
+            .Setup(q => q.GetRelayLinksForPersonaAsync(_personaId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(relays
+                .Select(r => new PersonaRelayLinkReadModel(
+                    r.Id, r.Name, RelayEndpoint.Parse($"percolator://{r.Name}.test"), false, RelayBindingStatus.Active))
+                .ToList());
+    }
+
+    private static PersonaRelayLayoutDto? ReadLayout(RecordingSettingsRepository settings, PublicIdentityId personaId) =>
+        settings.AppSettings.TryGetValue(SidebarLayoutKeys.Relays(personaId), out var json)
+            ? JsonSerializer.Deserialize<PersonaRelayLayoutDto>(json)
+            : null;
 
     [Test]
     public void Constructor_WithNullDependencies_ThrowsArgumentNullException()
     {
         var logger = NullLogger<RelayStateService>.Instance;
 
-        Action act1 = () => new RelayStateService(null!, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, logger);
-        Action act2 = () => new RelayStateService(_queryServiceMock.Object, null!, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, logger);
-        Action act3 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, null!, _currentPersonaMock.Object, _navigationService, logger);
-        Action act4 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, null!, _navigationService, logger);
-        Action act5 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, null!, logger);
-        Action act6 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, null!);
+        var settings = Mock.Of<IDesktopSettingsRepository>();
+        Action act1 = () => new RelayStateService(null!, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, settings, logger);
+        Action act2 = () => new RelayStateService(_queryServiceMock.Object, null!, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, settings, logger);
+        Action act3 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, null!, _currentPersonaMock.Object, _navigationService, settings, logger);
+        Action act4 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, null!, _navigationService, settings, logger);
+        Action act5 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, null!, settings, logger);
+        Action act6 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, null!, logger);
+        Action act7 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, settings, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -108,6 +154,7 @@ public sealed class RelayStateServiceTests
         act4.Should().Throw<ArgumentNullException>();
         act5.Should().Throw<ArgumentNullException>();
         act6.Should().Throw<ArgumentNullException>();
+        act7.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
@@ -162,5 +209,309 @@ public sealed class RelayStateServiceTests
         var item = service.Relays.First(r => r.RelayIdentityId == added.RelayIdentityId);
         item.Status.Should().Be(RelayConnectionStatus.Connected);
         item.LatencyMs.Should().Be(42);
+    }
+
+    [Test]
+    public async Task LoadRelaysForPersonaAsync_ReconcilesPersistedRailLayout()
+    {
+        var settings = new RecordingSettingsRepository();
+        var a = PublicIdentityId.New();
+        var b = PublicIdentityId.New();
+        var c = PublicIdentityId.New();
+        var d = PublicIdentityId.New();
+        var folderId = Guid.NewGuid();
+        // Persisted order wants folder{b,c} then a; newly linked d has no slot and appends last.
+        var layout = new PersonaRelayLayoutDto(new[]
+        {
+            new RelayRailSlotDto("Folder", null, folderId, "Work", true, new List<Guid> { b.Value, c.Value }),
+            new RelayRailSlotDto("Relay", a.Value, null, null, false, null),
+        });
+        settings.AppSettings[SidebarLayoutKeys.Relays(_personaId)] = JsonSerializer.Serialize(layout);
+        SeedLinks((a, "A"), (b, "B"), (c, "C"), (d, "D"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+
+        var rail = service.RailItems.ToList();
+        rail.Should().HaveCount(3);
+        var folder = rail[0].Should().BeOfType<RelayFolderModel>().Which;
+        folder.FolderId.Should().Be(folderId);
+        folder.Name.Should().Be("Work");
+        folder.IsExpanded.Should().BeTrue();
+        folder.Relays.Select(r => r.RelayIdentityId).Should().Equal(b, c);
+        rail[1].Should().BeOfType<RelayChannelModel>().Which.RelayIdentityId.Should().Be(a);
+        rail[2].Should().BeOfType<RelayChannelModel>().Which.RelayIdentityId.Should().Be(d);
+        // The flat lookup list stays in rail display order.
+        service.Relays.Select(r => r.RelayIdentityId).Should().Equal(b, c, a, d);
+    }
+
+    [Test]
+    public async Task LoadRelaysForPersonaAsync_PrunesUnlinkedRelaysAndDissolvesEmptyFolders()
+    {
+        var settings = new RecordingSettingsRepository();
+        var live = PublicIdentityId.New();
+        var ghost1 = PublicIdentityId.New();
+        var ghost2 = PublicIdentityId.New();
+        var layout = new PersonaRelayLayoutDto(new[]
+        {
+            new RelayRailSlotDto("Folder", null, Guid.NewGuid(), "Ghosts", true, new List<Guid> { ghost1.Value, ghost2.Value }),
+            new RelayRailSlotDto("Relay", ghost1.Value, null, null, false, null),
+            new RelayRailSlotDto("Relay", live.Value, null, null, false, null),
+        });
+        settings.AppSettings[SidebarLayoutKeys.Relays(_personaId)] = JsonSerializer.Serialize(layout);
+        SeedLinks((live, "Live"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+
+        var rail = service.RailItems.ToList();
+        rail.Should().ContainSingle();
+        rail[0].Should().BeOfType<RelayChannelModel>().Which.RelayIdentityId.Should().Be(live);
+    }
+
+    [Test]
+    public async Task GroupRelaysIntoFolderAsync_GroupsBothRelaysAndPersists()
+    {
+        var settings = new RecordingSettingsRepository();
+        var a = PublicIdentityId.New();
+        var b = PublicIdentityId.New();
+        SeedLinks((a, "A"), (b, "B"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+
+        var folderId = await service.GroupRelaysIntoFolderAsync(_personaId, a, b, "Ops");
+
+        folderId.Should().NotBeEmpty();
+        var rail = service.RailItems.ToList();
+        rail.Should().ContainSingle();
+        var folder = rail[0].Should().BeOfType<RelayFolderModel>().Which;
+        folder.FolderId.Should().Be(folderId);
+        folder.Name.Should().Be("Ops");
+        folder.IsExpanded.Should().BeTrue();
+        folder.Relays.Select(r => r.RelayIdentityId).Should().Equal(a, b);
+
+        var persisted = ReadLayout(settings, _personaId);
+        persisted.Should().NotBeNull();
+        persisted!.Slots.Should().ContainSingle();
+        persisted.Slots[0].Kind.Should().Be("Folder");
+        persisted.Slots[0].FolderId.Should().Be(folderId);
+        persisted.Slots[0].MemberRelayIds.Should().Equal(a.Value, b.Value);
+    }
+
+    [Test]
+    public async Task MoveRelayIntoFolderAsync_MovesRootRelayIntoFolder()
+    {
+        var settings = new RecordingSettingsRepository();
+        var a = PublicIdentityId.New();
+        var b = PublicIdentityId.New();
+        var c = PublicIdentityId.New();
+        SeedLinks((a, "A"), (b, "B"), (c, "C"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+        var folderId = await service.GroupRelaysIntoFolderAsync(_personaId, a, b, "Ops");
+
+        await service.MoveRelayIntoFolderAsync(_personaId, c, folderId);
+
+        var rail = service.RailItems.ToList();
+        rail.Should().ContainSingle();
+        var folder = rail[0].Should().BeOfType<RelayFolderModel>().Which;
+        folder.Relays.Select(r => r.RelayIdentityId).Should().Equal(a, b, c);
+    }
+
+    [Test]
+    public async Task MoveRelayIntoFolderAsync_DissolvesEmptiedSourceFolder()
+    {
+        var settings = new RecordingSettingsRepository();
+        var a = PublicIdentityId.New();
+        var b = PublicIdentityId.New();
+        var c = PublicIdentityId.New();
+        var d = PublicIdentityId.New();
+        SeedLinks((a, "A"), (b, "B"), (c, "C"), (d, "D"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+        var f1 = await service.GroupRelaysIntoFolderAsync(_personaId, a, b, "One");
+        var f2 = await service.GroupRelaysIntoFolderAsync(_personaId, c, d, "Two");
+
+        await service.MoveRelayIntoFolderAsync(_personaId, a, f2);
+        await service.MoveRelayIntoFolderAsync(_personaId, b, f2);
+
+        var rail = service.RailItems.ToList();
+        rail.Should().ContainSingle();
+        var folder = rail[0].Should().BeOfType<RelayFolderModel>().Which;
+        folder.FolderId.Should().Be(f2);
+        folder.Relays.Select(r => r.RelayIdentityId).Should().Equal(c, d, a, b);
+    }
+
+    [Test]
+    public async Task ExtractRelayFromFolderAsync_ReinsertsMemberAtRootIndex()
+    {
+        var settings = new RecordingSettingsRepository();
+        var a = PublicIdentityId.New();
+        var b = PublicIdentityId.New();
+        var c = PublicIdentityId.New();
+        SeedLinks((a, "A"), (b, "B"), (c, "C"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+        await service.GroupRelaysIntoFolderAsync(_personaId, a, b, "Ops");
+        // rail = [folder{a,b}, c]
+
+        await service.ExtractRelayFromFolderAsync(_personaId, a, 1);
+
+        var rail = service.RailItems.ToList();
+        rail.Should().HaveCount(3);
+        rail[0].Should().BeOfType<RelayFolderModel>();
+        rail[1].Should().BeOfType<RelayChannelModel>().Which.RelayIdentityId.Should().Be(a);
+        rail[2].Should().BeOfType<RelayChannelModel>().Which.RelayIdentityId.Should().Be(c);
+    }
+
+    [Test]
+    public async Task ExtractRelayFromFolderAsync_DissolvesFolderWhenLastMemberLeaves()
+    {
+        var settings = new RecordingSettingsRepository();
+        var a = PublicIdentityId.New();
+        var b = PublicIdentityId.New();
+        SeedLinks((a, "A"), (b, "B"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+        await service.GroupRelaysIntoFolderAsync(_personaId, a, b, "Ops");
+        await service.ExtractRelayFromFolderAsync(_personaId, a, 0);
+        // folder now holds only b
+        await service.ExtractRelayFromFolderAsync(_personaId, b, 1);
+
+        var rail = service.RailItems.ToList();
+        rail.Should().HaveCount(2);
+        rail.Should().AllBeOfType<RelayChannelModel>();
+        rail.Cast<RelayChannelModel>().Select(r => r.RelayIdentityId).Should().Equal(a, b);
+    }
+
+    [Test]
+    public async Task UngroupFolderAsync_SplicesMembersBackIntoRootOrder()
+    {
+        var settings = new RecordingSettingsRepository();
+        var a = PublicIdentityId.New();
+        var b = PublicIdentityId.New();
+        var c = PublicIdentityId.New();
+        SeedLinks((a, "A"), (b, "B"), (c, "C"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+        var folderId = await service.GroupRelaysIntoFolderAsync(_personaId, a, b, "Ops");
+        // rail = [folder{a,b}, c]
+
+        await service.UngroupFolderAsync(_personaId, folderId);
+
+        var rail = service.RailItems.ToList();
+        rail.Should().HaveCount(3);
+        rail.Should().AllBeOfType<RelayChannelModel>();
+        rail.Cast<RelayChannelModel>().Select(r => r.RelayIdentityId).Should().Equal(a, b, c);
+        var persisted = ReadLayout(settings, _personaId);
+        persisted!.Slots.Should().OnlyContain(s => s.Kind == "Relay");
+    }
+
+    [Test]
+    public async Task RenameFolderAsync_PersistsNewName()
+    {
+        var settings = new RecordingSettingsRepository();
+        var a = PublicIdentityId.New();
+        var b = PublicIdentityId.New();
+        SeedLinks((a, "A"), (b, "B"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+        var folderId = await service.GroupRelaysIntoFolderAsync(_personaId, a, b, "Old Name");
+
+        await service.RenameFolderAsync(_personaId, folderId, "New Name");
+
+        var folder = service.RailItems.OfType<RelayFolderModel>().Single();
+        folder.Name.Should().Be("New Name");
+        var persisted = ReadLayout(settings, _personaId);
+        persisted!.Slots[0].FolderName.Should().Be("New Name");
+    }
+
+    [Test]
+    public async Task ReorderRailSlotsAsync_ReordersRootSlotsAndPersists()
+    {
+        var settings = new RecordingSettingsRepository();
+        var a = PublicIdentityId.New();
+        var b = PublicIdentityId.New();
+        var c = PublicIdentityId.New();
+        SeedLinks((a, "A"), (b, "B"), (c, "C"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+
+        await service.ReorderRailSlotsAsync(_personaId, 0, 2);
+
+        var rail = service.RailItems.Cast<RelayChannelModel>().ToList();
+        rail.Select(r => r.RelayIdentityId).Should().Equal(b, c, a);
+        var persisted = ReadLayout(settings, _personaId);
+        persisted!.Slots.Select(s => s.RelayId).Should().Equal(b.Value, c.Value, a.Value);
+    }
+
+    [Test]
+    public async Task SetFolderExpandedAsync_PersistsCollapsedState()
+    {
+        var settings = new RecordingSettingsRepository();
+        var a = PublicIdentityId.New();
+        var b = PublicIdentityId.New();
+        SeedLinks((a, "A"), (b, "B"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+        var folderId = await service.GroupRelaysIntoFolderAsync(_personaId, a, b, "Ops");
+
+        await service.SetFolderExpandedAsync(_personaId, folderId, false);
+
+        var folder = service.RailItems.OfType<RelayFolderModel>().Single();
+        folder.IsExpanded.Should().BeFalse();
+        var persisted = ReadLayout(settings, _personaId);
+        persisted!.Slots[0].IsExpanded.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task FolderUnreadCount_AggregatesMemberRelays()
+    {
+        var settings = new RecordingSettingsRepository();
+        var a = PublicIdentityId.New();
+        var b = PublicIdentityId.New();
+        SeedLinks((a, "A"), (b, "B"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+        await service.GroupRelaysIntoFolderAsync(_personaId, a, b, "Ops");
+
+        service.SetRelayUnreadCounts(new Dictionary<PublicIdentityId, int> { [a] = 3, [b] = 2 });
+
+        var folder = service.RailItems.OfType<RelayFolderModel>().Single();
+        folder.UnreadCount.Should().Be(5);
+        folder.HasUnread.Should().BeTrue();
+        service.TotalRelayUnreadCount.CurrentValue.Should().Be(5);
+    }
+
+    [Test]
+    public async Task RemoveRelayAsync_RemovesFolderMemberAndPersists()
+    {
+        var settings = new RecordingSettingsRepository();
+        var a = PublicIdentityId.New();
+        var b = PublicIdentityId.New();
+        SeedLinks((a, "A"), (b, "B"));
+
+        using var service = CreateService(settings);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+        await service.GroupRelaysIntoFolderAsync(_personaId, a, b, "Ops");
+
+        await service.RemoveRelayAsync(_personaId, a);
+
+        var rail = service.RailItems.ToList();
+        rail.Should().ContainSingle();
+        var folder = rail[0].Should().BeOfType<RelayFolderModel>().Which;
+        folder.Relays.Select(r => r.RelayIdentityId).Should().Equal(b);
+        var persisted = ReadLayout(settings, _personaId);
+        persisted!.Slots[0].MemberRelayIds.Should().Equal(b.Value);
     }
 }

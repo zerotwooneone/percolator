@@ -77,6 +77,8 @@ public sealed class TransportsSidebarViewModelTests
         _relayList = new ObservableList<RelayChannelModel>();
         var relayView = _relayList.CreateView(r => r);
         _relayStateServiceMock.SetupGet(r => r.Relays).Returns(relayView);
+        var railList = new ObservableList<RelayRailItemModel>();
+        _relayStateServiceMock.SetupGet(r => r.RailItems).Returns(railList.CreateView(r => r));
     }
 
     [TearDown]

@@ -13,6 +13,7 @@ using ObservableCollections;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.ViewModels;
@@ -33,6 +34,7 @@ public sealed class ChatsSidebarViewModelTests
     private Mock<IWindowManager> _windowManagerMock = null!;
     private Mock<IDialogService> _dialogServiceMock = null!;
     private Mock<Percolator.Application.Connections.IPeerDeletionWorkflow> _peerDeletionWorkflowMock = null!;
+    private Mock<IDesktopSettingsRepository> _settingsMock = null!;
     private ObservableList<RelayChannelModel> _relaysList = null!;
     private SynchronizationContext? _previousSyncContext;
 
@@ -58,6 +60,7 @@ public sealed class ChatsSidebarViewModelTests
         _windowManagerMock = new Mock<IWindowManager>();
         _dialogServiceMock = new Mock<IDialogService>();
         _peerDeletionWorkflowMock = new Mock<Percolator.Application.Connections.IPeerDeletionWorkflow>();
+        _settingsMock = new Mock<IDesktopSettingsRepository>();
 
         _relayId = PublicIdentityId.New();
         _personaId = PublicIdentityId.New();
@@ -88,6 +91,7 @@ public sealed class ChatsSidebarViewModelTests
             _windowManagerMock.Object,
             _dialogServiceMock.Object,
             _peerDeletionWorkflowMock.Object,
+            _settingsMock.Object,
             NullLogger<ChatsSidebarViewModel>.Instance);
     }
 
@@ -96,14 +100,16 @@ public sealed class ChatsSidebarViewModelTests
     {
         var logger = NullLogger<ChatsSidebarViewModel>.Instance;
 
-        Action act1 = () => new ChatsSidebarViewModel(null!, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, logger);
-        Action act2 = () => new ChatsSidebarViewModel(_navigationService, null!, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, logger);
-        Action act3 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, null!, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, logger);
-        Action act4 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, null!, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, logger);
-        Action act5 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, null!, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, logger);
-        Action act6 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, null!, _peerDeletionWorkflowMock.Object, logger);
-        Action act7 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, null!, logger);
-        Action act8 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, null!);
+        var settings = _settingsMock.Object;
+        Action act1 = () => new ChatsSidebarViewModel(null!, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, logger);
+        Action act2 = () => new ChatsSidebarViewModel(_navigationService, null!, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, logger);
+        Action act3 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, null!, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, logger);
+        Action act4 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, null!, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, logger);
+        Action act5 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, null!, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, logger);
+        Action act6 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, null!, _peerDeletionWorkflowMock.Object, settings, logger);
+        Action act7 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, null!, settings, logger);
+        Action act8 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, null!, logger);
+        Action act9 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -113,6 +119,7 @@ public sealed class ChatsSidebarViewModelTests
         act6.Should().Throw<ArgumentNullException>();
         act7.Should().Throw<ArgumentNullException>();
         act8.Should().Throw<ArgumentNullException>();
+        act9.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
@@ -241,5 +248,80 @@ public sealed class ChatsSidebarViewModelTests
         captured.Should().NotBeNull();
         captured!.ActivePersonaId.Should().Be(_personaId);
         captured.SelectedRelayIdentityId.Should().Be(vm.SelectedRelayId);
+    }
+
+    private static ConversationSummaryModel DirectOnRelay(ChannelId id, PublicIdentityId relayId, string name, DateTimeOffset lastActivityUtc) =>
+        new(id, PublicIdentityId.New(), name, ConversationChannelKind.Direct,
+            ConversationRouteType.Relayed, relayId, "", lastActivityUtc);
+
+    private static async Task WaitForOrderAsync(
+        Func<IEnumerable<string>> actual, IReadOnlyList<string> expected)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (actual().SequenceEqual(expected)) return;
+            await Task.Delay(10);
+        }
+        actual().Should().Equal(expected);
+    }
+
+    [Test]
+    public async Task WhenRelaySelected_AppliesPersistedConversationOrderBeforeActivitySort()
+    {
+        var c1 = ChannelId.New();
+        var c2 = ChannelId.New();
+        var c3 = ChannelId.New();
+        var now = DateTimeOffset.UtcNow;
+        // Persisted order: c3 then c1; c2 unordered (newest activity) must sort after both.
+        var persisted = new RelayChatOrderDto(new List<Guid> { c3.Value, c1.Value }, new List<Guid>());
+        _settingsMock
+            .Setup(s => s.GetAppSettingAsync(SidebarLayoutKeys.Chats(_personaId, _relayId), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(System.Text.Json.JsonSerializer.Serialize(persisted));
+
+        using var vm = CreateViewModel();
+        _fakeConversationService.BackingList.Add(DirectOnRelay(c1, _relayId, "C1", now.AddMinutes(-30)));
+        _fakeConversationService.BackingList.Add(DirectOnRelay(c2, _relayId, "C2", now));
+        _fakeConversationService.BackingList.Add(DirectOnRelay(c3, _relayId, "C3", now.AddMinutes(-10)));
+
+        _navigationService.NavigateToRelay(_relayId);
+
+        await WaitForOrderAsync(
+            () => vm.DirectConversations.Select(c => c.DisplayName).ToList(),
+            new[] { "C3", "C1", "C2" });
+    }
+
+    [Test]
+    public async Task ReorderDirectConversationAsync_ReordersListAndPersistsOrder()
+    {
+        var settings = new Dictionary<string, string>();
+        _settingsMock
+            .Setup(s => s.GetAppSettingAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string key, CancellationToken _) => settings.TryGetValue(key, out var v) ? v : null);
+        _settingsMock
+            .Setup(s => s.SetAppSettingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<string, string, CancellationToken>((k, v, _) => settings[k] = v)
+            .Returns(Task.CompletedTask);
+
+        var c1 = ChannelId.New();
+        var c2 = ChannelId.New();
+        var c3 = ChannelId.New();
+        var now = DateTimeOffset.UtcNow;
+        using var vm = CreateViewModel();
+        _fakeConversationService.BackingList.Add(DirectOnRelay(c1, _relayId, "C1", now));
+        _fakeConversationService.BackingList.Add(DirectOnRelay(c2, _relayId, "C2", now));
+        _fakeConversationService.BackingList.Add(DirectOnRelay(c3, _relayId, "C3", now));
+        _navigationService.NavigateToRelay(_relayId);
+        await WaitForOrderAsync(
+            () => vm.DirectConversations.Select(c => c.DisplayName).ToList(),
+            new[] { "C1", "C2", "C3" });
+
+        await vm.ReorderDirectConversationAsync(0, 2);
+
+        vm.DirectConversations.Select(c => c.ConversationId).Should().Equal(c2, c3, c1);
+        var key = SidebarLayoutKeys.Chats(_personaId, _relayId);
+        settings.Should().ContainKey(key);
+        var persisted = System.Text.Json.JsonSerializer.Deserialize<RelayChatOrderDto>(settings[key]);
+        persisted!.DirectChannelIds.Should().Equal(c2.Value, c3.Value, c1.Value);
     }
 }

@@ -71,6 +71,12 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
             : view.ToNotifyCollectionChanged();
         Relays.AddTo(ref Bag);
 
+        var railView = _relayStateService.RailItems;
+        RailItems = SynchronizationContext.Current != null
+            ? railView.ToNotifyCollectionChanged(SynchronizationContextCollectionEventDispatcher.Current)
+            : railView.ToNotifyCollectionChanged();
+        RailItems.AddTo(ref Bag);
+
         ActiveTarget = _navigationService.ActiveLeftRailTarget;
 
         _inboundRequestService.PendingCount
@@ -124,6 +130,11 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     /// Thread-safe synchronized projection of registered relays for UI collection binding ([VM-019]).
     /// </summary>
     public INotifyCollectionChangedSynchronizedViewList<RelayChannelModel> Relays { get; }
+
+    /// <summary>
+    /// Root Left-Rail slots (relay tiles and collapsible folders) in display order ([DESK-13]).
+    /// </summary>
+    public INotifyCollectionChangedSynchronizedViewList<RelayRailItemModel> RailItems { get; }
 
     /// <summary>
     /// Live stream of active left rail navigation target.
@@ -223,6 +234,155 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     {
         if (relay is null || !relay.RelayIdentityId.IsValid) return;
         _navigationService.OpenInspector(new InspectorTarget(InspectorTargetKind.Relay, relay.RelayIdentityId));
+    }
+
+    /// <summary>Toggles a Left-Rail folder's expanded/collapsed state and persists it ([DESK-13]).</summary>
+    [RelayCommand]
+    public async Task ToggleFolderExpandedAsync(RelayFolderModel? folder)
+    {
+        if (folder is null || !TryGetPersona(out var personaId)) return;
+        await _relayStateService
+            .SetFolderExpandedAsync(personaId, folder.FolderId, !folder.IsExpanded)
+            .ConfigureAwait(true);
+    }
+
+    /// <summary>Enters inline rename mode on a folder header ([DESK-13]).</summary>
+    [RelayCommand]
+    public void BeginRenameFolder(RelayFolderModel? folder)
+    {
+        if (folder is null) return;
+        folder.EditName = folder.Name;
+        folder.IsRenaming = true;
+    }
+
+    /// <summary>Commits the inline folder rename (Enter) ([DESK-13]).</summary>
+    [RelayCommand]
+    public async Task CommitRenameFolderAsync(RelayFolderModel? folder)
+    {
+        if (folder is null) return;
+        folder.IsRenaming = false;
+        if (!TryGetPersona(out var personaId)) return;
+        await _relayStateService
+            .RenameFolderAsync(personaId, folder.FolderId, folder.EditName)
+            .ConfigureAwait(true);
+    }
+
+    /// <summary>Cancels the inline folder rename (Escape) ([DESK-13]).</summary>
+    [RelayCommand]
+    public void CancelRenameFolder(RelayFolderModel? folder)
+    {
+        if (folder is null) return;
+        folder.IsRenaming = false;
+        folder.EditName = folder.Name;
+    }
+
+    /// <summary>Dissolves a folder, splicing member relays back into the root slot order ([DESK-13]).</summary>
+    [RelayCommand]
+    public async Task UngroupFolderAsync(RelayFolderModel? folder)
+    {
+        if (folder is null || !TryGetPersona(out var personaId)) return;
+        await _relayStateService
+            .UngroupFolderAsync(personaId, folder.FolderId)
+            .ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// Drop handler for <c>SidebarDragDropBehavior</c> on Left-Rail items — translates
+    /// (source, target, zone) into reorder / group / folder-move / extract service calls ([DESK-13]).
+    /// </summary>
+    [RelayCommand]
+    public async Task DropRailItemAsync(Percolator.Desktop.Common.Behaviors.SidebarDropCommandArgs? args)
+    {
+        if (args?.Source is not RelayRailItemModel source
+            || args.Target is not RelayRailItemModel target
+            || ReferenceEquals(source, target)
+            || !TryGetPersona(out var personaId))
+        {
+            return;
+        }
+
+        var rail = RailItems.ToList();
+        var sourceRelay = source as RelayChannelModel;
+        var targetRelay = target as RelayChannelModel;
+        var targetFolder = target as RelayFolderModel
+            ?? rail.OfType<RelayFolderModel>().FirstOrDefault(f => targetRelay is not null && f.Relays.Contains(targetRelay));
+        var targetMember = targetFolder is not null && targetRelay is not null && targetFolder.Relays.Contains(targetRelay)
+            ? targetRelay
+            : null;
+
+        switch (args.Zone)
+        {
+            case Percolator.Desktop.Common.Behaviors.SidebarDropZone.Into:
+            {
+                // Folders cannot nest inside folders.
+                if (sourceRelay is null) return;
+                if (targetFolder is not null)
+                {
+                    await _relayStateService
+                        .MoveRelayIntoFolderAsync(personaId, sourceRelay.RelayIdentityId, targetFolder.FolderId)
+                        .ConfigureAwait(true);
+                }
+                else if (targetRelay is not null)
+                {
+                    await _relayStateService
+                        .GroupRelaysIntoFolderAsync(personaId, targetRelay.RelayIdentityId, sourceRelay.RelayIdentityId)
+                        .ConfigureAwait(true);
+                }
+                return;
+            }
+            case Percolator.Desktop.Common.Behaviors.SidebarDropZone.Before:
+            case Percolator.Desktop.Common.Behaviors.SidebarDropZone.After:
+            {
+                if (targetMember is not null && targetFolder is not null)
+                {
+                    // Drop on a folder member → move into the folder at the member's position.
+                    if (sourceRelay is null) return;
+                    var memberIndex = targetFolder.Relays.IndexOf(targetMember)
+                        + (args.Zone == Percolator.Desktop.Common.Behaviors.SidebarDropZone.After ? 1 : 0);
+                    await _relayStateService
+                        .MoveRelayIntoFolderAsync(personaId, sourceRelay.RelayIdentityId, targetFolder.FolderId, memberIndex)
+                        .ConfigureAwait(true);
+                    return;
+                }
+
+                var targetRootIndex = rail.IndexOf(target);
+                if (targetRootIndex < 0) return;
+                var insertIndex = args.Zone == Percolator.Desktop.Common.Behaviors.SidebarDropZone.After
+                    ? targetRootIndex + 1
+                    : targetRootIndex;
+
+                if (sourceRelay is not null && !rail.Contains(source))
+                {
+                    // Source is a folder member → extract to the root slot position.
+                    await _relayStateService
+                        .ExtractRelayFromFolderAsync(personaId, sourceRelay.RelayIdentityId, insertIndex)
+                        .ConfigureAwait(true);
+                    return;
+                }
+
+                var fromIndex = rail.IndexOf(source);
+                if (fromIndex < 0) return;
+                // Removing the source slot shifts a later insert position down by one.
+                var toIndex = fromIndex < insertIndex ? insertIndex - 1 : insertIndex;
+                await _relayStateService
+                    .ReorderRailSlotsAsync(personaId, fromIndex, toIndex)
+                    .ConfigureAwait(true);
+                return;
+            }
+        }
+    }
+
+    private bool TryGetPersona(out PublicIdentityId personaId)
+    {
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona is not null && persona.IdentityId.IsValid)
+        {
+            personaId = persona.IdentityId;
+            return true;
+        }
+
+        personaId = default;
+        return false;
     }
 
     /// <summary>

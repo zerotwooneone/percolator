@@ -21,7 +21,7 @@ public enum RelayConnectionStatus
 /// <summary>
 /// Presentation model representing a configured relay (post office) in the Left Rail ([INV-DESKTOP-PRESENTATION-MODELS]).
 /// </summary>
-public sealed partial class RelayChannelModel : ObservableObject
+public sealed partial class RelayChannelModel : RelayRailItemModel
 {
     public PublicIdentityId RelayIdentityId { get; }
     public RelayEndpoint Endpoint { get; }
@@ -43,9 +43,6 @@ public sealed partial class RelayChannelModel : ObservableObject
     public bool HasUnread => UnreadCount > 0;
 
     [ObservableProperty]
-    private string? _folderId;
-
-    [ObservableProperty]
     private int _displayOrder;
 
     [ObservableProperty]
@@ -58,7 +55,6 @@ public sealed partial class RelayChannelModel : ObservableObject
         RelayConnectionStatus status = RelayConnectionStatus.Disconnected,
         int latencyMs = 0,
         int unreadCount = 0,
-        string? folderId = null,
         int displayOrder = 0,
         bool isLocalRelayHost = false)
     {
@@ -68,7 +64,6 @@ public sealed partial class RelayChannelModel : ObservableObject
         _status = status;
         _latencyMs = latencyMs;
         _unreadCount = unreadCount;
-        _folderId = folderId;
         _displayOrder = displayOrder;
         _isLocalRelayHost = isLocalRelayHost;
     }
