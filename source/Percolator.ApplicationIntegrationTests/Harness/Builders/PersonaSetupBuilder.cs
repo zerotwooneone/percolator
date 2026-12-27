@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Percolator.Apps.Chat.Features.Profiles;
+using Percolator.Domain.Identities.ValueObjects;
 
 public sealed class PersonaSetupBuilder
 {
@@ -83,9 +84,9 @@ public sealed class PersonaSetupBuilder
                 node.IdentityId,
                 _displayName,
                 UpdateStatusBio: _statusBio != null,
-                StatusBio: _statusBio,
+                StatusBio: _statusBio is null ? null : StatusBio.Create(_statusBio).Value,
                 UpdateAvatar: avatarBytes != null,
-                AvatarPngBytes: avatarBytes)).ConfigureAwait(false);
+                Avatar: avatarBytes is null ? null : AvatarPng.FromBytes(avatarBytes))).ConfigureAwait(false);
 
             if (publishRes.IsFailure)
             {

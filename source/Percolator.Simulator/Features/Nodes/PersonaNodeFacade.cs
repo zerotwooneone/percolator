@@ -1059,16 +1059,16 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                 return cached;
             }
 
-            var png = await profileQuery.GetAvatarAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
-            if (png is not null)
+            var avatar = await profileQuery.GetAvatarAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
+            if (avatar is not null)
             {
                 // No negative caching: a null result can mean "no avatar", "blob not yet
                 // downloaded", or "snapshot not yet persisted" — none are safe to pin for a
                 // whole revision. The next read retries the cache gate.
-                _avatarCache.Set(peerId, profile.Revision, png);
+                _avatarCache.Set(peerId, profile.Revision, avatar.ToArray());
             }
 
-            return png;
+            return avatar?.ToArray();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

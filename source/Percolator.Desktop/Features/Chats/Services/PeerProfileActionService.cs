@@ -37,7 +37,7 @@ public sealed class PeerProfileActionService : IPeerProfileActionService
             .ConfigureAwait(false);
     }
 
-    public async Task<(bool RequiresConsent, string? UntrustedEndpointUri)> CheckUntrustedAvatarStatusAsync(
+    public async Task<AvatarConsentStatus> CheckUntrustedAvatarStatusAsync(
         PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();

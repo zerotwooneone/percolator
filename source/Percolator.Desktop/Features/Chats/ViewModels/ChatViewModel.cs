@@ -69,7 +69,7 @@ public sealed partial class ChatViewModel : ViewModelBase
     /// Volatile session memory of user-declined untrusted avatar endpoints keyed on
     /// (owner, peer, endpointUri) — resets on restart [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK].
     /// </summary>
-    private static readonly ConcurrentDictionary<(PublicIdentityId Owner, PublicIdentityId Peer, string EndpointUri), byte> DeclinedUntrustedAvatars = new();
+    private static readonly ConcurrentDictionary<(PublicIdentityId Owner, PublicIdentityId Peer, Uri EndpointUri), byte> DeclinedUntrustedAvatars = new();
 
     private bool _untrustedAvatarConsentEvaluated;
 
@@ -528,15 +528,17 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         try
         {
-            (bool RequiresConsent, string? EndpointUri) status = await _peerProfileActions
+            var status = await _peerProfileActions
                 .CheckUntrustedAvatarStatusAsync(persona.IdentityId, peerId).ConfigureAwait(true);
 
-            if (!status.RequiresConsent || string.IsNullOrWhiteSpace(status.EndpointUri))
+            if (!status.RequiresConsent || status.UntrustedEndpointUri is null)
             {
                 return;
             }
 
-            var key = (persona.IdentityId, peerId, status.EndpointUri);
+            var endpointUri = status.UntrustedEndpointUri;
+
+            var key = (persona.IdentityId, peerId, endpointUri);
             if (DeclinedUntrustedAvatars.ContainsKey(key))
             {
                 return;
@@ -544,7 +546,7 @@ public sealed partial class ChatViewModel : ViewModelBase
 
             var result = await _dialogService.ShowAsync(new DialogRequest(
                 "External Relay Avatar",
-                $"Download {ConversationTitle}'s profile picture from unlinked Relay '{status.EndpointUri}'? Connecting discloses your IP address to that Relay.",
+                $"Download {ConversationTitle}'s profile picture from unlinked Relay '{endpointUri}'? Connecting discloses your IP address to that Relay.",
                 "Download",
                 "Skip")).ConfigureAwait(true);
 

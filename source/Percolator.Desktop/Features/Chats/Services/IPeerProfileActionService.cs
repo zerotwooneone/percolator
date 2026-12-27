@@ -21,7 +21,7 @@ public interface IPeerProfileActionService
         PublicIdentityId ownerIdentityId, IEnumerable<PublicIdentityId> peerIds, CancellationToken ct = default);
 
     /// <summary>Whether downloading the peer's avatar requires explicit user consent.</summary>
-    Task<(bool RequiresConsent, string? UntrustedEndpointUri)> CheckUntrustedAvatarStatusAsync(
+    Task<AvatarConsentStatus> CheckUntrustedAvatarStatusAsync(
         PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default);
 
     /// <summary>Fetches an untrusted-endpoint avatar after explicit user consent.</summary>

@@ -119,8 +119,8 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
                 models.Add(new ActivePersonaModel(
                     persona.IdentityId,
                     profile?.DisplayName ?? persona.DisplayName,
-                    profile?.StatusBio,
-                    profile?.AvatarPng));
+                    profile?.StatusBio?.Value,
+                    profile?.AvatarPng?.ToArray()));
             }
 
             personaService.InitializeActivePersonas(models);

@@ -68,7 +68,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
     private string _displayName;
 
     [ObservableProperty]
-    [MaxLength(Percolator.Domain.Identities.Model.IdentityProfile.MaxStatusBioLength,
+    [MaxLength(Percolator.Domain.Identities.ValueObjects.StatusBio.MaxLength,
         ErrorMessage = "Status bio must be 512 characters or fewer.")]
     [NotifyDataErrorInfo]
     [NotifyCanExecuteChangedFor(nameof(SaveProfileCommand))]
@@ -181,7 +181,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
             {
                 bitmap.Save(ms);
                 var bytes = ms.ToArray();
-                return bytes.Length <= Percolator.Domain.Identities.Model.IdentityProfile.MaxAvatarPngBytes
+                return bytes.Length <= Percolator.Domain.Identities.ValueObjects.AvatarPng.MaxBytes
                     ? bytes
                     : null;
             }

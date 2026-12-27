@@ -109,7 +109,7 @@ public sealed class DirectoryServiceTests
         var svc = PersonaService(
             out _, out _, out _, out var profileSync);
         var personaId = new PublicIdentityId(Guid.NewGuid());
-        var avatar = new byte[] { 1, 2, 3 };
+        var avatar = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00 };
         PublishOwnProfileCommand? captured = null;
         profileSync
             .Setup(w => w.PublishOwnProfileAsync(It.IsAny<PublishOwnProfileCommand>(), It.IsAny<CancellationToken>()))
@@ -122,9 +122,9 @@ public sealed class DirectoryServiceTests
         captured!.OwnerId.Should().Be(personaId);
         captured.DisplayName.Should().Be("New Name", "the update trims surrounding whitespace");
         captured.UpdateStatusBio.Should().BeTrue();
-        captured.StatusBio.Should().Be("bio text");
+        captured.StatusBio!.Value.Should().Be("bio text");
         captured.UpdateAvatar.Should().BeTrue();
-        captured.AvatarPngBytes.Should().Equal(avatar);
+        captured.Avatar!.ToArray().Should().Equal(avatar);
         captured.AdvanceRevision.Should().BeTrue();
     }
 

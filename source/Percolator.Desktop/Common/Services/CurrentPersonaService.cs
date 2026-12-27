@@ -49,7 +49,7 @@ public sealed class CurrentPersonaService : ICurrentPersonaService, IDisposable
                     .GetRequiredService<IIdentityProfileRepository>()
                     .GetByIdAsync(evt.PersonaId, ct)
                     .ConfigureAwait(false);
-                ApplyProfileUpdate(evt.PersonaId, evt.DisplayName, evt.StatusBio, profile?.AvatarPng);
+                ApplyProfileUpdate(evt.PersonaId, evt.DisplayName, evt.StatusBio, profile?.AvatarPng?.ToArray());
             }, AwaitOperation.Drop)
             .AddTo(ref _bag);
     }

@@ -177,7 +177,7 @@ public sealed class ProfileSecurityAndQueryTests
 
         var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
 
-        bytes.Should().Equal(png);
+        bytes!.ToArray().Should().Equal(png);
         _blobStorage.DownloadCallCount.Should().Be(1);
     }
 
@@ -196,7 +196,7 @@ public sealed class ProfileSecurityAndQueryTests
 
         var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
 
-        bytes.Should().Equal(png);
+        bytes!.ToArray().Should().Equal(png);
         _blobStorage.DownloadCallCount.Should().Be(1);
     }
 
@@ -210,7 +210,7 @@ public sealed class ProfileSecurityAndQueryTests
         var status = await _queryService.CheckUntrustedAvatarStatusAsync(_ownerId, peerId);
 
         status.RequiresConsent.Should().BeTrue();
-        status.UntrustedEndpointUri.Should().Be("percolator://untrusted.example.com");
+        status.UntrustedEndpointUri.Should().Be(new Uri("percolator://untrusted.example.com"));
     }
 
     [Test]
@@ -284,7 +284,7 @@ public sealed class ProfileSecurityAndQueryTests
 
         var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
 
-        bytes.Should().Equal(png);
+        bytes!.ToArray().Should().Equal(png);
         _blobStorage.DownloadCallCount.Should().Be(0);
     }
 
@@ -306,7 +306,7 @@ public sealed class ProfileSecurityAndQueryTests
 
         var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
 
-        bytes.Should().Equal(png);
+        bytes!.ToArray().Should().Equal(png);
         _blobStorage.DownloadCallCount.Should().Be(0);
     }
 

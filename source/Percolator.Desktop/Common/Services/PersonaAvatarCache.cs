@@ -53,9 +53,10 @@ public sealed class PersonaAvatarCache : IPersonaAvatarCache
             return cached.Png;
         }
 
-        var png = await query.GetAvatarAsync(ownerId, peerId, ct).ConfigureAwait(false);
-        if (png is { Length: > 0 })
+        var avatar = await query.GetAvatarAsync(ownerId, peerId, ct).ConfigureAwait(false);
+        if (avatar is { Length: > 0 })
         {
+            var png = avatar.ToArray();
             _cache[(ownerId, peerId)] = (profile.Revision, png);
             return png;
         }

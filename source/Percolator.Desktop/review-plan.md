@@ -4,7 +4,7 @@
 **Audit range**: `b75a4a48..3039d658` (R1–R17 reviewed); merge added `3039d658..8fbbbe13` (DESK-16→19 — see Post-Merge section)
 **Authoritative spec**: [`implementation-plan.md`](implementation-plan.md) tickets `[DESK-08]`–`[DESK-19]`, [`spec/Design.md`](spec/Design.md), [`shell-flow.md`](shell-flow.md)
 **Method**: QMS Workflow B — Retrospective Code & Integrity Audit (`qms-implementation-review-cycle`), audited against the 16 invariants in `anti-shortcut-discipline`.
-**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation in progress — **23 open, 6 fixed (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01), 1 mitigated/accepted (F25)**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` at the bottom awaiting the human gate.
+**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation in progress — **20 open, 9 fixed (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02), 1 mitigated/accepted (F25)**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` at the bottom awaiting the human gate.
 
 ## Commit Inventory
 
@@ -78,11 +78,11 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 ### [x] R4 — `ef5e61a8` DESK-09: own-profile persistence, persona switcher, peer avatars
 **Layers**: `Percolator.Domain` (IdentityProfile), `Percolator.Application` (ports, query svc, events), `Percolator.Apps.Chat` (profile sync, ingress), `Percolator.Infrastructure` (entities, DbContext, repo), `Percolator.Desktop` (avatar cache/control, persona editor, drawer, switcher).
 **Findings**:
-- **F5 (medium)** Primitive obsession in the profile pipeline: `IdentityProfile.AvatarPng` is naked `byte[]?` on the aggregate; `IPeerProfileQueryService.GetAvatarAsync` returns `byte[]?`; `CheckUntrustedAvatarStatusAsync` returns `(bool RequiresConsent, string? UntrustedEndpointUri)` — a stringly URI + bool tuple. Avatar should be a VO (`AvatarPng`/`PeerAvatar`) owning signature+size validation; endpoint should be `Uri`/typed.
-- **F6 (low)** PNG validation constants duplicated: `MaxAvatarPngBytes`/`PngSignature` in `IdentityProfile` and `MaxAvatarBytes`/`PngMagic` in `PeerProfileQueryService` — two copies that can drift.
+- **F5 (medium) — FIXED (REV-02)** Primitive obsession in the profile pipeline: `IdentityProfile.AvatarPng` is naked `byte[]?` on the aggregate; `IPeerProfileQueryService.GetAvatarAsync` returns `byte[]?`; `CheckUntrustedAvatarStatusAsync` returns `(bool RequiresConsent, string? UntrustedEndpointUri)` — a stringly URI + bool tuple. *Fix*: new `AvatarPng` VO (`[ByteArray]` size bounds + `Create` signature validation + `PngSignature`/`MaxBytes` constants) and `StatusBio` VO (512-char cap, `CreateOptional`/`FromPersisted`); `GetAvatarAsync` → `AvatarPng?`; consent tuple → `AvatarConsentStatus(bool, Uri?)` record with `NotRequired` sentinel; `PublishOwnProfileCommand` carries `StatusBio?`/`AvatarPng?`; presentation edges (`PersonaDirectoryEntry`, VMs, Avalonia bitmap paths) convert via `.Value`/`.ToArray()` at the facade boundary.
+- **F6 (low) — FIXED (REV-02)** PNG validation constants duplicated: `MaxAvatarPngBytes`/`PngSignature` in `IdentityProfile` and `MaxAvatarBytes`/`PngMagic` in `PeerProfileQueryService` — two copies that can drift. *Fix*: both sites now consume `AvatarPng.MaxBytes`/`AvatarPng.HasSignature`; the domain consts were deleted.
 - **F7 (medium)** `PeerProfileQueryService` (Application) is **Scoped** and injects write-side `IPeerProfileRepository` — diverges from the codebase's `Sql*QueryService` singleton-over-`IDbContextFactory` convention and forces scope-per-call facades into singleton consumers (`PersonaAvatarCache`, `InboundRequestStateService`, …) — the captive-scope shape rule 16 was created to eliminate. **Constraint**: cannot be flipped to `AddSingleton` as-is — `IBlobStorageService` is Scoped (its other deps `IPeerProfileRepository`/`IRelayDirectory` are already singletons). Remediation must split the pure SQLite read path (`SqlPeerProfileQueryService` over `IDbContextFactory`, singleton) from the scoped blob-fetch path (→ REV-03).
 - **F8 (low)** `PngBytesToBitmapConverter`: bare `catch { return null; }` swallows all exception types (incl. non-decode failures) with no logging — acceptable UX fallback but violates observable-failure signaling; also catches `OutOfMemoryException`/`ThreadAbortException`-class fatals.
-- **F9 (nit)** `IdentityProfile.UpdateProfileDetails` re-validates display-name rules already encoded in `Rename` — duplicated invariant; `Rehydrate` gained optional `= null` params (tolerable for a factory, but watch the trend).
+- **F9 (nit) — FIXED (REV-02)** `IdentityProfile.UpdateProfileDetails` re-validates display-name rules already encoded in `Rename` — duplicated invariant; `Rehydrate` gained optional `= null` params (tolerable for a factory, but watch the trend). *Fix*: shared `ValidateDisplayName` helper now backs `Create`, `Rename`, and `UpdateProfileDetails` — which also closes a real divergence (`Rename` lacked the 64-char cap). `Rehydrate` optionals left as-is (factory tolerance).
 
 ### [x] R5 — `23817a73` DESK-09 review: consented-avatar unblock + PNG hardening
 **Layers**: `Percolator.Desktop` (Converters), `Percolator.Application` (Profiles), tests.
@@ -175,7 +175,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F15 | R10 | **High** | ~~No golden vector test — "Signal parity" unproven~~ **FIXED (REV-08)** | REV-08 |
 | F1 | R1 | Med | ~~Dead `Func<int?>` overload fed constant-null lambda~~ **FIXED (REV-01)** | REV-01 |
 | F2 | R1 | Med | ~~`LastBoundPort`/`PreferredPort` persona plumbing survives relay-only model~~ **FIXED (REV-01)** | REV-01 |
-| F5 | R4 | Med | Avatar pipeline primitive obsession (`byte[]?`, stringly endpoint tuple) | REV-02 |
+| F5 | R4 | Med | ~~Avatar pipeline primitive obsession (`byte[]?`, stringly endpoint tuple)~~ **FIXED (REV-02)** | REV-02 |
 | F7 | R4 | Med | `PeerProfileQueryService` scoped + write-repo injection → captive scopes | REV-03 |
 | F12 | R7 | Low* | Migrator special-cases `RecipientIdentityId` by column-name string (*deferrable while vaults disposable) | REV-07 |
 | F16 | R10 | Med | Safety number formatted inside persistence query service | REV-03 |
@@ -185,7 +185,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F26 | R15 | Med | ~~`AddScoped<PublicIdentityId?>` ambient-context DI~~ **FIXED (REV-04)** | REV-04 |
 | F29 | R17 | Med | Stringly error-code literals duplicated across layers | REV-05 |
 | F3 | R1 | Low | Prekey failures not aggregated; `ListAsync` inside persona loop | REV-10 |
-| F6 | R4 | Low | PNG constants duplicated in Domain + Application | REV-02 |
+| F6 | R4 | Low | ~~PNG constants duplicated in Domain + Application~~ **FIXED (REV-02)** | REV-02 |
 | F8 | R4 | Low | Bare catch + no logging in PNG converter | REV-10 |
 | F11 | R6 | Low | Invite lookup by name-match fallback; stringly invitationId | REV-10 |
 | F13 | R8 | Low | `ex.Message` leaked into DomainError descriptions | REV-09 |
@@ -194,7 +194,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F23 | R13 | Low | `?? default` pushes invalid relay id into notification bridge | REV-06 |
 | F24 | R13 | Low | Static-initializer process probe can stall first use ≤2s | REV-10 |
 | F4 | R1 | Nit | ~~csproj mis-indentation~~ **FIXED (REV-01)** | REV-01 |
-| F9 | R4 | Nit | Duplicated display-name validation; `Rehydrate` optional params | REV-02 |
+| F9 | R4 | Nit | ~~Duplicated display-name validation; `Rehydrate` optional params~~ **FIXED (REV-02)** | REV-02 |
 | F10 | R5 | Nit | `BlobStorageService.cs:199-202` file:line comment | REV-10 |
 | F14 | R8 | Nit | Magic channel-type `0`/`1` literals | REV-10 |
 | F19 | R10 | Nit | Inspector facade boilerplate | — |

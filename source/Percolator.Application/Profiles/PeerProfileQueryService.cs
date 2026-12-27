@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Percolator.Application.Ports;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
 using Percolator.PluginSdk.Profiles;
 using Percolator.PluginSdk.Security;
@@ -10,9 +11,6 @@ namespace Percolator.Application.Profiles;
 
 public sealed class PeerProfileQueryService : IPeerProfileQueryService
 {
-    private const int MaxAvatarBytes = 512 * 1024;
-    private static readonly byte[] PngMagic = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
-
     private readonly IPeerProfileRepository _repository;
     private readonly IBlobStorageService _blobStorage;
     private readonly IRelayDirectory _relayDirectory;
@@ -66,7 +64,7 @@ public sealed class PeerProfileQueryService : IPeerProfileQueryService
         return result;
     }
 
-    public async Task<byte[]?> GetAvatarAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
+    public async Task<AvatarPng?> GetAvatarAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
     {
         var record = await _repository.GetByPeerIdAsync(ownerIdentityId, peerId, ct).ConfigureAwait(false);
         if (record is null)
@@ -76,7 +74,7 @@ public sealed class PeerProfileQueryService : IPeerProfileQueryService
 
         if (record.AvatarReference is { } avatarRef &&
             !string.IsNullOrWhiteSpace(avatarRef.RelayEndpointUri) &&
-            avatarRef.PlaintextSizeBytes <= MaxAvatarBytes &&
+            avatarRef.PlaintextSizeBytes <= AvatarPng.MaxBytes &&
             _blobStorage.IsCachedLocally(avatarRef.Id))
         {
             // Cache-only read path: IsCachedLocally guarantees DownloadBlobAsync takes the
@@ -88,10 +86,10 @@ public sealed class PeerProfileQueryService : IPeerProfileQueryService
             var download = await _blobStorage.DownloadBlobAsync(new BlobDownloadRequest(avatarRef), ct: ct).ConfigureAwait(false);
             if (download.IsSuccess)
             {
-                var bytes = await ReadCappedPngAsync(download.Value!, ct).ConfigureAwait(false);
-                if (bytes is not null)
+                var avatar = await ReadCappedPngAsync(download.Value!, ct).ConfigureAwait(false);
+                if (avatar is not null)
                 {
-                    return bytes;
+                    return avatar;
                 }
             }
         }
@@ -99,26 +97,31 @@ public sealed class PeerProfileQueryService : IPeerProfileQueryService
         // Inline-avatar fallback: snapshot metadata at the record's revision already persists
         // Metadata.AvatarBytes via PeerProfileMetadataStorageSerializer.
         var snapshots = await _repository.GetSourceSnapshotsAsync(ownerIdentityId, peerId, ct).ConfigureAwait(false);
-        var inline = snapshots
+        foreach (var b in snapshots
             .Where(s => s.Metadata.Revision == record.Revision)
-            .Select(s => s.Metadata.AvatarBytes)
-            .FirstOrDefault(b => b is { Length: > 0 and <= MaxAvatarBytes } && HasPngMagic(b));
+            .Select(s => s.Metadata.AvatarBytes))
+        {
+            if (b is not null && AvatarPng.Create(b) is { IsSuccess: true } created)
+            {
+                return created.Value;
+            }
+        }
 
-        return inline;
+        return null;
     }
 
-    public async Task<(bool RequiresConsent, string? UntrustedEndpointUri)> CheckUntrustedAvatarStatusAsync(
+    public async Task<AvatarConsentStatus> CheckUntrustedAvatarStatusAsync(
         PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
     {
         var record = await _repository.GetByPeerIdAsync(ownerIdentityId, peerId, ct).ConfigureAwait(false);
         if (record?.AvatarReference is not { } avatarRef || string.IsNullOrWhiteSpace(avatarRef.RelayEndpointUri))
         {
-            return (false, null);
+            return AvatarConsentStatus.NotRequired;
         }
 
         if (_blobStorage.IsCachedLocally(avatarRef.Id))
         {
-            return (false, null);
+            return AvatarConsentStatus.NotRequired;
         }
 
         var linkedRelays = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
@@ -126,17 +129,22 @@ public sealed class PeerProfileQueryService : IPeerProfileQueryService
             .Select(entry => entry.Endpoint)
             .ToArray();
 
-        return TrustedEndpointValidator.Validate(avatarRef.RelayEndpointUri, channelRelayEndpoint: null, linkedRelays)
-            == EndpointValidationResult.AllowedTrusted
-            ? (false, null)
-            : (true, avatarRef.RelayEndpointUri);
+        if (TrustedEndpointValidator.Validate(avatarRef.RelayEndpointUri, channelRelayEndpoint: null, linkedRelays)
+            == EndpointValidationResult.AllowedTrusted)
+        {
+            return AvatarConsentStatus.NotRequired;
+        }
+
+        return new AvatarConsentStatus(
+            RequiresConsent: true,
+            UntrustedEndpointUri: Uri.TryCreate(avatarRef.RelayEndpointUri, UriKind.Absolute, out var uri) ? uri : null);
     }
 
-    private static async Task<byte[]?> ReadCappedPngAsync(BlobDownloadResult result, CancellationToken ct)
+    private static async Task<AvatarPng?> ReadCappedPngAsync(BlobDownloadResult result, CancellationToken ct)
     {
         await using var stream = result.ContentStream;
 
-        if (result.ContentLength <= 0 || result.ContentLength > MaxAvatarBytes)
+        if (result.ContentLength <= 0 || result.ContentLength > AvatarPng.MaxBytes)
         {
             return null;
         }
@@ -148,17 +156,14 @@ public sealed class PeerProfileQueryService : IPeerProfileQueryService
         while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false)) > 0)
         {
             total += read;
-            if (total > MaxAvatarBytes)
+            if (total > AvatarPng.MaxBytes)
             {
                 return null;
             }
             await ms.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
         }
 
-        var bytes = ms.ToArray();
-        return HasPngMagic(bytes) ? bytes : null;
+        var avatar = AvatarPng.Create(ms.ToArray());
+        return avatar.IsSuccess ? avatar.Value : null;
     }
-
-    private static bool HasPngMagic(byte[] bytes) =>
-        bytes.Length >= PngMagic.Length && bytes.AsSpan(0, PngMagic.Length).SequenceEqual(PngMagic);
 }

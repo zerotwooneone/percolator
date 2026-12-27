@@ -1,4 +1,5 @@
 using Percolator.Domain.Common;
+using Percolator.Domain.Identities.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.Chat.Features.Profiles;
@@ -7,9 +8,9 @@ public sealed record PublishOwnProfileCommand(
     PublicIdentityId OwnerId,
     string DisplayName,
     bool UpdateStatusBio = false,
-    string? StatusBio = null,
+    StatusBio? StatusBio = null,
     bool UpdateAvatar = false,
-    byte[]? AvatarPngBytes = null,
+    AvatarPng? Avatar = null,
     bool AdvanceRevision = true);
 
 public interface IProfileSyncWorkflow

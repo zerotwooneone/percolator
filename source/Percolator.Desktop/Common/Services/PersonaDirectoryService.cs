@@ -128,6 +128,26 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
             throw new ArgumentException("Display name cannot be whitespace.", nameof(displayName));
         }
 
+        // Presentation boundary → domain VOs: reject oversize bios and non-PNG avatars
+        // before the publish workflow ever sees them.
+        var bioResult = StatusBio.CreateOptional(statusBio);
+        if (bioResult.IsFailure)
+        {
+            throw new InvalidOperationException(bioResult.Error!.Description);
+        }
+
+        AvatarPng? avatar = null;
+        if (avatarPng is not null)
+        {
+            var avatarResult = AvatarPng.Create(avatarPng);
+            if (avatarResult.IsFailure)
+            {
+                throw new InvalidOperationException(avatarResult.Error!.Description);
+            }
+
+            avatar = avatarResult.Value;
+        }
+
         using var scope = _scopeFactory.CreateScope();
         var profileSyncWorkflow = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
         var publishRes = await profileSyncWorkflow.PublishOwnProfileAsync(
@@ -135,9 +155,9 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
                 identityId,
                 trimmed,
                 UpdateStatusBio: true,
-                StatusBio: statusBio,
+                StatusBio: bioResult.Value,
                 UpdateAvatar: true,
-                AvatarPngBytes: avatarPng,
+                Avatar: avatar,
                 AdvanceRevision: true),
             ct).ConfigureAwait(false);
         if (publishRes.IsFailure)
@@ -174,7 +194,7 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
             profile.DisplayName,
             entity?.AutoStart ?? false,
             entity?.SidebarOrder ?? int.MaxValue,
-            profile.StatusBio,
-            profile.AvatarPng);
+            profile.StatusBio?.Value,
+            profile.AvatarPng?.ToArray());
     }
 }

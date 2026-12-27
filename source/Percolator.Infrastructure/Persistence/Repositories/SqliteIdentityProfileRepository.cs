@@ -42,8 +42,8 @@ public sealed class SqliteIdentityProfileRepository : IIdentityProfileRepository
             entity.CreatedAtUtc,
             entity.DisabledAtUtc,
             entity.ProfileRevision,
-            entity.StatusBio,
-            entity.AvatarPng);
+            entity.StatusBio is null ? null : StatusBio.FromPersisted(entity.StatusBio),
+            entity.AvatarPng is null ? null : AvatarPng.FromBytes(entity.AvatarPng));
     }
 
     public async Task<IReadOnlyList<IdentityProfile>> GetAllAsync(CancellationToken cancellationToken = default)
@@ -61,8 +61,8 @@ public sealed class SqliteIdentityProfileRepository : IIdentityProfileRepository
             entity.CreatedAtUtc,
             entity.DisabledAtUtc,
             entity.ProfileRevision,
-            entity.StatusBio,
-            entity.AvatarPng)).ToList();
+            entity.StatusBio is null ? null : StatusBio.FromPersisted(entity.StatusBio),
+            entity.AvatarPng is null ? null : AvatarPng.FromBytes(entity.AvatarPng))).ToList();
     }
 
     public async Task SaveAsync(IdentityProfile profile, CancellationToken cancellationToken = default)
@@ -85,8 +85,8 @@ public sealed class SqliteIdentityProfileRepository : IIdentityProfileRepository
                 CreatedAtUtc = profile.CreatedAtUtc,
                 DisabledAtUtc = profile.DisabledAtUtc,
                 ProfileRevision = profile.ProfileRevision,
-                StatusBio = profile.StatusBio,
-                AvatarPng = profile.AvatarPng
+                StatusBio = profile.StatusBio?.Value,
+                AvatarPng = profile.AvatarPng?.ToArray()
             };
             await db.IdentityProfiles.AddAsync(entity, cancellationToken);
         }
@@ -97,8 +97,8 @@ public sealed class SqliteIdentityProfileRepository : IIdentityProfileRepository
             existing.State = (int)profile.State;
             existing.DisabledAtUtc = profile.DisabledAtUtc;
             existing.ProfileRevision = profile.ProfileRevision;
-            existing.StatusBio = profile.StatusBio;
-            existing.AvatarPng = profile.AvatarPng;
+            existing.StatusBio = profile.StatusBio?.Value;
+            existing.AvatarPng = profile.AvatarPng?.ToArray();
         }
 
         await db.SaveChangesAsync(cancellationToken);

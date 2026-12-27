@@ -101,7 +101,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         // Local vault is the source of truth for bio/avatar — non-updated fields resolve
         // from the persisted IdentityProfile rather than the remote profile slot.
         var effectiveBio = command.UpdateStatusBio ? command.StatusBio : profile.StatusBio;
-        var effectiveAvatar = command.UpdateAvatar ? command.AvatarPngBytes : profile.AvatarPng;
+        var effectiveAvatar = command.UpdateAvatar ? command.Avatar : profile.AvatarPng;
 
         var updateRes = profile.UpdateProfileDetails(trimmedName, effectiveBio, effectiveAvatar);
         if (updateRes.IsFailure)
@@ -123,7 +123,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
             await _identityProfileRepo.SaveAsync(profile, ct).ConfigureAwait(false);
             await _eventPublisher.PublishAsync(
                 new LocalPersonaProfileUpdatedEvent(
-                    profile.Id, profile.DisplayName, profile.StatusBio, profile.ProfileRevision, _timeProvider.UtcNow),
+                    profile.Id, profile.DisplayName, profile.StatusBio?.Value, profile.ProfileRevision, _timeProvider.UtcNow),
                 ct).ConfigureAwait(false);
             return DomainResult<uint>.Success(profile.ProfileRevision);
         }
@@ -146,9 +146,9 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         {
             BlobReference? effectiveAvatarRef = null;
 
-            if (effectiveAvatar is { Length: > 0 } pngBytes)
+            if (effectiveAvatar is { Length: > 0 } avatar)
             {
-                using var pngStream = new MemoryStream(pngBytes);
+                using var pngStream = new MemoryStream(avatar.ToArray());
                 var encAvatarResult = await _blobCryptoService.EncryptAndPackageAsync(pngStream, "image/png", ct).ConfigureAwait(false);
                 if (encAvatarResult.IsFailure)
                 {
@@ -193,7 +193,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
                     CiphertextSha256 = pkg.CiphertextSha256,
                     EncryptionKey = pkg.EncryptionKey,
                     BaseNonce = pkg.BaseNonce,
-                    PlaintextSizeBytes = pngBytes.Length,
+                    PlaintextSizeBytes = avatar.Length,
                     CiphertextSizeBytes = pkg.CiphertextStream.Length,
                     MimeType = "image/png",
                     ExpiresAtUtc = expiresAtUtc,
@@ -207,8 +207,8 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
             // the blob pointer (AvatarPng stays persisted locally on IdentityProfile).
             var metadata = new ProfileMetadata(
                 trimmedName,
-                effectiveAvatarRef is null ? effectiveAvatar : null,
-                effectiveBio,
+                effectiveAvatarRef is null ? effectiveAvatar?.ToArray() : null,
+                effectiveBio?.Value,
                 targetRevision,
                 effectiveAvatarRef);
             var uploadRes = await UploadProfileToRelayAsync(
@@ -227,7 +227,7 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         await _identityProfileRepo.SaveAsync(profile, ct).ConfigureAwait(false);
         await _eventPublisher.PublishAsync(
             new LocalPersonaProfileUpdatedEvent(
-                profile.Id, profile.DisplayName, profile.StatusBio, profile.ProfileRevision, _timeProvider.UtcNow),
+                profile.Id, profile.DisplayName, profile.StatusBio?.Value, profile.ProfileRevision, _timeProvider.UtcNow),
             ct).ConfigureAwait(false);
         await BroadcastProfileToActiveContactsAsync(command.OwnerId, profile.ProfileRevision, ct).ConfigureAwait(false);
         return DomainResult<uint>.Success(profile.ProfileRevision);

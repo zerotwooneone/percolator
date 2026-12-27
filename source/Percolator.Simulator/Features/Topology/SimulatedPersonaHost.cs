@@ -316,9 +316,9 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                     PublicIdentityId,
                     DisplayName,
                     UpdateStatusBio: true,
-                    StatusBio: $"Status bio for {DisplayName}",
+                    StatusBio: StatusBio.Create($"Status bio for {DisplayName}").Value,
                     UpdateAvatar: true,
-                    AvatarPngBytes: IdenticonPng,
+                    Avatar: AvatarPng.FromBytes(IdenticonPng),
                     AdvanceRevision: advanceRevision),
                 ct).ConfigureAwait(false);
             if (publishResult.IsFailure)
