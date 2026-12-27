@@ -60,7 +60,7 @@ public sealed class ChatReloadCoordinator : IDisposable
                 try
                 {
                     var nowMs = (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-                    return await OffUiThread.RunAsync(t => _queryService.GetMessagesAsync(
+                    return (IReadOnlyList<ChatMessageReadModel>?)await OffUiThread.RunAsync(t => _queryService.GetMessagesAsync(
                         _channelId,
                         beforeTimestampMs: null,
                         limit: defaultPageSize,
@@ -69,17 +69,20 @@ public sealed class ChatReloadCoordinator : IDisposable
                 }
                 catch (OperationCanceledException)
                 {
-                    return (IReadOnlyList<ChatMessageReadModel>)Array.Empty<ChatMessageReadModel>();
+                    return null;
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Error reloading messages for channel {ChannelId}", _channelId);
-                    return (IReadOnlyList<ChatMessageReadModel>)Array.Empty<ChatMessageReadModel>();
+                    return null;
                 }
-            }, AwaitOperation.Drop)
+            }, AwaitOperation.Sequential)
             .Subscribe(msgs =>
             {
-                _messagesLoaded.OnNext(msgs);
+                if (msgs is not null)
+                {
+                    _messagesLoaded.OnNext(msgs);
+                }
             })
             .AddTo(ref _bag);
     }
