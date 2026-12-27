@@ -39,7 +39,7 @@ public sealed class PlatformNotificationBridge : IPlatformNotificationBridge
         string title,
         string body,
         PublicIdentityId personaId,
-        PublicIdentityId relayId,
+        PublicIdentityId? relayId,
         ChannelId channelId,
         CancellationToken ct = default)
     {

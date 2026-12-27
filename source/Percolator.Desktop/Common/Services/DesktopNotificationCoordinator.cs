@@ -109,7 +109,7 @@ public sealed class DesktopNotificationCoordinator : IHostedService
                     conversation.Title,
                     "New encrypted message",
                     evt.OwnerIdentityId,
-                    conversation.RelayIdentityId ?? default,
+                    conversation.RelayIdentityId,
                     evt.ChannelId,
                     ct)
                 .ConfigureAwait(false);

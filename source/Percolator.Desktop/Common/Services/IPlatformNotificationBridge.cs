@@ -22,7 +22,7 @@ public interface IPlatformNotificationBridge
         string title,
         string body,
         PublicIdentityId personaId,
-        PublicIdentityId relayId,
+        PublicIdentityId? relayId,
         ChannelId channelId,
         CancellationToken ct = default);
 }

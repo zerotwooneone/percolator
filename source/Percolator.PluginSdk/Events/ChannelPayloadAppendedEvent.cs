@@ -11,8 +11,8 @@ public sealed record ChannelPayloadAppendedEvent(
     ChannelId ChannelId,
     PayloadId PayloadId,
     DateTimeOffset OccurredOnUtc,
-    PublicIdentityId OwnerIdentityId = default,
-    PublicIdentityId SenderIdentityId = default) : IApplicationEvent
+    PublicIdentityId OwnerIdentityId,
+    PublicIdentityId SenderIdentityId) : IApplicationEvent
 {
     public Guid EventId { get; } = Guid.NewGuid();
 }

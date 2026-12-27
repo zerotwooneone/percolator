@@ -4,7 +4,7 @@
 **Audit range**: `b75a4a48..3039d658` (R1–R17 reviewed); merge added `3039d658..8fbbbe13` (DESK-16→19 — see Post-Merge section)
 **Authoritative spec**: [`implementation-plan.md`](implementation-plan.md) tickets `[DESK-08]`–`[DESK-19]`, [`spec/Design.md`](spec/Design.md), [`shell-flow.md`](shell-flow.md)
 **Method**: QMS Workflow B — Retrospective Code & Integrity Audit (`qms-implementation-review-cycle`), audited against the 16 invariants in `anti-shortcut-discipline`.
-**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation in progress — **16 open, 13 fixed (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05), 1 mitigated/accepted (F25)**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` at the bottom awaiting the human gate.
+**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation in progress — **14 open, 15 fixed (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05; F22, F23 → REV-06), 1 mitigated/accepted (F25)**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` at the bottom awaiting the human gate.
 
 ## Commit Inventory
 
@@ -138,8 +138,8 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 **Layers**: `Percolator.Desktop` (Shell slice, Common/Services + Windowing, App root, Assets), `Percolator.PluginSdk` (event), `Percolator.Apps.Chat` (ingress), `Percolator.Application` (settings keys), tests.
 **Verified**: `notify-send` dispatched via `ArgumentList` (no shell injection); mute authority is a single `IConversationMuteStateService`; tray threading addressed by R14; notification gate enforces inbound-silence before mute/focus checks.
 **Findings**:
-- **F22 (medium)** `ChannelPayloadAppendedEvent` gained `OwnerIdentityId = default, SenderIdentityId = default` — **optional** event identity fields: any publisher not passing them emits `PublicIdentityId` wrapping `Guid.Empty` with no signal. Event contracts should require the identities (or the record should model "unknown" explicitly); silent `default` is nullable-evasion on a value type.
-- **F23 (low)** `DesktopNotificationCoordinator` calls `ShowMessageNotificationAsync(…, conversation.RelayIdentityId ?? default, …)` — pushes a known-invalid id into the bridge rather than omitting the deep-link field; same `?? default` evasion.
+- **F22 (medium) — FIXED (REV-06)** `ChannelPayloadAppendedEvent` gained `OwnerIdentityId = default, SenderIdentityId = default` — **optional** event identity fields: any publisher not passing them emits `PublicIdentityId` wrapping `Guid.Empty` with no signal. *Fix*: both fields now required positional params; `SafetyNumberNoticeService` (the one publisher omitting them) passes `evt.OwnerIdentityId`/`evt.PeerId` from the triggering `PeerIdentityKeyChangedEvent`. `DesktopNotificationCoordinator`'s `!evt.OwnerIdentityId.IsValid` guard retained as defense-in-depth.
+- **F23 (low) — FIXED (REV-06)** `DesktopNotificationCoordinator` calls `ShowMessageNotificationAsync(…, conversation.RelayIdentityId ?? default, …)` — pushes a known-invalid id into the bridge rather than omitting the deep-link field; same `?? default` evasion. *Fix*: `IPlatformNotificationBridge.ShowMessageNotificationAsync` `relayId` retyped `PublicIdentityId?` — an explicitly-nullable deep-link field (currently unconsumed by the bridge impl); the coordinator passes `conversation.RelayIdentityId` through directly, no `?? default` fabrication.
 - **F24 (low)** `PlatformNotificationBridge`: `ProbeNotifySend()` runs `Process.Start` + `WaitForExit(2000)` inside a **static field initializer** — the first type access (potentially on the UI thread) can stall up to 2s on Linux; also a silent `catch { return false; }`. Move to lazy/async probe or first-use background task.
 - **F25 (nit → mitigated/accepted)** `QuickSwitcherViewModel.Refilter()` runs synchronous LINQ fuzzy-score + sort per keystroke on the UI thread with no debounce — deviates from the filter-off-UI-thread rule. *Post-DESK-18 update: `SyncInPlace` in-place diffing makes the mutation side sub-millisecond at tens of items; adding async debounce here is unnecessary complexity. Descoped from remediation — revisit only if the switcher item count grows to thousands.*
 
@@ -183,7 +183,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F16 | R10 | Med | ~~Safety number formatted inside persistence query service~~ **FIXED (REV-03)** | REV-03 |
 | F20 | R11 | Low | `RelayRailSlotDto` stringly-Kind + nullable-field pseudo-union | REV-07 |
 | F21 | R11 | Low | Naked `Guid folderId` through `IRelayStateService` | REV-07 |
-| F22 | R13 | Med | Optional `default` identity fields on `ChannelPayloadAppendedEvent` | REV-06 |
+| F22 | R13 | Med | ~~Optional `default` identity fields on `ChannelPayloadAppendedEvent`~~ **FIXED (REV-06)** | REV-06 |
 | F26 | R15 | Med | ~~`AddScoped<PublicIdentityId?>` ambient-context DI~~ **FIXED (REV-04)** | REV-04 |
 | F29 | R17 | Med | ~~Stringly error-code literals duplicated across layers~~ **FIXED (REV-05)** | REV-05 |
 | F3 | R1 | Low | Prekey failures not aggregated; `ListAsync` inside persona loop | REV-10 |
@@ -193,7 +193,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F13 | R8 | Low | `ex.Message` leaked into DomainError descriptions | REV-09 |
 | F17 | R10 | Low | ~~Malformed pin silently = unpinned; unvalidated enum cast~~ **FIXED (REV-03)** | REV-03 |
 | F18 | R10 | Low | Mute state: MaxValue sentinel + silent parse fallback | REV-07 |
-| F23 | R13 | Low | `?? default` pushes invalid relay id into notification bridge | REV-06 |
+| F23 | R13 | Low | ~~`?? default` pushes invalid relay id into notification bridge~~ **FIXED (REV-06)** | REV-06 |
 | F24 | R13 | Low | Static-initializer process probe can stall first use ≤2s | REV-10 |
 | F4 | R1 | Nit | ~~csproj mis-indentation~~ **FIXED (REV-01)** | REV-01 |
 | F9 | R4 | Nit | ~~Duplicated display-name validation; `Rehydrate` optional params~~ **FIXED (REV-02)** | REV-02 |

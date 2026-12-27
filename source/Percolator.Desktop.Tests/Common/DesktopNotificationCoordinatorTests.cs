@@ -46,10 +46,10 @@ public sealed class DesktopNotificationCoordinatorTests
 
     private sealed class RecordingNotificationBridge : IPlatformNotificationBridge
     {
-        public List<(string Title, string Body, PublicIdentityId PersonaId, PublicIdentityId RelayId, ChannelId ChannelId)> Calls { get; } = new();
+        public List<(string Title, string Body, PublicIdentityId PersonaId, PublicIdentityId? RelayId, ChannelId ChannelId)> Calls { get; } = new();
 
         public Task ShowMessageNotificationAsync(
-            string title, string body, PublicIdentityId personaId, PublicIdentityId relayId,
+            string title, string body, PublicIdentityId personaId, PublicIdentityId? relayId,
             ChannelId channelId, CancellationToken ct = default)
         {
             Calls.Add((title, body, personaId, relayId, channelId));

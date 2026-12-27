@@ -68,7 +68,7 @@ public sealed class SafetyNumberNoticeService : IDisposable
                 NoticeContent);
             await _chatMessageRepository.AddAsync(message, ct).ConfigureAwait(false);
             await _eventPublisher.PublishAsync(
-                new ChannelPayloadAppendedEvent(channelId, message.Id, now), ct)
+                new ChannelPayloadAppendedEvent(channelId, message.Id, now, evt.OwnerIdentityId, evt.PeerId), ct)
                 .ConfigureAwait(false);
         }
     }
