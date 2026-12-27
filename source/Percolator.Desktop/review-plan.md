@@ -1,0 +1,248 @@
+# Percolator.Desktop Retrospective Review Plan — DESK-08 → DESK-15
+
+**Worktree/branch**: `desk-review` @ `3039d658`
+**Audit range**: `b75a4a48..desk-review` (everything after "refine for signal parity")
+**Authoritative spec**: [`implementation-plan.md`](implementation-plan.md) tickets `[DESK-08]`–`[DESK-15]`, [`spec/Design.md`](spec/Design.md), [`shell-flow.md`](shell-flow.md)
+**Method**: QMS Workflow B — Retrospective Code & Integrity Audit (`qms-implementation-review-cycle`), audited against the 16 invariants in `anti-shortcut-discipline`.
+**Status**: All 17 steps reviewed. Findings are recorded under each step; remediation tickets `REV-01`–`REV-10` are at the bottom awaiting the human gate.
+
+## Commit Inventory
+
+| Step | Ticket | Commit | Subject | Size |
+| :-: | :--- | :--- | :--- | :--- |
+| R1 | DESK-08 | `a7f69fb6` | protocol drift cleanup, Windows TLS wiring, relay bootstrap parity | 65 files, +1468/−1723 |
+| R2 | DESK-08 rev | `17a0a40b` | fix stale lease-era comments | 1 file, +2/−2 |
+| R3 | DESK-08 rev | `0e4cb3b7` | fix stale lease-era comment in handoff coordinator | 1 file, +2/−2 |
+| R4 | DESK-09 | `ef5e61a8` | own-profile persistence/editing, persona switcher, peer avatars | 59 files, +1780/−290 |
+| R5 | DESK-09 rev | `23817a73` | unblock consented-avatar render path, harden PNG converter | 3 files, +72/−34 |
+| R6 | DESK-10 | `6c236ddb` | per-recipient group invitations, pending-requests panel, reactive convergence | 33 files, +1126/−151 |
+| R7 | DESK-10 rev | `1afdf869` | default new Guid RecipientIdentityId columns to Guid.Empty on legacy vaults | 1 file, +6/−0 |
+| R8 | DESK-11 | `56f21c16` | entity deletion & teardown workflows | 37 files, +2477/−134 |
+| R9 | DESK-11 rev | `0cebbfe9` | clarify orphan-group variable naming | 1 file, +2/−2 |
+| R10 | DESK-12 | `c666847a` | Right-anchored inspector drawer + Signal-parity safety numbers | 51 files, +3295/−63 |
+| R11 | DESK-13 | `ae5ac9ae` | Relay folders & sidebar drag-and-drop reordering | 14 files, +1714/−111 |
+| R12 | DESK-13 rev | `fc930dac` | guard chat-order load against stale relay selection | 1 file, +11/−3 |
+| R13 | DESK-14 | `5ee58de0` | quick-switcher, tray integration, mute-aware notifications | 24 files, +1630/−14 |
+| R14 | DESK-14 rev | `6c3833d5` | marshal tray menu updates onto UI sync context | 1 file, +1/−0 |
+| R15 | DESK-15 | `5e9d944d` | architecture boundary guardrails + E2E desktop parity suite | 30 files, +1565/−237 |
+| R16 | DESK-15 rev | `3c4853a6` | keep the probe scope alive for the roster query | 1 file, +4/−3 |
+| R17 | DESK-15 fup | `3039d658` | mailbox latency diagnosis, roster-lag recovery, reconcile failure logging | 16 files, +718/−20 |
+
+---
+
+## Review Steps & Findings
+
+### [x] R1 — `a7f69fb6` DESK-08: protocol drift cleanup, TLS wiring, bootstrap parity
+**Layers**: `Percolator.Desktop` (Features/Transports + Startup, Common/Services + Navigation, csproj), `Percolator.Desktop.Tests`.
+**Verified**: `#if WINDOWS` + `AddWindowsInfrastructureOverrides()` placement correct; scoped `IPersonaProvisioningService`/`IRelayLinkWorkflow` registrations correct; `TransportsSidebarViewModel` nullable-optional params promoted to required + `ThrowIfNull`; `OutboundPendingRetryWorker` fully excised; zero `lease`/`port range` residue in production code.
+**Findings**:
+- **F1 (medium)** `DesktopSessionServiceCollectionExtensions`: `INetworkEndpointDiscoveryPort` registered as `new NetworkInterfaceEndpointDiscoveryPort(() => (int?)null, allowLoopback: true)` — a constant-null lambda keeps the `Func<int?>` ctor overload alive only to pass nothing. Simulator uses the plain `allowLoopback:` overload. Either use `new NetworkInterfaceEndpointDiscoveryPort(allowLoopback: true)` or, better, delete the now-dead `Func<int?>` overload (the only caller feeds it a constant).
+- **F2 (medium)** Persona port-binding residue: `LastBoundPort`/`PreferredPort` still flow through `SelectablePersonaModel`, `IVaultSettingsStore`, `VaultSettingsEntities`, `SqliteVaultSettingsStore` (with port validation!), and `IdentityGateViewModel` still **saves** `LastBoundPort = port` (line ~593). Commit message says personas no longer bind ports — persisted persona port state is stale schema/UI surface or, if kept for self-hosted exchanges, the identity-gate plumbing conflates the two.
+- **F3 (low)** `ExchangeDirectoryService.ProvisionLinkedMailboxesAsync`: profile-publish failures are aggregated into `failures` but `_preKeyMaintenance.EvaluateAsync` exceptions propagate — inconsistent failure handling aborts remaining personas. `_directory.ListAsync` is also re-queried inside the per-persona loop (N+1).
+- **F4 (nit)** `Percolator.Desktop.csproj`: non-Windows `<TargetFrameworks>` line mis-indented (4 vs 8 spaces).
+
+### [x] R2 — `17a0a40b` DESK-08 review: stale lease-era comments
+**Findings**: none — comment now matches behavior.
+
+### [x] R3 — `0e4cb3b7` DESK-08 review: stale lease-era comment (handoff coordinator)
+**Findings**: none — "Exchange port leases… Personas hold no leases" is accurate per the relay-only persona model.
+
+### [x] R4 — `ef5e61a8` DESK-09: own-profile persistence, persona switcher, peer avatars
+**Layers**: `Percolator.Domain` (IdentityProfile), `Percolator.Application` (ports, query svc, events), `Percolator.Apps.Chat` (profile sync, ingress), `Percolator.Infrastructure` (entities, DbContext, repo), `Percolator.Desktop` (avatar cache/control, persona editor, drawer, switcher).
+**Findings**:
+- **F5 (medium)** Primitive obsession in the profile pipeline: `IdentityProfile.AvatarPng` is naked `byte[]?` on the aggregate; `IPeerProfileQueryService.GetAvatarAsync` returns `byte[]?`; `CheckUntrustedAvatarStatusAsync` returns `(bool RequiresConsent, string? UntrustedEndpointUri)` — a stringly URI + bool tuple. Avatar should be a VO (`AvatarPng`/`PeerAvatar`) owning signature+size validation; endpoint should be `Uri`/typed.
+- **F6 (low)** PNG validation constants duplicated: `MaxAvatarPngBytes`/`PngSignature` in `IdentityProfile` and `MaxAvatarBytes`/`PngMagic` in `PeerProfileQueryService` — two copies that can drift.
+- **F7 (medium)** `PeerProfileQueryService` (Application) is **Scoped** and injects write-side `IPeerProfileRepository` — diverges from the codebase's `Sql*QueryService` singleton-over-`IDbContextFactory` convention and forces scope-per-call facades into singleton consumers (`PersonaAvatarCache`, `InboundRequestStateService`, …) — the captive-scope shape rule 16 was created to eliminate.
+- **F8 (low)** `PngBytesToBitmapConverter`: bare `catch { return null; }` swallows all exception types (incl. non-decode failures) with no logging — acceptable UX fallback but violates observable-failure signaling; also catches `OutOfMemoryException`/`ThreadAbortException`-class fatals.
+- **F9 (nit)** `IdentityProfile.UpdateProfileDetails` re-validates display-name rules already encoded in `Rename` — duplicated invariant; `Rehydrate` gained optional `= null` params (tolerable for a factory, but watch the trend).
+
+### [x] R5 — `23817a73` DESK-09 review: consented-avatar unblock + PNG hardening
+**Layers**: `Percolator.Desktop` (Converters), `Percolator.Application` (Profiles), tests.
+**Verified**: egress-vs-read separation is the correct fix — `CheckUntrustedAvatarStatusAsync` gates network fetch; cached-blob reads don't re-validate. Converter `GetValue`-null-factory bug correctly fixed via `TryGetValue`/`AddOrUpdate`; tests rewritten to real semantics.
+**Findings**:
+- **F10 (nit)** `PeerProfileQueryService` comment cites `BlobStorageService.cs:199-202` — file:line comment references rot; cite the method name instead.
+
+### [x] R6 — `6c236ddb` DESK-10: per-recipient group invitations + reactive convergence
+**Layers**: `Percolator.Apps.Chat` (GroupInvitations, ingress), `Percolator.Infrastructure` (repos, entity, DbContext, expiry worker), `Percolator.Desktop` (Transports + Chats), `Percolator.Simulator` (NodeFacade), 3 test projects.
+**Verified**: `PendingGroupInvitation.RecipientIdentityId` uses typed `PublicIdentityId`; composite EF keys + FK cascade correct; `SqlGroupInvitationQueryService` registered singleton; convergence subscriptions all `.AddTo(ref _bag)`-anchored; event-driven (no polling); `IGroupLifecycleService` reached via scope factory per plan rules.
+**Findings**:
+- **F11 (low)** `PersonaNodeFacade.AcceptGroupInviteAsync(ChannelId, string groupName)`: invite resolved by `channelId || name` — a display-name match can accept the wrong invite; and `AcceptGroupInviteAsync(string invitationId)` takes a stringly id into `new InvitationId(...)`. Simulator facade, so bounded blast radius.
+
+### [x] R7 — `1afdf869` DESK-10 review: `Guid.Empty` default on legacy vaults
+**Layers**: `Percolator.Infrastructure` (SqliteDatabaseMigrator).
+**Findings**:
+- **F12 (medium)** `BuildNullOrDefaultClause` special-cases `columnName == "RecipientIdentityId"` (case-insensitive) across **any** table — a string-matched column name inside generic DDL generation. Any future column sharing the name inherits a Guid.Empty default silently. The "Guid.Empty = unknown recipient, invisible to per-recipient queries" semantic also lives only in a commit message + this branch — it deserves an explicit, entity-keyed mechanism rather than a name match.
+
+### [x] R8 — `56f21c16` DESK-11: entity deletion & teardown workflows
+**Layers**: `Percolator.Application` (new `I*DeletionWorkflow` ports + events), `Percolator.Infrastructure` (3 new Sqlite workflows + DI), `Percolator.Desktop` (chats/transports/startup), tests.
+**Verified**: workflows are singletons over `IDbContextFactory` (rule 16-compliant); `DeletePeerAsync` wraps ordered deletes in an explicit transaction and publishes `PeerContactDeletedEvent` post-commit; `PeerIdentityKeyPins` deliberately retained (documented); authorization guard precedes clear-history; ports expose typed ids only.
+**Findings**:
+- **F13 (low)** `catch (Exception ex) → DomainResult.Failure(new DomainError("…_FAILED", ex.Message))` — internal exception text flows into domain errors that can surface to UI; log the detail, return a generic description. Repeats across the three workflows.
+- **F14 (nit)** `ClearChannelHistoryAsync` uses magic channel-type literals `c.Type == 0` / `== 1` — no named `ChannelType` enum at the persistence layer.
+
+### [x] R9 — `0cebbfe9` DESK-11 review: orphan-group variable naming
+**Findings**: none — `survivingGroupIds` rename is consistent and matches actual semantics.
+
+### [x] R10 — `c666847a` DESK-12: inspector drawer + Signal-parity safety numbers
+**Layers**: `Percolator.Domain` (SafetyNumberGenerator), `Percolator.Application` (new ports/workflow/events, handshake, connections), `Percolator.Infrastructure` (repos, entity, DI), `Percolator.Desktop` (new Features/Inspector slice, mute service), tests.
+**Verified**: vertical-slice layout; `SafetyNumberGenerator` algorithm plausibly faithful (v2 header `0x0002`, 5200 iterations, digest∥key rounds, party-order-independent sort); deletion workflows invoked through ports; `DesktopInspectorActionService` keeps VM scope-free per [VM-019].
+**Findings**:
+- **F15 (high)** `SafetyNumberGeneratorTests` contain **no golden/known-answer vector** — every test asserts self-consistency (deterministic, order-independent, changes-on-rotation, format shape). A byte-order, version-field, or iteration-detail error passes the whole suite while breaking actual Signal parity. Needs a pinned expected 60-digit output (generated once from a trusted reference — ideally libsignal — then frozen).
+- **F16 (medium)** `SqlPeerContactQueryService.GetPeerVerificationAsync` computes **and formats** the safety number (`FormatSafetyNumberBlocks` → 3-line display string) inside the persistence adapter; `PeerVerificationReadModel.FormattedSafetyNumber : string?` carries presentation formatting across the port. The read model should expose the raw fingerprint (typed `SafetyNumber` VO or 60-digit string); formatting belongs in the VM/converter.
+- **F17 (low)** Same method silently downgrades a malformed pin (`{ Length: 32 }` check fails → treated as unpinned) and unvalidated-casts `pinEntity.VerificationStatus` int→enum — corrupt rows masquerade as "unverified" instead of surfacing.
+- **F18 (low)** `ConversationMuteStateService`: `DateTimeOffset.MaxValue` sentinel = "always", `string.Empty` = off, unparseable → silently unmuted. Three-state model crammed into a nullable parse; a corrupt stored value hides as "not muted".
+- **F19 (nit)** `DesktopInspectorActionService` is a pure pass-through facade (scope + resolve + delegate ×~10 methods) — sanctioned by [VM-019] but pure boilerplate; consider a source-generated or `IServiceScopeFactory`-generic helper if it grows.
+
+### [x] R11 — `ae5ac9ae` DESK-13: relay folders & drag-and-drop reordering
+**Layers**: `Percolator.Desktop` (Transports models/services/views/VMs, Chats, Common/Behaviors), tests.
+**Verified**: persistence confined to `IDesktopSettingsRepository` (the permitted exception); drag-drop stays a view concern; JSON loads are guarded.
+**Findings**:
+- **F20 (medium)** `RelayRailSlotDto(string Kind, Guid? RelayId, Guid? FolderId, string? FolderName, …)` — stringly discriminator + four nullable fields = an untagged union where illegal states are representable (Kind="Folder" with `RelayId` set, Kind="Relay" with members). Persisted-schema convenience is not a license for an invalid-state model — use an enum Kind at minimum, or polymorphic slot records.
+- **F21 (medium)** `IRelayStateService` passes naked `Guid folderId` through its API (`GroupRelaysIntoFolderAsync` returns `Guid`, `MoveRelayIntoFolderAsync`/`RenameFolderAsync`/`UngroupFolderAsync`/`SetFolderExpandedAsync` take `Guid`) — a `RelayFolderId` VO would make folder-vs-relay-id mix-ups unrepresentable (a `RelayIdentityId` and `folderId` are the same CLR type today).
+
+### [x] R12 — `fc930dac` DESK-13 review: guard chat-order load against stale relay selection
+**Layers**: `Percolator.Desktop` (Chats/ViewModels).
+**Findings**: none — real ordering fix: `_chatOrder` cleared synchronously on target change, and the loaded order is applied only after re-checking `SelectedRelayId` (captured-key compare). Correct pattern.
+
+### [x] R13 — `5ee58de0` DESK-14: quick-switcher, tray, mute-aware notifications
+**Layers**: `Percolator.Desktop` (Shell slice, Common/Services + Windowing, App root, Assets), `Percolator.PluginSdk` (event), `Percolator.Apps.Chat` (ingress), `Percolator.Application` (settings keys), tests.
+**Verified**: `notify-send` dispatched via `ArgumentList` (no shell injection); mute authority is a single `IConversationMuteStateService`; tray threading addressed by R14; notification gate enforces inbound-silence before mute/focus checks.
+**Findings**:
+- **F22 (medium)** `ChannelPayloadAppendedEvent` gained `OwnerIdentityId = default, SenderIdentityId = default` — **optional** event identity fields: any publisher not passing them emits `PublicIdentityId` wrapping `Guid.Empty` with no signal. Event contracts should require the identities (or the record should model "unknown" explicitly); silent `default` is nullable-evasion on a value type.
+- **F23 (low)** `DesktopNotificationCoordinator` calls `ShowMessageNotificationAsync(…, conversation.RelayIdentityId ?? default, …)` — pushes a known-invalid id into the bridge rather than omitting the deep-link field; same `?? default` evasion.
+- **F24 (low)** `PlatformNotificationBridge`: `ProbeNotifySend()` runs `Process.Start` + `WaitForExit(2000)` inside a **static field initializer** — the first type access (potentially on the UI thread) can stall up to 2s on Linux; also a silent `catch { return false; }`. Move to lazy/async probe or first-use background task.
+- **F25 (nit)** `QuickSwitcherViewModel.Refilter()` runs synchronous LINQ fuzzy-score + sort per keystroke on the UI thread with no debounce — deviates from the filter-off-UI-thread rule; low impact given the small item set, but it will scale poorly.
+
+### [x] R14 — `6c3833d5` DESK-14 review: marshal tray menu updates onto UI sync context
+**Layers**: `Percolator.Desktop` (App.axaml.cs).
+**Findings**: none — `ObserveOnCurrentSynchronizationContext()` on the captured context is the correct R3 idiom.
+
+### [x] R15 — `5e9d944d` DESK-15: architecture boundary guardrails + E2E parity suite
+**Layers**: `Percolator.Desktop.Tests` (Architecture, Integration, Chats, Shell), `Percolator.Desktop` (chats/session services, VMs), `Percolator.Infrastructure` (DI, Transport).
+**Verified**: guardrails are real structural checks — IL call-site scan for repo/store ctor deps, reflection ban on `IServiceProvider`/`IServiceScopeFactory` + optional-interface params in VMs, IL scan banning `Task.Delay`/`Thread.Sleep` in tests. Infra changes are justified defect fixes the suite surfaced (PortLease shadowing, relay-identity context, group-send routing, retry logging). Container smoke + fake-dialog-context tests are semantic.
+**Findings**:
+- **F26 (medium)** `InfrastructureServiceCollectionExtensions`: `services.AddScoped(typeof(PublicIdentityId?), sp => …ISelfHostedRelayIdentityContext).RelayIdentityId)` — **ambient context smuggled through DI as a nullable VO**. Consumers should inject `ISelfHostedRelayIdentityContext` (self-documenting, mockable); a bare `PublicIdentityId?` service is un-greppable magic and enables F27.
+- **F27 (high)** `AuthenticatedRelayEndpoint` ctor still declares `PublicIdentityId? relayIdentityId = null` and falls back `_relayIdentityId = relayIdentityId ?? PublicIdentityId.New()` — a nullable-optional param (rule 1) that **fabricates a random relay identity** when the ambient scoped value is absent. That is the exact defect this commit claims to fix ("endpoints answered relay-identity probes with a random identity"): any host wiring that forgets the scoped registration silently regresses to random-identity answers instead of failing fast. The param must be required; `PublicIdentityId.New()` fallback must go.
+
+### [x] R16 — `3c4853a6` DESK-15 review: keep the probe scope alive for the roster query
+**Layers**: `Percolator.Desktop.Tests` (Integration).
+**Verified**: `using var probeScope` now outlives the awaited query — correct fix.
+**Findings**:
+- **F28 (nit)** The parity test probes node state via `alice.Session.Services.CreateScope()` + write-side `IChannelRepository` — in-process DI peeking (rule 13 territory); acceptable in a test harness but a `*QueryService` probe would be cleaner and equally deterministic.
+
+### [x] R17 — `3039d658` DESK-15 follow-up: mailbox latency, roster-lag recovery, reconcile logging
+**Layers**: `Percolator.Application` (Delivery, Groups), `Percolator.Infrastructure` (capability store, endpoint), `Percolator.Apps.Chat` (ingress), `Percolator.Simulator` (RelayedChat), 5 test projects.
+**Verified**: roster-synced replay is scope-correct, cancel-aware, and logged; reconcile failures carry stage/epoch context; backoff math unchanged and bounded; no new `Task.Delay` in tests.
+**Findings**:
+- **F29 (medium)** Stringly error-code contracts: `RetriableIngressErrorCodes` re-types `"SENDER_NOT_MEMBER"`, `"UNAUTHORIZED_GROUP"`, `"SENDER_KEY_MISSING"` literals, and `ChatPayloadHandler` re-types `"SENDER_NOT_MEMBER"` — while the codes are raised elsewhere. A rename at the source silently disables the retriable path. Error codes should be shared constants (e.g., `GroupChannelErrors.SenderNotMember.Code`) referenced at both ends.
+- **F30 (nit)** `AuthenticatedRelayEndpoint` readTask has a bare `catch (OperationCanceledException) { }` (shutdown path — tolerable); `NotifySubscribers` eagerly builds a `string.Join` of all accounts for a `LogDebug` call (evaluate lazily or gate on `IsEnabled`).
+
+---
+
+## Findings Summary
+
+| # | Step | Severity | Finding | Ticket |
+| :-: | :-: | :-: | :--- | :-: |
+| F27 | R15 | **High** | `AuthenticatedRelayEndpoint` random-identity fallback still reachable via nullable param | REV-04 |
+| F15 | R10 | **High** | No golden vector test — "Signal parity" unproven | REV-08 |
+| F1 | R1 | Med | Dead `Func<int?>` overload fed constant-null lambda | REV-01 |
+| F2 | R1 | Med | `LastBoundPort`/`PreferredPort` persona plumbing survives relay-only model | REV-01 |
+| F5 | R4 | Med | Avatar pipeline primitive obsession (`byte[]?`, stringly endpoint tuple) | REV-02 |
+| F7 | R4 | Med | `PeerProfileQueryService` scoped + write-repo injection → captive scopes | REV-03 |
+| F12 | R7 | Med | Migrator special-cases `RecipientIdentityId` by column-name string | REV-07 |
+| F16 | R10 | Med | Safety number formatted inside persistence query service | REV-03 |
+| F20 | R11 | Med | `RelayRailSlotDto` stringly-Kind + nullable-field pseudo-union | REV-07 |
+| F21 | R11 | Med | Naked `Guid folderId` through `IRelayStateService` | REV-07 |
+| F22 | R13 | Med | Optional `default` identity fields on `ChannelPayloadAppendedEvent` | REV-06 |
+| F26 | R15 | Med | `AddScoped<PublicIdentityId?>` ambient-context DI | REV-04 |
+| F29 | R17 | Med | Stringly error-code literals duplicated across layers | REV-05 |
+| F3 | R1 | Low | Prekey failures not aggregated; `ListAsync` inside persona loop | REV-10 |
+| F6 | R4 | Low | PNG constants duplicated in Domain + Application | REV-02 |
+| F8 | R4 | Low | Bare catch + no logging in PNG converter | REV-10 |
+| F11 | R6 | Low | Invite lookup by name-match fallback; stringly invitationId | REV-10 |
+| F13 | R8 | Low | `ex.Message` leaked into DomainError descriptions | REV-10 |
+| F17 | R10 | Low | Malformed pin silently = unpinned; unvalidated enum cast | REV-03 |
+| F18 | R10 | Low | Mute state: MaxValue sentinel + silent parse fallback | REV-07 |
+| F23 | R13 | Low | `?? default` pushes invalid relay id into notification bridge | REV-06 |
+| F24 | R13 | Low | Static-initializer process probe can stall first use ≤2s | REV-10 |
+| F4 | R1 | Nit | csproj mis-indentation | REV-10 |
+| F9 | R4 | Nit | Duplicated display-name validation; `Rehydrate` optional params | REV-02 |
+| F10 | R5 | Nit | `BlobStorageService.cs:199-202` file:line comment | REV-10 |
+| F14 | R8 | Nit | Magic channel-type `0`/`1` literals | REV-10 |
+| F19 | R10 | Nit | Inspector facade boilerplate | — |
+| F25 | R13 | Nit | Quick-switcher un-debounced UI-thread filtering | REV-10 |
+| F28 | R16 | Nit | Test probe via `Session.Services` + write repo | REV-10 |
+| F30 | R17 | Nit | Bare OCE catch; eager `string.Join` in LogDebug | REV-10 |
+
+---
+
+## Remediation Tickets (draft — pending human approval before implementation)
+
+### [REV-01] Excise residual persona port-binding surface
+* **Addresses**: F1, F2, F4
+* **Goal**: Complete the relay-only persona model — remove the dead `Func<int?>` endpoint-discovery overload path and the persona `PreferredPort`/`LastBoundPort` plumbing, or explicitly re-scope the fields to exchanges.
+* **Changes**: `DesktopSessionServiceCollectionExtensions` (use plain ctor or drop `Func<int?>` overload + usages); decide fate of `IVaultSettingsStore.LastBoundPort`, `VaultSettingsEntities`, `SelectablePersonaModel`, `IdentityGateViewModel` save path, `SqliteVaultSettingsStore` port validation; fix csproj indentation.
+* **Verify**: `dotnet test` desktop + infrastructure suites.
+
+### [REV-02] Avatar & profile value objects
+* **Addresses**: F5, F6, F9
+* **Goal**: Model `AvatarPng` (signature + 512KiB cap) and `StatusBio` (512-char cap) as domain VOs with explicit factories; replace `GetAvatarAsync → byte[]?` and the `(bool, string?)` consent tuple with typed results (`AvatarConsentStatus` record w/ `Uri`); consolidate PNG constants in one place; unify display-name validation between `Rename`/`UpdateProfileDetails`.
+* **Verify**: domain + application tests.
+
+### [REV-03] Query-service architecture alignment
+* **Addresses**: F7, F16, F17, F19
+* **Goal**: Bring profile/verification reads in line with the `Sql*QueryService` singleton-over-`IDbContextFactory` convention; move presentation formatting out of persistence.
+* **Changes**: `PeerProfileQueryService` → singleton `Sql*` implementation (or register singleton if deps allow) so `PersonaAvatarCache` etc. drop captive scopes; `GetPeerVerificationAsync` returns raw fingerprint (typed) — move `FormatSafetyNumberBlocks` to the inspector VM/converter; surface malformed pins (log + distinct status) and validate the enum cast.
+* **Verify**: application + infrastructure + desktop tests.
+
+### [REV-04] Fail-fast relay identity on hosted endpoints
+* **Addresses**: F27, F26
+* **Goal**: A relay endpoint can never answer identity probes with a random identity.
+* **Changes**: `AuthenticatedRelayEndpoint` (and `AnonymousGroupRelayEndpoint`/siblings if same shape): make `relayIdentityId` a required ctor param resolving from `ISelfHostedRelayIdentityContext`; delete `?? PublicIdentityId.New()`; remove `AddScoped(typeof(PublicIdentityId?), …)` ambient registration — inject the context interface directly; fail fast at endpoint construction when unset.
+* **Verify**: `Percolator.Infrastructure.Tests` transport tests + E2E parity suite.
+
+### [REV-05] Shared error-code constants for retriable ingress
+* **Addresses**: F29
+* **Goal**: Retriable classification references the same `DomainError` constants raised at the source — a rename can't silently disable roster-lag recovery.
+* **Changes**: locate raise sites for `SENDER_NOT_MEMBER`/`UNAUTHORIZED_GROUP`/`SENDER_KEY_MISSING`; centralize as static `DomainError`/code constants; consume in `MailboxDrainService.RetriableIngressErrorCodes` + `ChatPayloadHandler`.
+* **Verify**: application + Apps.Chat tests.
+
+### [REV-06] Tighten event identity contracts
+* **Addresses**: F22, F23
+* **Goal**: No event or notification may carry a silently-invalid identity.
+* **Changes**: make `ChannelPayloadAppendedEvent.OwnerIdentityId`/`SenderIdentityId` required positional params (audit all publishers); replace `conversation.RelayIdentityId ?? default` with an explicit nullable deep-link field or skip notification when absent.
+* **Verify**: Apps.Chat + desktop tests.
+
+### [REV-07] Persistence-model & settings-state hardening
+* **Addresses**: F12, F20, F21, F18
+* **Goal**: Illegal states unrepresentable in layout DTOs; column defaults keyed on entity metadata; mute state typed.
+* **Changes**: `RelayRailSlotDto` → enum `Kind` or polymorphic slots; `RelayFolderId` VO through `IRelayStateService`; migrator `RecipientIdentityId` default keyed on entity/property rather than column name; `ConversationMuteStateService` → typed mute record (`Off|Until(dt)|Always`) with explicit corrupt-value handling.
+* **Verify**: infrastructure + desktop tests.
+
+### [REV-08] Safety-number golden vectors
+* **Addresses**: F15
+* **Goal**: Prove (not just claim) Signal fingerprint parity.
+* **Changes**: generate reference vectors — ideally from libsignal or a second independent implementation of the v2 algorithm — and pin expected 60-digit outputs + formatted blocks for fixed (id, key) pairs; include a byte-order regression case.
+* **Verify**: `Percolator.Domain.Tests`.
+
+### [REV-09] VM → workflow error hygiene (deletion workflows)
+* **Addresses**: F13
+* **Goal**: Internal exception detail stays in logs; domain errors carry generic, safe descriptions.
+* **Changes**: `Sqlite*DeletionWorkflow` `catch` blocks → log `ex`, return constant description; audit other workflow catches for the same leak.
+* **Verify**: infrastructure workflow tests.
+
+### [REV-10] Minor hygiene batch
+* **Addresses**: F3, F8, F10, F11, F14, F24, F25, F28, F30
+* **Goal**: Sweep small discipline items in one pass.
+* **Changes**: aggregate `EvaluateAsync` failures + hoist `ListAsync` in `ProvisionLinkedMailboxesAsync`; log or narrow PNG converter catch; replace `BlobStorageService.cs:199-202` line ref with method name; name-match → id-match in `PersonaNodeFacade` invite lookup; `ChannelType` enum constants in deletion workflows; lazy `ProbeNotifySend`; debounce/offload `QuickSwitcherViewModel.Refilter`; query-service test probe; `IsEnabled`-gate the `string.Join` debug arg.
+* **Verify**: full test pass.
+
+## Verification
+
+- [ ] `dotnet build source/Percolator.sln` — both TFMs clean.
+- [ ] `dotnet test` — all test projects, 0 failures.
+- [ ] `pwsh -File scripts/validate-qms-compliance.ps1` — audit passes.
+
+## Remediation Log
+
+*(Populate with approved Remediation Slices after the human gate.)*
