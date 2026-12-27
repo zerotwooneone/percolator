@@ -310,7 +310,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        var invitation = await _invitationRepo.GetByIdAsync(command.InvitationId, ct).ConfigureAwait(false);
+        var invitation = await _invitationRepo.GetByIdAsync(command.AccepterId, command.InvitationId, ct).ConfigureAwait(false);
         if (invitation is null)
         {
             return DomainResult.Failure(new DomainError("INVITATION_NOT_FOUND", "Group invitation was not found."));
@@ -497,7 +497,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        var invitation = await _invitationRepo.GetByIdAsync(command.InvitationId, ct).ConfigureAwait(false);
+        var invitation = await _invitationRepo.GetByIdAsync(command.DeclinerId, command.InvitationId, ct).ConfigureAwait(false);
         if (invitation is null)
         {
             return DomainResult.Failure(new DomainError("INVITATION_NOT_FOUND", "Group invitation was not found."));
@@ -976,7 +976,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     public async ValueTask<DomainResult> ExpireStaleInvitationsAsync(CancellationToken ct = default)
     {
         // Expire inbound pending invitations past their TTL.
-        var pendingInvitations = await _invitationRepo.GetAllPendingAsync(ct).ConfigureAwait(false);
+        var pendingInvitations = await _invitationRepo.GetAllPendingAsync(null, ct).ConfigureAwait(false);
         ulong nowMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
         foreach (var invitation in pendingInvitations)
         {

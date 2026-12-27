@@ -8,10 +8,12 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using NUnit.Framework;
+using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Application.Connections;
 using Percolator.Application.Ports;
 using Percolator.Application.Profiles.Events;
@@ -19,6 +21,7 @@ using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
@@ -31,6 +34,10 @@ public sealed class InboundRequestStateServiceTests
     private Mock<IInboundConnectionWorkflow> _workflowMock = null!;
     private Mock<ICurrentPersonaService> _currentPersonaMock = null!;
     private Mock<IPersonaAvatarCache> _avatarCacheMock = null!;
+    private Mock<IGroupInvitationQueryService> _groupInvitationQueryMock = null!;
+    private Mock<IRelayDirectory> _relayDirectoryMock = null!;
+    private Mock<IServiceScopeFactory> _scopeFactoryMock = null!;
+    private Mock<IPeerProfileQueryService> _peerProfileQueryMock = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
     private FakeTimeProvider _timeProvider = null!;
@@ -70,6 +77,31 @@ public sealed class InboundRequestStateServiceTests
             .Setup(c => c.GetPeerAvatarAsync(
                 It.IsAny<PublicIdentityId>(), It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((byte[]?)null);
+
+        _groupInvitationQueryMock = new Mock<IGroupInvitationQueryService>();
+        _groupInvitationQueryMock
+            .Setup(q => q.GetPendingInvitationsAsync(It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupInvitationSummaryReadModel>());
+
+        _relayDirectoryMock = new Mock<IRelayDirectory>();
+        _relayDirectoryMock
+            .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<RelayDirectoryEntry>());
+
+        _peerProfileQueryMock = new Mock<IPeerProfileQueryService>();
+        _peerProfileQueryMock
+            .Setup(q => q.GetProfilesAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<IEnumerable<PublicIdentityId>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<PublicIdentityId, PeerProfileReadModel>());
+
+        var serviceProviderMock = new Mock<IServiceProvider>();
+        serviceProviderMock
+            .Setup(p => p.GetService(typeof(IPeerProfileQueryService)))
+            .Returns(_peerProfileQueryMock.Object);
+        var scopeMock = new Mock<IServiceScope>();
+        scopeMock.SetupGet(s => s.ServiceProvider).Returns(serviceProviderMock.Object);
+        _scopeFactoryMock = new Mock<IServiceScopeFactory>();
+        _scopeFactoryMock.Setup(f => f.CreateScope()).Returns(scopeMock.Object);
     }
 
     [TearDown]
@@ -86,6 +118,9 @@ public sealed class InboundRequestStateServiceTests
             _workflowMock.Object,
             _currentPersonaMock.Object,
             _avatarCacheMock.Object,
+            _groupInvitationQueryMock.Object,
+            _relayDirectoryMock.Object,
+            _scopeFactoryMock.Object,
             _eventBus,
             NullLogger<InboundRequestStateService>.Instance,
             _timeProvider);
@@ -98,13 +133,16 @@ public sealed class InboundRequestStateServiceTests
 
         var avatarCache = _avatarCacheMock.Object;
 
-        Action act1 = () => new InboundRequestStateService(null!, _workflowMock.Object, _currentPersonaMock.Object, avatarCache, _eventBus, logger, _timeProvider);
-        Action act2 = () => new InboundRequestStateService(_queryServiceMock.Object, null!, _currentPersonaMock.Object, avatarCache, _eventBus, logger, _timeProvider);
-        Action act3 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, null!, avatarCache, _eventBus, logger, _timeProvider);
-        Action act4 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, _currentPersonaMock.Object, null!, _eventBus, logger, _timeProvider);
-        Action act5 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, _currentPersonaMock.Object, avatarCache, null!, logger, _timeProvider);
-        Action act6 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, _currentPersonaMock.Object, avatarCache, _eventBus, null!, _timeProvider);
-        Action act7 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, _currentPersonaMock.Object, avatarCache, _eventBus, logger, null!);
+        Action act1 = () => new InboundRequestStateService(null!, _workflowMock.Object, _currentPersonaMock.Object, avatarCache, _groupInvitationQueryMock.Object, _relayDirectoryMock.Object, _scopeFactoryMock.Object, _eventBus, logger, _timeProvider);
+        Action act2 = () => new InboundRequestStateService(_queryServiceMock.Object, null!, _currentPersonaMock.Object, avatarCache, _groupInvitationQueryMock.Object, _relayDirectoryMock.Object, _scopeFactoryMock.Object, _eventBus, logger, _timeProvider);
+        Action act3 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, null!, avatarCache, _groupInvitationQueryMock.Object, _relayDirectoryMock.Object, _scopeFactoryMock.Object, _eventBus, logger, _timeProvider);
+        Action act4 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, _currentPersonaMock.Object, null!, _groupInvitationQueryMock.Object, _relayDirectoryMock.Object, _scopeFactoryMock.Object, _eventBus, logger, _timeProvider);
+        Action act5 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, _currentPersonaMock.Object, avatarCache, null!, _relayDirectoryMock.Object, _scopeFactoryMock.Object, _eventBus, logger, _timeProvider);
+        Action act6 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, _currentPersonaMock.Object, avatarCache, _groupInvitationQueryMock.Object, null!, _scopeFactoryMock.Object, _eventBus, logger, _timeProvider);
+        Action act7 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, _currentPersonaMock.Object, avatarCache, _groupInvitationQueryMock.Object, _relayDirectoryMock.Object, null!, _eventBus, logger, _timeProvider);
+        Action act8 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, _currentPersonaMock.Object, avatarCache, _groupInvitationQueryMock.Object, _relayDirectoryMock.Object, _scopeFactoryMock.Object, null!, logger, _timeProvider);
+        Action act9 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, _currentPersonaMock.Object, avatarCache, _groupInvitationQueryMock.Object, _relayDirectoryMock.Object, _scopeFactoryMock.Object, _eventBus, null!, _timeProvider);
+        Action act10 = () => new InboundRequestStateService(_queryServiceMock.Object, _workflowMock.Object, _currentPersonaMock.Object, avatarCache, _groupInvitationQueryMock.Object, _relayDirectoryMock.Object, _scopeFactoryMock.Object, _eventBus, logger, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -113,6 +151,9 @@ public sealed class InboundRequestStateServiceTests
         act5.Should().Throw<ArgumentNullException>();
         act6.Should().Throw<ArgumentNullException>();
         act7.Should().Throw<ArgumentNullException>();
+        act8.Should().Throw<ArgumentNullException>();
+        act9.Should().Throw<ArgumentNullException>();
+        act10.Should().Throw<ArgumentNullException>();
     }
 
     [Test]

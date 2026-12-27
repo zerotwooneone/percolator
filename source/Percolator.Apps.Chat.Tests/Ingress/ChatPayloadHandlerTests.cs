@@ -1242,7 +1242,7 @@ public class ChatPayloadHandlerTests
         var result = await _sut.HandleInboundAsync(context);
 
         result.IsSuccess.Should().BeTrue();
-        var stored = await _invitationRepo.GetByIdAsync(new InvitationId("invite-999"));
+        var stored = await _invitationRepo.GetByIdAsync(channel.OwnerIdentityId, new InvitationId("invite-999"));
         stored.Should().NotBeNull();
         stored!.InviterId.Should().Be(channel.RemotePeerId);
     }

@@ -6,7 +6,10 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using ObservableCollections;
+using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Desktop.Features.Transports.Models;
+using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
 using Percolator.Domain.Identities;
 using R3;
 
@@ -27,6 +30,12 @@ public interface IInboundRequestStateService : IDisposable
     ISynchronizedView<InboundPendingRequestModel, InboundPendingRequestModel> Requests { get; }
 
     /// <summary>
+    /// Thread-safe synchronized projection of pending Group V2 invitations staged for
+    /// the active persona ([UISS-005]).
+    /// </summary>
+    ISynchronizedView<PendingGroupInviteModel, PendingGroupInviteModel> GroupInvites { get; }
+
+    /// <summary>
     /// Loads or refreshes the quarantined inbound requests for the active persona using CQRS read projections ([VM-006]).
     /// </summary>
     Task LoadRequestsForPersonaAsync(PublicIdentityId personaId, CancellationToken ct = default);
@@ -45,4 +54,15 @@ public interface IInboundRequestStateService : IDisposable
     /// Blocks an inbound requester: destroys handshake and permanently blacklists peer ID per SYS-BLOCK-WIRE-INDISTINGUISHABILITY.
     /// </summary>
     Task BlockRequestAsync(PublicIdentityId personaId, PublicIdentityId requesterId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Accepts a pending Group V2 invitation for the given persona: performs cryptographic
+    /// self-promotion into the group's active roster. Returns the group's channel ID.
+    /// </summary>
+    Task<DomainResult<ChannelId>> AcceptGroupInviteAsync(PublicIdentityId personaId, InvitationId invitationId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Declines a pending Group V2 invitation for the given persona.
+    /// </summary>
+    Task<DomainResult> DeclineGroupInviteAsync(PublicIdentityId personaId, InvitationId invitationId, CancellationToken ct = default);
 }

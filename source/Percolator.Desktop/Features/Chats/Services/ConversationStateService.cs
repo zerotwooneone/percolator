@@ -148,6 +148,91 @@ public sealed class ConversationStateService : IConversationStateService
             })
             .AddTo(ref _bag);
 
+        eventSubscriber.ObserveEvent<ContactRequestApprovedEvent>()
+            .Subscribe(evt =>
+            {
+                PublicIdentityId? activePersona;
+                lock (_lock)
+                {
+                    if (_disposed) return;
+                    activePersona = _activePersonaId;
+                }
+
+                if (activePersona.HasValue && evt.OwnerIdentityId == activePersona.Value)
+                {
+                    TriggerReload(activePersona.Value);
+                }
+            })
+            .AddTo(ref _bag);
+
+        eventSubscriber.ObserveEvent<ContactOutboundAcceptedEvent>()
+            .Subscribe(evt =>
+            {
+                PublicIdentityId? activePersona;
+                lock (_lock)
+                {
+                    if (_disposed) return;
+                    activePersona = _activePersonaId;
+                }
+
+                if (activePersona.HasValue && evt.OwnerIdentityId == activePersona.Value)
+                {
+                    TriggerReload(activePersona.Value);
+                }
+            })
+            .AddTo(ref _bag);
+
+        eventSubscriber.ObserveEvent<GroupRosterSynchronizedApplicationEvent>()
+            .Subscribe(evt =>
+            {
+                PublicIdentityId? activePersona;
+                lock (_lock)
+                {
+                    if (_disposed) return;
+                    activePersona = _activePersonaId;
+                }
+
+                if (activePersona.HasValue && evt.LocalOwnerId == activePersona.Value)
+                {
+                    TriggerReload(activePersona.Value);
+                }
+            })
+            .AddTo(ref _bag);
+
+        eventSubscriber.ObserveEvent<GroupMemberRemovedApplicationEvent>()
+            .Subscribe(evt =>
+            {
+                lock (_lock)
+                {
+                    if (_disposed || !_activePersonaId.HasValue) return;
+
+                    // The event carries the removed member but no owner: reload when the active
+                    // persona was the evicted member, or when it owns a conversation on that channel.
+                    var relevant = evt.MemberId == _activePersonaId.Value
+                        || _conversationsList.Any(c => c.ConversationId == evt.ChannelId);
+                    if (relevant)
+                    {
+                        TriggerReload(_activePersonaId.Value);
+                    }
+                }
+            })
+            .AddTo(ref _bag);
+
+        eventSubscriber.ObserveEvent<ChannelPayloadAppendedEvent>()
+            .Subscribe(evt =>
+            {
+                lock (_lock)
+                {
+                    if (_disposed || !_activePersonaId.HasValue) return;
+
+                    if (_conversationsList.Any(c => c.ConversationId == evt.ChannelId))
+                    {
+                        TriggerReload(_activePersonaId.Value);
+                    }
+                }
+            })
+            .AddTo(ref _bag);
+
         if (_currentPersonaService.CurrentPersona is { } initialPersona && initialPersona.IdentityId.IsValid)
         {
             _ = LoadConversationsInternalAsync(initialPersona.IdentityId, requireAlreadyActive: false, _disposeCts.Token);

@@ -20,6 +20,7 @@ public class SqlGroupInvitationRepositoryTests
 {
     private SqliteTestDb _testDb = null!;
     private SqlGroupInvitationRepository _repository = null!;
+    private readonly PublicIdentityId _recipientId = PublicIdentityId.New();
 
     [SetUp]
     public void SetUp()
@@ -34,11 +35,12 @@ public class SqlGroupInvitationRepositoryTests
         _testDb.Dispose();
     }
 
-    private static PendingGroupInvitation CreateInvitation(
+    private PendingGroupInvitation CreateInvitation(
         IReadOnlyList<PublicIdentityId>? initialMembers,
         ulong expiresAtUnixMs = 999_999_999_999)
     {
         return new PendingGroupInvitation(
+            _recipientId,
             new InvitationId($"inv-{Guid.NewGuid():N}"),
             ChannelId.New(),
             "Test Group",
@@ -63,7 +65,7 @@ public class SqlGroupInvitationRepositoryTests
         await _repository.AddAsync(invitation);
 
         var newRepo = new SqlGroupInvitationRepository(_testDb.ContextFactory);
-        var loaded = await newRepo.GetByIdAsync(invitation.InvitationId);
+        var loaded = await newRepo.GetByIdAsync(_recipientId, invitation.InvitationId);
 
         loaded.Should().NotBeNull();
         loaded!.InitialMembers.Should().NotBeNull();
@@ -80,7 +82,7 @@ public class SqlGroupInvitationRepositoryTests
 
         await _repository.AddAsync(invitation);
 
-        var loaded = await _repository.GetByIdAsync(invitation.InvitationId);
+        var loaded = await _repository.GetByIdAsync(_recipientId, invitation.InvitationId);
 
         loaded.Should().NotBeNull();
         loaded!.InitialMembers.Should().BeNull();
@@ -127,8 +129,8 @@ public class SqlGroupInvitationRepositoryTests
             .CountAsync(m => m.InvitationId == fresh.InvitationId.Value);
         survivingMembers.Should().Be(1);
 
-        (await _repository.GetByIdAsync(expired.InvitationId)).Should().BeNull();
-        (await _repository.GetByIdAsync(fresh.InvitationId)).Should().NotBeNull();
+        (await _repository.GetByIdAsync(_recipientId, expired.InvitationId)).Should().BeNull();
+        (await _repository.GetByIdAsync(_recipientId, fresh.InvitationId)).Should().NotBeNull();
     }
 
     [Test]
@@ -141,7 +143,7 @@ public class SqlGroupInvitationRepositoryTests
         invitation.Accept(500);
         await _repository.UpdateAsync(invitation);
 
-        var loaded = await _repository.GetByIdAsync(invitation.InvitationId);
+        var loaded = await _repository.GetByIdAsync(_recipientId, invitation.InvitationId);
         loaded.Should().NotBeNull();
         loaded!.Status.Should().Be(GroupInvitationStatus.Accepted);
         loaded.InitialMembers.Should().Equal(member);

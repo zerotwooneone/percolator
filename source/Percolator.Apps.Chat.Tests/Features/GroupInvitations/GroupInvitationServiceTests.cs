@@ -16,6 +16,7 @@ public sealed class GroupInvitationServiceTests
 
     private readonly PublicIdentityId _inviterId = PublicIdentityId.New();
     private readonly PublicIdentityId _inviteeId = PublicIdentityId.New();
+    private readonly PublicIdentityId _recipientId = PublicIdentityId.New();
     private static readonly IdentityKey TestRelaySigningKey =
         IdentityKey.FromBytes(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 
@@ -50,10 +51,10 @@ public sealed class GroupInvitationServiceTests
         // breaks acceptance downstream, so the round-trip is pinned here.
         var dto = BuildDto(revision: 7);
 
-        var result = await _sut.ReceiveInvitationAsync(dto, _inviterId);
+        var result = await _sut.ReceiveInvitationAsync(_recipientId, dto, _inviterId);
 
         result.IsSuccess.Should().BeTrue();
-        var stored = await _invitationRepo.GetByIdAsync(dto.InvitationId);
+        var stored = await _invitationRepo.GetByIdAsync(_recipientId, dto.InvitationId);
         stored.Should().NotBeNull();
         stored!.GroupMasterKey.Should().Equal(dto.GroupMasterKey!);
         stored.ZkGroupPublicParams.Should().Equal(dto.ZkGroupPublicParams!);
@@ -68,16 +69,16 @@ public sealed class GroupInvitationServiceTests
     public async Task ReceiveInvitationAsync_Duplicate_RejectedAndOriginalUntouched()
     {
         var dto = BuildDto();
-        (await _sut.ReceiveInvitationAsync(dto, _inviterId)).IsSuccess.Should().BeTrue();
+        (await _sut.ReceiveInvitationAsync(_recipientId, dto, _inviterId)).IsSuccess.Should().BeTrue();
 
         // Same invitation ID arrives again (retry, replay, or malicious redelivery).
         var replayed = dto with { GroupName = "Tampered Name" };
-        var result = await _sut.ReceiveInvitationAsync(replayed, _inviterId);
+        var result = await _sut.ReceiveInvitationAsync(_recipientId, replayed, _inviterId);
 
         result.IsFailure.Should().BeTrue();
         result.Error!.Code.Should().Be("DUPLICATE_INVITATION");
 
-        var stored = await _invitationRepo.GetByIdAsync(dto.InvitationId);
+        var stored = await _invitationRepo.GetByIdAsync(_recipientId, dto.InvitationId);
         stored!.GroupName.Should().Be("Team Alpha",
             "the first-seen invitation must not be overwritten by a duplicate delivery");
     }

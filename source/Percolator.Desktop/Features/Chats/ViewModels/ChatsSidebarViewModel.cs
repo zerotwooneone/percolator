@@ -200,7 +200,7 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         {
             await _windowManager
                 .ShowDialogAsync<GroupCreationDialogViewModel, GroupCreationDialogParameter, GroupCreationDialogResult>(
-                    new GroupCreationDialogParameter(persona.IdentityId, SelectedRelayEndpoint))
+                    new GroupCreationDialogParameter(persona.IdentityId, SelectedRelayId))
                 .ConfigureAwait(true);
         }
         catch (Exception ex)

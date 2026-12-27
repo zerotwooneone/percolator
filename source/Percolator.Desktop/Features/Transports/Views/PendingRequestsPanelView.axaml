@@ -61,66 +61,139 @@
                            TextAlignment="Center" />
             </StackPanel>
 
-            <!-- List of pending requests -->
+            <!-- List of pending requests, grouped by section -->
             <ScrollViewer IsVisible="{Binding HasRequests}">
-                <ItemsControl ItemsSource="{Binding Requests}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate x:DataType="m:InboundPendingRequestModel">
-                            <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
-                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="{StaticResource CardCornerRadius}"
-                                    Padding="12"
-                                    Margin="0,0,0,8">
-                                <Grid ColumnDefinitions="Auto,*,Auto">
-                                    <!-- Avatar -->
-                                    <controls:PeerAvatar Grid.Column="0"
-                                                         DisplayName="{Binding DisplayName}"
-                                                         IdentityKeyHex="{Binding RequesterId.Value}"
-                                                         AvatarBytes="{Binding AvatarBytes}"
-                                                         AvatarSize="40"
-                                                         ShowPresence="False"
-                                                         VerticalAlignment="Center"
-                                                         Margin="0,0,12,0" />
+                <StackPanel>
+                    <!-- Direct Contact Requests section -->
+                    <StackPanel IsVisible="{Binding HasDirectRequests}">
+                        <TextBlock Text="DIRECT CONTACT REQUESTS"
+                                   Theme="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   Margin="0,0,0,8" />
+                        <ItemsControl ItemsSource="{Binding Requests}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:InboundPendingRequestModel">
+                                    <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="{StaticResource CardCornerRadius}"
+                                            Padding="12"
+                                            Margin="0,0,0,8">
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <!-- Avatar -->
+                                            <controls:PeerAvatar Grid.Column="0"
+                                                                 DisplayName="{Binding DisplayName}"
+                                                                 IdentityKeyHex="{Binding RequesterId.Value}"
+                                                                 AvatarBytes="{Binding AvatarBytes}"
+                                                                 AvatarSize="40"
+                                                                 ShowPresence="False"
+                                                                 VerticalAlignment="Center"
+                                                                 Margin="0,0,12,0" />
 
-                                    <!-- Request info -->
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                        <TextBlock Text="{Binding DisplayName}"
-                                                   Theme="{StaticResource BodyStrongTextBlockStyle}"
-                                                   TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Text="{Binding FingerprintPreview, StringFormat='Fingerprint: {0}'}"
-                                                   Theme="{StaticResource CaptionTextBlockStyle}"
-                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                                   TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Text="{Binding ReceivedAtUtc, StringFormat='Received: {0:g}'}"
-                                                   Theme="{StaticResource CaptionTextBlockStyle}"
-                                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
-                                    </StackPanel>
+                                            <!-- Request info -->
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                                <TextBlock Text="{Binding DisplayName}"
+                                                           Theme="{StaticResource BodyStrongTextBlockStyle}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding FingerprintPreview, StringFormat='Fingerprint: {0}'}"
+                                                           Theme="{StaticResource CaptionTextBlockStyle}"
+                                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding ReceivedAtUtc, StringFormat='Received: {0:g}'}"
+                                                           Theme="{StaticResource CaptionTextBlockStyle}"
+                                                           Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                                            </StackPanel>
 
-                                    <!-- Action buttons -->
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                        <Button Classes="accent"
-                                                Content="Accept"
-                                                ToolTip.Tip="Accept request and establish mutual connection"
-                                                Command="{Binding $parent[UserControl].((vm:PendingRequestsPanelViewModel)DataContext).AcceptRequestCommand}"
-                                                CommandParameter="{Binding}" />
+                                            <!-- Action buttons -->
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                <Button Classes="accent"
+                                                        Content="Accept"
+                                                        ToolTip.Tip="Accept request and establish mutual connection"
+                                                        Command="{Binding $parent[UserControl].((vm:PendingRequestsPanelViewModel)DataContext).AcceptRequestCommand}"
+                                                        CommandParameter="{Binding}" />
 
-                                        <Button Content="Dismiss"
-                                                ToolTip.Tip="Silently dismiss request without notifying sender"
-                                                Command="{Binding $parent[UserControl].((vm:PendingRequestsPanelViewModel)DataContext).RejectRequestCommand}"
-                                                CommandParameter="{Binding}" />
+                                                <Button Content="Dismiss"
+                                                        ToolTip.Tip="Silently dismiss request without notifying sender"
+                                                        Command="{Binding $parent[UserControl].((vm:PendingRequestsPanelViewModel)DataContext).RejectRequestCommand}"
+                                                        CommandParameter="{Binding}" />
 
-                                        <Button Classes="danger"
-                                                Content="Block"
-                                                ToolTip.Tip="Permanently blacklist requester and silently drop packets"
-                                                Command="{Binding $parent[UserControl].((vm:PendingRequestsPanelViewModel)DataContext).BlockRequestCommand}"
-                                                CommandParameter="{Binding}" />
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                                                <Button Classes="danger"
+                                                        Content="Block"
+                                                        ToolTip.Tip="Permanently blacklist requester and silently drop packets"
+                                                        Command="{Binding $parent[UserControl].((vm:PendingRequestsPanelViewModel)DataContext).BlockRequestCommand}"
+                                                        CommandParameter="{Binding}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+
+                    <!-- Group Invitations section -->
+                    <StackPanel IsVisible="{Binding HasGroupInvites}">
+                        <TextBlock Text="GROUP INVITATIONS"
+                                   Theme="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   Margin="0,12,0,8" />
+                        <ItemsControl ItemsSource="{Binding GroupInvites}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="m:PendingGroupInviteModel">
+                                    <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="{StaticResource CardCornerRadius}"
+                                            Padding="12"
+                                            Margin="0,0,0,8">
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <!-- Inviter avatar -->
+                                            <controls:PeerAvatar Grid.Column="0"
+                                                                 DisplayName="{Binding InviterDisplayName}"
+                                                                 IdentityKeyHex="{Binding InviterId.Value}"
+                                                                 AvatarBytes="{Binding InviterAvatarBytes}"
+                                                                 AvatarSize="40"
+                                                                 ShowPresence="False"
+                                                                 VerticalAlignment="Center"
+                                                                 Margin="0,0,12,0" />
+
+                                            <!-- Invite info -->
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                                <TextBlock Text="{Binding GroupName}"
+                                                           Theme="{StaticResource BodyStrongTextBlockStyle}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding InviterDisplayName, StringFormat='Invited by {0}'}"
+                                                           Theme="{StaticResource CaptionTextBlockStyle}"
+                                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding RelayEndpoint, StringFormat='Relay: {0}'}"
+                                                           Theme="{StaticResource CaptionTextBlockStyle}"
+                                                           Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding ExpiresAtUtc, StringFormat='Expires: {0:g}'}"
+                                                           Theme="{StaticResource CaptionTextBlockStyle}"
+                                                           Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                                            </StackPanel>
+
+                                            <!-- Action buttons -->
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                <Button Classes="accent"
+                                                        Content="Accept"
+                                                        ToolTip.Tip="Join this group"
+                                                        Command="{Binding $parent[UserControl].((vm:PendingRequestsPanelViewModel)DataContext).AcceptGroupInviteCommand}"
+                                                        CommandParameter="{Binding}" />
+
+                                                <Button Content="Decline"
+                                                        ToolTip.Tip="Decline this group invitation"
+                                                        Command="{Binding $parent[UserControl].((vm:PendingRequestsPanelViewModel)DataContext).DeclineGroupInviteCommand}"
+                                                        CommandParameter="{Binding}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </StackPanel>
             </ScrollViewer>
         </Grid>
     </Grid>

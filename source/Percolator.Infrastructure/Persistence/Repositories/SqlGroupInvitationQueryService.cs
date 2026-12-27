@@ -20,22 +20,26 @@ public sealed class SqlGroupInvitationQueryService : IGroupInvitationQueryServic
         _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
     }
 
-    public async Task<IReadOnlyList<GroupInvitationSummaryReadModel>> GetPendingInvitationsAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<GroupInvitationSummaryReadModel>> GetPendingInvitationsAsync(
+        Domain.Identities.PublicIdentityId recipientId, CancellationToken ct = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var ownerGuid = recipientId.Value;
         var entities = await db.ChatGroupInvitations
             .AsNoTracking()
-            .Where(i => i.Status == (int)GroupInvitationStatus.Pending)
+            .Where(i => i.RecipientIdentityId == ownerGuid && i.Status == (int)GroupInvitationStatus.Pending)
             .ToListAsync(ct);
 
         return entities
             .OrderBy(i => i.ExpiresAtUnixMs)
             .Select(e => new GroupInvitationSummaryReadModel(
+                new Domain.Identities.PublicIdentityId(e.RecipientIdentityId),
                 new InvitationId(e.Id),
                 ChannelId.FromGuid(e.TargetGroupChannelId),
                 e.GroupName,
                 Domain.Identities.PublicIdentityId.FromBytes(e.InviterId),
                 e.ExpiresAtUnixMs,
-                (GroupInvitationStatus)e.Status)).ToList();
+                (GroupInvitationStatus)e.Status,
+                e.RelayEndpoint)).ToList();
     }
 }

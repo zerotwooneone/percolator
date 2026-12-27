@@ -533,7 +533,7 @@ public class PercolatorDbContext : DbContext
         modelBuilder.Entity<ChatGroupInvitationEntity>(entity =>
         {
             entity.ToTable("chat_group_invitations");
-            entity.HasKey(e => e.Id);
+            entity.HasKey(e => new { e.RecipientIdentityId, e.Id });
             entity.Property(e => e.InviterId).HasColumnType("BLOB");
             entity.Property(e => e.GroupName).IsRequired();
             entity.Property(e => e.ExpiresAtUnixMs).HasConversion<long>();
@@ -545,12 +545,12 @@ public class PercolatorDbContext : DbContext
         modelBuilder.Entity<ChatGroupInvitationMemberEntity>(entity =>
         {
             entity.ToTable("chat_group_invitation_members");
-            entity.HasKey(e => new { e.InvitationId, e.Ordinal });
+            entity.HasKey(e => new { e.RecipientIdentityId, e.InvitationId, e.Ordinal });
             entity.Property(e => e.MemberId).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
             entity.HasIndex(e => e.MemberId).HasDatabaseName("ix_group_invitation_member_identity");
             entity.HasOne<ChatGroupInvitationEntity>()
                 .WithMany()
-                .HasForeignKey(e => e.InvitationId)
+                .HasForeignKey(e => new { e.RecipientIdentityId, e.InvitationId })
                 .OnDelete(DeleteBehavior.Cascade);
         });
         // 31. Chat Unknown Group Messages

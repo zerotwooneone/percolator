@@ -982,6 +982,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var dto = inviteResult.Value;
 
         var invitation = new PendingGroupInvitation(
+            context.RecipientIdentityId,
             dto.InvitationId,
             dto.TargetGroupChannelId,
             dto.GroupName,
@@ -997,6 +998,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         await _invitationRepo.AddAsync(invitation, ct).ConfigureAwait(false);
 
         await _eventPublisher.PublishAsync(new GroupInvitationReceivedApplicationEvent(
+            context.RecipientIdentityId,
             dto.InvitationId,
             dto.TargetGroupChannelId,
             dto.GroupName,
@@ -1018,7 +1020,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
         var dto = responseResult.Value;
 
-        var existing = await _invitationRepo.GetByIdAsync(dto.InvitationId, ct).ConfigureAwait(false);
+        var existing = await _invitationRepo.GetByIdAsync(context.RecipientIdentityId, dto.InvitationId, ct).ConfigureAwait(false);
         if (existing is not null)
         {
             if (dto.Accepted)

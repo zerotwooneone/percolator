@@ -230,6 +230,6 @@ public sealed class ChatsSidebarViewModelTests
 
         captured.Should().NotBeNull();
         captured!.ActivePersonaId.Should().Be(_personaId);
-        captured.InitialRelay.Should().Be(vm.SelectedRelayEndpoint);
+        captured.SelectedRelayIdentityId.Should().Be(vm.SelectedRelayId);
     }
 }

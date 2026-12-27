@@ -3,11 +3,21 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using ObservableCollections;
+using Percolator.Apps.Chat.Features.GroupInvitations;
+using Percolator.Apps.Chat.Features.Messaging;
+using Percolator.Application.Delivery;
+using Percolator.Desktop.Common.Navigation;
+using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.Features.Transports.ViewModels;
+using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using R3;
 
 namespace Percolator.Desktop.Tests.Features.Transports;
@@ -16,6 +26,11 @@ namespace Percolator.Desktop.Tests.Features.Transports;
 public sealed class PendingRequestsPanelViewModelTests
 {
     private FakeInboundRequestStateService _fakeInboundService = null!;
+    private Mock<IRelayDirectory> _relayDirectoryMock = null!;
+    private Mock<IRelayLinkWorkflow> _relayLinkWorkflowMock = null!;
+    private Mock<IDialogService> _dialogServiceMock = null!;
+    private Mock<IShellNavigationStateService> _navigationStateMock = null!;
+    private Mock<IConversationListQueryService> _conversationQueryMock = null!;
     private PublicIdentityId _ownerId;
     private PublicIdentityId _requesterId;
 
@@ -23,6 +38,16 @@ public sealed class PendingRequestsPanelViewModelTests
     public void SetUp()
     {
         _fakeInboundService = new FakeInboundRequestStateService();
+        _relayDirectoryMock = new Mock<IRelayDirectory>();
+        _relayDirectoryMock.Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<RelayDirectoryEntry>());
+        _relayLinkWorkflowMock = new Mock<IRelayLinkWorkflow>();
+        _dialogServiceMock = new Mock<IDialogService>();
+        _navigationStateMock = new Mock<IShellNavigationStateService>();
+        _conversationQueryMock = new Mock<IConversationListQueryService>();
+        _conversationQueryMock
+            .Setup(q => q.GetConversationsAsync(It.IsAny<PublicIdentityId>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ConversationSummaryReadModel>());
         _ownerId = PublicIdentityId.New();
         _requesterId = PublicIdentityId.New();
     }
@@ -41,6 +66,12 @@ public sealed class PendingRequestsPanelViewModelTests
         return new PendingRequestsPanelViewModel(
             contextMock.Object,
             _fakeInboundService,
+            _relayDirectoryMock.Object,
+            _relayLinkWorkflowMock.Object,
+            _dialogServiceMock.Object,
+            _navigationStateMock.Object,
+            _conversationQueryMock.Object,
+            TimeProvider.System,
             NullLogger<PendingRequestsPanelViewModel>.Instance);
     }
 
@@ -51,9 +82,15 @@ public sealed class PendingRequestsPanelViewModelTests
         var contextMock = new Mock<IDialogContext<PublicIdentityId>>();
         contextMock.SetupGet(c => c.Data).Returns(_ownerId);
 
-        Action act0 = () => new PendingRequestsPanelViewModel(null!, _fakeInboundService, logger);
-        Action act1 = () => new PendingRequestsPanelViewModel(contextMock.Object, null!, logger);
-        Action act2 = () => new PendingRequestsPanelViewModel(contextMock.Object, _fakeInboundService, null!);
+        Action act0 = () => new PendingRequestsPanelViewModel(null!, _fakeInboundService,
+            _relayDirectoryMock.Object, _relayLinkWorkflowMock.Object, _dialogServiceMock.Object,
+            _navigationStateMock.Object, _conversationQueryMock.Object, TimeProvider.System, logger);
+        Action act1 = () => new PendingRequestsPanelViewModel(contextMock.Object, null!,
+            _relayDirectoryMock.Object, _relayLinkWorkflowMock.Object, _dialogServiceMock.Object,
+            _navigationStateMock.Object, _conversationQueryMock.Object, TimeProvider.System, logger);
+        Action act2 = () => new PendingRequestsPanelViewModel(contextMock.Object, _fakeInboundService,
+            _relayDirectoryMock.Object, _relayLinkWorkflowMock.Object, _dialogServiceMock.Object,
+            _navigationStateMock.Object, _conversationQueryMock.Object, TimeProvider.System, null!);
 
         act0.Should().Throw<ArgumentNullException>();
         act1.Should().Throw<ArgumentNullException>();
@@ -155,28 +192,152 @@ public sealed class PendingRequestsPanelViewModelTests
         vm.StatusMessage.Should().Contain("Eve Spammer");
         vm.StatusMessage.Should().Contain("Future packets will be silently dropped");
     }
+
+    [Test]
+    public async Task AcceptGroupInviteAsync_WhenRelayLinked_DelegatesAndNavigates()
+    {
+        var relayIdentityId = PublicIdentityId.New();
+        var invite = new PendingGroupInviteModel(
+            new InvitationId("inv-1"), ChannelId.New(), "Team Alpha",
+            _requesterId, "Alice", null,
+            "percolator://relay.example.test:5001", relayIdentityId, DateTimeOffset.UtcNow.AddHours(1));
+        _fakeInboundService.GroupBackingList.Add(invite);
+
+        _relayDirectoryMock.Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<RelayDirectoryEntry>
+            {
+                new(relayIdentityId, "Relay", RelayEndpoint.Parse("percolator://relay.example.test:5001"), false, new[] { _ownerId })
+            });
+
+        using var vm = CreateViewModel();
+        await vm.InitializeAsync(_ownerId);
+        var item = vm.GroupInvites.Single();
+        await vm.AcceptGroupInviteAsync(item);
+
+        _dialogServiceMock.Verify(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()), Times.Never,
+            "an already-linked relay must not prompt for consent");
+        _fakeInboundService.AcceptedGroupInvites.Should().ContainSingle();
+        _fakeInboundService.AcceptedGroupInvites[0].Should().Be((_ownerId, new InvitationId("inv-1")));
+        _navigationStateMock.Verify(n => n.NavigateToRelay(relayIdentityId), Times.Once);
+        _navigationStateMock.Verify(n => n.SelectConversation(_fakeInboundService.AcceptedGroupChannelId), Times.Once);
+        vm.StatusMessage.Should().Contain("Team Alpha");
+        vm.ErrorMessage.Should().BeNull();
+    }
+
+    [Test]
+    public async Task AcceptGroupInviteAsync_WhenRelayNotLinked_PromptsConsentAndLinks()
+    {
+        var relayIdentityId = PublicIdentityId.New();
+        var invite = new PendingGroupInviteModel(
+            new InvitationId("inv-2"), ChannelId.New(), "Team Beta",
+            _requesterId, "Bob", null,
+            "percolator://new-relay.example.test:5002", null, DateTimeOffset.UtcNow.AddHours(1));
+        _fakeInboundService.GroupBackingList.Add(invite);
+
+        _dialogServiceMock.Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DialogResult.Primary);
+        _relayLinkWorkflowMock
+            .Setup(w => w.LinkAndBootstrapRemoteRelayAsync(
+                _ownerId, It.IsAny<DeviceId>(), It.IsAny<RelayEndpoint>(), It.IsAny<uint>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(
+                new RelayDirectoryEntry(relayIdentityId, "New Relay", RelayEndpoint.Parse("percolator://new-relay.example.test:5002"), false, new[] { _ownerId })));
+
+        using var vm = CreateViewModel();
+        await vm.InitializeAsync(_ownerId);
+        var item = vm.GroupInvites.Single();
+        await vm.AcceptGroupInviteAsync(item);
+
+        _dialogServiceMock.Verify(d => d.ShowAsync(
+            It.Is<DialogRequest>(r => r.Title == "Link Group Relay"), It.IsAny<CancellationToken>()), Times.Once);
+        _relayLinkWorkflowMock.Verify(w => w.LinkAndBootstrapRemoteRelayAsync(
+            _ownerId, It.IsAny<DeviceId>(), It.IsAny<RelayEndpoint>(), It.IsAny<uint>(), It.IsAny<CancellationToken>()), Times.Once);
+        _fakeInboundService.AcceptedGroupInvites.Should().ContainSingle();
+        _navigationStateMock.Verify(n => n.NavigateToRelay(relayIdentityId), Times.Once);
+    }
+
+    [Test]
+    public async Task AcceptGroupInviteAsync_WhenConsentDeclined_DoesNotAccept()
+    {
+        var invite = new PendingGroupInviteModel(
+            new InvitationId("inv-3"), ChannelId.New(), "Team Gamma",
+            _requesterId, "Carol", null,
+            "percolator://new-relay.example.test:5002", null, DateTimeOffset.UtcNow.AddHours(1));
+        _fakeInboundService.GroupBackingList.Add(invite);
+
+        _dialogServiceMock.Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DialogResult.None);
+
+        using var vm = CreateViewModel();
+        await vm.InitializeAsync(_ownerId);
+        var item = vm.GroupInvites.Single();
+        await vm.AcceptGroupInviteAsync(item);
+
+        _fakeInboundService.AcceptedGroupInvites.Should().BeEmpty();
+        _relayLinkWorkflowMock.Verify(w => w.LinkAndBootstrapRemoteRelayAsync(
+            It.IsAny<PublicIdentityId>(), It.IsAny<DeviceId>(), It.IsAny<RelayEndpoint>(), It.IsAny<uint>(), It.IsAny<CancellationToken>()), Times.Never);
+        vm.GroupInvites.Should().ContainSingle("the invite stays staged when the user cancels consent");
+    }
+
+    [Test]
+    public async Task DeclineGroupInviteAsync_DelegatesToStateService()
+    {
+        var invite = new PendingGroupInviteModel(
+            new InvitationId("inv-4"), ChannelId.New(), "Team Delta",
+            _requesterId, "Dave", null,
+            null, null, DateTimeOffset.UtcNow.AddHours(1));
+        _fakeInboundService.GroupBackingList.Add(invite);
+
+        using var vm = CreateViewModel();
+        await vm.InitializeAsync(_ownerId);
+        var item = vm.GroupInvites.Single();
+        await vm.DeclineGroupInviteAsync(item);
+
+        _fakeInboundService.DeclinedGroupInvites.Should().ContainSingle();
+        _fakeInboundService.DeclinedGroupInvites[0].Should().Be((_ownerId, new InvitationId("inv-4")));
+        vm.GroupInvites.Should().BeEmpty();
+        vm.StatusMessage.Should().Contain("Team Delta");
+    }
 }
 
 internal sealed class FakeInboundRequestStateService : IInboundRequestStateService
 {
     private readonly ObservableList<InboundPendingRequestModel> _list = new();
     private readonly ISynchronizedView<InboundPendingRequestModel, InboundPendingRequestModel> _view;
+    private readonly ObservableList<PendingGroupInviteModel> _groupList = new();
+    private readonly ISynchronizedView<PendingGroupInviteModel, PendingGroupInviteModel> _groupView;
     private readonly ReactiveProperty<int> _count = new(0);
+    private int _requestCount;
+    private int _groupCount;
 
     public FakeInboundRequestStateService()
     {
         _view = _list.CreateView(x => x);
-        _view.ObserveCountChanged(true).Subscribe(c => _count.Value = c);
+        _view.ObserveCountChanged(true).Subscribe(c =>
+        {
+            _requestCount = c;
+            _count.Value = _requestCount + _groupCount;
+        });
+        _groupView = _groupList.CreateView(x => x);
+        _groupView.ObserveCountChanged(true).Subscribe(c =>
+        {
+            _groupCount = c;
+            _count.Value = _requestCount + _groupCount;
+        });
     }
 
     public ReadOnlyReactiveProperty<int> PendingCount => _count;
     public ISynchronizedView<InboundPendingRequestModel, InboundPendingRequestModel> Requests => _view;
+    public ISynchronizedView<PendingGroupInviteModel, PendingGroupInviteModel> GroupInvites => _groupView;
     public ObservableList<InboundPendingRequestModel> BackingList => _list;
+    public ObservableList<PendingGroupInviteModel> GroupBackingList => _groupList;
 
     public List<PublicIdentityId> LoadedPersonas { get; } = new();
     public List<(PublicIdentityId Persona, PublicIdentityId Requester)> Accepted { get; } = new();
     public List<(PublicIdentityId Persona, PublicIdentityId Requester)> Rejected { get; } = new();
     public List<(PublicIdentityId Persona, PublicIdentityId Requester)> Blocked { get; } = new();
+    public List<(PublicIdentityId Persona, InvitationId Invitation)> AcceptedGroupInvites { get; } = new();
+    public List<(PublicIdentityId Persona, InvitationId Invitation)> DeclinedGroupInvites { get; } = new();
+    public ChannelId AcceptedGroupChannelId { get; set; } = ChannelId.New();
 
     public Task LoadRequestsForPersonaAsync(PublicIdentityId personaId, CancellationToken ct = default)
     {
@@ -208,9 +369,28 @@ internal sealed class FakeInboundRequestStateService : IInboundRequestStateServi
         return Task.CompletedTask;
     }
 
+    public Task<DomainResult<ChannelId>> AcceptGroupInviteAsync(
+        PublicIdentityId personaId, InvitationId invitationId, CancellationToken ct = default)
+    {
+        AcceptedGroupInvites.Add((personaId, invitationId));
+        var item = _groupList.FirstOrDefault(i => i.InvitationId == invitationId);
+        if (item != null) _groupList.Remove(item);
+        return Task.FromResult(DomainResult<ChannelId>.Success(AcceptedGroupChannelId));
+    }
+
+    public Task<DomainResult> DeclineGroupInviteAsync(
+        PublicIdentityId personaId, InvitationId invitationId, CancellationToken ct = default)
+    {
+        DeclinedGroupInvites.Add((personaId, invitationId));
+        var item = _groupList.FirstOrDefault(i => i.InvitationId == invitationId);
+        if (item != null) _groupList.Remove(item);
+        return Task.FromResult(DomainResult.Success());
+    }
+
     public void Dispose()
     {
         _view.Dispose();
+        _groupView.Dispose();
         _count.Dispose();
     }
 }

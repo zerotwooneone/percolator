@@ -772,7 +772,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             var inviteQuery = ports.Resolve<IGroupInvitationQueryService>();
             var contactQuery = ports.Resolve<IPeerContactQueryService>();
 
-            var pending = await inviteQuery.GetPendingInvitationsAsync(ct).ConfigureAwait(false);
+            var pending = await inviteQuery.GetPendingInvitationsAsync(PublicIdentityId, ct).ConfigureAwait(false);
             var result = new List<PendingGroupInviteReadModel>();
 
             foreach (var inv in pending)
@@ -807,7 +807,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             var lifecycle = ports.Resolve<IGroupLifecycleService>();
 
             var invId = new InvitationId(invitationId);
-            var invitation = (await inviteQuery.GetPendingInvitationsAsync(ct).ConfigureAwait(false))
+            var invitation = (await inviteQuery.GetPendingInvitationsAsync(PublicIdentityId, ct).ConfigureAwait(false))
                 .FirstOrDefault(i => i.InvitationId == invId);
             if (invitation == null)
             {
@@ -834,7 +834,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             var lifecycle = ports.Resolve<IGroupLifecycleService>();
 
             var invId = new InvitationId(invitationId);
-            var invitation = (await inviteQuery.GetPendingInvitationsAsync(ct).ConfigureAwait(false))
+            var invitation = (await inviteQuery.GetPendingInvitationsAsync(PublicIdentityId, ct).ConfigureAwait(false))
                 .FirstOrDefault(i => i.InvitationId == invId);
             if (invitation == null)
             {
@@ -852,7 +852,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         {
             var inviteQuery = ports.Resolve<IGroupInvitationQueryService>();
 
-            var pendingInvites = await inviteQuery.GetPendingInvitationsAsync(ct).ConfigureAwait(false);
+            var pendingInvites = await inviteQuery.GetPendingInvitationsAsync(PublicIdentityId, ct).ConfigureAwait(false);
             var invite = pendingInvites.FirstOrDefault(i => i.TargetGroupChannelId == channelId || string.Equals(i.GroupName, groupName, StringComparison.OrdinalIgnoreCase));
             if (invite == null)
             {

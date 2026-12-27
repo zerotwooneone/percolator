@@ -74,6 +74,7 @@ public sealed class ChatAttachmentEntity
 
 public sealed class ChatGroupInvitationEntity
 {
+    public Guid RecipientIdentityId { get; set; }
     public string Id { get; set; } = string.Empty;
     public Guid TargetGroupChannelId { get; set; }
     public string GroupName { get; set; } = string.Empty;
@@ -90,6 +91,7 @@ public sealed class ChatGroupInvitationEntity
 
 public sealed class ChatGroupInvitationMemberEntity
 {
+    public Guid RecipientIdentityId { get; set; }
     public string InvitationId { get; set; } = string.Empty;
     public int Ordinal { get; set; }
     public byte[] MemberId { get; set; } = Array.Empty<byte>();
