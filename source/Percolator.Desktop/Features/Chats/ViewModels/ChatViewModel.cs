@@ -3,6 +3,7 @@
 namespace Percolator.Desktop.Features.Chats.ViewModels;
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -10,10 +11,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
+using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Messaging;
+using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
 using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
@@ -48,6 +52,16 @@ public sealed partial class ChatViewModel : ViewModelBase
     private readonly IDialogService _dialogService;
     private readonly IFilePickerService _filePickerService;
     private readonly IPeerIntroductionConsentRepository _peerIntroductionConsentRepository;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly IPersonaAvatarCache _avatarCache;
+
+    /// <summary>
+    /// Volatile session memory of user-declined untrusted avatar endpoints keyed on
+    /// (owner, peer, endpointUri) — resets on restart [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK].
+    /// </summary>
+    private static readonly ConcurrentDictionary<(PublicIdentityId Owner, PublicIdentityId Peer, string EndpointUri), byte> DeclinedUntrustedAvatars = new();
+
+    private bool _untrustedAvatarConsentEvaluated;
 
     private readonly ObservableList<ChatMessageViewModel> _messagesList = new();
     private readonly Dictionary<PayloadId, ChatMessageModel> _modelsById = new();
@@ -135,7 +149,9 @@ public sealed partial class ChatViewModel : ViewModelBase
         IFileTransferQueryService fileTransferQueryService,
         IDialogService dialogService,
         IFilePickerService filePickerService,
-        IPeerIntroductionConsentRepository peerIntroductionConsentRepository)
+        IPeerIntroductionConsentRepository peerIntroductionConsentRepository,
+        IServiceScopeFactory scopeFactory,
+        IPersonaAvatarCache avatarCache)
     {
         _channelId = channelId;
         _chatService = chatService ?? throw new ArgumentNullException(nameof(chatService));
@@ -152,6 +168,8 @@ public sealed partial class ChatViewModel : ViewModelBase
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
         _peerIntroductionConsentRepository = peerIntroductionConsentRepository ?? throw new ArgumentNullException(nameof(peerIntroductionConsentRepository));
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
+        _avatarCache = avatarCache ?? throw new ArgumentNullException(nameof(avatarCache));
 
         var view = _messagesList.CreateView(x => x);
         Messages = SynchronizationContext.Current != null
@@ -234,6 +252,7 @@ public sealed partial class ChatViewModel : ViewModelBase
         var currentPersona = _currentPersonaService.CurrentPersona;
         var myId = currentPersona?.IdentityId ?? default;
         var nowUtc = _timeProvider.GetUtcNow();
+        var incomingAuthorIds = new HashSet<PublicIdentityId>();
 
         lock (_lock)
         {
@@ -295,6 +314,10 @@ public sealed partial class ChatViewModel : ViewModelBase
 
                     model.UpdateExpiration(nowUtc);
                     _modelsById[readModel.Id] = model;
+                    if (!isOutgoing)
+                    {
+                        incomingAuthorIds.Add(readModel.AuthorId);
+                    }
 
                     var vm = new ChatMessageViewModel(
                         model,
@@ -304,6 +327,54 @@ public sealed partial class ChatViewModel : ViewModelBase
                     _messagesList.Add(vm);
                 }
             }
+        }
+
+        if (incomingAuthorIds.Count > 0 && myId.IsValid)
+        {
+            _ = EnrichAuthorProfilesAsync(myId, incomingAuthorIds);
+        }
+    }
+
+    /// <summary>
+    /// Overlays published peer profile display names and avatar PNGs onto incoming message
+    /// models; null avatars keep identicon rendering ([UISS-002]).
+    /// </summary>
+    private async Task EnrichAuthorProfilesAsync(PublicIdentityId ownerId, IReadOnlyCollection<PublicIdentityId> authorIds)
+    {
+        try
+        {
+            IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel> profiles;
+            using (var scope = _scopeFactory.CreateScope())
+            {
+                var profileQuery = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
+                profiles = await profileQuery.GetProfilesAsync(ownerId, authorIds).ConfigureAwait(true);
+            }
+
+            foreach (var authorId in authorIds)
+            {
+                var avatar = await _avatarCache.GetPeerAvatarAsync(ownerId, authorId).ConfigureAwait(true);
+                profiles.TryGetValue(authorId, out var profile);
+
+                lock (_lock)
+                {
+                    foreach (var model in _modelsById.Values.Where(m => m.AuthorId == authorId && !m.IsOutgoing))
+                    {
+                        if (!string.IsNullOrWhiteSpace(profile?.DisplayName))
+                        {
+                            model.AuthorDisplayName = profile!.DisplayName;
+                        }
+
+                        if (avatar is not null)
+                        {
+                            model.AvatarBytes = avatar;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to enrich author profiles for channel {ChannelId}", _channelId);
         }
     }
 
@@ -316,6 +387,14 @@ public sealed partial class ChatViewModel : ViewModelBase
             RouteType = match.RouteType;
             IsPendingOutbound = match.IsPendingOutbound;
             Is1To1Conversation = match.Kind == ConversationChannelKind.Direct;
+
+            // [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK]: prompt once per chat-open for avatars
+            // hosted on relays this persona is not linked to.
+            if (Is1To1Conversation && !_untrustedAvatarConsentEvaluated)
+            {
+                _untrustedAvatarConsentEvaluated = true;
+                _ = EvaluateUntrustedAvatarConsentAsync(match.PeerOrGroupId);
+            }
         }
 
         // Update available candidate contacts for introduction
@@ -332,6 +411,68 @@ public sealed partial class ChatViewModel : ViewModelBase
         if (SelectedCandidateForIntro == null && AvailableCandidatesForIntro.Count > 0)
         {
             SelectedCandidateForIntro = AvailableCandidatesForIntro[0];
+        }
+    }
+
+    /// <summary>
+    /// [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK]: if the peer's avatar points at a relay this
+    /// persona is not linked to, prompt once for consent before fetching — connecting
+    /// discloses the local IP to that relay. "Skip" is remembered in volatile session
+    /// memory keyed on (owner, peer, endpoint).
+    /// </summary>
+    private async Task EvaluateUntrustedAvatarConsentAsync(PublicIdentityId peerId)
+    {
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona is null || !persona.IdentityId.IsValid || !peerId.IsValid)
+        {
+            return;
+        }
+
+        try
+        {
+            (bool RequiresConsent, string? EndpointUri) status;
+            using (var scope = _scopeFactory.CreateScope())
+            {
+                var profileQuery = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
+                status = await profileQuery.CheckUntrustedAvatarStatusAsync(persona.IdentityId, peerId).ConfigureAwait(true);
+            }
+
+            if (!status.RequiresConsent || string.IsNullOrWhiteSpace(status.EndpointUri))
+            {
+                return;
+            }
+
+            var key = (persona.IdentityId, peerId, status.EndpointUri);
+            if (DeclinedUntrustedAvatars.ContainsKey(key))
+            {
+                return;
+            }
+
+            var result = await _dialogService.ShowAsync(new DialogRequest(
+                "External Relay Avatar",
+                $"Download {ConversationTitle}'s profile picture from unlinked Relay '{status.EndpointUri}'? Connecting discloses your IP address to that Relay.",
+                "Download",
+                "Skip")).ConfigureAwait(true);
+
+            if (result == DialogResult.Primary)
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var workflow = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
+                var fetchResult = await workflow.FetchConsentedUntrustedAvatarAsync(persona.IdentityId, peerId).ConfigureAwait(true);
+                if (fetchResult.IsFailure)
+                {
+                    _logger.LogWarning("Consented untrusted avatar fetch failed for peer {PeerId}: {Error}",
+                        peerId, fetchResult.Error.Description);
+                }
+            }
+            else
+            {
+                DeclinedUntrustedAvatars[key] = 1;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Untrusted avatar consent evaluation failed for peer {PeerId}", peerId);
         }
     }
 

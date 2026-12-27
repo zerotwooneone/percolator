@@ -23,4 +23,12 @@ public interface IPeerProfileQueryService
         PublicIdentityId ownerIdentityId, IEnumerable<PublicIdentityId> peerIds, CancellationToken ct = default);
 
     Task<byte[]?> GetAvatarAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Reports whether the peer's avatar points at an endpoint the owner is not linked to
+    /// and has not yet been fetched — i.e. whether downloading it needs explicit user
+    /// consent ([HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK]).
+    /// </summary>
+    Task<(bool RequiresConsent, string? UntrustedEndpointUri)> CheckUntrustedAvatarStatusAsync(
+        PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default);
 }

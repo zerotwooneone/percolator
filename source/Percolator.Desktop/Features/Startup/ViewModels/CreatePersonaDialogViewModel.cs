@@ -59,6 +59,7 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
     private readonly IPersonaRelayQueryService _relayQuery;
     private readonly IRelayDirectory _relayDirectory;
     private readonly IDialogService _dialogService;
+    private readonly IFilePickerService _filePickerService;
 
     private readonly ObservableCollection<PersonaRelayItemViewModel> _connectedRelays = new();
     public ReadOnlyObservableCollection<PersonaRelayItemViewModel> ConnectedRelays { get; }
@@ -71,13 +72,15 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
         IIdenticonGenerator identicons,
         IPersonaRelayQueryService relayQuery,
         IRelayDirectory relayDirectory,
-        IDialogService dialogService)
+        IDialogService dialogService,
+        IFilePickerService filePickerService)
     {
         _dialogContext = dialogContext ?? throw new ArgumentNullException(nameof(dialogContext));
         _identicons = identicons ?? throw new ArgumentNullException(nameof(identicons));
         _relayQuery = relayQuery ?? throw new ArgumentNullException(nameof(relayQuery));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
+        _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
 
         ConnectedRelays = new ReadOnlyObservableCollection<PersonaRelayItemViewModel>(_connectedRelays);
 
@@ -86,7 +89,12 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
         IsPortEditorVisible = input?.ShowPortEditor ?? false;
         if (input is not null && input.IsEdit && input.IdentityId.HasValue)
         {
-            InitializeForEdit(input.DisplayName ?? string.Empty, input.PreferredPort ?? PersonaDirectoryService.DefaultPreferredPort, input.IdentityId.Value);
+            InitializeForEdit(
+                input.DisplayName ?? string.Empty,
+                input.PreferredPort ?? PersonaDirectoryService.DefaultPreferredPort,
+                input.IdentityId.Value,
+                input.StatusBio,
+                input.AvatarPng);
         }
         else
         {
@@ -137,6 +145,23 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
             : null;
     }
 
+    /// <summary>
+    /// Persona profile fields — only shown when <see cref="IsPortEditorVisible"/> is false
+    /// (the shared Exchange edit path has no bio/avatar).
+    /// </summary>
+    [ObservableProperty]
+    [MaxLength(Percolator.Domain.Identities.Model.IdentityProfile.MaxStatusBioLength,
+        ErrorMessage = "Status bio must be 512 characters or fewer.")]
+    [NotifyDataErrorInfo]
+    [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
+    private string? _statusBio;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCustomAvatar))]
+    private byte[]? _customAvatarPng;
+
+    public bool HasCustomAvatar => CustomAvatarPng is { Length: > 0 };
+
     /// <summary>Create mode: a fresh candidate identity seeds the preview identicon.</summary>
     public void InitializeForCreate(int? preferredPort = null)
     {
@@ -151,8 +176,13 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
         PreferredPort = preferredPort ?? PersonaDirectoryService.DefaultPreferredPort;
     }
 
-    /// <summary>Edit mode: the existing identity pins the identicon; only name, port, and relay links are editable.</summary>
-    public void InitializeForEdit(string displayName, int preferredPort, PublicIdentityId identityId)
+    /// <summary>Edit mode: the existing identity pins the identicon; name, bio, avatar, port, and relay links are editable.</summary>
+    public void InitializeForEdit(
+        string displayName,
+        int preferredPort,
+        PublicIdentityId identityId,
+        string? statusBio = null,
+        byte[]? avatarPng = null)
     {
         _isEdit = true;
         _candidateId = identityId;
@@ -162,6 +192,8 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
         Avatar = AvatarPresentation.FromIdenticon(_identicons.Generate(identityId));
         DisplayName = displayName;
         PreferredPort = preferredPort;
+        StatusBio = statusBio;
+        CustomAvatarPng = avatarPng;
 
         _ = LoadRelaysAsync(identityId);
     }
@@ -191,6 +223,72 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
     {
         _candidateId = PublicIdentityId.New();
         Avatar = AvatarPresentation.FromIdenticon(_identicons.Generate(_candidateId.Value));
+    }
+
+    /// <summary>Picks a custom PNG avatar; the image is downscaled to max 256x256 and capped at 512 KiB.</summary>
+    [RelayCommand]
+    private async Task BrowseAvatarAsync(CancellationToken ct)
+    {
+        var paths = await _filePickerService.PickFilesAsync("Select Avatar Image", allowMultiple: false, ct).ConfigureAwait(true);
+        if (paths.Count == 0)
+        {
+            return;
+        }
+
+        var png = await Task.Run(() => LoadDownscaledPngBytes(paths[0]), ct).ConfigureAwait(true);
+        if (png is null)
+        {
+            await _dialogService.ShowAsync(new DialogRequest(
+                "Invalid Avatar",
+                "The selected file could not be loaded as an image, or exceeds 512 KiB after downscaling.",
+                "OK",
+                "Cancel"), ct).ConfigureAwait(true);
+            return;
+        }
+
+        CustomAvatarPng = png;
+    }
+
+    /// <summary>Reverts the persona to identicon rendering (clears the custom PNG).</summary>
+    [RelayCommand]
+    private void ResetAvatar()
+    {
+        CustomAvatarPng = null;
+    }
+
+    private static byte[]? LoadDownscaledPngBytes(string path)
+    {
+        try
+        {
+            using var source = new Avalonia.Media.Imaging.Bitmap(path);
+            var largest = Math.Max(source.PixelSize.Width, source.PixelSize.Height);
+            var bitmap = source;
+            Avalonia.Media.Imaging.Bitmap? scaled = null;
+            if (largest > 256)
+            {
+                var ratio = 256.0 / largest;
+                scaled = source.CreateScaledBitmap(
+                    new Avalonia.PixelSize(
+                        Math.Max(1, (int)(source.PixelSize.Width * ratio)),
+                        Math.Max(1, (int)(source.PixelSize.Height * ratio))),
+                    Avalonia.Media.Imaging.BitmapInterpolationMode.HighQuality);
+                bitmap = scaled;
+            }
+
+            using (scaled)
+            using (var ms = new MemoryStream())
+            {
+                bitmap.Save(ms);
+                var bytes = ms.ToArray();
+                return bytes.Length <= Percolator.Domain.Identities.Model.IdentityProfile.MaxAvatarPngBytes
+                    ? bytes
+                    : null;
+            }
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     [RelayCommand(CanExecute = nameof(CanSave))]
@@ -231,7 +329,9 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
         var result = new PersonaEditorResult(
             _isEdit ? null : _candidateId,
             DisplayName.Trim(),
-            PreferredPort);
+            PreferredPort,
+            string.IsNullOrWhiteSpace(StatusBio) ? null : StatusBio.Trim(),
+            CustomAvatarPng);
         _dialogContext.Close(result);
     }
 

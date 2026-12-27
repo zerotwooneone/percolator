@@ -22,6 +22,16 @@ public interface ICurrentPersonaService
     /// <summary>Reactive stream that emits whenever the active persona selection changes.</summary>
     Observable<ActivePersonaModel?> CurrentPersonaChanged { get; }
 
+    /// <summary>
+    /// Reactive stream that emits the refreshed snapshot whenever any active persona's
+    /// presentation fields (display name, bio, avatar, unread count) change — without
+    /// implying a persona switch (does not retrigger conversation/inbox loads).
+    /// </summary>
+    Observable<IReadOnlyList<ActivePersonaModel>> ActivePersonasChanged { get; }
+
+    /// <summary>Updates a launched persona's aggregate unread count (pushed by ConversationStateService).</summary>
+    void SetPersonaUnreadCount(PublicIdentityId personaId, int unreadCount);
+
     /// <summary>Seeds the active personas launched during session handoff.</summary>
     void InitializeActivePersonas(IEnumerable<ActivePersonaModel> personas);
 

@@ -51,19 +51,13 @@
                             <DataTemplate x:DataType="m:ConversationSummaryModel">
                                 <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
                                     <!-- Avatar / Route indicator -->
-                                    <Border Grid.Column="0"
-                                            Width="36" Height="36"
-                                            CornerRadius="18"
-                                            Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
-                                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                                            BorderThickness="1"
-                                            Margin="0,0,8,0">
-                                        <controls:NerdIcon GlyphType="DirectRoute"
-                                                           FontSize="18"
-                                                           HorizontalAlignment="Center"
-                                                           VerticalAlignment="Center"
-                                                           Foreground="{DynamicResource AccentFillColorDefaultBrush}" />
-                                    </Border>
+                                    <controls:PeerAvatar Grid.Column="0"
+                                                         DisplayName="{Binding DisplayName}"
+                                                         IdentityKeyHex="{Binding PeerOrGroupId.Value}"
+                                                         AvatarBytes="{Binding AvatarBytes}"
+                                                         AvatarSize="36"
+                                                         ShowPresence="False"
+                                                         Margin="0,0,8,0" />
 
                                     <!-- Name, Snippet & Pending status -->
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">

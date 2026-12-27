@@ -27,6 +27,8 @@ public class ProfileSyncWorkflowTests
     private FakeDateTimeProvider _timeProvider = null!;
     private InMemoryIdentityProfileRepository _identityProfileRepo = null!;
     private FakeProfileDeliveryClient _profileDeliveryClient = null!;
+    private InMemoryPeerProfileRepository _peerProfileRepo = null!;
+    private RecordingEventPublisher _eventPublisher = null!;
     private ProfileSyncWorkflow _sut = null!;
 
     private static readonly RelayEndpoint Endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5300);
@@ -44,6 +46,8 @@ public class ProfileSyncWorkflowTests
 
         _identityProfileRepo = new InMemoryIdentityProfileRepository();
         _profileDeliveryClient = new FakeProfileDeliveryClient();
+        _peerProfileRepo = new InMemoryPeerProfileRepository();
+        _eventPublisher = new RecordingEventPublisher();
 
         _sut = new ProfileSyncWorkflow(
             _contactRepo,
@@ -60,6 +64,9 @@ public class ProfileSyncWorkflowTests
             new StubUploadFormClient(),
             new FakeProfileManager(),
             _profileDeliveryClient,
+            _peerProfileRepo,
+            new FakeBlobStorageService(),
+            _eventPublisher,
             _timeProvider,
             NullLogger<ProfileSyncWorkflow>.Instance);
     }

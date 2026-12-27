@@ -48,6 +48,7 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<IShellWindowGeometryStore, VaultShellWindowGeometryStore>();
         services.AddTransient<IdentityGateViewModel>();
         services.AddTransient<MainWindowViewModel>();     // resolved at the WIN-02 seam
+        services.AddTransient<PersonaProfileDrawerViewModel>(); // IWindowManager.Show<> resolves via GetRequiredService
         // Dialog ViewModels (CreatePersonaDialogViewModel, DeletePersonaDialogViewModel, etc.)
         // are instantiated on-demand inside scoped dialog lifetimes via IWindowManager (ActivatorUtilities + IDialogContext).
         services.AddSingleton<IQrCodeGenerator, QrCodeGenerator>();
@@ -86,6 +87,11 @@ internal static class DesktopSessionServiceCollectionExtensions
 
         // Persona relay query service (CONN-12d) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IPersonaRelayQueryService, SqlPersonaRelayQueryService>();
+
+        // Peer profile query + singleton avatar cache (DESK-09) — the cache resolves
+        // the scoped query service per call via IServiceScopeFactory.
+        services.AddScoped<IPeerProfileQueryService, Percolator.Application.Profiles.PeerProfileQueryService>();
+        services.AddSingleton<IPersonaAvatarCache, PersonaAvatarCache>();
 
         // App-payload dispatch surface for the mailbox drain (DRAIN-06): without these,
         // the shared IAppRouter registers no handlers and drained payloads die as

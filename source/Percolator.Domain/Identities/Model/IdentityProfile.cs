@@ -7,8 +7,15 @@ namespace Percolator.Domain.Identities.Model;
 
 public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
 {
+    public const int MaxStatusBioLength = 512;
+    public const int MaxAvatarPngBytes = 512 * 1024;
+
+    private static readonly byte[] PngSignature = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+
     public override PublicIdentityId Id { get; }
     public string DisplayName { get; private set; }
+    public string? StatusBio { get; private set; }
+    public byte[]? AvatarPng { get; private set; }
     public IdentityRole Role { get; private set; }
     public IdentityState State { get; private set; }
     public DateTimeOffset CreatedAtUtc { get; private set; }
@@ -38,7 +45,9 @@ public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
         IdentityState state,
         DateTimeOffset createdAtUtc,
         DateTimeOffset? disabledAtUtc,
-        uint profileRevision)
+        uint profileRevision,
+        string? statusBio = null,
+        byte[]? avatarPng = null)
     {
         if (!id.IsValid) throw new ArgumentException("PublicIdentityId cannot be empty.", nameof(id));
         if (string.IsNullOrWhiteSpace(displayName)) throw new ArgumentException("DisplayName cannot be null or whitespace.", nameof(displayName));
@@ -49,7 +58,9 @@ public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
         var profile = new IdentityProfile(id, displayName, role, state, createdAtUtc)
         {
             DisabledAtUtc = disabledAtUtc,
-            ProfileRevision = profileRevision
+            ProfileRevision = profileRevision,
+            StatusBio = statusBio,
+            AvatarPng = avatarPng
         };
         return profile;
     }
@@ -120,6 +131,37 @@ public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
         }
 
         DisplayName = newDisplayName.Trim();
+        return DomainResult.Success();
+    }
+
+    public DomainResult UpdateProfileDetails(string displayName, string? statusBio, byte[]? avatarPng)
+    {
+        if (string.IsNullOrWhiteSpace(displayName) || displayName.Trim().Length > 64)
+        {
+            return DomainResult.Failure(new DomainError("INVALID_DISPLAY_NAME", "DisplayName cannot be empty and must be 64 characters or fewer."));
+        }
+
+        if (statusBio?.Length > MaxStatusBioLength)
+        {
+            return DomainResult.Failure(new DomainError("INVALID_STATUS_BIO", $"StatusBio must be {MaxStatusBioLength} characters or fewer."));
+        }
+
+        if (avatarPng is not null)
+        {
+            if (avatarPng.Length is <= 8 or > MaxAvatarPngBytes)
+            {
+                return DomainResult.Failure(new DomainError("INVALID_AVATAR", $"Avatar PNG must be larger than 8 bytes and at most {MaxAvatarPngBytes} bytes."));
+            }
+
+            if (!avatarPng.AsSpan(0, PngSignature.Length).SequenceEqual(PngSignature))
+            {
+                return DomainResult.Failure(new DomainError("INVALID_AVATAR", "Avatar must be a PNG image."));
+            }
+        }
+
+        DisplayName = displayName.Trim();
+        StatusBio = statusBio;
+        AvatarPng = avatarPng is null ? null : (byte[])avatarPng.Clone();
         return DomainResult.Success();
     }
 

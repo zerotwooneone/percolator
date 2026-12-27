@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Percolator.Application.Ports;
 using Percolator.Application.Session.Ports;
+using Percolator.Domain.Identities.Ports;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Desktop.Features.Shell.ViewModels;
@@ -90,13 +91,23 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
             await activeIdentities.AddAsync(persona.IdentityId, ct).ConfigureAwait(false);
         }
 
-        // Seed active personas presentation models in ICurrentPersonaService
+        // Seed active personas presentation models in ICurrentPersonaService, hydrating
+        // profile fields (bio + avatar PNG) from the vault ([UISS-002]).
         if (session.Services.GetService<ICurrentPersonaService>() is { } personaService && personas.Count > 0)
         {
-            personaService.InitializeActivePersonas(
-                personas.Select(p => new ActivePersonaModel(
-                    p.IdentityId,
-                    p.DisplayName)));
+            var profileRepo = session.Services.GetRequiredService<IIdentityProfileRepository>();
+            var models = new List<ActivePersonaModel>(personas.Count);
+            foreach (var persona in personas)
+            {
+                var profile = await profileRepo.GetByIdAsync(persona.IdentityId, ct).ConfigureAwait(false);
+                models.Add(new ActivePersonaModel(
+                    persona.IdentityId,
+                    profile?.DisplayName ?? persona.DisplayName,
+                    profile?.StatusBio,
+                    profile?.AvatarPng));
+            }
+
+            personaService.InitializeActivePersonas(models);
         }
 
         // 2. Launches all registered IHostedService background workers in the Stage 2 container.

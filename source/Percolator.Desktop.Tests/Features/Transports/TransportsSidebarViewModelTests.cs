@@ -3,6 +3,7 @@
 namespace Percolator.Desktop.Tests.Features.Transports;
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -66,6 +67,10 @@ public sealed class TransportsSidebarViewModelTests
 
         _currentPersonaServiceMock.SetupGet(c => c.CurrentPersona).Returns(_personaModel);
         _currentPersonaServiceMock.SetupGet(c => c.CurrentPersonaChanged).Returns(_currentPersonaChanged);
+        _currentPersonaServiceMock.SetupGet(c => c.ActivePersonas)
+            .Returns(new List<ActivePersonaModel> { _personaModel });
+        _currentPersonaServiceMock.SetupGet(c => c.ActivePersonasChanged)
+            .Returns(Observable.Never<IReadOnlyList<ActivePersonaModel>>());
 
         _relayList = new ObservableList<RelayChannelModel>();
         var relayView = _relayList.CreateView(r => r);

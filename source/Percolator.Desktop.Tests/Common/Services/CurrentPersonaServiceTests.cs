@@ -1,9 +1,12 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/UiStateService.spec.md before modifying this file.
 
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Ports;
+using Percolator.Infrastructure.Events;
 using R3;
 
 namespace Percolator.Desktop.Tests.Common.Services;
@@ -13,13 +16,19 @@ public sealed class CurrentPersonaServiceTests
 {
     private CurrentPersonaService CreateService()
     {
-        return new CurrentPersonaService(NullLogger<CurrentPersonaService>.Instance);
+        return new CurrentPersonaService(
+            NullLogger<CurrentPersonaService>.Instance,
+            new Mock<IIdentityProfileRepository>(MockBehavior.Loose).Object,
+            new InMemoryEventBus(NullLogger<InMemoryEventBus>.Instance));
     }
 
     [Test]
     public void Constructor_WithNullLogger_ThrowsArgumentNullException()
     {
-        var act = () => new CurrentPersonaService(null!);
+        var act = () => new CurrentPersonaService(
+            null!,
+            new Mock<IIdentityProfileRepository>(MockBehavior.Loose).Object,
+            new InMemoryEventBus(NullLogger<InMemoryEventBus>.Instance));
         act.Should().Throw<ArgumentNullException>().WithParameterName("logger");
     }
 

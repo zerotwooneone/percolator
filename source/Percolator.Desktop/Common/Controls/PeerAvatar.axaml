@@ -24,6 +24,14 @@
                        VerticalAlignment="Center" />
         </Border>
 
+        <!-- Custom Avatar Image (PNG overlay; falls back to initials/identicon when absent) -->
+        <Image Source="{Binding AvatarBytes, ElementName=RootAvatar, Converter={x:Static converters:PngBytesToBitmapConverter.Instance}}"
+               Clip="{Binding AvatarClip, ElementName=RootAvatar}"
+               Stretch="UniformToFill"
+               HorizontalAlignment="Stretch"
+               VerticalAlignment="Stretch"
+               IsVisible="{Binding HasAvatarImage, ElementName=RootAvatar}" />
+
         <!-- Presence Indicator Dot -->
         <Ellipse Width="{Binding PresenceDotSize, ElementName=RootAvatar}"
                  Height="{Binding PresenceDotSize, ElementName=RootAvatar}"

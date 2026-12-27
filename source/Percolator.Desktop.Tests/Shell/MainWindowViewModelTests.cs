@@ -3,6 +3,7 @@
 namespace Percolator.Desktop.Tests.Shell;
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -73,6 +74,10 @@ public sealed class MainWindowViewModelTests
 
         _currentPersonaServiceMock.Setup(s => s.CurrentPersona).Returns(_testPersonaModel);
         _currentPersonaServiceMock.Setup(s => s.CurrentPersonaChanged).Returns(_currentPersonaChanged);
+        _currentPersonaServiceMock.Setup(s => s.ActivePersonas)
+            .Returns(new List<ActivePersonaModel> { _testPersonaModel });
+        _currentPersonaServiceMock.Setup(s => s.ActivePersonasChanged)
+            .Returns(Observable.Never<IReadOnlyList<ActivePersonaModel>>());
 
         var fakeRelayList = new ObservableList<RelayChannelModel>();
         var fakeRelayView = fakeRelayList.CreateView(r => r);

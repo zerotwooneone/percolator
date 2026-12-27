@@ -21,6 +21,15 @@ public partial class PeerAvatar : UserControl
     public static readonly StyledProperty<bool> ShowPresenceProperty =
         AvaloniaProperty.Register<PeerAvatar, bool>(nameof(ShowPresence), true);
 
+    public static readonly StyledProperty<byte[]?> AvatarBytesProperty =
+        AvaloniaProperty.Register<PeerAvatar, byte[]?>(nameof(AvatarBytes));
+
+    public static readonly DirectProperty<PeerAvatar, bool> HasAvatarImageProperty =
+        AvaloniaProperty.RegisterDirect<PeerAvatar, bool>(nameof(HasAvatarImage), o => o.HasAvatarImage);
+
+    public static readonly DirectProperty<PeerAvatar, EllipseGeometry?> AvatarClipProperty =
+        AvaloniaProperty.RegisterDirect<PeerAvatar, EllipseGeometry?>(nameof(AvatarClip), o => o.AvatarClip);
+
     public static readonly DirectProperty<PeerAvatar, string> InitialsProperty =
         AvaloniaProperty.RegisterDirect<PeerAvatar, string>(nameof(Initials), o => o.Initials);
 
@@ -38,6 +47,8 @@ public partial class PeerAvatar : UserControl
     private string _initials = "?";
     private IBrush _presenceBrush = OfflineBrush;
     private double _presenceDotSize = 12.0;
+    private bool _hasAvatarImage;
+    private EllipseGeometry? _avatarClip;
 
     public PeerAvatar()
     {
@@ -75,6 +86,24 @@ public partial class PeerAvatar : UserControl
         set => SetValue(ShowPresenceProperty, value);
     }
 
+    public byte[]? AvatarBytes
+    {
+        get => GetValue(AvatarBytesProperty);
+        set => SetValue(AvatarBytesProperty, value);
+    }
+
+    public bool HasAvatarImage
+    {
+        get => _hasAvatarImage;
+        private set => SetAndRaise(HasAvatarImageProperty, ref _hasAvatarImage, value);
+    }
+
+    public EllipseGeometry? AvatarClip
+    {
+        get => _avatarClip;
+        private set => SetAndRaise(AvatarClipProperty, ref _avatarClip, value);
+    }
+
     public string Initials
     {
         get => _initials;
@@ -109,6 +138,11 @@ public partial class PeerAvatar : UserControl
         {
             PresenceDotSize = Math.Max(8.0, AvatarSize * 0.3);
             FontSize = Math.Max(10.0, AvatarSize * 0.4);
+            UpdateAvatarClip();
+        }
+        else if (change.Property == AvatarBytesProperty)
+        {
+            HasAvatarImage = AvatarBytes is { Length: > 0 };
         }
     }
 
@@ -118,6 +152,12 @@ public partial class PeerAvatar : UserControl
         UpdatePresenceBrush();
         PresenceDotSize = Math.Max(8.0, AvatarSize * 0.3);
         FontSize = Math.Max(10.0, AvatarSize * 0.4);
+        UpdateAvatarClip();
+    }
+
+    private void UpdateAvatarClip()
+    {
+        AvatarClip = new EllipseGeometry(new Rect(0, 0, AvatarSize, AvatarSize));
     }
 
     private void UpdateInitials()

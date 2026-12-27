@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Percolator.Desktop.Features.Transports.ViewModels"
              xmlns:m="using:Percolator.Desktop.Features.Transports.Models"
+             xmlns:sm="using:Percolator.Desktop.Features.Shell.Models"
              xmlns:ui="using:FluentAvalonia.UI.Controls"
              xmlns:controls="using:Percolator.Desktop.Common.Controls"
              x:Class="Percolator.Desktop.Features.Transports.Views.TransportsSidebarView"
@@ -12,7 +13,7 @@
             Background="{DynamicResource LayerFillColorAltBrush}"
             BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
             BorderThickness="0,0,1,0">
-        <Grid RowDefinitions="*,Auto,Auto,Auto" Margin="0,8,0,8">
+        <Grid RowDefinitions="*,Auto,Auto,Auto,Auto" Margin="0,8,0,8">
 
             <!-- Row 0: Relays list (Discord post offices) -->
             <ScrollViewer Grid.Row="0"
@@ -96,15 +97,90 @@
                 </Grid>
             </Button>
 
-            <!-- Row 3: Identity area & Share My Invitation -->
+            <!-- Row 3: Multi-persona switcher badge (visible only with >1 launched persona) -->
             <Button Grid.Row="3"
                     Classes="shell-icon"
                     Margin="0,8,0,0"
                     HorizontalAlignment="Center"
-                    ToolTip.Tip="Active Identity (Click to Share Invitation)"
-                    Command="{Binding OpenShareInvitationCommand}">
+                    ToolTip.Tip="Switch Persona"
+                    IsVisible="{Binding HasMultipleActivePersonas}">
+                <Button.Flyout>
+                    <Flyout>
+                        <ItemsControl ItemsSource="{Binding ActivePersonas}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="sm:ActivePersonaModel">
+                                    <Button Padding="6"
+                                            HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Left"
+                                            Command="{Binding $parent[UserControl].((vm:TransportsSidebarViewModel)DataContext).SwitchPersonaCommand}"
+                                            CommandParameter="{Binding IdentityId}">
+                                        <Grid ColumnDefinitions="Auto,*,Auto">
+                                            <controls:PeerAvatar Grid.Column="0"
+                                                                 DisplayName="{Binding DisplayName}"
+                                                                 IdentityKeyHex="{Binding IdentityId.Value}"
+                                                                 AvatarBytes="{Binding AvatarBytes}"
+                                                                 AvatarSize="28"
+                                                                 ShowPresence="False" />
+                                            <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding StatusBio}"
+                                                           Theme="{StaticResource CaptionTextBlockStyle}"
+                                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           IsVisible="{Binding StatusBio, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                            </StackPanel>
+                                            <Border Grid.Column="2"
+                                                    Background="{DynamicResource SystemFillColorCriticalBrush}"
+                                                    CornerRadius="8"
+                                                    MinHeight="16" MinWidth="16"
+                                                    Padding="4,1"
+                                                    Margin="8,0,0,0"
+                                                    VerticalAlignment="Center"
+                                                    IsVisible="{Binding HasUnread}">
+                                                <TextBlock Text="{Binding UnreadCount}"
+                                                           FontSize="10"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="White"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
+                                            </Border>
+                                        </Grid>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Flyout>
+                </Button.Flyout>
+                <Grid Width="40" Height="40">
+                    <ui:SymbolIcon Symbol="Switch" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <Border Background="{DynamicResource SystemFillColorCriticalBrush}"
+                            CornerRadius="8"
+                            MinHeight="16" MinWidth="16"
+                            Padding="4,1"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Top"
+                            Margin="0,0,-2,0"
+                            IsVisible="{Binding HasOtherPersonasUnread}">
+                        <TextBlock Text="{Binding OtherPersonasUnreadCount}"
+                                   FontSize="10"
+                                   FontWeight="SemiBold"
+                                   Foreground="White"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                </Grid>
+            </Button>
+
+            <!-- Row 4: Active identity avatar — opens the persona profile drawer -->
+            <Button Grid.Row="4"
+                    Classes="shell-icon"
+                    Margin="0,4,0,0"
+                    HorizontalAlignment="Center"
+                    ToolTip.Tip="Persona Profile"
+                    Command="{Binding OpenPersonaProfileCommand}">
                 <controls:PeerAvatar DisplayName="{Binding CurrentPersona.DisplayName, FallbackValue='Percolator User'}"
                                      IdentityKeyHex="{Binding CurrentPersona.IdentityId.Value, FallbackValue='PERCOLATOR-USER'}"
+                                     AvatarBytes="{Binding CurrentPersona.AvatarBytes}"
                                      AvatarSize="40"
                                      ShowPresence="False" />
             </Button>

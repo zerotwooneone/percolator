@@ -98,12 +98,12 @@ internal sealed class FakeDesktopPersonaDirectory : IPersonaDirectory
         return Task.FromResult<IReadOnlyList<PersonaDirectoryEntry>>(Personas);
     }
 
-    public Task<PersonaDirectoryEntry> CreateAsync(PublicIdentityId identityId, string displayName, CancellationToken ct = default)
+    public Task<PersonaDirectoryEntry> CreateAsync(PublicIdentityId identityId, string displayName, string? statusBio, byte[]? avatarPng, CancellationToken ct = default)
     {
         throw new NotImplementedException();
     }
 
-    public Task RenameAsync(PublicIdentityId identityId, string displayName, CancellationToken ct = default)
+    public Task UpdateProfileAsync(PublicIdentityId identityId, string displayName, string? statusBio, byte[]? avatarPng, CancellationToken ct = default)
     {
         throw new NotImplementedException();
     }

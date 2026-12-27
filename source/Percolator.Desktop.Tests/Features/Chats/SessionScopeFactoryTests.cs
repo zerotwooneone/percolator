@@ -59,6 +59,7 @@ public sealed class SessionScopeFactoryTests
         services.AddSingleton(Mock.Of<IDialogService>());
         services.AddSingleton(Mock.Of<IFilePickerService>());
         services.AddSingleton(Mock.Of<IPeerIntroductionConsentRepository>());
+        services.AddSingleton(Mock.Of<IPersonaAvatarCache>());
 
         _serviceProvider = services.BuildServiceProvider();
         var scopeFactory = _serviceProvider.GetRequiredService<IServiceScopeFactory>();

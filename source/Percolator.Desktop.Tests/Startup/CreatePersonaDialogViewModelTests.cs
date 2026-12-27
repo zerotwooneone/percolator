@@ -21,6 +21,7 @@ public sealed class CreatePersonaDialogViewModelTests
     private Mock<IPersonaRelayQueryService> _relayQuery = null!;
     private Mock<IRelayDirectory> _relayDirectory = null!;
     private Mock<IDialogService> _dialogService = null!;
+    private Mock<IFilePickerService> _filePicker = null!;
 
     [SetUp]
     public void SetUp()
@@ -29,6 +30,7 @@ public sealed class CreatePersonaDialogViewModelTests
         _relayQuery = new Mock<IPersonaRelayQueryService>(MockBehavior.Strict);
         _relayDirectory = new Mock<IRelayDirectory>(MockBehavior.Strict);
         _dialogService = new Mock<IDialogService>(MockBehavior.Strict);
+        _filePicker = new Mock<IFilePickerService>(MockBehavior.Strict);
 
         _dialogContext.SetupGet(d => d.Data).Returns(PersonaEditorInput.ForCreate(5100));
     }
@@ -42,7 +44,8 @@ public sealed class CreatePersonaDialogViewModelTests
             _identicons,
             _relayQuery.Object,
             _relayDirectory.Object,
-            _dialogService.Object);
+            _dialogService.Object,
+            _filePicker.Object);
 
         vm.Title.Should().Be("Create Persona");
         vm.PrimaryText.Should().Be("Create Persona");
@@ -75,7 +78,8 @@ public sealed class CreatePersonaDialogViewModelTests
             _identicons,
             _relayQuery.Object,
             _relayDirectory.Object,
-            _dialogService.Object);
+            _dialogService.Object,
+            _filePicker.Object);
 
         // Await background relay load
         await vm.LoadRelaysAsync(personaId);
@@ -122,7 +126,8 @@ public sealed class CreatePersonaDialogViewModelTests
             _identicons,
             _relayQuery.Object,
             _relayDirectory.Object,
-            _dialogService.Object);
+            _dialogService.Object,
+            _filePicker.Object);
 
         await vm.LoadRelaysAsync(personaId);
 
@@ -188,7 +193,8 @@ public sealed class CreatePersonaDialogViewModelTests
             _identicons,
             _relayQuery.Object,
             _relayDirectory.Object,
-            _dialogService.Object);
+            _dialogService.Object,
+            _filePicker.Object);
 
         await vm.LoadRelaysAsync(personaId);
 
@@ -242,7 +248,8 @@ public sealed class CreatePersonaDialogViewModelTests
             _identicons,
             _relayQuery.Object,
             _relayDirectory.Object,
-            _dialogService.Object);
+            _dialogService.Object,
+            _filePicker.Object);
 
         await vm.LoadRelaysAsync(personaId);
         vm.ConnectedRelays[0].IsEnabled = true;

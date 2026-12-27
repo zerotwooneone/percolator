@@ -77,6 +77,7 @@
                                     <controls:PeerAvatar Grid.Column="0"
                                                          DisplayName="{Binding DisplayName}"
                                                          IdentityKeyHex="{Binding RequesterId.Value}"
+                                                         AvatarBytes="{Binding AvatarBytes}"
                                                          AvatarSize="40"
                                                          ShowPresence="False"
                                                          VerticalAlignment="Center"

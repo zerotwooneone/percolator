@@ -29,7 +29,9 @@ public sealed record PersonaDirectoryEntry(
     int PreferredPort,
     int? LastBoundPort,
     bool AutoStart,
-    int SidebarOrder);
+    int SidebarOrder,
+    string? StatusBio = null,
+    byte[]? AvatarPng = null);
 
 /// <summary>
 /// A persona handed to the window handoff coordinator at launch. Personas bind no
@@ -57,6 +59,13 @@ public sealed partial class SelectablePersonaModel : ObservableObject
     [ObservableProperty]
     private bool _isSelected;
 
+    /// <summary>Persona-published PNG avatar; null falls back to the identicon tile ([UISS-002]).</summary>
+    [ObservableProperty]
+    private byte[]? _avatarBytes;
+
+    [ObservableProperty]
+    private string? _statusBio;
+
     public SelectablePersonaModel(
         PersonaDirectoryEntry entry,
         IdenticonModel identicon,
@@ -71,6 +80,8 @@ public sealed partial class SelectablePersonaModel : ObservableObject
         LastBoundPort = entry.LastBoundPort;
         AutoStart = entry.AutoStart;
         Avatar = AvatarPresentation.FromIdenticon(identicon);
+        _avatarBytes = entry.AvatarPng;
+        _statusBio = entry.StatusBio;
         _notifyChanged = notifyChanged ?? (_ => { });
     }
 

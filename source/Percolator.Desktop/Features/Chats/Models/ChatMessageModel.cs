@@ -18,9 +18,15 @@ public sealed partial class ChatMessageModel : ObservableObject
     public PayloadId Id { get; }
     public ChannelId ChannelId { get; }
     public PublicIdentityId AuthorId { get; }
-    public string AuthorDisplayName { get; }
     public DateTimeOffset TimestampUtc { get; }
     public bool IsOutgoing { get; }
+
+    [ObservableProperty]
+    private string _authorDisplayName;
+
+    /// <summary>Author-published PNG avatar; null falls back to identicon rendering ([UISS-002]).</summary>
+    [ObservableProperty]
+    private byte[]? _avatarBytes;
 
     [ObservableProperty]
     private string _content;
@@ -64,14 +70,16 @@ public sealed partial class ChatMessageModel : ObservableObject
         bool isTombstone = false,
         DateTimeOffset? expiresAtUtc = null,
         IReadOnlyList<ReactionGroupModel>? reactions = null,
-        IReadOnlyList<string>? attachmentFileNames = null)
+        IReadOnlyList<string>? attachmentFileNames = null,
+        byte[]? avatarBytes = null)
     {
         Id = id;
         ChannelId = channelId;
         AuthorId = authorId;
-        AuthorDisplayName = string.IsNullOrWhiteSpace(authorDisplayName)
+        _authorDisplayName = string.IsNullOrWhiteSpace(authorDisplayName)
             ? $"Peer {authorId.Value:N}"[..12]
             : authorDisplayName;
+        _avatarBytes = avatarBytes;
         _content = content;
         TimestampUtc = timestampUtc;
         IsOutgoing = isOutgoing;

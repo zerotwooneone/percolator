@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
+using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Features.Startup.Models;
@@ -45,16 +46,21 @@ public sealed class DirectoryServiceTests
     private static PersonaDirectoryService PersonaService(
         out Mock<IIdentityProfileRepository> profiles,
         out Mock<ILocalIdentityKeyStore> keys,
-        out Mock<IDesktopSettingsRepository> settings)
+        out Mock<IDesktopSettingsRepository> settings,
+        out Mock<Percolator.Apps.Chat.Features.Profiles.IProfileSyncWorkflow> profileSync)
     {
         profiles = new Mock<IIdentityProfileRepository>(MockBehavior.Strict);
         keys = new Mock<ILocalIdentityKeyStore>(MockBehavior.Strict);
         settings = new Mock<IDesktopSettingsRepository>(MockBehavior.Strict);
         var provisioning = new Mock<Percolator.Application.Identities.IPersonaProvisioningService>(MockBehavior.Strict);
+        profileSync = new Mock<Percolator.Apps.Chat.Features.Profiles.IProfileSyncWorkflow>(MockBehavior.Strict);
         var provider = new Mock<IServiceProvider>(MockBehavior.Strict);
         provider
             .Setup(p => p.GetService(typeof(Percolator.Application.Identities.IPersonaProvisioningService)))
             .Returns(provisioning.Object);
+        provider
+            .Setup(p => p.GetService(typeof(Percolator.Apps.Chat.Features.Profiles.IProfileSyncWorkflow)))
+            .Returns(profileSync.Object);
         var scope = new Mock<Microsoft.Extensions.DependencyInjection.IServiceScope>(MockBehavior.Strict);
         scope.SetupGet(s => s.ServiceProvider).Returns(provider.Object);
         scope.Setup(s => s.Dispose());
@@ -62,19 +68,15 @@ public sealed class DirectoryServiceTests
         scopeFactory
             .Setup(f => f.CreateScope())
             .Returns(scope.Object);
-        var relayDirectory = new Mock<Percolator.Domain.Delivery.Ports.IRelayDirectory>(MockBehavior.Strict);
-        relayDirectory
-            .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Array.Empty<Percolator.Domain.Delivery.Ports.RelayDirectoryEntry>());
         return new PersonaDirectoryService(
-            profiles.Object, keys.Object, settings.Object, scopeFactory.Object, relayDirectory.Object);
+            profiles.Object, keys.Object, settings.Object, scopeFactory.Object);
     }
 
     [Test]
     public async Task PersonaList_FiltersToUserPersonas_MergesSettings_AndOrders()
     {
         var svc = PersonaService(
-            out var profiles, out _, out var settings);
+            out var profiles, out _, out var settings, out _);
         var aliceId = new PublicIdentityId(Guid.NewGuid());
         var bobId = new PublicIdentityId(Guid.NewGuid());
         profiles
@@ -106,49 +108,48 @@ public sealed class DirectoryServiceTests
     }
 
     [Test]
-    public async Task PersonaRename_RehydratesPreservingRoleStateDates_AndSaves()
+    public async Task PersonaUpdateProfile_DelegatesToProfileSyncWorkflow_WithProfileFields()
     {
         var svc = PersonaService(
-            out var profiles, out _, out _);
-        var existing = Profile("Old Name");
-        profiles
-            .Setup(p => p.GetByIdAsync(existing.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(existing);
+            out _, out _, out _, out var profileSync);
+        var personaId = new PublicIdentityId(Guid.NewGuid());
+        var avatar = new byte[] { 1, 2, 3 };
+        PublishOwnProfileCommand? captured = null;
+        profileSync
+            .Setup(w => w.PublishOwnProfileAsync(It.IsAny<PublishOwnProfileCommand>(), It.IsAny<CancellationToken>()))
+            .Callback<PublishOwnProfileCommand, CancellationToken>((c, _) => captured = c)
+            .ReturnsAsync(DomainResult<uint>.Success(2));
 
-        IdentityProfile? saved = null;
-        profiles
-            .Setup(p => p.SaveAsync(It.IsAny<IdentityProfile>(), It.IsAny<CancellationToken>()))
-            .Callback<IdentityProfile, CancellationToken>((p, _) => saved = p)
-            .Returns(Task.CompletedTask);
+        await svc.UpdateProfileAsync(personaId, "  New Name  ", "bio text", avatar);
 
-        await svc.RenameAsync(existing.Id, "  New Name  ");
-
-        saved.Should().NotBeNull();
-        saved!.Id.Should().Be(existing.Id);
-        saved.DisplayName.Should().Be("New Name", "the rename trims surrounding whitespace");
-        saved.Role.Should().Be(existing.Role);
-        saved.State.Should().Be(existing.State);
-        saved.CreatedAtUtc.Should().Be(existing.CreatedAtUtc);
+        captured.Should().NotBeNull();
+        captured!.OwnerId.Should().Be(personaId);
+        captured.DisplayName.Should().Be("New Name", "the update trims surrounding whitespace");
+        captured.UpdateStatusBio.Should().BeTrue();
+        captured.StatusBio.Should().Be("bio text");
+        captured.UpdateAvatar.Should().BeTrue();
+        captured.AvatarPngBytes.Should().Equal(avatar);
+        captured.AdvanceRevision.Should().BeTrue();
     }
 
     [Test]
-    public void PersonaRename_MissingPersona_Throws()
+    public void PersonaUpdateProfile_WhenPublishFails_Throws()
     {
         var svc = PersonaService(
-            out var profiles, out _, out _);
-        profiles
-            .Setup(p => p.GetByIdAsync(It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((IdentityProfile?)null);
+            out _, out _, out _, out var profileSync);
+        profileSync
+            .Setup(w => w.PublishOwnProfileAsync(It.IsAny<PublishOwnProfileCommand>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<uint>.Failure(new DomainError("MISSING_PROFILE", "persona profile not found")));
 
         Assert.ThrowsAsync<InvalidOperationException>(
-            () => svc.RenameAsync(new PublicIdentityId(Guid.NewGuid()), "New"));
+            () => svc.UpdateProfileAsync(new PublicIdentityId(Guid.NewGuid()), "New", null, null));
     }
 
     [Test]
     public async Task PersonaShredAndDelete_RemovesKeysProfileAndSettings()
     {
         var svc = PersonaService(
-            out var profiles, out var keys, out var settings);
+            out var profiles, out var keys, out var settings, out _);
         var id = new PublicIdentityId(Guid.NewGuid());
         keys
             .Setup(k => k.DeleteIdentityKeysAsync(id, It.IsAny<CancellationToken>()))
@@ -186,8 +187,7 @@ public sealed class DirectoryServiceTests
         var svc = new PersonaDirectoryService(
             profiles.Object, keys.Object,
             fakeSettings,
-            new Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(MockBehavior.Strict).Object,
-            new Mock<Percolator.Domain.Delivery.Ports.IRelayDirectory>(MockBehavior.Strict).Object);
+            new Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(MockBehavior.Strict).Object);
 
         var id = new PublicIdentityId(Guid.NewGuid());
         await fakeSettings.SaveAsync(id.Value, new IdentityLaunchSettings(5100, 5101, true, 2));

@@ -12,4 +12,6 @@ namespace Percolator.Desktop.Features.Startup.Models;
 public sealed record PersonaEditorResult(
     PublicIdentityId? IdentityId,
     string DisplayName,
-    int PreferredPort);
+    int PreferredPort,
+    string? StatusBio = null,
+    byte[]? CustomAvatarPng = null);

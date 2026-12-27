@@ -440,6 +440,11 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             }
         }
 
+        await _eventPublisher.PublishAsync(
+            new Percolator.Application.Profiles.Events.PeerProfileUpdatedApplicationEvent(
+                context.RecipientIdentityId, context.SenderIdentityId, record.Revision, _timeProvider.UtcNow),
+            ct).ConfigureAwait(false);
+
         // Record multi-source snapshot without remote-provided expiry heuristics
         var snapshot = new PeerProfileSourceSnapshot(
             context.RecipientIdentityId,

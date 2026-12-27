@@ -3,6 +3,7 @@
 namespace Percolator.Desktop.Features.Transports.Services;
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,6 +31,7 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
     private readonly IPeerContactQueryService _contactQueryService;
     private readonly IInboundConnectionWorkflow _inboundWorkflow;
     private readonly ICurrentPersonaService _currentPersonaService;
+    private readonly IPersonaAvatarCache _avatarCache;
     private readonly ILogger<InboundRequestStateService> _logger;
     private readonly TimeProvider _timeProvider;
 
@@ -51,6 +53,7 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
         IPeerContactQueryService contactQueryService,
         IInboundConnectionWorkflow inboundWorkflow,
         ICurrentPersonaService currentPersonaService,
+        IPersonaAvatarCache avatarCache,
         IEventSubscriber eventSubscriber,
         ILogger<InboundRequestStateService> logger,
         TimeProvider timeProvider)
@@ -58,6 +61,7 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
         _contactQueryService = contactQueryService ?? throw new ArgumentNullException(nameof(contactQueryService));
         _inboundWorkflow = inboundWorkflow ?? throw new ArgumentNullException(nameof(inboundWorkflow));
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
+        _avatarCache = avatarCache ?? throw new ArgumentNullException(nameof(avatarCache));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
@@ -177,6 +181,12 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
                 var summaries = await _contactQueryService.GetContactSummariesAsync(personaId, linkedCts.Token).ConfigureAwait(false);
                 var pending = summaries.Where(c => c.State == ContactState.PendingApproval).ToList();
 
+                var avatars = new Dictionary<PublicIdentityId, byte[]?>();
+                foreach (var item in pending)
+                {
+                    avatars[item.IdentityId] = await _avatarCache.GetPeerAvatarAsync(personaId, item.IdentityId, linkedCts.Token).ConfigureAwait(false);
+                }
+
                 lock (_lock)
                 {
                     if (_disposed || linkedCts.IsCancellationRequested || _loadGeneration != generation || _activePersonaId != personaId)
@@ -193,7 +203,8 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
                             item.IdentityId,
                             string.IsNullOrWhiteSpace(item.DisplayName) ? $"Peer {preview}" : item.DisplayName,
                             preview,
-                            item.AddedAtUtc));
+                            item.AddedAtUtc,
+                            avatars.GetValueOrDefault(item.IdentityId)));
                     }
                 }
             }

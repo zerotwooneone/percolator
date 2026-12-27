@@ -1,0 +1,46 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/Converter.spec.md before modifying this file.
+
+using System;
+using System.Globalization;
+using System.IO;
+using System.Runtime.CompilerServices;
+using Avalonia.Data.Converters;
+using Avalonia.Media.Imaging;
+
+namespace Percolator.Desktop.Common.Converters;
+
+/// <summary>
+/// Decodes PNG bytes into an <see cref="Bitmap"/> once per array reference
+/// ([UISS-002] — byte[] is the UI-agnostic cache shape; decoding is a view concern).
+/// </summary>
+public sealed class PngBytesToBitmapConverter : IValueConverter
+{
+    public static readonly PngBytesToBitmapConverter Instance = new();
+
+    private static readonly ConditionalWeakTable<byte[], Bitmap> Cache = new();
+
+    private PngBytesToBitmapConverter() { }
+
+    public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        if (value is not byte[] { Length: > 0 } bytes)
+        {
+            return null;
+        }
+
+        return Cache.GetValue(bytes, static b =>
+        {
+            try
+            {
+                return new Bitmap(new MemoryStream(b, writable: false));
+            }
+            catch
+            {
+                return null!;
+            }
+        });
+    }
+
+    public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}

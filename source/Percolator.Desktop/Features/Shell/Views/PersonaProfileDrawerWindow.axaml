@@ -1,0 +1,75 @@
+<!-- SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/View.spec.md before modifying this file. -->
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Percolator.Desktop.Features.Shell.ViewModels"
+        xmlns:models="using:Percolator.Desktop.Features.Startup.Models"
+        xmlns:converters="using:Percolator.Desktop.Common.Converters"
+        xmlns:sys="using:System"
+        x:Class="Percolator.Desktop.Features.Shell.Views.PersonaProfileDrawerWindow"
+        x:DataType="vm:PersonaProfileDrawerViewModel"
+        Title="Persona Profile"
+        Width="420"
+        SizeToContent="Height"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner">
+
+    <StackPanel Margin="24" Spacing="14">
+        <TextBlock Text="Persona Profile"
+                   FontSize="18"
+                   FontWeight="SemiBold" />
+
+        <!-- Avatar preview: custom PNG overlays the identicon tile -->
+        <Border Classes="identicon-tile"
+                Width="80" Height="80"
+                HorizontalAlignment="Center">
+            <Grid>
+                <ItemsControl DataContext="{Binding IdenticonAvatar}"
+                              ItemsSource="{Binding Cells}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Columns="5" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="sys:Boolean">
+                            <Border Margin="1"
+                                    CornerRadius="1"
+                                    IsVisible="{Binding .}"
+                                    Background="{Binding $parent[ItemsControl].((models:AvatarPresentation)DataContext).Color}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Image Source="{Binding CustomAvatarPng, Converter={x:Static converters:PngBytesToBitmapConverter.Instance}}"
+                       Stretch="UniformToFill"
+                       IsVisible="{Binding HasCustomAvatar}" />
+            </Grid>
+        </Border>
+        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+            <Button Content="Browse Avatar…"
+                    Command="{Binding BrowseAvatarCommand}" />
+            <Button Content="Reset"
+                    Command="{Binding ResetAvatarCommand}"
+                    IsVisible="{Binding HasCustomAvatar}" />
+        </StackPanel>
+
+        <TextBox Watermark="Display name"
+                 MaxLength="32"
+                 Text="{Binding DisplayName, Mode=TwoWay}" />
+        <TextBox Watermark="Status bio (optional)"
+                 MaxLength="512"
+                 AcceptsReturn="True"
+                 TextWrapping="Wrap"
+                 MinHeight="64"
+                 Text="{Binding StatusBio, Mode=TwoWay}" />
+
+        <Button Content="Share My Invitation"
+                Command="{Binding ShareMyInvitationCommand}"
+                HorizontalAlignment="Stretch" />
+
+        <Button Classes="accent"
+                Content="Save Profile"
+                Command="{Binding SaveProfileCommand}"
+                IsEnabled="{Binding !IsSaving}"
+                HorizontalAlignment="Stretch" />
+    </StackPanel>
+</Window>

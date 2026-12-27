@@ -12,4 +12,5 @@ public sealed record InboundPendingRequestModel(
     PublicIdentityId RequesterId,
     string DisplayName,
     string FingerprintPreview,
-    DateTimeOffset ReceivedAtUtc);
+    DateTimeOffset ReceivedAtUtc,
+    byte[]? AvatarBytes = null);

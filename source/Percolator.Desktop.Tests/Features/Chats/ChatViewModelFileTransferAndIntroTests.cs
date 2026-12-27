@@ -8,10 +8,12 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using NUnit.Framework;
+using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.FileTransfer.Domain.Common;
@@ -47,6 +49,9 @@ public sealed class ChatViewModelFileTransferAndIntroTests
     private Mock<IDialogService> _dialogServiceMock = null!;
     private Mock<IFilePickerService> _filePickerMock = null!;
     private Mock<IPeerIntroductionConsentRepository> _introRepoMock = null!;
+    private Mock<IPersonaAvatarCache> _avatarCacheMock = null!;
+    private IServiceScopeFactory _scopeFactory = null!;
+    private ServiceProvider _serviceProvider = null!;
     private SynchronizationContext? _previousSyncContext;
     private string _tempDir = null!;
 
@@ -85,6 +90,16 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _dialogServiceMock = new Mock<IDialogService>();
         _filePickerMock = new Mock<IFilePickerService>();
         _introRepoMock = new Mock<IPeerIntroductionConsentRepository>();
+        _avatarCacheMock = new Mock<IPersonaAvatarCache>();
+        _avatarCacheMock
+            .Setup(c => c.GetPeerAvatarAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((byte[]?)null);
+        var peerProfileQueryMock = new Mock<IPeerProfileQueryService>();
+        _serviceProvider = new ServiceCollection()
+            .AddSingleton(peerProfileQueryMock.Object)
+            .BuildServiceProvider();
+        _scopeFactory = _serviceProvider.GetRequiredService<IServiceScopeFactory>();
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
                 _channelId,
@@ -107,6 +122,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _personaChangedSubject.Dispose();
         _conversationStateService.Dispose();
         _draftStateService.Dispose();
+        _serviceProvider.Dispose();
         if (Directory.Exists(_tempDir))
         {
             try { Directory.Delete(_tempDir, true); } catch { }
@@ -129,7 +145,9 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             _ftQueryServiceMock.Object,
             _dialogServiceMock.Object,
             _filePickerMock.Object,
-            _introRepoMock.Object);
+            _introRepoMock.Object,
+            _scopeFactory,
+            _avatarCacheMock.Object);
     }
 
     [Test]

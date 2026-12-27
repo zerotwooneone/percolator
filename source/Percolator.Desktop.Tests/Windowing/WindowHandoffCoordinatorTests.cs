@@ -10,6 +10,8 @@ using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Desktop.Features.Startup.ViewModels;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Model;
+using Percolator.Domain.Identities.Ports;
 
 namespace Percolator.Desktop.Tests.Windowing;
 
@@ -56,6 +58,13 @@ public sealed class WindowHandoffCoordinatorTests
         serviceProvider
             .Setup(sp => sp.GetService(typeof(ICurrentPersonaService)))
             .Returns(personaService.Object);
+        var profileRepo = new Mock<IIdentityProfileRepository>();
+        profileRepo
+            .Setup(r => r.GetByIdAsync(It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IdentityProfile?)null);
+        serviceProvider
+            .Setup(sp => sp.GetService(typeof(IIdentityProfileRepository)))
+            .Returns(profileRepo.Object);
 
         session.SetupGet(s => s.Services).Returns(serviceProvider.Object);
         session

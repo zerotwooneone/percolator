@@ -317,7 +317,7 @@ public partial class IdentityGateViewModel : ViewModelBase
         try
         {
             var entry = await _directory
-                .CreateAsync(result.IdentityId.Value, result.DisplayName, ct)
+                .CreateAsync(result.IdentityId.Value, result.DisplayName, result.StatusBio, result.CustomAvatarPng, ct)
                 .ConfigureAwait(true);
             var model = BuildModel(entry);
             model.IsSelected = true;
@@ -341,7 +341,12 @@ public partial class IdentityGateViewModel : ViewModelBase
 
         var result = await _windows
             .ShowDialogAsync<CreatePersonaDialogViewModel, PersonaEditorInput, PersonaEditorResult?>(
-                PersonaEditorInput.ForEdit(persona.DisplayName, persona.PreferredPort, persona.IdentityId))
+                PersonaEditorInput.ForEdit(
+                    persona.DisplayName,
+                    persona.PreferredPort,
+                    persona.IdentityId,
+                    statusBio: persona.StatusBio,
+                    avatarPng: persona.AvatarBytes))
             .ConfigureAwait(true);
         if (result is null)
         {
@@ -352,11 +357,13 @@ public partial class IdentityGateViewModel : ViewModelBase
         try
         {
             await _directory
-                .RenameAsync(persona.IdentityId, result.DisplayName, ct)
+                .UpdateProfileAsync(persona.IdentityId, result.DisplayName, result.StatusBio, result.CustomAvatarPng, ct)
                 .ConfigureAwait(true);
 
             persona.DisplayName = result.DisplayName;
             persona.PreferredPort = result.PreferredPort;
+            persona.StatusBio = result.StatusBio;
+            persona.AvatarBytes = result.CustomAvatarPng;
         }
         finally
         {

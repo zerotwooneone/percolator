@@ -103,6 +103,8 @@ public class PercolatorDbContext : DbContext
             entity.ToTable("identity_profiles");
             entity.HasKey(e => e.Id);
             entity.Property(e => e.DisplayName).HasMaxLength(64).IsRequired();
+            entity.Property(e => e.StatusBio).HasMaxLength(512);
+            entity.Property(e => e.AvatarPng).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
         });
         // 2. Local Devices
         modelBuilder.Entity<LocalDeviceEntity>(entity =>

@@ -29,4 +29,14 @@ public interface IProfileSyncWorkflow
         PublicIdentityId ownerId,
         uint revision,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Downloads a peer avatar hosted on an unlinked (untrusted) relay after explicit user
+    /// consent ([HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK]) and republishes the peer-profile event
+    /// so caches/UI refresh.
+    /// </summary>
+    ValueTask<DomainResult> FetchConsentedUntrustedAvatarAsync(
+        PublicIdentityId ownerId,
+        PublicIdentityId peerId,
+        CancellationToken ct = default);
 }

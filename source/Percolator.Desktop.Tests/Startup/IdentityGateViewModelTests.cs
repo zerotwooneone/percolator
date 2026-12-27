@@ -470,6 +470,8 @@ public sealed class IdentityGateViewModelTests
             .Setup(d => d.CreateAsync(
                 It.Is<PublicIdentityId>(id => id == identityId),
                 "Bob",
+                It.IsAny<string?>(),
+                It.IsAny<byte[]?>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(created);
 
@@ -479,6 +481,8 @@ public sealed class IdentityGateViewModelTests
             d => d.CreateAsync(
                 It.Is<PublicIdentityId>(id => id == identityId),
                 "Bob",
+                It.IsAny<string?>(),
+                It.IsAny<byte[]?>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
         Personas.Count.Should().Be(1);

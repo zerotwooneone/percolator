@@ -119,6 +119,31 @@ public sealed class PeerProfileQueryService : IPeerProfileQueryService
         return inline;
     }
 
+    public async Task<(bool RequiresConsent, string? UntrustedEndpointUri)> CheckUntrustedAvatarStatusAsync(
+        PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
+    {
+        var record = await _repository.GetByPeerIdAsync(ownerIdentityId, peerId, ct).ConfigureAwait(false);
+        if (record?.AvatarReference is not { } avatarRef || string.IsNullOrWhiteSpace(avatarRef.RelayEndpointUri))
+        {
+            return (false, null);
+        }
+
+        if (_blobStorage.IsCachedLocally(avatarRef.Id))
+        {
+            return (false, null);
+        }
+
+        var linkedRelays = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+            .Where(entry => entry.LinkedOwnerIdentityIds.Contains(ownerIdentityId))
+            .Select(entry => entry.Endpoint)
+            .ToArray();
+
+        return TrustedEndpointValidator.Validate(avatarRef.RelayEndpointUri, channelRelayEndpoint: null, linkedRelays)
+            == EndpointValidationResult.AllowedTrusted
+            ? (false, null)
+            : (true, avatarRef.RelayEndpointUri);
+    }
+
     private static async Task<byte[]?> ReadCappedPngAsync(BlobDownloadResult result, CancellationToken ct)
     {
         await using var stream = result.ContentStream;

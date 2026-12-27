@@ -27,6 +27,7 @@ public sealed partial class ChatMessageViewModel : ViewModelBase
     public ChannelId ChannelId => Model.ChannelId;
     public PublicIdentityId AuthorId => Model.AuthorId;
     public string AuthorDisplayName => Model.AuthorDisplayName;
+    public byte[]? AvatarBytes => Model.AvatarBytes;
     public DateTimeOffset TimestampUtc => Model.TimestampUtc;
     public bool IsOutgoing => Model.IsOutgoing;
 
@@ -82,6 +83,14 @@ public sealed partial class ChatMessageViewModel : ViewModelBase
         {
             OnPropertyChanged(nameof(AttachmentFileNames));
             OnPropertyChanged(nameof(HasAttachments));
+        }
+        else if (e.PropertyName == nameof(ChatMessageModel.AuthorDisplayName))
+        {
+            OnPropertyChanged(nameof(AuthorDisplayName));
+        }
+        else if (e.PropertyName == nameof(ChatMessageModel.AvatarBytes))
+        {
+            OnPropertyChanged(nameof(AvatarBytes));
         }
     }
 

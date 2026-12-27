@@ -105,6 +105,13 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
             .ObserveOnCurrentSynchronizationContext()
             .Subscribe(p => CurrentPersona = p)
             .AddTo(ref Bag);
+
+        _activePersonas = _currentPersonaService.ActivePersonas.ToList();
+        _currentPersonaService.ActivePersonasChanged
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(ApplyActivePersonasSnapshot)
+            .AddTo(ref Bag);
+        RefreshPersonaSwitcherState();
     }
 
     /// <summary>
@@ -146,6 +153,49 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
 
     /// <summary>True when a valid persona is currently active.</summary>
     public bool HasCurrentPersona => CurrentPersona != null && CurrentPersona.IdentityId.IsValid;
+
+    partial void OnCurrentPersonaChanged(ActivePersonaModel? value) => RefreshPersonaSwitcherState();
+
+    /// <summary>Snapshot of all launched personas for the multi-persona switcher flyout.</summary>
+    [ObservableProperty]
+    private IReadOnlyList<ActivePersonaModel> _activePersonas = Array.Empty<ActivePersonaModel>();
+
+    /// <summary>True when more than one persona is launched (enables the switcher badge).</summary>
+    [ObservableProperty]
+    private bool _hasMultipleActivePersonas;
+
+    /// <summary>Aggregate unread count across all non-current personas (switcher badge).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasOtherPersonasUnread))]
+    private int _otherPersonasUnreadCount;
+
+    /// <summary>True when any non-current persona has unread conversations.</summary>
+    public bool HasOtherPersonasUnread => OtherPersonasUnreadCount > 0;
+
+    private void ApplyActivePersonasSnapshot(IReadOnlyList<ActivePersonaModel> snapshot)
+    {
+        ActivePersonas = snapshot;
+        RefreshPersonaSwitcherState();
+
+        // Persona field updates (profile publish, unread) do not re-fire CurrentPersonaChanged —
+        // re-resolve the current persona from the snapshot.
+        if (CurrentPersona is { } current)
+        {
+            var refreshed = snapshot.FirstOrDefault(p => p.IdentityId == current.IdentityId);
+            if (refreshed is not null && refreshed != current)
+            {
+                CurrentPersona = refreshed;
+            }
+        }
+    }
+
+    private void RefreshPersonaSwitcherState()
+    {
+        HasMultipleActivePersonas = ActivePersonas.Count > 1;
+        OtherPersonasUnreadCount = ActivePersonas
+            .Where(p => p.IdentityId != CurrentPersona?.IdentityId)
+            .Sum(p => p.UnreadCount);
+    }
 
     /// <summary>
     /// Switches left rail selection to the specified relay channel ([NAV-01]).
@@ -247,5 +297,36 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         {
             _logger.LogError(ex, "Failed to open Share Invitation dialog");
         }
+    }
+
+    /// <summary>
+    /// Opens the in-shell persona profile drawer (display name, bio, avatar, share invitation).
+    /// </summary>
+    [RelayCommand]
+    public void OpenPersonaProfile()
+    {
+        if (!HasCurrentPersona) return;
+
+        try
+        {
+            _windowManager.Show<Features.Shell.ViewModels.PersonaProfileDrawerViewModel>();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to open persona profile drawer");
+        }
+    }
+
+    /// <summary>
+    /// Switches the active persona — the strict No-Quick-Jump rule clears the open
+    /// conversation before switching ([NAV-03]).
+    /// </summary>
+    [RelayCommand]
+    public void SwitchPersona(PublicIdentityId personaId)
+    {
+        if (!personaId.IsValid || personaId == CurrentPersona?.IdentityId) return;
+
+        _navigationService.SelectConversation(null);
+        _currentPersonaService.SelectPersonaById(personaId);
     }
 }

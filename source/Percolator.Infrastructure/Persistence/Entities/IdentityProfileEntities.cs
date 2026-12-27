@@ -6,6 +6,8 @@ public sealed class IdentityProfileEntity
 {
     public Guid Id { get; set; }
     public string DisplayName { get; set; } = string.Empty;
+    public string? StatusBio { get; set; }
+    public byte[]? AvatarPng { get; set; }
     public int Role { get; set; }
     public int State { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
