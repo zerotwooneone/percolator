@@ -38,8 +38,7 @@ public sealed class MainWindowViewModelTests
     private Mock<ISessionScopeFactory> _sessionScopeFactoryMock = null!;
     private Mock<IWindowManager> _windowManagerMock = null!;
     private Mock<IRelayStateService> _relayStateServiceMock = null!;
-    private Mock<ILocalIdentityKeyStore> _identityKeyStoreMock = null!;
-    private Mock<IRelayDirectory> _relayDirectoryMock = null!;
+    private Mock<Percolator.Desktop.Features.Shell.Services.IShareInvitationLauncher> _shareInvitationLauncherMock = null!;
     private Mock<Percolator.Application.Delivery.IRelayDeletionWorkflow> _relayDeletionWorkflowMock = null!;
     private Mock<IDialogService> _dialogServiceMock = null!;
     private Mock<Percolator.Application.Connections.IPeerDeletionWorkflow> _peerDeletionWorkflowMock = null!;
@@ -70,8 +69,7 @@ public sealed class MainWindowViewModelTests
         _sessionScopeFactoryMock = new Mock<ISessionScopeFactory>();
         _windowManagerMock = new Mock<IWindowManager>();
         _relayStateServiceMock = new Mock<IRelayStateService>();
-        _identityKeyStoreMock = new Mock<ILocalIdentityKeyStore>();
-        _relayDirectoryMock = new Mock<IRelayDirectory>();
+        _shareInvitationLauncherMock = new Mock<Percolator.Desktop.Features.Shell.Services.IShareInvitationLauncher>();
         _relayDeletionWorkflowMock = new Mock<Percolator.Application.Delivery.IRelayDeletionWorkflow>();
         _dialogServiceMock = new Mock<IDialogService>();
         _peerDeletionWorkflowMock = new Mock<Percolator.Application.Connections.IPeerDeletionWorkflow>();
@@ -103,8 +101,7 @@ public sealed class MainWindowViewModelTests
             _currentPersonaServiceMock.Object,
             _windowManagerMock.Object,
             NullLogger<TransportsSidebarViewModel>.Instance,
-            _identityKeyStoreMock.Object,
-            _relayDirectoryMock.Object,
+            _shareInvitationLauncherMock.Object,
             _relayDeletionWorkflowMock.Object);
 
         _chatsSidebar = new ChatsSidebarViewModel(

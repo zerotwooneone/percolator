@@ -355,6 +355,10 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IProfileDeliveryClient, GrpcProfileDeliveryClient>();
         services.AddScoped<IProfileManager, ProfileManager>();
 
+        services.AddSingleton<ISelfHostedRelayIdentityContext, SelfHostedRelayIdentityContext>();
+        services.AddScoped(typeof(Percolator.Domain.Identities.PublicIdentityId?), sp =>
+            sp.GetRequiredService<ISelfHostedRelayIdentityContext>().RelayIdentityId);
+
         services.AddScoped<UnauthenticatedDeliveryEndpoint>();
         services.AddScoped<AuthenticatedRelayEndpoint>();
         services.AddSingleton<InMemorySwarmTrackerRegistry>();

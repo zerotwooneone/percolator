@@ -182,6 +182,10 @@ public sealed class MailboxDrainService
                 return DomainResult.Success();
             }
 
+            _logger.LogWarning(ex,
+                "Mailbox envelope {QueueId} for owner {OwnerId} failed attempt {Attempt}/{MaxAttempts}; retained for retry",
+                queueId.Value, ownerId.Value, record.Attempts + 1, MaxAttempts);
+
             var transientError = new DomainError("INGRESS_TRANSIENT_FAILURE", ex.Message);
             await _pendingStore.RecordTransientFailureAsync(ownerId, target.RelayIdentityId, queueId, transientError, ct)
                 .ConfigureAwait(false);

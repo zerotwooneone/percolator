@@ -59,7 +59,8 @@ public sealed class SessionScopeFactoryTests
         services.AddSingleton(Mock.Of<IFileTransferQueryService>());
         services.AddSingleton(Mock.Of<IDialogService>());
         services.AddSingleton(Mock.Of<IFilePickerService>());
-        services.AddSingleton(Mock.Of<IPeerIntroductionConsentRepository>());
+        services.AddSingleton(Mock.Of<IIntroductionQueryService>());
+        services.AddSingleton(Mock.Of<IPeerProfileActionService>());
         services.AddSingleton(Mock.Of<IPersonaAvatarCache>());
         services.AddSingleton(Mock.Of<Percolator.Desktop.Common.Navigation.IShellNavigationStateService>());
         services.AddSingleton(Mock.Of<IPeerContactQueryService>());

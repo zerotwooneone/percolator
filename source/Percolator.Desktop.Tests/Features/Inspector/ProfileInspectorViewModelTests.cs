@@ -361,7 +361,12 @@ public sealed class ProfileInspectorViewModelTests
         _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, peerId));
         vm.SelectedMutePreset = MuteDurationPreset.Always;
 
-        await Task.Delay(50); // fire-and-forget apply on the immediate sync context
+        // fire-and-forget apply on the immediate sync context — yield until the mock records the call
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && _muteMock.Invocations.Count == 0)
+        {
+            await Task.Yield();
+        }
         _muteMock.Verify(m => m.SetMuteAsync(
             _personaId, channelId, MuteDurationPreset.Always,
             It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once);

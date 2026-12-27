@@ -39,6 +39,7 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
     private readonly IDesktopSettingsRepository _settings;
     private readonly IPreKeyMaintenanceService _preKeyMaintenance;
     private readonly IServiceScopeFactory _scopeFactory;
+    private readonly ISelfHostedRelayIdentityContext _selfHostedRelay;
 
     public ExchangeDirectoryService(
         IRelayDirectory directory,
@@ -47,7 +48,8 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         IPeerTransportServer transport,
         IDesktopSettingsRepository settings,
         IPreKeyMaintenanceService preKeyMaintenance,
-        IServiceScopeFactory scopeFactory)
+        IServiceScopeFactory scopeFactory,
+        ISelfHostedRelayIdentityContext selfHostedRelay)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
@@ -56,6 +58,7 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _preKeyMaintenance = preKeyMaintenance ?? throw new ArgumentNullException(nameof(preKeyMaintenance));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
+        _selfHostedRelay = selfHostedRelay ?? throw new ArgumentNullException(nameof(selfHostedRelay));
     }
 
     public async Task<IReadOnlyList<ExchangeDirectoryEntry>> ListAsync(
@@ -221,9 +224,15 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         {
             // The session owns a single transport singleton — a second self-hosted exchange
             // shares the already-bound listener rather than failing the launch.
+            exchange.Lease.Dispose();
             return _transport.BoundPort?.Value;
         }
 
+        // The lease holds a loopback socket claiming the port; left open it shadows
+        // 0.0.0.0-bound traffic addressed to 127.0.0.1 (loopback hits the lease's
+        // never-accepting listener). The transport now takes over the socket.
+        exchange.Lease.Dispose();
+        _selfHostedRelay.SetRelayIdentity(new PublicIdentityId(exchange.RelayIdentityId));
         await _transport
             .StartAsync(IPAddress.Any, new PortNumber(exchange.RequestedPort), ct)
             .ConfigureAwait(false);

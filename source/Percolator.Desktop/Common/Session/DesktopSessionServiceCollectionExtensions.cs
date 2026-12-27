@@ -97,6 +97,13 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<Percolator.Desktop.Features.Shell.Services.IShareInvitationLauncher,
             Percolator.Desktop.Features.Shell.Services.ShareInvitationLauncher>();
 
+        // DESK-15: chat-surface facades — scoped application ports resolved per call so
+        // ViewModels hold no repository, store, or service-provider references ([VM-003]).
+        services.AddSingleton<Percolator.Desktop.Features.Chats.Services.IIntroductionQueryService,
+            Percolator.Desktop.Features.Chats.Services.IntroductionQueryService>();
+        services.AddSingleton<Percolator.Desktop.Features.Chats.Services.IPeerProfileActionService,
+            Percolator.Desktop.Features.Chats.Services.PeerProfileActionService>();
+
         // DESK-14: mute-aware notification fanout — subscribes ChannelPayloadAppendedEvent
         // with the strict inbound-silence gate.
         services.AddHostedService<DesktopNotificationCoordinator>();

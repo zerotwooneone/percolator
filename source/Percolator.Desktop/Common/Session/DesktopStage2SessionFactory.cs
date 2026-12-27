@@ -3,6 +3,7 @@ namespace Percolator.Desktop.Common.Session;
 using System;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Percolator.Application.Ports;
 using Percolator.Domain.Security.Ports;
 using Percolator.Infrastructure.DependencyInjection;
@@ -34,6 +35,8 @@ public sealed class DesktopStage2SessionFactory : ISessionHostFactory
         ArgumentNullException.ThrowIfNull(masterKey);
 
         var builder = Host.CreateDefaultBuilder();
+        builder.ConfigureLogging(logging =>
+            logging.AddFilter("Microsoft.EntityFrameworkCore", LogLevel.Warning));
         builder.UseDefaultServiceProvider((_, spOptions) =>
         {
             spOptions.ValidateScopes = true;

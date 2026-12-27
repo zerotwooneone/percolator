@@ -15,16 +15,13 @@ using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Shell.Models;
+using Percolator.Desktop.Features.Shell.Services;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Desktop.Features.Startup.ViewModels;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
-using Percolator.Domain.Delivery.Ports;
-using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
-using Percolator.Domain.Identities.Ports;
-using Percolator.Domain.Identities.ValueObjects;
 using R3;
 
 /// <summary>
@@ -40,8 +37,7 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IWindowManager _windowManager;
     private readonly ILogger<TransportsSidebarViewModel> _logger;
-    private readonly ILocalIdentityKeyStore _identityKeyStore;
-    private readonly IRelayDirectory _relayDirectory;
+    private readonly IShareInvitationLauncher _shareInvitationLauncher;
     private readonly IRelayDeletionWorkflow _relayDeletionWorkflow;
 
     public TransportsSidebarViewModel(
@@ -51,8 +47,7 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         ICurrentPersonaService currentPersonaService,
         IWindowManager windowManager,
         ILogger<TransportsSidebarViewModel> logger,
-        ILocalIdentityKeyStore identityKeyStore,
-        IRelayDirectory relayDirectory,
+        IShareInvitationLauncher shareInvitationLauncher,
         IRelayDeletionWorkflow relayDeletionWorkflow)
     {
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
@@ -61,8 +56,7 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
-        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _shareInvitationLauncher = shareInvitationLauncher ?? throw new ArgumentNullException(nameof(shareInvitationLauncher));
         _relayDeletionWorkflow = relayDeletionWorkflow ?? throw new ArgumentNullException(nameof(relayDeletionWorkflow));
 
         var view = _relayStateService.Relays;
@@ -434,45 +428,7 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     [RelayCommand]
     public async Task OpenShareInvitationAsync()
     {
-        var persona = _currentPersonaService.CurrentPersona;
-        if (persona == null || !persona.IdentityId.IsValid) return;
-
-        try
-        {
-            var identityKey = await _identityKeyStore
-                .GetIdentityPublicKeyAsync(persona.IdentityId)
-                .ConfigureAwait(true);
-
-            var allRelays = await _relayDirectory.ListAsync().ConfigureAwait(true);
-            var linkedEntries = allRelays
-                .Where(r => r.LinkedOwnerIdentityIds.Contains(persona.IdentityId))
-                .ToList();
-            IReadOnlyList<RelayEndpoint> linkedRelays = linkedEntries
-                .Select(r => r.Endpoint)
-                .Distinct()
-                .ToList();
-            var relaySigningKeys = new Dictionary<RelayEndpoint, IdentityKey>();
-            foreach (var entry in linkedEntries)
-            {
-                if (entry.RelaySigningPublicKey is not null)
-                {
-                    relaySigningKeys.TryAdd(entry.Endpoint, entry.RelaySigningPublicKey);
-                }
-            }
-
-            var dialogParams = new ShareInvitationDialogParams(
-                IdentityId: persona.IdentityId,
-                IdentityKey: identityKey,
-                RelayEndpoint: linkedRelays.FirstOrDefault(),
-                AvailableRelays: linkedRelays,
-                RelaySigningKeys: relaySigningKeys);
-
-            await _windowManager.ShowDialogAsync<ShareInvitationDialogViewModel, ShareInvitationDialogParams>(dialogParams);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to open Share Invitation dialog");
-        }
+        await _shareInvitationLauncher.ShowAsync().ConfigureAwait(true);
     }
 
     /// <summary>

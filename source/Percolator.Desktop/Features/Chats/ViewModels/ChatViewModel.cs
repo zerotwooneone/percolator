@@ -55,8 +55,8 @@ public sealed partial class ChatViewModel : ViewModelBase
     private readonly IFileTransferQueryService _fileTransferQueryService;
     private readonly IDialogService _dialogService;
     private readonly IFilePickerService _filePickerService;
-    private readonly IPeerIntroductionConsentRepository _peerIntroductionConsentRepository;
-    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly IIntroductionQueryService _introductionQueryService;
+    private readonly IPeerProfileActionService _peerProfileActions;
     private readonly IPersonaAvatarCache _avatarCache;
     private readonly IShellNavigationStateService _navigationService;
     private readonly IPeerContactQueryService _peerContactQuery;
@@ -160,8 +160,8 @@ public sealed partial class ChatViewModel : ViewModelBase
         IFileTransferQueryService fileTransferQueryService,
         IDialogService dialogService,
         IFilePickerService filePickerService,
-        IPeerIntroductionConsentRepository peerIntroductionConsentRepository,
-        IServiceScopeFactory scopeFactory,
+        IIntroductionQueryService introductionQueryService,
+        IPeerProfileActionService peerProfileActions,
         IPersonaAvatarCache avatarCache,
         IShellNavigationStateService navigationService,
         IPeerContactQueryService peerContactQuery,
@@ -181,8 +181,8 @@ public sealed partial class ChatViewModel : ViewModelBase
         _fileTransferQueryService = fileTransferQueryService ?? throw new ArgumentNullException(nameof(fileTransferQueryService));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
-        _peerIntroductionConsentRepository = peerIntroductionConsentRepository ?? throw new ArgumentNullException(nameof(peerIntroductionConsentRepository));
-        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
+        _introductionQueryService = introductionQueryService ?? throw new ArgumentNullException(nameof(introductionQueryService));
+        _peerProfileActions = peerProfileActions ?? throw new ArgumentNullException(nameof(peerProfileActions));
         _avatarCache = avatarCache ?? throw new ArgumentNullException(nameof(avatarCache));
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
         _peerContactQuery = peerContactQuery ?? throw new ArgumentNullException(nameof(peerContactQuery));
@@ -383,12 +383,7 @@ public sealed partial class ChatViewModel : ViewModelBase
     {
         try
         {
-            IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel> profiles;
-            using (var scope = _scopeFactory.CreateScope())
-            {
-                var profileQuery = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
-                profiles = await profileQuery.GetProfilesAsync(ownerId, authorIds).ConfigureAwait(true);
-            }
+            var profiles = await _peerProfileActions.GetProfilesAsync(ownerId, authorIds).ConfigureAwait(true);
 
             foreach (var authorId in authorIds)
             {
@@ -509,12 +504,8 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         try
         {
-            (bool RequiresConsent, string? EndpointUri) status;
-            using (var scope = _scopeFactory.CreateScope())
-            {
-                var profileQuery = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
-                status = await profileQuery.CheckUntrustedAvatarStatusAsync(persona.IdentityId, peerId).ConfigureAwait(true);
-            }
+            (bool RequiresConsent, string? EndpointUri) status = await _peerProfileActions
+                .CheckUntrustedAvatarStatusAsync(persona.IdentityId, peerId).ConfigureAwait(true);
 
             if (!status.RequiresConsent || string.IsNullOrWhiteSpace(status.EndpointUri))
             {
@@ -535,9 +526,8 @@ public sealed partial class ChatViewModel : ViewModelBase
 
             if (result == DialogResult.Primary)
             {
-                using var scope = _scopeFactory.CreateScope();
-                var workflow = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
-                var fetchResult = await workflow.FetchConsentedUntrustedAvatarAsync(persona.IdentityId, peerId).ConfigureAwait(true);
+                var fetchResult = await _peerProfileActions
+                    .FetchConsentedUntrustedAvatarAsync(persona.IdentityId, peerId).ConfigureAwait(true);
                 if (fetchResult.IsFailure)
                 {
                     _logger.LogWarning("Consented untrusted avatar fetch failed for peer {PeerId}: {Error}",
@@ -631,7 +621,9 @@ public sealed partial class ChatViewModel : ViewModelBase
         if (string.IsNullOrEmpty(text) && ComposerAttachments.Count == 0) return;
 
         var conversation = _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
-        PublicIdentityId? recipientId = conversation?.PeerOrGroupId;
+        PublicIdentityId? recipientId = conversation is { Kind: ConversationChannelKind.Direct }
+            ? conversation.PeerOrGroupId
+            : null;
 
         var route = DeliveryRoute.RelayedOneToOne;
 
@@ -682,7 +674,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             TargetPayloadId: msgVm.Id,
             ChannelId: _channelId,
             AuthorId: currentPersona.IdentityId,
-            RecipientIdentityId: conversation?.PeerOrGroupId,
+            RecipientIdentityId: conversation is { Kind: ConversationChannelKind.Direct } ? conversation.PeerOrGroupId : null,
             RecipientDeviceId: DeviceId.Primary,
             Route: route,
             Emoji: emoji);
@@ -703,7 +695,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             TargetPayloadId: msgVm.Id,
             ChannelId: _channelId,
             RequestedBy: currentPersona.IdentityId,
-            RecipientIdentityId: conversation?.PeerOrGroupId,
+            RecipientIdentityId: conversation is { Kind: ConversationChannelKind.Direct } ? conversation.PeerOrGroupId : null,
             RecipientDeviceId: DeviceId.Primary,
             Route: route);
 
@@ -1038,7 +1030,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             var match = _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
             var recipientId = match?.PeerOrGroupId;
 
-            var pending = await _peerIntroductionConsentRepository.GetPendingInboundRequestsAsync(currentPersona.IdentityId).ConfigureAwait(true);
+            var pending = await _introductionQueryService.GetPendingInboundRequestsAsync(currentPersona.IdentityId).ConfigureAwait(true);
             var matching = pending.FirstOrDefault(p =>
                 p.ChannelId == _channelId ||
                 (recipientId.HasValue && recipientId.Value.IsValid && p.RemotePeerId == recipientId.Value));

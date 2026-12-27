@@ -48,13 +48,12 @@ public sealed class ChatViewModelFileTransferAndIntroTests
     private Mock<IFileTransferQueryService> _ftQueryServiceMock = null!;
     private Mock<IDialogService> _dialogServiceMock = null!;
     private Mock<IFilePickerService> _filePickerMock = null!;
-    private Mock<IPeerIntroductionConsentRepository> _introRepoMock = null!;
+    private Mock<IIntroductionQueryService> _introQueryMock = null!;
     private Mock<IPersonaAvatarCache> _avatarCacheMock = null!;
-    private IServiceScopeFactory _scopeFactory = null!;
+    private Mock<IPeerProfileActionService> _peerProfileActionsMock = null!;
     private Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService> _navigationServiceMock = null!;
     private Mock<Percolator.Application.Ports.IPeerContactQueryService> _peerContactQueryMock = null!;
     private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
-    private ServiceProvider _serviceProvider = null!;
     private SynchronizationContext? _previousSyncContext;
     private string _tempDir = null!;
 
@@ -92,17 +91,16 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _ftQueryServiceMock = new Mock<IFileTransferQueryService>();
         _dialogServiceMock = new Mock<IDialogService>();
         _filePickerMock = new Mock<IFilePickerService>();
-        _introRepoMock = new Mock<IPeerIntroductionConsentRepository>();
+        _introQueryMock = new Mock<IIntroductionQueryService>();
         _avatarCacheMock = new Mock<IPersonaAvatarCache>();
         _avatarCacheMock
             .Setup(c => c.GetPeerAvatarAsync(
                 It.IsAny<PublicIdentityId>(), It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((byte[]?)null);
-        var peerProfileQueryMock = new Mock<IPeerProfileQueryService>();
-        _serviceProvider = new ServiceCollection()
-            .AddSingleton(peerProfileQueryMock.Object)
-            .BuildServiceProvider();
-        _scopeFactory = _serviceProvider.GetRequiredService<IServiceScopeFactory>();
+        _peerProfileActionsMock = new Mock<IPeerProfileActionService>();
+        _peerProfileActionsMock
+            .Setup(a => a.GetProfilesAsync(It.IsAny<PublicIdentityId>(), It.IsAny<IEnumerable<PublicIdentityId>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<PublicIdentityId, PeerProfileReadModel>());
         _navigationServiceMock = new Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService>();
         _peerContactQueryMock = new Mock<Percolator.Application.Ports.IPeerContactQueryService>();
         _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
@@ -128,7 +126,6 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _personaChangedSubject.Dispose();
         _conversationStateService.Dispose();
         _draftStateService.Dispose();
-        _serviceProvider.Dispose();
         _eventBus.Dispose();
         if (Directory.Exists(_tempDir))
         {
@@ -152,8 +149,8 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             _ftQueryServiceMock.Object,
             _dialogServiceMock.Object,
             _filePickerMock.Object,
-            _introRepoMock.Object,
-            _scopeFactory,
+            _introQueryMock.Object,
+            _peerProfileActionsMock.Object,
             _avatarCacheMock.Object,
             _navigationServiceMock.Object,
             _peerContactQueryMock.Object,
@@ -426,7 +423,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             status: IntroductionStatus.Pending,
             createdAtUtc: DateTimeOffset.UtcNow);
 
-        _introRepoMock.Setup(r => r.GetPendingInboundRequestsAsync(_myPersonaId, It.IsAny<CancellationToken>()))
+        _introQueryMock.Setup(r => r.GetPendingInboundRequestsAsync(_myPersonaId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { consent });
 
         _chatServiceMock.Setup(c => c.RespondToIntroductionConsentAsync(It.IsAny<RespondToIntroductionConsentCommand>(), It.IsAny<CancellationToken>()))

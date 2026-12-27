@@ -18,7 +18,7 @@ public sealed class CurrentPersonaServiceTests
     {
         return new CurrentPersonaService(
             NullLogger<CurrentPersonaService>.Instance,
-            new Mock<IIdentityProfileRepository>(MockBehavior.Loose).Object,
+            new Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(MockBehavior.Loose).Object,
             new InMemoryEventBus(NullLogger<InMemoryEventBus>.Instance));
     }
 
@@ -27,7 +27,7 @@ public sealed class CurrentPersonaServiceTests
     {
         var act = () => new CurrentPersonaService(
             null!,
-            new Mock<IIdentityProfileRepository>(MockBehavior.Loose).Object,
+            new Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(MockBehavior.Loose).Object,
             new InMemoryEventBus(NullLogger<InMemoryEventBus>.Instance));
         act.Should().Throw<ArgumentNullException>().WithParameterName("logger");
     }

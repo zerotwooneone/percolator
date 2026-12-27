@@ -33,8 +33,7 @@ public sealed class TransportsSidebarViewModelTests
     private FakeInboundRequestStateService _fakeInboundService = null!;
     private Mock<ICurrentPersonaService> _currentPersonaServiceMock = null!;
     private Mock<IWindowManager> _windowManagerMock = null!;
-    private Mock<ILocalIdentityKeyStore> _identityKeyStoreMock = null!;
-    private Mock<IRelayDirectory> _relayDirectoryMock = null!;
+    private Mock<Percolator.Desktop.Features.Shell.Services.IShareInvitationLauncher> _shareInvitationLauncherMock = null!;
     private Mock<Percolator.Application.Delivery.IRelayDeletionWorkflow> _relayDeletionWorkflowMock = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private PublicIdentityId _personaId;
@@ -59,8 +58,7 @@ public sealed class TransportsSidebarViewModelTests
         _fakeInboundService = new FakeInboundRequestStateService();
         _currentPersonaServiceMock = new Mock<ICurrentPersonaService>();
         _windowManagerMock = new Mock<IWindowManager>();
-        _identityKeyStoreMock = new Mock<ILocalIdentityKeyStore>();
-        _relayDirectoryMock = new Mock<IRelayDirectory>();
+        _shareInvitationLauncherMock = new Mock<Percolator.Desktop.Features.Shell.Services.IShareInvitationLauncher>();
         _relayDeletionWorkflowMock = new Mock<Percolator.Application.Delivery.IRelayDeletionWorkflow>();
         _currentPersonaChanged = new Subject<ActivePersonaModel?>();
 
@@ -99,8 +97,7 @@ public sealed class TransportsSidebarViewModelTests
             _currentPersonaServiceMock.Object,
             _windowManagerMock.Object,
             NullLogger<TransportsSidebarViewModel>.Instance,
-            _identityKeyStoreMock.Object,
-            _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
+            _shareInvitationLauncherMock.Object, _relayDeletionWorkflowMock.Object);
     }
 
     [Test]
@@ -108,15 +105,14 @@ public sealed class TransportsSidebarViewModelTests
     {
         var logger = NullLogger<TransportsSidebarViewModel>.Instance;
 
-        Action act1 = () => new TransportsSidebarViewModel(null!, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
-        Action act2 = () => new TransportsSidebarViewModel(_navigationService, null!, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
-        Action act3 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, null!, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
-        Action act4 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, null!, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
-        Action act5 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, null!, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
-        Action act6 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, null!, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
-        Action act7 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, null!, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
-        Action act8 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, null!, _relayDeletionWorkflowMock.Object);
-        Action act9 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, null!);
+        Action act1 = () => new TransportsSidebarViewModel(null!, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _shareInvitationLauncherMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act2 = () => new TransportsSidebarViewModel(_navigationService, null!, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _shareInvitationLauncherMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act3 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, null!, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _shareInvitationLauncherMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act4 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, null!, _windowManagerMock.Object, logger, _shareInvitationLauncherMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act5 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, null!, logger, _shareInvitationLauncherMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act6 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, null!, _shareInvitationLauncherMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act7 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, null!, _relayDeletionWorkflowMock.Object);
+        Action act8 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _shareInvitationLauncherMock.Object, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -126,7 +122,6 @@ public sealed class TransportsSidebarViewModelTests
         act6.Should().Throw<ArgumentNullException>();
         act7.Should().Throw<ArgumentNullException>();
         act8.Should().Throw<ArgumentNullException>();
-        act9.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
@@ -227,42 +222,13 @@ public sealed class TransportsSidebarViewModelTests
     }
 
     [Test]
-    public async Task OpenShareInvitationCommand_OpensDialogWithIdentityKeyAndLinkedRelays()
+    public async Task OpenShareInvitationCommand_DelegatesToShareInvitationLauncher()
     {
         using var vm = CreateViewModel();
-        ShareInvitationDialogParams? capturedParams = null;
-
-        var identityKey = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x07, 32).ToArray());
-        _identityKeyStoreMock
-            .Setup(k => k.GetIdentityPublicKeyAsync(_personaId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(identityKey);
-
-        var linkedRelay = RelayEndpoint.Parse("127.0.0.1:5100");
-        var unlinkedRelay = RelayEndpoint.Parse("127.0.0.1:5200");
-        var signingKey = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray());
-        _relayDirectoryMock
-            .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<RelayDirectoryEntry>
-            {
-                new(PublicIdentityId.New(), "Linked Hub", linkedRelay, false,
-                    new List<PublicIdentityId> { _personaId }, RelaySigningPublicKey: signingKey),
-                new(PublicIdentityId.New(), "Unlinked Hub", unlinkedRelay, false,
-                    new List<PublicIdentityId>())
-            });
-
-        _windowManagerMock
-            .Setup(w => w.ShowDialogAsync<ShareInvitationDialogViewModel, ShareInvitationDialogParams>(
-                It.IsAny<ShareInvitationDialogParams>(), null))
-            .Callback<ShareInvitationDialogParams, Avalonia.Controls.Window?>((p, _) => capturedParams = p)
-            .Returns(Task.CompletedTask);
 
         await vm.OpenShareInvitationCommand.ExecuteAsync(null);
 
-        capturedParams.Should().NotBeNull();
-        capturedParams!.IdentityId.Should().Be(_personaId);
-        capturedParams.IdentityKey.Should().Be(identityKey);
-        capturedParams.RelayEndpoint.Should().Be(linkedRelay);
-        capturedParams.AvailableRelays.Should().ContainSingle().Which.Should().Be(linkedRelay);
-        capturedParams.RelaySigningKeys.Should().ContainKey(linkedRelay).WhoseValue.Should().Be(signingKey);
+        _shareInvitationLauncherMock.Verify(
+            l => l.ShowAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 }

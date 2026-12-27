@@ -261,7 +261,7 @@ public sealed class ChatsSidebarViewModelTests
         while (DateTime.UtcNow < deadline)
         {
             if (actual().SequenceEqual(expected)) return;
-            await Task.Delay(10);
+            await Task.Yield();
         }
         actual().Should().Equal(expected);
     }

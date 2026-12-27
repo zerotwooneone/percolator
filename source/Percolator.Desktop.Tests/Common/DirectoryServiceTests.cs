@@ -193,7 +193,8 @@ public sealed class DirectoryServiceTests
         return new ExchangeDirectoryService(
             directory.Object, profiles.Object, capabilities.Object, transport.Object, settings.Object,
             new Mock<IPreKeyMaintenanceService>(MockBehavior.Loose).Object,
-            new Mock<IServiceScopeFactory>(MockBehavior.Loose).Object);
+            new Mock<IServiceScopeFactory>(MockBehavior.Loose).Object,
+            new SelfHostedRelayIdentityContext());
     }
 
     [Test]

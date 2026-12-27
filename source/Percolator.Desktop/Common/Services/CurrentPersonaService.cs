@@ -1,5 +1,6 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/UiStateService.spec.md before modifying this file.
 
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Percolator.Application.Profiles.Events;
 using Percolator.Desktop.Features.Shell.Models;
@@ -21,7 +22,7 @@ namespace Percolator.Desktop.Common.Services;
 public sealed class CurrentPersonaService : ICurrentPersonaService, IDisposable
 {
     private readonly ILogger<CurrentPersonaService> _logger;
-    private readonly IIdentityProfileRepository _identityProfiles;
+    private readonly IServiceScopeFactory _scopeFactory;
     private readonly Subject<ActivePersonaModel?> _currentPersonaChanged = new();
     private readonly Subject<IReadOnlyList<ActivePersonaModel>> _activePersonasChanged = new();
     private readonly List<ActivePersonaModel> _activePersonas = new();
@@ -32,17 +33,22 @@ public sealed class CurrentPersonaService : ICurrentPersonaService, IDisposable
 
     public CurrentPersonaService(
         ILogger<CurrentPersonaService> logger,
-        IIdentityProfileRepository identityProfiles,
+        IServiceScopeFactory scopeFactory,
         IEventSubscriber eventSubscriber)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _identityProfiles = identityProfiles ?? throw new ArgumentNullException(nameof(identityProfiles));
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
 
         eventSubscriber.ObserveEvent<LocalPersonaProfileUpdatedEvent>()
             .SubscribeAwait(async (evt, ct) =>
             {
-                var profile = await _identityProfiles.GetByIdAsync(evt.PersonaId, ct).ConfigureAwait(false);
+                // The profile repository is scoped — a singleton must never capture it.
+                using var scope = _scopeFactory.CreateScope();
+                var profile = await scope.ServiceProvider
+                    .GetRequiredService<IIdentityProfileRepository>()
+                    .GetByIdAsync(evt.PersonaId, ct)
+                    .ConfigureAwait(false);
                 ApplyProfileUpdate(evt.PersonaId, evt.DisplayName, evt.StatusBio, profile?.AvatarPng);
             }, AwaitOperation.Drop)
             .AddTo(ref _bag);

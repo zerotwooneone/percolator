@@ -6,15 +6,9 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Validation;
-using Percolator.Desktop.Common.Windowing;
+using Percolator.Desktop.Features.Shell.Services;
 using Percolator.Desktop.Features.Startup.Models;
-using Percolator.Desktop.Features.Transports.Models;
-using Percolator.Desktop.Features.Transports.ViewModels;
 using Percolator.Desktop.ViewModels;
-using Percolator.Domain.Delivery.Ports;
-using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Domain.Identities.Ports;
-using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Desktop.Features.Shell.ViewModels;
 
@@ -29,9 +23,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
     private readonly IPersonaDirectory _personaDirectory;
     private readonly IFilePickerService _filePickerService;
     private readonly IDialogService _dialogService;
-    private readonly IWindowManager _windowManager;
-    private readonly ILocalIdentityKeyStore _identityKeyStore;
-    private readonly IRelayDirectory _relayDirectory;
+    private readonly IShareInvitationLauncher _shareInvitationLauncher;
     private readonly ILogger<PersonaProfileDrawerViewModel> _logger;
 
     public PersonaProfileDrawerViewModel(
@@ -39,9 +31,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
         IPersonaDirectory personaDirectory,
         IFilePickerService filePickerService,
         IDialogService dialogService,
-        IWindowManager windowManager,
-        ILocalIdentityKeyStore identityKeyStore,
-        IRelayDirectory relayDirectory,
+        IShareInvitationLauncher shareInvitationLauncher,
         IIdenticonGenerator identicons,
         ILogger<PersonaProfileDrawerViewModel> logger)
     {
@@ -49,9 +39,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
         _personaDirectory = personaDirectory ?? throw new ArgumentNullException(nameof(personaDirectory));
         _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
-        _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
-        _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
-        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _shareInvitationLauncher = shareInvitationLauncher ?? throw new ArgumentNullException(nameof(shareInvitationLauncher));
         ArgumentNullException.ThrowIfNull(identicons);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
@@ -166,48 +154,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
     [RelayCommand]
     private async Task ShareMyInvitationAsync()
     {
-        var persona = _currentPersonaService.CurrentPersona;
-        if (persona is null || !persona.IdentityId.IsValid)
-        {
-            return;
-        }
-
-        try
-        {
-            var identityKey = await _identityKeyStore
-                .GetIdentityPublicKeyAsync(persona.IdentityId)
-                .ConfigureAwait(true);
-
-            var allRelays = await _relayDirectory.ListAsync().ConfigureAwait(true);
-            var linkedEntries = allRelays
-                .Where(r => r.LinkedOwnerIdentityIds.Contains(persona.IdentityId))
-                .ToList();
-            IReadOnlyList<RelayEndpoint> linkedRelays = linkedEntries
-                .Select(r => r.Endpoint)
-                .Distinct()
-                .ToList();
-            var relaySigningKeys = new Dictionary<RelayEndpoint, IdentityKey>();
-            foreach (var entry in linkedEntries)
-            {
-                if (entry.RelaySigningPublicKey is not null)
-                {
-                    relaySigningKeys.TryAdd(entry.Endpoint, entry.RelaySigningPublicKey);
-                }
-            }
-
-            var dialogParams = new ShareInvitationDialogParams(
-                IdentityId: persona.IdentityId,
-                IdentityKey: identityKey,
-                RelayEndpoint: linkedRelays.FirstOrDefault(),
-                AvailableRelays: linkedRelays,
-                RelaySigningKeys: relaySigningKeys);
-
-            await _windowManager.ShowDialogAsync<ShareInvitationDialogViewModel, ShareInvitationDialogParams>(dialogParams);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to open Share Invitation dialog from profile drawer");
-        }
+        await _shareInvitationLauncher.ShowAsync().ConfigureAwait(true);
     }
 
     private static byte[]? LoadDownscaledPngBytes(string path)
