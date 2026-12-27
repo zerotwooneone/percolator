@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.Extensions.Logging;
 using Percolator.Domain.Common;
 using Percolator.Domain.Security.Ports;
 using Percolator.Infrastructure.Vault;
@@ -16,10 +17,12 @@ using Percolator.Infrastructure.Vault;
 public sealed class SqliteDatabaseMigrator : IDatabaseMigrator
 {
     private readonly PercolatorDbContext _dbContext;
+    private readonly ILogger<SqliteDatabaseMigrator> _logger;
 
-    public SqliteDatabaseMigrator(PercolatorDbContext dbContext)
+    public SqliteDatabaseMigrator(PercolatorDbContext dbContext, ILogger<SqliteDatabaseMigrator> logger)
     {
         _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     /// <inheritdoc />
@@ -58,7 +61,8 @@ public sealed class SqliteDatabaseMigrator : IDatabaseMigrator
         }
         catch (Exception ex)
         {
-            return DomainResult.Failure(new DomainError("DATABASE_MIGRATION_FAILED", ex.Message));
+            _logger.LogError(ex, "Database migration failed");
+            return DomainResult.Failure(new DomainError("DATABASE_MIGRATION_FAILED", "Database migration failed."));
         }
     }
 
@@ -147,7 +151,7 @@ public sealed class SqliteDatabaseMigrator : IDatabaseMigrator
         }
 
         if (ColumnDefaults.TryGetValue(
-                (property.DeclaringEntityType.ClrType, property.Name), out var explicitDefault))
+                (property.DeclaringType.ClrType, property.Name), out var explicitDefault))
         {
             return explicitDefault;
         }

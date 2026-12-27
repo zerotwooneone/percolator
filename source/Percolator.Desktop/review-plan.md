@@ -4,7 +4,7 @@
 **Audit range**: `b75a4a48..3039d658` (R1–R17 reviewed); merge added `3039d658..8fbbbe13` (DESK-16→19 — see Post-Merge section)
 **Authoritative spec**: [`implementation-plan.md`](implementation-plan.md) tickets `[DESK-08]`–`[DESK-19]`, [`spec/Design.md`](spec/Design.md), [`shell-flow.md`](shell-flow.md)
 **Method**: QMS Workflow B — Retrospective Code & Integrity Audit (`qms-implementation-review-cycle`), audited against the 16 invariants in `anti-shortcut-discipline`.
-**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation in progress — **10 open, 19 fixed (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05; F22, F23 → REV-06; F12, F18, F20, F21 → REV-07), 1 mitigated/accepted (F25)**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` at the bottom awaiting the human gate.
+**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation in progress — **9 open, 20 fixed (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05; F22, F23 → REV-06; F12, F18, F20, F21 → REV-07; F13 → REV-09), 1 mitigated/accepted (F25)**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` at the bottom awaiting the human gate.
 
 ## Commit Inventory
 
@@ -107,7 +107,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 **Layers**: `Percolator.Application` (new `I*DeletionWorkflow` ports + events), `Percolator.Infrastructure` (3 new Sqlite workflows + DI), `Percolator.Desktop` (chats/transports/startup), tests.
 **Verified**: workflows are singletons over `IDbContextFactory` (rule 16-compliant); `DeletePeerAsync` wraps ordered deletes in an explicit transaction and publishes `PeerContactDeletedEvent` post-commit; `PeerIdentityKeyPins` deliberately retained (documented); authorization guard precedes clear-history; ports expose typed ids only.
 **Findings**:
-- **F13 (low)** `catch (Exception ex) → DomainResult.Failure(new DomainError("…_FAILED", ex.Message))` — internal exception text flows into domain errors that can surface to UI; log the detail, return a generic description. Repeats across the three workflows.
+- **F13 (low) — FIXED (REV-09)** `catch (Exception ex) → DomainResult.Failure(new DomainError("…_FAILED", ex.Message))` — internal exception text flowed into domain errors that can surface to UI. *Fix*: the six catches in `SqlitePeerDeletionWorkflow`/`SqlitePersonaDeletionWorkflow`/`SqliteRelayDeletionWorkflow` now log `ex` in full and return constant descriptions; `SqliteDatabaseMigrator` gained `ILogger` + `LogError` for the same pattern. Same leak family exists in `ProtobufGroupWireCodec`/`RelayBlobClient` (`{ex.Message}` into decode/RPC errors) — surfaced diagnostics there may be intentional; flagged as a follow-up candidate, not part of this ticket.
 - **F14 (nit)** `ClearChannelHistoryAsync` uses magic channel-type literals `c.Type == 0` / `== 1` — no named `ChannelType` enum at the persistence layer.
 
 ### [x] R9 — `0cebbfe9` DESK-11 review: orphan-group variable naming
@@ -190,7 +190,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F6 | R4 | Low | ~~PNG constants duplicated in Domain + Application~~ **FIXED (REV-02)** | REV-02 |
 | F8 | R4 | Low | Bare catch + no logging in PNG converter | REV-10 |
 | F11 | R6 | Low | Invite lookup by name-match fallback; stringly invitationId | REV-10 |
-| F13 | R8 | Low | `ex.Message` leaked into DomainError descriptions | REV-09 |
+| F13 | R8 | Low | ~~`ex.Message` leaked into DomainError descriptions~~ **FIXED (REV-09)** | REV-09 |
 | F17 | R10 | Low | ~~Malformed pin silently = unpinned; unvalidated enum cast~~ **FIXED (REV-03)** | REV-03 |
 | F18 | R10 | Low | ~~Mute state: MaxValue sentinel + silent parse fallback~~ **FIXED (REV-07)** | REV-07 |
 | F23 | R13 | Low | ~~`?? default` pushes invalid relay id into notification bridge~~ **FIXED (REV-06)** | REV-06 |

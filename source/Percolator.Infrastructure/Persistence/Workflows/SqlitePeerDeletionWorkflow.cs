@@ -70,7 +70,7 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
         catch (Exception ex)
         {
             _logger.LogError(ex, "Clear-history failed for channel {ChannelId} owned by {OwnerId}", channelId, ownerId);
-            return DomainResult.Failure(new DomainError("CLEAR_HISTORY_FAILED", ex.Message));
+            return DomainResult.Failure(new DomainError("CLEAR_HISTORY_FAILED", "Failed to clear channel history."));
         }
 
         await _eventPublisher.PublishAsync(
@@ -133,7 +133,7 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
         catch (Exception ex)
         {
             _logger.LogError(ex, "Peer deletion failed for {PeerId} owned by {OwnerId}", remotePeerId, ownerId);
-            return DomainResult.Failure(new DomainError("PEER_DELETE_FAILED", ex.Message));
+            return DomainResult.Failure(new DomainError("PEER_DELETE_FAILED", "Failed to delete the peer."));
         }
 
         await _eventPublisher.PublishAsync(new PeerContactDeletedEvent(
@@ -206,7 +206,7 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
         catch (Exception ex)
         {
             _logger.LogError(ex, "Peer block failed for {PeerId} owned by {OwnerId}", remotePeerId, ownerId);
-            return DomainResult.Failure(new DomainError("PEER_BLOCK_FAILED", ex.Message));
+            return DomainResult.Failure(new DomainError("PEER_BLOCK_FAILED", "Failed to block the peer."));
         }
 
         await _eventPublisher.PublishAsync(new PeerContactDeletedEvent(

@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
 using Percolator.Application.Connections;
@@ -431,7 +432,7 @@ public sealed class DesktopSimulatorParityFlowTests
             .Options;
         await using (var context = new PercolatorDbContext(dbOptions))
         {
-            (await new SqliteDatabaseMigrator(context)
+            (await new SqliteDatabaseMigrator(context, NullLogger<SqliteDatabaseMigrator>.Instance)
                     .MigrateAsync(masterKey)
                     .ConfigureAwait(false))
                 .IsSuccess.Should().BeTrue();

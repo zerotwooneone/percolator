@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Percolator.Application.Ports;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
@@ -121,7 +122,7 @@ public sealed class SqliteDatabaseMigratorSchemaEvolutionTests
 
             await using (var db = factory.CreateDbContext())
             {
-                var migrator = new SqliteDatabaseMigrator(db);
+                var migrator = new SqliteDatabaseMigrator(db, NullLogger<SqliteDatabaseMigrator>.Instance);
                 var migRes = await migrator.MigrateAsync(null!);
                 migRes.IsSuccess.Should().BeTrue(migRes.Error.Description);
             }

@@ -254,7 +254,7 @@ public sealed class SqlitePersonaDeletionWorkflow : IPersonaDeletionWorkflow
         catch (Exception ex)
         {
             _logger.LogError(ex, "Persona deletion transaction failed for {PersonaId}", personaId);
-            return DomainResult.Failure(new DomainError("PERSONA_DELETE_FAILED", ex.Message));
+            return DomainResult.Failure(new DomainError("PERSONA_DELETE_FAILED", "Failed to delete the persona."));
         }
 
         _logger.LogInformation("Persona {PersonaId} deleted: {RelayCount} relay links torn down, {ChannelCount} channels shredded",

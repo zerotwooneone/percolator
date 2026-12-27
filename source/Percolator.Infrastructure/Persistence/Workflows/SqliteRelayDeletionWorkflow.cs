@@ -190,7 +190,7 @@ public sealed class SqliteRelayDeletionWorkflow : IRelayDeletionWorkflow
         catch (Exception ex)
         {
             _logger.LogError(ex, "Relay unlink shred failed for persona {PersonaId} on relay {RelayId}", personaId, relayId);
-            return DomainResult.Failure(new DomainError("RELAY_UNLINK_FAILED", ex.Message));
+            return DomainResult.Failure(new DomainError("RELAY_UNLINK_FAILED", "Failed to unlink the relay."));
         }
 
         // Remote relays with no remaining mailbox bindings lose their registration too.
@@ -272,7 +272,7 @@ public sealed class SqliteRelayDeletionWorkflow : IRelayDeletionWorkflow
         catch (Exception ex)
         {
             _logger.LogError(ex, "Exchange registration deletion failed for relay {RelayId}", relayId);
-            return DomainResult.Failure(new DomainError("EXCHANGE_DELETE_FAILED", ex.Message));
+            return DomainResult.Failure(new DomainError("EXCHANGE_DELETE_FAILED", "Failed to delete the exchange."));
         }
 
         return DomainResult.Success();

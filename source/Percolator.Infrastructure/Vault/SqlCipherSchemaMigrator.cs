@@ -1,5 +1,6 @@
 namespace Percolator.Infrastructure.Vault;
 
+using Microsoft.Extensions.Logging.Abstractions;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -34,7 +35,7 @@ internal sealed class SqlCipherSchemaMigrator : IDatabaseMigrator
             .Options;
 
         await using var context = new PercolatorDbContext(dbOptions);
-        return await new SqliteDatabaseMigrator(context)
+        return await new SqliteDatabaseMigrator(context, NullLogger<SqliteDatabaseMigrator>.Instance)
             .MigrateAsync(masterKey, ct)
             .ConfigureAwait(false);
     }
