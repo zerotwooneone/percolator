@@ -4,7 +4,7 @@
 **Audit range**: `b75a4a48..3039d658` (R1–R17 reviewed); merges added `3039d658..4ad662b9` (DESK-16→19 + 4 loose commits — R18–R29 below)
 **Authoritative spec**: [`implementation-plan.md`](implementation-plan.md) tickets `[DESK-08]`–`[DESK-19]`, [`spec/Design.md`](spec/Design.md), [`shell-flow.md`](shell-flow.md)
 **Method**: QMS Workflow B — Retrospective Code & Integrity Audit (`qms-implementation-review-cycle`), audited against the 16 invariants in `anti-shortcut-discipline`.
-**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation complete — **0 open, 28 fixed + 1 accepted-as-designed (F19) (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05; F22, F23 → REV-06; F12, F18, F20, F21 → REV-07; F13 → REV-09; F3, F8, F10, F11, F14, F24, F28, F30 → REV-10), F25 mitigated/accepted, F19 accepted-as-designed**. DESK-16→19 + loose commits under audit in steps R18–R29. Remediation tickets `REV-01`–`REV-10` implemented, committed (one commit per ticket), and removed from this document — see Remediation Log for the commit map.
+**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation complete — **0 open, 28 fixed + 1 accepted-as-designed (F19) (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05; F22, F23 → REV-06; F12, F18, F20, F21 → REV-07; F13 → REV-09; F3, F8, F10, F11, F14, F24, F28, F30 → REV-10), F25 mitigated/accepted, F19 accepted-as-designed**. R18–R29 audited (5 new findings F31–F35 — 2 low, 3 nits — all documentation/hardening grade, no functional defects). Remediation tickets `REV-01`–`REV-10` implemented, committed (one commit per ticket), and removed from this document — see Remediation Log for the commit map.
 
 ## Commit Inventory
 
@@ -176,65 +176,91 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 ---
 
 
-### [ ] R18 — `8d7e4b77` plan: "improve UI thread use" (DESK-16→19 spec source)
+### [x] R18 — `8d7e4b77` plan: "improve UI thread use" (DESK-16→19 spec source)
 **Layers**: docs only (`implementation-plan.md`, +133 lines).
 **Focus**: read the added plan first — it is the authoritative spec for R19–R25. Check its claims against what was actually implemented (names, scope, any promised behavior that silently didn't ship).
 **Findings**:
+- None — the plan is an accurate spec for what shipped. Two deliberate deltas from spec text: `OffUiThread.ShouldOffload` uses `SynchronizationContext.Current is AvaloniaSynchronizationContext` rather than `CheckAccess() && != null` (equivalent on the UI thread, more precise elsewhere), and `ChatDraftStateService` was listed speculatively but correctly skipped — it holds in-memory drafts only, no vault work.
 
-### [ ] R19 — `2d44fa49` DESK-16: SQLCipher raw-key pinning, pooled-handle memoization, off-UI Argon2id
+
+### [x] R19 — `2d44fa49` DESK-16: SQLCipher raw-key pinning, pooled-handle memoization, off-UI Argon2id
 **Layers**: `Percolator.Infrastructure` (Vault: `MasterKeyHandle`, `SqlCipherPragmaInterceptor`, `SqlCipherDatabaseUnlockCoordinator`), `Percolator.Infrastructure.Tests`, Desktop.Tests harness.
 **Focus**: crypto memory hygiene — is the raw key material `stackalloc`'d/pinned then zeroed on every path (incl. exceptions)? `ConditionalWeakTable` handle memoization — correct key identity, no unbounded growth/leak of pinned handles? Off-UI Argon2id — does the coordinator hop back to the caller's context correctly, and is key derivation progress/cancellation surfaced? No crypto shortcuts (weak KDF params, key reuse, timing).
 **Findings**:
+- None — raw-key `x'<hex>' path is correct (67-byte stackalloc, `CryptographicOperations.ZeroMemory` in `finally`, key never enters SQL text); `ConditionalWeakTable` memoization marks configured only after key+pragmas succeed, and `ClearAllPools()` on teardown (`SqlCipherDatabaseUnlockCoordinator.cs:460`) evicts wrappers so re-unlock re-keys — covered by `PooledConnections_ApplyKeyOncePerNativeHandle_AndReKeyAfterClearAllPools`. The `IsAlreadyConfigured`/`MarkConfigured` check-then-act is non-atomic but benign: the pool hands each native handle to exactly one `SqliteConnection` at a time.
 
-### [ ] R20 — `78837b0b` DESK-17: offload vault-backed and crypto work off the UI thread via `OffUiThread`
+
+### [x] R20 — `78837b0b` DESK-17: offload vault-backed and crypto work off the UI thread via `OffUiThread`
 **Layers**: `Percolator.Desktop` (Common/Threading + Services/Storage, Features/Chats, Inspector, Transports), `Percolator.Desktop.Tests`.
 **Focus**: `OffUiThread` semantics — does it actually marshal to the pool or just `Task.Run` in disguise (and is that honest)? Are wrappers applied at the right boundary (service entry, not inside domain logic)? Did wrapping change exception surfaces (aggregate vs. first), cancellation, or ordering? Any `async void`, `.Result`/`.Wait()` sneaked in (VM-011 forbids), or lambdas capturing mutable VM state read off-thread?
 **Findings**:
+- None — offload boundary is at service/VM entry (correct layer); `FetchConversationsAsync` keeps list mutation on the caller continuation under `_lock`; `RefreshInvitationPayloadAsync` has an inner try/catch and monotonic-version staleness guard with `ConfigureAwait(true)`; `OnPeriodicTimerTick` matches spec (always `TickExpirations`, transfers only when `HasActiveTransfers`, reactive refresh in `OnMessagesLoaded`).
 
-### [ ] R21 — `5253af2d` DESK-17 review fix: drop dead `IPeerContactQueryService` dep
+
+### [x] R21 — `5253af2d` DESK-17 review fix: drop dead `IPeerContactQueryService` dep
 **Layers**: `Percolator.Desktop` (Chats/Services), `Percolator.Desktop.Tests`.
 **Focus**: verify the dep was genuinely unused and removal is complete (no other dangling ctor params/tests left stubbed).
 **Findings**:
+- None — removal complete; test fixture ctor calls and the null-guard test matrix updated to the shorter parameter list.
 
-### [ ] R22 — `00088ace` DESK-17 review fix: repair character-encoding corruption
+
+### [x] R22 — `00088ace` DESK-17 review fix: repair character-encoding corruption
 **Layers**: `Percolator.Desktop` (`PersonaDirectoryService`, `ProfileInspectorViewModel`).
 **Focus**: verify the fix restores correct text only — no logic drift smuggled in with the byte repair; confirm files are now valid UTF-8 per `verify-code-integrity.ps1`.
 **Findings**:
+- **F31 (low)** The repair fixed two mojibake spots but left `ProfileInspectorViewModel.cs` **still invalid UTF-8** — a cp1252 `0x97` byte survived in the `PresetFromUntil` comment (`...preset 0x97 leave unselected`). The fix wasn't verified against `scripts/verify-code-integrity.ps1`, which would have flagged it. Benign in the end: REV-07's mute-state rewrite replaced that comment region, and the current file is clean — but a repair commit that fails the repo's own linter is the exact failure mode the linter exists to catch.
 
-### [ ] R23 — `76ee4e3f` DESK-18: restore sidebar virtualization + keyed in-place list diffing
+
+### [x] R23 — `76ee4e3f` DESK-18: restore sidebar virtualization + keyed in-place list diffing
 **Layers**: `Percolator.Desktop` (Common/Collections `ObservableListDiff`, Chats VM/View/axaml, Shell/QuickSwitcher), `Percolator.Desktop.Tests`.
 **Focus**: diff algorithm correctness — keyed identity vs positional fallback, moves/duplicates, O(n²) worst case on large lists; does it keep scroll position/selection? axaml virtualization attributes real (`VirtualizationMode`, item recycling)? Any reintroduced `Clear()`+refill flash elsewhere?
 **Findings**:
+- **F35 (nit)** `ObservableListDiff.SyncInPlace` assumes unique keys but never validates: duplicate keys in `target` make `IndexOf(previous)` remove the first *equal-valued* element (possibly the wrong duplicate), and duplicate keys in `desired` silently leave `target.Count < desired.Count`. An `AssertUniqueKeys` debug check or explicit contract note would harden it. Otherwise verified — move/insert/replace branches all correct, `i >= target.Count` guard sound, O(n²) acceptable at sidebar scale, axaml restructure matches spec exactly (`Auto,*,Auto,4,Auto,*,Auto` + `GridSplitter`).
 
-### [ ] R24 — `8fbbbe13` DESK-18 review fix: split concatenated using directives
+
+### [x] R24 — `8fbbbe13` DESK-18 review fix: split concatenated using directives
 **Layers**: `Percolator.Desktop` (ChatViewModel, QuickSwitcherViewModel).
 **Focus**: mechanical fix — confirm no namespace dropped or duplicated.
 **Findings**:
+- None — mechanical split, no namespace dropped or duplicated. (The concatenated `using` it fixes was introduced by R23's own diff.)
 
-### [ ] R25 — `6bc4f51d` DESK-19: VM-011 architecture guardrails (blocking bans, EF/ADO isolation, XAML virtualization)
+
+### [x] R25 — `6bc4f51d` DESK-19: VM-011 architecture guardrails (blocking bans, EF/ADO isolation, XAML virtualization)
 **Layers**: `Percolator.Desktop.Tests` (architecture boundary tests only, +262 lines).
 **Focus**: rule enforcement quality — can the IL/reflection scan be gamed (broad exclusion lists, path filters that exempt the very code being checked)? Do the tests actually execute in CI? Are the asserted invariants the right ones (e.g., `.Result`/`.Wait()`/`GetAwaiter().GetResult()` ban in VM code, EF Core types confined to Infrastructure, XAML `VirtualizingStackPanel` presence)? Theater risk: tests that assert files *exist* rather than behavior.
 **Findings**:
+- **F32 (low)** `DesktopAssembly_NeverBlocksSynchronouslyOnTasksOrLocks` over-promises in its name: `Monitor.Enter`/`lock`, `Thread.Join`, `ManualResetEventSlim.Wait` (not `WaitHandle`-derived), `CountdownEvent.Wait`, `Barrier`, and `SpinWait` all escape the ban. The covered set (`Task.Wait*/.Result`, `SemaphoreSlim.Wait`, `WaitHandle.*`, non-state-machine awaiter `GetResult`, `Thread.Sleep`) is the highest-value core, so this is an incomplete ban rather than a wrong one.
+- **F33 (nit)** The XAML walk only treats `ScrollViewer` and vertical `StackPanel` as unbounded — `WrapPanel`, `DockPanel` (last-child fill aside), and custom panels can also measure children with infinite height; a list inside one escapes the check.
+- Otherwise strong: EF/ADO scan covers base types, interfaces, fields, props, params, locals, generic args, and called-method declaring types; repo-root resolution fails loudly; template/popup boundaries correctly scoped.
 
-### [ ] R26 — `fe3fa0ab` route `ChannelPayloadAppendedEvent` to open ChatViewModel reloads
+
+### [x] R26 — `fe3fa0ab` route `ChannelPayloadAppendedEvent` to open ChatViewModel reloads
 **Layers**: `Percolator.Desktop` (Chats/Services `ChatReloadCoordinator`, `SessionScopeFactory`), `Percolator.Desktop.Tests`.
 **Focus**: event routing correctness — how does the coordinator locate "the open" ChatViewModel (registry? predicate on conversation id?) and can events cross-deliver between personas/conversations? Ordering/race: reload triggered before append commits? Unbounded reload storms on batch appends (debounce/coalesce)? Subscription lifetime — who unsubscribes, memory leak risk?
 **Findings**:
+- **F34 (nit)** `ChatReloadCoordinator` XML docs went stale: class summary still says "executed with `AwaitOperation.Drop`" and `TriggerReload` doc still claims in-flight signals are "dropped" — both describe the pre-`Sequential` behavior. The routing itself is sound: `_cache` keyed by `ChannelId` is the right open-chat registry, persona-change `ClearAll` prevents cross-persona delivery, the 50ms debounce still coalesces append bursts, and `Sequential` correctly guarantees no appended event is silently dropped while a reload is in-flight.
 
-### [ ] R27 — `092df022` fix unresolvable brush keys leaving chat surfaces unthemed
+
+### [x] R27 — `092df022` fix unresolvable brush keys leaving chat surfaces unthemed
 **Layers**: `Percolator.Desktop` (axaml only, 5 files).
 **Focus**: are the new keys real resources defined in the theme (`StaticResource` vs `DynamicResource` choice correct for theme switching)? Any hardcoded hex colors substituted where a semantic token existed — the lazy version of this fix?
 **Findings**:
+- None — the old keys (`SurfaceSubtleBrush`, `ControlBorderBrush`, `TextMutedBrush`, etc.) were never defined anywhere in the project (genuinely unresolvable → unthemed surfaces, as diagnosed); the replacements are real FluentAvalonia v2 theme resources (`CardBackgroundFillColor*`, `CardStrokeColor*`, `TextFillColor*`) and `DynamicResource` is correct under `PreferSystemTheme`.
 
-### [ ] R28 — `e3034b51` fix `peer_profiles` dropped at every unlock (snake_case vs PascalCase column check)
+
+### [x] R28 — `e3034b51` fix `peer_profiles` dropped at every unlock (snake_case vs PascalCase column check)
 **Layers**: `Percolator.Infrastructure` (Persistence migrator, `SqlConversationListQueryService`), `Percolator.Infrastructure.Tests`, Desktop.Tests.
 **Focus**: root-cause quality — does the fix check both casings or does it change the schema/assertion to one true form? Interaction with REV-07's entity-keyed migrator map (was the bug in or around that map)? Why did a casing mismatch *drop rows* rather than just mis-detect a column — is destructive migration guarded? Verify the added tests cover unlock→reopen round-trip, not just the column-name helper.
 **Findings**:
+- None — true root-cause fix: `HasColumn` normalizes underscores + `OrdinalIgnoreCase`, so `owner_identity_id` now matches `OwnerIdentityId`; same fix applied to the `EncryptedRosterBlob` check (same latent bug); the destructive drop path is now logged (column list at Info, drop at Warning). Bonus correctness fix: peer-profile reads scoped to `OwnerIdentityId == currentUserGuid`. Interaction with REV-07's entity-keyed map: orthogonal (that map supplies column defaults, this is presence detection).
 
-### [ ] R29 — `4ad662b9` add copy host:port button to relay inspector
+
+### [x] R29 — `4ad662b9` add copy host:port button to relay inspector
 **Layers**: `Percolator.Desktop` (Inspector VM/View/Models), `Percolator.Desktop.Tests`.
 **Focus**: host:port formatting — IPv6 literals need brackets; is the source the *bound* endpoint or a configured-but-unbound value (F2 territory)? Clipboard service abstraction vs direct Avalonia clipboard calls in the VM (layer check)?
 **Findings**:
+- None — `FormatHostPort` brackets IPv6 literals and guards already-bracketed hosts; clipboard goes through the injected `IClipboardService` abstraction (layer-clean, mockable — test verifies `SetTextAsync`); source is the configured directory/channel endpoint, which is the right value for a share-the-address button.
+
 
 ## Findings Summary
 
@@ -270,6 +296,16 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F25 | R13 | ~~Nit~~ Mitigated | Quick-switcher sync filtering — `SyncInPlace` makes it sub-ms; accepted at current scale | descoped |
 | F28 | R16 | Nit | ~~Test probe via `Session.Services` + write repo~~ **FIXED (REV-10)** | REV-10 |
 | F30 | R17 | Nit | ~~Bare OCE catch; eager `string.Join` in LogDebug~~ **FIXED (REV-10)** | REV-10 |
+
+### Second audit — DESK-16+ (R18–R29)
+
+| # | Step | Severity | Finding | Ticket |
+| :-: | :-: | :-: | :--- | :-: |
+| F32 | R25 | Low | Blocking-primitive ban incomplete — `Monitor.Enter`, `Thread.Join`, `ManualResetEventSlim.Wait`, `CountdownEvent.Wait`, `SpinWait` escape; test name claims lock coverage it lacks | — |
+| F31 | R22 | Low | Encoding-repair commit left `ProfileInspectorViewModel.cs` invalid UTF-8 (cp1252 `0x97`); unverified against integrity linter (resolved incidentally by REV-07 rewrite) | — |
+| F33 | R25 | Nit | XAML unbounded-container check misses `WrapPanel`/`DockPanel`/custom panels | — |
+| F34 | R26 | Nit | `ChatReloadCoordinator` docs still describe `AwaitOperation.Drop` after `Sequential` switch | — |
+| F35 | R23 | Nit | `SyncInPlace` assumes unique keys; duplicates silently corrupt (wrong `IndexOf`, count drift) | — |
 
 ---
 
