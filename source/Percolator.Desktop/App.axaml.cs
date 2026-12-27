@@ -119,6 +119,7 @@ public partial class App : Avalonia.Application
 
         var handoff = _host.Services.GetRequiredService<IWindowHandoffCoordinator>();
         handoff.IsSessionUnlocked
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(unlocked =>
             {
                 if (_trayLockItem is not null)
