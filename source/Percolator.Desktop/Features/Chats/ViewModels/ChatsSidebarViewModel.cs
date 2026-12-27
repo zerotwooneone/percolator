@@ -269,6 +269,7 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
             SelectedRelayEndpoint = relay?.Endpoint;
             OnPropertyChanged(nameof(SelectedRelayEndpoint));
             HasSelectedRelay = true;
+            _chatOrder = null;
             _ = RefreshChatOrderAsync();
         }
         else
@@ -292,23 +293,30 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         var relayId = SelectedRelayId;
         if (persona is null || !persona.IdentityId.IsValid || relayId is null)
         {
-            _chatOrder = null;
             return;
         }
 
+        RelayChatOrderDto? order;
         try
         {
             var json = await _settings
                 .GetAppSettingAsync(SidebarLayoutKeys.Chats(persona.IdentityId, relayId.Value))
                 .ConfigureAwait(false);
-            _chatOrder = string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<RelayChatOrderDto>(json);
+            order = string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<RelayChatOrderDto>(json);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to read persisted chat ordering for relay {RelayId}", relayId.Value);
-            _chatOrder = null;
+            order = null;
         }
 
+        // A relay switch during the load must not apply the previous relay's ordering.
+        if (!Equals(SelectedRelayId, relayId))
+        {
+            return;
+        }
+
+        _chatOrder = order;
         RefreshFilteredConversations(_navigationService.ActiveLeftRailTarget.CurrentValue);
     }
 
