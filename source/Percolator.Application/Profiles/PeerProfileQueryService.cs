@@ -82,29 +82,17 @@ public sealed class PeerProfileQueryService : IPeerProfileQueryService
             // Cache-only read path: IsCachedLocally guarantees DownloadBlobAsync takes the
             // local fast path (BlobStorageService.cs:199-202). A CQRS read must never dial the
             // network — cold misses rely on the ingest-time download having succeeded.
-            var linkedRelays = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
-                .Where(entry => entry.LinkedOwnerIdentityIds.Contains(ownerIdentityId))
-                .Select(entry => entry.Endpoint)
-                .ToArray();
-
-            if (TrustedEndpointValidator.Validate(avatarRef.RelayEndpointUri, channelRelayEndpoint: null, linkedRelays)
-                == EndpointValidationResult.AllowedTrusted)
+            // Endpoint trust gates network egress only; a blob already on disk implies prior
+            // trusted ingest or explicit user consent (FetchConsentedUntrustedAvatarAsync),
+            // so re-validating the URI here would deadlock consented avatars.
+            var download = await _blobStorage.DownloadBlobAsync(new BlobDownloadRequest(avatarRef), ct: ct).ConfigureAwait(false);
+            if (download.IsSuccess)
             {
-                var download = await _blobStorage.DownloadBlobAsync(new BlobDownloadRequest(avatarRef), ct: ct).ConfigureAwait(false);
-                if (download.IsSuccess)
+                var bytes = await ReadCappedPngAsync(download.Value!, ct).ConfigureAwait(false);
+                if (bytes is not null)
                 {
-                    var bytes = await ReadCappedPngAsync(download.Value!, ct).ConfigureAwait(false);
-                    if (bytes is not null)
-                    {
-                        return bytes;
-                    }
+                    return bytes;
                 }
-            }
-            else
-            {
-                _logger.LogWarning(
-                    "Skipped avatar fetch for {PeerId}: avatar RelayEndpointUri {Endpoint} is not trusted.",
-                    peerId, avatarRef.RelayEndpointUri);
             }
         }
 

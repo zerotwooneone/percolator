@@ -28,17 +28,22 @@ public sealed class PngBytesToBitmapConverter : IValueConverter
             return null;
         }
 
-        return Cache.GetValue(bytes, static b =>
+        if (Cache.TryGetValue(bytes, out var cached))
         {
-            try
-            {
-                return new Bitmap(new MemoryStream(b, writable: false));
-            }
-            catch
-            {
-                return null!;
-            }
-        });
+            return cached;
+        }
+
+        try
+        {
+            var bitmap = new Bitmap(new MemoryStream(bytes, writable: false));
+            Cache.AddOrUpdate(bytes, bitmap);
+            return bitmap;
+        }
+        catch
+        {
+            // Corrupt/non-PNG bytes fall back to identicon rendering (null return).
+            return null;
+        }
     }
 
     public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>

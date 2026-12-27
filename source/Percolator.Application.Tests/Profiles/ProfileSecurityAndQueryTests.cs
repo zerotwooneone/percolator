@@ -182,16 +182,61 @@ public sealed class ProfileSecurityAndQueryTests
     }
 
     [Test]
-    public async Task GetAvatarAsync_UntrustedRelayUri_ReturnsNullAndDoesNotFetch()
+    public async Task GetAvatarAsync_CachedUntrustedRelayUri_ReturnsCachedBytes()
+    {
+        // Local presence implies prior trusted ingest or explicit consent via
+        // FetchConsentedUntrustedAvatarAsync — endpoint trust gates network egress
+        // (CheckUntrustedAvatarStatusAsync), never reads of bytes already on disk.
+        var peerId = PublicIdentityId.New();
+        var png = PngBytes();
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://untrusted.example.com", png.Length)));
+        _blobStorage.CachedResult = true;
+        _blobStorage.NextDownloadResult = DomainResult<BlobDownloadResult>.Success(
+            new BlobDownloadResult(new MemoryStream(png), "image/png", png.Length));
+
+        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+
+        bytes.Should().Equal(png);
+        _blobStorage.DownloadCallCount.Should().Be(1);
+    }
+
+    [Test]
+    public async Task CheckUntrustedAvatarStatusAsync_UncachedUntrustedUri_RequiresConsent()
+    {
+        var peerId = PublicIdentityId.New();
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://untrusted.example.com")));
+        _blobStorage.CachedResult = false;
+
+        var status = await _queryService.CheckUntrustedAvatarStatusAsync(_ownerId, peerId);
+
+        status.RequiresConsent.Should().BeTrue();
+        status.UntrustedEndpointUri.Should().Be("percolator://untrusted.example.com");
+    }
+
+    [Test]
+    public async Task CheckUntrustedAvatarStatusAsync_CachedBlob_DoesNotRequireConsent()
     {
         var peerId = PublicIdentityId.New();
         await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://untrusted.example.com")));
         _blobStorage.CachedResult = true;
 
-        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+        var status = await _queryService.CheckUntrustedAvatarStatusAsync(_ownerId, peerId);
 
-        bytes.Should().BeNull();
-        _blobStorage.DownloadCallCount.Should().Be(0);
+        status.RequiresConsent.Should().BeFalse("a locally cached blob needs no network fetch, hence no consent");
+        status.UntrustedEndpointUri.Should().BeNull();
+    }
+
+    [Test]
+    public async Task CheckUntrustedAvatarStatusAsync_TrustedUncachedUri_DoesNotRequireConsent()
+    {
+        var peerId = PublicIdentityId.New();
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://relay.example.com")));
+        _blobStorage.CachedResult = false;
+
+        var status = await _queryService.CheckUntrustedAvatarStatusAsync(_ownerId, peerId);
+
+        status.RequiresConsent.Should().BeFalse("trusted (linked) relay endpoints may be fetched without consent");
+        status.UntrustedEndpointUri.Should().BeNull();
     }
 
     [Test]
