@@ -16,7 +16,7 @@ namespace Percolator.Desktop.Common.Services;
 /// <summary>
 /// Default <see cref="IPersonaDirectory"/>: resolved from the authenticated session
 /// container, so the vault's encrypted repositories arrive as constructor dependencies.
-/// There is no sessionless path — the decoy vault produced by duress activation is a real
+/// There is no sessionless path â€” the decoy vault produced by duress activation is a real
 /// vault and is driven through the same session plumbing as any other.
 /// </summary>
 public sealed class PersonaDirectoryService : IPersonaDirectory

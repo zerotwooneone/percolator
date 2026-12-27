@@ -33,7 +33,7 @@ using R3;
 
 /// <summary>
 /// Right-anchored 3-variant inspector (DirectPeer / Group / Relay). Root-resolved
-/// Transient â€” injects no Scoped services and no IServiceScopeFactory ([VM-019]);
+/// Transient — injects no Scoped services and no IServiceScopeFactory ([VM-019]);
 /// all scoped work routes through <see cref="IInspectorActionService"/>.
 /// </summary>
 public sealed partial class ProfileInspectorViewModel : ViewModelBase
@@ -277,7 +277,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
             AvatarBytes = avatar ?? conversation?.AvatarBytes,
             RelayDisplayName = relay?.DisplayName,
             RelayIdentityId = conversation?.RelayId,
-            RelayStatusText = relay is null ? null : $"{relay.Status} Â· {relay.LatencyMs} ms",
+            RelayStatusText = relay is null ? null : $"{relay.Status} · {relay.LatencyMs} ms",
             FormattedSafetyNumber = verification.FormattedSafetyNumber,
             VerificationStatus = verification.VerificationStatus,
             NeedsApproval = verification.NeedsApproval,
@@ -405,7 +405,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     private static MuteDurationPreset? PresetFromUntil(DateTimeOffset? until, DateTimeOffset nowUtc)
     {
         if (until is null || until <= nowUtc) return MuteDurationPreset.Off;
-        // A finite in-flight duration can't be re-expressed as a preset — leave unselected.
+        // A finite in-flight duration can't be re-expressed as a preset � leave unselected.
         return until == DateTimeOffset.MaxValue ? MuteDurationPreset.Always : null;
     }
 
