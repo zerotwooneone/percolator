@@ -62,15 +62,16 @@ public interface IRelayStateService : IDisposable
 
     /// <summary>
     /// Groups two root relay tiles into a new folder inserted at the target's slot index.
-    /// Returns the new folder id.
+    /// Returns the new folder id — <see cref="RelayFolderId.IsValid"/> is false when no
+    /// folder was created.
     /// </summary>
-    Task<Guid> GroupRelaysIntoFolderAsync(PublicIdentityId personaId, PublicIdentityId targetRelayId, PublicIdentityId droppedRelayId, string defaultName = "Folder", CancellationToken ct = default);
+    Task<RelayFolderId> GroupRelaysIntoFolderAsync(PublicIdentityId personaId, PublicIdentityId targetRelayId, PublicIdentityId droppedRelayId, string defaultName = "Folder", CancellationToken ct = default);
 
     /// <summary>
     /// Moves a relay into an existing folder at <paramref name="insertIndex"/> (append when null).
     /// An emptied source folder is dissolved.
     /// </summary>
-    Task MoveRelayIntoFolderAsync(PublicIdentityId personaId, PublicIdentityId relayId, Guid folderId, int? insertIndex = null, CancellationToken ct = default);
+    Task MoveRelayIntoFolderAsync(PublicIdentityId personaId, PublicIdentityId relayId, RelayFolderId folderId, int? insertIndex = null, CancellationToken ct = default);
 
     /// <summary>
     /// Pulls a relay out of its folder and re-inserts it as a root slot at
@@ -79,13 +80,13 @@ public interface IRelayStateService : IDisposable
     Task ExtractRelayFromFolderAsync(PublicIdentityId personaId, PublicIdentityId relayId, int targetRootIndex, CancellationToken ct = default);
 
     /// <summary>Renames a folder and persists the layout.</summary>
-    Task RenameFolderAsync(PublicIdentityId personaId, Guid folderId, string newName, CancellationToken ct = default);
+    Task RenameFolderAsync(PublicIdentityId personaId, RelayFolderId folderId, string newName, CancellationToken ct = default);
 
     /// <summary>Dissolves a folder, splicing its member relays back into the root slot order.</summary>
-    Task UngroupFolderAsync(PublicIdentityId personaId, Guid folderId, CancellationToken ct = default);
+    Task UngroupFolderAsync(PublicIdentityId personaId, RelayFolderId folderId, CancellationToken ct = default);
 
     /// <summary>Persists a folder's expanded/collapsed state.</summary>
-    Task SetFolderExpandedAsync(PublicIdentityId personaId, Guid folderId, bool isExpanded, CancellationToken ct = default);
+    Task SetFolderExpandedAsync(PublicIdentityId personaId, RelayFolderId folderId, bool isExpanded, CancellationToken ct = default);
 
     /// <summary>
     /// Updates the runtime connectivity and latency telemetry for an active relay.

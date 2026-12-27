@@ -22,8 +22,8 @@ public enum MuteDurationPreset
 /// </summary>
 public interface IConversationMuteStateService
 {
-    /// <summary>UTC instant until which the conversation is muted; null = unmuted. MaxValue = Always.</summary>
-    Task<DateTimeOffset?> GetMutedUntilAsync(PublicIdentityId ownerId, ChannelId channelId, CancellationToken ct = default);
+    /// <summary>Current mute state for the conversation; <see cref="ConversationMuteState.Off"/> when unset or the stored value is corrupt.</summary>
+    Task<ConversationMuteState> GetMuteStateAsync(PublicIdentityId ownerId, ChannelId channelId, CancellationToken ct = default);
 
     Task<bool> IsMutedAsync(PublicIdentityId ownerId, ChannelId channelId, DateTimeOffset nowUtc, CancellationToken ct = default);
 

@@ -114,7 +114,7 @@ public sealed class SqliteDatabaseMigrator : IDatabaseMigrator
                 }
 
                 var columnType = property.GetColumnType(storeObject);
-                var nullOrDefault = BuildNullOrDefaultClause(property, columnName, columnType);
+                var nullOrDefault = BuildNullOrDefaultClause(property, columnType);
                 var sql = $"ALTER TABLE \"{tableName}\" ADD COLUMN \"{columnName}\" {columnType} {nullOrDefault};";
                 await _dbContext.Database.ExecuteSqlRawAsync(sql, ct);
                 existingColumns.Add(columnName);
@@ -122,25 +122,37 @@ public sealed class SqliteDatabaseMigrator : IDatabaseMigrator
         }
     }
 
-    private static string BuildNullOrDefaultClause(IProperty property, string columnName, string columnType)
+    // Entity-keyed column defaults for ALTER TABLE ADD COLUMN on legacy vaults.
+    // Keyed on (declaring entity CLR type, property name) — not bare column name —
+    // so a future column that happens to share the name can't silently inherit a
+    // default it shouldn't. Guid.Empty on a RecipientIdentityId means "recipient
+    // unknown — invisible to per-recipient queries" (DESK-10).
+    private const string GuidEmptyDefault = "NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'";
+
+    private static readonly IReadOnlyDictionary<(Type EntityType, string PropertyName), string> ColumnDefaults =
+        new Dictionary<(Type, string), string>
+        {
+            [(typeof(Entities.IdentityProfileEntity), nameof(Entities.IdentityProfileEntity.ProfileRevision))] = "NOT NULL DEFAULT 1",
+            [(typeof(Entities.ChatGroupInvitationEntity), nameof(Entities.ChatGroupInvitationEntity.RecipientIdentityId))] = GuidEmptyDefault,
+            [(typeof(Entities.ChatGroupInvitationMemberEntity), nameof(Entities.ChatGroupInvitationMemberEntity.RecipientIdentityId))] = GuidEmptyDefault,
+            [(typeof(Entities.VaultPendingHandshakeEntity), nameof(Entities.VaultPendingHandshakeEntity.RecipientIdentityId))] = GuidEmptyDefault,
+            [(typeof(Entities.VaultSenderKeyDistributionEntity), nameof(Entities.VaultSenderKeyDistributionEntity.RecipientIdentityId))] = GuidEmptyDefault,
+        };
+
+    private static string BuildNullOrDefaultClause(IProperty property, string columnType)
     {
         if (property.IsNullable)
         {
             return "NULL";
         }
 
-        if (string.Equals(columnName, "ProfileRevision", StringComparison.OrdinalIgnoreCase))
+        if (ColumnDefaults.TryGetValue(
+                (property.DeclaringEntityType.ClrType, property.Name), out var explicitDefault))
         {
-            return "NOT NULL DEFAULT 1";
+            return explicitDefault;
         }
 
         var upperType = columnType.ToUpperInvariant();
-
-        if (string.Equals(columnName, "RecipientIdentityId", StringComparison.OrdinalIgnoreCase) &&
-            upperType.Contains("TEXT"))
-        {
-            return "NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'";
-        }
         if (upperType.Contains("INT"))
         {
             return "NOT NULL DEFAULT 0";

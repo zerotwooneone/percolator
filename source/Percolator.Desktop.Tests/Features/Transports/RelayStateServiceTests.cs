@@ -223,8 +223,8 @@ public sealed class RelayStateServiceTests
         // Persisted order wants folder{b,c} then a; newly linked d has no slot and appends last.
         var layout = new PersonaRelayLayoutDto(new[]
         {
-            new RelayRailSlotDto("Folder", null, folderId, "Work", true, new List<Guid> { b.Value, c.Value }),
-            new RelayRailSlotDto("Relay", a.Value, null, null, false, null),
+            new RelayRailSlotDto(RelayRailSlotKind.Folder, null, folderId, "Work", true, new List<Guid> { b.Value, c.Value }),
+            new RelayRailSlotDto(RelayRailSlotKind.Relay, a.Value, null, null, false, null),
         });
         settings.AppSettings[SidebarLayoutKeys.Relays(_personaId)] = JsonSerializer.Serialize(layout);
         SeedLinks((a, "A"), (b, "B"), (c, "C"), (d, "D"));
@@ -235,7 +235,7 @@ public sealed class RelayStateServiceTests
         var rail = service.RailItems.ToList();
         rail.Should().HaveCount(3);
         var folder = rail[0].Should().BeOfType<RelayFolderModel>().Which;
-        folder.FolderId.Should().Be(folderId);
+        folder.FolderId.Should().Be(RelayFolderId.FromGuid(folderId));
         folder.Name.Should().Be("Work");
         folder.IsExpanded.Should().BeTrue();
         folder.Relays.Select(r => r.RelayIdentityId).Should().Equal(b, c);
@@ -254,9 +254,9 @@ public sealed class RelayStateServiceTests
         var ghost2 = PublicIdentityId.New();
         var layout = new PersonaRelayLayoutDto(new[]
         {
-            new RelayRailSlotDto("Folder", null, Guid.NewGuid(), "Ghosts", true, new List<Guid> { ghost1.Value, ghost2.Value }),
-            new RelayRailSlotDto("Relay", ghost1.Value, null, null, false, null),
-            new RelayRailSlotDto("Relay", live.Value, null, null, false, null),
+            new RelayRailSlotDto(RelayRailSlotKind.Folder, null, Guid.NewGuid(), "Ghosts", true, new List<Guid> { ghost1.Value, ghost2.Value }),
+            new RelayRailSlotDto(RelayRailSlotKind.Relay, ghost1.Value, null, null, false, null),
+            new RelayRailSlotDto(RelayRailSlotKind.Relay, live.Value, null, null, false, null),
         });
         settings.AppSettings[SidebarLayoutKeys.Relays(_personaId)] = JsonSerializer.Serialize(layout);
         SeedLinks((live, "Live"));
@@ -282,7 +282,7 @@ public sealed class RelayStateServiceTests
 
         var folderId = await service.GroupRelaysIntoFolderAsync(_personaId, a, b, "Ops");
 
-        folderId.Should().NotBeEmpty();
+        folderId.IsValid.Should().BeTrue();
         var rail = service.RailItems.ToList();
         rail.Should().ContainSingle();
         var folder = rail[0].Should().BeOfType<RelayFolderModel>().Which;
@@ -294,8 +294,8 @@ public sealed class RelayStateServiceTests
         var persisted = ReadLayout(settings, _personaId);
         persisted.Should().NotBeNull();
         persisted!.Slots.Should().ContainSingle();
-        persisted.Slots[0].Kind.Should().Be("Folder");
-        persisted.Slots[0].FolderId.Should().Be(folderId);
+        persisted.Slots[0].Kind.Should().Be(RelayRailSlotKind.Folder);
+        persisted.Slots[0].FolderId.Should().Be(folderId.Value);
         persisted.Slots[0].MemberRelayIds.Should().Equal(a.Value, b.Value);
     }
 
@@ -410,7 +410,7 @@ public sealed class RelayStateServiceTests
         rail.Should().AllBeOfType<RelayChannelModel>();
         rail.Cast<RelayChannelModel>().Select(r => r.RelayIdentityId).Should().Equal(a, b, c);
         var persisted = ReadLayout(settings, _personaId);
-        persisted!.Slots.Should().OnlyContain(s => s.Kind == "Relay");
+        persisted!.Slots.Should().OnlyContain(s => s.Kind == RelayRailSlotKind.Relay);
     }
 
     [Test]

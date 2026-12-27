@@ -4,7 +4,16 @@ namespace Percolator.Desktop.Features.Transports.Models;
 
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 using Percolator.Domain.Identities;
+
+/// <summary>Discriminator for <see cref="RelayRailSlotDto"/> — serialized as its name for wire compatibility.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<RelayRailSlotKind>))]
+public enum RelayRailSlotKind
+{
+    Relay = 0,
+    Folder = 1
+}
 
 /// <summary>
 /// JSON-serialized Left-Rail layout slot persisted per persona in the vault
@@ -12,7 +21,7 @@ using Percolator.Domain.Identities;
 /// containing member relays ([DESK-13]).
 /// </summary>
 public sealed record RelayRailSlotDto(
-    string Kind, // "Relay" or "Folder"
+    RelayRailSlotKind Kind,
     Guid? RelayId,
     Guid? FolderId,
     string? FolderName,

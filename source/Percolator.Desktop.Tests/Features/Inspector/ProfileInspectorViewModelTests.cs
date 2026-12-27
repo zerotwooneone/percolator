@@ -103,9 +103,9 @@ public sealed class ProfileInspectorViewModelTests
                     peer, null, IdentityVerificationStatus.Default, false, null, null));
 
         _muteMock
-            .Setup(m => m.GetMutedUntilAsync(
+            .Setup(m => m.GetMuteStateAsync(
                 It.IsAny<PublicIdentityId>(), It.IsAny<ChannelId>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((DateTimeOffset?)null);
+            .ReturnsAsync(ConversationMuteState.Off.Instance);
 
         _avatarCacheMock
             .Setup(c => c.GetPeerAvatarAsync(

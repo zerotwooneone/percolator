@@ -259,8 +259,8 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
             SelectedTimerOption = null;
             if (conversation?.ConversationId is { } channelId)
             {
-                var until = await _mute.GetMutedUntilAsync(persona.IdentityId, channelId).ConfigureAwait(true);
-                SelectedMutePreset = PresetFromUntil(until, _time.GetUtcNow());
+                var muteState = await _mute.GetMuteStateAsync(persona.IdentityId, channelId).ConfigureAwait(true);
+                SelectedMutePreset = PresetFromState(muteState, _time.GetUtcNow());
             }
         }
         finally
@@ -356,8 +356,8 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         try
         {
             SelectedTimerOption = null;
-            var until = await _mute.GetMutedUntilAsync(persona.IdentityId, channelId).ConfigureAwait(true);
-            SelectedMutePreset = PresetFromUntil(until, _time.GetUtcNow());
+            var muteState = await _mute.GetMuteStateAsync(persona.IdentityId, channelId).ConfigureAwait(true);
+            SelectedMutePreset = PresetFromState(muteState, _time.GetUtcNow());
         }
         finally
         {
@@ -402,12 +402,13 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         };
     }
 
-    private static MuteDurationPreset? PresetFromUntil(DateTimeOffset? until, DateTimeOffset nowUtc)
+    private static MuteDurationPreset? PresetFromState(ConversationMuteState state, DateTimeOffset nowUtc) => state switch
     {
-        if (until is null || until <= nowUtc) return MuteDurationPreset.Off;
-        // A finite in-flight duration can't be re-expressed as a preset — leave unselected.
-        return until == DateTimeOffset.MaxValue ? MuteDurationPreset.Always : null;
-    }
+        ConversationMuteState.Always => MuteDurationPreset.Always,
+        // A finite in-flight duration can't be re-expressed as a preset â€” leave unselected.
+        ConversationMuteState.MutedUntil m when m.UntilUtc > nowUtc => null,
+        _ => MuteDurationPreset.Off
+    };
 
     partial void OnSelectedMutePresetChanged(MuteDurationPreset? value)
     {

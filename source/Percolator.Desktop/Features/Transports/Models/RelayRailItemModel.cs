@@ -26,7 +26,7 @@ public sealed partial class RelayFolderModel : RelayRailItemModel
     private readonly HashSet<RelayChannelModel> _subscribedMembers = new();
 
     /// <summary>Stable folder identity used by the persisted layout DTO.</summary>
-    public Guid FolderId { get; }
+    public RelayFolderId FolderId { get; }
 
     /// <summary>Member relays in display order. Mutated only by <c>RelayStateService</c>.</summary>
     public ObservableList<RelayChannelModel> Relays { get; }
@@ -51,7 +51,7 @@ public sealed partial class RelayFolderModel : RelayRailItemModel
     /// <summary>True when any member relay has unread messages.</summary>
     public bool HasUnread => UnreadCount > 0;
 
-    public RelayFolderModel(Guid folderId, string name, bool isExpanded)
+    public RelayFolderModel(RelayFolderId folderId, string name, bool isExpanded)
     {
         FolderId = folderId;
         _name = name;

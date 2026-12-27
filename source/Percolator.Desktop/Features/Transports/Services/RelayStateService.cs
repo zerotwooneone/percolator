@@ -31,8 +31,6 @@ using R3;
 /// </summary>
 public sealed class RelayStateService : IRelayStateService
 {
-    private const string SlotKindRelay = "Relay";
-    private const string SlotKindFolder = "Folder";
     private const string DefaultFolderName = "Folder";
 
     private readonly IPersonaRelayQueryService _personaRelayQueryService;
@@ -166,10 +164,10 @@ public sealed class RelayStateService : IRelayStateService
             {
                 foreach (var slot in slots)
                 {
-                    if (string.Equals(slot.Kind, SlotKindFolder, StringComparison.Ordinal) && slot.FolderId is { } folderGuid)
+                    if (slot.Kind == RelayRailSlotKind.Folder && slot.FolderId is { } folderGuid)
                     {
                         var folder = new RelayFolderModel(
-                            folderGuid,
+                            RelayFolderId.FromGuid(folderGuid),
                             string.IsNullOrWhiteSpace(slot.FolderName) ? DefaultFolderName : slot.FolderName!,
                             slot.IsExpanded);
                         if (slot.MemberRelayIds is { } memberIds)
@@ -410,7 +408,7 @@ public sealed class RelayStateService : IRelayStateService
         await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
     }
 
-    public async Task<Guid> GroupRelaysIntoFolderAsync(
+    public async Task<RelayFolderId> GroupRelaysIntoFolderAsync(
         PublicIdentityId personaId,
         PublicIdentityId targetRelayId,
         PublicIdentityId droppedRelayId,
@@ -424,14 +422,14 @@ public sealed class RelayStateService : IRelayStateService
             var dropped = FindRootSlot(droppedRelayId) as RelayChannelModel;
             if (target is null || dropped is null || ReferenceEquals(target, dropped))
             {
-                return Guid.Empty;
+                return default;
             }
 
             _railItems.Remove(dropped);
             var insertAt = _railItems.IndexOf(target);
             _railItems.RemoveAt(insertAt);
 
-            folder = new RelayFolderModel(Guid.NewGuid(), defaultName, isExpanded: true);
+            folder = new RelayFolderModel(RelayFolderId.New(), defaultName, isExpanded: true);
             folder.Relays.Add(target);
             folder.Relays.Add(dropped);
             _railItems.Insert(insertAt, folder);
@@ -445,7 +443,7 @@ public sealed class RelayStateService : IRelayStateService
     public async Task MoveRelayIntoFolderAsync(
         PublicIdentityId personaId,
         PublicIdentityId relayId,
-        Guid folderId,
+        RelayFolderId folderId,
         int? insertIndex = null,
         CancellationToken ct = default)
     {
@@ -507,7 +505,7 @@ public sealed class RelayStateService : IRelayStateService
         await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
     }
 
-    public async Task RenameFolderAsync(PublicIdentityId personaId, Guid folderId, string newName, CancellationToken ct = default)
+    public async Task RenameFolderAsync(PublicIdentityId personaId, RelayFolderId folderId, string newName, CancellationToken ct = default)
     {
         lock (_lock)
         {
@@ -525,7 +523,7 @@ public sealed class RelayStateService : IRelayStateService
         await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
     }
 
-    public async Task UngroupFolderAsync(PublicIdentityId personaId, Guid folderId, CancellationToken ct = default)
+    public async Task UngroupFolderAsync(PublicIdentityId personaId, RelayFolderId folderId, CancellationToken ct = default)
     {
         lock (_lock)
         {
@@ -547,7 +545,7 @@ public sealed class RelayStateService : IRelayStateService
         await PersistLayoutAsync(personaId, ct).ConfigureAwait(false);
     }
 
-    public async Task SetFolderExpandedAsync(PublicIdentityId personaId, Guid folderId, bool isExpanded, CancellationToken ct = default)
+    public async Task SetFolderExpandedAsync(PublicIdentityId personaId, RelayFolderId folderId, bool isExpanded, CancellationToken ct = default)
     {
         lock (_lock)
         {
@@ -661,13 +659,13 @@ public sealed class RelayStateService : IRelayStateService
             switch (item)
             {
                 case RelayChannelModel relay:
-                    slots.Add(new RelayRailSlotDto(SlotKindRelay, relay.RelayIdentityId.Value, null, null, false, null));
+                    slots.Add(new RelayRailSlotDto(RelayRailSlotKind.Relay, relay.RelayIdentityId.Value, null, null, false, null));
                     break;
                 case RelayFolderModel folder:
                     slots.Add(new RelayRailSlotDto(
-                        SlotKindFolder,
+                        RelayRailSlotKind.Folder,
                         null,
-                        folder.FolderId,
+                        folder.FolderId.Value,
                         folder.Name,
                         folder.IsExpanded,
                         folder.Relays.Select(m => m.RelayIdentityId.Value).ToList()));
