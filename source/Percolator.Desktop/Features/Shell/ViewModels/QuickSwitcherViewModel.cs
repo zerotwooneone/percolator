@@ -4,7 +4,7 @@ namespace Percolator.Desktop.Features.Shell.ViewModels;
 
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;using Percolator.Desktop.Common.Collections;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -115,25 +115,26 @@ public sealed partial class QuickSwitcherViewModel : ViewModelBase
 
     private void Refilter()
     {
-        FilteredItems.Clear();
+        IReadOnlyList<QuickSwitcherItemModel> desired;
         if (string.IsNullOrWhiteSpace(Query))
         {
-            foreach (var item in _allItems)
-            {
-                FilteredItems.Add(item);
-            }
+            desired = _allItems;
         }
         else
         {
-            foreach (var scored in _allItems
+            desired = _allItems
                 .Select(item => (Item: item, Score: FuzzyScore(Query, item.Title)))
                 .Where(s => s.Score.HasValue)
                 .OrderByDescending(s => s.Score!.Value)
-                .ThenBy(s => s.Item.Title, StringComparer.OrdinalIgnoreCase))
-            {
-                FilteredItems.Add(scored.Item);
-            }
+                .ThenBy(s => s.Item.Title, StringComparer.OrdinalIgnoreCase)
+                .Select(s => s.Item)
+                .ToList();
         }
+
+        ObservableListDiff.SyncInPlace(
+            FilteredItems,
+            desired,
+            item => (item.Kind, item.RelayIdentityId, item.ChannelId, item.CommandId));
 
         SelectedIndex = FilteredItems.Count > 0 ? 0 : -1;
         OnPropertyChanged(nameof(SelectedItem));

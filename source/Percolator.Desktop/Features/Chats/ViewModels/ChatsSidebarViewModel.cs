@@ -14,6 +14,7 @@ using ObservableCollections;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Application.Connections;
 using Percolator.Desktop.Common.Behaviors;
+using Percolator.Desktop.Common.Collections;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Storage;
@@ -482,17 +483,9 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
 
         lock (_lock)
         {
-            _directList.Clear();
-            foreach (var item in direct)
-            {
-                _directList.Add(item);
-            }
-
-            _groupList.Clear();
-            foreach (var item in groups)
-            {
-                _groupList.Add(item);
-            }
+            // ConversationId is null for pending-outbound rows — key on the full identity tuple.
+            ObservableListDiff.SyncInPlace(_directList, direct, c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId));
+            ObservableListDiff.SyncInPlace(_groupList, groups, c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId));
         }
 
         DirectCount = direct.Count;

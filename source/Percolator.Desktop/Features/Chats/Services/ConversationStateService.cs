@@ -16,6 +16,7 @@ using Percolator.Application.Connections.Events;
 using Percolator.Application.Ports;
 using Percolator.Application.Profiles.Events;
 using Percolator.Desktop.Common;
+using Percolator.Desktop.Common.Collections;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Chats.Models;
@@ -363,19 +364,14 @@ public sealed class ConversationStateService : IConversationStateService
                         return;
                     }
 
-                    // Preserve existing pending outbound items that haven't established connection yet
-                    var pendingOutbound = _conversationsList.Where(c => c.IsPendingOutbound).ToList();
-
-                    _conversationsList.Clear();
-
-                    // Add loaded conversations from chat service
+                    var desired = new List<ConversationSummaryModel>(conversations.Count);
                     foreach (var conv in conversations)
                     {
                         var peerId = conv.RemotePeerId ?? (conv.Kind == ConversationChannelKind.Direct ? conv.LastAuthorId ?? personaId : new PublicIdentityId(conv.ChannelId.Value));
                         var title = profiles.TryGetValue(peerId, out var profile) && !string.IsNullOrWhiteSpace(profile.DisplayName)
                             ? profile.DisplayName
                             : conv.Title;
-                        _conversationsList.Add(new ConversationSummaryModel(
+                        desired.Add(new ConversationSummaryModel(
                             conv.ChannelId,
                             peerId,
                             title,
@@ -390,14 +386,30 @@ public sealed class ConversationStateService : IConversationStateService
                             avatarBytes: avatarByPeer.GetValueOrDefault(peerId)));
                     }
 
-                    // Restore pending outbound items
-                    foreach (var pending in pendingOutbound)
+                    // Preserve existing pending outbound items that haven't established connection yet
+                    foreach (var pending in _conversationsList.Where(c => c.IsPendingOutbound))
                     {
-                        if (!_conversationsList.Any(c => c.PeerOrGroupId == pending.PeerOrGroupId))
+                        if (!desired.Any(c => c.PeerOrGroupId == pending.PeerOrGroupId))
                         {
-                            _conversationsList.Add(pending);
+                            desired.Add(pending);
                         }
                     }
+
+                    ObservableListDiff.SyncInPlace(
+                        _conversationsList,
+                        desired,
+                        c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId),
+                        (existing, wanted) =>
+                        {
+                            existing.DisplayName = wanted.DisplayName;
+                            existing.AvatarHash = wanted.AvatarHash;
+                            existing.AvatarBytes = wanted.AvatarBytes;
+                            existing.LastMessageSnippet = wanted.LastMessageSnippet;
+                            existing.LastActivityUtc = wanted.LastActivityUtc;
+                            existing.UnreadCount = wanted.UnreadCount;
+                            existing.IsPendingOutbound = wanted.IsPendingOutbound;
+                            existing.DeliveryStatus = wanted.DeliveryStatus;
+                        });
                 }
 
                 PushRelayUnreadCounts();

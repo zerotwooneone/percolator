@@ -24,11 +24,11 @@
                            TextTrimming="CharacterEllipsis" />
             </Border>
 
-            <ScrollViewer Grid.Row="1">
-                <StackPanel IsVisible="{Binding HasSelectedRelay}">
+            <Grid Grid.Row="1" RowDefinitions="Auto,*,Auto,4,Auto,*,Auto"
+                  IsVisible="{Binding HasSelectedRelay}">
 
                     <!-- Pinned DIRECT MESSAGES section -->
-                    <Grid ColumnDefinitions="*,Auto" Margin="12,10,8,0">
+                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="12,10,8,0">
                         <TextBlock Grid.Column="0"
                                    Text="DIRECT MESSAGES"
                                    Theme="{StaticResource CaptionTextBlockStyle}"
@@ -43,7 +43,7 @@
                         </Button>
                     </Grid>
 
-                    <ListBox ItemsSource="{Binding DirectConversations}"
+                    <ListBox Grid.Row="1" ItemsSource="{Binding DirectConversations}"
                              SelectedItem="{Binding SelectedConversation, Mode=TwoWay}"
                              SelectionMode="Single"
                              Background="Transparent"
@@ -120,14 +120,20 @@
                         </ListBox.ItemTemplate>
                     </ListBox>
 
-                    <TextBlock Text="No direct messages on this relay."
+                    <TextBlock Grid.Row="2" Text="No direct messages on this relay."
                                Theme="{StaticResource CaptionTextBlockStyle}"
                                Foreground="{DynamicResource TextFillColorTertiaryBrush}"
                                Margin="16,6,0,6"
                                IsVisible="{Binding !HasDirectConversations}" />
 
+                    <GridSplitter Grid.Row="3"
+                                  Height="4"
+                                  HorizontalAlignment="Stretch"
+                                  ResizeDirection="Rows"
+                                  Background="Transparent" />
+
                     <!-- Pinned GROUPS section -->
-                    <Grid ColumnDefinitions="*,Auto" Margin="12,10,8,0">
+                    <Grid Grid.Row="4" ColumnDefinitions="*,Auto" Margin="12,10,8,0">
                         <TextBlock Grid.Column="0"
                                    Text="GROUPS"
                                    Theme="{StaticResource CaptionTextBlockStyle}"
@@ -142,7 +148,7 @@
                         </Button>
                     </Grid>
 
-                    <ListBox ItemsSource="{Binding GroupConversations}"
+                    <ListBox Grid.Row="5" ItemsSource="{Binding GroupConversations}"
                              SelectedItem="{Binding SelectedConversation, Mode=TwoWay}"
                              SelectionMode="Single"
                              Background="Transparent"
@@ -198,13 +204,12 @@
                         </ListBox.ItemTemplate>
                     </ListBox>
 
-                    <TextBlock Text="No groups on this relay."
+                    <TextBlock Grid.Row="6" Text="No groups on this relay."
                                Theme="{StaticResource CaptionTextBlockStyle}"
                                Foreground="{DynamicResource TextFillColorTertiaryBrush}"
                                Margin="16,6,0,6"
                                IsVisible="{Binding !HasGroupConversations}" />
-                </StackPanel>
-            </ScrollViewer>
+            </Grid>
 
             <!-- Zero-relay onboarding state -->
             <StackPanel Grid.Row="1"

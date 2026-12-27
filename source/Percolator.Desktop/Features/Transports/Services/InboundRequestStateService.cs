@@ -16,6 +16,7 @@ using Percolator.Application.Connections;
 using Percolator.Application.Ports;
 using Percolator.Application.Profiles.Events;
 using Percolator.Desktop.Common;
+using Percolator.Desktop.Common.Collections;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Transports.Models;
@@ -259,20 +260,21 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
                         return;
                     }
 
-                    _requestsList.Clear();
+                    var desiredRequests = new List<InboundPendingRequestModel>(pending.Count);
                     foreach (var item in pending)
                     {
                         var hex = item.IdentityId.Value.ToString("N");
                         var preview = hex.Length >= 8 ? $"{hex[..4]}...{hex[^4..]}" : hex;
-                        _requestsList.Add(new InboundPendingRequestModel(
+                        desiredRequests.Add(new InboundPendingRequestModel(
                             item.IdentityId,
                             string.IsNullOrWhiteSpace(item.DisplayName) ? $"Peer {preview}" : item.DisplayName,
                             preview,
                             item.AddedAtUtc,
                             avatars.GetValueOrDefault(item.IdentityId)));
                     }
+                    ObservableListDiff.SyncInPlace(_requestsList, desiredRequests, m => m.RequesterId);
 
-                    _groupInvitesList.Clear();
+                    var desiredInvites = new List<PendingGroupInviteModel>(pendingInvites.Count);
                     foreach (var invite in pendingInvites)
                     {
                         var inviterHex = invite.InviterId.Value.ToString("N");
@@ -283,7 +285,7 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
                                 r.Endpoint.Value, invite.RelayEndpoint, StringComparison.OrdinalIgnoreCase));
 
                         inviterProfiles.TryGetValue(invite.InviterId, out var profile);
-                        _groupInvitesList.Add(new PendingGroupInviteModel(
+                        desiredInvites.Add(new PendingGroupInviteModel(
                             invite.InvitationId,
                             invite.TargetGroupChannelId,
                             invite.GroupName,
@@ -294,6 +296,7 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
                             relayEntry?.RelayIdentityId,
                             DateTimeOffset.FromUnixTimeMilliseconds((long)invite.ExpiresAtUnixMs)));
                     }
+                    ObservableListDiff.SyncInPlace(_groupInvitesList, desiredInvites, m => m.InvitationId);
                 }
             }
             catch (OperationCanceledException)

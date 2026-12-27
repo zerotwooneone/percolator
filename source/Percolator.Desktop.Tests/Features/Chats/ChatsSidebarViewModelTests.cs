@@ -324,4 +324,30 @@ public sealed class ChatsSidebarViewModelTests
         var persisted = System.Text.Json.JsonSerializer.Deserialize<RelayChatOrderDto>(settings[key]);
         persisted!.DirectChannelIds.Should().Equal(c2.Value, c3.Value, c1.Value);
     }
+
+    [Test]
+    public void Refilter_PreservesModelIdentity_AndSelection_AcrossRefresh()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        var directConv = new ConversationSummaryModel(
+            channelId, PublicIdentityId.New(), "Bob", ConversationChannelKind.Direct,
+            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
+        _fakeConversationService.BackingList.Add(directConv);
+        _navigationService.NavigateToRelay(_relayId);
+        _navigationService.SelectConversation(channelId);
+
+        vm.SelectedConversation.Should().BeSameAs(directConv);
+
+        // Simulate a reload: unread/snippet mutation plus collection churn triggers the
+        // SyncInPlace refilter — surviving rows must keep their object identity.
+        directConv.UnreadCount = 3;
+        directConv.LastMessageSnippet = "new snippet";
+        _fakeConversationService.BackingList.Remove(directConv);
+        _fakeConversationService.BackingList.Add(directConv);
+
+        vm.SelectedConversation.Should().BeSameAs(directConv);
+        vm.DirectConversations.Should().ContainSingle()
+            .Which.Should().BeSameAs(directConv);
+    }
 }

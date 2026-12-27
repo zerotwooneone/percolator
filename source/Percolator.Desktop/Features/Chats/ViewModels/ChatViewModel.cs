@@ -25,7 +25,8 @@ using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Desktop.Common;
-using Percolator.Desktop.Common.Navigation;
+
+using Percolator.Desktop.Common.Collections;using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Chats.Models;
@@ -302,6 +303,23 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         lock (_lock)
         {
+            // Evict rows whose message no longer exists in the reloaded snapshot (e.g. after
+            // ChannelHistoryClearedEvent) — an empty snapshot clears everything. When backward
+            // pagination lands, older pages must merge here rather than evict.
+            var loadedIds = new HashSet<PayloadId>(readModels.Select(r => r.Id));
+            for (var i = _messagesList.Count - 1; i >= 0; i--)
+            {
+                if (!loadedIds.Contains(_messagesList[i].Id))
+                {
+                    _messagesList[i].Dispose();
+                    _messagesList.RemoveAt(i);
+                }
+            }
+            foreach (var staleId in _modelsById.Keys.Where(id => !loadedIds.Contains(id)).ToList())
+            {
+                _modelsById.Remove(staleId);
+            }
+
             foreach (var readModel in readModels)
             {
                 var isOutgoing = myId.IsValid && readModel.AuthorId == myId;
@@ -441,16 +459,15 @@ public sealed partial class ChatViewModel : ViewModelBase
         }
 
         // Update available candidate contacts for introduction
-        AvailableCandidatesForIntro.Clear();
-        foreach (var conv in _conversationStateService.Conversations)
-        {
-            if (conv.ConversationId != _channelId &&
+        var candidates = _conversationStateService.Conversations
+            .Where(conv => conv.ConversationId != _channelId &&
                 conv.PeerOrGroupId.IsValid &&
                 (match == null || conv.PeerOrGroupId != match.PeerOrGroupId))
-            {
-                AvailableCandidatesForIntro.Add(conv);
-            }
-        }
+            .ToList();
+        ObservableListDiff.SyncInPlace(
+            AvailableCandidatesForIntro,
+            candidates,
+            c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId));
         if (SelectedCandidateForIntro == null && AvailableCandidatesForIntro.Count > 0)
         {
             SelectedCandidateForIntro = AvailableCandidatesForIntro[0];
