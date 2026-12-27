@@ -1,406 +1,486 @@
 # Percolator.Desktop Implementation Plan
 
----
+Authoritative references: [`spec/Design.md`](spec/Design.md) (architecture & invariants), [`shell-flow.md`](shell-flow.md) (UX & layout).
 
-## 1. Executive Summary & Core Architectural Invariants
+## Implementation Constraints (Apply to Every Ticket)
 
-`Percolator.Desktop` is the cross-platform desktop UI for the Percolator ecosystem, targeting **Windows, Linux, and macOS** using **Avalonia UI 11.2**, **FluentAvalonia 2.1**, **CommunityToolkit.Mvvm 8.4**, **R3 1.3.1**, **R3Extensions.Avalonia 1.3.1**, and **ObservableCollections.R3 3.3.4** on **.NET 10**.
-
-### 1.1 Architectural & Security Invariants
-
-1. **Two-Stage Container Architecture & Zero-Repository Pre-Unlock Gate (`DEP-DESKTOP-TWO-STAGE-CONTAINER-LIFECYCLE`, `DEP-DESKTOP-STARTUP-VAULT-AUTHENTICATION`, `INV-DESKTOP-TWO-STAGE-HANDOFF`)**:
-   * **Unified Encrypted SQLite (`percolator.db`)**: All application data resides in a single database encrypted with SQLCipher AES-256-CBC with WAL mode (`DEC-SQLITE-WAL-PRAGMAS`).
-   * **Bootstrap Container (Root DI)**: On startup, `App.axaml.cs` builds a lightweight container hosting only core presentation and bootstrap infrastructure (`IWindowManager`, `IWindowHandoffCoordinator`, `ICryptoEngine`, `IDateTimeProvider`, and `IDatabaseUnlockCoordinator`). **Zero SQLite DbContexts, repositories, or background sync workers exist in memory prior to unlock.**
-   * **Unified Startup Frame ($480 \times 600\text{ px}$)**:
-     * Screen 1 (Vault Setup / Unlock) and Screen 2 (Identity & Exchange Gate) share a single centered window frame to eliminate screen flashing or awkward window resizing during startup.
-     * *First-Time Setup (`DatabaseSetupStatus.Uninitialized`)*: Guides the user to create a master password and optional emergency duress passphrase. An empty master password (`""`) triggers an explicit confirmation dialog before vault initialization.
-     * *Subsequent Launches (`DatabaseSetupStatus.Locked`)*: Presents the passphrase field requiring explicit unlock.
-     * *Duress Kill Switch & Decoy Transition (`DEC-TWIN-SLOT-DURESS-HEADER`)*: Entering an established duress passphrase cryptographically shreds the real vault key and header in $< 2\text{ ms}$, creates a valid decoy database encrypted with the duress key, and transitions seamlessly into Screen 2 (State 2B: Empty Vault) with zero error popups, alert badges, or forensic crash indicators.
-   * **Canary Verification & Post-Unlock Schema Initialization (`DEC-CANARY-ERROR26-UNWRAP`)**:
-     * Derives a 256-bit candidate key using Argon2id ($m=64\text{ MB}$, $t=3\text{ iterations}$, $p=4\text{ lanes}$, `DEC-ARGON2ID-PARAMETERS`) and evaluates AEAD slots.
-     * Validates passphrase with an isolated canary query `SELECT count(*) FROM sqlite_master;`, explicitly trapping native error code `26` (`SQLITE_NOTADB`).
-     * On success, `IDatabaseMigrator` applies the current EF Core model DDL cleanly via `GenerateCreateScript()`. During active pre-production development, **no EF Core migrations or ad-hoc `ALTER TABLE` upgrade scripts are used**—modify entities and `PercolatorDbContext.OnModelCreating` directly and delete local `.db` files when schema changes.
-   * **Authenticated Host (`IHost`)**:
-     * Instantiates an executable-composed child `IHost` (`DesktopStage2SessionFactory` per `DEC-EXECUTABLE-SESSION-COMPOSITION`) containing `PercolatorDbContext`, connection pools with native `SQLitePCL.raw.sqlite3_key` interceptor (`DEC-PINNED-SQLITE-KEY`), domain repositories, query services, and background workers, enforcing `ValidateScopes` and `ValidateOnBuild`.
-     * `await session.StartAsync()` automatically discovers and launches all registered `IHostedService` instances.
-   * **Window Handoff & Relocking (`DEP-DESKTOP-SESSION-LOCK-ZEROIZATION`)**:
-     * On persona/exchange launch confirmation, `StartupWindow` closes and `MainWindow` ($1200 \times 800\text{ px}$) opens, restoring saved window geometry via `IShellWindowGeometryStore`.
-     * Session lock or app exit shows `StartupWindow` first, closes `MainWindow` (persisting geometry while the Stage-2 container is still live), triggers `session.StopAsync()`, flushes connection pools via `SqliteConnection.ClearAllPools()`, zeroizes the key buffer via `CryptographicOperations.ZeroMemory`, disposes the authenticated `IHost`, and leaves `StartupWindow` in Screen 1B unlock state.
-2. **Total Network Stealth Startup Invariant (`DEP-DESKTOP-PRE-ACTIVATION-STEALTH`, `INV-DESKTOP-STEALTH-ACTIVATION-GATE`)**:
-   * On launch, the application operates in **total network stealth**—zero sockets bound and zero Kestrel/gRPC listeners or relay drain streams active.
-   * Personas never bind chat listener ports; local sockets bind **only** when a user explicitly selects a **Self-Hosted Exchange** for launch in Screen 2 (`IdentityGateView`), and outbound relay connections begin only after explicit persona launch.
-   * Session lock immediately terminates all self-hosted exchange listeners and active relay connections, returning the application to stealth mode.
-3. **Inbound Connection Silence Invariant (`DEP-DESKTOP-UNSOLICITED-CONSENT-GATE`, `DEC-PULL-BASED-CONSENT-STAGING`, `DEP-DESKTOP-PEER-BLOCK-UI-SILENCE`)**:
-   * Inbound unsolicited 1:1 handshakes and Group V2 invitations **must never** interrupt the user with OS toasts, audio pings, or popup modals.
-   * Inbound requests illuminate a subtle indicator badge on the `[Pending Requests]` button anchored at the bottom of the Left Sidebar (above the active persona avatar); user review is strictly pull-based.
-4. **Domain Purity & Presentation Model Isolation (`DEP-DESKTOP-SEGREGATION-ROLE`, `INV-DESKTOP-PRESENTATION-MODELS`)**:
-   * `Percolator.Domain` is strictly isolated from UI dependencies (zero UI interfaces, zero dispatcher calls, zero snapshotting methods on domain entities).
-   * All reactive UI models live exclusively in `Percolator.Desktop.Features.*.Models`.
-   * Presentation models implement `.ToSnapshot()` returning immutable C# `record` types for lock-free background reads, caching, and export.
-5. **State Ownership Boundary (`INV-DESKTOP-STATEFUL-PROJECTIONS`, `INV-DESKTOP-THREAD-DISCIPLINE`)**:
-   * **Local State (Owned by ViewModels)**: Transient view state (input text, validation errors, accordion expansion, dialog visibility, scroll offsets) is private to the ViewModel.
-   * **Shared State (Owned by Stateful UI Services)**: Cross-cutting presentation state (active personas, linked relays, quarantined 1:1 & group consent queue, conversation directory, and volatile drafts) is owned exclusively by session-scoped **Stateful UI Services** (`CurrentPersonaService`, `RelayStateService`, `InboundRequestStateService`, `ConversationStateService`, `ShellNavigationStateService`, `ChatDraftStateService`).
-   * Stateful UI Services are **100% UI-agnostic**—they operate on background worker threads, guard mutations with concurrency gates (`lock` / `SemaphoreSlim`), and expose canonical read-only synchronized views (`ISynchronizedView<TSource, TView>`) or `IReadOnlyList<T>` (`[UISS-002]`, `[UISS-005]`).
-6. **Volatile Draft & LRU ViewModel Caching (`DEP-DESKTOP-VOLATILE-DRAFT-ISOLATION`, `DEC-LRU-SESSION-SCOPES`, `DEC-DEBOUNCED-DROP-RELOAD`)**:
-   * The desktop application maintains an in-memory `ChatDraftStateService` and an LRU cache of recently active `ChatViewModel` child DI scopes (`SessionScopeFactory`, capacity 3–5).
-   * Switching between chats or personas restores unsent message drafts, scroll positions, and composer state from volatile memory without database re-fetching or schema pollution.
-7. **Strict R3 Reactive Programming Rules (`R3-001` through `R3-014`)**:
-   * **Avalonia Dispatcher Integration (`R3-001`)**: Configured in `Program.cs` via `.UseR3()`, wiring `AvaloniaDispatcherTimeProvider` and `AvaloniaDispatcherFrameProvider` into `ObservableSystem`.
-   * **Filter Early, Marshal Late (`R3-002`, `R3-011`)**: Perform filtering, deduplication, debounce, and sorting on background worker threads; only marshal to the UI thread at the terminal step via `.ObserveOnCurrentSynchronizationContext()` or `.ObserveOnUIThread()`.
-   * **Throttle the Firehose (`R3-007`)**: High-frequency streaming events must be sampled (`.Sample(TimeSpan.FromMilliseconds(16), _timeProvider)`) to protect the UI thread from 60fps+ inundation.
-8. **CQRS Read Model Boundary & Domain Repository Prohibition (`[VM-006]`, `anti-shortcut-discipline` Rule 6)**:
-   * **Strict CQRS Read Rule**: UI State Services and ViewModels MUST NEVER inject write-side domain aggregate repositories (`*Repository`) to load data for UI display.
-   * **Mandatory Query Services**: All UI list populations and read projections MUST consume dedicated CQRS Query Services (`*QueryService`: `IPersonaRelayQueryService`, `IPeerContactQueryService`, `IGroupInvitationQueryService`, `IConversationListQueryService`, `IChatMessageQueryService`, `IPeerProfileQueryService`) returning flat, immutable read models (`*ReadModel`). Domain repositories are reserved strictly for transactional write operations inside application workflows.
-9. **Zero-Tolerance Anti-Shortcut Disciplines (`[VM-003]`, `[VM-018]`, `[VM-019]`, `[UISS-002]`, `[UISS-005]`, `[UISS-006]`)**:
-   * **Mandatory Constructor DI (`[VM-003]`)**: All required dependencies must be non-nullable constructor parameters validated with `ArgumentNullException.ThrowIfNull(dep)`. Nullable defaults (`dep = null`) or default mock fallbacks to take shortcuts in tests are strictly prohibited.
-   * **Prohibition Against Synthetic In-Memory Databases (`anti-shortcut-discipline` Rule 2)**: Storing mutable dictionaries of all messages or contacts in RAM as a duplicate database is strictly prohibited. Historical data resides in encrypted SQLite; UI State Services manage only shared *transient* presentation state.
-   * **Ban `GlobalUsings.cs` Catch-All Shims**: Adding `global using` directives (`GlobalUsings.cs`) to mask missing `using` statements after moving/renaming types is strictly prohibited.
-   * **Safe Collection Event Dispatching (`[VM-019]`)**: When calling `view.ToNotifyCollectionChanged(...)`, conditionally pass `SynchronizationContextCollectionEventDispatcher.Current` only if `SynchronizationContext.Current != null`. Unconditional access throws `TypeInitializationException` in unit tests.
-   * **Compiled Bindings Contract (`[VM-018]`)**: All Views and `DataTemplate` roots must specify explicit `x:DataType` to prevent runtime reflection fallback.
+- **Platform & Packages**: .NET 10 (`net10.0-windows10.0.19041.0;net10.0` on Windows, `net10.0` elsewhere), Avalonia UI `11.2.5`, FluentAvalonia `2.1.0`, CommunityToolkit.Mvvm `8.4.0`, R3 `1.3.1`, ObservableCollections.R3 `3.3.4`. **Do not add new NuGet packages.**
+- **No EF Core migrations**: Pre-production dev only. Modify entity classes and `PercolatorDbContext.OnModelCreating` directly; `GenerateCreateScript()` creates fresh schemas and developers delete local `.db` files on schema changes.
+- **Strict DI Lifetimes (`ValidateScopes = true`, `ValidateOnBuild = true`, `[VM-003]`)**:
+  - `DesktopStage2SessionFactory` enables `ValidateScopes` and `ValidateOnBuild`.
+  - **Singleton** services (`RelayStateService`, `InboundRequestStateService`, `ConversationStateService`, `CurrentPersonaService`, `ShellNavigationStateService`, `ChatDraftStateService`, `SessionScopeFactory`) MUST NOT ctor-inject **Scoped** services (`IProfileSyncWorkflow`, `IGroupLifecycleService`, `IChatService`, `IRelayLinkWorkflow`, `IPersonaProvisioningService`, `IOutboundConnectionWorkflow`). Resolve scoped workflows inside `using var scope = _scopeFactory.CreateScope();` via `IServiceScopeFactory`.
+  - **Dialog ViewModels** opened via `IWindowManager.ShowDialogAsync<TVm, ...>` run inside a per-dialog `IServiceScope` and MAY ctor-inject scoped workflows directly (never inject `IServiceProvider` or `IServiceScopeFactory` into ViewModels).
+  - Every constructor dependency MUST be non-nullable and validated with `ArgumentNullException.ThrowIfNull(...)`. Nullable optional service parameters (`= null`) are forbidden.
+- **Strict CQRS (`[VM-006]`)**: Desktop ViewModels and UI State Services MUST NOT inject write-side `*Repository` interfaces from `Percolator.Domain` or `Percolator.Infrastructure.Persistence` (except `IDesktopSettingsRepository` for UI layout/preferences). Read UI data exclusively through `*QueryService` ports returning immutable `*ReadModel` records.
+- **Dialog Prompts (`[VM-014]`)**: Use `IDialogService.ShowAsync(new DialogRequest(Title, Message, PrimaryButtonText, CloseButtonText), ct)` which returns `Task<DialogResult>` (`DialogResult.Primary` vs. `DialogResult.None`). Never construct modal windows in ViewModels or code-behind.
+- **R3 & Collections (`[R3-002]`, `[R3-011]`, `[VM-018]`, `[VM-019]`)**:
+  - Filter/debounce/sort off the UI thread; marshal only at the terminal `.ObserveOnCurrentSynchronizationContext()` / `.ObserveOnUIThread()`.
+  - Always create UI collection projections with:
+    `SynchronizationContext.Current != null ? view.ToNotifyCollectionChanged(SynchronizationContextCollectionEventDispatcher.Current) : view.ToNotifyCollectionChanged()`
+    and `.AddTo(ref Bag)`.
+  - Every `.axaml` root and `DataTemplate` MUST declare explicit `x:DataType`.
+- **No `GlobalUsings.cs` shims & Zero `Task.Delay` in tests (`[VM-010]`)**: Use explicit `using` statements and `FakeTimeProvider` / R3 / `TaskCompletionSource` synchronization.
 
 ---
 
-## 2. Technology Stack & Component Architecture
+## Tickets (`[DESK-08]` – `[DESK-15]`)
 
-| Component | Library / Framework | Architectural Purpose |
-| :--- | :--- | :--- |
-| **UI Framework** | Avalonia UI 11.2 | Cross-platform XAML rendering engine for Windows, Linux, and macOS |
-| **Control System** | FluentAvalonia 2.1 | Fluent v2 WinUI styling, `FluentAvaloniaTheme`, dynamic palettes, `ContentDialog` |
-| **Session Lifecycle** | `DesktopStage2SessionFactory` & `IWindowHandoffCoordinator` | Executable-composed Stage-2 `IHost`, startup-to-shell window swap, geometry persistence, and secure relock |
-| **Privacy & Security** | `INetworkStealthGate` | Gated listener activation ensuring zero open sockets until self-hosted exchange confirmation |
-| **Port Leasing** | `IPortReservationService` | Dynamic port availability probing, conflict detection, and leasing for self-hosted exchanges |
-| **Draft Caching** | `IChatDraftStateService` | Volatile in-memory draft, scroll offset, and attachment caching |
-| **Iconography** | Segoe Fluent Icons + FiraCode Nerd Font | Fluent icons for UI controls; embedded Nerd Font for network & relay glyphs |
-| **Custom UI Primitives** | `PeerAvatar`, `StatusChip`, `Badge` | Reusable controls for profile pictures/identicons, status pills, and notification badges |
-| **Session Scoping** | `SessionScopeFactory` | LRU-cached child DI scopes for active conversation ViewModels (`DEC-LRU-SESSION-SCOPES`) |
-| **Data Synchronization** | `ChatReloadCoordinator` | Debounced reactive query batching with `AwaitOperation.Drop` (`DEC-DEBOUNCED-DROP-RELOAD`) |
-| **MVVM Tooling** | CommunityToolkit.Mvvm 8.4 | Source-generated `[ObservableProperty]`, `[RelayCommand]` |
-| **Reactive Pipelines** | R3 (v1.3.1) + R3Extensions.Avalonia | Reactive pipelines and Avalonia Dispatcher providers |
-| **Collection Sync** | ObservableCollections.R3 (v3.3.4) | Synchronized collection projections and free-threaded `ObservableList<T>` |
-| **Hosting & DI** | `Microsoft.Extensions.Hosting` | Two-stage dependency injection (`BootstrapContainer` vs. `AuthenticatedSession`) |
-| **Domain & App Core** | `Percolator.Domain`, `Percolator.Application`, `Percolator.Apps.Chat` | Relay-only Sealed Sender messaging, PQXDH/Double Ratchet, Group V2 SenderKey, profiles, and invitations |
-
----
-
-## 3. UI Directory Structure & Layout
-
-```
-Percolator.Desktop/
-├── Assets/
-│   └── Fonts/
-│       └── FiraCodeNerdFontMono-Regular.ttf
-├── Common/
-│   ├── Behaviors/                        # Badge.cs, SidebarDragDropBehavior.cs ([DESK-13])
-│   ├── Controls/                         # NerdGlyph.cs, NerdIcon.cs, NerdIconSource.cs, PeerAvatar, StatusChip
-│   ├── Converters/                       # IdentityHashToBrushConverter, PngBytesToBitmapConverter ([DESK-09])
-│   ├── EventBusExtensions.cs             # ObserveEvent<T> / ObserveEventOnUIThread<T>
-│   ├── Navigation/                       # IShellNavigationStateService.cs, LeftRailTarget.cs, ShellNavigationStateService.cs
-│   ├── Services/                         # CurrentPersonaService, PersonaDirectoryService, ExchangeDirectoryService, NetworkStealthGate, QrCodeGenerator, IdenticonGenerator, PlatformNotificationBridge ([DESK-14])
-│   ├── Session/                          # DesktopStage2SessionFactory.cs, DesktopSessionServiceCollectionExtensions.cs
-│   ├── Storage/                          # IDesktopSettingsRepository.cs, VaultDesktopSettingsRepository.cs
-│   ├── Styles/                           # Spacing.axaml, CustomStyles.axaml
-│   └── Windowing/                        # IWindowManager.cs, WindowManager.cs, IWindowHandoffCoordinator.cs, WindowHandoffCoordinator.cs, VaultShellWindowGeometryStore.cs
-├── Features/
-│   ├── Startup/                          # Screen 1 (Vault Gate) & Screen 2 (Identity & Exchange Gate, 480x600)
-│   │   ├── Models/                       # StartupStateModel, SelectablePersonaModel, ExchangeModels, PersonaEditorInput/Result, AvatarPresentation
-│   │   ├── ViewModels/                   # StartupHostViewModel, VaultSetupViewModel, VaultUnlockViewModel, IdentityGateViewModel, CreatePersonaDialogViewModel, DeletePersonaDialogViewModel, ExchangeCreationViewModel, ExchangeManageViewModel
-│   │   └── Views/                        # StartupWindow, VaultSetupView, VaultUnlockView, IdentityGateView, CreatePersonaDialog, DeletePersonaDialog, ExchangeCreationWindow, ExchangeManageWindow, StopUsingExchangeDialogWindow
-│   ├── Shell/                            # Screen 3 Main Shell Frame (1200x800)
-│   │   ├── Models/                       # ActivePersonaModel.cs, QuickSwitcherItemModel.cs ([DESK-14])
-│   │   ├── ViewModels/                   # MainWindowViewModel.cs, QuickSwitcherViewModel.cs ([DESK-14]), PersonaProfileDrawerViewModel.cs ([DESK-09])
-│   │   └── Views/                        # MainWindow.axaml, QuickSwitcherDialog.axaml ([DESK-14]), PersonaProfileDrawerView.axaml ([DESK-09])
-│   ├── Transports/                       # Screen 3 Left Rail (Relays/Folders, Add Connection, Global Pending Requests, Identity Footer)
-│   │   ├── Models/                       # RelayChannelModel, RelayFolderModel ([DESK-13]), InboundPendingRequestModel, PendingGroupInviteModel ([DESK-10]), AddConnectionDialogModels, ShareInvitationDialogParams
-│   │   ├── Services/                     # RelayStateService, InboundRequestStateService, DesktopInboundConnectionWorkflow, DesktopPeerConnectionService
-│   │   ├── ViewModels/                   # TransportsSidebarViewModel, PendingRequestsPanelViewModel, AddConnectionDialogViewModel, ShareInvitationDialogViewModel
-│   │   └── Views/                        # TransportsSidebarView, PendingRequestsPanelView, PendingRequestsPanelWindow, AddConnectionDialog, ShareInvitationDialog
-│   ├── Chats/                            # Screen 3 Right Sidebar (Per-Relay Pinned Direct Messages & Groups) & Messaging View
-│   │   ├── Controls/                     # ChatComposer.axaml, ReactionPickerFlyout.axaml
-│   │   ├── Models/                       # ConversationSummaryModel, ChatMessageModel, ChatMessageSnapshot, ChatDraftModel, GroupCreationModels
-│   │   ├── Services/                     # ConversationStateService, ChatDraftStateService, ChatReloadCoordinator, SessionScopeFactory
-│   │   ├── ViewModels/                   # ChatsSidebarViewModel, ChatViewModel, ChatMessageViewModel, GroupCreationDialogViewModel
-│   │   └── Views/                        # ChatsSidebarView.axaml, ChatView.axaml, GroupCreationDialog.axaml
-│   └── Inspector/                        # Screen 3 Right-Anchored Inspector Drawer ([DESK-12])
-│       ├── Models/                       # DirectPeerInspectorModel.cs, GroupInspectorModel.cs, RelayInspectorModel.cs
-│       ├── ViewModels/                   # ProfileInspectorViewModel.cs
-│       └── Views/                        # ProfileInspectorView.axaml
-├── ViewModels/
-│   └── ViewModelBase.cs                  # ObservableObject + DisposableBag base class
-├── App.axaml
-├── App.axaml.cs
-├── Program.cs
-└── Percolator.Desktop.csproj
-```
-
----
-
-## 4. Sequential Implementation Tickets (Simulator Parity Roadmap)
-
-```mermaid
-flowchart TD
-    F["Completed Foundation: [DESK-01]-[DESK-07-C] (Vault Gate, Stage-2 DI, Shell Frame, Relay-Only Protocol)"]
-    D8["[DESK-08] Protocol Drift Cleanup & Relay Bootstrap Parity (Local/Remote Exchanges + Key/Profile Publishing)"]
-    D9["[DESK-09] Own Profile Editing, Multi-Persona Switcher & Peer Avatar Retrieval/Display"]
-    D10["[DESK-10] 1:1 & Group V2 Request Lifecycle Parity (Create, Invite, Accept, Reject, Block & Chat)"]
-    D11["[DESK-11] Entity Deletion & Teardown Workflows (Delete Persona, Delete Peer, Remove/Delete Relay)"]
-    D12["[DESK-12] Right-Anchored Profile, Group & Relay Inspector Drawer (Signal-Parity Key Verification)"]
-    D13["[DESK-13] Relay Folders & Sidebar Drag-and-Drop Reordering"]
-    D14["[DESK-14] Desktop System Integration, Native Notifications & Quick-Switcher (Ctrl+K)"]
-    D15["[DESK-15] Headless UI, Architecture Guardrails & Simulator-Parity Verification Suite"]
-
-    F --> D8 --> D9 --> D10 --> D11 --> D12 --> D13 --> D14 --> D15
-```
-
-### Completed Foundation (`[DESK-01]` – `[DESK-07-C]`)
-
-- **`[DESK-01]` through `[DESK-07-C]`** (vault setup/unlock/duress, Screen 2 persona & self-hosted exchange tiles, executable-owned Stage-2 DI & window geometry persistence, left rail, conversation directory, chat transcript/drafts, CQRS read models, 1:1 inbound consent queue, and v3 relay-pinned invitation URIs) are completed in git history.
-- **Current Transport & Protocol Baseline**: All chat, handshake, and profile traffic uses **Relay-Only Transport** with canonical `RelayIdentityId = DeriveRelayIdentityId(RelaySigningPublicKey)`, relay-scoped `ChannelId.DeterministicForDirect(a, b, relayIdentityId)`, **Signal-parity Sealed Sender v1/v2 MRM, PQXDH + multi-chain `DirectRatchetSessionRecord`, `GroupSendEndorsement` Group V2 epochs, and channel-level disappearing timers**.
-- Treat [`Percolator.Desktop/spec/Design.md`](spec/Design.md) and [`Percolator.Desktop/shell-flow.md`](shell-flow.md) as the authoritative architectural and UX references.
-
----
-
-### [DESK-08] Protocol Drift Cleanup & Relay Bootstrap Parity (Local/Remote Exchanges + Key/Profile Publishing)
-* **Goal**: Eliminate leftover direct-P2P artifacts in Desktop and bring local/remote Exchange bootstrapping to parity with `Percolator.Simulator` so linking or launching a Persona + Exchange reliably provisions mailboxes, publishes PQXDH pre-key bundles, and publishes initial profiles.
-* **QMS Traceability**: `DEP-DESKTOP-PRE-ACTIVATION-STEALTH`, `HAZ-CROSS-RELAY-IDENTITY-CORRELATION`
-* **Governing Specs**: `[VM-003]`, `[VM-006]`, `[VM-018]`, `[UISS-001]`, `[UISS-005]`
-* **Scope & Deliverables**:
-  1. **Canonical Relay Link & Launch Bootstrap (`IRelayLinkWorkflow` + `IPreKeyMaintenanceService`)**:
-     * Wire shared `IRelayLinkWorkflow` (gRPC `GetRelayIdentity` PoP probe or pinned key verification, `LinkIdentityAsync`, `EnsureMailboxProvisionedAsync`, and initial `PublishPreKeyBundleAsync` with 20 classical + 20 PQ one-time pre-keys) and initial `IProfileSyncWorkflow.PublishOwnProfileAsync(advanceRevision: false)` across **both**:
-       * **Screen 2 Launch** (`IdentityGateViewModel.LaunchPersonasAsync` / `ExchangeDirectoryService`): after `StartSelfHostedEndpointAsync` binds self-hosted exchanges and `ProvisionLinkedMailboxesAsync` runs, ensure every launched persona publishes/replenishes its pre-key bundle (`IPreKeyMaintenanceService`) and initial profile to its linked exchanges.
-       * **In-Shell Remote Relay Linking** (`AddConnectionDialogViewModel`, `TransportsSidebarViewModel.OpenAddConnectionAsync`, `RelayStateService`): remove the `SeedPreKeysToRelay` opt-in toggle (pre-key & profile publication on link is mandatory for protocol reachability) and eliminate the duplicate `RegisterRemoteRelayAsync`/`LinkIdentityAsync` call path between `AddConnectionDialogViewModel` and `RelayStateService.AddRelayAsync`.
-     * Remove nullable optional DI parameters (`ILocalIdentityKeyStore? = null`, `IRelayDirectory? = null`) from `TransportsSidebarViewModel` per `[VM-003]`.
-  2. **Cross-Relay Identity Correlation Warning (`HAZ-CROSS-RELAY-IDENTITY-CORRELATION`)**:
-     * When linking an existing `PublicIdentityId` that is already linked to at least one other Exchange (in `AddConnectionDialogViewModel` or `ExchangeManageViewModel`), present an explicit confirmation prompt warning that linking the same persona across multiple Exchanges allows those Exchanges or contacts across them to correlate the `PublicIdentityId`.
-  3. **Delete Dead `OutboundPendingRetryWorker` & Update Pending-Acceptance Copy**:
-     * Delete `Features/Transports/Services/IOutboundPendingRetryWorker.cs`, `OutboundPendingRetryWorker.cs`, and `FakeOutboundPendingRetryWorker.cs`.
-     * Remove `IOutboundPendingRetryWorker` from `DesktopSessionServiceCollectionExtensions` and `ConversationStateService`.
-     * Update outbound-pending UI strings in `ConversationStateService` and `ChatView.axaml` from *"Waiting for peer to come online..."* to *"Waiting for peer to accept connection request."*
-  4. **Delete Dead Port-Range & Per-Persona Port-Leasing Code**:
-     * Delete `Features/Transports/Models/PortRangePrivacyPreset.cs` and remove `SelectedPrivacyPreset`, `CustomRangeMin`, `CustomRangeMax`, `IsDefaultRangePreset`, `IsCustomRangePreset`, `IsSinglePortPreset`, `BoundPort`, and the unused `PortRange? portRange` local computation from `ShareInvitationDialogViewModel.cs`, `ShareInvitationDialog.axaml`, and `ShareInvitationDialogParams.cs` (retaining the linked-Exchange selector, v3 URI, and QR code).
-     * Remove dead per-persona TCP port probing, port override popovers, and port lease acquisition from `IdentityGateViewModel`, `CreatePersonaDialogViewModel`, and `PersonaLaunchDescriptor` (only Self-Hosted Exchanges probe and lease listening ports).
-  5. **Relays-Only Left Rail & Per-Relay Pinned `Direct Messages` / `Groups` Sidebar (`shell-flow.md` §§1–2)**:
-     * Remove the obsolete top `[Direct Messages]` button and `LeftRailTarget.DirectMessagesTarget` from `LeftRailTarget.cs`, `ShellNavigationStateService.cs`, `TransportsSidebarViewModel.cs`, and `TransportsSidebarView.axaml`. The Left Rail exclusively selects a linked Relay (`RelayTarget(PublicIdentityId RelayIdentityId)`, or `None` when zero Relays are linked, auto-selecting the first/last-active linked Relay on persona load) above global `+`, `[Pending Requests]`, and the Identity footer.
-     * Update `RelayStateService` / `ConversationStateService` so each `RelayChannelModel.UnreadCount` reflects the sum of unread 1:1 and Group V2 messages on that `RelayIdentityId`.
-     * Update `ConversationSummaryModel` to carry `ConversationChannelKind Kind` (`Direct` vs. `Group`), delete the obsolete `ConversationRouteType.DirectP2P` filter, and partition `ChatsSidebarViewModel` / `ChatsSidebarView.axaml` for the selected `RelayIdentityId` into two collapsible sections:
-       1. **`Direct Messages` (pinned at top)**: All 1:1 `DirectChannel`s (including outbound `PendingAcceptance`) on the selected Relay, with an inline `+` button to connect or share an invitation on that Relay.
-       2. **`Groups` (below)**: All Group V2 conversations on the selected Relay, with an inline `+` button opening `GroupCreationDialogViewModel` pre-scoped to that Relay.
-     * Render clear zero-relay and empty-relay onboarding states in `ChatsSidebarView.axaml`, and fix `ChatViewModel` initial `_expiringTimerLabel` default from `"Off"` to `"4 weeks"` (`28 days` per `DEC-DESKTOP-DISAPPEARING-TIMER-DEFAULT`).
-* **Verification Gate**:
+### [DESK-08] Protocol Drift Cleanup, Windows TLS Wiring & Relay Bootstrap Parity
+* **Goal**: Enable real Windows SChannel TLS 1.3 transport in Desktop, wire canonical relay/pre-key/profile bootstrap on both Screen 2 launch and in-shell relay linking, delete dead direct-P2P/port-range code, and switch the shell to the Relays-Only Left Rail + Per-Relay Pinned `Direct Messages` / `Groups` Right Sidebar.
+* **Exact Changes**:
+  1. **Windows Multi-Targeting & SChannel TLS 1.3 Override**:
+     * In `Percolator.Desktop/Percolator.Desktop.csproj` and `Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj`, replace `<TargetFramework>net10.0</TargetFramework>` with:
+       ```xml
+       <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('Windows'))">net10.0-windows10.0.19041.0;net10.0</TargetFrameworks>
+       <TargetFrameworks Condition="!$([MSBuild]::IsOSPlatform('Windows'))">net10.0</TargetFrameworks>
+       ```
+       and add the conditional project reference (matching `Percolator.Simulator.csproj`):
+       ```xml
+       <ItemGroup Condition="$(TargetFramework.StartsWith('net10.0-windows'))">
+         <ProjectReference Include="..\Percolator.Infrastructure.Windows\Percolator.Infrastructure.Windows.csproj" />
+       </ItemGroup>
+       ```
+     * In `Percolator.Desktop/Common/Session/DesktopStage2SessionFactory.cs` inside `builder.ConfigureServices`, right after `services.AddFileTransferInfrastructure();` and before `services.AddDesktopSessionServices(_stage1);`, add:
+       ```csharp
+       #if WINDOWS
+       if (OperatingSystem.IsWindows())
+       {
+           services.AddWindowsInfrastructureOverrides();
+       }
+       #endif
+       ```
+       (`using Percolator.Infrastructure.Windows.DependencyInjection;` under `#if WINDOWS`).
+  2. **Missing Session DI Registrations & Constructor Cleanup**:
+     * In `Percolator.Desktop/Common/Session/DesktopSessionServiceCollectionExtensions.cs`, register:
+       * `services.AddScoped<Percolator.Application.Identities.IPersonaProvisioningService, Percolator.Application.Identities.PersonaProvisioningService>();`
+       * `services.AddScoped<Percolator.Application.Delivery.IRelayLinkWorkflow, Percolator.Application.Delivery.RelayLinkWorkflow>();`
+       *(Note: `IPreKeyMaintenanceService` is already registered as Singleton in `AddTransportInfrastructure()`, and `IProfileSyncWorkflow` is already registered as Scoped in `AddChatApp()`.)*
+     * In `TransportsSidebarViewModel.cs`, make `ILocalIdentityKeyStore identityKeyStore` and `IRelayDirectory relayDirectory` required non-nullable constructor parameters validated with `ArgumentNullException.ThrowIfNull(...)`; update `TransportsSidebarViewModelTests.cs`.
+  3. **Screen 2 Launch Pre-Key & Profile Bootstrap (`ExchangeDirectoryService`)**:
+     * Inject `IPreKeyMaintenanceService` and `IServiceScopeFactory` into `ExchangeDirectoryService` (`Percolator.Desktop/Common/Services/ExchangeDirectoryService.cs`).
+     * In `ExchangeDirectoryService.ProvisionLinkedMailboxesAsync(IEnumerable<PublicIdentityId> personaIds, CancellationToken ct)`:
+       1. For each `personaId`, call `await _directory.ProvisionLinkedMailboxesAsync(personaId, ct)`.
+       2. Load `var relays = (await _directory.ListAsync(ct)).Where(r => r.LinkedOwnerIdentityIds.Contains(personaId)).ToList();`.
+       3. For each `entry` in `relays`, call `await _preKeyMaintenance.EvaluateAsync(new MailboxDrainTarget(personaId, DeviceId.Primary, entry.RelayIdentityId, entry.Endpoint), forced: true, ct)` (`Percolator.Application.Delivery.Ports`).
+       4. If `relays.Count > 0`, load `var profile = await _profiles.GetByIdAsync(personaId, ct);`; if `profile is not null`, open `using var scope = _scopeFactory.CreateScope();` and call `await scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>().PublishOwnProfileAsync(new PublishOwnProfileCommand(personaId, profile.DisplayName, AdvanceRevision: false), ct)` (record any failure into `failures`).
+  4. **In-Shell Relay Linking & Cross-Relay Identity Correlation Warning (`HAZ-CROSS-RELAY-IDENTITY-CORRELATION`)**:
+     * Inject `IRelayLinkWorkflow`, `IProfileSyncWorkflow`, and `IDialogService` into `AddConnectionDialogViewModel` (remove `IRelayMailboxProvisioner` if no longer directly called).
+     * Delete `[ObservableProperty] private bool _seedPreKeysToRelay;` from `AddConnectionDialogViewModel.cs` and remove its CheckBox from `AddConnectionDialog.axaml`.
+     * Before linking `activePersonaId` to `relayEndpoint` in `AddConnectionDialogViewModel` (and before enabling an additional relay link in `CreatePersonaDialogViewModel` / `ExchangeManageViewModel` when the persona already has $\ge 1$ other active relay link—inject `IDialogService` there as well):
+       * Check `(await _relayDirectory.ListAsync(ct)).Any(e => e.LinkedOwnerIdentityIds.Contains(personaId) && !e.Endpoint.Equals(relayEndpoint))` (or `e.RelayIdentityId != targetRelayId`).
+       * If `true`, call:
+         ```csharp
+         var confirm = await _dialogService.ShowAsync(new DialogRequest(
+             "Cross-Relay Identity Correlation",
+             "This persona is already linked to another Relay. Linking the same persona across multiple Relays lets peers or operators across those Relays correlate your PublicIdentityId. Link anyway?",
+             "Link Anyway",
+             "Cancel"), ct);
+         if (confirm != DialogResult.Primary) return;
+         ```
+     * Replace the manual probe/register/link/provision/prekey sequence in `AddConnectionDialogViewModel` with:
+       1. `var linkResult = await _relayLinkWorkflow.LinkAndBootstrapRemoteRelayAsync(activePersonaId, DeviceId.Primary, relayEndpoint, initialOneTimePreKeyCount: 20u, cts.Token);` (surface `linkResult.Error.Description` on `ErrorMessage` and return if `IsFailure`).
+       2. Resolve `displayName` from `await _personaDirectory.ListAsync(cts.Token)` (`FirstOrDefault(p => p.IdentityId == activePersonaId)?.DisplayName ?? "User"`) and call `await _profileSyncWorkflow.PublishOwnProfileAsync(new PublishOwnProfileCommand(activePersonaId, displayName, AdvanceRevision: false), cts.Token);`.
+     * In `TransportsSidebarViewModel.OpenAddConnectionAsync()`, when `result?.Status == OutboundConnectionStatus.RelayAdded`, call `await _relayStateService.LoadRelaysForPersonaAsync(persona.IdentityId)` instead of `_relayStateService.AddRelayAsync(...)`.
+  5. **Delete Dead `OutboundPendingRetryWorker` & Dead Port-Range / Persona-Port Code**:
+     * Delete files:
+       * `Percolator.Desktop/Features/Transports/Services/IOutboundPendingRetryWorker.cs`
+       * `Percolator.Desktop/Features/Transports/Services/OutboundPendingRetryWorker.cs`
+       * `Percolator.Desktop.Tests/Features/Transports/FakeOutboundPendingRetryWorker.cs`
+       * `Percolator.Desktop/Features/Transports/Models/PortRangePrivacyPreset.cs`
+     * Remove `OutboundPendingRetryWorker` / `IOutboundPendingRetryWorker` registrations from `DesktopSessionServiceCollectionExtensions.cs` and constructor/usages from `ConversationStateService.cs` (remove `ConnectionSucceeded` / `ConnectionCancelled` observables if unused, or keep local subject for `CancelOutboundRequest`). Update `DesktopStage2SessionFactoryTests.cs` and `ConversationStateServiceTests.cs`.
+     * Update pending-outbound strings in `ConversationStateService.cs` and `ChatView.axaml` from `"Waiting for peer to come online..."` / `"Waiting for peer to come online. Messages will be queued once connected."` to `"Waiting for peer to accept connection request."`.
+     * Simplify `ShareInvitationDialogParams` (`Features/Transports/Models/ShareInvitationDialogParams.cs`) to:
+       `public sealed record ShareInvitationDialogParams(PublicIdentityId IdentityId, IdentityKey? IdentityKey, RelayEndpoint? RelayEndpoint, IReadOnlyList<RelayEndpoint> AvailableRelays, IReadOnlyDictionary<RelayEndpoint, IdentityKey> RelaySigningKeys);`
+       Remove `SelectedPrivacyPreset`, `CustomRangeMin`, `CustomRangeMax`, `IsDefaultRangePreset`, `IsCustomRangePreset`, `IsSinglePortPreset`, `IsCustomRangeVisible`, `BoundPort`, and the dead `PortRange? portRange` switch from `ShareInvitationDialogViewModel.cs`, and remove the port-range radio/numeric controls from `ShareInvitationDialog.axaml`. Update `TransportsSidebarViewModel.OpenShareInvitationAsync` and `ShareInvitationDialogViewModelTests.cs`.
+     * Remove per-persona port probing and port leasing (Self-Hosted Exchanges keep port probing/leasing untouched):
+       * `PersonaLaunchDescriptor`: simplify to `public sealed record PersonaLaunchDescriptor(PublicIdentityId IdentityId, string DisplayName);` (check `WindowHandoffCoordinator.cs` so `DisposeLeases` only disposes `ExchangeLaunchDescriptor.Lease`).
+       * `ActivePersonaModel`: remove `int BoundPort` (`public sealed record ActivePersonaModel(PublicIdentityId IdentityId, string DisplayName);` — `INetworkEndpointDiscoveryPort` lambda in `DesktopSessionServiceCollectionExtensions.cs` passes `() => (int?)null`).
+       * `IdentityGateViewModel` / `IdentityGateView.axaml` / `SelectablePersonaModel`: remove `ProbeCardAsync`, `ApplyPortOverrideAsync`, persona port conflict checks in `CanLaunch()`, and persona port pills/popovers in XAML.
+       * `CreatePersonaDialogViewModel` / `CreatePersonaDialog.axaml` / `PersonaEditorInput` / `PersonaEditorResult`: remove `PreferredPort` validation and port `NumberBox`/`NumericUpDown` (`PersonaDirectoryService.CreateAsync` omits or passes `0` for `IdentityLaunchSettings.PreferredPort`; verify `SqliteVaultSettingsStore` allows `PreferredPort == 0` or pass `PersonaDirectoryService.DefaultPreferredPort` internally inside `PersonaDirectoryService` without exposing it on UI/VMs—**check `SqliteVaultSettingsStore` range validation (1–65535) and keep `PersonaDirectoryService.DefaultPreferredPort = 5100` internal to `PersonaDirectoryService.CreateAsync(PublicIdentityId identityId, string displayName, CancellationToken ct = default)` so vault validation passes without UI port fields**).
+  6. **Relays-Only Left Rail & Per-Relay Sectioned Right Sidebar (`shell-flow.md` §§1–2)**:
+     * `LeftRailTarget.cs`: replace `DirectMessagesTarget` with `public sealed record NoneTarget : LeftRailTarget { public static readonly NoneTarget Instance = new(); }` and `public static LeftRailTarget None => NoneTarget.Instance;`; keep `RelayTarget(PublicIdentityId RelayIdentityId)`.
+     * `IShellNavigationStateService.cs` & `ShellNavigationStateService.cs`: remove `NavigateToDirectMessages()`; add `void ClearLeftRailSelection()` (sets `ActiveLeftRailTarget` to `LeftRailTarget.None`); default initial `ActiveLeftRailTarget` to `LeftRailTarget.None`.
+     * `TransportsSidebarViewModel.cs` & `TransportsSidebarView.axaml`: remove `IsDirectMessagesActive`, `SelectDirectMessagesCommand`, and the top `[Direct Messages]` button.
+     * `IRelayStateService.cs` & `RelayStateService.cs`:
+       * Inject `IShellNavigationStateService` into `RelayStateService`. At the end of `LoadRelaysForPersonaAsync`, if `_relaysList.Count == 0`, call `_navigationService.ClearLeftRailSelection()`; otherwise if `_navigationService.ActiveLeftRailTarget.CurrentValue` is not `LeftRailTarget.RelayTarget rt` matching an item in `_relaysList`, call `_navigationService.NavigateToRelay(_relaysList[0].RelayIdentityId)`.
+       * Add `void SetRelayUnreadCounts(IReadOnlyDictionary<PublicIdentityId, int> unreadByRelay)` on `IRelayStateService` (updates each `RelayChannelModel.UnreadCount` and `TotalRelayUnreadCount`). Inject `IRelayStateService` into `ConversationStateService` (never the reverse, avoiding circular DI) and call `_relayStateService.SetRelayUnreadCounts(...)` whenever `_conversationsList` reloads or updates unread counts.
+     * `ConversationSummaryModel.cs` & `ConversationStateService.cs`:
+       * Add `ConversationChannelKind Kind` (`Percolator.Apps.Chat.Features.Messaging`) to `ConversationSummaryModel`; drop `ConversationRouteType.DirectP2P` (use `ConversationRouteType.Relayed` for all channels).
+       * In `StagePendingOutbound(OutboundPendingConnectionModel model)`, include `PublicIdentityId RelayIdentityId` on `OutboundPendingConnectionModel` (derived via `RelayRegistration.DeriveRelayIdentityId(payload.RelaySigningPublicKey)` in `AddConnectionDialogViewModel`) and set `Kind = ConversationChannelKind.Direct, RelayId = model.RelayIdentityId`.
+     * `ChatsSidebarViewModel.cs` & `ChatsSidebarView.axaml`:
+       * Expose two synchronized views: `INotifyCollectionChangedSynchronizedViewList<ConversationSummaryModel> DirectConversations { get; }` (`Kind == ConversationChannelKind.Direct && RelayId == selectedRelayId`) and `GroupConversations { get; }` (`Kind == ConversationChannelKind.Group && RelayId == selectedRelayId`).
+       * Add `[ObservableProperty] private bool _hasSelectedRelay;`, `[ObservableProperty] private bool _isDirectSectionExpanded = true;`, `[ObservableProperty] private bool _isGroupsSectionExpanded = true;`, `[RelayCommand] private Task OpenConnectOnRelayAsync()` (opens `AddConnectionDialogViewModel` via `IWindowManager`), and `[RelayCommand] private Task OpenCreateGroupOnRelayAsync()` (opens `GroupCreationDialogViewModel` via `IWindowManager`).
+       * Update `ChatsSidebarView.axaml` to render the pinned collapsible `DIRECT MESSAGES` header (`+` button) and list above the collapsible `GROUPS` header (`+` button) and list, plus zero-relay and empty-relay onboarding states.
+     * `ChatViewModel.cs`: change initial `_expiringTimerLabel` from `"Off"` to `"4 weeks"`.
+* **Verification**:
   * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj`
-  * Launching a Persona linked to a Self-Hosted Exchange publishes pre-keys and initial profile; generating an invite link and connecting from a second persona (or `Percolator.Simulator`) succeeds without `NOT_FOUND` pre-key errors; selecting a Relay displays its pinned `Direct Messages` section above `Groups` with accurate aggregate unread badges.
 
 ---
 
-### [DESK-09] Own Profile Editing, Multi-Persona Switcher & Peer Avatar Retrieval/Display
-* **Goal**: Enable full profile exchange (display name, status/bio, and custom PNG avatar blobs with identicon fallback), post-launch editing of the local persona's profile visible to peers, and switching between multiple active personas in the shell.
-* **QMS Traceability**: `DEP-DESKTOP-PRESENTATION-MODEL-ISOLATION`, `HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`
-* **Governing Specs**: `[VIEW-001]`, `[VM-003]`, `[VM-006]`, `[VM-018]`, `[UISS-002]`, `[R3-002]`
-* **Scope & Deliverables**:
-  1. **Peer & Local Avatar Retrieval + Decode Caching**:
-     * Ensure `IPeerProfileQueryService` (`PeerProfileQueryService`) is registered in `DesktopSessionServiceCollectionExtensions` and exposes bounded byte retrieval (`GetAvatarAsync` over encrypted `IBlobStorageService` + inline source snapshot fallback, capped at $512\text{ KiB}$ with proper stream disposal).
-     * Enforce `TrustedEndpointValidator` (`HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`): never auto-fetch a profile or avatar blob from an unlinked external Exchange without explicit user consent (`RequiresUserConsent`).
-     * Add `Common/Converters/PngBytesToBitmapConverter.cs` (using `ConditionalWeakTable<byte[], Bitmap>` so immutable PNG byte arrays decode once across bindings) and a session-scoped revision-keyed avatar byte cache (caching only non-null bytes or confirmed avatar-less revisions so transient fetch races never pin a missing avatar).
-     * Render real profile avatars (falling back to deterministic identicons via `PeerAvatar`) across:
-       * `TransportsSidebarView` (bottom active persona avatar + identity switcher items),
-       * `ChatsSidebarView` (1:1 peer avatars and group identicons),
-       * `PendingRequestsPanelView` (inbound requester avatars), and
-       * `ChatView` (conversation header and message author avatars).
-  2. **Own Profile Editing (Pre-Launch & In-Shell Identity Drawer)**:
-     * Extend `CreatePersonaDialogViewModel` / `CreatePersonaDialog.axaml` and create `Features/Shell/ViewModels/PersonaProfileDrawerViewModel.cs` + `PersonaProfileDrawerView.axaml` (triggered by clicking the bottom-left persona avatar in `TransportsSidebarView`):
-       * Allow viewing/editing **Display Name**, **Status / Bio**, and **Custom Avatar Image** (via `IFilePickerService` image picker with PNG normalization/size validation, plus *"Reset to Identicon"*).
-       * Include direct access to *"Share My Invitation"* (`ShareInvitationDialogViewModel`).
-       * Persist and publish updates through `IProfileSyncWorkflow.PublishOwnProfileAsync(AdvanceRevision: true)` followed by `BroadcastProfileToActiveContactsAsync` so all linked Exchanges and active contacts receive the new profile revision and avatar `BlobReference`.
-       * Update `CurrentPersonaService` reactively on `PersonaProfileUpdatedEvent` so the Left Rail footer updates immediately.
-  3. **Active Identity Switcher Flyout (`shell-flow.md` §5)**:
-     * Bind the Left-Rail multi-persona indicator/flyout to `ICurrentPersonaService` listing all personas launched for the current session (avatar, display name, unread count badge).
-     * Selecting another active persona switches `ICurrentPersonaService` context (strictly respecting the No-Quick-Jump rule: re-filters Left Rail relays, pending requests, and Right Sidebar conversations without jumping directly into a chat while background drain/outbox workers continue for all active personas).
-* **Verification Gate**:
-  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj --filter "FullyQualifiedName~Profile|FullyQualifiedName~Avatar|FullyQualifiedName~CurrentPersona"`
-  * Updating a persona's display name, bio, or PNG avatar in Desktop propagates over a relay to a connected peer and renders in both conversation roster and chat transcript.
+### [DESK-09] Own Profile Persistence/Editing, Multi-Persona Switcher & Peer Avatar Display
+* **Goal**: Persist local persona `StatusBio` and custom PNG `AvatarPng` in the vault, support editing own profile (pre-launch and in-shell) with relay broadcast, render custom PNG avatars with identicon fallback across all shell views, gate untrusted external avatar endpoints behind explicit consent, and wire the multi-persona switcher flyout.
+* **Exact Changes**:
+  1. **Persist Local Persona `StatusBio` & `AvatarPng` on `IdentityProfile`**:
+     * In `Percolator.Domain/Identities/Model/IdentityProfile.cs`:
+       * Add `public const int MaxStatusBioLength = 512;` and `public const int MaxAvatarPngBytes = 512 * 1024;`.
+       * Add `public string? StatusBio { get; private set; }` and `public byte[]? AvatarPng { get; private set; }`.
+       * Add `public DomainResult UpdateProfileDetails(string displayName, string? statusBio, byte[]? avatarPng)`: validates non-whitespace `displayName` ($\le 64$ chars), `statusBio?.Length <= 512`, and if `avatarPng is not null`, checks `avatarPng.Length is > 8 and <= MaxAvatarPngBytes` and 8-byte PNG header `89 50 4E 47 0D 0A 1A 0A` (cloning the array); updates `DisplayName`, `StatusBio`, and `AvatarPng`.
+       * Update `IdentityProfile.Rehydrate(...)` with optional trailing parameters `string? statusBio = null, byte[]? avatarPng = null`.
+     * In `Percolator.Infrastructure/Persistence/Entities/` (`IdentityProfileEntity`) and `PercolatorDbContext.OnModelCreating`:
+       * Add `public string? StatusBio { get; set; }` (`HasMaxLength(512)`) and `public byte[]? AvatarPng { get; set; }` (`HasColumnType("BLOB")` with `byteArrayComparer`).
+       * Map both fields in `SqliteIdentityProfileRepository.cs` (`SaveAsync`, `GetByIdAsync`, `GetAllAsync`).
+  2. **Events & Unlinked-Safe `ProfileSyncWorkflow.PublishOwnProfileAsync`**:
+     * Create `Percolator.Application/Profiles/Events/LocalPersonaProfileUpdatedEvent.cs`:
+       `public sealed record LocalPersonaProfileUpdatedEvent(PublicIdentityId PersonaId, string DisplayName, string? StatusBio, uint Revision, DateTimeOffset OccurredOnUtc) : IApplicationEvent { public Guid EventId { get; } = Guid.NewGuid(); }`
+     * Create `Percolator.Application/Profiles/Events/PeerProfileUpdatedApplicationEvent.cs`:
+       `public sealed record PeerProfileUpdatedApplicationEvent(PublicIdentityId OwnerIdentityId, PublicIdentityId PeerId, uint Revision, DateTimeOffset OccurredOnUtc) : IApplicationEvent { public Guid EventId { get; } = Guid.NewGuid(); }`
+     * Inject `IEventPublisher` into `ProfileSyncWorkflow` (`Percolator.Apps.Chat/Features/Profiles/ProfileSyncWorkflow.cs`, updating `ProfileSyncWorkflowTests`):
+       * Resolve `effectiveBio = command.UpdateStatusBio ? command.StatusBio : profile.StatusBio` and `effectiveAvatar = command.UpdateAvatar ? command.AvatarPngBytes : profile.AvatarPng`.
+       * Validate and apply `var updateRes = profile.UpdateProfileDetails(trimmedName, effectiveBio, effectiveAvatar);` (fail early if invalid).
+       * When `linkedRelays.Length == 0`: save `profile` via `_identityProfileRepo.SaveAsync(profile, ct)` (advancing revision if `command.AdvanceRevision`), publish `LocalPersonaProfileUpdatedEvent`, and return `DomainResult<uint>.Success(profile.ProfileRevision)` (do **not** fail with `NO_LINKED_RELAY`).
+       * When `linkedRelays.Length > 0`: upload avatar blob & encrypted `ProfileMetadata` to each linked relay using `effectiveBio` and `effectiveAvatar`, advance revision if `command.AdvanceRevision`, save `profile`, publish `LocalPersonaProfileUpdatedEvent`, and call `BroadcastProfileToActiveContactsAsync`.
+     * In `Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs`, after `_peerProfileRepo.SaveAsync(record, ct)` succeeds (and after any trusted avatar blob download completes), publish `PeerProfileUpdatedApplicationEvent(context.RecipientIdentityId, context.SenderIdentityId, record.Revision, _timeProvider.UtcNow)`.
+  3. **Register `IPeerProfileQueryService`, Avatar Cache, Converter & `PeerAvatar` Image Rendering**:
+     * In `DesktopSessionServiceCollectionExtensions.cs`:
+       * Register `services.AddSingleton<IPeerProfileQueryService, Percolator.Application.Profiles.PeerProfileQueryService>();`
+       * Register `services.AddSingleton<IPersonaAvatarCache, PersonaAvatarCache>();`
+     * Create `Percolator.Desktop/Common/Converters/PngBytesToBitmapConverter.cs` (`IValueConverter`):
+       * `public static readonly PngBytesToBitmapConverter Instance = new();`
+       * Uses `private static readonly ConditionalWeakTable<byte[], Bitmap> Cache = new();` to decode `byte[]` into `Avalonia.Media.Imaging.Bitmap` via `new MemoryStream(bytes, writable: false)` once per array reference; returns `null` if input is not `byte[] { Length: > 0 }` or throws on corrupt bytes.
+     * Create `Percolator.Desktop/Common/Services/IPersonaAvatarCache.cs` & `PersonaAvatarCache.cs` (Singleton, UI-agnostic `byte[]` cache per `[UISS-002]`):
+       * Injects `IPeerProfileQueryService`, `IIdenticonGenerator`, and `IEventSubscriber`.
+       * `Task<byte[]> GetPeerAvatarOrIdenticonAsync(PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct = default)`: checks `ConcurrentDictionary<(PublicIdentityId Owner, PublicIdentityId Peer), (uint Revision, byte[] Png)>`; calls `_profileQuery.GetProfileAsync(ownerId, peerId, ct)` for current `Revision`; on cache miss calls `_profileQuery.GetAvatarAsync(ownerId, peerId, ct)`; **caches in dictionary ONLY when `GetAvatarAsync` returns non-null PNG bytes** (never negative-caches `null`); returns `_identicons.Generate(peerId)` on fallback without storing it under the peer's profile revision. Invalidates `(evt.OwnerIdentityId, evt.PeerId)` on `PeerProfileUpdatedApplicationEvent`.
+     * Extend `PeerAvatar` (`Percolator.Desktop/Common/Controls/PeerAvatar.axaml` & `.cs`):
+       * Add `public static readonly StyledProperty<byte[]?> AvatarBytesProperty = AvaloniaProperty.Register<PeerAvatar, byte[]?>(nameof(AvatarBytes));` and `public byte[]? AvatarBytes { get; set; }`.
+       * In `PeerAvatar.axaml`, overlay a circular `<Border CornerRadius="999" ClipToBounds="True" IsVisible="{Binding AvatarBytes, RelativeSource={RelativeSource AncestorType=controls:PeerAvatar}, Converter={x:Static ObjectConverters.IsNotNull}}">` containing `<Image Source="{Binding AvatarBytes, RelativeSource={RelativeSource AncestorType=controls:PeerAvatar}, Converter={x:Static converters:PngBytesToBitmapConverter.Instance}}" Stretch="UniformToFill" />` over the initials circle.
+     * Populate `byte[]? AvatarBytes` (and peer `DisplayName` from `IPeerProfileQueryService.GetProfilesAsync` when available) on `ConversationSummaryModel` (`ConversationStateService`), `ChatMessageModel` / `ChatMessageViewModel` (`ChatViewModel`), `InboundPendingRequestModel` (`InboundRequestStateService`), `SelectablePersonaModel` (`IdentityGateViewModel`), and `ActivePersonaModel` (`CurrentPersonaService`, falling back to `_identicons.Generate(personaId)` when `IdentityProfile.AvatarPng` is null).
+  4. **Untrusted External Avatar Consent (`HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`)**:
+     * Add `Task<(bool RequiresConsent, string? UntrustedEndpointUri)> CheckUntrustedAvatarStatusAsync(PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct = default)` on `IPeerProfileQueryService` (`PeerProfileQueryService`) and `ValueTask<DomainResult> FetchConsentedUntrustedAvatarAsync(PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct = default)` on `IProfileSyncWorkflow` (`ProfileSyncWorkflow`, downloading via `IBlobStorageService.DownloadBlobAsync` and publishing `PeerProfileUpdatedApplicationEvent`).
+     * When opening a 1:1 chat in `ChatViewModel` where `CheckUntrustedAvatarStatusAsync` returns `(true, endpointUri)` (and not already declined in volatile session memory for `(ownerId, peerId, endpointUri)`), prompt once via `IDialogService.ShowAsync(new DialogRequest("External Relay Avatar", $"Download {ConversationTitle}'s profile picture from unlinked Relay '{endpointUri}'? Connecting discloses your IP address to that Relay.", "Download", "Skip"), ct)`. On `DialogResult.Primary`, invoke scoped `IProfileSyncWorkflow.FetchConsentedUntrustedAvatarAsync`.
+  5. **Own Profile Editing (Screen 2 & In-Shell Profile Editor) + Active Identity Switcher Flyout**:
+     * Extend `PersonaDirectoryEntry`, `PersonaEditorInput`, `PersonaEditorResult`, and `CreatePersonaDialogViewModel` / `CreatePersonaDialog.axaml` with `string? StatusBio` (`MaxLength(512)`), `byte[]? CustomAvatarPng` (`BrowseAvatarCommand` via `IFilePickerService.PickFilesAsync("Select Avatar Image")`, downscaling to max `256x256` PNG via `Bitmap.CreateScaledBitmap` + `Bitmap.Save(MemoryStream)` ensuring $\le 512\text{ KiB}$, and `ResetAvatarCommand` reverting to identicon). Update `IPersonaDirectory.CreateAsync` and `UpdateProfileAsync(PublicIdentityId identityId, string displayName, string? statusBio, byte[]? avatarPng, CancellationToken ct = default)` (delegating to scoped `IProfileSyncWorkflow.PublishOwnProfileAsync`).
+     * Create `Features/Shell/ViewModels/PersonaProfileDrawerViewModel.cs` and `Features/Shell/Views/PersonaProfileDrawerWindow.axaml` (`.cs`) opened by `TransportsSidebarViewModel.OpenPersonaProfileCommand` (bound to clicking the active persona avatar in `TransportsSidebarView.axaml`):
+       * Edits `DisplayName`, `StatusBio`, and `CustomAvatarPng` (`BrowseAvatarCommand`, `ResetAvatarCommand`, `SaveProfileCommand` calling `IPersonaDirectory.UpdateProfileAsync`), and exposes `ShareMyInvitationCommand` (invoking `ShareInvitationDialogViewModel`).
+     * Subscribe `CurrentPersonaService` to `LocalPersonaProfileUpdatedEvent` and `ConversationStateService` unread changes to keep `ActivePersonaModel` (`IdentityId, DisplayName, StatusBio, AvatarBytes, UnreadCount`) reactive for every launched persona.
+     * In `TransportsSidebarViewModel` & `TransportsSidebarView.axaml`: expose `IReadOnlyList<ActivePersonaModel> ActivePersonas`, `bool HasMultipleActivePersonas`, `int OtherPersonasUnreadCount`, and `[RelayCommand] private void SwitchPersona(PublicIdentityId personaId)` (calls `_navigationService.SelectConversation(null)` then `_currentPersonaService.SelectPersonaById(personaId)` per the strict No-Quick-Jump rule) inside a `Button.Flyout` anchored on the persona switcher badge above/beside the footer avatar.
+* **Verification**:
+  * `dotnet test source/Percolator.Apps.Chat.Tests/Percolator.Apps.Chat.Tests.csproj --filter "FullyQualifiedName~ProfileSync"`
+  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj`
 
 ---
 
-### [DESK-10] 1:1 & Group V2 Request Lifecycle Parity (Create, Invite, Accept, Reject, Block & Chat)
-* **Goal**: Achieve full Desktop parity with `Percolator.Simulator` for creating, receiving, accepting, rejecting, and blocking 1:1 connection requests and Group V2 invitations, and exchanging E2EE messages in both 1:1 and Group V2 channels.
-* **QMS Traceability**: `DEP-DESKTOP-UNSOLICITED-CONSENT-GATE` (`SYS-CONTACT-CONSENT-GATE`), `DEP-DESKTOP-PEER-BLOCK-UI-SILENCE` (`SYS-BLOCK-WIRE-INDISTINGUISHABILITY`)
-* **Governing Specs**: `[VIEW-001]`, `[VM-003]`, `[VM-006]`, `[VM-018]`, `[VM-019]`, `[UISS-005]`, `[R3-002]`
-* **Scope & Deliverables**:
-  1. **Register & Project Incoming Group V2 Invitations**:
-     * Register `IGroupInvitationQueryService` (`SqlGroupInvitationQueryService`) and verify `IGroupChannelWorkflow` / `IGroupLifecycleService` registrations in `DesktopSessionServiceCollectionExtensions`.
-     * Extend `InboundRequestStateService` (`IInboundRequestStateService`) to observe group-invitation arrival/resolution events alongside `InboundContactRequestReceivedEvent`, querying both `IPeerContactQueryService` (quarantined 1:1 requests) and `IGroupInvitationQueryService` (pending Group V2 invitations) into unified or sectioned read-only views and driving the combined `PendingCount` indicator on `[Pending Requests]`.
-  2. **Unified `PendingRequestsPanelView` (1:1 & Group V2 Consent Actions)**:
-     * Update `PendingRequestsPanelViewModel` and `PendingRequestsPanelView.axaml` to display:
-       * **1:1 Contact Requests**: Requester avatar, display name, truncated `PublicIdentityId`, target Exchange name, and cryptographic key fingerprint, with **Accept**, **Reject**, and **Block** actions (`IInboundConnectionWorkflow`).
-       * **Group V2 Invitations**: Group name, inviter display name/avatar, hosting Exchange name/endpoint (with `RelaySigningPublicKey` mismatch fail-closed handling and cross-unlinked-relay consent if applicable), with **Accept** and **Decline** actions (`IGroupChannelWorkflow`).
-  3. **Group Creation Affordance & Reactive Conversation Convergence**:
-     * Expose *"Create Group"* in `ChatsSidebarView` / Exchange context (opening `GroupCreationDialogViewModel` scoped to a linked Exchange and active contacts on/reachable via that Exchange).
-     * Ensure `InboundConnectionWorkflow.AcceptRequestAsync` performs the accept-time `ProfileCapability` share-back so the initiator immediately learns the accepter's sealed-sender routing token and profile.
-     * Ensure `ConversationStateService` observes Group V2 creation, invitation acceptance, membership/epoch updates (`GroupRosterSynchronizedApplicationEvent`, `GroupMemberRemovedApplicationEvent`), and `ChannelPayloadAppendedEvent` so new 1:1 and Group V2 chats appear immediately and send/receive messages reactively.
-* **Verification Gate**:
-  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj --filter "FullyQualifiedName~InboundRequest|FullyQualifiedName~PendingRequests|FullyQualifiedName~Group"`
-  * End-to-end 1:1 invite → accept → bidirectional chat and Group V2 create → invite → accept/decline → bidirectional group chat both succeed without manual restart or reload.
+### [DESK-10] Multi-Persona Group V2 Invitations & Full 1:1 / Group Request Lifecycle Parity
+* **Goal**: Isolate `PendingGroupInvitation` rows per recipient persona in the unified vault, surface both 1:1 contact requests and Group V2 invitations in the silent `[Pending Requests]` panel, support Accept / Reject / Decline / Block, and ensure immediate reactive convergence for 1:1 and Group V2 messaging.
+* **Exact Changes**:
+  1. **Scope `PendingGroupInvitation` & `ChatGroupInvitationEntity` by `RecipientIdentityId`**:
+     * Add `public PublicIdentityId RecipientIdentityId { get; }` as the first constructor parameter/property on:
+       * `PendingGroupInvitation` (`Percolator.Apps.Chat/Features/GroupInvitations/PendingGroupInvitation.cs`)
+       * `GroupInvitationSummaryReadModel` (`GroupInvitationSummaryReadModel.cs`, also add `string? RelayEndpoint`)
+       * `GroupInvitationReceivedApplicationEvent` (`GroupInvitationEvents.cs`)
+     * In `ChatEntities.cs` (`Percolator.Infrastructure/Persistence/Entities/ChatEntities.cs`):
+       * Add `public Guid RecipientIdentityId { get; set; }` to `ChatGroupInvitationEntity` and `ChatGroupInvitationMemberEntity`.
+       * In `PercolatorDbContext.OnModelCreating`: change `ChatGroupInvitationEntity` key to `entity.HasKey(e => new { e.RecipientIdentityId, e.Id });` and `ChatGroupInvitationMemberEntity` key to `entity.HasKey(e => new { e.RecipientIdentityId, e.InvitationId, e.Ordinal });` with composite FK `(e.RecipientIdentityId, e.InvitationId)` referencing `ChatGroupInvitationEntity` (`OnDelete(DeleteBehavior.Cascade)`).
+     * Update `IGroupInvitationRepository`:
+       * `Task<PendingGroupInvitation?> GetByIdAsync(PublicIdentityId recipientId, InvitationId invitationId, CancellationToken ct = default);`
+       * `Task<IReadOnlyList<PendingGroupInvitation>> GetAllPendingAsync(PublicIdentityId? recipientId = null, CancellationToken ct = default);`
+       Update `SqlGroupInvitationRepository.cs`, `InMemoryGroupInvitationRepository.cs`, and `SqlGroupInvitationRepositoryTests.cs`.
+     * Update `IGroupInvitationQueryService.GetPendingInvitationsAsync(PublicIdentityId recipientId, CancellationToken ct = default)` and `SqlGroupInvitationQueryService.cs` (`Where(i => i.RecipientIdentityId == recipientId.Value && i.Status == (int)GroupInvitationStatus.Pending)`).
+     * Update callers:
+       * `ChatPayloadHandler.cs` (~line 975): pass `context.RecipientIdentityId` into `PendingGroupInvitation` and `GroupInvitationReceivedApplicationEvent`, and lookup via `_invitationRepo.GetByIdAsync(context.RecipientIdentityId, dto.InvitationId, ct)`.
+       * `GroupInvitationService.ReceiveInvitationAsync(PublicIdentityId recipientId, GroupInvitationDto dto, PublicIdentityId inviterId, CancellationToken ct = default)` (and its tests).
+       * `GroupLifecycleService.AcceptGroupInvitationAsync` (`_invitationRepo.GetByIdAsync(command.AccepterId, command.InvitationId, ct)`) and `DeclineGroupInvitationAsync` (`_invitationRepo.GetByIdAsync(command.DeclinerId, command.InvitationId, ct)`).
+       * Simulator's `PersonaNodeFacade.GetPendingGroupInvitesAsync`: pass `PublicIdentityId` to `GetPendingInvitationsAsync(PublicIdentityId, ct)`.
+  2. **Extend `InboundRequestStateService` & `PendingRequestsPanelView` for 1:1 + Group V2**:
+     * Create `Percolator.Desktop/Features/Transports/Models/PendingGroupInviteModel.cs`:
+       `public sealed record PendingGroupInviteModel(InvitationId InvitationId, ChannelId TargetGroupChannelId, string GroupName, PublicIdentityId InviterId, string InviterDisplayName, byte[]? InviterAvatarBytes, string? RelayEndpoint, PublicIdentityId? RelayIdentityId, DateTimeOffset ExpiresAtUtc);`
+     * Extend `InboundPendingRequestModel` with `byte[]? AvatarBytes = null`.
+     * Extend `IInboundRequestStateService` & `InboundRequestStateService`:
+       * Inject `IGroupInvitationQueryService`, `IPersonaAvatarCache`, `IPeerProfileQueryService`, `IRelayDirectory`, and `IServiceScopeFactory`. *(Note: `IGroupInvitationQueryService` is already registered as Singleton by `AddChatInfrastructure()`.)*
+       * Add `ISynchronizedView<PendingGroupInviteModel, PendingGroupInviteModel> GroupInvites { get; }`.
+       * Update `PendingCount` to emit `_requestsList.Count + _groupInvitesList.Count`.
+       * Subscribe to `GroupInvitationReceivedApplicationEvent` (trigger reload when `evt.RecipientIdentityId == activePersona`) and `GroupRosterSynchronizedApplicationEvent` (trigger reload when `evt.LocalMemberId == activePersona`).
+       * Add `Task<DomainResult<ChannelId>> AcceptGroupInviteAsync(PublicIdentityId personaId, InvitationId invitationId, CancellationToken ct = default)` and `Task<DomainResult> DeclineGroupInviteAsync(PublicIdentityId personaId, InvitationId invitationId, CancellationToken ct = default)`: open `using var scope = _scopeFactory.CreateScope();` and invoke `scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>().AcceptGroupInvitationAsync(new AcceptGroupInvitationCommand(invitationId, personaId), ct)` (or `DeclineGroupInvitationCommand`), removing the item from `_groupInvitesList` on success.
+     * Update `PendingRequestsPanelViewModel` & `PendingRequestsPanelView.axaml`:
+       * Inject `IRelayDirectory`, `IRelayLinkWorkflow` (dialog-scoped), `IDialogService`, and `IShellNavigationStateService`.
+       * Bind two sections: **Direct Contact Requests** (`Requests`: Accept, Reject, Block) and **Group Invitations** (`GroupInvites`: Accept, Decline).
+       * In `AcceptGroupInviteCommand(PendingGroupInviteModel invite)`: if `invite.RelayEndpoint` is non-empty and not yet linked by `_activePersonaId` in `IRelayDirectory`, prompt via `IDialogService.ShowAsync` (*"Link Group Relay"*, *"This group is hosted on Relay '{invite.RelayEndpoint}', which this persona has not linked yet. Link to this Relay and join '{invite.GroupName}'?"*, *"Link & Join"*, *"Cancel"*); on `DialogResult.Primary`, run `_relayLinkWorkflow.LinkAndBootstrapRemoteRelayAsync(...)` first. On successful group or 1:1 accept, navigate `IShellNavigationStateService` to the channel's `RelayIdentityId` and `ChannelId`.
+  3. **Group Creation & Reactive `ConversationStateService` Convergence**:
+     * In `GroupCreationDialogViewModel.cs`: accept `PublicIdentityId SelectedRelayIdentityId` via `IDialogContext` (from `ChatsSidebarViewModel.OpenCreateGroupOnRelayCommand`), pre-selecting that Relay and listing active 1:1 contacts on that Relay; invoke `IGroupLifecycleService.CreateGroupAsync(new CreateGroupCommand(creatorId, Title, relayEndpoint, selectedInviteeIds), ct)` and return the created `ChannelId`.
+     * In `ConversationStateService.cs`: subscribe to `ContactRequestApprovedEvent`, `ContactOutboundAcceptedEvent`, `GroupRosterSynchronizedApplicationEvent`, `GroupMemberRemovedApplicationEvent`, `ChannelPayloadAppendedEvent`, and `PeerProfileUpdatedApplicationEvent` to call `TriggerReload(activePersonaId)` so newly accepted/created 1:1s and groups, membership changes, message snippets, and unread badges update immediately.
+* **Verification**:
+  * `dotnet test source/Percolator.Apps.Chat.Tests/Percolator.Apps.Chat.Tests.csproj`
+  * `dotnet test source/Percolator.Infrastructure.Tests/Percolator.Infrastructure.Tests.csproj --filter "FullyQualifiedName~GroupInvitation"`
+  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj --filter "FullyQualifiedName~InboundRequest|FullyQualifiedName~PendingRequests|FullyQualifiedName~GroupCreation|FullyQualifiedName~ConversationState"`
 
 ---
 
 ### [DESK-11] Entity Deletion & Teardown Workflows (Delete Persona, Delete Peer, Remove/Delete Relay)
-* **Goal**: Provide complete, leak-free deletion and unlinking workflows for local personas, known remote peers, and remote or self-hosted Exchanges.
-* **QMS Traceability**: `SYS-LOCK-TEARDOWN-AND-ZEROIZATION`, `SYS-BLOCK-WIRE-INDISTINGUISHABILITY`
-* **Governing Specs**: `[VM-003]`, `[VM-006]`, `[UISS-005]`
-* **Scope & Deliverables**:
-  1. **Complete Persona Shred & Delete (`IPersonaDeletionWorkflow`)**:
-     * Introduce `IPersonaDeletionWorkflow` (`PersonaDeletionWorkflow` in `Percolator.Application.Identities`) and invoke it from `PersonaDirectoryService.ShredAndDeleteAsync` (Screen 2 `DeletePersonaDialogViewModel`, disallowing deletion of a currently running persona without deactivating/relocking first or cleanly removing it from `IActiveIdentitySet` and `SessionScopeFactory` first).
-     * Unlink the persona from every linked `RelayRegistration` (purging local self-hosted mailbox queues via `IRelayMailboxCapabilityStore.PurgeMailboxAsync` and best-effort calling `IRelayAccountManagementClient.DeleteAccountAsync` when requested/online).
-     * Atomically purge all vault rows owned by `ownerIdentityId`: `IdentityProfile`, identity & private pre-keys (`ILocalIdentityKeyStore`, `IPrivatePreKeyStore`), `DirectRatchetSessionRecord`s, Group V2 sender keys & `AuthCredential`s, `DirectChannel`s / `GroupChannel`s / chat messages / reactions / group invitations, `PendingHandshake`s, `PeerContact`s, `PeerIdentityKeyPin`s, `PeerProfile`s & local avatar blobs, `PeerMailboxRouting` & `PeerDeviceRegistration` rows, outbox/pending-ingress spool rows, and `IDesktopSettingsRepository`.
-  2. **Delete Known Remote Peer (`IPeerDeletionWorkflow`)**:
-     * Introduce `IPeerDeletionWorkflow` (`PeerDeletionWorkflow` in `Percolator.Application.Connections`) exposed via conversation context menu and the Peer Inspector (*"Delete Contact"* vs. *"Block Contact"*):
-       * Evicts any open `ChatViewModel` scopes for channels with `(ownerId, remotePeerId)` from `SessionScopeFactory` and clears drafts in `ChatDraftStateService`.
-       * Deletes all 1:1 `DirectChannel`s and local chat transcripts/tombstones with `remotePeerId`, deletes `DirectRatchetSessionRecord`s, `PeerMailboxRouting` capabilities, `PeerDeviceRegistration` entries, `PendingHandshake`s, `PeerProfile` & orphaned avatar blobs, and the `PeerContact` row (when *Deleting*, also removes the `PeerIdentityKeyPin` row so a future fresh invite starts clean; when *Blocking*, retains `PeerContact` in `Blocked` state + pinned key per `SYS-BLOCK-WIRE-INDISTINGUISHABILITY`).
-       * Publishes a `PeerContactDeletedEvent` so `ConversationStateService` and `IShellNavigationStateService` immediately clear the deleted peer from the sidebar and active pane.
-  3. **Remove / Delete Relay (Remote Unlink & Self-Hosted Exchange Deletion)**:
-     * Wire the Left-Rail relay right-click *"Remove Relay"* action (reusing `StopUsingExchangeDialogWindow` confirmation) and Screen 2 Exchange deletion (`ExchangeManageViewModel`):
-       * **Unlink Persona from Exchange**: Calls `IRelayDirectory.UnlinkIdentityAsync` (purging local self-hosted mailbox envelopes or invoking remote `IRelayAccountManagementClient.DeleteAccountAsync` when confirmed), purges pending outbox items and deactivates/deletes `(ownerId, relayIdentityId)` channels as selected, and refreshes `RelayStateService` and `ConversationStateService`.
-       * **Delete Exchange Registration**: When a user deletes a Self-Hosted Exchange on Screen 2 (or removes an Exchange with zero remaining linked personas), removes the `RelayRegistration`, deletes any self-hosted `IdentityRole.RelayHost` profile and signing keys, purges hosted capabilities/mailboxes, and deletes `_settings.DeleteAsync(relayIdentityId.Value, ct)`.
-* **Verification Gate**:
-  * `dotnet test source/Percolator.Application.Tests/Percolator.Application.Tests.csproj --filter "FullyQualifiedName~Deletion"`
-  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj --filter "FullyQualifiedName~Delete|FullyQualifiedName~RelayState"`
-  * Deleting a persona leaves zero rows for `ownerIdentityId` across vault tables; deleting a remote peer removes all 1:1 channels, sessions, profiles, and UI entries; removing/deleting a relay cleans up bindings, settings, and sidebar state.
+* **Goal**: Implement atomic, leak-free deletion workflows for local personas, known remote peers (delete vs. block + clear chat history), and remote or self-hosted Exchanges.
+* **Exact Changes**:
+  1. **Application Ports & Events**:
+     * Create `Percolator.Application/Identities/IPersonaDeletionWorkflow.cs`:
+       ```csharp
+       public interface IPersonaDeletionWorkflow
+       {
+           Task<DomainResult> DeletePersonaAsync(PublicIdentityId personaId, bool deleteRemoteRelayAccounts = true, CancellationToken ct = default);
+       }
+       ```
+     * Create `Percolator.Application/Connections/IPeerDeletionWorkflow.cs`:
+       ```csharp
+       public interface IPeerDeletionWorkflow
+       {
+           Task<DomainResult> DeletePeerAsync(PublicIdentityId ownerId, PublicIdentityId remotePeerId, CancellationToken ct = default);
+           Task<DomainResult> BlockPeerAsync(PublicIdentityId ownerId, PublicIdentityId remotePeerId, CancellationToken ct = default);
+           Task<DomainResult> ClearChannelHistoryAsync(PublicIdentityId ownerId, ChannelId channelId, CancellationToken ct = default);
+       }
+       ```
+     * Create `Percolator.Application/Delivery/IRelayDeletionWorkflow.cs`:
+       ```csharp
+       public interface IRelayDeletionWorkflow
+       {
+           Task<DomainResult> UnlinkPersonaFromRelayAsync(PublicIdentityId personaId, PublicIdentityId relayIdentityId, bool purgeOrDeleteMailbox, CancellationToken ct = default);
+           Task<DomainResult> DeleteExchangeRegistrationAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default);
+       }
+       ```
+     * Create events in `Percolator.Application/Connections/Events/`:
+       * `PeerContactDeletedEvent(PublicIdentityId OwnerIdentityId, PublicIdentityId RemotePeerId, IReadOnlyList<ChannelId> DeletedChannelIds, DateTimeOffset OccurredOnUtc) : IApplicationEvent`
+       * `ChannelHistoryClearedEvent(PublicIdentityId OwnerIdentityId, ChannelId ChannelId, DateTimeOffset OccurredOnUtc) : IApplicationEvent`
+       * `PersonaRelayUnlinkedEvent(PublicIdentityId OwnerIdentityId, PublicIdentityId RelayIdentityId, IReadOnlyList<ChannelId> RemovedChannelIds, DateTimeOffset OccurredOnUtc) : IApplicationEvent`
+  2. **Infrastructure Realizations (`Percolator.Infrastructure/Persistence/Workflows/`, registered as Singletons in `AddVaultPersistenceInfrastructure()`)**:
+     * **`SqlitePersonaDeletionWorkflow`** (injects `IDbContextFactory<PercolatorDbContext>`, `IRelayDirectory`, `IRelayMailboxCapabilityStore`, `IRelayAccountManagementClient`, `IActiveIdentitySet`, `ILocalChunkStore`, `ILogger<SqlitePersonaDeletionWorkflow>`):
+       1. Call `await _activeIdentitySet.RemoveAsync(personaId, ct)`.
+       2. For each `entry` in `(await _relayDirectory.ListAsync(ct)).Where(e => e.LinkedOwnerIdentityIds.Contains(personaId))`:
+          * Fetch tokens via `_relayDirectory.GetMailboxTokensAsync(personaId, DeviceId.Primary, entry.RelayIdentityId, ct)`.
+          * If `entry.IsLocalRelayHost`: `await _capabilityStore.PurgeMailboxAsync(new RelayDeviceAccountId(personaId, DeviceId.Primary), ct)`.
+          * Else if `deleteRemoteRelayAccounts && tokens.IsSuccess`: best-effort `await _accountClient.DeleteAccountAsync(entry.Endpoint, new RelayDeviceAccountId(personaId, DeviceId.Primary), tokens.Value!.DrainToken, ct)` inside `try/catch` (log warning on network error; never block local shred).
+          * `await _relayDirectory.UnlinkIdentityAsync(entry.RelayIdentityId, personaId, DeviceId.Primary, ct)`.
+       3. Open `await using var db = await _dbFactory.CreateDbContextAsync(ct)` and `await using var tx = await db.Database.BeginTransactionAsync(ct)` (`guid = personaId.Value`, `bytes16 = personaId.ToByteArray()`):
+          * Find `directChannelIds = await db.ChatChannels.Where(c => c.Type == 0 && c.OwnerIdentityId == guid).Select(c => c.Id).ToListAsync(ct)`.
+          * Find `memberGroupIds = await db.ChatChannelMembers.Where(m => m.MemberIdentityId == guid).Select(m => m.ChannelId).ToListAsync(ct)`. Remove those `ChatChannelMembers` rows; any group in `memberGroupIds` that now has zero remaining local `IdentityProfiles` (`Role == UserPersona`) in `ChatChannelMembers` is added to `orphanGroupIds`. Let `allDeletedChannelIds = directChannelIds.Concat(orphanGroupIds).ToList()`.
+          * Delete `ChatMessages` where `allDeletedChannelIds.Contains(m.ChannelId)` (cascades to `ChatMessageMentions`, `ChatReactions`, `ChatAttachments`; note `ChatMessageEntity` has **no** FK to `ChatChannelEntity`, so explicit deletion is mandatory).
+          * Delete `ChatChannels` where `allDeletedChannelIds.Contains(c.Id)` (cascades to `ChatChannelMembers`, `ChatChannelPayloads`).
+          * For `orphanGroupIds`: delete `VaultGroupCredentials`, `VaultSenderKeyRecords`, `VaultSenderKeyDistributions`, and `ChatUnknownGroupMessages` matching `ChannelId`.
+          * Delete `ChatGroupInvitations` (`RecipientIdentityId == guid`, cascades to `ChatGroupInvitationMembers`).
+          * Delete `PeerIntroductionConsents` (`LocalIdentityId == bytes16`).
+          * Delete `VaultRatchetSessions` (`OwnerIdentityId == guid`), `VaultPendingHandshakes` (`RecipientIdentityId == guid`), `VaultAuthCredentials` (`OwnerIdentityId == guid`), `OpsOutboxJobs` (`OwnerIdentityId == guid`), `OpsPendingIngressEnvelopes` (`OwnerIdentityId == guid`).
+          * Delete `PeerContacts` (`OwnerIdentityId == guid`, cascades to `PeerContactDevices`), `PeerIdentityKeyPins` (`OwnerIdentityId == guid`), `PeerProfiles` (`OwnerIdentityId == guid`), `PeerProfileSnapshots` (`OwnerIdentityId == guid`), `PeerMailboxRouting` (`OwnerIdentityId == guid`), `PeerDeviceRegistrations` (`OwnerIdentityId == guid`).
+          * Delete `FilterPolicies` (`OwnerId == bytes16`, cascades to blocked peers/relays) and `TransferSessionTransportContexts` (`LocalIdentityId == bytes16`, cascades to direct candidates) + matching `TransferSessions` / `TransferSessionCertificates`.
+          * Delete `VaultIdentityKeys` (`Id == guid`, cascades to `VaultSignedPreKeys`, `VaultOneTimePreKeys`, `VaultPqSignedPreKeys`, `VaultPqOneTimePreKeys`, `VaultUsedPreKeyBaseKeys`), `IdentityProfiles` (`Id == guid`, cascades to `LocalDevices`), and `IdentitySettings` (`IdentityId == guid`).
+          * `await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);`.
+     * **`SqlitePeerDeletionWorkflow`** (injects `IDbContextFactory<PercolatorDbContext>`, `IEventPublisher`, `IDateTimeProvider`):
+       * `ClearChannelHistoryAsync(ownerId, channelId, ct)`: verifies `ownerId` owns the direct channel or is a member of the group channel; deletes `ChatMessages` and `ChatChannelPayloads` where `ChannelId == channelId.Value`; publishes `ChannelHistoryClearedEvent`.
+       * `DeletePeerAsync(ownerId, remotePeerId, ct)`: inside a DB transaction (`ownerGuid = ownerId.Value`, `peerGuid = remotePeerId.Value`), collects `channelIds` from `ChatChannels` where `Type == 0 && OwnerIdentityId == ownerGuid && RemotePeerId == peerGuid`; deletes `ChatMessages` for `channelIds`, `ChatChannels` for `channelIds`, `VaultRatchetSessions` (`OwnerIdentityId == ownerGuid && RemotePeerId == peerGuid`), `VaultPendingHandshakes` (`RecipientIdentityId == ownerGuid && SenderIdentityId == peerGuid`), `OpsOutboxJobs` (`OwnerIdentityId == ownerGuid` targeting `remotePeerId`), `PeerMailboxRouting` (`OwnerIdentityId == ownerGuid && PeerId == peerGuid`), `PeerDeviceRegistrations` (`OwnerIdentityId == ownerGuid && PeerIdentityId == peerGuid`), `PeerProfiles` & `PeerProfileSnapshots` (`OwnerIdentityId == ownerGuid && PeerId == peerGuid`), `PeerIntroductionConsents` (`LocalIdentityId == ownerBytes && RemotePeerId == peerBytes`), `PeerContacts` (`OwnerIdentityId == ownerGuid && RemotePeerId == peerGuid`), and `PeerIdentityKeyPins` (`OwnerIdentityId == ownerGuid && PeerIdentityId == peerGuid`). Commits and publishes `PeerContactDeletedEvent`.
+       * `BlockPeerAsync(ownerId, remotePeerId, ct)`: upserts `PeerContactEntity` for `(ownerGuid, peerGuid)` with `State = (int)ContactState.Rejected`, `TrustLevel = (int)PeerTrustLevel.Blocked` (preserving `PeerIdentityKeyPins` per `SYS-BLOCK-WIRE-INDISTINGUISHABILITY`), deletes active 1:1 `ChatMessages`, `ChatChannels`, `VaultRatchetSessions`, `VaultPendingHandshakes`, and `OpsOutboxJobs` with `remotePeerId`, commits, and publishes `PeerContactDeletedEvent`.
+     * **`SqliteRelayDeletionWorkflow`** (injects `IDbContextFactory<PercolatorDbContext>`, `IRelayDirectory`, `IRelayMailboxCapabilityStore`, `IRelayAccountManagementClient`, `IEventPublisher`, `IDateTimeProvider`):
+       * `UnlinkPersonaFromRelayAsync(personaId, relayIdentityId, purgeOrDeleteMailbox, ct)`: reads relay entry & mailbox tokens; if `purgeOrDeleteMailbox`, calls `PurgeMailboxAsync` (when `IsLocalRelayHost`) or best-effort `DeleteAccountAsync` (when remote); calls `_relayDirectory.UnlinkIdentityAsync(relayIdentityId, personaId, DeviceId.Primary, ct)`; deletes `OpsOutboxJobs` (matching `OwnerIdentityId` & relay endpoint), `VaultAuthCredentials` (`RelayIdentityId == relayGuid && OwnerIdentityId == personaGuid`), `VaultRatchetSessions` (`OwnerIdentityId == personaGuid && RelayIdentityId == relayGuid`), `PeerMailboxRouting` & `PeerDeviceRegistrations` (`OwnerIdentityId == personaGuid && RelayIdentityId == relayGuid`), and `ChatMessages`/`ChatChannels` (`OwnerIdentityId == personaGuid && RelayIdentityId == relayGuid`, plus removing `personaGuid` from `ChatChannelMembers` on groups with `RelayIdentityId == relayGuid`). If `!entry.IsLocalRelayHost` and zero bindings remain on the relay, also calls `DeleteExchangeRegistrationAsync(relayIdentityId, ct)`. Publishes `PersonaRelayUnlinkedEvent`.
+       * `DeleteExchangeRegistrationAsync(relayIdentityId, ct)`: purges `RelayMailboxBindings`, `RelayRegistrations` (`RelayIdentityId == relayGuid`), `RelayServerSecretParams`, `RelayLedgerEpochs`, `PendingMailboxRegistrations`, `LocalRelayAssociations`, `IdentityProfiles` (`Id == relayGuid && Role == (int)IdentityRole.RelayHost`), `VaultIdentityKeys` (`Id == relayGuid`), and `IdentitySettings` (`IdentityId == relayGuid`).
+  3. **Desktop UI Wiring**:
+     * Update `PersonaDirectoryService.ShredAndDeleteAsync` to delegate to `IPersonaDeletionWorkflow.DeletePersonaAsync(identityId, deleteRemoteRelayAccounts: true, ct)`.
+     * Subscribe `SessionScopeFactory`, `ChatDraftStateService`, `ConversationStateService`, and `ShellNavigationStateService` to `PeerContactDeletedEvent`, `ChannelHistoryClearedEvent`, and `PersonaRelayUnlinkedEvent` (evicting cached `ChatViewModel` scopes, clearing drafts, reloading `ChatViewModel` on history clear, and clearing `SelectedConversationId` if its channel was removed).
+     * Add right-click context menu *"Delete Contact"* on 1:1 items in `ChatsSidebarView.axaml` (`ChatsSidebarViewModel.DeletePeerCommand(ConversationSummaryModel)` confirming via `IDialogService.ShowAsync` → `IPeerDeletionWorkflow.DeletePeerAsync`).
+     * Add right-click context menu *"Remove Relay"* on Relay icons in `TransportsSidebarView.axaml` (`TransportsSidebarViewModel.RemoveRelayCommand(RelayChannelModel)` opening `StopUsingExchangeDialogWindow` → `IRelayDeletionWorkflow.UnlinkPersonaFromRelayAsync` → `_relayStateService.LoadRelaysForPersonaAsync`).
+     * Add *"Delete Exchange"* action in `ExchangeManageViewModel` / `ExchangeManageWindow.axaml` on Screen 2 (confirming via `IDialogService.ShowAsync` → `IRelayDeletionWorkflow.DeleteExchangeRegistrationAsync`, guarded when the self-hosted exchange is not currently bound/running).
+* **Verification**:
+  * `dotnet test source/Percolator.Infrastructure.Tests/Percolator.Infrastructure.Tests.csproj --filter "FullyQualifiedName~Deletion"`
+  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj`
 
 ---
 
 ### [DESK-12] Right-Anchored Profile, Group & Relay Inspector Drawer (Signal-Parity Key Verification)
-* **Goal**: Replace the placeholder pane in `MainWindow.axaml` with a full 3-variant slide-over Inspector (`DirectPeer`, `Group`, `Relay`) backed by Signal-parity `IdentityVerificationStatus` persistence.
-* **QMS Traceability**: `DEP-DESKTOP-OUT-OF-BAND-VERIFICATION` (`SYS-OUT-OF-BAND-SECURITY-CODE`), `DEP-DESKTOP-KEY-CHANGE-WARNING` (`SYS-KEY-CHANGE-TRUST-HALT`), `DEP-DESKTOP-PEER-BLOCK-UI-SILENCE` (`SYS-PEER-BLOCK-SILENT-DROP`)
-* **Governing Specs**: `[STYLE-002]`, `[VIEW-001]`, `[VIEW-003]`, `[CB-001]`, `[VM-001]`, `[VM-003]`, `[VM-006]`, `[VM-018]`, `[R3-002]`, `[R3-004]`
-* **Scope & Deliverables**:
-  1. **Signal-Parity Verification Persistence on `IPeerIdentityKeyPinStore`**:
-     * Mirror Signal's `IdentityTable` (`address, identity_key, timestamp, verified`): extend `PeerIdentityKeyPinEntity` and `IPeerIdentityKeyPinStore` with `IdentityVerificationStatus { Default = 0, Verified = 1, Unverified = 2 }` (and `VerifiedAtUtc`):
-       * `Default`: Baseline TOFU state on `PinnedFirstUse`.
-       * `Verified`: Explicitly set via `SetVerificationStatusAsync(localOwnerId, peerId, expectedKey, IdentityVerificationStatus)` when the user marks the 60-digit Safety Number verified—**bound strictly to `expectedKey`**.
-       * `Unverified`: Set whenever an identity key rotation/reset is explicitly accepted after a prior pin (especially from `Verified`), surfacing an Identity Key Change Alert (`SYS-KEY-CHANGE-TRUST-HALT`) until the user reviews or re-verifies. Never carry `Verified` across a key change.
-     * Expose pinned key bytes, computed 60-digit numeric Safety Number fingerprint, and `IdentityVerificationStatus` via a read-only CQRS query method on `IPeerContactQueryService`.
-  2. **Inspector Models, ViewModel & View (`300 px` Slide-Over Drawer, `Ctrl+I` / Header Click)**:
-     * Create `Features/Inspector/Models/DirectPeerInspectorModel.cs`, `GroupInspectorModel.cs`, `RelayInspectorModel.cs`.
-     * Create `Features/Inspector/ViewModels/ProfileInspectorViewModel.cs` and `Features/Inspector/Views/ProfileInspectorView.axaml` (`.cs`), bound into `MainWindow.axaml`'s `InspectorSplitView.Pane` and driven by `IShellNavigationStateService` (`InspectorTargetKind`: `DirectPeer`, `Group`, `Relay`).
-     * **Direct Peer Variant**:
-       * Large `PeerAvatar`, remote display name, status/bio, and copyable `PublicIdentityId`.
-       * Channel-level Disappearing Messages selector (*30s, 5m, 1h, 1d, 1w, 4w [default]* — **no "Off" / "Never" option** per `DEC-DESKTOP-DISAPPEARING-TIMER-DEFAULT`) wired to `IChatService.SetDisappearingTimerAsync`.
-       * Per-conversation Notification Mute toggle presets (*1h, 8h, 1d, 7d, Always*) persisted in vault settings.
-       * Contextual Safety Numbers section: Hidden during ordinary `Default` TOFU chat once verified/established per `shell-flow.md` (with an expandable *"View Safety Number"* action, and **automatically expanded with warning banner** when `IdentityVerificationStatus == Unverified` or key-mismatch alert fires), displaying the 60-digit fingerprint + *"Mark as Verified"* toggle.
-       * Exchange Route Telemetry: Hosting Exchange display name, `RelayIdentityId`, pinned `RelaySigningPublicKey` fingerprint, and ping/status.
-       * Contact Actions: *"Clear Chat History"*, *"Block Contact"*, and *"Delete Contact"* (`[DESK-11]`).
-     * **Group V2 Variant**:
-       * Group title, avatar, hosting Exchange pill, current SenderKey Epoch badge, and Disappearing Messages timer (editable by Admins via `IGroupLifecycleService.SetGroupDisappearingTimerAsync`, read-only for Members).
-       * **Member Roster** with Admin / Member role badges and avatars (clicking a member switches inspector to that peer).
-       * Group Actions: **Invite Member** (Admin), **Evict Member** (Admin, rotating SenderKey epoch), and **Leave Group**.
-     * **Relay Variant**:
-       * Exchange display name, endpoint URI, `RelayIdentityId`, pinned `RelaySigningPublicKey` fingerprint, Self-Hosted vs. Remote badge, connection status & roundtrip latency, linked mailbox status for the active persona, and *"Remove Relay"*.
-* **Verification Gate**:
-  * `dotnet test source/Percolator.Infrastructure.Tests/Percolator.Infrastructure.Tests.csproj --filter "FullyQualifiedName~IdentityKeyPin"`
+* **Goal**: Replace the `MainWindow.axaml` inspector placeholder with the 3-variant slide-over Inspector (`DirectPeer`, `Group`, `Relay`) backed by Signal-parity `IdentityVerificationStatus` persistence and Signal's deterministic 60-digit Safety Number algorithm.
+* **Exact Changes**:
+  1. **Signal 60-Digit Numeric Safety Number Generator**:
+     * Create `Percolator.Domain/Security/SafetyNumberGenerator.cs`:
+       * `public static string Compute60DigitFingerprint(PublicIdentityId localId, IdentityKey localKey, PublicIdentityId remoteId, IdentityKey remoteKey)`
+       * Exact Signal Version 2 (UUID/ACI) iterated SHA-512 algorithm (`5200` iterations per party):
+         1. For a party `(id, key)`:
+            * Round 0 buffer (`50` bytes): `[0x00, 0x02]` (2-byte big-endian version `2`) `|| key.Span` (`32` bytes) `|| id.ToByteArray()` (`16` bytes). Compute `byte[] digest = SHA512.HashData(round0)` (`64` bytes).
+            * Rounds `1 .. 5199` (`5199` additional hashes, `5200` total): hash `digest (64 bytes) || key.Span (32 bytes)` (`96` bytes) with `SHA512.HashData` into `digest`.
+            * Extract 6 chunks at byte offsets `0, 5, 10, 15, 20, 25`: for offset `o`, compute `ulong val = ((ulong)digest[o] << 32) | ((ulong)digest[o + 1] << 24) | ((ulong)digest[o + 2] << 16) | ((ulong)digest[o + 3] << 8) | digest[o + 4];` and format `(val % 100_000UL).ToString("D5", CultureInfo.InvariantCulture)` → concatenate the 6 chunks into a 30-char string.
+         2. Compute `local30` and `remote30`; concatenate in ordinal-sorted order: `string raw60 = string.CompareOrdinal(local30, remote30) <= 0 ? local30 + remote30 : remote30 + local30;`.
+         3. Format `FormatSafetyNumberBlocks(string raw60)` as 3 lines of 4 space-separated 5-digit groups (`"XXXXX XXXXX XXXXX XXXXX\nXXXXX XXXXX XXXXX XXXXX\nXXXXX XXXXX XXXXX XXXXX"`).
+  2. **Signal-Parity `IdentityVerificationStatus` on `IPeerIdentityKeyPinStore`**:
+     * In `Percolator.Application/Ports/IPeerIdentityKeyPinStore.cs`, add:
+       ```csharp
+       public enum IdentityVerificationStatus
+       {
+           Default = 0,
+           Verified = 1,
+           Unverified = 2
+       }
+
+       public sealed record PeerIdentityKeyPinRecord(
+           PublicIdentityId OwnerIdentityId,
+           PublicIdentityId PeerIdentityId,
+           IdentityKey IdentityPublicKey,
+           DateTimeOffset PinnedAtUtc,
+           IdentityVerificationStatus VerificationStatus,
+           DateTimeOffset? VerifiedAtUtc);
+       ```
+       and add methods to `IPeerIdentityKeyPinStore`:
+       * `Task<PeerIdentityKeyPinRecord?> GetPinRecordAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, CancellationToken ct = default);`
+       * `Task<DomainResult> SetVerificationStatusAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, IdentityKey expectedKey, IdentityVerificationStatus status, DateTimeOffset timestampUtc, CancellationToken ct = default);` (returns failure `KEY_MISMATCH` if no pin exists or stored key bytes $\neq$ `expectedKey.Span`; never sets `Verified` on a mismatched key).
+       * `Task<DomainResult> AcceptReplacedKeyAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, IdentityKey newKey, DateTimeOffset observedAtUtc, CancellationToken ct = default);` (updates `IdentityPublicKey = newKey`, `PinnedAtUtc = observedAtUtc`, `VerificationStatus = IdentityVerificationStatus.Unverified`, `VerifiedAtUtc = null`).
+     * In `CoreEntities.cs` (`PeerIdentityKeyPinEntity`): add `public int VerificationStatus { get; set; }` and `public DateTimeOffset? VerifiedAtUtc { get; set; }`. Update `SqlitePeerIdentityKeyPinStore.cs` and all `InMemoryPeerIdentityKeyPinStore` test doubles.
+     * Create `Percolator.Application/Connections/IPeerVerificationWorkflow.cs` & `PeerVerificationWorkflow.cs` (registered as Singleton in `AddTransportInfrastructure()` or `DesktopSessionServiceCollectionExtensions`, wrapping `IPeerIdentityKeyPinStore.SetVerificationStatusAsync` and `AcceptReplacedKeyAsync` and publishing `PeerVerificationChangedEvent(PublicIdentityId OwnerIdentityId, PublicIdentityId PeerId, IdentityVerificationStatus Status, DateTimeOffset OccurredOnUtc) : IApplicationEvent`).
+     * In `IPeerContactQueryService.cs` & `SqlPeerContactQueryService.cs`, add:
+       ```csharp
+       public sealed record PeerVerificationReadModel(
+           PublicIdentityId PeerId,
+           IdentityKey? PinnedPublicKey,
+           IdentityVerificationStatus VerificationStatus,
+           DateTimeOffset? VerifiedAtUtc,
+           string? FormattedSafetyNumber);
+
+       Task<PeerVerificationReadModel> GetPeerVerificationAsync(PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct = default);
+       ```
+       (`SqlPeerContactQueryService` reads `VaultIdentityKeys` for `ownerId.Value` and `PeerIdentityKeyPins` for `(ownerId.Value, peerId.Value)`, computing `SafetyNumberGenerator.Compute60DigitFingerprint` when both keys exist—works for both 1:1 contacts and Group V2 co-members).
+  3. **Shared Conversation Mute Service (`IConversationMuteStateService`)**:
+     * Create `Percolator.Desktop/Common/Services/IConversationMuteStateService.cs` & `ConversationMuteStateService.cs` (registered as Singleton in `DesktopSessionServiceCollectionExtensions`, backed by `IDesktopSettingsRepository`):
+       * App-setting key format: `$"Chat.Mute.{ownerId.Value:N}.{channelId.Value:N}"` storing ISO-8601 UTC roundtrip string (`"O"`, using `DateTimeOffset.MaxValue` for *Always*, `""` when unmuted).
+       * Presets enum `MuteDurationPreset { Off, OneHour, EightHours, OneDay, SevenDays, Always }`.
+       * Methods: `Task<DateTimeOffset?> GetMutedUntilAsync(PublicIdentityId ownerId, ChannelId channelId, CancellationToken ct = default)`, `Task<bool> IsMutedAsync(PublicIdentityId ownerId, ChannelId channelId, DateTimeOffset nowUtc, CancellationToken ct = default)`, `Task SetMuteAsync(PublicIdentityId ownerId, ChannelId channelId, MuteDurationPreset preset, DateTimeOffset nowUtc, CancellationToken ct = default)`.
+  4. **3-Variant Inspector Models, ViewModel & View**:
+     * Create `Features/Inspector/Models/InspectorModels.cs`:
+       * `DisappearingTimerOption(string Label, uint Seconds)` with static `All`: `("30 seconds", 30u)`, `("5 minutes", 300u)`, `("1 hour", 3600u)`, `("1 day", 86_400u)`, `("1 week", 604_800u)`, `("4 weeks", 2_419_200u)` (zero `"Off"` option per `DEC-DESKTOP-DISAPPEARING-TIMER-DEFAULT`).
+       * `DirectPeerInspectorModel`, `GroupMemberItemModel(PublicIdentityId MemberId, string DisplayName, byte[]? AvatarBytes, ChannelRole Role, MembershipState State, bool CanEvict)`, `GroupInspectorModel`, `RelayInspectorModel`.
+     * Create `Percolator.Desktop/Features/Inspector/Services/IInspectorActionService.cs` & `DesktopInspectorActionService.cs` (registered as **Singleton** in `DesktopSessionServiceCollectionExtensions`, internally using `IServiceScopeFactory` to execute scoped `IChatService` and `IGroupLifecycleService` commands and delegating to `IPeerVerificationWorkflow`, `IPeerDeletionWorkflow`, and `IRelayDeletionWorkflow`—this keeps `ProfileInspectorViewModel` free of `IServiceScopeFactory`, `*Store`, and `Scoped` services so `session.Services.GetRequiredService<MainWindowViewModel>()` succeeds under `ValidateScopes = true`).
+     * Create `Features/Inspector/ViewModels/ProfileInspectorViewModel.cs` (registered as Transient in `DesktopSessionServiceCollectionExtensions`, exposed as `public ProfileInspectorViewModel Inspector { get; }` on `MainWindowViewModel`) and `Features/Inspector/Views/ProfileInspectorView.axaml` (`.cs`):
+       * Inject `IShellNavigationStateService`, `ICurrentPersonaService`, `IConversationStateService`, `IRelayStateService`, `IPeerProfileQueryService`, `IPeerContactQueryService`, `IPersonaAvatarCache`, `IGroupMemberQueryService`, `IGroupEpochQueryService`, `IConversationMuteStateService`, `IInspectorActionService`, `IClipboardService`, `IDialogService`, `IWindowManager`, `IEventSubscriber`, `TimeProvider`.
+       * Reacts to `IShellNavigationStateService.ActiveInspectorTarget` (and auto-updates target when `SelectedConversationId` changes while `IsInspectorOpen.CurrentValue` is `true`, plus clicking conversation header title/avatar in `ChatView.axaml` or *"Relay Details"* context menu in `TransportsSidebarView.axaml` calls `OpenInspector(new InspectorTarget(...))`). Note: for `Group`, pass `new PublicIdentityId(channelId.Value)` in `InspectorTarget(InspectorTargetKind.Group, ...)`.
+       * **DirectPeer Variant**: avatar, display name, bio, copyable `PublicIdentityId` (`CopyIdentityIdCommand`), disappearing timer `ComboBox` (calls scoped `IChatService.SetDisappearingTimerAsync`), mute `ComboBox` (`IConversationMuteStateService`), Safety Number expander (collapsed by default when `VerificationStatus != Unverified`, **auto-expanded with amber warning banner when `VerificationStatus == Unverified`**, 60-digit block text + *"Mark as Verified"* toggle calling `IPeerIdentityKeyPinStore.SetVerificationStatusAsync`), Relay route pill (Relay display name, `RelayIdentityId` short hex, status/latency), and actions: `ClearHistoryCommand` (`IPeerDeletionWorkflow.ClearChannelHistoryAsync`), `BlockContactCommand` (`IPeerDeletionWorkflow.BlockPeerAsync`), `DeleteContactCommand` (`IPeerDeletionWorkflow.DeletePeerAsync`).
+       * **Group Variant**: group title (editable by Admin via scoped `IGroupLifecycleService.RenameGroupAsync`), hosting Relay pill, current epoch badge (`IGroupEpochQueryService.GetCurrentEpochAsync`), disappearing timer `ComboBox` (enabled for Admin via scoped `IGroupLifecycleService.SetGroupDisappearingTimerAsync`, read-only for Member), Member Roster (`IGroupMemberQueryService.GetGroupMembersAsync` enriched with `IPeerProfileQueryService.GetProfilesAsync` + `IPersonaAvatarCache`; clicking a member calls `OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, member.MemberId))`), Admin `InviteMemberCommand` (flyout selecting uninvited contacts on the group's Relay → `IGroupLifecycleService.InviteGroupMemberAsync`), Admin `EvictMemberCommand(PublicIdentityId targetId)` (`IGroupLifecycleService.EvictGroupMemberAsync`), and `LeaveGroupCommand` (calls `IGroupLifecycleService.EvictGroupMemberAsync(new EvictGroupMemberCommand(channelId, activePersonaId, activePersonaId))`—surfacing `ErrorMessage` if `CANNOT_REMOVE_LAST_ADMIN`).
+       * **Relay Variant**: display name, endpoint URI, `RelayIdentityId` & pinned `RelaySigningPublicKey` hex, Self-Hosted vs. Remote badge, status/latency, and `RemoveRelayCommand` (`StopUsingExchangeDialogWindow` → `IRelayDeletionWorkflow.UnlinkPersonaFromRelayAsync`).
+     * Replace the hardcoded placeholder `<Border>` inside `<SplitView.Pane>` in `MainWindow.axaml` (lines 25–39) with `<inspector:ProfileInspectorView DataContext="{Binding Inspector}" />`.
+* **Verification**:
+  * `dotnet test source/Percolator.Domain.Tests/Percolator.Domain.Tests.csproj --filter "FullyQualifiedName~SafetyNumber"`
+  * `dotnet test source/Percolator.Infrastructure.Tests/Percolator.Infrastructure.Tests.csproj --filter "FullyQualifiedName~IdentityKeyPin|FullyQualifiedName~PeerContactQuery"`
   * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj --filter "FullyQualifiedName~Inspector"`
-  * Marking a peer Verified persists `IdentityVerificationStatus.Verified` against their exact `IdentityKey`; key change transitions status to `Unverified` and surfaces warning; Group V2 roster, admin eviction, and disappearing timers work end-to-end.
 
 ---
 
 ### [DESK-13] Relay Folders & Sidebar Drag-and-Drop Reordering
-* **Goal**: Implement Left-Rail vertical reordering and collapsible Relay Folders, plus Right-Sidebar conversation drag-and-drop ordering, persisted per persona in the encrypted vault (`shell-flow.md` §§1–2).
-* **QMS Traceability**: `INV-DESKTOP-PRESENTATION-MODELS`, `INV-DESKTOP-STATEFUL-PROJECTIONS`
-* **Governing Specs**: `[STYLE-002]`, `[VIEW-001]`, `[CB-001]`, `[VM-003]`, `[VM-018]`, `[UISS-005]`
-* **Scope & Deliverables**:
-  1. **Vault Persistence for Sidebar Layout**:
-     * Define per-persona layout state (ordered Left-Rail items mixing standalone `RelayIdentityId`s and `RelayFolderModel { FolderId, Name, IsExpanded, RelayIds }`, plus per-view `ChannelId` sort order) stored via `IDesktopSettingsRepository` / `IVaultSettingsStore`.
-  2. **Left-Rail Relay Reordering & Relay Folders (`TransportsSidebarView`)**:
-     * Implement drag-and-drop reordering of relays and folders in `RelayStateService` and `TransportsSidebarViewModel` / `TransportsSidebarView.axaml` (encapsulated in a clean attached behavior `Common/Behaviors/SidebarDragDropBehavior.cs` per `[CB-001]`).
-     * Dropping one relay onto another creates a collapsible **Relay Folder**; relays can be dragged into or out of folders; right-clicking a folder provides *"Rename Folder"* and *"Ungroup Folder"*.
-  3. **Right-Sidebar Per-Section Conversation Reordering (`ChatsSidebarView`)**:
-     * Allow vertical drag-and-drop reordering of conversations within their respective `Direct Messages` or `Groups` section in `ChatsSidebarView.axaml`, persisting custom sort order per `(PersonaId, RelayIdentityId, Section)` in vault settings.
-* **Verification Gate**:
-  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj --filter "FullyQualifiedName~Folder|FullyQualifiedName~Reorder"`
-  * Relay order, folder grouping/renaming/ungrouping, and chat sort order survive persona switches and vault lock/unlock cycles.
+* **Goal**: Implement persisted Left-Rail Relay ordering, collapsible Relay Folders, and per-section Right-Sidebar conversation drag-and-drop ordering (`shell-flow.md` §§1–2).
+* **Exact Changes**:
+  1. **Vault JSON Layout Persistence Schema (`System.Text.Json`)**:
+     * Create `Percolator.Desktop/Features/Transports/Models/SidebarLayoutStorageModels.cs`:
+       ```csharp
+       public sealed record RelayRailSlotDto(
+           string Kind, // "Relay" or "Folder"
+           Guid? RelayId,
+           Guid? FolderId,
+           string? FolderName,
+           bool IsExpanded,
+           IReadOnlyList<Guid>? MemberRelayIds);
+
+       public sealed record PersonaRelayLayoutDto(IReadOnlyList<RelayRailSlotDto> Slots);
+
+       public sealed record RelayChatOrderDto(
+           IReadOnlyList<Guid> DirectChannelIds,
+           IReadOnlyList<Guid> GroupChannelIds);
+       ```
+     * Vault `IDesktopSettingsRepository` app-setting keys:
+       * `$"Sidebar.Relays.{personaId.Value:N}"` → `PersonaRelayLayoutDto` JSON.
+       * `$"Sidebar.Chats.{personaId.Value:N}.{relayIdentityId.Value:N}"` → `RelayChatOrderDto` JSON.
+  2. **Left-Rail `RelayRailItemModel` Hierarchy & `RelayStateService` Folder Operations**:
+     * Create abstract base `RelayRailItemModel : ObservableObject` with subclasses `RelayChannelModel` and `RelayFolderModel(Guid FolderId, string Name, bool IsExpanded, ObservableList<RelayChannelModel> Relays)` (exposing aggregate `UnreadCount` across member relays).
+     * Extend `IRelayStateService` & `RelayStateService` (injecting `IDesktopSettingsRepository`):
+       * Expose `ISynchronizedView<RelayRailItemModel, RelayRailItemModel> RailItems { get; }` (while keeping `Relays` flat view for lookups).
+       * Reconcile persisted `PersonaRelayLayoutDto` on `LoadRelaysForPersonaAsync`: preserve saved slot order & folders, prune unlinked `RelayId`s (auto-dissolving empty folders), and append newly linked `RelayId`s at the end.
+       * Add methods (each persisting updated `PersonaRelayLayoutDto`):
+         * `Task ReorderRailSlotsAsync(PublicIdentityId personaId, int fromIndex, int toIndex, CancellationToken ct = default)`
+         * `Task<Guid> GroupRelaysIntoFolderAsync(PublicIdentityId personaId, PublicIdentityId targetRelayId, PublicIdentityId droppedRelayId, string defaultName = "Folder", CancellationToken ct = default)`
+         * `Task MoveRelayIntoFolderAsync(PublicIdentityId personaId, PublicIdentityId relayId, Guid folderId, int? insertIndex = null, CancellationToken ct = default)`
+         * `Task ExtractRelayFromFolderAsync(PublicIdentityId personaId, PublicIdentityId relayId, int targetRootIndex, CancellationToken ct = default)`
+         * `Task RenameFolderAsync(PublicIdentityId personaId, Guid folderId, string newName, CancellationToken ct = default)`
+         * `Task UngroupFolderAsync(PublicIdentityId personaId, Guid folderId, CancellationToken ct = default)`
+         * `Task SetFolderExpandedAsync(PublicIdentityId personaId, Guid folderId, bool isExpanded, CancellationToken ct = default)`
+  3. **Right-Sidebar Per-Section Conversation Ordering (`ChatsSidebarViewModel`)**:
+     * Inject `IDesktopSettingsRepository` into `ChatsSidebarViewModel`.
+     * When projecting `DirectConversations` and `GroupConversations` for `(personaId, relayId)`, sort items by their index in `RelayChatOrderDto.DirectChannelIds` / `GroupChannelIds` first, then by `LastActivityUtc` descending for unordered items.
+     * Add `Task ReorderDirectConversationAsync(int fromIndex, int toIndex, CancellationToken ct = default)` and `Task ReorderGroupConversationAsync(int fromIndex, int toIndex, CancellationToken ct = default)` persisting `RelayChatOrderDto`.
+  4. **Avalonia Drag-and-Drop Behavior & XAML Templates**:
+     * Create `Percolator.Desktop/Common/Behaviors/SidebarDragDropBehavior.cs` using Avalonia `DragDrop.DoDragDrop` + `DragDrop.DragOverEvent` / `DragDrop.DropEvent`:
+       * For Left-Rail items (`AllowFolderDrop = true`): vertical pointer Y in top `25%` = insert before, bottom `25%` = insert after, middle `50%` on a `RelayChannelModel` or `RelayFolderModel` = group/move into folder.
+       * For Right-Sidebar items (`AllowFolderDrop = false`): top `50%` = insert before, bottom `50%` = insert after within the same section (`Direct` or `Group`).
+     * Update `TransportsSidebarView.axaml` with `DataTemplates` for `RelayChannelModel` and `RelayFolderModel` (collapsible sub-list + context menu *"Rename Folder"* inline/dialog prompt and *"Ungroup Folder"*), and attach `SidebarDragDropBehavior` in `TransportsSidebarView.axaml` and `ChatsSidebarView.axaml`.
+* **Verification**:
+  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj --filter "FullyQualifiedName~RelayState|FullyQualifiedName~ChatsSidebar"`
 
 ---
 
 ### [DESK-14] Desktop System Integration, Native Notifications & Quick-Switcher (`Ctrl+K`)
-* **Goal**: Deliver keyboard-first navigation (`Ctrl+K`, `Ctrl+Shift+L`, `Ctrl+I`), system tray stealth locking, and mute-aware native notifications without violating inbound handshake silence.
-* **QMS Traceability**: `DEP-DESKTOP-SESSION-LOCK-ZEROIZATION` (`SYS-SESSION-LOCK-ZEROIZATION`), `DEP-DESKTOP-UNSOLICITED-CONSENT-GATE` (`SYS-CONTACT-CONSENT-GATE`)
-* **Governing Specs**: `[VIEW-001]`, `[VIEW-004]`, `[VIEW-009]`, `[CB-001]`, `[CB-009]`, `[VM-003]`, `[VM-018]`, `[R3-004]`, `[R3-006]`
-* **Scope & Deliverables**:
-  1. **Global Quick-Switcher (`Ctrl+K` / `Ctrl+P`) & Shell Hotkeys**:
-     * Create `Features/Shell/Models/QuickSwitcherItemModel.cs`, `Features/Shell/ViewModels/QuickSwitcherViewModel.cs`, and `Features/Shell/Views/QuickSwitcherDialog.axaml` (`.cs`).
-     * Fuzzy-search across 1:1 peers, Group V2 conversations, linked Exchanges, and quick commands (*"Add Connection"*, *"Share Invitation"*, *"Lock Session"*), navigating immediately via `IShellNavigationStateService`.
-     * Bind `Ctrl+Shift+L` (`LockSessionCommand`) and `Ctrl+I` (`ToggleInspectorCommand`) globally on `MainWindow`.
-  2. **System Tray Integration**:
-     * Configure Avalonia `TrayIcon` in `App.axaml` / `App.axaml.cs` with context menu actions: *"Open Percolator"*, *"Lock Session (Stealth)"* (enabled only while unlocked), and *"Exit"*, plus optional minimize-to-tray on `MainWindow` close.
-  3. **Mute-Aware Native Notifications (`IPlatformNotificationBridge`)**:
-     * Create `Common/Services/IPlatformNotificationBridge.cs` and `PlatformNotificationBridge.cs` (OS toast integration + in-app banner fallback).
-     * Strictly enforce `INV-UNSOLICITED-CONNECTION-SILENCE`: **only** decrypted messages arriving in active, unmuted 1:1 or Group V2 conversations trigger notifications; quarantined 1:1 handshakes and pending Group V2 invitations never emit notifications or sounds. Notification payloads respect privacy when the window is unfocused.
-* **Verification Gate**:
-  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj --filter "FullyQualifiedName~QuickSwitcher|FullyQualifiedName~Notification"`
-  * `Ctrl+K` fuzzy-navigates to chats/exchanges; `Ctrl+Shift+L` and tray *"Lock Session"* execute full Stage-2 teardown; muted chats and inbound requests remain silent.
+* **Goal**: Add the global `Ctrl+K` / `Ctrl+P` Quick-Switcher across all Relays, bind `Ctrl+Shift+L` and `Ctrl+I` hotkeys, wire the System Tray stealth lock menu, and deliver mute-aware notifications that strictly preserve inbound request silence.
+* **Exact Changes**:
+  1. **Global Quick-Switcher (`Ctrl+K` / `Ctrl+P`) & Shell KeyBindings**:
+     * Create `Features/Shell/Models/QuickSwitcherItemModel.cs`:
+       ```csharp
+       public enum QuickSwitcherItemKind { DirectChat, GroupChat, Relay, Command }
+
+       public sealed record QuickSwitcherItemModel(
+           QuickSwitcherItemKind Kind,
+           string Title,
+           string Subtitle,
+           PublicIdentityId? RelayIdentityId = null,
+           ChannelId? ChannelId = null,
+           string? CommandId = null);
+       ```
+     * Create `Features/Shell/ViewModels/QuickSwitcherViewModel.cs` and `Features/Shell/Views/QuickSwitcherDialog.axaml` (`.cs`):
+       * Injects `IDialogContext<Unit, QuickSwitcherItemModel?>`, `IConversationStateService`, `IRelayStateService`.
+       * Populates candidate items: all 1:1 chats (`Subtitle = relayDisplayName`), all Group V2 chats (`Subtitle = $"Group • {relayDisplayName}"`), all linked Relays (`Subtitle = "Relay Post Office"`), and 3 commands (`"add-connection"` → *"Add Connection"*, `"share-invite"` → *"Share My Invitation"*, `"lock-session"` → *"Lock Session (Stealth)"*).
+       * Pure managed fuzzy scorer `FuzzyScore(string query, string target)`: case-insensitive ordered subsequence match with `+20` exact-prefix bonus, `+10` word-boundary bonus, `+5` consecutive-char bonus; filters non-matches and sorts descending by score; `Up`/`Down` arrow keys move `SelectedIndex`, `Enter` closes dialog returning `SelectedItem`, `Escape` cancels.
+     * On `MainWindowViewModel`:
+       * Add `OpenQuickSwitcherCommand` (opens `QuickSwitcherViewModel` via `IWindowManager.ShowDialogAsync`, then navigates `IShellNavigationStateService.NavigateToRelay` + `SelectConversation`, or executes the chosen quick command) and `LockSessionCommand` (calls `IWindowHandoffCoordinator.LockSessionAsync()`).
+     * In `MainWindow.axaml`, add `<Window.KeyBindings>`:
+       * `Gesture="Ctrl+K"` → `OpenQuickSwitcherCommand`
+       * `Gesture="Ctrl+P"` → `OpenQuickSwitcherCommand`
+       * `Gesture="Ctrl+Shift+L"` → `LockSessionCommand`
+       * `Gesture="Ctrl+I"` → `ToggleInspectorCommand`
+  2. **System Tray Integration (`TrayIcon`)**:
+     * Add `ReadOnlyReactiveProperty<bool> IsSessionUnlocked { get; }` on `IWindowHandoffCoordinator` / `WindowHandoffCoordinator` (`true` after `TransitionToMainShellAsync`, `false` on `LockSessionAsync` / startup) and vault app-setting key `VaultSettingKeys.MinimizeToTray = "Shell.MinimizeToTray"`.
+     * Configure `TrayIcon.Icons` in `App.axaml` / `App.axaml.cs` with `NativeMenu`:
+       * *"Open Percolator"* (shows/activates `desktop.MainWindow`),
+       * *"Lock Session (Stealth)"* (enabled only when `IsSessionUnlocked.CurrentValue == true`; invokes `IWindowHandoffCoordinator.LockSessionAsync()`),
+       * *"Exit"* (locks active session if unlocked, then calls `desktop.Shutdown()`).
+     * In `MainWindow.axaml.cs` `OnClosing`: if `MinimizeToTray` setting is `"1"` and close reason is user window close (not session lock or app shutdown), set `e.Cancel = true` and `Hide()`.
+  3. **Mute-Aware Notifications (`IPlatformNotificationBridge` + `DesktopNotificationCoordinator`)**:
+     * Create `Percolator.Desktop/Common/Services/IPlatformNotificationBridge.cs` & `PlatformNotificationBridge.cs` (registered in Stage-1 and forwarded to Stage-2 in `DesktopSessionServiceCollectionExtensions`):
+       * `Task ShowMessageNotificationAsync(string title, string body, PublicIdentityId personaId, PublicIdentityId relayId, ChannelId channelId, CancellationToken ct = default);`
+       * Uses Avalonia's `WindowNotificationManager` in-app toast when window exists + non-throwing OS notification dispatch (`notify-send` on Linux when available, managed fallback banner otherwise—zero unmanaged COM dependencies that break cross-platform builds).
+     * Create `Percolator.Desktop/Common/Services/DesktopNotificationCoordinator.cs` (`IHostedService`, registered in `DesktopSessionServiceCollectionExtensions`):
+       * Injects `IEventSubscriber`, `IConversationListQueryService`, `IConversationMuteStateService`, `ICurrentPersonaService`, `IShellNavigationStateService`, `IPlatformNotificationBridge`, `TimeProvider`.
+       * Subscribes to `ChannelPayloadAppendedEvent`:
+         1. Ignore if `evt.SenderIdentityId == evt.OwnerIdentityId` (own outbound message).
+         2. Query `_conversationQueryService.GetConversationsAsync(evt.OwnerIdentityId, nowMs, ct)` and find `conv` matching `evt.ChannelId`.
+         3. **Strict Inbound Silence Gate (`INV-UNSOLICITED-CONNECTION-SILENCE`)**: If `conv is null` or `conv.IsPendingAcceptance` (or no active conversation exists—e.g. quarantined 1:1 request or pending Group V2 invite), **drop silently without firing**.
+         4. If `await _muteStateService.IsMutedAsync(evt.OwnerIdentityId, evt.ChannelId, nowUtc, ct)` is `true`, drop silently.
+         5. Suppress toast if `evt.OwnerIdentityId == _currentPersonaService.CurrentPersona?.IdentityId`, `_navigationService.SelectedConversationId.CurrentValue == evt.ChannelId`, and `MainWindow` is focused.
+         6. Otherwise call `_notificationBridge.ShowMessageNotificationAsync(conv.Title, "New encrypted message", evt.OwnerIdentityId, conv.RelayIdentityId ?? default, evt.ChannelId, ct)` (generic body preserves lock-screen metadata privacy).
+* **Verification**:
+  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj --filter "FullyQualifiedName~QuickSwitcher|FullyQualifiedName~Notification|FullyQualifiedName~MainWindow"`
 
 ---
 
-### [DESK-15] Headless UI, Architecture Guardrails & Simulator-Parity Verification Suite
-* **Goal**: Lock in Desktop architectural invariants with IL/reflection boundary tests, headless Avalonia XAML verification, and deterministic end-to-end Simulator-parity workflow tests.
-* **QMS Traceability**: Software Item Verification (IEC 62304 Clause 5.7)
-* **Detailed Design**: Verifies `INV-DESKTOP-TWO-STAGE-HANDOFF`, `INV-DESKTOP-STEALTH-ACTIVATION-GATE`, `INV-DESKTOP-PRESENTATION-MODELS`, `INV-DESKTOP-STATEFUL-PROJECTIONS`, `INV-DESKTOP-THREAD-DISCIPLINE`, `DEC-DEBOUNCED-DROP-RELOAD`, `DEC-LRU-SESSION-SCOPES`, `DEC-EXECUTABLE-SESSION-COMPOSITION`
-* **Governing Specs**: `[VM-003]`, `[VM-006]`, `[VM-010]`, `[VM-011]`, `[VM-018]`, `[VM-019]`, `[R3-009]`
-* **Scope & Deliverables**:
-  1. **Desktop Architecture Boundary Tests (`DesktopArchitectureBoundaryTests.cs`)**:
-     * Reflection and IL bytecode guardrails in `Percolator.Desktop.Tests` enforcing:
-       * **Zero Domain Repository Leaks (`[VM-006]`)**: No Desktop ViewModel or UI State Service ctor-injects or resolves `*Repository` interfaces from `Percolator.Domain` or `Percolator.Infrastructure.Persistence`.
-       * **Zero Service-Locator Leaks (`[VM-003]`)**: No Desktop ViewModel injects `IServiceProvider` or `IServiceScopeFactory`, and no ViewModel constructor uses nullable default service parameters (`= null`).
-       * **Zero `Task.Delay` Synchronization Sleeps (`[VM-010]`)**: Scans `Percolator.Desktop.Tests` test methods and async state machines to ban wall-clock `Task.Delay` polling sleeps in favor of `FakeTimeProvider` and event-driven R3 / `TaskCompletionSource` waits.
-  2. **Avalonia Headless View & Compiled-Binding Suite**:
-     * Inflate `StartupWindow`, `IdentityGateView`, `MainWindow`, `TransportsSidebarView`, `ChatsSidebarView`, `ChatView`, `ProfileInspectorView`, `PendingRequestsPanelView`, `PersonaProfileDrawerView`, and `QuickSwitcherDialog` under `Avalonia.Headless.NUnit`, verifying compiled bindings, keyboard shortcuts, and window handoff/relock cycles.
-  3. **End-to-End Desktop Parity Flow Suite**:
-     * Deterministic two-persona in-process relay parity tests exercising: create persona → start self-hosted exchange → publish keys & profile (with PNG avatar) → v3 invite URI → 1:1 request & accept → 1:1 chat & profile/avatar update → Group V2 create/invite/accept/chat/evict → Safety Number verification → delete peer / remove relay / delete persona.
-* **Verification Gate**:
-  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj` passes 100% with zero `Task.Delay` sleeps and zero architectural boundary violations.
-
----
-
-## 5. Port-to-Adapter Realization Matrix
-
-| Interface / Port | Layer / Source | Concrete Realization / Adapter | Status / Ticket |
-| :--- | :--- | :--- | :--- |
-| `IDatabaseUnlockCoordinator` | Application Ports | `SqlCipherDatabaseUnlockCoordinator` (Infrastructure) | Completed Foundation |
-| `ISessionHostFactory` | Application Ports | `DesktopStage2SessionFactory` (Desktop) | Completed Foundation |
-| `IAuthenticatedSession` | Application Ports | `AuthenticatedSession` (Infrastructure) | Completed Foundation |
-| `IWindowHandoffCoordinator` | Desktop Windowing | `WindowHandoffCoordinator` | Completed Foundation |
-| `IShellWindowGeometryStore` | Desktop Windowing | `VaultShellWindowGeometryStore` | Completed Foundation |
-| `IShellNavigationStateService` | Desktop Navigation | `ShellNavigationStateService` | Completed Foundation |
-| `ICurrentPersonaService` | Desktop Services | `CurrentPersonaService` | Completed Foundation (`[DESK-09]` switcher/events) |
-| `IRelayStateService` | Desktop Transports | `RelayStateService` | Completed Foundation (`[DESK-08]`, `[DESK-13]`) |
-| `IInboundRequestStateService` | Desktop Transports | `InboundRequestStateService` | Completed Foundation (`[DESK-10]` Group V2 invites) |
-| `IConversationStateService` | Desktop Chats | `ConversationStateService` | Completed Foundation (`[DESK-08]`, `[DESK-10]`) |
-| `IChatDraftStateService` | Desktop Chats | `ChatDraftStateService` | Completed Foundation |
-| `ISessionScopeFactory` | Desktop Chats | `SessionScopeFactory` | Completed Foundation |
-| `IPersonaProvisioningService` | Application Identities | `PersonaProvisioningService` | Completed Foundation |
-| `IRelayLinkWorkflow` | Application Delivery | `RelayLinkWorkflow` | `[DESK-08]` |
-| `IPreKeyMaintenanceService` | Application Delivery | `PreKeyMaintenanceService` | `[DESK-08]` |
-| `IPeerProfileQueryService` | Apps Chat Profiles | `PeerProfileQueryService` | `[DESK-09]` |
-| `IProfileSyncWorkflow` | Apps Chat Profiles | `ProfileSyncWorkflow` | Completed Foundation (`[DESK-08]`, `[DESK-09]`) |
-| `IBlobStorageService` | PluginSdk | `EncryptedBlobStorageService` (Infrastructure) | Completed Foundation (`[DESK-09]` avatars) |
-| `IPersonaRelayQueryService` | Application Delivery | `SqlPersonaRelayQueryService` (Infrastructure) | Completed Foundation |
-| `IPeerContactQueryService` | Application Ports | `SqlPeerContactQueryService` (Infrastructure) | Completed Foundation (`[DESK-12]` verification projection) |
-| `IGroupInvitationQueryService` | Apps Chat Groups | `SqlGroupInvitationQueryService` (Infrastructure) | `[DESK-10]` (wire into Desktop DI & UI) |
-| `IConversationListQueryService` | Apps Chat Messaging | `SqlConversationListQueryService` (Infrastructure) | Completed Foundation |
-| `IChatMessageQueryService` | Apps Chat Messaging | `SqlChatMessageQueryService` (Infrastructure) | Completed Foundation |
-| `IOutboundConnectionWorkflow` | Application Connections | `OutboundConnectionWorkflow` | Completed Foundation |
-| `IInboundConnectionWorkflow` | Application Connections | `DesktopInboundConnectionWorkflow` / `InboundConnectionWorkflow` | Completed Foundation (`[DESK-10]` share-back) |
-| `IGroupChannelWorkflow` | Application Groups | `GroupChannelWorkflow` | `[DESK-10]` |
-| `IGroupLifecycleService` | Apps Chat Groups | `GroupLifecycleService` | `[DESK-10]`, `[DESK-12]` |
-| `IChatService` | Apps Chat Messaging | `ChatService` | Completed Foundation (`[DESK-12]` timers) |
-| `IPersonaDeletionWorkflow` | Application Identities | `PersonaDeletionWorkflow` | `[DESK-11]` |
-| `IPeerDeletionWorkflow` | Application Connections | `PeerDeletionWorkflow` | `[DESK-11]` |
-| `IRelayAccountManagementClient` | Application Ports | `GrpcRelayAccountManagementClient` (Infrastructure) | Completed Foundation (`[DESK-11]` remote delete) |
-| `IPeerIdentityKeyPinStore` | Application Ports | `SqlitePeerIdentityKeyPinStore` (Infrastructure) | `[DESK-12]` (`IdentityVerificationStatus`) |
-| `IPlatformNotificationBridge` | Desktop Services | `PlatformNotificationBridge` | `[DESK-14]` |
-
----
-
-## 6. Developer Tooling & Simulator Interoperability
-
-Multi-peer network topologies, chaos scenarios, and protocol telemetry inspection are exercised in the standalone companion project **`Percolator.Simulator`**.
-
-`Percolator.Desktop` contains **zero simulator code** or mock transport interceptors. Desktop interoperates directly over gRPC/TLS 1.3 with Exchanges hosted by `Percolator.Simulator` (or Desktop's own Self-Hosted Exchanges) on loopback `127.0.0.1` ports (`5100–5199`) using canonical v3 `percolator://invite/...` URIs and `GetRelayIdentity` proof-of-possession pinning.
+### [DESK-15] Architecture Boundary Guardrails, Compiled-View Smoke & E2E Desktop Parity Suite
+* **Goal**: Enforce `[VM-003]`, `[VM-006]`, and `[VM-010]` automatically via IL/reflection boundary tests, verify XAML view construction and compiled bindings without adding external NuGet dependencies, and run an end-to-end two-persona relayed parity suite through Desktop's real Stage-2 container.
+* **Exact Changes**:
+  1. **Desktop Architecture Boundary Tests (`Percolator.Desktop.Tests/Architecture/DesktopArchitectureBoundaryTests.cs`)**:
+     * Reflection + IL `call`/`callvirt`/`newobj` (`0x28`, `0x6F`, `0x73`) scanner recursively walking nested types/async state machines across `typeof(App).Assembly` and `typeof(DesktopArchitectureBoundaryTests).Assembly`:
+       * `ViewModelsAndUiStateServices_NeverInjectDomainOrPersistenceRepositories`: scans all types in `Percolator.Desktop.Features..*` and `Percolator.Desktop.Common.Services..*` (excluding `PersonaDirectoryService` and `ExchangeDirectoryService`, which are Screen-2 pre-shell bootstrap facades, and allowing `IDesktopSettingsRepository`); asserts zero fields, properties, or constructor parameters implement any `*Repository` or `*Store` interface from `Percolator.Domain.*`, `Percolator.Application.Ports.*`, `Percolator.Apps.*`, or `Percolator.Infrastructure.Persistence.*`.
+       * `ViewModels_NeverInjectServiceProviderOrNullableOptionalServices`: scans all `*ViewModel` classes in `Percolator.Desktop`; asserts zero ctor params of type `IServiceProvider` or `IServiceScopeFactory`, and zero ctor params with `ParameterInfo.HasDefaultValue` where `ParameterType.IsInterface`.
+       * `DesktopTests_NeverCallTaskDelay`: scans all methods and nested `<*>d__*` async state machines in `Percolator.Desktop.Tests` and asserts zero IL calls to `Task.Delay` or `Thread.Sleep`.
+  2. **Stage-2 Container & XAML View Construction Tests (`Percolator.Desktop.Tests/Architecture/DesktopContainerAndViewSmokeTests.cs`)**:
+     * Builds a real Stage-2 `IAuthenticatedSession` via `DesktopStage2SessionFactory` (`ValidateScopes = true`, `ValidateOnBuild = true`) over a temporary SQLCipher vault and resolves every session UI State Service and ViewModel (`IdentityGateViewModel`, `MainWindowViewModel`, `TransportsSidebarViewModel`, `ChatsSidebarViewModel`, `ProfileInspectorViewModel`, `QuickSwitcherViewModel`, `PendingRequestsPanelViewModel`, `AddConnectionDialogViewModel`, `ShareInvitationDialogViewModel`, `PersonaProfileDrawerViewModel`, `GroupCreationDialogViewModel`).
+  3. **End-to-End Desktop Parity Integration Test (`Percolator.Desktop.Tests/Integration/DesktopSimulatorParityFlowTests.cs`, `#if WINDOWS`)**:
+     * Spins up two isolated Stage-2 Desktop sessions (`VaultA` + `VaultB` in temp directories) using `DesktopStage2SessionFactory` and event-driven R3 / `TaskCompletionSource` convergence helpers (zero `Task.Delay`):
+       1. `VaultA` creates Persona *Alice* (with custom `256x256` PNG avatar + bio), creates & starts a Self-Hosted Exchange on a dynamically leased loopback port, and runs launch bootstrap (`ProvisionLinkedMailboxesAsync` → pre-keys + profile published).
+       2. *Alice* generates a v3 `percolator://invite/...` URI via `ShareInvitationDialogViewModel`.
+       3. `VaultB` creates Persona *Bob*, links to *Alice*'s Exchange via `AddConnectionDialogViewModel` (`IRelayLinkWorkflow`), and connects to *Alice*'s invitation URI.
+       4. *Alice* observes *Bob*'s quarantined 1:1 request in `InboundRequestStateService`, accepts via `PendingRequestsPanelViewModel`, and both sides converge on active 1:1 `DirectConversations`, decrypting *Alice*'s PNG avatar bytes via `PersonaAvatarCache` and exchanging bidirectional 1:1 chat messages via `ChatViewModel.SendMessageCommand`.
+       5. *Alice* updates her display name + bio via `PersonaProfileDrawerViewModel`; *Bob* receives the updated revision.
+       6. *Alice* creates a Group V2 channel inviting *Bob*; *Bob* observes `GroupInvites` in `InboundRequestStateService`, accepts via `PendingRequestsPanelViewModel`, and both exchange Group V2 messages.
+       7. Both verify identical 60-digit Safety Numbers via `ProfileInspectorViewModel` and mark *Bob* `Verified`.
+       8. Exercises `IPeerDeletionWorkflow.DeletePeerAsync`, `IRelayDeletionWorkflow.UnlinkPersonaFromRelayAsync`, and `IPersonaDeletionWorkflow.DeletePersonaAsync`, asserting zero remaining vault rows for the deleted persona.
+* **Verification**:
+  * `dotnet build source/Percolator.sln`
+  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj`
