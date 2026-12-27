@@ -26,8 +26,8 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
     private readonly Func<StartupHostViewModel> _startupHostFactory;
     private readonly ILogger<WindowHandoffCoordinator> _logger;
 
-    // Port leases acquired at the Identity Gate; held for the persona session lifetime and
-    // released on LockSessionAsync ([INV-DESKTOP-STEALTH-ACTIVATION-GATE]).
+    // Exchange port leases acquired at the Identity Gate; held for the session lifetime and
+    // released on LockSessionAsync ([INV-DESKTOP-STEALTH-ACTIVATION-GATE]). Personas hold no leases.
     private readonly List<PersonaLaunchDescriptor> _activePersonas = new();
     private readonly List<ExchangeLaunchDescriptor> _activeExchanges = new();
 
