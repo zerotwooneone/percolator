@@ -506,3 +506,136 @@ Authoritative references: [`spec/Design.md`](spec/Design.md) (architecture & inv
 * **Verification**:
   * `dotnet build source/Percolator.sln`
   * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj`
+
+---
+
+### [DESK-16] SQLCipher Raw-Key Pinning, Pooled-Handle Memoization & Off-UI Argon2id Unlock
+* **Goal**: Eliminate the ~200–400ms per-query CPU stall caused by SQLCipher re-running 256,000 iterations of PBKDF2-HMAC-SHA512 on every `DbContext` open, and stop freezing the `StartupWindow` UI thread during Argon2id vault unlock/creation. Today `SqlCipherPragmaInterceptor` unconditionally calls `_keyHandle.ApplyKeyToConnection(sqliteConn)` on every `ConnectionOpened`/`ConnectionOpenedAsync` (including pooled `Microsoft.Data.Sqlite` re-opens of an already-keyed `sqlite3*` handle) and passes raw 32 bytes to `sqlite3_key`, which SQLCipher treats as a passphrase rather than a pre-derived 256-bit key. This is the primary cause of the 0.7–4s per-RPC timings and 30s `AddConnectionDialogViewModel` bootstrap flake.
+* **Exact Changes**:
+  1. **SQLCipher Raw-Key Fast Path (`Percolator.Infrastructure/Vault/MasterKeyHandle.cs`)**:
+     * In `ApplyKeyToConnection(SqliteConnection connection)`, format the 32-byte Argon2id-unwrapped master key as SQLCipher 4's raw-key literal `x'<64-lowercase-hex>'` (67 ASCII bytes: `'x'`, `'\''`, 64 lowercase hex digits, `'\''`) inside a `stackalloc byte[67]` buffer protected by a `try / finally` calling `CryptographicOperations.ZeroMemory(rawKeyAscii)`.
+     * Pass `rawKeyAscii` to `SQLitePCL.raw.sqlite3_key(handle, rawKeyAscii)` (never `PRAGMA key` SQL text, keeping key bytes out of statement parsers and EF logs). SQLCipher recognizes the 67-byte `x'<64-hex>'` key spec and skips the 256,000-iteration PBKDF2 derivation while still reading the 16-byte database header salt for per-page HMAC derivation and canary error-26 (`SQLITE_NOTADB`) verification.
+  2. **Key-Once & Pragma-Once per Pooled Native Handle (`Percolator.Infrastructure/Vault/SqlCipherPragmaInterceptor.cs`)**:
+     * Add `private readonly ConditionalWeakTable<SQLitePCL.sqlite3, object> _configuredHandles = new();` and `private static readonly object ConfiguredSentinel = new();`.
+     * At the top of both `ConnectionOpened` and `ConnectionOpenedAsync`, inspect `var nativeHandle = sqliteConn.Handle;` (non-null once opened; `SqliteConnection.Handle` returns `SQLitePCL.sqlite3`, already used by `MasterKeyHandle.ApplyKeyToConnection`). If `_configuredHandles.TryGetValue(nativeHandle, out _)` returns `true`, return immediately without re-running `PRAGMA cipher_memory_security = ON;`, `_keyHandle.ApplyKeyToConnection(sqliteConn)`, or the `StandardWalPragmas` block (a `private const string` in this file, applied via `SqliteCommand` at the bottom of `ConnectionOpened` — all are connection-handle-scoped in SQLite/SQLCipher).
+     * Call `_configuredHandles.TryAdd(nativeHandle, ConfiguredSentinel);` **only after** `ApplyKeyToConnection` and `StandardWalPragmas` succeed so a failed key/canary probe never marks a handle configured. Because `SqlCipherDatabaseUnlockCoordinator` calls `SqliteConnection.ClearAllPools()` on lock/teardown (`SqlCipherDatabaseUnlockCoordinator.cs:447`), pooled `SQLitePCL.sqlite3` wrappers are closed and evicted automatically across lock/re-unlock cycles.
+  3. **Off-UI Argon2id Slot Evaluation & Vault Initialization (`Percolator.Infrastructure/Vault/SqlCipherDatabaseUnlockCoordinator.cs` & `Percolator.Desktop.Tests/Integration/AvaloniaHeadlessSetup.cs`)**:
+     * In `SqlCipherDatabaseUnlockCoordinator`, wrap the CPU-heavy Argon2id (~64 MB × 3 iterations) KDF + SQLCipher bootstrap work inside `await Task.Run(..., ct).ConfigureAwait(false)` at the Argon2id/key-wrap call sites inside `InitializeAsync` (vault creation path — calls private `CreateFreshVaultAsync`), `UnlockAsync`, `ChangeMasterPasswordAsync`, and `ConfigureDuressPasswordAsync` (all four are public methods on the coordinator; `ConfigureDuressPasswordAsync` also runs Argon2id for the decoy slot) so `VaultUnlockViewModel` and `VaultSetupViewModel` keep the `StartupWindow` progress indicator responsive during unlock and vault creation.
+     * In `Percolator.Desktop.Tests/Integration/AvaloniaHeadlessSetup.cs`, call `SynchronizationContext.SetSynchronizationContext(null);` immediately after `.SetupWithoutStarting()` so the unpumped headless setup never leaves a stranded `AvaloniaSynchronizationContext` on the NUnit runner thread.
+  4. **Regression Tests (`Percolator.Infrastructure.Tests/Vault/Unlock/SqlCipherUnlockTests.cs` & `DatabaseCanaryProbeTests.cs`)**:
+     * Verify all existing canary/wrong-key (`SQLITE_NOTADB` error 26) and primary/decoy slot tests pass under `x'<64-hex>'` raw keying.
+     * Add `PooledConnections_ApplyKeyOncePerNativeHandle_AndReKeyAfterClearAllPools`: wrap `IMasterKeyHandle` in a counting decorator, execute 25 sequential `IDbContextFactory<PercolatorDbContext>` operations against one pooled vault connection string, assert `ApplyKeyToConnection` count equals `1`, then call `SqliteConnection.ClearAllPools()`, execute one more query, and assert the count increments to `2`.
+* **Verification**:
+  * `dotnet test source/Percolator.Infrastructure.Tests/Percolator.Infrastructure.Tests.csproj`
+  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj`
+
+---
+
+### [DESK-17] Service-Boundary `ThreadPool` Offloading for Synchronous SQLite & CPU Crypto
+* **Goal**: Keep the Avalonia UI thread strictly non-blocking without introducing a single-threaded `Channel` scheduler or `[VaultBound]` ViewModel boilerplate. `Microsoft.Data.Sqlite`'s `*Async` methods execute `sqlite3_step` synchronously on the caller's thread; offloading onto the .NET `ThreadPool` at Desktop service/facade chokepoints (rather than a single dedicated worker thread) preserves concurrent SQLite WAL reads alongside multi-second crypto/gRPC work (20 ML-KEM-1024 pre-keys, safety numbers, QR rendering) and cannot deadlock on nested service calls.
+* **Exact Changes**:
+  1. **Dispatcher-Aware Offload Helper (`Percolator.Desktop/Common/Threading/OffUiThread.cs`)**:
+     * Create `internal static class OffUiThread`:
+       ```csharp
+       public static bool ShouldOffload =>
+           Dispatcher.UIThread.CheckAccess() && SynchronizationContext.Current is not null;
+
+       public static Task RunAsync(Func<CancellationToken, Task> work, CancellationToken ct = default) =>
+           ShouldOffload ? Task.Run(() => work(ct), ct) : work(ct);
+
+       public static Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> work, CancellationToken ct = default) =>
+           ShouldOffload ? Task.Run(() => work(ct), ct) : work(ct);
+
+       public static Task<T> RunCpuAsync<T>(Func<T> work, CancellationToken ct = default) =>
+           ShouldOffload ? Task.Run(work, ct) : Task.FromResult(work());
+       ```
+     * When called from the Avalonia UI thread (`CheckAccess() == true` with active `SynchronizationContext`), `OffUiThread` hops onto the `ThreadPool`; when already executing on a `ThreadPool` worker (e.g., nested calls such as `InboundRequestStateService` → `PersonaAvatarCache`, or plain NUnit tests with `SynchronizationContext.Current == null`), it invokes `work` inline with zero extra scheduling overhead.
+  2. **Offload Desktop Vault-Backed Facades & State Services**:
+     * Wrap the SQLite/scope query bodies (keeping observable property and `ObservableList` mutations marshaled on the caller's `ConfigureAwait(true)` continuation or under existing `SynchronizationContextCollectionEventDispatcher.Current` locks) in `OffUiThread.RunAsync`:
+       * `Percolator.Desktop/Common/Storage/VaultDesktopSettingsRepository.cs`: all 6 `IVaultSettingsStore` pass-through methods (`GetAsync`, `GetAllAsync`, `SaveAsync`, `DeleteAsync`, `GetAppSettingAsync`, `SetAppSettingAsync`).
+       * `Percolator.Desktop/Common/Services/PersonaDirectoryService.cs` and `ExchangeDirectoryService.cs`: all vault repository/workflow methods.
+       * `Percolator.Desktop/Common/Services/PersonaAvatarCache.cs`: slow-path scope resolution (`IPersonaAvatarQuery` / `IPeerProfileQueryService` + `IBlobStorageService` disk/SQLite reads) after an in-memory `ConcurrentDictionary` cache miss.
+       * `Percolator.Desktop/Features/Chats/Services/ChatReloadCoordinator.cs`: `_queryService.GetMessagesAsync(...)` inside `ReloadImmediateAsync`.
+       * `Percolator.Desktop/Features/Chats/Services/ConversationStateService.cs`: the query + avatar-enrichment fetch phase of `LoadConversationsInternalAsync` prior to acquiring `lock (_lock)` to update `_conversationsList`.
+       * `Percolator.Desktop/Features/Transports/Services/InboundRequestStateService.cs` and `RelayStateService.cs`: the async query/projection fetch phases prior to updating `_requestsList` / `_groupInvitesList` / `_relaysList`, plus `LinkAndBootstrapRemoteRelayAsync` (which generates 20 ML-KEM-1024 + X25519 pre-keys and publishes the bundle).
+       * `Percolator.Desktop/Features/Chats/Services/PeerProfileActionService.cs`, `IntroductionQueryService.cs`, `ChatDraftStateService.cs`, and `Percolator.Desktop/Features/Inspector/Services/DesktopInspectorActionService.cs`: all scoped query/workflow delegations.
+  3. **Offload Direct ViewModel Crypto & CPU Hot Paths**:
+     * `Percolator.Desktop/Features/Inspector/ViewModels/ProfileInspectorViewModel.cs`: run `_peerContactQuery.GetPeerVerificationAsync(...)` (10,400 rounds of iterative SHA-512 safety-number derivation) and inspector mutation workflows via `OffUiThread.RunAsync` before assigning `DirectPeer` / `Group` / `Relay` on the UI continuation.
+     * `Percolator.Desktop/Features/Transports/ViewModels/ShareInvitationDialogViewModel.cs`: make QR PNG encoding non-blocking during relay dropdown changes by computing `_invitationCodec.Encode(payload)` + `_qrCodeGenerator.GeneratePngBytes(url)` via `OffUiThread.RunCpuAsync` from an async `RefreshInvitationPayloadAsync` helper (canceling stale generations via a monotonic counter) while keeping `InvitationUrl` synchronous or updated alongside `QrCodePngBytes` on the UI continuation.
+     * `Percolator.Desktop/Features/Chats/ViewModels/ChatViewModel.cs`, `GroupCreationDialogViewModel.cs`, and `Percolator.Desktop/Features/Transports/ViewModels/AddConnectionDialogViewModel.cs`: wrap outbound crypto/ratchet/outbox commands (`_chatService.SendMessageAsync`, `AddReactionAsync`, `DeleteMessageAsync`, `RequestIntroductionConsentAsync`, `RespondToIntroductionConsentAsync`, `_groupLifecycleService.CreateGroupAsync`, `_outboundWorkflow.ConnectAsync`, `_relayLinkWorkflow.LinkAndBootstrapRemoteRelayAsync`) in `OffUiThread.RunAsync(..., ct)` with `.ConfigureAwait(true)` on the outer ViewModel `await` so property updates resume on the UI thread.
+  4. **Eliminate Idle 1-Second SQLite Polling in `ChatViewModel` (`Percolator.Desktop/Features/Chats/ViewModels/ChatViewModel.cs`)**:
+     * Currently `OnPeriodicTimerTick()` (`Observable.Interval(TimeSpan.FromSeconds(1), _timeProvider)`) calls `RefreshTransfersAndPendingIntroductionsAsync()` every second on every open chat, issuing 2 SQLite queries/sec even when idle.
+     * Change `OnPeriodicTimerTick()` to always call `TickExpirations()` (pure in-memory countdown) and call `_ = RefreshTransfersAsync()` **only when `HasActiveTransfers` is `true`**. Trigger `_ = RefreshTransfersAndPendingIntroductionsAsync()` reactively inside `OnMessagesLoaded` (in addition to initial construction and explicit transfer/introduction commands).
+  5. **Unit Tests (`Percolator.Desktop.Tests/Common/Threading/OffUiThreadTests.cs`)**:
+     * Verify `OffUiThread.RunAsync` hops off the calling thread (`Environment.CurrentManagedThreadId != callerThreadId`) when invoked on `Dispatcher.UIThread` with a non-null `SynchronizationContext`, and executes synchronously inline on the same thread when `SynchronizationContext.Current` is `null` or on a background `ThreadPool` worker.
+     * **Test-harness note**: DESK-16 §3 nulls `SynchronizationContext` in `AvaloniaHeadlessSetup`, which makes `ShouldOffload` always false in the test process — the hop-off test must install its own `SynchronizationContext` (e.g. `SetSynchronizationContext(new SynchronizationContext())`) on the runner thread inside the test, restoring the previous one in teardown.
+* **Verification**:
+  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj`
+
+---
+
+### [DESK-18] Avalonia XAML List Virtualization & Keyed In-Place Collection Diffing
+* **Goal**: Restore Avalonia `VirtualizingStackPanel` item virtualization in the Chats sidebar and eliminate full-collection `.Clear()` rebuild storms across sidebar, request, and switcher lists so incoming messages and profile updates mutate existing row instances in place without destroying visual containers, losing selection/hover/drag state, or forcing full layout passes.
+* **Exact Changes**:
+  1. **Restore `ListBox` Viewport Virtualization (`Percolator.Desktop/Features/Chats/Views/ChatsSidebarView.axaml`)**:
+     * Today `ChatsSidebarView.axaml:27-207` nests both `<ListBox ItemsSource="{Binding DirectConversations}">` and `<ListBox ItemsSource="{Binding GroupConversations}">` inside `<ScrollViewer Grid.Row="1"><StackPanel>`, measuring both `ListBox` controls with `double.PositiveInfinity` height and completely disabling `VirtualizingStackPanel` virtualization.
+     * Remove the outer `<ScrollViewer>` and `<StackPanel>`. Replace them at `Grid.Row="1"` with `<Grid Grid.Row="1" RowDefinitions="Auto,*,Auto,4,Auto,*,Auto" IsVisible="{Binding HasSelectedRelay}">`:
+       * `Grid.Row="0"`: pinned `DIRECT MESSAGES` header + `+` button.
+       * `Grid.Row="1"`: `<ListBox ItemsSource="{Binding DirectConversations}" ... />` (direct child of `*` row — finite viewport height, full `VirtualizingStackPanel` recycling).
+       * `Grid.Row="2"`: `"No direct messages on this relay."` empty hint (`IsVisible="{Binding !HasDirectConversations}"`).
+       * `Grid.Row="3"`: `<GridSplitter Height="4" HorizontalAlignment="Stretch" ResizeDirection="Rows" Background="Transparent" />` so users can resize the Direct/Groups split while keeping both section headers permanently visible.
+       * `Grid.Row="4"`: pinned `GROUPS` header + `+` button.
+       * `Grid.Row="5"`: `<ListBox ItemsSource="{Binding GroupConversations}" ... />` (direct child of `*` row — finite viewport height, full `VirtualizingStackPanel` recycling).
+       * `Grid.Row="6"`: `"No groups on this relay."` empty hint (`IsVisible="{Binding !HasGroupConversations}"`).
+     * Preserve the existing `IsVisible="{Binding IsDirectSectionExpanded}"` / `IsVisible="{Binding IsGroupsSectionExpanded}"` bindings on the two `ListBox` elements (the VM properties exist — `ChatsSidebarViewModel.cs:74/77`, default `true` — though no toggle command exists today). Note: a `*` row whose only child is collapsed still takes its proportional share, so if section-collapse UI is added later, gate the row via `RowDefinition` height binding rather than relying on `IsVisible`.
+  2. **Keyed In-Place `ObservableList<T>` Diff Helper (`Percolator.Desktop/Common/Collections/ObservableListDiff.cs`)**:
+     * Create `internal static class ObservableListDiff` with:
+       ```csharp
+       public static void SyncInPlace<TItem, TKey>(
+           IList<TItem> target,
+           IReadOnlyList<TItem> desired,
+           Func<TItem, TKey> keySelector,
+           Action<TItem, TItem>? updateExisting = null)
+           where TKey : notnull
+       ```
+       Algorithm (zero `target.Clear()` unless `desired.Count == 0`):
+       1. If `desired.Count == 0`, call `target.Clear()` (only if `target.Count > 0`) and return.
+       2. Build a `Dictionary<TKey, TItem>` of existing `target` items and a `HashSet<TKey>` of `desired` keys; remove any items from `target` (iterating backwards) whose key is not in `desired`.
+       3. Walk `i` from `0` to `desired.Count - 1`:
+          * Look up `desiredKey = keySelector(desired[i])`.
+          * If `existingByKey.TryGetValue(desiredKey, out var existing)`: invoke `updateExisting?.Invoke(existing, desired[i])`; if `!EqualityComparer<TKey>.Default.Equals(keySelector(target[i]), desiredKey)`, find `existing`'s current index in `target`, remove at old index, and insert `existing` at `i`.
+          * Else: `target.Insert(i, desired[i])`.
+       * **Record-vs-mutable note**: `updateExisting` only applies to mutable `ObservableObject` items (`ConversationSummaryModel`). `InboundPendingRequestModel`, `PendingGroupInviteModel`, and `QuickSwitcherItemModel` are immutable `sealed record`s — pass `updateExisting: null` and instead replace the element when `!EqualityComparer<TItem>.Default.Equals(existing, desired[i])` (record value-equality already detects changes; unchanged records keep object identity for selection/drag state).
+  3. **Convert `.Clear()` Rebuild Sites to In-Place Keyed Updates**:
+     * `Percolator.Desktop/Features/Chats/Services/ConversationStateService.cs`: key `ConversationSummaryModel` by `(c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId)` and pass an `updateExisting` callback updating `DisplayName`, `AvatarHash`, `AvatarBytes`, `LastMessageSnippet`, `LastActivityUtc`, `UnreadCount`, `IsPendingOutbound`, and `DeliveryStatus` in place on the existing `ObservableObject` instance instead of `_conversationsList.Clear()`.
+     * `Percolator.Desktop/Features/Chats/ViewModels/ChatsSidebarViewModel.cs`: in `RefreshFilteredConversations`, use `ObservableListDiff.SyncInPlace` on `_directList` and `_groupList` (preserving the exact `ConversationSummaryModel` object references from `ConversationStateService` so `SelectedConversation` remains reference-equal across refreshes).
+     * `Percolator.Desktop/Features/Transports/Services/InboundRequestStateService.cs`: convert `InboundPendingRequestModel` (`Key: RequesterId`) and `PendingGroupInviteModel` (`Key: InvitationId`) updates to `ObservableListDiff.SyncInPlace`.
+     * `Percolator.Desktop/Features/Shell/ViewModels/QuickSwitcherViewModel.cs`: in `Refilter()`, use `ObservableListDiff.SyncInPlace` keyed by `(item.Kind, item.RelayIdentityId, item.ChannelId, item.CommandId)` instead of `FilteredItems.Clear()` (`FilteredItems` is `ObservableCollection<QuickSwitcherItemModel>` — implements `IList<T>`).
+     * `Percolator.Desktop/Features/Chats/ViewModels/ChatViewModel.cs`:
+       * In `UpdateConversationMetadata()`, sync `AvailableCandidatesForIntro` via `ObservableListDiff.SyncInPlace` instead of `AvailableCandidatesForIntro.Clear()`.
+       * In `OnMessagesLoaded(IReadOnlyList<ChatMessageReadModel> readModels)`, evict stale entries from `_messagesList` (of `ChatMessageViewModel`) and `_modelsById` (of `ChatMessageModel`) — `Dispose()` each evicted `ChatMessageViewModel` — for any message ID no longer present in `readModels`, including clearing everything when `readModels.Count == 0`, so `TriggerMessageReload()` after `ChannelHistoryClearedEvent` removes cleared messages from the UI immediately instead of leaving them visible until the ViewModel is recreated. **Caveat**: backward pagination is not implemented yet (`GetMessagesAsync` accepts `beforeTimestampMs` but nothing calls it) — when it is added later, pass a flag or use a separate handler so older pages are merged rather than evicted.
+  4. **Unit Tests (`Percolator.Desktop.Tests/Common/Collections/ObservableListDiffTests.cs`)**:
+     * Test `SyncInPlace` across empty-to-populated, populated-to-empty, in-place property mutation without reference replacement (zero `CollectionChanged` reset/add events when order is unchanged), single-item insertion/removal, and drag-and-drop reorder permutation.
+     * Add a `ChatsSidebarViewModelTests` assertion verifying `ConversationSummaryModel` object identity and `SelectedConversation` selection survive an unread-count / snippet refresh on `ConversationStateService`.
+* **Verification**:
+  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj`
+
+---
+
+### [DESK-19] UI-Thread Blocking & XAML Virtualization Architecture Guardrails
+* **Goal**: Enforce Avalonia UI-thread safety, layer isolation, and XAML list virtualization mechanically in `DesktopArchitectureBoundaryTests` so sync-over-async freezes, leaked EF/ADO dependencies, or `<ScrollViewer>`/`<StackPanel>` virtualization regressions fail the build immediately.
+* **Exact Changes**:
+  1. **Sync-Over-Async & Blocking Primitive Ban (`Percolator.Desktop.Tests/Architecture/DesktopArchitectureBoundaryTests.cs`)**:
+     * Add `[Test] public void DesktopAssembly_NeverBlocksSynchronouslyOnTasksOrLocks()` scanning IL `call`/`callvirt` instructions across all types, compiler closures, and nested `<*>d__*` state machines in `typeof(App).Assembly` (excluding `Program.Main` bootstrap entrypoint):
+       * Unconditionally ban across all methods (including `IAsyncStateMachine.MoveNext`): `Task.Wait`, `Task.WaitAll`, `Task.WaitAny`, `Task<>.get_Result`, `ValueTask<>.get_Result`, `Thread.Sleep`, `SemaphoreSlim.Wait`, `WaitHandle.WaitOne`, `WaitHandle.WaitAll`, `WaitHandle.WaitAny`.
+       * Ban `TaskAwaiter.GetResult`, `TaskAwaiter<>.GetResult`, `ValueTaskAwaiter.GetResult`, and `ValueTaskAwaiter<>.GetResult` **only on methods whose declaring type does NOT implement `System.Runtime.CompilerServices.IAsyncStateMachine`** — catching synchronous `.GetAwaiter().GetResult()` blocking while avoiding false positives on legitimate compiler-generated `await` continuations inside `MoveNext()`.
+  2. **Zero EF Core / ADO.NET Types in `Percolator.Desktop` (`DesktopArchitectureBoundaryTests.cs`)**:
+     * Add `[Test] public void DesktopAssembly_NeverReferencesEfCoreOrAdoTypes()` asserting no type, field, property, parameter, local variable, or called method in `typeof(App).Assembly` comes from `Microsoft.EntityFrameworkCore.*`, `Microsoft.Data.Sqlite.*`, or `System.Data.Common.*` (`DbContext`, `IDbContextFactory<>`, `DbConnection`, `DbCommand`, `SqliteConnection`).
+  3. **XAML Virtualization Boundary Check (`DesktopArchitectureBoundaryTests.cs`)**:
+     * Add `[Test] public void DesktopXamlViews_NeverNestVirtualizedListsInsideUnboundedContainers()` loading every `**/*.axaml` file under `source/Percolator.Desktop` via `XDocument.Load`. **Source-tree resolution**: `.axaml` files are not copied to test output — resolve the repo root by walking parents from `AppContext.BaseDirectory` to the directory containing `Percolator.sln`, then glob `source/Percolator.Desktop/**/*.axaml` (assert the directory exists so a layout change fails loudly rather than silently scanning nothing):
+       * Locate every `<ListBox>`, `<ItemsRepeater>`, and `<DataGrid>` element (ignoring style selectors and `<ListBox.ItemTemplate>` property elements).
+       * Walk XML parent elements upward, stopping at template or popup overlay boundaries (`DataTemplate`, `TreeDataTemplate`, `ControlTemplate`, `ItemsPanelTemplate`, `Flyout`, `MenuFlyout`, `Popup`, `ContextMenu`).
+       * Fail if any ancestor before a boundary is `<ScrollViewer>` or a vertical `<StackPanel>` (`<StackPanel>` without `Orientation="Horizontal"`), unless the list element itself explicitly sets a finite `Height` or `MaxHeight` attribute.
+* **Verification**:
+  * `dotnet build source/Percolator.sln`
+  * `dotnet test source/Percolator.Desktop.Tests/Percolator.Desktop.Tests.csproj`
