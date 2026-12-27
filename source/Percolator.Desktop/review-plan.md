@@ -208,7 +208,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 **Layers**: `Percolator.Desktop` (`PersonaDirectoryService`, `ProfileInspectorViewModel`).
 **Focus**: verify the fix restores correct text only — no logic drift smuggled in with the byte repair; confirm files are now valid UTF-8 per `verify-code-integrity.ps1`.
 **Findings**:
-- **F31 (low)** The repair fixed two mojibake spots but left `ProfileInspectorViewModel.cs` **still invalid UTF-8** — a cp1252 `0x97` byte survived in the `PresetFromUntil` comment (`...preset 0x97 leave unselected`). The fix wasn't verified against `scripts/verify-code-integrity.ps1`, which would have flagged it. Benign in the end: REV-07's mute-state rewrite replaced that comment region, and the current file is clean — but a repair commit that fails the repo's own linter is the exact failure mode the linter exists to catch.
+- **F31 (low)** The repair fixed two mojibake spots but left `ProfileInspectorViewModel.cs` **still invalid UTF-8** — a cp1252 `0x97` byte survived in the `PresetFromUntil` comment (`...preset 0x97 leave unselected`). The fix wasn't verified against `scripts/verify-code-integrity.ps1`, which would have flagged it. Benign in the end: REV-07's mute-state rewrite replaced that comment region, and the current file is clean — but a repair commit that fails the repo's own linter is the exact failure mode the linter exists to catch. — **FIXED (REV-11)**: new `SourceIntegrityTests` guardrail enforces UTF-8/no-BOM/consistent-endings across `source/**/*.cs`+`.axaml` (obj/bin excluded).
 
 
 ### [x] R23 — `76ee4e3f` DESK-18: restore sidebar virtualization + keyed in-place list diffing
@@ -229,8 +229,8 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 **Layers**: `Percolator.Desktop.Tests` (architecture boundary tests only, +262 lines).
 **Focus**: rule enforcement quality — can the IL/reflection scan be gamed (broad exclusion lists, path filters that exempt the very code being checked)? Do the tests actually execute in CI? Are the asserted invariants the right ones (e.g., `.Result`/`.Wait()`/`GetAwaiter().GetResult()` ban in VM code, EF Core types confined to Infrastructure, XAML `VirtualizingStackPanel` presence)? Theater risk: tests that assert files *exist* rather than behavior.
 **Findings**:
-- **F32 (low)** `DesktopAssembly_NeverBlocksSynchronouslyOnTasksOrLocks` over-promises in its name: `Monitor.Enter`/`lock`, `Thread.Join`, `ManualResetEventSlim.Wait` (not `WaitHandle`-derived), `CountdownEvent.Wait`, `Barrier`, and `SpinWait` all escape the ban. The covered set (`Task.Wait*/.Result`, `SemaphoreSlim.Wait`, `WaitHandle.*`, non-state-machine awaiter `GetResult`, `Thread.Sleep`) is the highest-value core, so this is an incomplete ban rather than a wrong one.
-- **F33 (nit)** The XAML walk only treats `ScrollViewer` and vertical `StackPanel` as unbounded — `WrapPanel`, `DockPanel` (last-child fill aside), and custom panels can also measure children with infinite height; a list inside one escapes the check.
+- **F32 (low)** `DesktopAssembly_NeverBlocksSynchronouslyOnTasksOrLocks` over-promises in its name: `Monitor.Enter`/`lock`, `Thread.Join`, `ManualResetEventSlim.Wait` (not `WaitHandle`-derived), `CountdownEvent.Wait`, `Barrier`, and `SpinWait` all escape the ban. The covered set (`Task.Wait*/.Result`, `SemaphoreSlim.Wait`, `WaitHandle.*`, non-state-machine awaiter `GetResult`, `Thread.Sleep`) is the highest-value core, so this is an incomplete ban rather than a wrong one. — **FIXED (REV-11)**: ban extended to `Thread.Join`, `ManualResetEventSlim`/`CountdownEvent`.`Wait`, `Barrier.SignalAndWait`, `SpinWait.SpinUntil`, `Monitor.Wait`, `Dispatcher.Invoke`, `DispatcherOperation.Wait`; `Monitor.Enter`/`lock{}` deliberately excluded (sanctioned short-critical-section idiom).
+- **F33 (nit)** The XAML walk only treats `ScrollViewer` and vertical `StackPanel` as unbounded — `WrapPanel`, `DockPanel` (last-child fill aside), and custom panels can also measure children with infinite height; a list inside one escapes the check. — **FIXED (REV-11)**: `WrapPanel` now flagged unconditionally (conservative lint — Avalonia hands children bounded constraints; reviewer decision).
 - Otherwise strong: EF/ADO scan covers base types, interfaces, fields, props, params, locals, generic args, and called-method declaring types; repo-root resolution fails loudly; template/popup boundaries correctly scoped.
 
 
@@ -301,9 +301,9 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 
 | # | Step | Severity | Finding | Ticket |
 | :-: | :-: | :-: | :--- | :-: |
-| F32 | R25 | Low | Blocking-primitive ban incomplete — `Monitor.Enter`, `Thread.Join`, `ManualResetEventSlim.Wait`, `CountdownEvent.Wait`, `SpinWait` escape; test name claims lock coverage it lacks | — |
-| F31 | R22 | Low | Encoding-repair commit left `ProfileInspectorViewModel.cs` invalid UTF-8 (cp1252 `0x97`); unverified against integrity linter (resolved incidentally by REV-07 rewrite) | — |
-| F33 | R25 | Nit | XAML unbounded-container check misses `WrapPanel`/`DockPanel`/custom panels | — |
+| F32 | R25 | Low | ~~Blocking-primitive ban incomplete~~ **FIXED (REV-11)** | REV-11 |
+| F31 | R22 | Low | ~~Encoding-repair left file invalid UTF-8; unverified vs linter~~ **FIXED (REV-11)** — `SourceIntegrityTests` now guards it | REV-11 |
+| F33 | R25 | Nit | ~~XAML unbounded-container check misses `WrapPanel` et al~~ **FIXED (REV-11)** | REV-11 |
 | F34 | R26 | Nit | `ChatReloadCoordinator` docs still describe `AwaitOperation.Drop` after `Sequential` switch | — |
 | F35 | R23 | Nit | `SyncInPlace` assumes unique keys; duplicates silently corrupt (wrong `IndexOf`, count drift) | — |
 
@@ -332,7 +332,9 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
          (decl == typeof(SpinWait) && name == "SpinUntil") ||
          (decl == typeof(Monitor) && name == "Wait") ||
          (decl == typeof(Avalonia.Threading.Dispatcher) && name == "Invoke") ||
-         (decl is not null && decl.FullName == "Avalonia.Threading.DispatcherOperation" && name == "Wait") ||
+         (decl is not null && decl.FullName is not null &&
+          decl.FullName.StartsWith("Avalonia.Threading.DispatcherOperation", StringComparison.Ordinal) &&
+          name == "Wait") ||
          (decl is not null && typeof(WaitHandle).IsAssignableFrom(decl) &&
           (name == nameof(WaitHandle.WaitOne) || name == nameof(WaitHandle.WaitAll) ||
            name == nameof(WaitHandle.WaitAny)));
