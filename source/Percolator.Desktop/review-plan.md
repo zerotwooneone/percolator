@@ -4,7 +4,7 @@
 **Audit range**: `b75a4a48..3039d658` (R1–R17 reviewed); merges added `3039d658..4ad662b9` (DESK-16→19 + 4 loose commits — R18–R29 below)
 **Authoritative spec**: [`implementation-plan.md`](implementation-plan.md) tickets `[DESK-08]`–`[DESK-19]`, [`spec/Design.md`](spec/Design.md), [`shell-flow.md`](shell-flow.md)
 **Method**: QMS Workflow B — Retrospective Code & Integrity Audit (`qms-implementation-review-cycle`), audited against the 16 invariants in `anti-shortcut-discipline`.
-**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation complete — **0 open, 28 fixed + 1 accepted-as-designed (F19) (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05; F22, F23 → REV-06; F12, F18, F20, F21 → REV-07; F13 → REV-09; F3, F8, F10, F11, F14, F24, F28, F30 → REV-10), F25 mitigated/accepted, F19 accepted-as-designed**. R18–R29 audited (5 new findings F31–F35 — 2 low, 3 nits — all documentation/hardening grade, no functional defects). Remediation tickets `REV-01`–`REV-10` implemented, committed (one commit per ticket), and removed from this document — see Remediation Log for the commit map.
+**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation complete — **0 open, 28 fixed + 1 accepted-as-designed (F19) (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05; F22, F23 → REV-06; F12, F18, F20, F21 → REV-07; F13 → REV-09; F3, F8, F10, F11, F14, F24, F28, F30 → REV-10), F25 mitigated/accepted, F19 accepted-as-designed**. R18–R29 audited (5 new findings F31–F35 — 2 low, 3 nits — all documentation/hardening grade, no functional defects; remediation drafted as REV-11/REV-12 below). Remediation tickets `REV-01`–`REV-10` implemented, committed (one commit per ticket), and removed from this document — see Remediation Log for the commit map.
 
 ## Commit Inventory
 
@@ -308,6 +308,26 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F35 | R23 | Nit | `SyncInPlace` assumes unique keys; duplicates silently corrupt (wrong `IndexOf`, count drift) | — |
 
 ---
+
+## Remediation Tickets (draft — pending human approval before implementation)
+
+### [REV-11] DESK-19 guardrail coverage hardening
+* **Addresses**: F31, F32, F33
+* **Goal**: Close the mechanical gaps in `DesktopArchitectureBoundaryTests` that let real UI-thread-blocking and encoding-corruption regressions pass silently.
+* **Changes**:
+  1. **Blocking-primitive ban extension** (`Percolator.Desktop.Tests/Architecture/DesktopArchitectureBoundaryTests.cs`, `DesktopAssembly_NeverBlocksSynchronouslyOnTasksOrLocks`): extend the `banned` predicate with — `(decl == typeof(Thread) && name == nameof(Thread.Join))`, `(decl == typeof(ManualResetEventSlim) && name == "Wait")`, `(decl == typeof(CountdownEvent) && name == "Wait")`, `(decl == typeof(Barrier) && name == "SignalAndWait")`, `(decl == typeof(SpinWait) && name == "SpinUntil")`, `(decl == typeof(Monitor) && name == "Wait")`, `(decl == typeof(Avalonia.Threading.Dispatcher) && name == "Invoke")` (synchronous dispatch blocks the caller; all current call sites use `InvokeAsync` — verified). **Deliberately excluded, with a comment saying why**: `Monitor.Enter`/`Monitor.TryEnter` (`lock {}` on private objects is the sanctioned short-critical-section idiom — 15 production files use it) and `ReaderWriterLockSlim` acquisition (same category). Update the assertion message to name the widened set. Zero current production usages of every banned API were verified — the extended test will pass on day one.
+  2. **Source-integrity guardrail test** (new `Percolator.Desktop.Tests/Architecture/SourceIntegrityTests.cs`, mirroring `scripts/verify-code-integrity.ps1` semantics but portable): resolve the repo root via the existing `FindRepoRoot()` sln-walk pattern; enumerate `source/**/*.cs` and `source/**/*.axaml`; assert each file (a) parses as valid UTF-8 (reject cp1252/UTF-16 bytes like the `0x97` F31 left behind), (b) has no UTF-8 BOM, (c) has *consistent* line endings within the file (no mixed CRLF/LF). Do NOT enforce CRLF specifically — the ps1 linter's CRLF default is Windows-flavored; a unit test must not break LF checkouts on other platforms. Assert the glob matched a non-trivial file count so a path break fails loudly.
+  3. **XAML unbounded-container extension**: add `"WrapPanel"` to the unbounded-ancestor check with the same `Orientation` gate used for `StackPanel` (horizontal WrapPanel constrains height — only flag vertical/default orientation). Document in the test comment that `DockPanel` (docked children receive the remaining finite extent) and custom panels are out of scope.
+* **Verify**: `dotnet test source/Percolator.Desktop.Tests` — the three tests must pass as-written on the current tree (they guard *future* regressions); optionally prove bite by temporarily re-introducing a violation (e.g., a `Thread.Join` or a stray `0x97` byte) and watching it fail.
+
+### [REV-12] SyncInPlace key contract + stale reload-coordinator docs
+* **Addresses**: F34, F35
+* **Goal**: Two small production-hardening edits in `Percolator.Desktop`.
+* **Changes**:
+  1. `Common/Collections/ObservableListDiff.cs`: enforce the implicit unique-key contract — while building `desiredKeys`, `if (!desiredKeys.Add(keySelector(item))) throw new ArgumentException($"SyncInPlace requires unique keys; duplicate '{key}'", nameof(desired));`; keep last-wins semantics for `target` duplicates (defensive — callers only control `desired`); append `Debug.Assert(target.Count == desired.Count)` after the reconcile loop to catch residual drift in test runs; extend the XML `<param name="keySelector">` doc with the uniqueness requirement.
+  2. `Percolator.Desktop.Tests/Common/Collections/ObservableListDiffTests.cs`: add cases — duplicate keys in `desired` throws `ArgumentException`; duplicate keys in `target` reconcile to the desired snapshot without drift; reorder-with-update keeps the correct element identity.
+  3. `Features/Chats/Services/ChatReloadCoordinator.cs` (F34): class summary — replace "executed with `AwaitOperation.Drop`" with sequential semantics ("debounced by 50ms, then executed sequentially (`AwaitOperation.Sequential`) so no appended payload is silently dropped"); `TriggerReload` doc — replace "will be safely dropped" with "are debounced to at most one query per 50ms window; post-debounce reloads execute sequentially — every trigger is eventually reflected".
+* **Verify**: `dotnet test source/Percolator.Desktop.Tests` (new diff cases + existing reload-coordinator tests).
 
 ## Verification
 
