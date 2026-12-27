@@ -156,7 +156,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
 
         if (createResult.IsFailure)
         {
-            var statusCode = createResult.Error!.Code is "INVALID_ZK_PROOF" or "CREATOR_CANNOT_BE_PENDING"
+            var statusCode = createResult.Error!.Code is DomainErrorCodes.InvalidZkProof or DomainErrorCodes.CreatorCannotBePending
                 ? StatusCode.PermissionDenied
                 : StatusCode.InvalidArgument;
             throw new RpcException(new Status(statusCode, createResult.Error!.Description));
@@ -188,7 +188,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
 
         if (request.ZkPresentationProof.Length < 64)
         {
-            throw new RpcException(new Status(StatusCode.PermissionDenied, "INVALID_ZK_PROOF"));
+            throw new RpcException(new Status(StatusCode.PermissionDenied, DomainErrorCodes.InvalidZkProof));
         }
 
         var channelId = ParseConversationId(request.ConversationId);
@@ -204,7 +204,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         var verifyResult = ledger.VerifyReadAccess(proof, serverSecretParams, _zkGroupVerifier, _timeProvider);
         if (verifyResult.IsFailure)
         {
-            throw new RpcException(new Status(StatusCode.PermissionDenied, "INVALID_ZK_PROOF"));
+            throw new RpcException(new Status(StatusCode.PermissionDenied, DomainErrorCodes.InvalidZkProof));
         }
 
         var gseBytes = IssueEndorsements(ledger, serverSecretParams);
@@ -290,7 +290,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
                 {
                     throw new RpcException(new Status(StatusCode.Aborted, "EPOCH_CONFLICT"));
                 }
-                if (result.Error.Code is "INVALID_ZK_PROOF" or "UNAUTHORIZED_MUTATION")
+                if (result.Error.Code is DomainErrorCodes.InvalidZkProof or DomainErrorCodes.UnauthorizedMutation)
                 {
                     throw new RpcException(new Status(StatusCode.PermissionDenied, result.Error.Code));
                 }
@@ -328,7 +328,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
     {
         if (zkPresentationProof.Length < MinZkProofBytes || zkPresentationProof.Length > MaxZkProofBytes)
         {
-            throw new RpcException(new Status(StatusCode.PermissionDenied, "INVALID_ZK_PROOF"));
+            throw new RpcException(new Status(StatusCode.PermissionDenied, DomainErrorCodes.InvalidZkProof));
         }
     }
 

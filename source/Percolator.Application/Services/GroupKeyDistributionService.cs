@@ -263,7 +263,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         if (!activeIds.Contains(senderId) || !activeIds.Contains(requestingPeerId))
         {
             return DomainResult.Failure(new DomainError(
-                "UNAUTHORIZED_GROUP", "Sender-key redistribution requires sender and requester to be active group members."));
+                DomainErrorCodes.UnauthorizedGroup, "Sender-key redistribution requires sender and requester to be active group members."));
         }
 
         if (group.RelayEndpoint == null)
@@ -341,14 +341,14 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         if (group == null)
         {
             return DomainResult.Failure(new DomainError(
-                "UNAUTHORIZED_GROUP", "Unauthorized or unaccepted group: no local group channel exists."));
+                DomainErrorCodes.UnauthorizedGroup, "Unauthorized or unaccepted group: no local group channel exists."));
         }
 
         var activeIds = group.ActiveMembers.Select(m => m.Id).ToHashSet();
         if (!activeIds.Contains(context.RecipientIdentityId) || !activeIds.Contains(context.SenderIdentityId))
         {
             return DomainResult.Failure(new DomainError(
-                "UNAUTHORIZED_GROUP", "Unauthorized or unaccepted group: sender or recipient is not an active member."));
+                DomainErrorCodes.UnauthorizedGroup, "Unauthorized or unaccepted group: sender or recipient is not an active member."));
         }
 
         SenderKeyDistributionMessageBytes distributionMessage;

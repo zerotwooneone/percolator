@@ -144,7 +144,7 @@ public sealed class SignalInteropGroupCipher : ISignalGroupCipher
             if (preloaded == null)
             {
                 return DomainResult<SenderKeyMessageBytes>.Failure(new DomainError(
-                    "SENDER_KEY_MISSING", "No sender key record exists for this channel; create a distribution message first."));
+                    DomainErrorCodes.SenderKeyMissing, "No sender key record exists for this channel; create a distribution message first."));
             }
 
             using var shim = new SenderKeyStoreShim(preloaded);
@@ -192,7 +192,7 @@ public sealed class SignalInteropGroupCipher : ISignalGroupCipher
             if (preloaded == null)
             {
                 return DomainResult<byte[]>.Failure(new DomainError(
-                    "SENDER_KEY_MISSING", "No sender key record exists for this sender; process their distribution message first."));
+                    DomainErrorCodes.SenderKeyMissing, "No sender key record exists for this sender; process their distribution message first."));
             }
 
             using var shim = new SenderKeyStoreShim(preloaded);

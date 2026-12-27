@@ -24,10 +24,10 @@ public sealed class PendingGroupMembershipConfirmer
 
     private static readonly HashSet<string> TerminalReconcileErrorCodes = new(StringComparer.Ordinal)
     {
-        "INVALID_ZK_PROOF",
-        "CHANNEL_NOT_FOUND",
-        "CREDENTIALS_NOT_FOUND",
-        "UNAUTHORIZED_GROUP",
+        DomainErrorCodes.InvalidZkProof,
+        DomainErrorCodes.ChannelNotFound,
+        DomainErrorCodes.CredentialsNotFound,
+        DomainErrorCodes.UnauthorizedGroup,
     };
 
     private readonly IGroupReconcileGate _reconcileGate;

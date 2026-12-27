@@ -249,7 +249,7 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
         return ex.StatusCode switch
         {
             StatusCode.Aborted => new DomainError("EPOCH_CONFLICT", ex.Status.Detail),
-            StatusCode.PermissionDenied => new DomainError("INVALID_ZK_PROOF", ex.Status.Detail),
+            StatusCode.PermissionDenied => new DomainError(DomainErrorCodes.InvalidZkProof, ex.Status.Detail),
             StatusCode.NotFound => new DomainError("GROUP_NOT_FOUND", ex.Status.Detail),
             StatusCode.InvalidArgument => new DomainError("INVALID_ARGUMENT", ex.Status.Detail),
             _ => new DomainError("RELAY_RPC_ERROR", $"{ex.StatusCode}: {ex.Status.Detail}")

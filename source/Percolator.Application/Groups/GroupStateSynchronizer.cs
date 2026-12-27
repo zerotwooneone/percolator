@@ -91,13 +91,13 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         group = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
         if (group is null)
         {
-            return Fail("load-channel", new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
+            return Fail("load-channel", new DomainError(DomainErrorCodes.ChannelNotFound, "Group channel was not found."));
         }
 
         var credentials = await _credentialsRepo.GetAsync(channelId, ct).ConfigureAwait(false);
         if (credentials is null || credentials.LocalBlobKey is null || group.RelayEndpoint is null)
         {
-            return Fail("load-credentials", new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
+            return Fail("load-credentials", new DomainError(DomainErrorCodes.CredentialsNotFound, "Group credentials or relay endpoint missing."));
         }
 
         var credentialResult = await AcquireAuthCredentialAsync(group.RelayEndpoint, localOwnerId, ct).ConfigureAwait(false);
@@ -127,13 +127,13 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
             group = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
             if (group is null)
             {
-                return Fail("reload-channel", new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
+                return Fail("reload-channel", new DomainError(DomainErrorCodes.ChannelNotFound, "Group channel was not found."));
             }
 
             credentials = await _credentialsRepo.GetAsync(channelId, ct).ConfigureAwait(false);
             if (credentials is null || credentials.LocalBlobKey is null)
             {
-                return Fail("reload-credentials", new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
+                return Fail("reload-credentials", new DomainError(DomainErrorCodes.CredentialsNotFound, "Group credentials or relay endpoint missing."));
             }
 
             if (snapshot.Revision.Value <= group.CurrentEpoch.Value)

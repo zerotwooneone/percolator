@@ -63,7 +63,7 @@ public sealed class BlobStorageService : IBlobStorageService
         if (directChannel == null && groupChannel == null)
         {
             return DomainResult<BlobUploadResult>.Failure(new DomainError(
-                "CHANNEL_NOT_FOUND", $"Channel {request.ChannelId} does not exist."));
+                DomainErrorCodes.ChannelNotFound, $"Channel {request.ChannelId} does not exist."));
         }
 
         // 2. Encrypt & package out-of-band (EXIF stripped, bucket padded, 64 KB STREAM chunks)

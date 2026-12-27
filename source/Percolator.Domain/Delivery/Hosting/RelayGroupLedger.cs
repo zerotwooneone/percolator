@@ -166,7 +166,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
 
         if (creatorPresentation == null)
         {
-            return DomainResult<RelayGroupLedger>.Failure(new DomainError("INVALID_ZK_PROOF", "Creator ZK presentation cannot be null."));
+            return DomainResult<RelayGroupLedger>.Failure(new DomainError(DomainErrorCodes.InvalidZkProof, "Creator ZK presentation cannot be null."));
         }
 
         if (1 + initialPendingMembers.Count > GroupChannel.MaxGroupMembers)
@@ -179,7 +179,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         var verification = zkVerifier.VerifyPresentation(creatorPresentation, serverSecretParams, publicParams, timeProvider.UtcNow);
         if (verification.IsFailure)
         {
-            return DomainResult<RelayGroupLedger>.Failure(new DomainError("INVALID_ZK_PROOF", "The creator ZK presentation is invalid for group genesis."));
+            return DomainResult<RelayGroupLedger>.Failure(new DomainError(DomainErrorCodes.InvalidZkProof, "The creator ZK presentation is invalid for group genesis."));
         }
 
         var creatorAciCiphertext = verification.Value!;
@@ -201,7 +201,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             if (inviteeCiphertext.Equals(creatorAciCiphertext))
             {
                 return DomainResult<RelayGroupLedger>.Failure(new DomainError(
-                    "CREATOR_CANNOT_BE_PENDING",
+                    DomainErrorCodes.CreatorCannotBePending,
                     "The group creator cannot also appear in the initial pending member set."));
             }
 
@@ -250,13 +250,13 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
 
         if (presentation == null)
         {
-            return DomainResult<RelayAppliedMutation>.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation cannot be null."));
+            return DomainResult<RelayAppliedMutation>.Failure(new DomainError(DomainErrorCodes.InvalidZkProof, "ZK presentation cannot be null."));
         }
 
         var verification = zkVerifier.VerifyPresentation(presentation, serverSecretParams, PublicParams, timeProvider.UtcNow);
         if (verification.IsFailure)
         {
-            return DomainResult<RelayAppliedMutation>.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK presentation is invalid for this mutation."));
+            return DomainResult<RelayAppliedMutation>.Failure(new DomainError(DomainErrorCodes.InvalidZkProof, "The ZK presentation is invalid for this mutation."));
         }
 
         var presenter = verification.Value!;
@@ -272,7 +272,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
                 if (!IsActiveAdmin(presenter))
                 {
                     return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
-                        "UNAUTHORIZED_MUTATION",
+                        DomainErrorCodes.UnauthorizedMutation,
                         "Only an admin of this group may add pending members."));
                 }
 
@@ -303,7 +303,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
                 if (!_pendingMembers.TryGetValue(presenter, out var pendingEntry))
                 {
                     return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
-                        "UNAUTHORIZED_MUTATION",
+                        DomainErrorCodes.UnauthorizedMutation,
                         "Only a pending member of this group may promote themselves."));
                 }
 
@@ -329,7 +329,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
                 if (!deletePending.TargetCiphertext.Equals(presenter) && !IsActiveAdmin(presenter))
                 {
                     return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
-                        "UNAUTHORIZED_MUTATION",
+                        DomainErrorCodes.UnauthorizedMutation,
                         "Only the pending member themselves or an admin may remove a pending member."));
                 }
 
@@ -348,7 +348,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
                 if (!deleteMember.TargetCiphertext.Equals(presenter) && !IsActiveAdmin(presenter))
                 {
                     return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
-                        "UNAUTHORIZED_MUTATION",
+                        DomainErrorCodes.UnauthorizedMutation,
                         "Only the member themselves or an admin may remove an active member."));
                 }
 
@@ -367,7 +367,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
                 if (!IsActiveAdmin(presenter))
                 {
                     return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
-                        "UNAUTHORIZED_MUTATION",
+                        DomainErrorCodes.UnauthorizedMutation,
                         "Only an admin of this group may modify member roles."));
                 }
 
@@ -394,7 +394,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
                 if (!IsActiveAdmin(presenter))
                 {
                     return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
-                        "UNAUTHORIZED_MUTATION",
+                        DomainErrorCodes.UnauthorizedMutation,
                         "Only an admin of this group may modify the group title."));
                 }
 
@@ -405,7 +405,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
                 if (!IsActiveAdmin(presenter))
                 {
                     return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
-                        "UNAUTHORIZED_MUTATION",
+                        DomainErrorCodes.UnauthorizedMutation,
                         "Only an admin of this group may modify the disappearing message timer."));
                 }
 
@@ -416,7 +416,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
                 if (!_activeMembers.TryGetValue(presenter, out var ownEntry))
                 {
                     return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
-                        "UNAUTHORIZED_MUTATION",
+                        DomainErrorCodes.UnauthorizedMutation,
                         "Only an active member of this group may update their member profile."));
                 }
 
@@ -453,13 +453,13 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         ArgumentNullException.ThrowIfNull(zkVerifier);
         if (presentation == null)
         {
-            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation cannot be null."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.InvalidZkProof, "ZK presentation cannot be null."));
         }
 
         var verification = zkVerifier.VerifyPresentation(presentation, serverSecretParams, PublicParams, timeProvider.UtcNow);
         if (verification.IsFailure)
         {
-            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK presentation is invalid for group message dispatch."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.InvalidZkProof, "The ZK presentation is invalid for group message dispatch."));
         }
 
         if (!_activeMembers.ContainsKey(verification.Value!))
@@ -479,13 +479,13 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         ArgumentNullException.ThrowIfNull(zkVerifier);
         if (presentation == null)
         {
-            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "ZK presentation cannot be null."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.InvalidZkProof, "ZK presentation cannot be null."));
         }
 
         var verification = zkVerifier.VerifyPresentation(presentation, serverSecretParams, PublicParams, timeProvider.UtcNow);
         if (verification.IsFailure)
         {
-            return DomainResult.Failure(new DomainError("INVALID_ZK_PROOF", "The ZK presentation is invalid for group state read."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.InvalidZkProof, "The ZK presentation is invalid for group state read."));
         }
 
         var presenterAciCiphertext = verification.Value!;

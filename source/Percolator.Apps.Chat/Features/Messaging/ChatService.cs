@@ -141,7 +141,7 @@ public sealed class ChatService : IChatService
             }
             else
             {
-                return DomainResult<PayloadId>.Failure(new DomainError("CHANNEL_NOT_FOUND", "Target channel was not found."));
+                return DomainResult<PayloadId>.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "Target channel was not found."));
             }
         }
 
@@ -189,7 +189,7 @@ public sealed class ChatService : IChatService
         var directChannel = await _channelRepo.GetDirectByIdAsync(channelId, ct).ConfigureAwait(false);
         if (directChannel is null)
         {
-            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Direct channel was not found."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "Direct channel was not found."));
         }
 
         var timerResult = directChannel.SetDisappearingMessageTimer(timerSeconds);
@@ -518,7 +518,7 @@ public sealed class ChatService : IChatService
         var channel = await _channelRepo.GetDirectByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
         if (channel is null)
         {
-            return DomainResult<IntroductionConsentId>.Failure(new DomainError("CHANNEL_NOT_FOUND", $"Direct channel '{command.ChannelId.Value}' could not be found."));
+            return DomainResult<IntroductionConsentId>.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, $"Direct channel '{command.ChannelId.Value}' could not be found."));
         }
 
         if (command.CandidatePeerId == channel.OwnerIdentityId || command.CandidatePeerId == channel.RemotePeerId)
@@ -612,7 +612,7 @@ public sealed class ChatService : IChatService
         var channel = await _channelRepo.GetDirectByIdAsync(consent.ChannelId, ct).ConfigureAwait(false);
         if (channel is null)
         {
-            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", $"Channel '{consent.ChannelId.Value}' not found."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, $"Channel '{consent.ChannelId.Value}' not found."));
         }
 
         ulong nowMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
@@ -714,7 +714,7 @@ public sealed class ChatService : IChatService
         var forwardChannel = await _channelRepo.GetDirectByIdAsync(command.ForwardChannelId, ct).ConfigureAwait(false);
         if (forwardChannel is null)
         {
-            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", $"Forward destination channel '{command.ForwardChannelId.Value}' not found."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, $"Forward destination channel '{command.ForwardChannelId.Value}' not found."));
         }
 
         // Same-Exchange scoping / matching check

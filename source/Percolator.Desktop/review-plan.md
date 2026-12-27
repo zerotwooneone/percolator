@@ -4,7 +4,7 @@
 **Audit range**: `b75a4a48..3039d658` (R1–R17 reviewed); merge added `3039d658..8fbbbe13` (DESK-16→19 — see Post-Merge section)
 **Authoritative spec**: [`implementation-plan.md`](implementation-plan.md) tickets `[DESK-08]`–`[DESK-19]`, [`spec/Design.md`](spec/Design.md), [`shell-flow.md`](shell-flow.md)
 **Method**: QMS Workflow B — Retrospective Code & Integrity Audit (`qms-implementation-review-cycle`), audited against the 16 invariants in `anti-shortcut-discipline`.
-**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation in progress — **17 open, 12 fixed (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03), 1 mitigated/accepted (F25)**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` at the bottom awaiting the human gate.
+**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation in progress — **16 open, 13 fixed (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05), 1 mitigated/accepted (F25)**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` at the bottom awaiting the human gate.
 
 ## Commit Inventory
 
@@ -164,7 +164,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 **Layers**: `Percolator.Application` (Delivery, Groups), `Percolator.Infrastructure` (capability store, endpoint), `Percolator.Apps.Chat` (ingress), `Percolator.Simulator` (RelayedChat), 5 test projects.
 **Verified**: roster-synced replay is scope-correct, cancel-aware, and logged; reconcile failures carry stage/epoch context; backoff math unchanged and bounded; no new `Task.Delay` in tests.
 **Findings**:
-- **F29 (medium)** Stringly error-code contracts: `RetriableIngressErrorCodes` re-types `"SENDER_NOT_MEMBER"`, `"UNAUTHORIZED_GROUP"`, `"SENDER_KEY_MISSING"` literals, and `ChatPayloadHandler` re-types `"SENDER_NOT_MEMBER"` — while the codes are raised elsewhere. A rename at the source silently disables the retriable path. Error codes should be shared constants (e.g., `GroupChannelErrors.SenderNotMember.Code`) referenced at both ends.
+- **F29 (medium) — FIXED (REV-05)** Stringly error-code contracts: `RetriableIngressErrorCodes` re-types `"SENDER_NOT_MEMBER"`, `"UNAUTHORIZED_GROUP"`, `"SENDER_KEY_MISSING"` literals, and `ChatPayloadHandler` re-types `"SENDER_NOT_MEMBER"` — while the codes are raised elsewhere. *Fix*: new `DomainErrorCodes` constants class in `Percolator.Domain.Kernel` covering every code consumed by name in the ingress/reconcile/ledger contract (`SENDER_NOT_MEMBER`, `UNAUTHORIZED_GROUP`, `SENDER_KEY_MISSING`, `INVALID_ZK_PROOF`, `CREATOR_CANNOT_BE_PENDING`, `UNAUTHORIZED_MUTATION`, `CHANNEL_NOT_FOUND`, `CREDENTIALS_NOT_FOUND`) — all raise sites (`GroupChannel`, `InboundIngressPipeline`, `GroupKeyDistributionService`, `SignalInteropGroupCipher`, `RelayGroupLedger`, `GroupStateSynchronizer`, `OutboundEgressPipeline`, `BlobStorageService`, `GroupLifecycleService`, `ChatService`, `GrpcAnonymousGroupRelayClient`, `AnonymousGroupRelayEndpoint`) and consume sites (`MailboxDrainService`, `PendingGroupMembershipConfirmer`, `ChatPayloadHandler`, relay endpoint status mapping) reference the constants. A rename now fails compilation. Out of scope (name-consumed but unrelated contract): `EPOCH_CONFLICT`, quota/`PREKEY_*` RPC codes, `Transfer.*`/`MultiStream.*` app codes — candidate for a follow-up sweep.
 - **F30 (nit)** `AuthenticatedRelayEndpoint` readTask has a bare `catch (OperationCanceledException) { }` (shutdown path — tolerable); `NotifySubscribers` eagerly builds a `string.Join` of all accounts for a `LogDebug` call (evaluate lazily or gate on `IsEnabled`).
 
 ---
@@ -185,7 +185,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F21 | R11 | Low | Naked `Guid folderId` through `IRelayStateService` | REV-07 |
 | F22 | R13 | Med | Optional `default` identity fields on `ChannelPayloadAppendedEvent` | REV-06 |
 | F26 | R15 | Med | ~~`AddScoped<PublicIdentityId?>` ambient-context DI~~ **FIXED (REV-04)** | REV-04 |
-| F29 | R17 | Med | Stringly error-code literals duplicated across layers | REV-05 |
+| F29 | R17 | Med | ~~Stringly error-code literals duplicated across layers~~ **FIXED (REV-05)** | REV-05 |
 | F3 | R1 | Low | Prekey failures not aggregated; `ListAsync` inside persona loop | REV-10 |
 | F6 | R4 | Low | ~~PNG constants duplicated in Domain + Application~~ **FIXED (REV-02)** | REV-02 |
 | F8 | R4 | Low | Bare catch + no logging in PNG converter | REV-10 |

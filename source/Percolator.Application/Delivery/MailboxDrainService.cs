@@ -29,9 +29,9 @@ public sealed class MailboxDrainService
     /// </summary>
     private static readonly HashSet<string> RetriableIngressErrorCodes = new(StringComparer.Ordinal)
     {
-        "SENDER_NOT_MEMBER",
-        "UNAUTHORIZED_GROUP",
-        "SENDER_KEY_MISSING",
+        DomainErrorCodes.SenderNotMember,
+        DomainErrorCodes.UnauthorizedGroup,
+        DomainErrorCodes.SenderKeyMissing,
     };
 
     private readonly IPendingIngressStore _pendingStore;

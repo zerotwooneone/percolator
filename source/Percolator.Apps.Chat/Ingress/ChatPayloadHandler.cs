@@ -578,7 +578,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                     context.ReceivedAtUtc);
 
                 var appendResult = groupChannel.AppendPayload(channelPayload, _timeProvider);
-                if (appendResult.IsFailure && appendResult.Error.Code == "SENDER_NOT_MEMBER")
+                if (appendResult.IsFailure && appendResult.Error.Code == DomainErrorCodes.SenderNotMember)
                 {
                     // Roster lag: the sender's promotion may be committed on the relay
                     // ledger but not yet synced locally — reconcile once and retry the
@@ -718,7 +718,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var directChannel = await _channelRepo.GetDirectByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
         if (directChannel is null)
         {
-            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Expiration timer update target is not a known direct channel."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "Expiration timer update target is not a known direct channel."));
         }
 
         if (!DisappearingMessageTimerRules.TryNormalize(dto.TimerSeconds, out _))
@@ -1144,7 +1144,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var channel = await _channelRepo.GetDirectByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
         if (channel is null)
         {
-            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Introduction consent request received on unknown or non-direct channel."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "Introduction consent request received on unknown or non-direct channel."));
         }
 
         // Verify sender is the other channel participant
@@ -1338,7 +1338,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var channel = await _channelRepo.GetDirectByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
         if (channel is null)
         {
-            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "PeerIntroductionCard received on unknown or non-direct channel."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "PeerIntroductionCard received on unknown or non-direct channel."));
         }
 
         var invitationResult = dto.Invitation.ToDomain();
