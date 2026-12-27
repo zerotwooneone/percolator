@@ -50,6 +50,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
     private readonly IPeerContactRepository _contactRepo;
     private readonly IGroupLifecycleService _groupLifecycleService;
     private readonly IRelayDirectory _relayDirectory;
+    private readonly Percolator.Application.Groups.PendingGroupMembershipConfirmer _pendingMembershipConfirmer;
     private readonly ILogger<ChatPayloadHandler> _logger;
 
     public ChatPayloadHandler(
@@ -71,6 +72,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         IPeerContactRepository contactRepo,
         IGroupLifecycleService groupLifecycleService,
         IRelayDirectory relayDirectory,
+        Percolator.Application.Groups.PendingGroupMembershipConfirmer pendingMembershipConfirmer,
         ILogger<ChatPayloadHandler> logger)
     {
         _chatRepo = chatRepo ?? throw new ArgumentNullException(nameof(chatRepo));
@@ -91,6 +93,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         _contactRepo = contactRepo ?? throw new ArgumentNullException(nameof(contactRepo));
         _groupLifecycleService = groupLifecycleService ?? throw new ArgumentNullException(nameof(groupLifecycleService));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _pendingMembershipConfirmer = pendingMembershipConfirmer ?? throw new ArgumentNullException(nameof(pendingMembershipConfirmer));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -575,6 +578,23 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                     context.ReceivedAtUtc);
 
                 var appendResult = groupChannel.AppendPayload(channelPayload, _timeProvider);
+                if (appendResult.IsFailure && appendResult.Error.Code == "SENDER_NOT_MEMBER")
+                {
+                    // Roster lag: the sender's promotion may be committed on the relay
+                    // ledger but not yet synced locally — reconcile once and retry the
+                    // append before surfacing the failure upstream.
+                    var confirmed = await _pendingMembershipConfirmer.TryConfirmActiveMembershipAsync(
+                        context.ChannelId, context.RecipientIdentityId, context.SenderIdentityId, ct).ConfigureAwait(false);
+                    if (confirmed)
+                    {
+                        groupChannel = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
+                        if (groupChannel is not null)
+                        {
+                            appendResult = groupChannel.AppendPayload(channelPayload, _timeProvider);
+                        }
+                    }
+                }
+
                 if (appendResult.IsFailure)
                 {
                     return appendResult;

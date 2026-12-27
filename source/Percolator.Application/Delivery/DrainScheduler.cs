@@ -97,6 +97,49 @@ public sealed class DrainScheduler
             Wake();
             return ValueTask.CompletedTask;
         });
+        using var rosterSynced = _events.Subscribe<GroupRosterSynchronizedApplicationEvent>(async (ev, _) =>
+        {
+            // A roster advance can unblock spooled group envelopes that failed with
+            // retriable lag errors (member not yet active / sender key not yet landed);
+            // replay the affected owner's pending spool without tearing down the stream.
+            MailboxDrainTarget[] targets;
+            lock (_gate)
+            {
+                targets = _supervisors.Keys
+                    .Where(t => t.OwnerIdentityId == ev.LocalOwnerId)
+                    .ToArray();
+            }
+
+            if (targets.Length == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var drainService = scope.ServiceProvider.GetRequiredService<MailboxDrainService>();
+                foreach (var target in targets)
+                {
+                    var replayed = await drainService.ReplayPendingAsync(target, stoppingToken).ConfigureAwait(false);
+                    if (replayed.IsSuccess && replayed.Value > 0)
+                    {
+                        _logger.LogInformation(
+                            "Roster sync for owner {OwnerId} on relay {RelayId} replayed {Count} spooled envelope(s)",
+                            target.OwnerIdentityId.Value, target.RelayIdentityId.Value, replayed.Value);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Pending-ingress replay on roster sync failed for owner {OwnerId}",
+                    ev.LocalOwnerId.Value);
+            }
+        });
         using var reconcileTimer = new PeriodicTimer(_options.ReconcileInterval);
         _ = Task.Run(async () =>
         {
@@ -388,6 +431,10 @@ public sealed class DrainScheduler
             {
                 _establishedSessions.Add(target);
             }
+
+            _logger.LogInformation(
+                "Mailbox stream opened for owner {OwnerId} on relay {RelayId}",
+                target.OwnerIdentityId.Value, target.RelayIdentityId.Value);
             await foreach (var queued in session.Envelopes.WithCancellation(sessionCts.Token).ConfigureAwait(false))
             {
                 // Per-envelope scope so scoped stores/pipeline see a fresh ambient context.
@@ -433,6 +480,9 @@ public sealed class DrainScheduler
                 {
                     _failureCounts.Remove(target);
                     _dueQueue.Add((target, now));
+                    _logger.LogInformation(
+                        "Mailbox drain for owner {OwnerId} on relay {RelayId} ended normally; re-queuing immediately",
+                        target.OwnerIdentityId.Value, target.RelayIdentityId.Value);
                 }
                 else
                 {
@@ -442,6 +492,10 @@ public sealed class DrainScheduler
                         _options.MaxBackoff.Ticks,
                         (long)(_options.InitialBackoff.Ticks * Math.Pow(_options.BackoffMultiplier, failures - 1))));
                     _dueQueue.Add((target, now + backoff));
+                    _logger.LogInformation(
+                        "Mailbox drain for owner {OwnerId} on relay {RelayId} re-queued with {BackoffMs}ms backoff (failure #{Failures})",
+                        target.OwnerIdentityId.Value, target.RelayIdentityId.Value,
+                        (long)backoff.TotalMilliseconds, failures);
                 }
             }
         }

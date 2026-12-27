@@ -84,6 +84,7 @@ public sealed class ChatIntroductionTests
             _contactRepo,
             new FakeGroupLifecycleService(),
             new FakeRelayDirectory(),
+            ConfirmerFactory.Create(_channelRepo),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<ChatPayloadHandler>.Instance);
     }
 

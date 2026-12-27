@@ -179,6 +179,37 @@ public sealed class MailboxDrainServiceTests
     }
 
     [Test]
+    public async Task ReceiveAsync_RetriableIngressLag_RetainsSpoolForRetry()
+    {
+        _ingress.Result = DomainResult.Failure(new DomainError("SENDER_NOT_MEMBER", "sender not yet active"));
+
+        var result = await _service.ReceiveAsync(_target, Queued("q-1"), _session);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("SENDER_NOT_MEMBER");
+        var record = _store.ListAll(Owner).Should().ContainSingle("retriable lag must retain the spool row").Subject;
+        record.Attempts.Should().Be(1);
+    }
+
+    [Test]
+    public async Task ReceiveAsync_RetriableIngressLagAtMaxAttempts_DeadLetters()
+    {
+        var queued = Queued("q-1");
+        await _store.UpsertAsync(Owner, _target.RelayIdentityId, DeviceId.Primary, queued);
+        for (var i = 0; i < MailboxDrainService.MaxAttempts - 1; i++)
+        {
+            await _store.RecordTransientFailureAsync(Owner, _target.RelayIdentityId, queued.QueueId, new DomainError("E", "x"));
+        }
+
+        _ingress.Result = DomainResult.Failure(new DomainError("UNAUTHORIZED_GROUP", "still pending"));
+
+        var result = await _service.ReceiveAsync(_target, queued, _session);
+
+        result.IsSuccess.Should().BeTrue("the bound is honored — poison-pill rows still dead-letter");
+        _store.ListAll(Owner).Should().BeEmpty();
+    }
+
+    [Test]
     public async Task ReceiveAsync_TransientIngressException_RecordsFailureAndRetains()
     {
         _ingress.Fault = new InvalidOperationException("disk hiccup");

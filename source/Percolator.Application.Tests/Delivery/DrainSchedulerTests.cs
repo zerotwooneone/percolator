@@ -10,6 +10,7 @@ using Percolator.PluginSdk.Events;
 using Percolator.Application.Session;
 using Percolator.Application.Sessions;
 using Percolator.Application.Tests.TestDoubles;
+using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
@@ -155,6 +156,37 @@ public sealed class DrainSchedulerTests
         _active.Add(OwnerA); // publishes PersonaActivatedEvent → reconcile wake
 
         await WaitForAsync(() => _mailboxClient.Opened.Count == 1, "stream opened after activation");
+
+        cts.Cancel();
+        await run;
+    }
+
+    [Test]
+    public async Task RosterSynchronized_Event_ReplaysPendingSpool()
+    {
+        _active.Add(OwnerA);
+        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+
+        using var cts = new CancellationTokenSource();
+        var run = _scheduler.RunAsync(cts.Token);
+        await WaitForAsync(() => _mailboxClient.Opened.Count == 1, "stream opened");
+
+        // A retained lag-failing envelope sitting in the durable spool.
+        var queued = new QueuedMailboxEnvelope(
+            MailboxQueueId.Parse("q-lag-1"),
+            new MailboxEnvelope(
+                EnvelopeId.New(), new RelayDeviceAccountId(OwnerA, DeviceId.Primary),
+                new byte[] { 1 }, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(1)));
+        await _store.UpsertAsync(OwnerA, Relay1, DeviceId.Primary, queued);
+
+        var listCalls = _store.CallOrder.Count(c => c == "list");
+        await _bus.PublishAsync(new GroupRosterSynchronizedApplicationEvent(
+            ChannelId.New(), OwnerA, EpochNumber.Genesis.Next(), DateTimeOffset.UtcNow));
+
+        await WaitForAsync(() => _store.CallOrder.Count(c => c == "list") > listCalls,
+            "pending spool replayed after roster sync");
+        await WaitForAsync(() => _store.CallOrder.Contains("delete"),
+            "replayed record acked after successful ingress");
 
         cts.Cancel();
         await run;
@@ -767,6 +799,7 @@ public sealed class DrainSchedulerTests
 
         public Task DeleteAsync(PublicIdentityId ownerId, PublicIdentityId relayIdentityId, MailboxQueueId queueId, CancellationToken ct = default)
         {
+            lock (CallOrder) { CallOrder.Add("delete"); }
             lock (_rows) { _rows.Remove((ownerId.Value, relayIdentityId.Value, queueId.Value)); }
             return Task.CompletedTask;
         }

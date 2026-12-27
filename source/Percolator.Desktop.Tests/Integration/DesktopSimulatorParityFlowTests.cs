@@ -508,11 +508,17 @@ public sealed class DesktopSimulatorParityFlowTests
     private static void Mark(string phase) =>
         TestContext.Progress.WriteLine($"[E2E {DateTime.UtcNow:HH:mm:ss.fff}] {phase}");
 
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(20);
+
     private static async Task WaitUntilAsync(
         Func<bool> condition, string description, Func<string>? diagnostics = null,
         TimeSpan? timeout = null)
     {
         var deadline = DateTime.UtcNow + (timeout ?? ConvergeTimeout);
+        // PeriodicTimer (Task.Delay/Thread.Sleep are banned by VM-010): paces the poll so a
+        // tight Task.Yield spin cannot starve the shared testhost thread pool that also runs
+        // both personas' Kestrel hosts, drain schedulers, and SQLCipher access.
+        using var timer = new PeriodicTimer(PollInterval);
         while (!condition())
         {
             if (DateTime.UtcNow > deadline)
@@ -522,7 +528,7 @@ public sealed class DesktopSimulatorParityFlowTests
                     (string.IsNullOrEmpty(detail) ? "" : $" | {detail}"));
             }
 
-            await Task.Yield();
+            await timer.WaitForNextTickAsync();
         }
     }
 

@@ -86,7 +86,8 @@ public sealed class AuthenticatedRelayEndpointTests
             new StubRateLimiter(),
             new RelayEphemeralTokenStore(time),
             new NativeSealedSenderAdapter(),
-            time);
+            time,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<AuthenticatedRelayEndpoint>.Instance);
     }
 
     [Test]

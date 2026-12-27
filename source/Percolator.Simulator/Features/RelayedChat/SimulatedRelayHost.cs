@@ -207,7 +207,8 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
 
         _capabilityStore = new SimulatorNotifyingRelayCapabilityStoreDecorator(
             Id,
-            new SqliteRelayMailboxCapabilityStore(contextFactory, _virtualClock),
+            new SqliteRelayMailboxCapabilityStore(contextFactory, _virtualClock,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance),
             contextFactory,
             evt => _events.OnNext(evt));
 

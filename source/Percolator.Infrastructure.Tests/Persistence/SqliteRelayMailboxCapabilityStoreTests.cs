@@ -33,7 +33,8 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
     {
         _testDb = new SqliteTestDb();
         _timeProvider = new MutableDateTimeProvider();
-        _store = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider);
+        _store = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
     }
 
     [TearDown]
@@ -64,7 +65,8 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
         await _store.RegisterVerifiedAsync(routingToken, deliveryToken, drainToken);
 
         // A new store instance over a fresh DbContext simulates a process restart.
-        var restartedStore = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider);
+        var restartedStore = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
 
         (await restartedStore.VerifyDrainTokenAsync(routingToken, drainToken)).Should().BeTrue();
         (await restartedStore.VerifyDeliveryTokenAsync(routingToken, deliveryToken)).Should().BeTrue();
@@ -142,7 +144,8 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
         await _store.EnqueueEnvelopeAsync(routingToken, first);
         await _store.EnqueueEnvelopeAsync(routingToken, second);
 
-        var restartedStore = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider);
+        var restartedStore = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
         var held = await restartedStore.GetEnvelopesAsync(routingToken);
         held.Select(e => e.QueueId.Value).Should().Equal("q-1", "q-2");
         held[0].EnvelopePayload.ToArray().Should().Equal(first.EnvelopePayload.ToArray());
@@ -189,7 +192,8 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
         var drainToken = DrainToken.GenerateRandom();
         await _store.RegisterAsync(routingToken, DeliveryToken.FromSpan(RandomBytes(16)), drainToken);
 
-        var restartedStore = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider);
+        var restartedStore = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
         var stored = await restartedStore.GetDrainTokenAsync(routingToken);
 
         stored.Should().NotBeNull();
