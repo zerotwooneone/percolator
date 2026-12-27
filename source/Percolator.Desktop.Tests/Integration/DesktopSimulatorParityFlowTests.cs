@@ -4,6 +4,7 @@
 
 namespace Percolator.Desktop.Tests.Integration;
 
+using Microsoft.Extensions.Logging.Abstractions;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -431,7 +432,7 @@ public sealed class DesktopSimulatorParityFlowTests
             .Options;
         await using (var context = new PercolatorDbContext(dbOptions))
         {
-            (await new SqliteDatabaseMigrator(context)
+            (await new SqliteDatabaseMigrator(context, NullLogger<SqliteDatabaseMigrator>.Instance)
                     .MigrateAsync(masterKey)
                     .ConfigureAwait(false))
                 .IsSuccess.Should().BeTrue();

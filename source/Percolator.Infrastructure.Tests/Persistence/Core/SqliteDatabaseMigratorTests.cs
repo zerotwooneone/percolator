@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Percolator.Infrastructure.Persistence;
 
@@ -24,7 +25,7 @@ public class SqliteDatabaseMigratorTests
             .Options;
 
         using var dbContext = new PercolatorDbContext(options);
-        var migrator = new SqliteDatabaseMigrator(dbContext);
+        var migrator = new SqliteDatabaseMigrator(dbContext, NullLogger<SqliteDatabaseMigrator>.Instance);
 
         // Act
         var result = await migrator.MigrateAsync(masterKey: null!);
@@ -60,7 +61,7 @@ public class SqliteDatabaseMigratorTests
             .Options;
 
         using var dbContext = new PercolatorDbContext(options);
-        var migrator = new SqliteDatabaseMigrator(dbContext);
+        var migrator = new SqliteDatabaseMigrator(dbContext, NullLogger<SqliteDatabaseMigrator>.Instance);
 
         var result = await migrator.MigrateAsync(masterKey: null!);
 
@@ -86,7 +87,7 @@ public class SqliteDatabaseMigratorTests
             .Options;
 
         using var dbContext = new PercolatorDbContext(options);
-        var migrator = new SqliteDatabaseMigrator(dbContext);
+        var migrator = new SqliteDatabaseMigrator(dbContext, NullLogger<SqliteDatabaseMigrator>.Instance);
 
         (await migrator.MigrateAsync(masterKey: null!)).IsSuccess.Should().BeTrue();
 
@@ -116,7 +117,7 @@ public class SqliteDatabaseMigratorTests
             .Options;
 
         using var dbContext = new PercolatorDbContext(options);
-        var migrator = new SqliteDatabaseMigrator(dbContext);
+        var migrator = new SqliteDatabaseMigrator(dbContext, NullLogger<SqliteDatabaseMigrator>.Instance);
 
         (await migrator.MigrateAsync(masterKey: null!)).IsSuccess.Should().BeTrue();
 

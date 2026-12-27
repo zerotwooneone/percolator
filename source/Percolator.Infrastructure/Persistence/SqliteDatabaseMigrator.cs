@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.Extensions.Logging;
 using Percolator.Domain.Common;
 using Percolator.Domain.Security.Ports;
 using Percolator.Infrastructure.Vault;
@@ -16,10 +17,12 @@ using Percolator.Infrastructure.Vault;
 public sealed class SqliteDatabaseMigrator : IDatabaseMigrator
 {
     private readonly PercolatorDbContext _dbContext;
+    private readonly ILogger<SqliteDatabaseMigrator> _logger;
 
-    public SqliteDatabaseMigrator(PercolatorDbContext dbContext)
+    public SqliteDatabaseMigrator(PercolatorDbContext dbContext, ILogger<SqliteDatabaseMigrator> logger)
     {
         _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     /// <inheritdoc />
@@ -71,19 +74,34 @@ public sealed class SqliteDatabaseMigrator : IDatabaseMigrator
             """, ct);
 
         var ledgerCols = await GetTableColumnsAsync("relay_ledger_epochs", ct);
-        if (ledgerCols.Contains("EncryptedRosterBlob"))
+        if (HasColumn(ledgerCols, "EncryptedRosterBlob"))
         {
             await _dbContext.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"relay_ledger_epochs\";", ct);
         }
 
         var peerProfileCols = await GetTableColumnsAsync("peer_profiles", ct);
-        if (peerProfileCols.Count > 0 && !peerProfileCols.Contains("OwnerIdentityId"))
+        _logger.LogInformation(
+            "peer_profiles schema check: {ColumnCount} columns [{Columns}]",
+            peerProfileCols.Count,
+            string.Join(",", peerProfileCols.OrderBy(c => c)));
+        if (peerProfileCols.Count > 0 && !HasColumn(peerProfileCols, "OwnerIdentityId"))
         {
+            _logger.LogWarning(
+                "Dropping legacy peer_profiles + peer_profile_snapshots (missing OwnerIdentityId column) — all peer profile data will be lost");
             await _dbContext.Database.ExecuteSqlRawAsync("""
                 DROP TABLE IF EXISTS "peer_profiles";
                 DROP TABLE IF EXISTS "peer_profile_snapshots";
                 """, ct);
         }
+    }
+
+    /// <summary>Column-name comparison that treats snake_case and PascalCase as equal —
+    /// EF emits snake_case column names while legacy checks were written against PascalCase.</summary>
+    private static bool HasColumn(IEnumerable<string> columns, string name)
+    {
+        var normalized = name.Replace("_", string.Empty);
+        return columns.Any(c =>
+            string.Equals(c.Replace("_", string.Empty), normalized, StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task EnsureMissingColumnsAsync(CancellationToken ct)
