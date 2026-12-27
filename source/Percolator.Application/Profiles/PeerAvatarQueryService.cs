@@ -46,8 +46,8 @@ public sealed class PeerAvatarQueryService : IPeerAvatarQueryService
             avatarRef.PlaintextSizeBytes <= AvatarPng.MaxBytes &&
             _blobStorage.IsCachedLocally(avatarRef.Id))
         {
-            // Cache-only read path: IsCachedLocally guarantees DownloadBlobAsync takes the
-            // local fast path (BlobStorageService.cs:199-202). A CQRS read must never dial the
+            // Cache-only read path: IsCachedLocally guarantees DownloadBlobAsync takes its
+            // local-blob fast path. A CQRS read must never dial the
             // network — cold misses rely on the ingest-time download having succeeded.
             // Endpoint trust gates network egress only; a blob already on disk implies prior
             // trusted ingest or explicit user consent (FetchConsentedUntrustedAvatarAsync),

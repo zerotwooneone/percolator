@@ -853,7 +853,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             var inviteQuery = ports.Resolve<IGroupInvitationQueryService>();
 
             var pendingInvites = await inviteQuery.GetPendingInvitationsAsync(PublicIdentityId, ct).ConfigureAwait(false);
-            var invite = pendingInvites.FirstOrDefault(i => i.TargetGroupChannelId == channelId || string.Equals(i.GroupName, groupName, StringComparison.OrdinalIgnoreCase));
+            var invite = pendingInvites.FirstOrDefault(i => i.TargetGroupChannelId == channelId);
             if (invite == null)
             {
                 return DomainResult.Failure(new DomainError("INVITATION_NOT_FOUND", $"No pending group invitation found for group '{groupName}'."));

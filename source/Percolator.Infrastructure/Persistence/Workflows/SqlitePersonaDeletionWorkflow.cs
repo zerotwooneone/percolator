@@ -17,6 +17,7 @@ using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
+using Percolator.Infrastructure.Persistence.Entities;
 
 /// <summary>
 /// Atomic persona teardown: unlinks relay mailboxes (remote account deletion or local
@@ -141,7 +142,7 @@ public sealed class SqlitePersonaDeletionWorkflow : IPersonaDeletionWorkflow
             await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
 
             var directChannelIds = await db.ChatChannels
-                .Where(c => c.Type == 0 && c.OwnerIdentityId == guid)
+                .Where(c => c.Type == ChatChannelTypes.Direct && c.OwnerIdentityId == guid)
                 .Select(c => c.Id)
                 .ToListAsync(ct).ConfigureAwait(false);
 

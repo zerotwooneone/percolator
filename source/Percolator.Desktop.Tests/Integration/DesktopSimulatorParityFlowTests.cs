@@ -24,6 +24,7 @@ using Percolator.Application.Invitations;
 using Percolator.Application.Ports;
 using Percolator.Application.Profiles.Events;
 using Percolator.Application.Session.Ports;
+using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
@@ -303,27 +304,26 @@ public sealed class DesktopSimulatorParityFlowTests
         var aliceGroupChannelId = aliceConversations.Conversations
             .First(c => c.Kind == ConversationChannelKind.Group).ConversationId!.Value;
         var nextRosterProbe = DateTime.MinValue;
-        async Task<GroupChannel?> ReadAliceGroupAsync()
+        async Task<IReadOnlyList<GroupMemberReadModel>> ReadAliceGroupMembersAsync()
         {
             using var probeScope = alice.Session.Services.CreateScope();
             return await probeScope.ServiceProvider
-                .GetRequiredService<IChannelRepository>()
-                .GetGroupByIdAsync(aliceGroupChannelId)
+                .GetRequiredService<IGroupMemberQueryService>()
+                .GetGroupMembersAsync(aliceGroupChannelId)
                 .ConfigureAwait(false);
         }
         var aliceRosterPoll = WaitUntilAsync(() =>
         {
             if (DateTime.UtcNow < nextRosterProbe) return false;
             nextRosterProbe = DateTime.UtcNow + TimeSpan.FromMilliseconds(250);
-            var g = ReadAliceGroupAsync().GetAwaiter().GetResult();
-            return g?.ActiveMembers.Any(m => m.Id == bob.PersonaId) == true;
+            var members = ReadAliceGroupMembersAsync().GetAwaiter().GetResult();
+            return members.Any(m => m.MemberId == bob.PersonaId && m.State is MembershipState.Active);
         }, "Alice's local roster shows Bob as an active member",
             () =>
             {
-                var g = ReadAliceGroupAsync().GetAwaiter().GetResult();
-                return g is null
-                    ? "alice group channel missing"
-                    : $"alice epoch={g.CurrentEpoch.Value} active=[{string.Join(",", g.ActiveMembers.Select(m => m.Id.Value))}] pending=[{string.Join(",", g.PendingMembers.Select(m => m.Id.Value))}]";
+                var members = ReadAliceGroupMembersAsync().GetAwaiter().GetResult();
+                var states = string.Join(",", members.Select(m => $"{m.MemberId.Value}:{m.State.GetType().Name}"));
+                return $"alice members=[{states}]";
             },
             TimeSpan.FromSeconds(120));
 

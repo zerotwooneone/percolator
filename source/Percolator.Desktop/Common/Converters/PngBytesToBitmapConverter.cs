@@ -39,9 +39,13 @@ public sealed class PngBytesToBitmapConverter : IValueConverter
             Cache.AddOrUpdate(bytes, bitmap);
             return bitmap;
         }
-        catch
+        catch (Exception ex)
         {
-            // Corrupt/non-PNG bytes fall back to identicon rendering (null return).
+            // Corrupt/non-PNG bytes fall back to identicon rendering (null return) —
+            // surfaced via the Avalonia log sink rather than swallowed silently.
+            Avalonia.Logging.Logger
+                .TryGet(Avalonia.Logging.LogEventLevel.Warning, "Percolator.Converters")
+                ?.Log(this, "PNG bitmap decode failed: {ExceptionType}: {Message}", ex.GetType().Name, ex.Message);
             return null;
         }
     }

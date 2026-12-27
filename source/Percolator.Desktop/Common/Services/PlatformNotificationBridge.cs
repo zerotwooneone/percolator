@@ -21,7 +21,9 @@ using Percolator.Domain.Identities;
 /// </summary>
 public sealed class PlatformNotificationBridge : IPlatformNotificationBridge
 {
-    private static readonly bool NotifySendAvailable = ProbeNotifySend();
+    // Probed on a background task at construction — a static field initializer would
+    // stall the first type access (possibly on the UI thread) up to the 2s process timeout.
+    private readonly Task<bool> _notifySendAvailable = Task.Run(ProbeNotifySend);
 
     private readonly ILogger<PlatformNotificationBridge> _logger;
 
@@ -66,7 +68,7 @@ public sealed class PlatformNotificationBridge : IPlatformNotificationBridge
             }
         });
 
-        if (OperatingSystem.IsLinux() && NotifySendAvailable)
+        if (OperatingSystem.IsLinux() && await _notifySendAvailable.ConfigureAwait(false))
         {
             TryNotifySend(title, body);
         }
@@ -95,6 +97,7 @@ public sealed class PlatformNotificationBridge : IPlatformNotificationBridge
         }
         catch
         {
+            // notify-send absent or probe timed out — in-app banner remains the fallback.
             return false;
         }
     }

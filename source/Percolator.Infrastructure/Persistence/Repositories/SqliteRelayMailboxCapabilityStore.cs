@@ -1055,10 +1055,15 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
     {
         if (!_subscribers.TryGetValue(account, out var writers))
         {
-            _logger.LogDebug(
-                "No live mailbox subscribers for owner {OwnerId} device {DeviceId}; envelope {QueueId} waits for next session drain (subscribed devices: {SubscribedAccounts})",
-                account.OwnerIdentityId.Value, account.DeviceId.Value, envelope.QueueId.Value,
-                string.Join(",", _subscribers.Keys.Select(k => $"{k.OwnerIdentityId.Value:N}/{k.DeviceId.Value}")));
+            // The subscriber-list join runs on every missed lookup — only pay for it
+            // when a Debug sink is actually attached.
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug(
+                    "No live mailbox subscribers for owner {OwnerId} device {DeviceId}; envelope {QueueId} waits for next session drain (subscribed devices: {SubscribedAccounts})",
+                    account.OwnerIdentityId.Value, account.DeviceId.Value, envelope.QueueId.Value,
+                    string.Join(",", _subscribers.Keys.Select(k => $"{k.OwnerIdentityId.Value:N}/{k.DeviceId.Value}")));
+            }
             return;
         }
 

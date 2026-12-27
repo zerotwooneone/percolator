@@ -55,8 +55,8 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
             // The owner must own the direct channel or be a member of the group channel.
             var isAuthorized = await db.ChatChannels.AnyAsync(c =>
                     c.Id == channelGuid &&
-                    ((c.Type == 0 && c.OwnerIdentityId == ownerGuid) ||
-                     (c.Type == 1 && db.ChatChannelMembers.Any(m => m.ChannelId == channelGuid && m.MemberIdentityId == ownerGuid))),
+                    ((c.Type == ChatChannelTypes.Direct && c.OwnerIdentityId == ownerGuid) ||
+                     (c.Type == ChatChannelTypes.Group && db.ChatChannelMembers.Any(m => m.ChannelId == channelGuid && m.MemberIdentityId == ownerGuid))),
                     ct).ConfigureAwait(false);
             if (!isAuthorized)
             {
@@ -98,7 +98,7 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
             var peerBytes = remotePeerId.ToByteArray();
 
             channelGuids = await db.ChatChannels
-                .Where(c => c.Type == 0 && c.OwnerIdentityId == ownerGuid && c.RemotePeerId == peerGuid)
+                .Where(c => c.Type == ChatChannelTypes.Direct && c.OwnerIdentityId == ownerGuid && c.RemotePeerId == peerGuid)
                 .Select(c => c.Id)
                 .ToListAsync(ct).ConfigureAwait(false);
 
@@ -185,7 +185,7 @@ public sealed class SqlitePeerDeletionWorkflow : IPeerDeletionWorkflow
             }
 
             channelGuids = await db.ChatChannels
-                .Where(c => c.Type == 0 && c.OwnerIdentityId == ownerGuid && c.RemotePeerId == peerGuid)
+                .Where(c => c.Type == ChatChannelTypes.Direct && c.OwnerIdentityId == ownerGuid && c.RemotePeerId == peerGuid)
                 .Select(c => c.Id)
                 .ToListAsync(ct).ConfigureAwait(false);
 

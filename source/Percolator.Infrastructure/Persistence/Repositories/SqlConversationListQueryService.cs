@@ -10,6 +10,7 @@ using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Infrastructure.Persistence.Entities;
 
 public sealed class SqlConversationListQueryService : IConversationListQueryService
 {
@@ -39,7 +40,7 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
             // 1. Identify direct and group channels accessible to current user
             var directChannels = await db.ChatChannels
                 .AsNoTracking()
-                .Where(c => c.Type == 0 && (c.OwnerIdentityId == currentUserGuid || c.RemotePeerId == currentUserGuid))
+                .Where(c => c.Type == ChatChannelTypes.Direct && (c.OwnerIdentityId == currentUserGuid || c.RemotePeerId == currentUserGuid))
                 .ToListAsync(ct).ConfigureAwait(false);
 
             var groupChannelIds = await db.ChatChannelMembers
@@ -50,7 +51,7 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
 
             var groupChannels = await db.ChatChannels
                 .AsNoTracking()
-                .Where(c => c.Type == 1 && groupChannelIds.Contains(c.Id))
+                .Where(c => c.Type == ChatChannelTypes.Group && groupChannelIds.Contains(c.Id))
                 .ToListAsync(ct).ConfigureAwait(false);
 
             var channels = directChannels.Concat(groupChannels).ToDictionary(c => c.Id);
@@ -62,7 +63,7 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
 
             // 2. Batch lookup for contacts, profiles, routing, and relays
             var peerGuids = channels.Values
-                .Where(c => c.Type == 0)
+                .Where(c => c.Type == ChatChannelTypes.Direct)
                 .Select(c => c.OwnerIdentityId == currentUserGuid ? c.RemotePeerId : c.OwnerIdentityId)
                 .Where(g => g.HasValue)
                 .Select(g => g!.Value)
@@ -123,7 +124,7 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
 
             foreach (var channel in channels.Values)
             {
-                var kind = channel.Type == 1 ? ConversationChannelKind.Group : ConversationChannelKind.Direct;
+                var kind = channel.Type == ChatChannelTypes.Group ? ConversationChannelKind.Group : ConversationChannelKind.Direct;
                 Domain.Identities.PublicIdentityId? remotePeerId = null;
                 string title;
                 bool isPendingAcceptance = false;

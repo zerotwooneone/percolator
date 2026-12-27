@@ -289,7 +289,10 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         ArgumentNullException.ThrowIfNull(personaIds);
 
         var failures = new List<string>();
-        foreach (var personaId in personaIds)
+        var distinctPersonaIds = personaIds.Distinct().ToList();
+
+        // Phase 1: provision every persona's linked mailboxes — failures aggregate.
+        foreach (var personaId in distinctPersonaIds)
         {
             var result = await _directory
                 .ProvisionLinkedMailboxesAsync(personaId, ct)
@@ -298,18 +301,31 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
             {
                 failures.Add($"{personaId.Value}: {result.Error.Description}");
             }
+        }
 
-            var relays = (await _directory.ListAsync(ct).ConfigureAwait(false))
+        // Phase 2: single directory read after all provisioning — provisioning can add
+        // links, so the snapshot must be post-provision (not hoisted above phase 1).
+        var allRelays = await _directory.ListAsync(ct).ConfigureAwait(false);
+        foreach (var personaId in distinctPersonaIds)
+        {
+            var relays = allRelays
                 .Where(e => e.LinkedOwnerIdentityIds.Contains(personaId))
                 .ToList();
             foreach (var entry in relays)
             {
-                await _preKeyMaintenance
-                    .EvaluateAsync(
-                        new MailboxDrainTarget(personaId, entry.RelayIdentityId, entry.Endpoint),
-                        forced: true,
-                        ct)
-                    .ConfigureAwait(false);
+                try
+                {
+                    await _preKeyMaintenance
+                        .EvaluateAsync(
+                            new MailboxDrainTarget(personaId, entry.RelayIdentityId, entry.Endpoint),
+                            forced: true,
+                            ct)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    failures.Add($"{personaId.Value}: pre-key evaluation threw {ex.GetType().Name}: {ex.Message}");
+                }
             }
 
             if (relays.Count > 0)
