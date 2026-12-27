@@ -4,7 +4,7 @@
 **Audit range**: `b75a4a48..3039d658` (R1–R17 reviewed); merge added `3039d658..8fbbbe13` (DESK-16→19 — see Post-Merge section)
 **Authoritative spec**: [`implementation-plan.md`](implementation-plan.md) tickets `[DESK-08]`–`[DESK-19]`, [`spec/Design.md`](spec/Design.md), [`shell-flow.md`](shell-flow.md)
 **Method**: QMS Workflow B — Retrospective Code & Integrity Audit (`qms-implementation-review-cycle`), audited against the 16 invariants in `anti-shortcut-discipline`.
-**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete — **29 open, 1 mitigated/accepted (F25)**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` at the bottom awaiting the human gate.
+**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation in progress — **27 open, 2 fixed (F26, F27 → REV-04), 1 mitigated/accepted (F25)**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` at the bottom awaiting the human gate.
 
 ## Commit Inventory
 
@@ -149,8 +149,8 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 **Layers**: `Percolator.Desktop.Tests` (Architecture, Integration, Chats, Shell), `Percolator.Desktop` (chats/session services, VMs), `Percolator.Infrastructure` (DI, Transport).
 **Verified**: guardrails are real structural checks — IL call-site scan for repo/store ctor deps, reflection ban on `IServiceProvider`/`IServiceScopeFactory` + optional-interface params in VMs, IL scan banning `Task.Delay`/`Thread.Sleep` in tests. Infra changes are justified defect fixes the suite surfaced (PortLease shadowing, relay-identity context, group-send routing, retry logging). Container smoke + fake-dialog-context tests are semantic.
 **Findings**:
-- **F26 (medium)** `InfrastructureServiceCollectionExtensions`: `services.AddScoped(typeof(PublicIdentityId?), sp => …ISelfHostedRelayIdentityContext).RelayIdentityId)` — **ambient context smuggled through DI as a nullable VO**. Consumers should inject `ISelfHostedRelayIdentityContext` (self-documenting, mockable); a bare `PublicIdentityId?` service is un-greppable magic and enables F27.
-- **F27 (high)** `AuthenticatedRelayEndpoint` ctor still declares `PublicIdentityId? relayIdentityId = null` and falls back `_relayIdentityId = relayIdentityId ?? PublicIdentityId.New()` — a nullable-optional param (rule 1) that **fabricates a random relay identity** when the ambient scoped value is absent. That is the exact defect this commit claims to fix ("endpoints answered relay-identity probes with a random identity"): any host wiring that forgets the scoped registration silently regresses to random-identity answers instead of failing fast. The param must be required; `PublicIdentityId.New()` fallback must go.
+- **F26 (medium) — FIXED (REV-04)** `InfrastructureServiceCollectionExtensions`: `services.AddScoped(typeof(PublicIdentityId?), sp => …ISelfHostedRelayIdentityContext).RelayIdentityId)` — **ambient context smuggled through DI as a nullable VO**. Consumers should inject `ISelfHostedRelayIdentityContext` (self-documenting, mockable); a bare `PublicIdentityId?` service is un-greppable magic and enables F27. *Fix*: registration is now non-nullable `PublicIdentityId` that fails fast when the self-hosted identity is unset; dead `PublicIdentityId?` registrations removed from `SimulatedRelayHost`/`TestRelayServer`; dead `resolvedRelayId` local removed from `AddPercolatorRelayServer` (param now required + `TryAddSingleton` default).
+- **F27 (high) — FIXED (REV-04)** `AuthenticatedRelayEndpoint` ctor still declares `PublicIdentityId? relayIdentityId = null` and falls back `_relayIdentityId = relayIdentityId ?? PublicIdentityId.New()` — a nullable-optional param (rule 1) that **fabricates a random relay identity** when the ambient scoped value is absent. That is the exact defect this commit claims to fix ("endpoints answered relay-identity probes with a random identity"): any host wiring that forgets the scoped registration silently regresses to random-identity answers instead of failing fast. *Fix*: `relayIdentityId` is now a required `PublicIdentityId` ctor param on all three endpoints (`Authenticated`, `UnauthenticatedDelivery`, `AnonymousGroupRelay`) with fail-fast `.IsValid` guard; `PublicIdentityId.New()` fallback removed.
 
 ### [x] R16 — `3c4853a6` DESK-15 review: keep the probe scope alive for the roster query
 **Layers**: `Percolator.Desktop.Tests` (Integration).
@@ -171,7 +171,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 
 | # | Step | Severity | Finding | Ticket |
 | :-: | :-: | :-: | :--- | :-: |
-| F27 | R15 | **High** | `AuthenticatedRelayEndpoint` random-identity fallback still reachable via nullable param | REV-04 |
+| F27 | R15 | **High** | ~~`AuthenticatedRelayEndpoint` random-identity fallback still reachable via nullable param~~ **FIXED (REV-04)** | REV-04 |
 | F15 | R10 | **High** | No golden vector test — "Signal parity" unproven | REV-08 |
 | F1 | R1 | Med | Dead `Func<int?>` overload fed constant-null lambda | REV-01 |
 | F2 | R1 | Med | `LastBoundPort`/`PreferredPort` persona plumbing survives relay-only model | REV-01 |
@@ -182,7 +182,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F20 | R11 | Low | `RelayRailSlotDto` stringly-Kind + nullable-field pseudo-union | REV-07 |
 | F21 | R11 | Low | Naked `Guid folderId` through `IRelayStateService` | REV-07 |
 | F22 | R13 | Med | Optional `default` identity fields on `ChannelPayloadAppendedEvent` | REV-06 |
-| F26 | R15 | Med | `AddScoped<PublicIdentityId?>` ambient-context DI | REV-04 |
+| F26 | R15 | Med | ~~`AddScoped<PublicIdentityId?>` ambient-context DI~~ **FIXED (REV-04)** | REV-04 |
 | F29 | R17 | Med | Stringly error-code literals duplicated across layers | REV-05 |
 | F3 | R1 | Low | Prekey failures not aggregated; `ListAsync` inside persona loop | REV-10 |
 | F6 | R4 | Low | PNG constants duplicated in Domain + Application | REV-02 |

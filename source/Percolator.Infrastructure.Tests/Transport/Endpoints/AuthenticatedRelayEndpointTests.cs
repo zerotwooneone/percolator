@@ -87,7 +87,8 @@ public sealed class AuthenticatedRelayEndpointTests
             new RelayEphemeralTokenStore(time),
             new NativeSealedSenderAdapter(),
             time,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<AuthenticatedRelayEndpoint>.Instance);
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<AuthenticatedRelayEndpoint>.Instance,
+            PublicIdentityId.New());
     }
 
     [Test]

@@ -61,7 +61,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         ICryptoEngine cryptoEngine,
         IDateTimeProvider timeProvider,
         IRelayServerSecretParamsProvider serverSecretParamsProvider,
-        Domain.Identities.PublicIdentityId? relayIdentityId = null)
+        Domain.Identities.PublicIdentityId relayIdentityId)
     {
         _ledgerRepository = ledgerRepository ?? throw new ArgumentNullException(nameof(ledgerRepository));
         _zkGroupVerifier = zkGroupVerifier ?? throw new ArgumentNullException(nameof(zkGroupVerifier));
@@ -70,7 +70,9 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _serverSecretParamsProvider = serverSecretParamsProvider ?? throw new ArgumentNullException(nameof(serverSecretParamsProvider));
-        _relayIdentityId = relayIdentityId ?? Domain.Identities.PublicIdentityId.New();
+        _relayIdentityId = relayIdentityId.IsValid
+            ? relayIdentityId
+            : throw new ArgumentException("Relay identity must be a valid PublicIdentityId — the hosting exchange must set it before endpoints are constructed.", nameof(relayIdentityId));
     }
 
     private static ChannelId ParseConversationId(ByteString conversationId) =>

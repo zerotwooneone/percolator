@@ -125,7 +125,6 @@ public sealed class TestRelayServer : IAsyncDisposable
         var relayKeyStore = new InMemoryRelayIdentityKeyStore(relayIdentityId, relayPriv, IdentityKey.FromSpan(relayPub.Span));
         services.AddSingleton<ILocalIdentityKeyStore>(relayKeyStore);
         services.AddSingleton(typeof(PublicIdentityId), relayIdentityId);
-        services.AddSingleton(typeof(PublicIdentityId?), (PublicIdentityId?)relayIdentityId);
 
         services.AddSingleton<InMemoryEventBus>();
         services.AddSingleton<IEventBus>(sp => sp.GetRequiredService<InMemoryEventBus>());

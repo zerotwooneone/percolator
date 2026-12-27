@@ -356,8 +356,12 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IProfileManager, ProfileManager>();
 
         services.AddSingleton<ISelfHostedRelayIdentityContext, SelfHostedRelayIdentityContext>();
-        services.AddScoped(typeof(Percolator.Domain.Identities.PublicIdentityId?), sp =>
-            sp.GetRequiredService<ISelfHostedRelayIdentityContext>().RelayIdentityId);
+        // Relay endpoints require a non-nullable PublicIdentityId at construction; resolve it
+        // from the self-hosted context and fail fast when no exchange has established one.
+        services.AddScoped(typeof(Percolator.Domain.Identities.PublicIdentityId), sp =>
+            sp.GetRequiredService<ISelfHostedRelayIdentityContext>().RelayIdentityId
+            ?? throw new InvalidOperationException(
+                "Self-hosted relay identity is not set — an exchange must be launched before relay endpoints resolve."));
 
         services.AddScoped<UnauthenticatedDeliveryEndpoint>();
         services.AddScoped<AuthenticatedRelayEndpoint>();

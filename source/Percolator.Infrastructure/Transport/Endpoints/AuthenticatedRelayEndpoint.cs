@@ -64,7 +64,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         NativeSealedSenderAdapter sealedSenderAdapter,
         IDateTimeProvider timeProvider,
         ILogger<AuthenticatedRelayEndpoint> logger,
-        PublicIdentityId? relayIdentityId = null,
+        PublicIdentityId relayIdentityId,
         ILocalIdentityKeyStore? identityKeyStore = null,
         IRelayServerSecretParamsProvider? serverSecretParamsProvider = null,
         ZkgroupCryptographyService? zkgroupCrypto = null)
@@ -80,7 +80,9 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         _sealedSenderAdapter = sealedSenderAdapter ?? throw new ArgumentNullException(nameof(sealedSenderAdapter));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _relayIdentityId = relayIdentityId ?? PublicIdentityId.New();
+        _relayIdentityId = relayIdentityId.IsValid
+            ? relayIdentityId
+            : throw new ArgumentException("Relay identity must be a valid PublicIdentityId — the hosting exchange must set it before endpoints are constructed.", nameof(relayIdentityId));
         _identityKeyStore = identityKeyStore;
         _serverSecretParamsProvider = serverSecretParamsProvider;
         _zkgroupCrypto = zkgroupCrypto;
