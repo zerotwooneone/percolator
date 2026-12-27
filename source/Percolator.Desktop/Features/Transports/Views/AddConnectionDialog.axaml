@@ -22,15 +22,15 @@
                     <!-- UI Prefix Affordance -->
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Border Grid.Column="0"
-                                Background="{DynamicResource SurfaceSubtleBrush}"
-                                BorderBrush="{DynamicResource ControlBorderBrush}"
+                                Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1,1,0,1"
                                 CornerRadius="4,0,0,4"
                                 Padding="10,0"
                                 VerticalAlignment="Stretch">
                             <TextBlock Text="percolator://"
                                        VerticalAlignment="Center"
-                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                        FontFamily="Consolas,Menlo,monospace" />
                         </Border>
 
@@ -79,15 +79,15 @@
                     <!-- UI Prefix Affordance -->
                     <Grid ColumnDefinitions="Auto,*">
                         <Border Grid.Column="0"
-                                Background="{DynamicResource SurfaceSubtleBrush}"
-                                BorderBrush="{DynamicResource ControlBorderBrush}"
+                                Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1,1,0,1"
                                 CornerRadius="4,0,0,4"
                                 Padding="10,0"
                                 VerticalAlignment="Stretch">
                             <TextBlock Text="percolator://"
                                        VerticalAlignment="Center"
-                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                        FontFamily="Consolas,Menlo,monospace" />
                         </Border>
 

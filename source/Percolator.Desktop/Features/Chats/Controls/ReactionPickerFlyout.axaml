@@ -5,8 +5,8 @@
              x:Class="Percolator.Desktop.Features.Chats.Controls.ReactionPickerFlyout"
              x:DataType="vm:ChatMessageViewModel">
 
-    <Border Background="{DynamicResource SurfaceSubtleBrush}"
-            BorderBrush="{DynamicResource ControlBorderBrush}"
+    <Border Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
             BorderThickness="1"
             CornerRadius="16"
             Padding="4"

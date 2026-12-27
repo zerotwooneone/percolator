@@ -18,7 +18,7 @@
             <TextBlock Text="Create New Group Channel"
                        FontSize="18"
                        FontWeight="SemiBold"
-                       Foreground="{DynamicResource TextPrimaryBrush}" />
+                       Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
 
             <TextBlock Text="Group channels route traffic through a shared common relay. Select the relay and invite contacts."
                        TextWrapping="Wrap"
@@ -46,8 +46,8 @@
 
         <!-- Contacts Selection -->
         <Border Grid.Row="1"
-                Background="{DynamicResource SurfaceSubtleBrush}"
-                BorderBrush="{DynamicResource ControlBorderBrush}"
+                Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 CornerRadius="6"
                 Padding="8">
@@ -80,7 +80,7 @@
 
             <!-- Error message -->
             <TextBlock Text="{Binding ErrorMessage}"
-                       Foreground="{DynamicResource DangerBrush}"
+                       Foreground="{DynamicResource SystemFillColorCriticalBrush}"
                        IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
                        TextWrapping="Wrap" />
 
