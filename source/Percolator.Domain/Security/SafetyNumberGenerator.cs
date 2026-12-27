@@ -24,7 +24,7 @@ public static class SafetyNumberGenerator
     /// The result is party-order independent: each side's 30-digit half is
     /// concatenated in ordinal order of the digit strings.
     /// </summary>
-    public static string Compute60DigitFingerprint(
+    public static SafetyNumber Compute60DigitFingerprint(
         PublicIdentityId localId, IdentityKey localKey,
         PublicIdentityId remoteId, IdentityKey remoteKey)
     {
@@ -37,21 +37,19 @@ public static class SafetyNumberGenerator
         var raw60 = string.CompareOrdinal(local30, remote30) <= 0
             ? local30 + remote30
             : remote30 + local30;
-        return raw60;
+        return SafetyNumber.FromDigits(raw60);
     }
 
     /// <summary>
-    /// Formats a raw 60-digit string as 3 lines of 4 space-separated 5-digit
-    /// groups ("XXXXX XXXXX XXXXX XXXXX\nXXXXX ...").
+    /// Formats a <see cref="SafetyNumber"/> as 3 lines of 4 space-separated 5-digit
+    /// groups ("XXXXX XXXXX XXXXX XXXXX\nXXXXX ..."). Presentation-only — callers in
+    /// view models or converters, never persistence.
     /// </summary>
-    public static string FormatSafetyNumberBlocks(string raw60)
+    public static string FormatSafetyNumberBlocks(SafetyNumber safetyNumber)
     {
-        ArgumentNullException.ThrowIfNull(raw60);
-        if (raw60.Length != 60)
-        {
-            throw new ArgumentException("Safety number must be exactly 60 digits.", nameof(raw60));
-        }
+        ArgumentNullException.ThrowIfNull(safetyNumber);
 
+        var raw60 = safetyNumber.Value;
         var sb = new StringBuilder(60 + 11 + 2);
         for (var i = 0; i < 60; i += 5)
         {

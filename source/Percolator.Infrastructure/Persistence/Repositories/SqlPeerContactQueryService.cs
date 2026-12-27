@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security;
@@ -15,10 +16,14 @@ using Percolator.Domain.Security;
 public sealed class SqlPeerContactQueryService : IPeerContactQueryService
 {
     private readonly IDbContextFactory<PercolatorDbContext> _dbFactory;
+    private readonly Microsoft.Extensions.Logging.ILogger<SqlPeerContactQueryService> _logger;
 
-    public SqlPeerContactQueryService(IDbContextFactory<PercolatorDbContext> dbFactory)
+    public SqlPeerContactQueryService(
+        IDbContextFactory<PercolatorDbContext> dbFactory,
+        Microsoft.Extensions.Logging.ILogger<SqlPeerContactQueryService> logger)
     {
         _dbFactory = dbFactory ?? throw new ArgumentNullException(nameof(dbFactory));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     private async Task<TResult> WithContextAsync<TResult>(Func<PercolatorDbContext, Task<TResult>> query)
@@ -117,25 +122,57 @@ public sealed class SqlPeerContactQueryService : IPeerContactQueryService
                 .FirstOrDefaultAsync(p => p.OwnerIdentityId == ownerGuid && p.PeerIdentityId == peerGuid, ct)
                 .ConfigureAwait(false);
 
-            IdentityKey? pinnedKey = pinEntity?.IdentityPublicKey is { Length: 32 } bytes
-                ? IdentityKey.FromSpan(bytes)
-                : null;
+            // Surface corruption instead of masquerading as "unpinned": a pin row whose
+            // key is not a 32-byte public key, or whose status int does not map to a known
+            // IdentityVerificationStatus, is malformed — log + flag, never silently default.
+            var pinMalformed = false;
+            IdentityKey? pinnedKey = null;
+            if (pinEntity?.IdentityPublicKey is { } keyBytes)
+            {
+                if (keyBytes.Length == 32)
+                {
+                    pinnedKey = IdentityKey.FromSpan(keyBytes);
+                }
+                else
+                {
+                    pinMalformed = true;
+                    _logger.LogWarning(
+                        "Peer identity key pin for {PeerId} under {OwnerId} has a malformed {KeyLength}-byte public key — treating as corrupt",
+                        peerId.Value, ownerId.Value, keyBytes.Length);
+                }
+            }
 
-            string? safetyNumber = null;
+            var status = IdentityVerificationStatus.Default;
+            if (pinEntity is not null)
+            {
+                if (Enum.IsDefined((IdentityVerificationStatus)pinEntity.VerificationStatus))
+                {
+                    status = (IdentityVerificationStatus)pinEntity.VerificationStatus;
+                }
+                else
+                {
+                    pinMalformed = true;
+                    _logger.LogWarning(
+                        "Peer identity key pin for {PeerId} under {OwnerId} has unknown VerificationStatus {Status} — treating as corrupt",
+                        peerId.Value, ownerId.Value, pinEntity.VerificationStatus);
+                }
+            }
+
+            SafetyNumber? safetyNumber = null;
             if (ownerKeyEntity?.PublicKey is { Length: 32 } ownerKeyBytes && pinnedKey is not null)
             {
-                var raw = SafetyNumberGenerator.Compute60DigitFingerprint(
+                safetyNumber = SafetyNumberGenerator.Compute60DigitFingerprint(
                     ownerId, IdentityKey.FromSpan(ownerKeyBytes), peerId, pinnedKey);
-                safetyNumber = SafetyNumberGenerator.FormatSafetyNumberBlocks(raw);
             }
 
             return new PeerVerificationReadModel(
                 peerId,
                 pinnedKey,
-                pinEntity is null ? IdentityVerificationStatus.Default : (IdentityVerificationStatus)pinEntity.VerificationStatus,
-                pinEntity?.NeedsApproval ?? false,
+                status,
+                pinMalformed || (pinEntity?.NeedsApproval ?? false),
                 pinEntity?.VerifiedAtUtc,
-                safetyNumber);
+                safetyNumber,
+                pinMalformed);
         });
     }
 }

@@ -1059,7 +1059,8 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                 return cached;
             }
 
-            var avatar = await profileQuery.GetAvatarAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
+            var avatar = await ports.Resolve<IPeerAvatarQueryService>()
+                .GetAvatarAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
             if (avatar is not null)
             {
                 // No negative caching: a null result can mean "no avatar", "blob not yet

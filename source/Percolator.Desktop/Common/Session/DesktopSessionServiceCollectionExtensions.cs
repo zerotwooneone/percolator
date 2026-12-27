@@ -110,9 +110,12 @@ internal static class DesktopSessionServiceCollectionExtensions
         // Persona relay query service (CONN-12d) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IPersonaRelayQueryService, SqlPersonaRelayQueryService>();
 
-        // Peer profile query + singleton avatar cache (DESK-09) — the cache resolves
-        // the scoped query service per call via IServiceScopeFactory.
-        services.AddScoped<IPeerProfileQueryService, Percolator.Application.Profiles.PeerProfileQueryService>();
+        // Peer profile query + singleton avatar cache (DESK-09) — metadata reads are a
+        // singleton over IDbContextFactory-backed repositories; avatar/blob reads stay
+        // scoped (IBlobStorageService is Scoped). The cache resolves the scoped avatar
+        // service per call via IServiceScopeFactory.
+        services.AddSingleton<IPeerProfileQueryService, Percolator.Application.Profiles.PeerProfileQueryService>();
+        services.AddScoped<IPeerAvatarQueryService, Percolator.Application.Profiles.PeerAvatarQueryService>();
         services.AddSingleton<IPersonaAvatarCache, PersonaAvatarCache>();
 
         // App-payload dispatch surface for the mailbox drain (DRAIN-06): without these,

@@ -28,7 +28,8 @@ public sealed record PeerVerificationReadModel(
     IdentityVerificationStatus VerificationStatus,
     bool NeedsApproval,
     DateTimeOffset? VerifiedAtUtc,
-    string? FormattedSafetyNumber);
+    Domain.Security.SafetyNumber? SafetyNumber,
+    bool PinMalformed = false);
 
 public interface IPeerContactQueryService
 {

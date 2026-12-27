@@ -21,8 +21,8 @@ public sealed class SafetyNumberGeneratorTests
         var b = Compute60DigitFingerprint(Id(1), Key(10), Id(2), Key(20));
 
         a.Should().Be(b);
-        a.Should().HaveLength(60);
-        a.Should().MatchRegex("^[0-9]{60}$");
+        a.Value.Should().HaveLength(60);
+        a.Value.Should().MatchRegex("^[0-9]{60}$");
     }
 
     [Test]
@@ -59,27 +59,27 @@ public sealed class SafetyNumberGeneratorTests
     public void Fingerprint_MatchesGoldenVector_PrimaryPair()
     {
         Compute60DigitFingerprint(Id(1), Key(10), Id(2), Key(20))
-            .Should().Be("127159390086241902151282523480517630772164722130378145901187");
+            .Value.Should().Be("127159390086241902151282523480517630772164722130378145901187");
     }
 
     [Test]
     public void Fingerprint_MatchesGoldenVector_SecondPair()
     {
         Compute60DigitFingerprint(Id(3), Key(30), Id(4), Key(40))
-            .Should().Be("132435960159302492300330848983309080938944407658754515470339");
+            .Value.Should().Be("132435960159302492300330848983309080938944407658754515470339");
     }
 
     [Test]
     public void Fingerprint_MatchesGoldenVector_ZeroSeedByteOrderRegression()
     {
         Compute60DigitFingerprint(Id(0), Key(0), Id(2), Key(20))
-            .Should().Be("192751201098089940510912107457517630772164722130378145901187");
+            .Value.Should().Be("192751201098089940510912107457517630772164722130378145901187");
     }
 
     [Test]
     public void FormatSafetyNumberBlocks_ProducesThreeLinesOfFourGroups()
     {
-        var raw60 = new string('9', 60);
+        var raw60 = SafetyNumber.Create(new string('9', 60)).Value!;
 
         var formatted = SafetyNumberGenerator.FormatSafetyNumberBlocks(raw60);
 
@@ -95,14 +95,15 @@ public sealed class SafetyNumberGeneratorTests
     }
 
     [Test]
-    public void FormatSafetyNumberBlocks_RejectsWrongLength()
+    public void SafetyNumber_Create_RejectsWrongLengthAndNonDigits()
     {
-        var act = () => SafetyNumberGenerator.FormatSafetyNumberBlocks("12345");
-
-        act.Should().Throw<ArgumentException>();
+        SafetyNumber.Create("12345").IsSuccess.Should().BeFalse();
+        SafetyNumber.Create(new string('9', 59) + 'x').IsSuccess.Should().BeFalse();
+        SafetyNumber.Create(new string('9', 61)).IsSuccess.Should().BeFalse();
+        SafetyNumber.Create(null).IsSuccess.Should().BeFalse();
     }
 
-    private static string Compute60DigitFingerprint(
+    private static SafetyNumber Compute60DigitFingerprint(
         PublicIdentityId localId, IdentityKey localKey,
         PublicIdentityId remoteId, IdentityKey remoteKey) =>
         SafetyNumberGenerator.Compute60DigitFingerprint(localId, localKey, remoteId, remoteKey);

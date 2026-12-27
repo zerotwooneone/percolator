@@ -140,8 +140,4 @@ internal sealed class StubPeerProfileQueryService : IPeerProfileQueryService
         => Task.FromResult<PeerProfileReadModel?>(null);
     public Task<IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel>> GetProfilesAsync(PublicIdentityId ownerIdentityId, IEnumerable<PublicIdentityId> peerIds, CancellationToken ct = default)
         => Task.FromResult<IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel>>(new Dictionary<PublicIdentityId, PeerProfileReadModel>());
-    public Task<AvatarPng?> GetAvatarAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
-        => Task.FromResult<AvatarPng?>(null);
-    public Task<AvatarConsentStatus> CheckUntrustedAvatarStatusAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
-        => Task.FromResult(AvatarConsentStatus.NotRequired);
 }

@@ -3,6 +3,7 @@ namespace Percolator.Infrastructure.Tests.Persistence.Contacts;
 using System;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
@@ -24,7 +25,7 @@ public class SqlPeerContactQueryServiceTests
     {
         _testDb = new SqliteTestDb();
         _repository = new SqlitePeerContactRepository(_testDb.ContextFactory);
-        _queryService = new SqlPeerContactQueryService(_testDb.ContextFactory);
+        _queryService = new SqlPeerContactQueryService(_testDb.ContextFactory, NullLogger<SqlPeerContactQueryService>.Instance);
     }
 
     [TearDown]
@@ -78,7 +79,7 @@ public class SqlPeerContactQueryServiceTests
         model.VerificationStatus.Should().Be(IdentityVerificationStatus.Default);
         model.NeedsApproval.Should().BeFalse();
         model.VerifiedAtUtc.Should().BeNull();
-        model.FormattedSafetyNumber.Should().BeNull();
+        model.SafetyNumber.Should().BeNull();
     }
 
     [Test]
@@ -108,7 +109,7 @@ public class SqlPeerContactQueryServiceTests
         model.PinnedPublicKey!.Span.ToArray().Should().Equal(pinnedKey);
         model.VerificationStatus.Should().Be(IdentityVerificationStatus.Unverified);
         model.NeedsApproval.Should().BeTrue();
-        model.FormattedSafetyNumber.Should().BeNull(
+        model.SafetyNumber.Should().BeNull(
             "no owner identity key exists — a fingerprint cannot be computed");
     }
 
@@ -147,15 +148,14 @@ public class SqlPeerContactQueryServiceTests
 
         model.VerificationStatus.Should().Be(IdentityVerificationStatus.Verified);
         model.VerifiedAtUtc.Should().NotBeNull();
-        model.FormattedSafetyNumber.Should().NotBeNull();
+        model.SafetyNumber.Should().NotBeNull();
 
-        var expectedRaw = SafetyNumberGenerator.Compute60DigitFingerprint(
+        var expected = SafetyNumberGenerator.Compute60DigitFingerprint(
             ownerId,
             Domain.Identities.ValueObjects.IdentityKey.FromSpan(ownerKeyBytes),
             peerId,
             Domain.Identities.ValueObjects.IdentityKey.FromSpan(peerKeyBytes));
-        var expected = SafetyNumberGenerator.FormatSafetyNumberBlocks(expectedRaw);
-        model.FormattedSafetyNumber.Should().Be(expected);
-        model.FormattedSafetyNumber!.Where(char.IsDigit).Should().HaveCount(60);
+        model.SafetyNumber.Should().Be(expected);
+        model.SafetyNumber!.Value.Where(char.IsDigit).Should().HaveCount(60);
     }
 }

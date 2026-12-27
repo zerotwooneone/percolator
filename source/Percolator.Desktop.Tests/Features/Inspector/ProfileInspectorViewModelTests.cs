@@ -32,6 +32,7 @@ using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security;
 using R3;
 
 [TestFixture]
@@ -185,13 +186,14 @@ public sealed class ProfileInspectorViewModelTests
             .Setup(q => q.GetPeerVerificationAsync(_personaId, peerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PeerVerificationReadModel(
                 peerId, IdentityKey.FromSpan(keyBytes),
-                IdentityVerificationStatus.Unverified, true, null, "12345 12345"));
+                IdentityVerificationStatus.Unverified, true, null, SafetyNumber.Create(new string('1', 60)).Value));
 
         _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, peerId));
 
         vm.DirectPeer.Should().NotBeNull();
         vm.DirectPeer!.NeedsApproval.Should().BeTrue();
-        vm.DirectPeer.FormattedSafetyNumber.Should().Be("12345 12345");
+        vm.DirectPeer.FormattedSafetyNumber.Should().Be(
+            SafetyNumberGenerator.FormatSafetyNumberBlocks(SafetyNumber.Create(new string('1', 60)).Value!));
         vm.IsSafetyNumberExpanded.Should().BeTrue("pending approval forces the expander open");
         vm.IsMarkedVerified.Should().BeFalse();
     }
@@ -207,7 +209,7 @@ public sealed class ProfileInspectorViewModelTests
             .Setup(q => q.GetPeerVerificationAsync(_personaId, peerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PeerVerificationReadModel(
                 peerId, IdentityKey.FromSpan(keyBytes),
-                IdentityVerificationStatus.Verified, false, DateTimeOffset.UtcNow, "99999 99999"));
+                IdentityVerificationStatus.Verified, false, DateTimeOffset.UtcNow, SafetyNumber.Create(new string('9', 60)).Value));
 
         _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, peerId));
 
@@ -230,7 +232,7 @@ public sealed class ProfileInspectorViewModelTests
             .ReturnsAsync(() => new PeerVerificationReadModel(
                 peerId, key,
                 calls++ == 0 ? IdentityVerificationStatus.Unverified : IdentityVerificationStatus.Default,
-                calls <= 1, null, "12345"));
+                calls <= 1, null, SafetyNumber.Create(new string('1', 60)).Value));
 
         _actionsMock
             .Setup(a => a.AcknowledgeKeyChangeAsync(

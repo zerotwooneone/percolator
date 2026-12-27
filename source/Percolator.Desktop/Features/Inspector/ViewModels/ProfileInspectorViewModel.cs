@@ -278,7 +278,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
             RelayDisplayName = relay?.DisplayName,
             RelayIdentityId = conversation?.RelayId,
             RelayStatusText = relay is null ? null : $"{relay.Status} · {relay.LatencyMs} ms",
-            FormattedSafetyNumber = verification.FormattedSafetyNumber,
+            FormattedSafetyNumber = verification.SafetyNumber is { } sn ? Percolator.Domain.Security.SafetyNumberGenerator.FormatSafetyNumberBlocks(sn) : null,
             VerificationStatus = verification.VerificationStatus,
             NeedsApproval = verification.NeedsApproval,
             VerifiedAtUtc = verification.VerifiedAtUtc,
@@ -309,7 +309,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
 
         DirectPeer = current with
         {
-            FormattedSafetyNumber = verification.FormattedSafetyNumber,
+            FormattedSafetyNumber = verification.SafetyNumber is { } sn ? Percolator.Domain.Security.SafetyNumberGenerator.FormatSafetyNumberBlocks(sn) : null,
             VerificationStatus = verification.VerificationStatus,
             NeedsApproval = verification.NeedsApproval,
             VerifiedAtUtc = verification.VerifiedAtUtc,

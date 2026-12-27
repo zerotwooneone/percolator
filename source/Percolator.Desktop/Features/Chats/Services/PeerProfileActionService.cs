@@ -43,7 +43,7 @@ public sealed class PeerProfileActionService : IPeerProfileActionService
         using var scope = _scopeFactory.CreateScope();
         return await OffUiThread.RunAsync(
             t => scope.ServiceProvider
-                .GetRequiredService<IPeerProfileQueryService>()
+                .GetRequiredService<IPeerAvatarQueryService>()
                 .CheckUntrustedAvatarStatusAsync(ownerIdentityId, peerId, t), ct)
             .ConfigureAwait(false);
     }
