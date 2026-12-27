@@ -29,6 +29,8 @@ public sealed class SessionScopeFactoryTests
     private Mock<ICurrentPersonaService> _personaServiceMock = null!;
     private Subject<ActivePersonaModel?> _personaChangedSubject = null!;
     private SessionScopeFactory _factory = null!;
+    private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
+    private Mock<IChatMessageQueryService> _queryServiceMock = null!;
 
     [SetUp]
     public void SetUp()
@@ -45,10 +47,10 @@ public sealed class SessionScopeFactoryTests
         services.AddSingleton<ICurrentPersonaService>(_personaServiceMock.Object);
         services.AddSingleton(Mock.Of<IChatService>());
 
-        var queryMock = new Mock<IChatMessageQueryService>();
-        queryMock.Setup(q => q.GetMessagesAsync(It.IsAny<ChannelId>(), It.IsAny<ulong?>(), It.IsAny<int>(), It.IsAny<ulong>(), default))
+        _queryServiceMock = new Mock<IChatMessageQueryService>();
+        _queryServiceMock.Setup(q => q.GetMessagesAsync(It.IsAny<ChannelId>(), It.IsAny<ulong?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<ChatMessageReadModel>());
-        services.AddSingleton(queryMock.Object);
+        services.AddSingleton(_queryServiceMock.Object);
 
         services.AddSingleton<IConversationStateService>(new FakeConversationStateService());
         services.AddSingleton<IChatDraftStateService>(new ChatDraftStateService(_personaServiceMock.Object, new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ChatDraftStateService>.Instance));
@@ -69,11 +71,13 @@ public sealed class SessionScopeFactoryTests
         _serviceProvider = services.BuildServiceProvider();
         var scopeFactory = _serviceProvider.GetRequiredService<IServiceScopeFactory>();
 
+        _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(
+            NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
+
         _factory = new SessionScopeFactory(
             scopeFactory,
             _personaServiceMock.Object,
-            new Percolator.Infrastructure.Events.InMemoryEventBus(
-                NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance),
+            _eventBus,
             NullLogger<SessionScopeFactory>.Instance);
     }
 
@@ -81,6 +85,7 @@ public sealed class SessionScopeFactoryTests
     public void TearDown()
     {
         _factory.Dispose();
+        _eventBus.Dispose();
         _personaChangedSubject.Dispose();
         _serviceProvider.Dispose();
     }
@@ -149,5 +154,87 @@ public sealed class SessionScopeFactoryTests
 
         var vm2 = _factory.GetOrCreateChatViewModel(channelId);
         vm2.Should().NotBeSameAs(vm1);
+    }
+
+    [Test]
+    public async Task ChannelPayloadAppendedEvent_TriggersMessageReloadOnCachedViewModel()
+    {
+        var channelId = ChannelId.New();
+        var reloadSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        _queryServiceMock.Setup(q => q.GetMessagesAsync(
+                It.IsAny<ChannelId>(), It.IsAny<ulong?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+            .Callback(() =>
+            {
+                if (Interlocked.Increment(ref calls) >= 2)
+                {
+                    reloadSignal.TrySetResult();
+                }
+            })
+            .ReturnsAsync(Array.Empty<ChatMessageReadModel>());
+
+        _ = _factory.GetOrCreateChatViewModel(channelId); // call 1: initial load
+
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.ChannelPayloadAppendedEvent(
+            channelId,
+            PayloadId.New(),
+            DateTimeOffset.UtcNow,
+            PublicIdentityId.New(),
+            PublicIdentityId.New()));
+
+        await reloadSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        _queryServiceMock.Verify(q => q.GetMessagesAsync(
+            channelId,
+            It.IsAny<ulong?>(),
+            It.IsAny<int>(),
+            It.IsAny<ulong>(),
+            It.IsAny<CancellationToken>()), Times.AtLeast(2));
+    }
+
+    [Test]
+    public async Task ChannelPayloadAppendedEvent_ForUncachedChannel_DoesNotQuery()
+    {
+        var cachedId = ChannelId.New();
+        var uncachedId = ChannelId.New();
+        var reloadSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        _queryServiceMock.Setup(q => q.GetMessagesAsync(
+                It.IsAny<ChannelId>(), It.IsAny<ulong?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+            .Callback(() =>
+            {
+                if (Interlocked.Increment(ref calls) >= 2)
+                {
+                    reloadSignal.TrySetResult();
+                }
+            })
+            .ReturnsAsync(Array.Empty<ChatMessageReadModel>());
+
+        _ = _factory.GetOrCreateChatViewModel(cachedId); // call 1: initial load
+
+        // Uncached channel first — must enqueue nothing; the cached-channel publish below
+        // proves the bus round-trip works, so a missing uncached query is a true negative.
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.ChannelPayloadAppendedEvent(
+            uncachedId,
+            PayloadId.New(),
+            DateTimeOffset.UtcNow,
+            PublicIdentityId.New(),
+            PublicIdentityId.New()));
+
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.ChannelPayloadAppendedEvent(
+            cachedId,
+            PayloadId.New(),
+            DateTimeOffset.UtcNow,
+            PublicIdentityId.New(),
+            PublicIdentityId.New()));
+
+        await reloadSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        _queryServiceMock.Verify(q => q.GetMessagesAsync(
+            uncachedId,
+            It.IsAny<ulong?>(),
+            It.IsAny<int>(),
+            It.IsAny<ulong>(),
+            It.IsAny<CancellationToken>()), Times.Never);
     }
 }

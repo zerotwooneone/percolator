@@ -1,5 +1,6 @@
 namespace Percolator.Infrastructure.Tests.Plugins.Chat;
 
+using Microsoft.Extensions.Logging.Abstractions;
 using System;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -166,6 +167,7 @@ public sealed class SqlConversationListQueryServiceTests
         testDb.DbContext.PeerProfiles.Add(new PeerProfileEntity
         {
             PeerId = peer2.Value,
+            OwnerIdentityId = currentUserId.Value,
             DisplayName = "Bob Profile",
             UpdatedAtUtc = DateTimeOffset.UtcNow
         });

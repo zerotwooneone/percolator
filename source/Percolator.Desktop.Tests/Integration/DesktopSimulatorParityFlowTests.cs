@@ -4,6 +4,7 @@
 
 namespace Percolator.Desktop.Tests.Integration;
 
+using Microsoft.Extensions.Logging.Abstractions;
 using System;
 using System.Collections.Generic;
 using System.IO;

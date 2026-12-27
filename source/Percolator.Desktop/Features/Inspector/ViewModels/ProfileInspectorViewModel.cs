@@ -388,11 +388,13 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
 
         DirectPeer = null;
         Group = null;
+        var endpoint = entry?.Endpoint ?? channel?.Endpoint;
         Relay = new RelayInspectorModel
         {
             RelayIdentityId = relayId,
             DisplayName = entry?.DisplayName ?? channel?.DisplayName ?? "Exchange",
-            EndpointUri = entry?.Endpoint.Value ?? channel?.Endpoint.Value ?? string.Empty,
+            EndpointUri = endpoint?.Value ?? string.Empty,
+            EndpointHostPort = FormatHostPort(endpoint),
             IsSelfHosted = entry?.IsLocalRelayHost ?? false,
             StatusText = channel?.Status.ToString() ?? string.Empty,
             LatencyMs = channel?.LatencyMs ?? 0,
@@ -454,6 +456,24 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         {
             await _clipboard.SetTextAsync(pid.Value.ToString("N")).ConfigureAwait(true);
         }
+    }
+
+    [RelayCommand]
+    private async Task CopyEndpointAsync(CancellationToken ct)
+    {
+        if (Relay?.EndpointHostPort is { Length: > 0 } hostPort)
+        {
+            await _clipboard.SetTextAsync(hostPort).ConfigureAwait(true);
+        }
+    }
+
+    private static string FormatHostPort(Domain.Delivery.ValueObjects.RelayEndpoint? endpoint)
+    {
+        if (endpoint is null) return string.Empty;
+        var host = endpoint.Host.Contains(':') && !endpoint.Host.StartsWith('[')
+            ? $"[{endpoint.Host}]"
+            : endpoint.Host;
+        return endpoint.Port is { } port ? $"{host}:{port}" : host;
     }
 
     [RelayCommand]

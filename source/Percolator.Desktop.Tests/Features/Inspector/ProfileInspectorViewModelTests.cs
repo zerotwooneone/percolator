@@ -307,6 +307,26 @@ public sealed class ProfileInspectorViewModelTests
         vm.Relay.HostingKindText.Should().Be("Self-hosted exchange");
         vm.Relay.SigningPublicKeyHex.Should().Be(Convert.ToHexString(signingKey.Span));
         vm.Relay.LatencyMs.Should().Be(42);
+        vm.Relay.EndpointHostPort.Should().Be("relay.example.com:8443");
+    }
+
+    [Test]
+    public async Task CopyEndpointCommand_WritesHostPortToClipboard()
+    {
+        using var vm = CreateViewModel();
+        var relayId = PublicIdentityId.New();
+        var endpoint = RelayEndpoint.Parse("percolator://relay.example.com:8443");
+        _relayList.Add(new RelayChannelModel(relayId, "Home Relay", endpoint));
+        _actionsMock
+            .Setup(a => a.GetRelayEntryAsync(relayId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RelayDirectoryEntry(
+                relayId, "Home Relay", endpoint, false,
+                new List<PublicIdentityId> { _personaId }, null, null));
+
+        _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.Relay, relayId));
+        await vm.CopyEndpointCommand.ExecuteAsync(null);
+
+        _clipboardMock.Verify(c => c.SetTextAsync("relay.example.com:8443"), Times.Once);
     }
 
     [Test]

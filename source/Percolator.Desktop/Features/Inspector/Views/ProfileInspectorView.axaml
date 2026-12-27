@@ -317,6 +317,10 @@
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
 
+                        <Button Content="Copy Endpoint (host:port)"
+                                HorizontalAlignment="Stretch"
+                                Command="{Binding CopyEndpointCommand}"
+                                IsEnabled="{Binding Relay.EndpointHostPort, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                         <Button Content="Copy Relay ID"
                                 HorizontalAlignment="Stretch"
                                 Command="{Binding CopyIdentityIdCommand}" />

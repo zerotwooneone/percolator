@@ -77,12 +77,12 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
 
             var profiles = await db.PeerProfiles
                 .AsNoTracking()
-                .Where(p => peerGuids.Contains(p.PeerId))
+                .Where(p => p.OwnerIdentityId == currentUserGuid && peerGuids.Contains(p.PeerId))
                 .ToDictionaryAsync(p => p.PeerId, ct).ConfigureAwait(false);
 
             var routings = await db.PeerMailboxRouting
                 .AsNoTracking()
-                .Where(r => peerGuids.Contains(r.PeerId))
+                .Where(r => r.OwnerIdentityId == currentUserGuid && peerGuids.Contains(r.PeerId))
                 .ToDictionaryAsync(r => r.PeerId, ct).ConfigureAwait(false);
 
             var relays = await db.RelayRegistrations

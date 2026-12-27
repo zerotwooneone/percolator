@@ -70,6 +70,8 @@ public sealed record RelayInspectorModel
     public required PublicIdentityId RelayIdentityId { get; init; }
     public required string DisplayName { get; init; }
     public required string EndpointUri { get; init; }
+    /// <summary>Bare <c>host:port</c> form of the endpoint (IPv6 bracketed), for clipboard sharing.</summary>
+    public string EndpointHostPort { get; init; } = string.Empty;
     public bool IsSelfHosted { get; init; }
     public string StatusText { get; init; } = string.Empty;
     public int LatencyMs { get; init; }

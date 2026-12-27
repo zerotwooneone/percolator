@@ -79,6 +79,19 @@ public sealed class SessionScopeFactory : ISessionScopeFactory
                 cached?.TriggerMessageReload();
             })
             .AddTo(ref _eventBag);
+
+        eventSubscriber.ObserveEvent<ChannelPayloadAppendedEvent>()
+            .Subscribe(evt =>
+            {
+                ChatViewModel? cached;
+                lock (_lock)
+                {
+                    cached = _cache.TryGetValue(evt.ChannelId, out var entry) ? entry.ViewModel : null;
+                }
+
+                cached?.TriggerMessageReload();
+            })
+            .AddTo(ref _eventBag);
     }
 
     public ChatViewModel GetOrCreateChatViewModel(ChannelId channelId)

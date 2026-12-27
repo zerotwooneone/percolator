@@ -1,10 +1,10 @@
 namespace Percolator.Infrastructure.Vault;
 
-using Microsoft.Extensions.Logging.Abstractions;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Percolator.Domain.Common;
 using Percolator.Domain.Security.Ports;
 using Percolator.Infrastructure.Persistence;
@@ -19,10 +19,12 @@ using Percolator.Infrastructure.Persistence;
 internal sealed class SqlCipherSchemaMigrator : IDatabaseMigrator
 {
     private readonly VaultStorageOptions _options;
+    private readonly ILogger<SqliteDatabaseMigrator> _migratorLogger;
 
-    public SqlCipherSchemaMigrator(VaultStorageOptions options)
+    public SqlCipherSchemaMigrator(VaultStorageOptions options, ILogger<SqliteDatabaseMigrator> migratorLogger)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _migratorLogger = migratorLogger ?? throw new ArgumentNullException(nameof(migratorLogger));
     }
 
     public async Task<DomainResult> MigrateAsync(IMasterKeyHandle masterKey, CancellationToken ct = default)
@@ -35,7 +37,7 @@ internal sealed class SqlCipherSchemaMigrator : IDatabaseMigrator
             .Options;
 
         await using var context = new PercolatorDbContext(dbOptions);
-        return await new SqliteDatabaseMigrator(context, NullLogger<SqliteDatabaseMigrator>.Instance)
+        return await new SqliteDatabaseMigrator(context, _migratorLogger)
             .MigrateAsync(masterKey, ct)
             .ConfigureAwait(false);
     }
