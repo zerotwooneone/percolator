@@ -17,7 +17,7 @@ public sealed class ShellNavigationStateServiceTests
     [SetUp]
     public void SetUp()
     {
-        _service = new ShellNavigationStateService(NullLogger<ShellNavigationStateService>.Instance);
+        _service = new ShellNavigationStateService(new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ShellNavigationStateService>.Instance);
     }
 
     [TearDown]

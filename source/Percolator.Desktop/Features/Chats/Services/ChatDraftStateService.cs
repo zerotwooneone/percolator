@@ -5,10 +5,13 @@ namespace Percolator.Desktop.Features.Chats.Services;
 using System;
 using System.Collections.Generic;
 using Microsoft.Extensions.Logging;
+using Percolator.Application.Connections.Events;
+using Percolator.Desktop.Common;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.PluginSdk.Events;
 using R3;
 
 /// <summary>
@@ -28,9 +31,11 @@ public sealed class ChatDraftStateService : IChatDraftStateService
 
     public ChatDraftStateService(
         ICurrentPersonaService currentPersonaService,
+        IEventSubscriber eventSubscriber,
         ILogger<ChatDraftStateService> logger)
     {
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
+        ArgumentNullException.ThrowIfNull(eventSubscriber);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         _currentPersonaService.CurrentPersonaChanged
@@ -46,6 +51,23 @@ public sealed class ChatDraftStateService : IChatDraftStateService
                 }
             })
             .AddTo(ref _bag);
+
+        // Volatile drafts must not outlive the channel they target.
+        eventSubscriber.ObserveEvent<PeerContactDeletedEvent>()
+            .Subscribe(evt => ClearDraftsForChannels(evt.OwnerIdentityId, evt.DeletedChannelIds))
+            .AddTo(ref _bag);
+
+        eventSubscriber.ObserveEvent<PersonaRelayUnlinkedEvent>()
+            .Subscribe(evt => ClearDraftsForChannels(evt.OwnerIdentityId, evt.RemovedChannelIds))
+            .AddTo(ref _bag);
+    }
+
+    private void ClearDraftsForChannels(PublicIdentityId personaId, IReadOnlyList<ChannelId> channelIds)
+    {
+        foreach (var channelId in channelIds)
+        {
+            ClearDraft(personaId, channelId);
+        }
     }
 
     public Observable<ChannelId> DraftChanged => _draftChanged;

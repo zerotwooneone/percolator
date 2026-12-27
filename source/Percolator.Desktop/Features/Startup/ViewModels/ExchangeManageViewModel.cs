@@ -3,6 +3,8 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
+using Percolator.Application.Delivery;
+using Percolator.Application.Ports;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Startup.Models;
@@ -34,6 +36,8 @@ public partial class ExchangeManageViewModel : ViewModelBase
     private readonly IIdenticonGenerator _identicons;
     private readonly IDialogService _dialogService;
     private readonly IRelayDirectory _relayDirectory;
+    private readonly IRelayDeletionWorkflow _relayDeletionWorkflow;
+    private readonly IPeerTransportServer _transport;
     private readonly ILogger<ExchangeManageViewModel> _logger;
 
     private bool _initialized;
@@ -49,6 +53,8 @@ public partial class ExchangeManageViewModel : ViewModelBase
         IIdenticonGenerator identicons,
         IDialogService dialogService,
         IRelayDirectory relayDirectory,
+        IRelayDeletionWorkflow relayDeletionWorkflow,
+        IPeerTransportServer transport,
         ILogger<ExchangeManageViewModel> logger)
     {
         _dialogContext = dialogContext ?? throw new ArgumentNullException(nameof(dialogContext));
@@ -57,6 +63,8 @@ public partial class ExchangeManageViewModel : ViewModelBase
         _identicons = identicons ?? throw new ArgumentNullException(nameof(identicons));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _relayDeletionWorkflow = relayDeletionWorkflow ?? throw new ArgumentNullException(nameof(relayDeletionWorkflow));
+        _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         if (dialogContext.Data is not null)
@@ -71,6 +79,17 @@ public partial class ExchangeManageViewModel : ViewModelBase
 
     /// <summary>Self-hosted exchanges get the badge, profile accent, and queue-purge option.</summary>
     public bool IsSelfHosted { get; private set; }
+
+    /// <summary>
+    /// The single session transport serves every self-hosted exchange — while it is bound,
+    /// this exchange is reachable on the wire and cannot be deleted ([DESK-11]).
+    /// </summary>
+    public bool IsExchangeRunning => IsSelfHosted && _transport.IsRunning;
+
+    /// <summary>Tooltip on the delete affordance while the exchange is live.</summary>
+    public string DeleteExchangeTooltip => IsExchangeRunning
+        ? "Stop or lock the session before deleting a running Exchange"
+        : "Delete this exchange registration";
 
     [ObservableProperty]
     private string? _errorMessage;
@@ -96,6 +115,9 @@ public partial class ExchangeManageViewModel : ViewModelBase
         IsSelfHosted = exchange.IsSelfHosted;
         OnPropertyChanged(nameof(ExchangeDisplayName));
         OnPropertyChanged(nameof(IsSelfHosted));
+        OnPropertyChanged(nameof(IsExchangeRunning));
+        OnPropertyChanged(nameof(DeleteExchangeTooltip));
+        DeleteExchangeCommand.NotifyCanExecuteChanged();
 
         var linked = new HashSet<PublicIdentityId>(exchange.LinkedPersonaIds.Select(id => new PublicIdentityId(id)));
         Personas = personas
@@ -165,11 +187,11 @@ public partial class ExchangeManageViewModel : ViewModelBase
                 return;
             }
 
-            var result = await _exchanges
-                .UnlinkPersonaAsync(
-                    new PublicIdentityId(_relayIdentityId),
+            var result = await _relayDeletionWorkflow
+                .UnlinkPersonaFromRelayAsync(
                     persona.PersonaId,
-                    purgeQueuedEnvelopes: IsSelfHosted && dialogResult.PurgeQueuedEnvelopes,
+                    new PublicIdentityId(_relayIdentityId),
+                    purgeOrDeleteMailbox: IsSelfHosted && dialogResult.PurgeQueuedEnvelopes,
                     ct)
                 .ConfigureAwait(true);
             if (result.IsFailure)
@@ -226,6 +248,46 @@ public partial class ExchangeManageViewModel : ViewModelBase
         ErrorMessage = null;
         _changed = true;
     }
+
+    /// <summary>
+    /// [ Delete Exchange ] — removes the entire exchange registration once no persona is
+    /// bound and (for self-hosted) the session transport is not serving it. Two guards:
+    /// the button is disabled while running, and the workflow fails on a still-bound
+    /// registration ([DESK-11]).
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanDeleteExchange))]
+    private async Task DeleteExchangeAsync(System.Threading.CancellationToken ct)
+    {
+        if (!_initialized || IsExchangeRunning)
+        {
+            return;
+        }
+
+        var confirm = await _dialogService.ShowAsync(new DialogRequest(
+            "Delete Exchange",
+            $"Permanently delete the {ExchangeDisplayName} registration, its relay identity keys, ledger epochs, and pending associations? This cannot be undone.",
+            "Delete Exchange",
+            "Cancel"), ct).ConfigureAwait(true);
+        if (confirm != DialogResult.Primary)
+        {
+            return;
+        }
+
+        var result = await _relayDeletionWorkflow
+            .DeleteExchangeRegistrationAsync(new PublicIdentityId(_relayIdentityId), ct)
+            .ConfigureAwait(true);
+        if (result.IsFailure)
+        {
+            _logger.LogWarning("Delete Exchange failed for {RelayId}: {Error}", _relayIdentityId, result.Error.Description);
+            ErrorMessage = result.Error.Description;
+            return;
+        }
+
+        ErrorMessage = null;
+        _dialogContext.Close(true);
+    }
+
+    private bool CanDeleteExchange() => _initialized && !IsExchangeRunning;
 
     /// <summary>[ Done ] — closes with the changed-flag result.</summary>
     [RelayCommand]

@@ -50,7 +50,7 @@ public sealed class SessionScopeFactoryTests
         services.AddSingleton(queryMock.Object);
 
         services.AddSingleton<IConversationStateService>(new FakeConversationStateService());
-        services.AddSingleton<IChatDraftStateService>(new ChatDraftStateService(_personaServiceMock.Object, NullLogger<ChatDraftStateService>.Instance));
+        services.AddSingleton<IChatDraftStateService>(new ChatDraftStateService(_personaServiceMock.Object, new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ChatDraftStateService>.Instance));
         services.AddSingleton<ILogger<ChatViewModel>>(NullLogger<ChatViewModel>.Instance);
         services.AddSingleton<ILogger<ChatReloadCoordinator>>(NullLogger<ChatReloadCoordinator>.Instance);
         services.AddSingleton<ILogger<SessionScopeFactory>>(NullLogger<SessionScopeFactory>.Instance);
@@ -67,6 +67,8 @@ public sealed class SessionScopeFactoryTests
         _factory = new SessionScopeFactory(
             scopeFactory,
             _personaServiceMock.Object,
+            new Percolator.Infrastructure.Events.InMemoryEventBus(
+                NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance),
             NullLogger<SessionScopeFactory>.Instance);
     }
 

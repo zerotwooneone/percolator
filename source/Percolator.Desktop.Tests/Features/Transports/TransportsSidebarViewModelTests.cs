@@ -35,6 +35,7 @@ public sealed class TransportsSidebarViewModelTests
     private Mock<IWindowManager> _windowManagerMock = null!;
     private Mock<ILocalIdentityKeyStore> _identityKeyStoreMock = null!;
     private Mock<IRelayDirectory> _relayDirectoryMock = null!;
+    private Mock<Percolator.Application.Delivery.IRelayDeletionWorkflow> _relayDeletionWorkflowMock = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private PublicIdentityId _personaId;
     private ActivePersonaModel _personaModel = null!;
@@ -53,13 +54,14 @@ public sealed class TransportsSidebarViewModelTests
         _previousSyncContext = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new ImmediateSynchronizationContext());
 
-        _navigationService = new ShellNavigationStateService(NullLogger<ShellNavigationStateService>.Instance);
+        _navigationService = new ShellNavigationStateService(new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ShellNavigationStateService>.Instance);
         _relayStateServiceMock = new Mock<IRelayStateService>();
         _fakeInboundService = new FakeInboundRequestStateService();
         _currentPersonaServiceMock = new Mock<ICurrentPersonaService>();
         _windowManagerMock = new Mock<IWindowManager>();
         _identityKeyStoreMock = new Mock<ILocalIdentityKeyStore>();
         _relayDirectoryMock = new Mock<IRelayDirectory>();
+        _relayDeletionWorkflowMock = new Mock<Percolator.Application.Delivery.IRelayDeletionWorkflow>();
         _currentPersonaChanged = new Subject<ActivePersonaModel?>();
 
         _personaId = PublicIdentityId.New();
@@ -96,7 +98,7 @@ public sealed class TransportsSidebarViewModelTests
             _windowManagerMock.Object,
             NullLogger<TransportsSidebarViewModel>.Instance,
             _identityKeyStoreMock.Object,
-            _relayDirectoryMock.Object);
+            _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
     }
 
     [Test]
@@ -104,14 +106,15 @@ public sealed class TransportsSidebarViewModelTests
     {
         var logger = NullLogger<TransportsSidebarViewModel>.Instance;
 
-        Action act1 = () => new TransportsSidebarViewModel(null!, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object);
-        Action act2 = () => new TransportsSidebarViewModel(_navigationService, null!, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object);
-        Action act3 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, null!, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object);
-        Action act4 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, null!, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object);
-        Action act5 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, null!, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object);
-        Action act6 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, null!, _identityKeyStoreMock.Object, _relayDirectoryMock.Object);
-        Action act7 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, null!, _relayDirectoryMock.Object);
-        Action act8 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, null!);
+        Action act1 = () => new TransportsSidebarViewModel(null!, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act2 = () => new TransportsSidebarViewModel(_navigationService, null!, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act3 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, null!, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act4 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, null!, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act5 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, null!, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act6 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, null!, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act7 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, null!, _relayDirectoryMock.Object, _relayDeletionWorkflowMock.Object);
+        Action act8 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, null!, _relayDeletionWorkflowMock.Object);
+        Action act9 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -121,6 +124,7 @@ public sealed class TransportsSidebarViewModelTests
         act6.Should().Throw<ArgumentNullException>();
         act7.Should().Throw<ArgumentNullException>();
         act8.Should().Throw<ArgumentNullException>();
+        act9.Should().Throw<ArgumentNullException>();
     }
 
     [Test]

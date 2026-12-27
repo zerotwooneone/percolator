@@ -31,6 +31,8 @@ public sealed class ChatsSidebarViewModelTests
     private Mock<IRelayStateService> _relayStateServiceMock = null!;
     private Mock<ICurrentPersonaService> _currentPersonaMock = null!;
     private Mock<IWindowManager> _windowManagerMock = null!;
+    private Mock<IDialogService> _dialogServiceMock = null!;
+    private Mock<Percolator.Application.Connections.IPeerDeletionWorkflow> _peerDeletionWorkflowMock = null!;
     private ObservableList<RelayChannelModel> _relaysList = null!;
     private SynchronizationContext? _previousSyncContext;
 
@@ -49,11 +51,13 @@ public sealed class ChatsSidebarViewModelTests
         _previousSyncContext = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new ImmediateSynchronizationContext());
 
-        _navigationService = new ShellNavigationStateService(NullLogger<ShellNavigationStateService>.Instance);
+        _navigationService = new ShellNavigationStateService(new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ShellNavigationStateService>.Instance);
         _fakeConversationService = new FakeConversationStateService();
         _relayStateServiceMock = new Mock<IRelayStateService>();
         _currentPersonaMock = new Mock<ICurrentPersonaService>();
         _windowManagerMock = new Mock<IWindowManager>();
+        _dialogServiceMock = new Mock<IDialogService>();
+        _peerDeletionWorkflowMock = new Mock<Percolator.Application.Connections.IPeerDeletionWorkflow>();
 
         _relayId = PublicIdentityId.New();
         _personaId = PublicIdentityId.New();
@@ -82,6 +86,8 @@ public sealed class ChatsSidebarViewModelTests
             _relayStateServiceMock.Object,
             _currentPersonaMock.Object,
             _windowManagerMock.Object,
+            _dialogServiceMock.Object,
+            _peerDeletionWorkflowMock.Object,
             NullLogger<ChatsSidebarViewModel>.Instance);
     }
 
@@ -90,12 +96,14 @@ public sealed class ChatsSidebarViewModelTests
     {
         var logger = NullLogger<ChatsSidebarViewModel>.Instance;
 
-        Action act1 = () => new ChatsSidebarViewModel(null!, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, logger);
-        Action act2 = () => new ChatsSidebarViewModel(_navigationService, null!, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, logger);
-        Action act3 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, null!, _currentPersonaMock.Object, _windowManagerMock.Object, logger);
-        Action act4 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, null!, _windowManagerMock.Object, logger);
-        Action act5 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, null!, logger);
-        Action act6 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, null!);
+        Action act1 = () => new ChatsSidebarViewModel(null!, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, logger);
+        Action act2 = () => new ChatsSidebarViewModel(_navigationService, null!, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, logger);
+        Action act3 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, null!, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, logger);
+        Action act4 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, null!, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, logger);
+        Action act5 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, null!, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, logger);
+        Action act6 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, null!, _peerDeletionWorkflowMock.Object, logger);
+        Action act7 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, null!, logger);
+        Action act8 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -103,6 +111,8 @@ public sealed class ChatsSidebarViewModelTests
         act4.Should().Throw<ArgumentNullException>();
         act5.Should().Throw<ArgumentNullException>();
         act6.Should().Throw<ArgumentNullException>();
+        act7.Should().Throw<ArgumentNullException>();
+        act8.Should().Throw<ArgumentNullException>();
     }
 
     [Test]

@@ -10,6 +10,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
 using Percolator.Apps.Chat.Features.Messaging;
+using Percolator.Application.Connections;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
@@ -34,6 +35,8 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
     private readonly IRelayStateService _relayStateService;
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IWindowManager _windowManager;
+    private readonly IDialogService _dialogService;
+    private readonly IPeerDeletionWorkflow _peerDeletionWorkflow;
     private readonly ILogger<ChatsSidebarViewModel> _logger;
 
     private readonly ObservableList<ConversationSummaryModel> _directList = new();
@@ -80,6 +83,8 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         IRelayStateService relayStateService,
         ICurrentPersonaService currentPersonaService,
         IWindowManager windowManager,
+        IDialogService dialogService,
+        IPeerDeletionWorkflow peerDeletionWorkflow,
         ILogger<ChatsSidebarViewModel> logger)
     {
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
@@ -87,6 +92,8 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
+        _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
+        _peerDeletionWorkflow = peerDeletionWorkflow ?? throw new ArgumentNullException(nameof(peerDeletionWorkflow));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         var directView = _directList.CreateView(x => x);
@@ -178,7 +185,7 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
             var result = await _windowManager
                 .ShowDialogAsync<AddConnectionDialogViewModel, PublicIdentityId, AddConnectionDialogResult>(persona.IdentityId)
                 .ConfigureAwait(true);
-            if (result != null && result.Status == OutboundConnectionStatus.RelayAdded)
+            if (result != null && result.Status == Percolator.Desktop.Features.Transports.Models.OutboundConnectionStatus.RelayAdded)
             {
                 await _relayStateService.LoadRelaysForPersonaAsync(persona.IdentityId).ConfigureAwait(true);
             }
@@ -206,6 +213,41 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to open Group Creation dialog from chats sidebar");
+        }
+    }
+
+    /// <summary>
+    /// Context-menu [ Delete Contact ] on a 1:1 row — confirms, then atomically shreds the
+    /// contact, its channel, messages, and wire state. Key pins are retained so a re-added
+    /// contact cannot silently swap identity keys ([DESK-11]).
+    /// </summary>
+    [RelayCommand]
+    private async Task DeletePeerAsync(ConversationSummaryModel? conversation, System.Threading.CancellationToken ct)
+    {
+        if (conversation is null || conversation.Kind != ConversationChannelKind.Direct)
+        {
+            return;
+        }
+
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona == null || !persona.IdentityId.IsValid) return;
+
+        var confirm = await _dialogService.ShowAsync(new DialogRequest(
+            "Delete Contact",
+            $"Remove {conversation.DisplayName} and erase the conversation and all wire state on this device? The contact's identity key stays pinned so a re-added contact can't silently swap keys.",
+            "Delete Contact",
+            "Cancel"), ct).ConfigureAwait(true);
+        if (confirm != DialogResult.Primary)
+        {
+            return;
+        }
+
+        var result = await _peerDeletionWorkflow
+            .DeletePeerAsync(persona.IdentityId, conversation.PeerOrGroupId, ct)
+            .ConfigureAwait(true);
+        if (result.IsFailure)
+        {
+            _logger.LogWarning("Delete Contact failed for {PeerId}: {Error}", conversation.PeerOrGroupId, result.Error.Description);
         }
     }
 

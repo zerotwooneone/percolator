@@ -37,6 +37,9 @@ public sealed class MainWindowViewModelTests
     private Mock<IRelayStateService> _relayStateServiceMock = null!;
     private Mock<ILocalIdentityKeyStore> _identityKeyStoreMock = null!;
     private Mock<IRelayDirectory> _relayDirectoryMock = null!;
+    private Mock<Percolator.Application.Delivery.IRelayDeletionWorkflow> _relayDeletionWorkflowMock = null!;
+    private Mock<IDialogService> _dialogServiceMock = null!;
+    private Mock<Percolator.Application.Connections.IPeerDeletionWorkflow> _peerDeletionWorkflowMock = null!;
     private FakeInboundRequestStateService _fakeInboundService = null!;
     private FakeConversationStateService _fakeConversationService = null!;
     private TransportsSidebarViewModel _transportsSidebar = null!;
@@ -58,13 +61,16 @@ public sealed class MainWindowViewModelTests
         _previousSyncContext = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(new ImmediateSynchronizationContext());
 
-        _navigationService = new ShellNavigationStateService(NullLogger<ShellNavigationStateService>.Instance);
+        _navigationService = new ShellNavigationStateService(new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ShellNavigationStateService>.Instance);
         _currentPersonaServiceMock = new Mock<ICurrentPersonaService>();
         _sessionScopeFactoryMock = new Mock<ISessionScopeFactory>();
         _windowManagerMock = new Mock<IWindowManager>();
         _relayStateServiceMock = new Mock<IRelayStateService>();
         _identityKeyStoreMock = new Mock<ILocalIdentityKeyStore>();
         _relayDirectoryMock = new Mock<IRelayDirectory>();
+        _relayDeletionWorkflowMock = new Mock<Percolator.Application.Delivery.IRelayDeletionWorkflow>();
+        _dialogServiceMock = new Mock<IDialogService>();
+        _peerDeletionWorkflowMock = new Mock<Percolator.Application.Connections.IPeerDeletionWorkflow>();
         _fakeInboundService = new FakeInboundRequestStateService();
         _fakeConversationService = new FakeConversationStateService();
         _currentPersonaChanged = new Subject<ActivePersonaModel?>();
@@ -91,7 +97,8 @@ public sealed class MainWindowViewModelTests
             _windowManagerMock.Object,
             NullLogger<TransportsSidebarViewModel>.Instance,
             _identityKeyStoreMock.Object,
-            _relayDirectoryMock.Object);
+            _relayDirectoryMock.Object,
+            _relayDeletionWorkflowMock.Object);
 
         _chatsSidebar = new ChatsSidebarViewModel(
             _navigationService,
@@ -99,6 +106,8 @@ public sealed class MainWindowViewModelTests
             _relayStateServiceMock.Object,
             _currentPersonaServiceMock.Object,
             _windowManagerMock.Object,
+            _dialogServiceMock.Object,
+            _peerDeletionWorkflowMock.Object,
             NullLogger<ChatsSidebarViewModel>.Instance);
     }
 

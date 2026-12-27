@@ -43,7 +43,7 @@ public sealed class RelayStateServiceTests
         _directoryMock = new Mock<IRelayDirectory>();
         _provisionerMock = new Mock<IRelayMailboxProvisioner>();
         _currentPersonaMock = new Mock<ICurrentPersonaService>();
-        _navigationService = new ShellNavigationStateService(NullLogger<ShellNavigationStateService>.Instance);
+        _navigationService = new ShellNavigationStateService(new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ShellNavigationStateService>.Instance);
         _currentPersonaChanged = new Subject<ActivePersonaModel?>();
 
         _personaId = PublicIdentityId.New();

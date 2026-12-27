@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging;
 using ObservableCollections;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Application.Channels.Events;
+using Percolator.Application.Connections.Events;
 using Percolator.Application.Ports;
 using Percolator.Application.Profiles.Events;
 using Percolator.Desktop.Common;
@@ -226,6 +227,52 @@ public sealed class ConversationStateService : IConversationStateService
                     if (_disposed || !_activePersonaId.HasValue) return;
 
                     if (_conversationsList.Any(c => c.ConversationId == evt.ChannelId))
+                    {
+                        TriggerReload(_activePersonaId.Value);
+                    }
+                }
+            })
+            .AddTo(ref _bag);
+
+        eventSubscriber.ObserveEvent<PeerContactDeletedEvent>()
+            .Subscribe(evt =>
+            {
+                lock (_lock)
+                {
+                    if (_disposed || !_activePersonaId.HasValue) return;
+
+                    if (evt.OwnerIdentityId == _activePersonaId.Value)
+                    {
+                        TriggerReload(_activePersonaId.Value);
+                    }
+                }
+            })
+            .AddTo(ref _bag);
+
+        eventSubscriber.ObserveEvent<PersonaRelayUnlinkedEvent>()
+            .Subscribe(evt =>
+            {
+                lock (_lock)
+                {
+                    if (_disposed || !_activePersonaId.HasValue) return;
+
+                    if (evt.OwnerIdentityId == _activePersonaId.Value)
+                    {
+                        TriggerReload(_activePersonaId.Value);
+                    }
+                }
+            })
+            .AddTo(ref _bag);
+
+        eventSubscriber.ObserveEvent<ChannelHistoryClearedEvent>()
+            .Subscribe(evt =>
+            {
+                lock (_lock)
+                {
+                    if (_disposed || !_activePersonaId.HasValue) return;
+
+                    if (evt.OwnerIdentityId == _activePersonaId.Value
+                        && _conversationsList.Any(c => c.ConversationId == evt.ChannelId))
                     {
                         TriggerReload(_activePersonaId.Value);
                     }

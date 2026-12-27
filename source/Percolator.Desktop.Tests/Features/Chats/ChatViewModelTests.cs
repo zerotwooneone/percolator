@@ -73,7 +73,7 @@ public sealed class ChatViewModelTests
         _currentPersonaServiceMock.Setup(p => p.CurrentPersonaChanged)
             .Returns(R3.Observable.Empty<ActivePersonaModel?>());
 
-        _draftStateService = new ChatDraftStateService(_currentPersonaServiceMock.Object, NullLogger<ChatDraftStateService>.Instance);
+        _draftStateService = new ChatDraftStateService(_currentPersonaServiceMock.Object, new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ChatDraftStateService>.Instance);
         _timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
 
         _actionHandlerMock = new Mock<IFileTransferActionHandler>();

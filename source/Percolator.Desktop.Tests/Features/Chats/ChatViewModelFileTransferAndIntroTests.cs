@@ -82,7 +82,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _currentPersonaServiceMock.Setup(p => p.CurrentPersonaChanged)
             .Returns(_personaChangedSubject);
 
-        _draftStateService = new ChatDraftStateService(_currentPersonaServiceMock.Object, NullLogger<ChatDraftStateService>.Instance);
+        _draftStateService = new ChatDraftStateService(_currentPersonaServiceMock.Object, new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ChatDraftStateService>.Instance);
         _timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
 
         _actionHandlerMock = new Mock<IFileTransferActionHandler>();

@@ -166,7 +166,8 @@ public sealed class ExchangeViewModelTests
         ExchangeManageViewModel vm,
         Mock<IExchangeDirectory> exchanges,
         Mock<IWindowManager> windows,
-        Mock<IDialogContext<ExchangeManageInput, bool>> contextMock) ManageFixture(
+        Mock<IDialogContext<ExchangeManageInput, bool>> contextMock,
+        Mock<Percolator.Application.Delivery.IRelayDeletionWorkflow> relayDeletion) ManageFixture(
             IReadOnlyList<PersonaDirectoryEntry> personas,
             ExchangeTileViewModel tile)
     {
@@ -177,6 +178,9 @@ public sealed class ExchangeViewModelTests
         relayDirectory
             .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<RelayDirectoryEntry>());
+        var relayDeletion = new Mock<Percolator.Application.Delivery.IRelayDeletionWorkflow>(MockBehavior.Strict);
+        var transport = new Mock<IPeerTransportServer>(MockBehavior.Strict);
+        transport.SetupGet(t => t.IsRunning).Returns(false);
         var contextMock = new Mock<IDialogContext<ExchangeManageInput, bool>>();
         contextMock.SetupGet(c => c.Data).Returns(new ExchangeManageInput(tile, personas));
 
@@ -187,8 +191,10 @@ public sealed class ExchangeViewModelTests
             new IdenticonGenerator(),
             dialogs.Object,
             relayDirectory.Object,
+            relayDeletion.Object,
+            transport.Object,
             NullLogger<ExchangeManageViewModel>.Instance);
-        return (vm, exchanges, windows, contextMock);
+        return (vm, exchanges, windows, contextMock, relayDeletion);
     }
 
     [Test]
@@ -197,7 +203,7 @@ public sealed class ExchangeViewModelTests
         var personas = new[] { Persona("Alice"), Persona("Bob") };
         var entry = Entry("Hub", linkedPersonas: personas[0].IdentityId.Value);
         var tile = new ExchangeTileViewModel(entry, Array.Empty<PersonaAvatarChip>(), Avatar());
-        var (vm, exchanges, _, _) = ManageFixture(personas, tile);
+        var (vm, exchanges, _, _, _) = ManageFixture(personas, tile);
 
         vm.Personas[0].IsLinked.Should().BeTrue("already-linked personas arrive checked");
         vm.Personas[1].IsLinked.Should().BeFalse();
@@ -227,17 +233,17 @@ public sealed class ExchangeViewModelTests
         var personas = new[] { Persona("Alice") };
         var entry = Entry("Hub", linkedPersonas: personas[0].IdentityId.Value);
         var tile = new ExchangeTileViewModel(entry, Array.Empty<PersonaAvatarChip>(), Avatar());
-        var (vm, exchanges, windows, _) = ManageFixture(personas, tile);
+        var (vm, exchanges, windows, _, relayDeletion) = ManageFixture(personas, tile);
 
         windows
             .Setup(w => w.ShowDialogAsync<StopUsingExchangeDialogViewModel, StopUsingExchangeInput, StopUsingExchangeResult>(
                 It.Is<StopUsingExchangeInput>(i => i.CanPurgeQueue),
                 It.IsAny<Avalonia.Controls.Window?>()))
             .ReturnsAsync(new StopUsingExchangeResult(Confirmed: true, PurgeQueuedEnvelopes: true));
-        exchanges
-            .Setup(e => e.UnlinkPersonaAsync(
-                It.Is<PublicIdentityId>(r => r.Value == tile.RelayIdentityId),
+        relayDeletion
+            .Setup(w => w.UnlinkPersonaFromRelayAsync(
                 It.Is<PublicIdentityId>(p => p == personas[0].IdentityId),
+                It.Is<PublicIdentityId>(r => r.Value == tile.RelayIdentityId),
                 true,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult.Success());
@@ -245,13 +251,13 @@ public sealed class ExchangeViewModelTests
         vm.Personas[0].IsLinked = false;
         await vm.TogglePersonaCommand.ExecutionTask!;
 
-        exchanges.Verify(e => e.UnlinkPersonaAsync(
-                It.IsAny<PublicIdentityId>(),
+        relayDeletion.Verify(w => w.UnlinkPersonaFromRelayAsync(
                 It.Is<PublicIdentityId>(p => p == personas[0].IdentityId),
+                It.Is<PublicIdentityId>(r => r.Value == tile.RelayIdentityId),
                 true,
                 It.IsAny<CancellationToken>()),
             Times.Once,
-            "the purge flag must flow to the service when the user opts in");
+            "the purge flag must flow to the atomic unlink workflow when the user opts in");
         vm.Personas[0].IsLinked.Should().BeFalse();
     }
 
@@ -261,7 +267,7 @@ public sealed class ExchangeViewModelTests
         var personas = new[] { Persona("Alice") };
         var entry = Entry("Hub", selfHosted: false, linkedPersonas: personas[0].IdentityId.Value);
         var tile = new ExchangeTileViewModel(entry, Array.Empty<PersonaAvatarChip>(), Avatar());
-        var (vm, exchanges, windows, _) = ManageFixture(personas, tile);
+        var (vm, exchanges, windows, _, relayDeletion) = ManageFixture(personas, tile);
 
         windows
             .Setup(w => w.ShowDialogAsync<StopUsingExchangeDialogViewModel, StopUsingExchangeInput, StopUsingExchangeResult>(
@@ -272,7 +278,7 @@ public sealed class ExchangeViewModelTests
         vm.Personas[0].IsLinked = false;
         await vm.TogglePersonaCommand.ExecutionTask!;
 
-        exchanges.Verify(e => e.UnlinkPersonaAsync(
+        relayDeletion.Verify(w => w.UnlinkPersonaFromRelayAsync(
                 It.IsAny<PublicIdentityId>(),
                 It.IsAny<PublicIdentityId>(),
                 It.IsAny<bool>(),
@@ -288,7 +294,7 @@ public sealed class ExchangeViewModelTests
         var personas = new[] { Persona("Alice") };
         var entry = Entry("Remote", selfHosted: false, linkedPersonas: personas[0].IdentityId.Value);
         var tile = new ExchangeTileViewModel(entry, Array.Empty<PersonaAvatarChip>(), Avatar());
-        var (vm, _, windows, _) = ManageFixture(personas, tile);
+        var (vm, _, windows, _, _) = ManageFixture(personas, tile);
 
         StopUsingExchangeInput? capturedInput = null;
         windows
@@ -312,7 +318,7 @@ public sealed class ExchangeViewModelTests
         var personas = new[] { Persona("Alice") };
         var entry = Entry("Hub", port: 5200);
         var tile = new ExchangeTileViewModel(entry, Array.Empty<PersonaAvatarChip>(), Avatar());
-        var (vm, exchanges, windows, contextMock) = ManageFixture(personas, tile);
+        var (vm, exchanges, windows, contextMock, _) = ManageFixture(personas, tile);
 
         windows
             .Setup(w => w.ShowDialogAsync<CreatePersonaDialogViewModel, PersonaEditorInput, PersonaEditorResult?>(

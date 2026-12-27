@@ -45,12 +45,12 @@ public sealed class DirectoryServiceTests
 
     private static PersonaDirectoryService PersonaService(
         out Mock<IIdentityProfileRepository> profiles,
-        out Mock<ILocalIdentityKeyStore> keys,
+        out Mock<Percolator.Application.Identities.IPersonaDeletionWorkflow> deletionWorkflow,
         out Mock<IDesktopSettingsRepository> settings,
         out Mock<Percolator.Apps.Chat.Features.Profiles.IProfileSyncWorkflow> profileSync)
     {
         profiles = new Mock<IIdentityProfileRepository>(MockBehavior.Strict);
-        keys = new Mock<ILocalIdentityKeyStore>(MockBehavior.Strict);
+        deletionWorkflow = new Mock<Percolator.Application.Identities.IPersonaDeletionWorkflow>(MockBehavior.Strict);
         settings = new Mock<IDesktopSettingsRepository>(MockBehavior.Strict);
         var provisioning = new Mock<Percolator.Application.Identities.IPersonaProvisioningService>(MockBehavior.Strict);
         profileSync = new Mock<Percolator.Apps.Chat.Features.Profiles.IProfileSyncWorkflow>(MockBehavior.Strict);
@@ -69,7 +69,7 @@ public sealed class DirectoryServiceTests
             .Setup(f => f.CreateScope())
             .Returns(scope.Object);
         return new PersonaDirectoryService(
-            profiles.Object, keys.Object, settings.Object, scopeFactory.Object);
+            profiles.Object, settings.Object, scopeFactory.Object, deletionWorkflow.Object);
     }
 
     [Test]
@@ -146,93 +146,34 @@ public sealed class DirectoryServiceTests
     }
 
     [Test]
-    public async Task PersonaShredAndDelete_RemovesKeysProfileAndSettings()
+    public async Task PersonaShredAndDelete_DelegatesToPersonaDeletionWorkflow()
     {
         var svc = PersonaService(
-            out var profiles, out var keys, out var settings, out _);
+            out _, out var deletionWorkflow, out _, out _);
         var id = new PublicIdentityId(Guid.NewGuid());
-        keys
-            .Setup(k => k.DeleteIdentityKeysAsync(id, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-        profiles
-            .Setup(p => p.DeleteAsync(id, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-        settings
-            .Setup(s => s.DeleteAsync(id.Value, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+        deletionWorkflow
+            .Setup(w => w.DeletePersonaAsync(id, true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult.Success());
 
         await svc.ShredAndDeleteAsync(id);
 
-        keys.Verify(k => k.DeleteIdentityKeysAsync(id, It.IsAny<CancellationToken>()), Times.Once);
-        profiles.Verify(p => p.DeleteAsync(id, It.IsAny<CancellationToken>()), Times.Once);
-        settings.Verify(s => s.DeleteAsync(id.Value, It.IsAny<CancellationToken>()), Times.Once,
-            "the desktop launch-settings row must leave with the persona");
+        deletionWorkflow.Verify(
+            w => w.DeletePersonaAsync(id, true, It.IsAny<CancellationToken>()),
+            Times.Once,
+            "the atomic teardown workflow owns key/profile/settings shred plus every persona-scoped table");
     }
 
     [Test]
-    public async Task PersonaShredAndDelete_SettingsRowIsGone()
+    public void PersonaShredAndDelete_WhenWorkflowFails_Throws()
     {
-        // STOR-04 parity: the shred must reach the vault's identity_settings row — assert
-        // state (the row is gone afterward) through a real repository over an in-memory
-        // store, not just an interaction verify.
-        var fakeSettings = new FakeDesktopSettingsRepository();
-        var keys = new Mock<ILocalIdentityKeyStore>(MockBehavior.Strict);
-        var profiles = new Mock<IIdentityProfileRepository>(MockBehavior.Strict);
-        keys
-            .Setup(k => k.DeleteIdentityKeysAsync(It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-        profiles
-            .Setup(p => p.DeleteAsync(It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-        var svc = new PersonaDirectoryService(
-            profiles.Object, keys.Object,
-            fakeSettings,
-            new Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(MockBehavior.Strict).Object);
-
+        var svc = PersonaService(
+            out _, out var deletionWorkflow, out _, out _);
         var id = new PublicIdentityId(Guid.NewGuid());
-        await fakeSettings.SaveAsync(id.Value, new IdentityLaunchSettings(5100, 5101, true, 2));
-        (await fakeSettings.GetAsync(id.Value)).Should().NotBeNull();
+        deletionWorkflow
+            .Setup(w => w.DeletePersonaAsync(id, true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult.Failure(new DomainError("PERSONA_DELETE_FAILED", "tx aborted")));
 
-        await svc.ShredAndDeleteAsync(id);
-
-        (await fakeSettings.GetAsync(id.Value)).Should().BeNull(
-            "a shredded persona must not leave its launch-settings row behind in the vault");
-    }
-
-    /// <summary>Minimal in-memory <see cref="IDesktopSettingsRepository"/> for state assertions.</summary>
-    private sealed class FakeDesktopSettingsRepository : IDesktopSettingsRepository
-    {
-        private readonly Dictionary<Guid, IdentityLaunchSettings> _rows = new();
-        private readonly Dictionary<string, string> _appSettings = new();
-
-        public Task<IdentityLaunchSettings?> GetAsync(Guid identityId, CancellationToken ct = default) =>
-            Task.FromResult(_rows.TryGetValue(identityId, out var s) ? s : null);
-
-        public Task<IReadOnlyList<(PublicIdentityId IdentityId, IdentityLaunchSettings Settings)>> GetAllAsync(
-            CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<(PublicIdentityId, IdentityLaunchSettings)>>(
-                _rows.Select(kv => (new PublicIdentityId(kv.Key), kv.Value)).ToList());
-
-        public Task SaveAsync(Guid identityId, IdentityLaunchSettings settings, CancellationToken ct = default)
-        {
-            _rows[identityId] = settings;
-            return Task.CompletedTask;
-        }
-
-        public Task DeleteAsync(Guid identityId, CancellationToken ct = default)
-        {
-            _rows.Remove(identityId);
-            return Task.CompletedTask;
-        }
-
-        public Task<string?> GetAppSettingAsync(string key, CancellationToken ct = default) =>
-            Task.FromResult(_appSettings.TryGetValue(key, out var v) ? v : null);
-
-        public Task SetAppSettingAsync(string key, string value, CancellationToken ct = default)
-        {
-            _appSettings[key] = value;
-            return Task.CompletedTask;
-        }
+        Assert.ThrowsAsync<InvalidOperationException>(() => svc.ShredAndDeleteAsync(id));
     }
 
     // ---- ExchangeDirectoryService ----

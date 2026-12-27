@@ -28,6 +28,13 @@
                                     ToolTip.Tip="{Binding DisplayName}"
                                     Command="{Binding $parent[UserControl].((vm:TransportsSidebarViewModel)DataContext).SelectRelayCommand}"
                                     CommandParameter="{Binding RelayIdentityId}">
+                                <Button.ContextFlyout>
+                                    <MenuFlyout>
+                                        <MenuItem Header="Remove Relay"
+                                                  Command="{Binding $parent[UserControl].((vm:TransportsSidebarViewModel)DataContext).RemoveRelayCommand}"
+                                                  CommandParameter="{Binding}" />
+                                    </MenuFlyout>
+                                </Button.ContextFlyout>
                                 <Grid Width="40" Height="40">
                                     <!-- Relay Avatar / Icon -->
                                     <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"

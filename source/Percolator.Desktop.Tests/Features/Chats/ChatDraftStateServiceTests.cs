@@ -33,7 +33,7 @@ public sealed class ChatDraftStateServiceTests
         _currentPersonaServiceMock.Setup(p => p.CurrentPersonaChanged)
             .Returns(Observable.Empty<ActivePersonaModel?>());
 
-        _service = new ChatDraftStateService(_currentPersonaServiceMock.Object, NullLogger<ChatDraftStateService>.Instance);
+        _service = new ChatDraftStateService(_currentPersonaServiceMock.Object, new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ChatDraftStateService>.Instance);
         _personaA = PublicIdentityId.New();
         _personaB = PublicIdentityId.New();
         _channel1 = ChannelId.New();
@@ -122,7 +122,7 @@ public sealed class ChatDraftStateServiceTests
         _currentPersonaServiceMock.Setup(p => p.CurrentPersonaChanged)
             .Returns(personaSubject);
 
-        using var service = new ChatDraftStateService(_currentPersonaServiceMock.Object, NullLogger<ChatDraftStateService>.Instance);
+        using var service = new ChatDraftStateService(_currentPersonaServiceMock.Object, new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ChatDraftStateService>.Instance);
 
         service.SaveDraft(_personaA, _channel1, new ChatDraftModel("Draft A1", 0, Array.Empty<string>(), null));
         service.SaveDraft(_personaB, _channel2, new ChatDraftModel("Draft B2", 0, Array.Empty<string>(), null));

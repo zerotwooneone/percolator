@@ -10,10 +10,13 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
+using Percolator.Application.Delivery;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Shell.Models;
+using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Desktop.Features.Startup.ViewModels;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
@@ -39,6 +42,7 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     private readonly ILogger<TransportsSidebarViewModel> _logger;
     private readonly ILocalIdentityKeyStore _identityKeyStore;
     private readonly IRelayDirectory _relayDirectory;
+    private readonly IRelayDeletionWorkflow _relayDeletionWorkflow;
 
     public TransportsSidebarViewModel(
         IShellNavigationStateService navigationService,
@@ -48,7 +52,8 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         IWindowManager windowManager,
         ILogger<TransportsSidebarViewModel> logger,
         ILocalIdentityKeyStore identityKeyStore,
-        IRelayDirectory relayDirectory)
+        IRelayDirectory relayDirectory,
+        IRelayDeletionWorkflow relayDeletionWorkflow)
     {
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
         _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
@@ -58,6 +63,7 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _relayDeletionWorkflow = relayDeletionWorkflow ?? throw new ArgumentNullException(nameof(relayDeletionWorkflow));
 
         var view = _relayStateService.Relays;
         Relays = SynchronizationContext.Current != null
@@ -314,6 +320,51 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to open persona profile drawer");
+        }
+    }
+
+    /// <summary>
+    /// Context-menu [ Remove Relay ] on a Left Rail icon — "Stop using this Exchange?"
+    /// confirmation, then the atomic unlink-and-shred teardown. A remote relay with no
+    /// remaining bindings is unregistered entirely ([DESK-11]).
+    /// </summary>
+    [RelayCommand]
+    public async Task RemoveRelayAsync(RelayChannelModel? relay, CancellationToken ct)
+    {
+        if (relay is null) return;
+
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona == null || !persona.IdentityId.IsValid) return;
+
+        try
+        {
+            var result = await _windowManager
+                .ShowDialogAsync<StopUsingExchangeDialogViewModel, StopUsingExchangeInput, StopUsingExchangeResult>(
+                    new StopUsingExchangeInput(persona.DisplayName, relay.DisplayName, relay.IsLocalRelayHost))
+                .ConfigureAwait(true);
+            if (result?.Confirmed != true)
+            {
+                return;
+            }
+
+            var unlink = await _relayDeletionWorkflow
+                .UnlinkPersonaFromRelayAsync(
+                    persona.IdentityId,
+                    relay.RelayIdentityId,
+                    purgeOrDeleteMailbox: relay.IsLocalRelayHost && result.PurgeQueuedEnvelopes,
+                    ct)
+                .ConfigureAwait(true);
+            if (unlink.IsFailure)
+            {
+                _logger.LogWarning("Remove Relay failed for {RelayId}: {Error}", relay.RelayIdentityId, unlink.Error.Description);
+                return;
+            }
+
+            await _relayStateService.LoadRelaysForPersonaAsync(persona.IdentityId).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to remove relay {RelayId}", relay.RelayIdentityId);
         }
     }
 

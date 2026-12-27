@@ -229,6 +229,9 @@ public sealed partial class ChatViewModel : ViewModelBase
         _ = RefreshTransfersAndPendingIntroductionsAsync();
     }
 
+    /// <summary>Re-runs the paginated message query (e.g., after channel history was cleared).</summary>
+    public void TriggerMessageReload() => _reloadCoordinator.TriggerReload();
+
     private async Task LoadInitialMessagesAsync()
     {
         IsLoading = true;

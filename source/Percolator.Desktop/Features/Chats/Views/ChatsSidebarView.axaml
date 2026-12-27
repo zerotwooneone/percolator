@@ -50,6 +50,13 @@
                         <ListBox.ItemTemplate>
                             <DataTemplate x:DataType="m:ConversationSummaryModel">
                                 <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
+                                    <Grid.ContextFlyout>
+                                        <MenuFlyout>
+                                            <MenuItem Header="Delete Contact"
+                                                      Command="{Binding $parent[ListBox].((vm:ChatsSidebarViewModel)DataContext).DeletePeerCommand}"
+                                                      CommandParameter="{Binding}" />
+                                        </MenuFlyout>
+                                    </Grid.ContextFlyout>
                                     <!-- Avatar / Route indicator -->
                                     <controls:PeerAvatar Grid.Column="0"
                                                          DisplayName="{Binding DisplayName}"

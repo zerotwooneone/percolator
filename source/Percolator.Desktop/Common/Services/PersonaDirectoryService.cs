@@ -23,20 +23,20 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
     public const int DefaultPreferredPort = 5100;
 
     private readonly IIdentityProfileRepository _profiles;
-    private readonly ILocalIdentityKeyStore _keys;
     private readonly IDesktopSettingsRepository _settings;
     private readonly IServiceScopeFactory _scopeFactory;
+    private readonly IPersonaDeletionWorkflow _personaDeletionWorkflow;
 
     public PersonaDirectoryService(
         IIdentityProfileRepository profiles,
-        ILocalIdentityKeyStore keys,
         IDesktopSettingsRepository settings,
-        IServiceScopeFactory scopeFactory)
+        IServiceScopeFactory scopeFactory,
+        IPersonaDeletionWorkflow personaDeletionWorkflow)
     {
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
-        _keys = keys ?? throw new ArgumentNullException(nameof(keys));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
+        _personaDeletionWorkflow = personaDeletionWorkflow ?? throw new ArgumentNullException(nameof(personaDeletionWorkflow));
     }
 
     public async Task<IReadOnlyList<PersonaDirectoryEntry>> ListAsync(
@@ -129,9 +129,13 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         PublicIdentityId identityId,
         CancellationToken ct = default)
     {
-        await _keys.DeleteIdentityKeysAsync(identityId, ct).ConfigureAwait(false);
-        await _profiles.DeleteAsync(identityId, ct).ConfigureAwait(false);
-        await _settings.DeleteAsync(identityId.Value, ct).ConfigureAwait(false);
+        var result = await _personaDeletionWorkflow
+            .DeletePersonaAsync(identityId, deleteRemoteRelayAccounts: true, ct)
+            .ConfigureAwait(false);
+        if (result.IsFailure)
+        {
+            throw new InvalidOperationException(result.Error.Description);
+        }
     }
 
     private PersonaDirectoryEntry ToEntry(
