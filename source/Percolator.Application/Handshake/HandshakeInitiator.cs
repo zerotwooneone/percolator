@@ -222,6 +222,7 @@ public sealed class HandshakeInitiator : IHandshakeInitiator
             remotePeerId,
             remoteBundle.IdentityKey,
             _timeProvider.UtcNow,
+            IdentityTrustDirection.Sending,
             ct).ConfigureAwait(false);
         if (pinOutcome == IdentityPinOutcome.KeyMismatch)
         {

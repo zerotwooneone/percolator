@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security;
 
 public sealed class SqlPeerContactQueryService : IPeerContactQueryService
 {
@@ -97,6 +98,44 @@ public sealed class SqlPeerContactQueryService : IPeerContactQueryService
                 devices,
                 entity.CreatedAtUtc,
                 entity.LastSeenAtUtc ?? entity.CreatedAtUtc);
+        });
+    }
+
+    public Task<PeerVerificationReadModel> GetPeerVerificationAsync(
+        Domain.Identities.PublicIdentityId ownerId, Domain.Identities.PublicIdentityId peerId, CancellationToken ct = default)
+    {
+        return WithContextAsync(async db =>
+        {
+            var ownerGuid = ownerId.Value;
+            var peerGuid = peerId.Value;
+
+            var ownerKeyEntity = await db.VaultIdentityKeys
+                .AsNoTracking()
+                .FirstOrDefaultAsync(k => k.Id == ownerGuid, ct).ConfigureAwait(false);
+            var pinEntity = await db.PeerIdentityKeyPins
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.OwnerIdentityId == ownerGuid && p.PeerIdentityId == peerGuid, ct)
+                .ConfigureAwait(false);
+
+            IdentityKey? pinnedKey = pinEntity?.IdentityPublicKey is { Length: 32 } bytes
+                ? IdentityKey.FromSpan(bytes)
+                : null;
+
+            string? safetyNumber = null;
+            if (ownerKeyEntity?.PublicKey is { Length: 32 } ownerKeyBytes && pinnedKey is not null)
+            {
+                var raw = SafetyNumberGenerator.Compute60DigitFingerprint(
+                    ownerId, IdentityKey.FromSpan(ownerKeyBytes), peerId, pinnedKey);
+                safetyNumber = SafetyNumberGenerator.FormatSafetyNumberBlocks(raw);
+            }
+
+            return new PeerVerificationReadModel(
+                peerId,
+                pinnedKey,
+                pinEntity is null ? IdentityVerificationStatus.Default : (IdentityVerificationStatus)pinEntity.VerificationStatus,
+                pinEntity?.NeedsApproval ?? false,
+                pinEntity?.VerifiedAtUtc,
+                safetyNumber);
         });
     }
 }

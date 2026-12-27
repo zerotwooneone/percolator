@@ -292,7 +292,7 @@ public sealed class PairwiseDeviceEncryptor : IPairwiseDeviceEncryptor
         }
 
         var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
-            job.OwnerIdentityId, targetId, bundle.IdentityKey, _timeProvider.UtcNow, ct).ConfigureAwait(false);
+            job.OwnerIdentityId, targetId, bundle.IdentityKey, _timeProvider.UtcNow, IdentityTrustDirection.Sending, ct).ConfigureAwait(false);
         if (pinOutcome == IdentityPinOutcome.KeyMismatch)
         {
             return null;

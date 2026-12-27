@@ -216,6 +216,16 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     }
 
     /// <summary>
+    /// Opens the relay-variant inspector drawer for the specified relay tile ([DESK-12]).
+    /// </summary>
+    [RelayCommand]
+    public void OpenRelayInspector(RelayChannelModel? relay)
+    {
+        if (relay is null || !relay.RelayIdentityId.IsValid) return;
+        _navigationService.OpenInspector(new InspectorTarget(InspectorTargetKind.Relay, relay.RelayIdentityId));
+    }
+
+    /// <summary>
     /// Launches the Add Connection dialog and registers any added relay into the Left Rail ([DESK-05], Flow A).
     /// </summary>
     [RelayCommand]

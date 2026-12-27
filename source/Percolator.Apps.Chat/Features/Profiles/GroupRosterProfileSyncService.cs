@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
+using Percolator.Application.Connections.Events;
 using Percolator.Application.Ports;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
@@ -9,6 +10,7 @@ using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Security.Ports;
 using Percolator.PluginSdk;
+using Percolator.PluginSdk.Events;
 using Percolator.PluginSdk.Profiles;
 using Percolator.PluginSdk.Security;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -38,6 +40,7 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
     private readonly IBlobStorageService _blobStorage;
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly IEventPublisher _eventPublisher;
     private readonly ILogger<GroupRosterProfileSyncService> _logger;
     private readonly ConcurrentDictionary<(PublicIdentityId OwnerId, PublicIdentityId MemberId, uint Revision), DateTimeOffset> _failedFetchCooldowns = new();
 
@@ -52,6 +55,7 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
         IBlobStorageService blobStorage,
         ICryptoEngine cryptoEngine,
         IDateTimeProvider timeProvider,
+        IEventPublisher eventPublisher,
         ILogger<GroupRosterProfileSyncService> logger)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
@@ -64,6 +68,7 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
         _blobStorage = blobStorage ?? throw new ArgumentNullException(nameof(blobStorage));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -119,17 +124,29 @@ public sealed class GroupRosterProfileSyncService : IGroupRosterProfileSyncServi
                     return;
                 }
 
-                await _identityKeyPinStore.VerifyOrPinAsync(
-                    localOwnerId, member.Id, contactKey, _timeProvider.UtcNow, token).ConfigureAwait(false);
+                var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
+                    localOwnerId, member.Id, contactKey, _timeProvider.UtcNow,
+                    IdentityTrustDirection.Receiving, token).ConfigureAwait(false);
+                if (pinOutcome == IdentityPinOutcome.KeyRotatedNeedsApproval)
+                {
+                    await _eventPublisher.PublishAsync(new PeerIdentityKeyChangedEvent(
+                        localOwnerId, member.Id, _timeProvider.UtcNow), token).ConfigureAwait(false);
+                }
             }
             else
             {
                 var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
-                    localOwnerId, member.Id, cred.IdentityPublicKey, _timeProvider.UtcNow, token).ConfigureAwait(false);
+                    localOwnerId, member.Id, cred.IdentityPublicKey, _timeProvider.UtcNow,
+                    IdentityTrustDirection.Receiving, token).ConfigureAwait(false);
                 if (pinOutcome == IdentityPinOutcome.KeyMismatch)
                 {
                     _logger.LogWarning("Rejected group member profile credential for {MemberId} in {ChannelId}: TOFU identity key mismatch.", member.Id, channelId);
                     return;
+                }
+                if (pinOutcome == IdentityPinOutcome.KeyRotatedNeedsApproval)
+                {
+                    await _eventPublisher.PublishAsync(new PeerIdentityKeyChangedEvent(
+                        localOwnerId, member.Id, _timeProvider.UtcNow), token).ConfigureAwait(false);
                 }
             }
 

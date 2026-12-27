@@ -22,8 +22,17 @@ public sealed record PeerContactDetailReadModel(
     DateTimeOffset AddedAtUtc,
     DateTimeOffset LastSeenAtUtc);
 
+public sealed record PeerVerificationReadModel(
+    PublicIdentityId PeerId,
+    IdentityKey? PinnedPublicKey,
+    IdentityVerificationStatus VerificationStatus,
+    bool NeedsApproval,
+    DateTimeOffset? VerifiedAtUtc,
+    string? FormattedSafetyNumber);
+
 public interface IPeerContactQueryService
 {
     Task<IReadOnlyList<PeerContactSummaryReadModel>> GetContactSummariesAsync(PublicIdentityId ownerId, CancellationToken ct = default);
     Task<PeerContactDetailReadModel?> GetContactDetailAsync(PublicIdentityId ownerId, PublicIdentityId contactId, CancellationToken ct = default);
+    Task<PeerVerificationReadModel> GetPeerVerificationAsync(PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct = default);
 }

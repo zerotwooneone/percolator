@@ -73,8 +73,14 @@ public sealed class TransportDispatcherTests
     {
         public Task<IdentityKey?> GetPinnedKeyAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, CancellationToken ct = default)
             => Task.FromResult<IdentityKey?>(null);
-        public Task<IdentityPinOutcome> VerifyOrPinAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, IdentityKey observedKey, DateTimeOffset observedAtUtc, CancellationToken ct = default)
+        public Task<PeerIdentityKeyPinRecord?> GetPinRecordAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, CancellationToken ct = default)
+            => Task.FromResult<PeerIdentityKeyPinRecord?>(null);
+        public Task<IdentityPinOutcome> VerifyOrPinAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, IdentityKey observedKey, DateTimeOffset observedAtUtc, IdentityTrustDirection direction = IdentityTrustDirection.Sending, CancellationToken ct = default)
             => Task.FromResult(IdentityPinOutcome.PinnedFirstUse);
+        public Task<DomainResult> AcknowledgeKeyChangeAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, IdentityKey expectedKey, DateTimeOffset timestampUtc, CancellationToken ct = default)
+            => Task.FromResult(DomainResult.Success());
+        public Task<DomainResult> SetVerificationStatusAsync(PublicIdentityId localOwnerId, PublicIdentityId peerId, IdentityKey expectedKey, IdentityVerificationStatus status, DateTimeOffset timestampUtc, CancellationToken ct = default)
+            => Task.FromResult(DomainResult.Success());
     }
 
     private sealed class StubChannelRelayResolver : IChannelRelayResolver

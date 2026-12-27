@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
+using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Desktop.Common.Services;
@@ -60,6 +61,9 @@ public sealed class SessionScopeFactoryTests
         services.AddSingleton(Mock.Of<IFilePickerService>());
         services.AddSingleton(Mock.Of<IPeerIntroductionConsentRepository>());
         services.AddSingleton(Mock.Of<IPersonaAvatarCache>());
+        services.AddSingleton(Mock.Of<Percolator.Desktop.Common.Navigation.IShellNavigationStateService>());
+        services.AddSingleton(Mock.Of<IPeerContactQueryService>());
+        services.AddSingleton<Percolator.PluginSdk.Events.IEventSubscriber>(new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance));
 
         _serviceProvider = services.BuildServiceProvider();
         var scopeFactory = _serviceProvider.GetRequiredService<IServiceScopeFactory>();

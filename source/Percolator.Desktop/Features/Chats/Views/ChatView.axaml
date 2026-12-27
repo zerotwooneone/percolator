@@ -15,13 +15,19 @@
                 BorderBrush="{DynamicResource ControlBorderBrush}"
                 BorderThickness="0,0,0,1"
                 Padding="16,10">
-            <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+                <Grid ColumnDefinitions="*,Auto">
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding ConversationTitle}"
-                               FontSize="16"
-                               FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextPrimaryBrush}"
-                               VerticalAlignment="Center" />
+                    <Button Classes="subtle"
+                            Padding="0"
+                            Command="{Binding OpenInspectorCommand}"
+                            ToolTip.Tip="Open conversation inspector">
+                        <TextBlock Text="{Binding ConversationTitle}"
+                                   FontSize="16"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                   VerticalAlignment="Center" />
+                    </Button>
 
                     <!-- Route badge -->
                     <Border Background="{DynamicResource SurfaceBrush}"
@@ -87,6 +93,25 @@
                     </Button>
                 </StackPanel>
             </Grid>
+
+            <!-- DESK-12: compact amber banner on peer key rotation (SYS-KEY-CHANGE-TRUST-HALT) -->
+            <Button Classes="subtle"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Left"
+                    Margin="0,8,0,0"
+                    Command="{Binding OpenInspectorCommand}"
+                    IsVisible="{Binding SafetyNumberNeedsApproval}"
+                    ToolTip.Tip="Open the inspector to review">
+                <Border Background="#33FFB900"
+                        CornerRadius="4"
+                        Padding="8,4">
+                    <TextBlock Text="⚠ Safety number changed — review before sending."
+                               Foreground="#FFB45309"
+                               FontSize="12"
+                               FontWeight="Medium" />
+                </Border>
+            </Button>
+            </StackPanel>
         </Border>
 
         <!-- 2. Pending Introduction Consent Banner -->

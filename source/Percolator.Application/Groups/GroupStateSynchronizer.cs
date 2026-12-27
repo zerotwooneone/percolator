@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Percolator.Application.Connections.Events;
 using Percolator.Application.Ports;
 using Percolator.Application.Services;
 using Percolator.Domain.Channels.Model;
@@ -179,12 +180,18 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
 
                 if (cred.VerifySignature(channelId, member.Id, _cryptoEngine))
                 {
-                    await _identityKeyPinStore.VerifyOrPinAsync(
+                    var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
                         localOwnerId,
                         member.Id,
                         cred.IdentityPublicKey,
                         _timeProvider.UtcNow,
+                        IdentityTrustDirection.Receiving,
                         ct).ConfigureAwait(false);
+                    if (pinOutcome == IdentityPinOutcome.KeyRotatedNeedsApproval)
+                    {
+                        await _eventPublisher.PublishAsync(new PeerIdentityKeyChangedEvent(
+                            localOwnerId, member.Id, _timeProvider.UtcNow), ct).ConfigureAwait(false);
+                    }
                 }
             }
 

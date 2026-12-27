@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Percolator.Application.Connections.Events;
 using Percolator.Application.Groups;
 using Percolator.Application.Ingress;
 using Percolator.Application.Ports;
@@ -118,12 +119,18 @@ public sealed class HandshakeResponder : IHandshakeResponder
                     envelope.SenderIdentityId,
                     envelope.SenderIdentityKey,
                     _timeProvider.UtcNow,
+                    IdentityTrustDirection.Receiving,
                     ct).ConfigureAwait(false);
                 if (pinOutcome == IdentityPinOutcome.KeyMismatch)
                 {
                     return DomainResult.Failure(new DomainError(
                         "IDENTITY_KEY_MISMATCH",
                         "Group co-member handshake identity key does not match pinned identity key."));
+                }
+                if (pinOutcome == IdentityPinOutcome.KeyRotatedNeedsApproval)
+                {
+                    await _eventPublisher.PublishAsync(new PeerIdentityKeyChangedEvent(
+                        envelope.RecipientIdentityId, envelope.SenderIdentityId, _timeProvider.UtcNow), ct).ConfigureAwait(false);
                 }
 
                 return await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: true, ct).ConfigureAwait(false);
@@ -160,12 +167,18 @@ public sealed class HandshakeResponder : IHandshakeResponder
             envelope.SenderIdentityId,
             envelope.SenderIdentityKey,
             _timeProvider.UtcNow,
+            IdentityTrustDirection.Receiving,
             ct).ConfigureAwait(false);
         if (activePinOutcome == IdentityPinOutcome.KeyMismatch)
         {
             return DomainResult.Failure(new DomainError(
                 "IDENTITY_KEY_MISMATCH",
                 "Contact handshake identity key does not match pinned identity key."));
+        }
+        if (activePinOutcome == IdentityPinOutcome.KeyRotatedNeedsApproval)
+        {
+            await _eventPublisher.PublishAsync(new PeerIdentityKeyChangedEvent(
+                envelope.RecipientIdentityId, envelope.SenderIdentityId, _timeProvider.UtcNow), ct).ConfigureAwait(false);
         }
 
         return await ProcessActiveInvitationAsync(envelope, isGroupCoMemberOnly: false, ct);
@@ -344,11 +357,17 @@ public sealed class HandshakeResponder : IHandshakeResponder
                     envelope.SenderIdentityId,
                     envelope.SenderIdentityKey,
                     _timeProvider.UtcNow,
+                    IdentityTrustDirection.Receiving,
                     ct).ConfigureAwait(false);
                 if (keyPinOutcome == IdentityPinOutcome.KeyMismatch)
                 {
                     return DomainResult.Failure(new DomainError(
                         "IDENTITY_KEY_MISMATCH", "Sender identity key does not match pinned identity key."));
+                }
+                if (keyPinOutcome == IdentityPinOutcome.KeyRotatedNeedsApproval)
+                {
+                    await _eventPublisher.PublishAsync(new PeerIdentityKeyChangedEvent(
+                        envelope.RecipientIdentityId, envelope.SenderIdentityId, _timeProvider.UtcNow), ct).ConfigureAwait(false);
                 }
 
                 if (matched.Value.IsActive)
@@ -500,12 +519,18 @@ public sealed class HandshakeResponder : IHandshakeResponder
                     envelope.SenderIdentityId,
                     envelope.SenderIdentityKey,
                     _timeProvider.UtcNow,
+                    IdentityTrustDirection.Receiving,
                     ct).ConfigureAwait(false);
                 if (keyPinOutcome == IdentityPinOutcome.KeyMismatch)
                 {
                     session.Zeroize();
                     return DomainResult.Failure(new DomainError(
                         "IDENTITY_KEY_MISMATCH", "Sender identity key does not match pinned identity key."));
+                }
+                if (keyPinOutcome == IdentityPinOutcome.KeyRotatedNeedsApproval)
+                {
+                    await _eventPublisher.PublishAsync(new PeerIdentityKeyChangedEvent(
+                        envelope.RecipientIdentityId, envelope.SenderIdentityId, _timeProvider.UtcNow), ct).ConfigureAwait(false);
                 }
 
                 // 1. Volatile replay filter — needed only for OPK-less invitations, which

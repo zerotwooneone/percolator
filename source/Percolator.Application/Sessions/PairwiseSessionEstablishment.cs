@@ -148,6 +148,7 @@ public static class PairwiseSessionEstablishment
                 remotePeerId,
                 bundle.IdentityKey,
                 timeProvider.UtcNow,
+                IdentityTrustDirection.Sending,
                 ct).ConfigureAwait(false);
             if (pinOutcome == IdentityPinOutcome.KeyMismatch)
             {

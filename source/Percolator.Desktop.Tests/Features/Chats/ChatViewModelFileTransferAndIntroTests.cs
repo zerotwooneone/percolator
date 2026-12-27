@@ -51,6 +51,9 @@ public sealed class ChatViewModelFileTransferAndIntroTests
     private Mock<IPeerIntroductionConsentRepository> _introRepoMock = null!;
     private Mock<IPersonaAvatarCache> _avatarCacheMock = null!;
     private IServiceScopeFactory _scopeFactory = null!;
+    private Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService> _navigationServiceMock = null!;
+    private Mock<Percolator.Application.Ports.IPeerContactQueryService> _peerContactQueryMock = null!;
+    private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
     private ServiceProvider _serviceProvider = null!;
     private SynchronizationContext? _previousSyncContext;
     private string _tempDir = null!;
@@ -100,6 +103,9 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             .AddSingleton(peerProfileQueryMock.Object)
             .BuildServiceProvider();
         _scopeFactory = _serviceProvider.GetRequiredService<IServiceScopeFactory>();
+        _navigationServiceMock = new Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService>();
+        _peerContactQueryMock = new Mock<Percolator.Application.Ports.IPeerContactQueryService>();
+        _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
                 _channelId,
@@ -123,6 +129,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _conversationStateService.Dispose();
         _draftStateService.Dispose();
         _serviceProvider.Dispose();
+        _eventBus.Dispose();
         if (Directory.Exists(_tempDir))
         {
             try { Directory.Delete(_tempDir, true); } catch { }
@@ -147,7 +154,10 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             _filePickerMock.Object,
             _introRepoMock.Object,
             _scopeFactory,
-            _avatarCacheMock.Object);
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _eventBus);
     }
 
     [Test]

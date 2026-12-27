@@ -85,6 +85,13 @@ internal static class DesktopSessionServiceCollectionExtensions
         // Inbound contact query service (CONN-11) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IPeerContactQueryService, SqlPeerContactQueryService>();
 
+        // Inspector drawer surface (DESK-12): mute presets persist via the vault
+        // settings store; the action facade resolves scoped workflows per call.
+        services.AddSingleton<IConversationMuteStateService, ConversationMuteStateService>();
+        services.AddSingleton<Percolator.Desktop.Features.Inspector.Services.IInspectorActionService,
+            Percolator.Desktop.Features.Inspector.Services.DesktopInspectorActionService>();
+        services.AddTransient<Percolator.Desktop.Features.Inspector.ViewModels.ProfileInspectorViewModel>();
+
         // Persona relay query service (CONN-12d) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IPersonaRelayQueryService, SqlPersonaRelayQueryService>();
 

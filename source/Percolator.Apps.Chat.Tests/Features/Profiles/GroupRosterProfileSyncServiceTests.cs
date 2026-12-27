@@ -64,6 +64,7 @@ public class GroupRosterProfileSyncServiceTests
             _blobStorage,
             _cryptoEngine,
             _timeProvider,
+            new RecordingEventPublisher(),
             NullLogger<GroupRosterProfileSyncService>.Instance);
     }
 
@@ -142,6 +143,7 @@ public class GroupRosterProfileSyncServiceTests
             _blobStorage,
             new RejectingVerifyCryptoEngine(_cryptoEngine),
             _timeProvider,
+            new RecordingEventPublisher(),
             NullLogger<GroupRosterProfileSyncService>.Instance);
 
         await sutWithStrictVerify.SyncGroupMemberProfilesAsync(_groupId, _localOwnerId);
@@ -251,11 +253,35 @@ public class GroupRosterProfileSyncServiceTests
             return Task.FromResult(_pins.TryGetValue((localOwnerId, peerId), out var existing) ? existing : null);
         }
 
+        public Task<Percolator.Application.Ports.PeerIdentityKeyPinRecord?> GetPinRecordAsync(
+            PublicIdentityId localOwnerId,
+            PublicIdentityId peerId,
+            CancellationToken ct = default)
+            => Task.FromResult<Percolator.Application.Ports.PeerIdentityKeyPinRecord?>(null);
+
+        public Task<Percolator.Domain.Common.DomainResult> AcknowledgeKeyChangeAsync(
+            PublicIdentityId localOwnerId,
+            PublicIdentityId peerId,
+            IdentityKey expectedKey,
+            DateTimeOffset timestampUtc,
+            CancellationToken ct = default)
+            => Task.FromResult(Percolator.Domain.Common.DomainResult.Success());
+
+        public Task<Percolator.Domain.Common.DomainResult> SetVerificationStatusAsync(
+            PublicIdentityId localOwnerId,
+            PublicIdentityId peerId,
+            IdentityKey expectedKey,
+            Percolator.Application.Ports.IdentityVerificationStatus status,
+            DateTimeOffset timestampUtc,
+            CancellationToken ct = default)
+            => Task.FromResult(Percolator.Domain.Common.DomainResult.Success());
+
         public Task<Percolator.Application.Ports.IdentityPinOutcome> VerifyOrPinAsync(
             PublicIdentityId localOwnerId,
             PublicIdentityId peerId,
             IdentityKey observedKey,
             DateTimeOffset observedAtUtc,
+            Percolator.Application.Ports.IdentityTrustDirection direction = Percolator.Application.Ports.IdentityTrustDirection.Sending,
             CancellationToken ct = default)
         {
             if (!_pins.TryGetValue((localOwnerId, peerId), out var existing))

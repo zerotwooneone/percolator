@@ -46,6 +46,9 @@ public sealed class ChatViewModelTests
     private Mock<IPeerIntroductionConsentRepository> _introRepoMock = null!;
     private Mock<IPersonaAvatarCache> _avatarCacheMock = null!;
     private IServiceScopeFactory _scopeFactory = null!;
+    private Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService> _navigationServiceMock = null!;
+    private Mock<Percolator.Application.Ports.IPeerContactQueryService> _peerContactQueryMock = null!;
+    private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
     private ServiceProvider _serviceProvider = null!;
     private SynchronizationContext? _previousSyncContext;
 
@@ -91,6 +94,9 @@ public sealed class ChatViewModelTests
             .AddSingleton(peerProfileQueryMock.Object)
             .BuildServiceProvider();
         _scopeFactory = _serviceProvider.GetRequiredService<IServiceScopeFactory>();
+        _navigationServiceMock = new Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService>();
+        _peerContactQueryMock = new Mock<Percolator.Application.Ports.IPeerContactQueryService>();
+        _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
                 _channelId,
@@ -111,6 +117,7 @@ public sealed class ChatViewModelTests
         _conversationStateService.Dispose();
         _draftStateService.Dispose();
         _serviceProvider.Dispose();
+        _eventBus.Dispose();
     }
 
     private ChatViewModel CreateViewModel()
@@ -131,7 +138,10 @@ public sealed class ChatViewModelTests
             _filePickerMock.Object,
             _introRepoMock.Object,
             _scopeFactory,
-            _avatarCacheMock.Object);
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _eventBus);
     }
 
     [Test]
@@ -153,7 +163,10 @@ public sealed class ChatViewModelTests
             _filePickerMock.Object,
             _introRepoMock.Object,
             _scopeFactory,
-            _avatarCacheMock.Object);
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _eventBus);
         act1.Should().Throw<ArgumentNullException>().WithParameterName("chatService");
 
         var act2 = () => new ChatViewModel(
@@ -172,7 +185,10 @@ public sealed class ChatViewModelTests
             _filePickerMock.Object,
             _introRepoMock.Object,
             _scopeFactory,
-            _avatarCacheMock.Object);
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _eventBus);
         act2.Should().Throw<ArgumentNullException>().WithParameterName("queryService");
 
         var act3 = () => new ChatViewModel(
@@ -191,7 +207,10 @@ public sealed class ChatViewModelTests
             _filePickerMock.Object,
             _introRepoMock.Object,
             _scopeFactory,
-            _avatarCacheMock.Object);
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _eventBus);
         act3.Should().Throw<ArgumentNullException>().WithParameterName("fileTransferActionHandler");
 
         var act4 = () => new ChatViewModel(
@@ -210,7 +229,10 @@ public sealed class ChatViewModelTests
             _filePickerMock.Object,
             _introRepoMock.Object,
             _scopeFactory,
-            _avatarCacheMock.Object);
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _eventBus);
         act4.Should().Throw<ArgumentNullException>().WithParameterName("fileTransferQueryService");
 
         var act5 = () => new ChatViewModel(
@@ -229,7 +251,10 @@ public sealed class ChatViewModelTests
             _filePickerMock.Object,
             _introRepoMock.Object,
             _scopeFactory,
-            _avatarCacheMock.Object);
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _eventBus);
         act5.Should().Throw<ArgumentNullException>().WithParameterName("dialogService");
 
         var act6 = () => new ChatViewModel(
@@ -248,7 +273,10 @@ public sealed class ChatViewModelTests
             null!,
             _introRepoMock.Object,
             _scopeFactory,
-            _avatarCacheMock.Object);
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _eventBus);
         act6.Should().Throw<ArgumentNullException>().WithParameterName("filePickerService");
 
         var act7 = () => new ChatViewModel(
@@ -267,7 +295,10 @@ public sealed class ChatViewModelTests
             _filePickerMock.Object,
             null!,
             _scopeFactory,
-            _avatarCacheMock.Object);
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _eventBus);
         act7.Should().Throw<ArgumentNullException>().WithParameterName("peerIntroductionConsentRepository");
     }
 

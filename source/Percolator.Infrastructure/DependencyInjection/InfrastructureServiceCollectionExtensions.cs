@@ -238,6 +238,7 @@ public static class InfrastructureServiceCollectionExtensions
         // multi-table delete runs in one transaction and publishes events post-commit.
         services.AddSingleton<IPersonaDeletionWorkflow, SqlitePersonaDeletionWorkflow>();
         services.AddSingleton<IPeerDeletionWorkflow, SqlitePeerDeletionWorkflow>();
+        services.AddSingleton<IPeerVerificationWorkflow, PeerVerificationWorkflow>();
         services.AddSingleton<IRelayDeletionWorkflow, SqliteRelayDeletionWorkflow>();
 
         services.AddScoped<ILocalRelayAssociationRepository, SqliteLocalRelayAssociationRepository>();

@@ -34,6 +34,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     /// </summary>
     public ChatsSidebarViewModel ChatsSidebar { get; }
 
+    /// <summary>Right-anchored 3-variant inspector drawer ([DESK-12]).</summary>
+    public Percolator.Desktop.Features.Inspector.ViewModels.ProfileInspectorViewModel Inspector { get; }
+
     /// <summary>
     /// Active conversation ViewModel resolved from the LRU session scope factory ([DEC-LRU-SESSION-SCOPES], [DESK-07]).
     /// Null when no conversation is currently selected.
@@ -74,13 +77,15 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         IShellNavigationStateService navigationService,
         ISessionScopeFactory sessionScopeFactory,
         TransportsSidebarViewModel transportsSidebar,
-        ChatsSidebarViewModel chatsSidebar)
+        ChatsSidebarViewModel chatsSidebar,
+        Percolator.Desktop.Features.Inspector.ViewModels.ProfileInspectorViewModel inspector)
     {
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
         _sessionScopeFactory = sessionScopeFactory ?? throw new ArgumentNullException(nameof(sessionScopeFactory));
         TransportsSidebar = transportsSidebar ?? throw new ArgumentNullException(nameof(transportsSidebar));
         ChatsSidebar = chatsSidebar ?? throw new ArgumentNullException(nameof(chatsSidebar));
+        Inspector = inspector ?? throw new ArgumentNullException(nameof(inspector));
 
         _currentPersona = _currentPersonaService.CurrentPersona;
 
@@ -92,6 +97,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 CurrentChat = null;
                 ActiveConversationTitle = string.Empty;
             })
+            .AddTo(ref Bag);
+
+        _navigationService.IsInspectorOpen
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(isOpen => IsInspectorOpen = isOpen)
             .AddTo(ref Bag);
 
         _navigationService.SelectedConversationId
@@ -113,10 +123,20 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     }
 
 
+    /// <summary>Keeps the navigation service authoritative when the SplitView writes the
+    /// two-way-bound property directly (pane drag, light-dismiss).</summary>
+    partial void OnIsInspectorOpenChanged(bool value)
+    {
+        if (_navigationService.IsInspectorOpen.CurrentValue != value)
+        {
+            _navigationService.ToggleInspector();
+        }
+    }
+
     [RelayCommand]
     private void ToggleInspector()
     {
-        IsInspectorOpen = !IsInspectorOpen;
+        _navigationService.ToggleInspector();
     }
 
     [RelayCommand]

@@ -6,6 +6,7 @@
         xmlns:controls="using:Percolator.Desktop.Common.Controls"
         xmlns:transports="using:Percolator.Desktop.Features.Transports.Views"
         xmlns:chats="using:Percolator.Desktop.Features.Chats.Views"
+        xmlns:inspector="using:Percolator.Desktop.Features.Inspector.Views"
         x:Class="Percolator.Desktop.Features.Shell.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Title="Percolator"
@@ -23,18 +24,7 @@
                IsPaneOpen="{Binding IsInspectorOpen, Mode=TwoWay}">
 
         <SplitView.Pane>
-            <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
-                    BorderThickness="1,0,0,0"
-                    Padding="{StaticResource CardPadding}">
-                <StackPanel Spacing="8">
-                    <TextBlock Text="Inspector"
-                               Theme="{StaticResource SubtitleTextBlockStyle}" />
-                    <TextBlock Text="Peer profile, safety numbers, and route telemetry appear here."
-                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                               TextWrapping="Wrap" />
-                </StackPanel>
-            </Border>
+            <inspector:ProfileInspectorView DataContext="{Binding Inspector}" />
         </SplitView.Pane>
 
         <Grid ColumnDefinitions="72,*">

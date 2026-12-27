@@ -14,6 +14,9 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddChatApp(this IServiceCollection services)
     {
         services.AddSingleton<IAppPlugin, ChatPlugin>();
+        // DESK-12: inserts local SafetyNumberChanged notices on peer key rotation;
+        // activated by ChatPlugin ctor injection.
+        services.AddSingleton<Features.Messaging.SafetyNumberNoticeService>();
         services.AddSingleton<IAppIngressFilter, ChatIngressFilter>();
         services.AddScoped<IAppPayloadHandler, ChatPayloadHandler>();
         services.AddScoped<IInitialHandshakePayloadProvider, ChatInitialPayloadProvider>();

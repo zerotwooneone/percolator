@@ -433,7 +433,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                 }
 
                 var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
-                    ownerId, remotePeerId, bundle.IdentityKey, _timeProvider.UtcNow, ct).ConfigureAwait(false);
+                    ownerId, remotePeerId, bundle.IdentityKey, _timeProvider.UtcNow, IdentityTrustDirection.Sending, ct).ConfigureAwait(false);
                 if (pinOutcome == IdentityPinOutcome.KeyMismatch)
                 {
                     return DomainResult<DeviceId>.Failure(new DomainError(

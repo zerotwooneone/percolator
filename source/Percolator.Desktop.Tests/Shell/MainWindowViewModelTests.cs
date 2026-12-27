@@ -21,6 +21,8 @@ using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.Features.Transports.ViewModels;
 using Percolator.Desktop.Tests.Features.Chats;
+using Percolator.Desktop.Features.Inspector.Services;
+using Percolator.Desktop.Features.Inspector.ViewModels;
 using Percolator.Desktop.Tests.Features.Transports;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
@@ -43,6 +45,7 @@ public sealed class MainWindowViewModelTests
     private FakeInboundRequestStateService _fakeInboundService = null!;
     private FakeConversationStateService _fakeConversationService = null!;
     private TransportsSidebarViewModel _transportsSidebar = null!;
+    private ProfileInspectorViewModel _inspector = null!;
     private ChatsSidebarViewModel _chatsSidebar = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private PublicIdentityId _activePersonaId;
@@ -109,6 +112,26 @@ public sealed class MainWindowViewModelTests
             _dialogServiceMock.Object,
             _peerDeletionWorkflowMock.Object,
             NullLogger<ChatsSidebarViewModel>.Instance);
+
+        var eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(
+            NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
+        _inspector = new ProfileInspectorViewModel(
+            _navigationService,
+            _currentPersonaServiceMock.Object,
+            _fakeConversationService,
+            _relayStateServiceMock.Object,
+            new Mock<Percolator.Application.Ports.IPeerContactQueryService>().Object,
+            new Mock<IPersonaAvatarCache>().Object,
+            new Mock<Percolator.Apps.Chat.Features.Groups.IGroupMemberQueryService>().Object,
+            new Mock<Percolator.Apps.Chat.Features.Groups.IGroupEpochQueryService>().Object,
+            new Mock<IConversationMuteStateService>().Object,
+            new Mock<IInspectorActionService>().Object,
+            new Mock<IClipboardService>().Object,
+            _dialogServiceMock.Object,
+            _windowManagerMock.Object,
+            eventBus,
+            TimeProvider.System,
+            NullLogger<ProfileInspectorViewModel>.Instance);
     }
 
     [TearDown]
@@ -118,6 +141,7 @@ public sealed class MainWindowViewModelTests
         _currentPersonaChanged.Dispose();
         _chatsSidebar.Dispose();
         _transportsSidebar.Dispose();
+        _inspector.Dispose();
         _fakeInboundService.Dispose();
         _fakeConversationService.Dispose();
         _navigationService.Dispose();
@@ -130,25 +154,26 @@ public sealed class MainWindowViewModelTests
             _navigationService,
             _sessionScopeFactoryMock.Object,
             _transportsSidebar,
-            _chatsSidebar);
+            _chatsSidebar,
+            _inspector);
     }
 
     [Test]
     public void Constructor_WithNullDependencies_ThrowsArgumentNullException()
     {
-        var act1 = () => new MainWindowViewModel(null!, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar);
+        var act1 = () => new MainWindowViewModel(null!, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector);
         act1.Should().Throw<ArgumentNullException>().WithParameterName("currentPersonaService");
 
-        var act2 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, null!, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar);
+        var act2 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, null!, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector);
         act2.Should().Throw<ArgumentNullException>().WithParameterName("navigationService");
 
-        var act3 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, null!, _transportsSidebar, _chatsSidebar);
+        var act3 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, null!, _transportsSidebar, _chatsSidebar, _inspector);
         act3.Should().Throw<ArgumentNullException>().WithParameterName("sessionScopeFactory");
 
-        var act4 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, null!, _chatsSidebar);
+        var act4 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, null!, _chatsSidebar, _inspector);
         act4.Should().Throw<ArgumentNullException>().WithParameterName("transportsSidebar");
 
-        var act5 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, null!);
+        var act5 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, null!, _inspector);
         act5.Should().Throw<ArgumentNullException>().WithParameterName("chatsSidebar");
     }
 

@@ -30,6 +30,9 @@
                                     CommandParameter="{Binding RelayIdentityId}">
                                 <Button.ContextFlyout>
                                     <MenuFlyout>
+                                        <MenuItem Header="Relay Details"
+                                                  Command="{Binding $parent[UserControl].((vm:TransportsSidebarViewModel)DataContext).OpenRelayInspectorCommand}"
+                                                  CommandParameter="{Binding}" />
                                         <MenuItem Header="Remove Relay"
                                                   Command="{Binding $parent[UserControl].((vm:TransportsSidebarViewModel)DataContext).RemoveRelayCommand}"
                                                   CommandParameter="{Binding}" />

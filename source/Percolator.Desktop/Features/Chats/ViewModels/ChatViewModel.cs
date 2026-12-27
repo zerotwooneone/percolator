@@ -14,6 +14,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
+using Percolator.Application.Connections.Events;
 using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Messaging;
@@ -23,6 +24,8 @@ using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
 using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
+using Percolator.Desktop.Common;
+using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
@@ -31,6 +34,7 @@ using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
+using Percolator.PluginSdk.Events;
 using R3;
 
 /// <summary>
@@ -54,6 +58,9 @@ public sealed partial class ChatViewModel : ViewModelBase
     private readonly IPeerIntroductionConsentRepository _peerIntroductionConsentRepository;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IPersonaAvatarCache _avatarCache;
+    private readonly IShellNavigationStateService _navigationService;
+    private readonly IPeerContactQueryService _peerContactQuery;
+    private PublicIdentityId? _remotePeerId;
 
     /// <summary>
     /// Volatile session memory of user-declined untrusted avatar endpoints keyed on
@@ -108,6 +115,10 @@ public sealed partial class ChatViewModel : ViewModelBase
     [ObservableProperty]
     private bool _is1To1Conversation;
 
+    /// <summary>DESK-12: peer key rotated and needs review — drives the amber banner.</summary>
+    [ObservableProperty]
+    private bool _safetyNumberNeedsApproval;
+
     [ObservableProperty]
     private bool _isIntroduceFlyoutOpen;
 
@@ -151,7 +162,10 @@ public sealed partial class ChatViewModel : ViewModelBase
         IFilePickerService filePickerService,
         IPeerIntroductionConsentRepository peerIntroductionConsentRepository,
         IServiceScopeFactory scopeFactory,
-        IPersonaAvatarCache avatarCache)
+        IPersonaAvatarCache avatarCache,
+        IShellNavigationStateService navigationService,
+        IPeerContactQueryService peerContactQuery,
+        IEventSubscriber eventSubscriber)
     {
         _channelId = channelId;
         _chatService = chatService ?? throw new ArgumentNullException(nameof(chatService));
@@ -170,6 +184,9 @@ public sealed partial class ChatViewModel : ViewModelBase
         _peerIntroductionConsentRepository = peerIntroductionConsentRepository ?? throw new ArgumentNullException(nameof(peerIntroductionConsentRepository));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _avatarCache = avatarCache ?? throw new ArgumentNullException(nameof(avatarCache));
+        _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
+        _peerContactQuery = peerContactQuery ?? throw new ArgumentNullException(nameof(peerContactQuery));
+        ArgumentNullException.ThrowIfNull(eventSubscriber);
 
         var view = _messagesList.CreateView(x => x);
         Messages = SynchronizationContext.Current != null
@@ -207,6 +224,26 @@ public sealed partial class ChatViewModel : ViewModelBase
                     TeardownTransfersOnLock();
                 }
             })
+            .AddTo(ref Bag);
+
+        // DESK-12: key rotation / verification events refresh the amber banner live.
+        eventSubscriber.ObserveEvent<PeerIdentityKeyChangedEvent>()
+            .SubscribeAwait(async (evt, ct) =>
+            {
+                if (_remotePeerId == evt.PeerId)
+                {
+                    await RefreshSafetyNumberStateAsync(ct).ConfigureAwait(true);
+                }
+            }, AwaitOperation.Sequential)
+            .AddTo(ref Bag);
+        eventSubscriber.ObserveEvent<PeerVerificationChangedEvent>()
+            .SubscribeAwait(async (evt, ct) =>
+            {
+                if (_remotePeerId == evt.PeerId)
+                {
+                    await RefreshSafetyNumberStateAsync(ct).ConfigureAwait(true);
+                }
+            }, AwaitOperation.Sequential)
             .AddTo(ref Bag);
 
         UpdateConversationMetadata();
@@ -390,6 +427,8 @@ public sealed partial class ChatViewModel : ViewModelBase
             RouteType = match.RouteType;
             IsPendingOutbound = match.IsPendingOutbound;
             Is1To1Conversation = match.Kind == ConversationChannelKind.Direct;
+            _remotePeerId = Is1To1Conversation ? match.PeerOrGroupId : null;
+            _ = RefreshSafetyNumberStateAsync(CancellationToken.None);
 
             // [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK]: prompt once per chat-open for avatars
             // hosted on relays this persona is not linked to.
@@ -415,6 +454,43 @@ public sealed partial class ChatViewModel : ViewModelBase
         {
             SelectedCandidateForIntro = AvailableCandidatesForIntro[0];
         }
+    }
+
+    /// <summary>
+    /// DESK-12: loads the pin-store verification state for the remote peer so the
+    /// amber "safety number changed" banner reflects rotation/acknowledgement live.
+    /// </summary>
+    private async Task RefreshSafetyNumberStateAsync(CancellationToken ct)
+    {
+        var persona = _currentPersonaService.CurrentPersona;
+        var peerId = _remotePeerId;
+        if (persona == null || peerId is not { IsValid: true } pid)
+        {
+            SafetyNumberNeedsApproval = false;
+            return;
+        }
+
+        try
+        {
+            var verification = await _peerContactQuery
+                .GetPeerVerificationAsync(persona.IdentityId, pid, ct)
+                .ConfigureAwait(true);
+            SafetyNumberNeedsApproval = verification.NeedsApproval;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Failed to refresh safety-number state for channel {ChannelId}", _channelId);
+        }
+    }
+
+    /// <summary>Opens the right-anchored inspector drawer on this conversation's target.</summary>
+    [RelayCommand]
+    private void OpenInspector()
+    {
+        InspectorTarget target = Is1To1Conversation && _remotePeerId is { } pid
+            ? new InspectorTarget(InspectorTargetKind.DirectPeer, pid)
+            : new InspectorTarget(InspectorTargetKind.Group, new PublicIdentityId(_channelId.Value));
+        _navigationService.OpenInspector(target);
     }
 
     /// <summary>

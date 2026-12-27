@@ -1,3 +1,4 @@
+using Percolator.Application.Connections.Events;
 using Percolator.Application.Delivery;
 using Percolator.Application.Egress;
 using Percolator.Application.Handshake;
@@ -716,7 +717,7 @@ public sealed class HandshakeServiceTests
     }
 
     [Test]
-    public async Task CompletePendingHandshakeAsync_PinMismatch_LeavesNoSideEffects()
+    public async Task CompletePendingHandshakeAsync_PinMismatch_RotatesPinAndFlagsApproval()
     {
         // A stranger invite quarantines carrying Alice's key X.
         var bobBundle = CreateBobPreKeyBundle(out var bobSpkPriv, out var bobOpkPriv, out var pqMaterial);
@@ -730,20 +731,28 @@ public sealed class HandshakeServiceTests
         (await _identityKeyPinStore.VerifyOrPinAsync(_bobId, _aliceId, otherKey, _timeProvider.UtcNow))
             .Should().Be(IdentityPinOutcome.PinnedFirstUse);
 
-        // Approval + completion now fails the pin check — after AEAD verification but
-        // before any commit, so nothing may be recorded or consumed.
+        // Approval + completion: inbound key observations follow Signal's Receiving
+        // direction — the pin rotates to the AEAD-verified envelope key, the handshake
+        // completes, and the peer is flagged unverified pending user review.
         var approveResult = await _coordinator.ApproveRequestAsync(_bobId, _aliceId);
         approveResult.IsSuccess.Should().BeTrue();
         var result = await _handshakeResponder.CompletePendingHandshakeAsync(_bobId, _aliceId);
 
-        result.IsFailure.Should().BeTrue();
-        result.Error!.Code.Should().Be("IDENTITY_KEY_MISMATCH");
+        result.IsSuccess.Should().BeTrue();
         (await _sessionRepo.HasActiveSessionAsync(_bobId, DeviceId.Primary, _aliceId, _aliceDeviceId, TestRelayIdentityId))
-            .Should().BeFalse("a rejected invitation must not leave a committed session");
-        (await _preKeyStore.CountAvailableOneTimePreKeysAsync(_bobId, DeviceId.Primary)).Should().Be(1);
-        (await _preKeyStore.CountAvailablePqOneTimePreKeysAsync(_bobId, DeviceId.Primary)).Should().Be(1);
+            .Should().BeTrue("a rotated inbound key must not brick messaging");
+
+        var record = await _identityKeyPinStore.GetPinRecordAsync(_bobId, _aliceId);
+        record.Should().NotBeNull();
+        record!.IdentityPublicKey.Should().Be(_aliceIdentityKey,
+            "the pin rotates to the AEAD-verified envelope key");
+        record.VerificationStatus.Should().Be(IdentityVerificationStatus.Unverified);
+        record.NeedsApproval.Should().BeTrue();
+        _eventPublisher.PublishedEvents.OfType<PeerIdentityKeyChangedEvent>()
+            .Should().ContainSingle(e => e.OwnerIdentityId == _bobId && e.PeerId == _aliceId,
+                "the rotation must surface to safety-number UI");
         (await _pendingHandshakeRepo.GetPendingHandshakesAsync(_bobId, _aliceId))
-            .Should().ContainSingle("a failed completion retains the quarantined envelope");
+            .Should().BeEmpty();
     }
 
     /// <summary>
