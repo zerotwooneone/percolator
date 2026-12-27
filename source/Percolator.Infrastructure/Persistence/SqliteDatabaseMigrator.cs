@@ -135,6 +135,12 @@ public sealed class SqliteDatabaseMigrator : IDatabaseMigrator
         }
 
         var upperType = columnType.ToUpperInvariant();
+
+        if (string.Equals(columnName, "RecipientIdentityId", StringComparison.OrdinalIgnoreCase) &&
+            upperType.Contains("TEXT"))
+        {
+            return "NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'";
+        }
         if (upperType.Contains("INT"))
         {
             return "NOT NULL DEFAULT 0";
