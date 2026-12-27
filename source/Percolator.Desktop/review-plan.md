@@ -269,10 +269,23 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 
 ## Verification
 
-- [ ] `dotnet build source/Percolator.sln` — both TFMs clean.
-- [ ] `dotnet test` — all test projects, 0 failures.
-- [ ] `pwsh -File scripts/validate-qms-compliance.ps1` — audit passes.
+- [x] `dotnet build source/Percolator.sln` — clean (0 errors).
+- [x] `dotnet test` — unit suites green after every ticket: Infrastructure 481, Desktop 325+326 (both TFMs), Application 276, Apps.Chat 195. ApplicationIntegrationTests: 2 pre-existing E2E delivery-timeout failures (`CreateGroup…`, `TwoDevices…`) confirmed failing at merge-base `ded0b555` before any remediation — DESK-16→19 regression, tracked as pending R18+ audit work.
+- [x] `pwsh -File scripts/verify-code-integrity.ps1` — 0 violations (35 LF-ending files introduced by edits normalized via `-Fix`; `scripts/validate-qms-compliance.ps1` referenced above does not exist — this linter is the repo's actual integrity gate).
 
 ## Remediation Log
 
-*(Populate with approved Remediation Slices after the human gate.)*
+All ten tickets implemented, one commit each (branch `desk-review`):
+
+- `d2f9a2fc` REV-04 — F26, F27 (HIGH)
+- `d1ae16d6` REV-08 — F15 (HIGH)
+- `52a21fef` REV-01 — F1, F2, F4
+- `a6681176` REV-02 — F5, F6, F9
+- `4f2df5cf` REV-03 — F7, F16, F17
+- `2449b812` REV-05 — F29
+- `960d255e` REV-06 — F22, F23
+- `dacab9e2` REV-07 — F12, F18, F20, F21
+- `48179ce1` REV-09 — F13
+- `6f4c9fe0` REV-10 — F3, F8, F10, F11, F14, F24, F28, F30
+
+Accepted/deferred: F19 (VM-019-sanctioned facade), F25 (mitigated by DESK-18 `SyncInPlace`).
