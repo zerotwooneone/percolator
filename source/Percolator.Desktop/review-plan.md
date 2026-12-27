@@ -1,10 +1,10 @@
-# Percolator.Desktop Retrospective Review Plan — DESK-08 → DESK-15
+# Percolator.Desktop Retrospective Review Plan — DESK-08 → DESK-19+
 
-**Worktree/branch**: `desk-review` @ `ded0b555` (merged `desktop-impl@8fbbbe13` on 2026-12-27)
-**Audit range**: `b75a4a48..3039d658` (R1–R17 reviewed); merge added `3039d658..8fbbbe13` (DESK-16→19 — see Post-Merge section)
+**Worktree/branch**: `desk-review` @ `ce9d4e93` (merged `desktop-impl@4ad662b9` on 2026-12-27, second merge)
+**Audit range**: `b75a4a48..3039d658` (R1–R17 reviewed); merges added `3039d658..4ad662b9` (DESK-16→19 + 4 loose commits — R18–R29 below)
 **Authoritative spec**: [`implementation-plan.md`](implementation-plan.md) tickets `[DESK-08]`–`[DESK-19]`, [`spec/Design.md`](spec/Design.md), [`shell-flow.md`](shell-flow.md)
 **Method**: QMS Workflow B — Retrospective Code & Integrity Audit (`qms-implementation-review-cycle`), audited against the 16 invariants in `anti-shortcut-discipline`.
-**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation complete — **0 open, 28 fixed + 1 accepted-as-designed (F19) (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05; F22, F23 → REV-06; F12, F18, F20, F21 → REV-07; F13 → REV-09; F3, F8, F10, F11, F14, F24, F28, F30 → REV-10), F25 mitigated/accepted, F19 accepted-as-designed**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` implemented and committed (one commit per ticket).
+**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation complete — **0 open, 28 fixed + 1 accepted-as-designed (F19) (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05; F22, F23 → REV-06; F12, F18, F20, F21 → REV-07; F13 → REV-09; F3, F8, F10, F11, F14, F24, F28, F30 → REV-10), F25 mitigated/accepted, F19 accepted-as-designed**. DESK-16→19 + loose commits under audit in steps R18–R29. Remediation tickets `REV-01`–`REV-10` implemented, committed (one commit per ticket), and removed from this document — see Remediation Log for the commit map.
 
 ## Commit Inventory
 
@@ -28,22 +28,22 @@
 | R16 | DESK-15 rev | `3c4853a6` | keep the probe scope alive for the roster query | 1 file, +4/−3 |
 | R17 | DESK-15 fup | `3039d658` | mailbox latency diagnosis, roster-lag recovery, reconcile failure logging | 16 files, +718/−20 |
 
-### Merged since audit (pending review — R18+)
+### Merged since audit — audit steps R18–R29
 
-| Ticket | Commit | Subject |
-| :--- | :--- | :--- |
-| — | `8d7e4b77` | add plan to improve UI thread use |
-| DESK-16 | `2d44fa49` | SQLCipher raw-key pinning, pooled-handle memoization, off-UI Argon2id |
-| DESK-17 | `78837b0b` | offload vault-backed and crypto work off the UI thread via `OffUiThread` |
-| DESK-17 rev | `5253af2d` | drop dead `IPeerContactQueryService` dep from `ConversationStateService` |
-| DESK-17 rev | `00088ace` | repair character-encoding corruption in two patched files |
-| DESK-18 | `76ee4e3f` | restore sidebar virtualization and keyed in-place list diffing (`ObservableListDiff`) |
-| DESK-18 rev | `8fbbbe13` | split concatenated using directives |
-| DESK-19 | `6bc4f51d` | VM-011 guardrails: blocking-primitive ban, EF/ADO isolation, XAML virtualization check |
-| — | `fe3fa0ab` | Route `ChannelPayloadAppendedEvent` to open ChatViewModel reloads |
-| — | `092df022` | Fix unresolvable brush keys leaving chat surfaces unthemed |
-| — | `e3034b51` | Fix `peer_profiles` dropped at every unlock (snake_case vs PascalCase column check) |
-| — | `4ad662b9` | Add copy host:port button to relay inspector |
+| Step | Ticket | Commit | Subject |
+| :--- | :--- | :--- | :--- |
+| R18 | — | `8d7e4b77` | add plan to improve UI thread use |
+| R19 | DESK-16 | `2d44fa49` | SQLCipher raw-key pinning, pooled-handle memoization, off-UI Argon2id |
+| R20 | DESK-17 | `78837b0b` | offload vault-backed and crypto work off the UI thread via `OffUiThread` |
+| R21 | DESK-17 rev | `5253af2d` | drop dead `IPeerContactQueryService` dep from `ConversationStateService` |
+| R22 | DESK-17 rev | `00088ace` | repair character-encoding corruption in two patched files |
+| R23 | DESK-18 | `76ee4e3f` | restore sidebar virtualization and keyed in-place list diffing (`ObservableListDiff`) |
+| R24 | DESK-18 rev | `8fbbbe13` | split concatenated using directives |
+| R25 | DESK-19 | `6bc4f51d` | VM-011 guardrails: blocking-primitive ban, EF/ADO isolation, XAML virtualization check |
+| R26 | — | `fe3fa0ab` | Route `ChannelPayloadAppendedEvent` to open ChatViewModel reloads |
+| R27 | — | `092df022` | Fix unresolvable brush keys leaving chat surfaces unthemed |
+| R28 | — | `e3034b51` | Fix `peer_profiles` dropped at every unlock (snake_case vs PascalCase column check) |
+| R29 | — | `4ad662b9` | Add copy host:port button to relay inspector |
 
 Second merge (`ce9d4e93`): one conflict in `SqlCipherSchemaMigrator` — resolved to desktop-impl's side (ctor now takes `ILogger<SqliteDatabaseMigrator>` and passes it through; supersedes the REV-09 `NullLogger` adapter at that call site). Post-merge build + all unit suites green (Desktop 328/329, Infra 481, App 276, Chat 195).
 
@@ -175,6 +175,67 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 
 ---
 
+
+### [ ] R18 — `8d7e4b77` plan: "improve UI thread use" (DESK-16→19 spec source)
+**Layers**: docs only (`implementation-plan.md`, +133 lines).
+**Focus**: read the added plan first — it is the authoritative spec for R19–R25. Check its claims against what was actually implemented (names, scope, any promised behavior that silently didn't ship).
+**Findings**:
+
+### [ ] R19 — `2d44fa49` DESK-16: SQLCipher raw-key pinning, pooled-handle memoization, off-UI Argon2id
+**Layers**: `Percolator.Infrastructure` (Vault: `MasterKeyHandle`, `SqlCipherPragmaInterceptor`, `SqlCipherDatabaseUnlockCoordinator`), `Percolator.Infrastructure.Tests`, Desktop.Tests harness.
+**Focus**: crypto memory hygiene — is the raw key material `stackalloc`'d/pinned then zeroed on every path (incl. exceptions)? `ConditionalWeakTable` handle memoization — correct key identity, no unbounded growth/leak of pinned handles? Off-UI Argon2id — does the coordinator hop back to the caller's context correctly, and is key derivation progress/cancellation surfaced? No crypto shortcuts (weak KDF params, key reuse, timing).
+**Findings**:
+
+### [ ] R20 — `78837b0b` DESK-17: offload vault-backed and crypto work off the UI thread via `OffUiThread`
+**Layers**: `Percolator.Desktop` (Common/Threading + Services/Storage, Features/Chats, Inspector, Transports), `Percolator.Desktop.Tests`.
+**Focus**: `OffUiThread` semantics — does it actually marshal to the pool or just `Task.Run` in disguise (and is that honest)? Are wrappers applied at the right boundary (service entry, not inside domain logic)? Did wrapping change exception surfaces (aggregate vs. first), cancellation, or ordering? Any `async void`, `.Result`/`.Wait()` sneaked in (VM-011 forbids), or lambdas capturing mutable VM state read off-thread?
+**Findings**:
+
+### [ ] R21 — `5253af2d` DESK-17 review fix: drop dead `IPeerContactQueryService` dep
+**Layers**: `Percolator.Desktop` (Chats/Services), `Percolator.Desktop.Tests`.
+**Focus**: verify the dep was genuinely unused and removal is complete (no other dangling ctor params/tests left stubbed).
+**Findings**:
+
+### [ ] R22 — `00088ace` DESK-17 review fix: repair character-encoding corruption
+**Layers**: `Percolator.Desktop` (`PersonaDirectoryService`, `ProfileInspectorViewModel`).
+**Focus**: verify the fix restores correct text only — no logic drift smuggled in with the byte repair; confirm files are now valid UTF-8 per `verify-code-integrity.ps1`.
+**Findings**:
+
+### [ ] R23 — `76ee4e3f` DESK-18: restore sidebar virtualization + keyed in-place list diffing
+**Layers**: `Percolator.Desktop` (Common/Collections `ObservableListDiff`, Chats VM/View/axaml, Shell/QuickSwitcher), `Percolator.Desktop.Tests`.
+**Focus**: diff algorithm correctness — keyed identity vs positional fallback, moves/duplicates, O(n²) worst case on large lists; does it keep scroll position/selection? axaml virtualization attributes real (`VirtualizationMode`, item recycling)? Any reintroduced `Clear()`+refill flash elsewhere?
+**Findings**:
+
+### [ ] R24 — `8fbbbe13` DESK-18 review fix: split concatenated using directives
+**Layers**: `Percolator.Desktop` (ChatViewModel, QuickSwitcherViewModel).
+**Focus**: mechanical fix — confirm no namespace dropped or duplicated.
+**Findings**:
+
+### [ ] R25 — `6bc4f51d` DESK-19: VM-011 architecture guardrails (blocking bans, EF/ADO isolation, XAML virtualization)
+**Layers**: `Percolator.Desktop.Tests` (architecture boundary tests only, +262 lines).
+**Focus**: rule enforcement quality — can the IL/reflection scan be gamed (broad exclusion lists, path filters that exempt the very code being checked)? Do the tests actually execute in CI? Are the asserted invariants the right ones (e.g., `.Result`/`.Wait()`/`GetAwaiter().GetResult()` ban in VM code, EF Core types confined to Infrastructure, XAML `VirtualizingStackPanel` presence)? Theater risk: tests that assert files *exist* rather than behavior.
+**Findings**:
+
+### [ ] R26 — `fe3fa0ab` route `ChannelPayloadAppendedEvent` to open ChatViewModel reloads
+**Layers**: `Percolator.Desktop` (Chats/Services `ChatReloadCoordinator`, `SessionScopeFactory`), `Percolator.Desktop.Tests`.
+**Focus**: event routing correctness — how does the coordinator locate "the open" ChatViewModel (registry? predicate on conversation id?) and can events cross-deliver between personas/conversations? Ordering/race: reload triggered before append commits? Unbounded reload storms on batch appends (debounce/coalesce)? Subscription lifetime — who unsubscribes, memory leak risk?
+**Findings**:
+
+### [ ] R27 — `092df022` fix unresolvable brush keys leaving chat surfaces unthemed
+**Layers**: `Percolator.Desktop` (axaml only, 5 files).
+**Focus**: are the new keys real resources defined in the theme (`StaticResource` vs `DynamicResource` choice correct for theme switching)? Any hardcoded hex colors substituted where a semantic token existed — the lazy version of this fix?
+**Findings**:
+
+### [ ] R28 — `e3034b51` fix `peer_profiles` dropped at every unlock (snake_case vs PascalCase column check)
+**Layers**: `Percolator.Infrastructure` (Persistence migrator, `SqlConversationListQueryService`), `Percolator.Infrastructure.Tests`, Desktop.Tests.
+**Focus**: root-cause quality — does the fix check both casings or does it change the schema/assertion to one true form? Interaction with REV-07's entity-keyed migrator map (was the bug in or around that map)? Why did a casing mismatch *drop rows* rather than just mis-detect a column — is destructive migration guarded? Verify the added tests cover unlock→reopen round-trip, not just the column-name helper.
+**Findings**:
+
+### [ ] R29 — `4ad662b9` add copy host:port button to relay inspector
+**Layers**: `Percolator.Desktop` (Inspector VM/View/Models), `Percolator.Desktop.Tests`.
+**Focus**: host:port formatting — IPv6 literals need brackets; is the source the *bound* endpoint or a configured-but-unbound value (F2 territory)? Clipboard service abstraction vs direct Avalonia clipboard calls in the VM (layer check)?
+**Findings**:
+
 ## Findings Summary
 
 | # | Step | Severity | Finding | Ticket |
@@ -211,67 +272,6 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F30 | R17 | Nit | ~~Bare OCE catch; eager `string.Join` in LogDebug~~ **FIXED (REV-10)** | REV-10 |
 
 ---
-
-## Remediation Tickets (draft — pending human approval before implementation)
-
-### [REV-01] Excise residual persona port-binding surface
-* **Addresses**: F1, F2, F4
-* **Goal**: Complete the relay-only persona model — remove the dead `Func<int?>` endpoint-discovery overload path and the persona `PreferredPort`/`LastBoundPort` plumbing, or explicitly re-scope the fields to exchanges.
-* **Changes**: `DesktopSessionServiceCollectionExtensions` (use plain ctor or drop `Func<int?>` overload + usages); decide fate of `IVaultSettingsStore.LastBoundPort`, `VaultSettingsEntities`, `SelectablePersonaModel`, `IdentityGateViewModel` save path, `SqliteVaultSettingsStore` port validation; fix csproj indentation.
-* **Verify**: `dotnet test` desktop + infrastructure suites.
-
-### [REV-02] Avatar & profile value objects
-* **Addresses**: F5, F6, F9
-* **Goal**: Model `AvatarPng` (signature + 512KiB cap) and `StatusBio` (512-char cap) as domain VOs with explicit factories; replace `GetAvatarAsync → byte[]?` and the `(bool, string?)` consent tuple with typed results (`AvatarConsentStatus` record w/ `Uri`); consolidate PNG constants in one place; unify display-name validation between `Rename`/`UpdateProfileDetails`.
-* **Verify**: domain + application tests.
-
-### [REV-03] Query-service architecture alignment
-* **Addresses**: F7, F16, F17, F19
-* **Goal**: Bring profile/verification reads in line with the `Sql*QueryService` singleton-over-`IDbContextFactory` convention; move presentation formatting out of persistence.
-* **Changes**: split `PeerProfileQueryService` — `IBlobStorageService` is Scoped (while `IPeerProfileRepository`/`IRelayDirectory` are already singletons), so a flat `AddSingleton` flip won't work: extract the pure SQLite read surface (`SqlPeerProfileQueryService` over `IDbContextFactory`, registered singleton) for `GetProfileAsync`/`GetProfilesAsync`/metadata used by hot paths like `PersonaAvatarCache`, and keep the scoped blob-fetch (`GetAvatarAsync`/`FetchConsentedUntrustedAvatarAsync`) on the scoped path; `GetPeerVerificationAsync` returns raw fingerprint (typed) — move `FormatSafetyNumberBlocks` to the inspector VM/converter; surface malformed pins (log + distinct status) and validate the enum cast.
-* **Verify**: application + infrastructure + desktop tests.
-
-### [REV-04] Fail-fast relay identity on hosted endpoints
-* **Addresses**: F27, F26
-* **Goal**: A relay endpoint can never answer identity probes with a random identity.
-* **Changes**: `AuthenticatedRelayEndpoint` (and `AnonymousGroupRelayEndpoint`/siblings if same shape): make `relayIdentityId` a required ctor param resolving from `ISelfHostedRelayIdentityContext`; delete `?? PublicIdentityId.New()`; remove `AddScoped(typeof(PublicIdentityId?), …)` ambient registration — inject the context interface directly; fail fast at endpoint construction when unset.
-* **Verify**: `Percolator.Infrastructure.Tests` transport tests + E2E parity suite.
-
-### [REV-05] Shared error-code constants for retriable ingress
-* **Addresses**: F29
-* **Goal**: Retriable classification references the same `DomainError` constants raised at the source — a rename can't silently disable roster-lag recovery.
-* **Changes**: locate raise sites for `SENDER_NOT_MEMBER`/`UNAUTHORIZED_GROUP`/`SENDER_KEY_MISSING`; centralize as static `DomainError`/code constants; consume in `MailboxDrainService.RetriableIngressErrorCodes` + `ChatPayloadHandler`.
-* **Verify**: application + Apps.Chat tests.
-
-### [REV-06] Tighten event identity contracts
-* **Addresses**: F22, F23
-* **Goal**: No event or notification may carry a silently-invalid identity.
-* **Changes**: make `ChannelPayloadAppendedEvent.OwnerIdentityId`/`SenderIdentityId` required positional params (audit all publishers); replace `conversation.RelayIdentityId ?? default` with an explicit nullable deep-link field or skip notification when absent.
-* **Verify**: Apps.Chat + desktop tests.
-
-### [REV-07] Persistence-model & settings-state hardening
-* **Addresses**: F12 (deferrable — dev vaults disposable), F20, F21, F18
-* **Goal**: Illegal states unrepresentable in layout DTOs; column defaults keyed on entity metadata; mute state typed.
-* **Changes**: `RelayRailSlotDto` → enum `Kind` or polymorphic slots; `RelayFolderId` VO through `IRelayStateService`; migrator `RecipientIdentityId` default keyed on entity/property rather than column name; `ConversationMuteStateService` → typed mute record (`Off|Until(dt)|Always`) with explicit corrupt-value handling.
-* **Verify**: infrastructure + desktop tests.
-
-### [REV-08] Safety-number golden vectors
-* **Addresses**: F15
-* **Goal**: Prove (not just claim) Signal fingerprint parity.
-* **Changes**: generate reference vectors — ideally from libsignal or a second independent implementation of the v2 algorithm — and pin expected 60-digit outputs + formatted blocks for fixed (id, key) pairs; include a byte-order regression case.
-* **Verify**: `Percolator.Domain.Tests`.
-
-### [REV-09] VM → workflow error hygiene (deletion workflows)
-* **Addresses**: F13
-* **Goal**: Internal exception detail stays in logs; domain errors carry generic, safe descriptions.
-* **Changes**: `Sqlite*DeletionWorkflow` `catch` blocks → log `ex`, return constant description; audit other workflow catches for the same leak.
-* **Verify**: infrastructure workflow tests.
-
-### [REV-10] Minor hygiene batch
-* **Addresses**: F3, F8, F10, F11, F14, F24, F28, F30 *(F25 descoped — accepted as mitigated by DESK-18)*
-* **Goal**: Sweep small discipline items in one pass.
-* **Changes**: aggregate `EvaluateAsync` failures + hoist `ListAsync` in `ProvisionLinkedMailboxesAsync`; log or narrow PNG converter catch; replace `BlobStorageService.cs:199-202` line ref with method name; name-match → id-match in `PersonaNodeFacade` invite lookup; `ChannelType` enum constants in deletion workflows; lazy `ProbeNotifySend`; query-service test probe; `IsEnabled`-gate the `string.Join` debug arg.
-* **Verify**: full test pass.
 
 ## Verification
 
