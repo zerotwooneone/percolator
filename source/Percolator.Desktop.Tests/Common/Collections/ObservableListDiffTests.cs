@@ -134,4 +134,39 @@ public sealed class ObservableListDiffTests
         target.Should().Equal(desired);
         target[1].Should().BeSameAs(keep);
     }
+
+    [Test]
+    public void DuplicateKeysInDesired_Throws()
+    {
+        var target = new ObservableCollection<Row>();
+        var desired = new[] { new Row(1, "a"), new Row(1, "b") };
+
+        var act = () => ObservableListDiff.SyncInPlace(target, desired, r => r.Key);
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Test]
+    public void DuplicateKeysInTarget_ReconcileToDesired()
+    {
+        var target = new ObservableCollection<Row> { new(1, "a"), new(1, "a"), new(2, "b") };
+        var desired = new[] { new Row(1, "a"), new Row(2, "b") };
+
+        ObservableListDiff.SyncInPlace(target, desired, r => r.Key);
+
+        target.Should().Equal(desired);
+    }
+
+    [Test]
+    public void MoveWithUpdateExisting_KeepsInstanceAndCopiesState()
+    {
+        var keep = new MutableRow { Key = 1, Value = "old" };
+        var target = new ObservableCollection<MutableRow> { new() { Key = 2, Value = "b" }, keep };
+        var desired = new[] { new MutableRow { Key = 1, Value = "new" }, new MutableRow { Key = 2, Value = "b" } };
+
+        ObservableListDiff.SyncInPlace(target, desired, r => r.Key, (e, d) => e.Value = d.Value);
+
+        target[0].Should().BeSameAs(keep);
+        keep.Value.Should().Be("new");
+    }
 }
