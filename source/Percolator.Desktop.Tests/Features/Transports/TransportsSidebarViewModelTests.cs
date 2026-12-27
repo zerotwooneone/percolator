@@ -17,8 +17,11 @@ using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.Features.Transports.ViewModels;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Ports;
+using Percolator.Domain.Identities.ValueObjects;
 using R3;
 
 [TestFixture]
@@ -29,6 +32,8 @@ public sealed class TransportsSidebarViewModelTests
     private FakeInboundRequestStateService _fakeInboundService = null!;
     private Mock<ICurrentPersonaService> _currentPersonaServiceMock = null!;
     private Mock<IWindowManager> _windowManagerMock = null!;
+    private Mock<ILocalIdentityKeyStore> _identityKeyStoreMock = null!;
+    private Mock<IRelayDirectory> _relayDirectoryMock = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private PublicIdentityId _personaId;
     private ActivePersonaModel _personaModel = null!;
@@ -52,10 +57,12 @@ public sealed class TransportsSidebarViewModelTests
         _fakeInboundService = new FakeInboundRequestStateService();
         _currentPersonaServiceMock = new Mock<ICurrentPersonaService>();
         _windowManagerMock = new Mock<IWindowManager>();
+        _identityKeyStoreMock = new Mock<ILocalIdentityKeyStore>();
+        _relayDirectoryMock = new Mock<IRelayDirectory>();
         _currentPersonaChanged = new Subject<ActivePersonaModel?>();
 
         _personaId = PublicIdentityId.New();
-        _personaModel = new ActivePersonaModel(_personaId, "Alice", 5124);
+        _personaModel = new ActivePersonaModel(_personaId, "Alice");
 
         _currentPersonaServiceMock.SetupGet(c => c.CurrentPersona).Returns(_personaModel);
         _currentPersonaServiceMock.SetupGet(c => c.CurrentPersonaChanged).Returns(_currentPersonaChanged);
@@ -82,7 +89,9 @@ public sealed class TransportsSidebarViewModelTests
             _fakeInboundService,
             _currentPersonaServiceMock.Object,
             _windowManagerMock.Object,
-            NullLogger<TransportsSidebarViewModel>.Instance);
+            NullLogger<TransportsSidebarViewModel>.Instance,
+            _identityKeyStoreMock.Object,
+            _relayDirectoryMock.Object);
     }
 
     [Test]
@@ -90,12 +99,14 @@ public sealed class TransportsSidebarViewModelTests
     {
         var logger = NullLogger<TransportsSidebarViewModel>.Instance;
 
-        Action act1 = () => new TransportsSidebarViewModel(null!, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger);
-        Action act2 = () => new TransportsSidebarViewModel(_navigationService, null!, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger);
-        Action act3 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, null!, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger);
-        Action act4 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, null!, _windowManagerMock.Object, logger);
-        Action act5 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, null!, logger);
-        Action act6 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, null!);
+        Action act1 = () => new TransportsSidebarViewModel(null!, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object);
+        Action act2 = () => new TransportsSidebarViewModel(_navigationService, null!, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object);
+        Action act3 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, null!, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object);
+        Action act4 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, null!, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object);
+        Action act5 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, null!, logger, _identityKeyStoreMock.Object, _relayDirectoryMock.Object);
+        Action act6 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, null!, _identityKeyStoreMock.Object, _relayDirectoryMock.Object);
+        Action act7 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, null!, _relayDirectoryMock.Object);
+        Action act8 = () => new TransportsSidebarViewModel(_navigationService, _relayStateServiceMock.Object, _fakeInboundService, _currentPersonaServiceMock.Object, _windowManagerMock.Object, logger, _identityKeyStoreMock.Object, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -103,15 +114,16 @@ public sealed class TransportsSidebarViewModelTests
         act4.Should().Throw<ArgumentNullException>();
         act5.Should().Throw<ArgumentNullException>();
         act6.Should().Throw<ArgumentNullException>();
+        act7.Should().Throw<ArgumentNullException>();
+        act8.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
-    public void InitialState_SelectsDirectMessages()
+    public void InitialState_HasNoLeftRailSelection()
     {
         using var vm = CreateViewModel();
 
-        vm.IsDirectMessagesActive.Should().BeTrue();
-        vm.ActiveTarget.CurrentValue.Should().Be(LeftRailTarget.DirectMessages);
+        vm.ActiveTarget.CurrentValue.Should().Be(LeftRailTarget.None);
         vm.SelectedRelay.Should().BeNull();
         vm.HasCurrentPersona.Should().BeTrue();
         vm.HasPendingRequests.Should().BeFalse();
@@ -130,13 +142,12 @@ public sealed class TransportsSidebarViewModelTests
 
         vm.SelectRelayCommand.Execute(relayId);
 
-        vm.IsDirectMessagesActive.Should().BeFalse();
         vm.ActiveTarget.CurrentValue.Should().Be(LeftRailTarget.Relay(relayId));
         vm.SelectedRelay.Should().Be(relayModel);
     }
 
     [Test]
-    public void SelectDirectMessagesCommand_SwitchesActiveLeftRailTargetToDirectMessages()
+    public void ClearingLeftRailSelection_ResetsTargetAndSelectedRelay()
     {
         var relayId = PublicIdentityId.New();
         var ep = RelayEndpoint.Parse("percolator://relay.net");
@@ -146,10 +157,9 @@ public sealed class TransportsSidebarViewModelTests
         using var vm = CreateViewModel();
         vm.SelectRelayCommand.Execute(relayId);
 
-        vm.SelectDirectMessagesCommand.Execute(null);
+        _navigationService.ClearLeftRailSelection();
 
-        vm.IsDirectMessagesActive.Should().BeTrue();
-        vm.ActiveTarget.CurrentValue.Should().Be(LeftRailTarget.DirectMessages);
+        vm.ActiveTarget.CurrentValue.Should().Be(LeftRailTarget.None);
         vm.SelectedRelay.Should().BeNull();
     }
 
@@ -172,30 +182,20 @@ public sealed class TransportsSidebarViewModelTests
     }
 
     [Test]
-    public async Task OpenAddConnectionCommand_WhenRelayAdded_RegistersRelayInRelayStateService()
+    public async Task OpenAddConnectionCommand_WhenRelayAdded_ReloadsLeftRail()
     {
         using var vm = CreateViewModel();
-        string? addedEndpoint = null;
-        PublicIdentityId addedPersonaId = default;
 
         _windowManagerMock
             .Setup(w => w.ShowDialogAsync<AddConnectionDialogViewModel, PublicIdentityId, AddConnectionDialogResult>(
                 _personaId, null))
             .ReturnsAsync(new AddConnectionDialogResult(OutboundConnectionStatus.RelayAdded, RelayEndpoint: "percolator://relay.org"));
 
-        _relayStateServiceMock
-            .Setup(r => r.AddRelayAsync(It.IsAny<PublicIdentityId>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .Callback<PublicIdentityId, string, string?, CancellationToken>((id, ep, _, _) =>
-            {
-                addedPersonaId = id;
-                addedEndpoint = ep;
-            })
-            .ReturnsAsync(new RelayChannelModel(PublicIdentityId.New(), "relay.org", RelayEndpoint.Parse("percolator://relay.org")));
-
         await vm.OpenAddConnectionCommand.ExecuteAsync(null);
 
-        addedEndpoint.Should().Be("percolator://relay.org");
-        addedPersonaId.Should().Be(_personaId);
+        _relayStateServiceMock.Verify(
+            r => r.LoadRelaysForPersonaAsync(_personaId, It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [Test]
@@ -216,10 +216,28 @@ public sealed class TransportsSidebarViewModelTests
     }
 
     [Test]
-    public async Task OpenShareInvitationCommand_OpensDialogViaWindowManager()
+    public async Task OpenShareInvitationCommand_OpensDialogWithIdentityKeyAndLinkedRelays()
     {
         using var vm = CreateViewModel();
         ShareInvitationDialogParams? capturedParams = null;
+
+        var identityKey = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x07, 32).ToArray());
+        _identityKeyStoreMock
+            .Setup(k => k.GetIdentityPublicKeyAsync(_personaId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(identityKey);
+
+        var linkedRelay = RelayEndpoint.Parse("127.0.0.1:5100");
+        var unlinkedRelay = RelayEndpoint.Parse("127.0.0.1:5200");
+        var signingKey = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray());
+        _relayDirectoryMock
+            .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<RelayDirectoryEntry>
+            {
+                new(PublicIdentityId.New(), "Linked Hub", linkedRelay, false,
+                    new List<PublicIdentityId> { _personaId }, RelaySigningPublicKey: signingKey),
+                new(PublicIdentityId.New(), "Unlinked Hub", unlinkedRelay, false,
+                    new List<PublicIdentityId>())
+            });
 
         _windowManagerMock
             .Setup(w => w.ShowDialogAsync<ShareInvitationDialogViewModel, ShareInvitationDialogParams>(
@@ -231,6 +249,9 @@ public sealed class TransportsSidebarViewModelTests
 
         capturedParams.Should().NotBeNull();
         capturedParams!.IdentityId.Should().Be(_personaId);
-        capturedParams.BoundPort.Should().Be(5124);
+        capturedParams.IdentityKey.Should().Be(identityKey);
+        capturedParams.RelayEndpoint.Should().Be(linkedRelay);
+        capturedParams.AvailableRelays.Should().ContainSingle().Which.Should().Be(linkedRelay);
+        capturedParams.RelaySigningKeys.Should().ContainKey(linkedRelay).WhoseValue.Should().Be(signingKey);
     }
 }

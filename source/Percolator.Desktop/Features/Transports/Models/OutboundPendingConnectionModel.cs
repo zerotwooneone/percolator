@@ -14,4 +14,5 @@ public sealed record OutboundPendingConnectionModel(
     PublicIdentityId PeerId,
     string DisplayName,
     PeerInvitationPayload Invitation,
+    PublicIdentityId RelayIdentityId,
     DateTimeOffset InitiatedAtUtc);

@@ -14,7 +14,7 @@ using R3;
 public interface IShellNavigationStateService : IDisposable
 {
     /// <summary>
-    /// Current selection in the Left Sidebar (Direct Messages or a specific Relay).
+    /// Current selection in the Left Sidebar (<see cref="LeftRailTarget.NoneTarget"/> or a specific Relay).
     /// </summary>
     ReadOnlyReactiveProperty<LeftRailTarget> ActiveLeftRailTarget { get; }
 
@@ -34,7 +34,7 @@ public interface IShellNavigationStateService : IDisposable
     ReadOnlyReactiveProperty<InspectorTarget?> ActiveInspectorTarget { get; }
 
     void NavigateLeftRail(LeftRailTarget target);
-    void NavigateToDirectMessages();
+    void ClearLeftRailSelection();
     void NavigateToRelay(PublicIdentityId relayId);
     void SelectConversation(ChannelId? conversationId);
     void OpenInspector(InspectorTarget target);

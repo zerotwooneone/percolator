@@ -17,7 +17,7 @@ public sealed class ShellNavigationStateService : IShellNavigationStateService
     private readonly ILogger<ShellNavigationStateService> _logger;
     private readonly object _gate = new();
 
-    private readonly ReactiveProperty<LeftRailTarget> _activeLeftRailTarget = new(LeftRailTarget.DirectMessages);
+    private readonly ReactiveProperty<LeftRailTarget> _activeLeftRailTarget = new(LeftRailTarget.None);
     private readonly ReactiveProperty<ChannelId?> _selectedConversationId = new(null);
     private readonly ReactiveProperty<bool> _isInspectorOpen = new(false);
     private readonly ReactiveProperty<InspectorTarget?> _activeInspectorTarget = new(null);
@@ -55,9 +55,9 @@ public sealed class ShellNavigationStateService : IShellNavigationStateService
         }
     }
 
-    public void NavigateToDirectMessages()
+    public void ClearLeftRailSelection()
     {
-        NavigateLeftRail(LeftRailTarget.DirectMessages);
+        NavigateLeftRail(LeftRailTarget.None);
     }
 
     public void NavigateToRelay(PublicIdentityId relayId)

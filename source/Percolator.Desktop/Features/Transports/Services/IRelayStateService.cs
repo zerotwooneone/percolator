@@ -57,4 +57,11 @@ public interface IRelayStateService : IDisposable
     /// Updates the runtime connectivity and latency telemetry for an active relay.
     /// </summary>
     void UpdateRelayStatus(PublicIdentityId relayId, RelayConnectionStatus status, int latencyMs);
+
+    /// <summary>
+    /// Pushes per-relay unread aggregates onto <see cref="RelayChannelModel.UnreadCount"/>;
+    /// relays absent from <paramref name="counts"/> reset to zero. Called by
+    /// <c>ConversationStateService</c> whenever the conversation projection changes.
+    /// </summary>
+    void SetRelayUnreadCounts(IReadOnlyDictionary<PublicIdentityId, int> counts);
 }

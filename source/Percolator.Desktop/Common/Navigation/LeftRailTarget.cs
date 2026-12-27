@@ -12,12 +12,13 @@ public abstract record LeftRailTarget
     private LeftRailTarget() { }
 
     /// <summary>
-    /// Represents the Direct Messages mode, displaying all 1:1 direct P2P conversations in the Right Sidebar.
+    /// Represents no left-rail selection: the Right Sidebar shows the persona-scoped
+    /// unpinned view rather than a relay-scoped channel list.
     /// </summary>
-    public sealed record DirectMessagesTarget : LeftRailTarget
+    public sealed record NoneTarget : LeftRailTarget
     {
-        public static readonly DirectMessagesTarget Instance = new();
-        public override string ToString() => "DirectMessages";
+        public static readonly NoneTarget Instance = new();
+        public override string ToString() => "None";
     }
 
     /// <summary>
@@ -29,7 +30,7 @@ public abstract record LeftRailTarget
         public override string ToString() => $"Relay({RelayIdentityId})";
     }
 
-    public static LeftRailTarget DirectMessages => DirectMessagesTarget.Instance;
+    public static LeftRailTarget None => NoneTarget.Instance;
     public static LeftRailTarget Relay(PublicIdentityId relayIdentityId) => new RelayTarget(relayIdentityId);
 }
 

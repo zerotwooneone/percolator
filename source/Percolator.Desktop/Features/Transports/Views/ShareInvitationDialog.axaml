@@ -40,59 +40,6 @@
                        Stretch="Uniform" />
             </Border>
 
-            <!-- Port Range Privacy Selector -->
-            <Border Background="{DynamicResource LayerFillColorAltBrush}"
-                    BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                    CornerRadius="{StaticResource ControlCornerRadius}"
-                    Padding="12">
-                <StackPanel Spacing="8">
-                    <TextBlock Text="Port Range Privacy"
-                               Theme="{StaticResource BodyStrongTextBlockStyle}" />
-                    <TextBlock Text="Configure how much listening port information is revealed in your invitation code."
-                               Theme="{StaticResource CaptionTextBlockStyle}"
-                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                               TextWrapping="Wrap" />
-
-                    <!-- Presets Selection -->
-                    <StackPanel Spacing="6" Margin="0,4,0,0">
-                        <RadioButton GroupName="PrivacyPreset"
-                                     Content="Default Range (omit port; probes 5100-5199 for maximum privacy)"
-                                     IsChecked="{Binding IsDefaultRangePreset, Mode=TwoWay}" />
-
-                        <RadioButton GroupName="PrivacyPreset"
-                                     Content="Custom Range (specify discrete port probing boundary)"
-                                     IsChecked="{Binding IsCustomRangePreset, Mode=TwoWay}" />
-
-                        <!-- Custom Range Inputs (visible only when CustomRange is selected) -->
-                        <Grid ColumnDefinitions="*,Auto,*"
-                              IsVisible="{Binding IsCustomRangeVisible}"
-                              Margin="24,4,0,4">
-                            <NumericUpDown Grid.Column="0"
-                                           Minimum="1"
-                                           Maximum="65535"
-                                           Value="{Binding CustomRangeMin}"
-                                           FormatString="0"
-                                           Watermark="Min Port" />
-                            <TextBlock Grid.Column="1"
-                                       Text="to"
-                                       VerticalAlignment="Center"
-                                       Margin="8,0" />
-                            <NumericUpDown Grid.Column="2"
-                                           Minimum="1"
-                                           Maximum="65535"
-                                           Value="{Binding CustomRangeMax}"
-                                           FormatString="0"
-                                           Watermark="Max Port" />
-                        </Grid>
-
-                        <RadioButton GroupName="PrivacyPreset"
-                                     Content="Pinned Single Port (fastest connection, reveals exact bound port)"
-                                     IsChecked="{Binding IsSinglePortPreset, Mode=TwoWay}" />
-                    </StackPanel>
-                </StackPanel>
-            </Border>
-
             <!-- Relay Selector -->
             <StackPanel Spacing="6">
                 <TextBlock Text="Relay"

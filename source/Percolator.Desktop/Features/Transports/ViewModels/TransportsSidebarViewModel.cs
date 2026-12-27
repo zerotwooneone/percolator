@@ -37,8 +37,8 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IWindowManager _windowManager;
     private readonly ILogger<TransportsSidebarViewModel> _logger;
-    private readonly ILocalIdentityKeyStore? _identityKeyStore;
-    private readonly IRelayDirectory? _relayDirectory;
+    private readonly ILocalIdentityKeyStore _identityKeyStore;
+    private readonly IRelayDirectory _relayDirectory;
 
     public TransportsSidebarViewModel(
         IShellNavigationStateService navigationService,
@@ -47,8 +47,8 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         ICurrentPersonaService currentPersonaService,
         IWindowManager windowManager,
         ILogger<TransportsSidebarViewModel> logger,
-        ILocalIdentityKeyStore? identityKeyStore = null,
-        IRelayDirectory? relayDirectory = null)
+        ILocalIdentityKeyStore identityKeyStore,
+        IRelayDirectory relayDirectory)
     {
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
         _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
@@ -56,8 +56,8 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _identityKeyStore = identityKeyStore;
-        _relayDirectory = relayDirectory;
+        _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
 
         var view = _relayStateService.Relays;
         Relays = SynchronizationContext.Current != null
@@ -80,8 +80,6 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
             .ObserveOnCurrentSynchronizationContext()
             .Subscribe(target =>
             {
-                IsDirectMessagesActive = target is LeftRailTarget.DirectMessagesTarget;
-
                 if (target is LeftRailTarget.RelayTarget relayTarget)
                 {
                     var match = Relays.FirstOrDefault(r => r.RelayIdentityId == relayTarget.RelayIdentityId);
@@ -120,12 +118,6 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     public ReadOnlyReactiveProperty<LeftRailTarget> ActiveTarget { get; }
 
     /// <summary>
-    /// True when Direct Messages is the active left rail selection.
-    /// </summary>
-    [ObservableProperty]
-    private bool _isDirectMessagesActive = true;
-
-    /// <summary>
     /// Total count of staged inbound requests awaiting review.
     /// </summary>
     [ObservableProperty]
@@ -156,16 +148,6 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     public bool HasCurrentPersona => CurrentPersona != null && CurrentPersona.IdentityId.IsValid;
 
     /// <summary>
-    /// Switches left rail selection to Direct Messages ([NAV-01]).
-    /// </summary>
-    [RelayCommand]
-    public void SelectDirectMessages()
-    {
-        SelectedRelay = null;
-        _navigationService.NavigateLeftRail(LeftRailTarget.DirectMessages);
-    }
-
-    /// <summary>
     /// Switches left rail selection to the specified relay channel ([NAV-01]).
     /// </summary>
     [RelayCommand]
@@ -189,10 +171,10 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         try
         {
             var result = await _windowManager.ShowDialogAsync<AddConnectionDialogViewModel, PublicIdentityId, AddConnectionDialogResult>(persona.IdentityId);
-            if (result != null && result.Status == OutboundConnectionStatus.RelayAdded && !string.IsNullOrWhiteSpace(result.RelayEndpoint))
+            if (result != null && result.Status == OutboundConnectionStatus.RelayAdded)
             {
-                _logger.LogInformation("Registering added relay {Endpoint} for persona {PersonaId}", result.RelayEndpoint, persona.IdentityId);
-                await _relayStateService.AddRelayAsync(persona.IdentityId, result.RelayEndpoint).ConfigureAwait(true);
+                // The dialog already ran the full link workflow — just reload the rail.
+                await _relayStateService.LoadRelaysForPersonaAsync(persona.IdentityId).ConfigureAwait(true);
             }
         }
         catch (Exception ex)
@@ -231,36 +213,29 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
 
         try
         {
-            IdentityKey? identityKey = _identityKeyStore != null
-                ? await _identityKeyStore.GetIdentityPublicKeyAsync(persona.IdentityId).ConfigureAwait(true)
-                : null;
+            var identityKey = await _identityKeyStore
+                .GetIdentityPublicKeyAsync(persona.IdentityId)
+                .ConfigureAwait(true);
 
-            IReadOnlyList<RelayEndpoint> linkedRelays = Array.Empty<RelayEndpoint>();
+            var allRelays = await _relayDirectory.ListAsync().ConfigureAwait(true);
+            var linkedEntries = allRelays
+                .Where(r => r.LinkedOwnerIdentityIds.Contains(persona.IdentityId))
+                .ToList();
+            IReadOnlyList<RelayEndpoint> linkedRelays = linkedEntries
+                .Select(r => r.Endpoint)
+                .Distinct()
+                .ToList();
             var relaySigningKeys = new Dictionary<RelayEndpoint, IdentityKey>();
-            if (_relayDirectory != null)
+            foreach (var entry in linkedEntries)
             {
-                var allRelays = await _relayDirectory.ListAsync().ConfigureAwait(true);
-                var linkedEntries = allRelays
-                    .Where(r => r.LinkedOwnerIdentityIds.Contains(persona.IdentityId))
-                    .ToList();
-                linkedRelays = linkedEntries
-                    .Select(r => r.Endpoint)
-                    .Distinct()
-                    .ToList();
-                foreach (var entry in linkedEntries)
+                if (entry.RelaySigningPublicKey is not null)
                 {
-                    if (entry.RelaySigningPublicKey is not null)
-                    {
-                        relaySigningKeys.TryAdd(entry.Endpoint, entry.RelaySigningPublicKey);
-                    }
+                    relaySigningKeys.TryAdd(entry.Endpoint, entry.RelaySigningPublicKey);
                 }
             }
 
             var dialogParams = new ShareInvitationDialogParams(
                 IdentityId: persona.IdentityId,
-                DeliveryToken: null,
-                EndpointHosts: new[] { "127.0.0.1" },
-                BoundPort: persona.BoundPort,
                 IdentityKey: identityKey,
                 RelayEndpoint: linkedRelays.FirstOrDefault(),
                 AvailableRelays: linkedRelays,

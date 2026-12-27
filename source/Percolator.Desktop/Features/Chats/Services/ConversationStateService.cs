@@ -31,15 +31,13 @@ public sealed class ConversationStateService : IConversationStateService
 
     private readonly IConversationListQueryService _conversationQueryService;
     private readonly IPeerContactQueryService _contactQueryService;
-    private readonly IOutboundPendingRetryWorker _retryWorker;
+    private readonly IRelayStateService _relayStateService;
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly ILogger<ConversationStateService> _logger;
     private readonly TimeProvider _timeProvider;
 
     private readonly ObservableList<ConversationSummaryModel> _conversationsList = new();
     private readonly ISynchronizedView<ConversationSummaryModel, ConversationSummaryModel> _conversationsView;
-    private readonly Subject<OutboundPendingConnectionModel> _connectionSucceeded = new();
-    private readonly Subject<PublicIdentityId> _connectionCancelled = new();
     private readonly Subject<PublicIdentityId> _reloadRequests = new();
     private readonly object _lock = new();
     private readonly object _triggerLock = new();
@@ -54,7 +52,7 @@ public sealed class ConversationStateService : IConversationStateService
     public ConversationStateService(
         IConversationListQueryService conversationQueryService,
         IPeerContactQueryService contactQueryService,
-        IOutboundPendingRetryWorker retryWorker,
+        IRelayStateService relayStateService,
         ICurrentPersonaService currentPersonaService,
         IEventSubscriber eventSubscriber,
         ILogger<ConversationStateService> logger,
@@ -62,7 +60,7 @@ public sealed class ConversationStateService : IConversationStateService
     {
         _conversationQueryService = conversationQueryService ?? throw new ArgumentNullException(nameof(conversationQueryService));
         _contactQueryService = contactQueryService ?? throw new ArgumentNullException(nameof(contactQueryService));
-        _retryWorker = retryWorker ?? throw new ArgumentNullException(nameof(retryWorker));
+        _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -124,25 +122,6 @@ public sealed class ConversationStateService : IConversationStateService
             })
             .AddTo(ref _bag);
 
-        _retryWorker.ConnectionSucceeded
-            .Subscribe(model =>
-            {
-                lock (_lock)
-                {
-                    var match = _conversationsList.FirstOrDefault(c => c.PeerOrGroupId == model.PeerId && c.IsPendingOutbound);
-                    if (match != null)
-                    {
-                        _logger.LogInformation("Transitioning pending conversation for peer {PeerId} to Connected", model.PeerId);
-                        match.IsPendingOutbound = false;
-                        match.DeliveryStatus = ConversationDeliveryStatus.Connected;
-                        match.LastMessageSnippet = "Connected.";
-                    }
-                }
-
-                _connectionSucceeded.OnNext(model);
-            })
-            .AddTo(ref _bag);
-
         if (_currentPersonaService.CurrentPersona is { } initialPersona && initialPersona.IdentityId.IsValid)
         {
             _ = LoadConversationsInternalAsync(initialPersona.IdentityId, requireAlreadyActive: false, _disposeCts.Token);
@@ -164,10 +143,6 @@ public sealed class ConversationStateService : IConversationStateService
     }
 
     public ISynchronizedView<ConversationSummaryModel, ConversationSummaryModel> Conversations => _conversationsView;
-
-    public Observable<OutboundPendingConnectionModel> ConnectionSucceeded => _connectionSucceeded;
-
-    public Observable<PublicIdentityId> ConnectionCancelled => _connectionCancelled;
 
     public Task LoadConversationsForPersonaAsync(PublicIdentityId personaId, CancellationToken ct = default)
         => LoadConversationsInternalAsync(personaId, requireAlreadyActive: false, ct);
@@ -238,12 +213,12 @@ public sealed class ConversationStateService : IConversationStateService
                     foreach (var conv in conversations)
                     {
                         var peerId = conv.RemotePeerId ?? (conv.Kind == ConversationChannelKind.Direct ? conv.LastAuthorId ?? personaId : new PublicIdentityId(conv.ChannelId.Value));
-                        var routeType = conv.RelayIdentityId != null ? ConversationRouteType.Relayed : ConversationRouteType.DirectP2P;
                         _conversationsList.Add(new ConversationSummaryModel(
                             conv.ChannelId,
                             peerId,
                             conv.Title,
-                            routeType,
+                            conv.Kind,
+                            ConversationRouteType.Relayed,
                             relayId: conv.RelayIdentityId,
                             lastMessageSnippet: conv.LastMessageSnippet,
                             lastActivityUtc: DateTimeOffset.FromUnixTimeMilliseconds((long)conv.LastActivityTimestampUnixMs),
@@ -261,6 +236,8 @@ public sealed class ConversationStateService : IConversationStateService
                         }
                     }
                 }
+
+                PushRelayUnreadCounts();
             }
             catch (OperationCanceledException)
             {
@@ -280,6 +257,25 @@ public sealed class ConversationStateService : IConversationStateService
             if (_disposed) return;
             _reloadRequests.OnNext(personaId);
         }
+    }
+
+    /// <summary>
+    /// Aggregates unread counts by owning relay and pushes them onto the Left Rail
+    /// ([UISS-005] — ConversationStateService owns the fan-out; RelayStateService never
+    /// reads back, keeping the dependency one-directional).
+    /// </summary>
+    private void PushRelayUnreadCounts()
+    {
+        Dictionary<PublicIdentityId, int> unreadByRelay;
+        lock (_lock)
+        {
+            unreadByRelay = _conversationsList
+                .Where(c => c.RelayId.HasValue && c.UnreadCount > 0)
+                .GroupBy(c => c.RelayId!.Value)
+                .ToDictionary(g => g.Key, g => g.Sum(c => c.UnreadCount));
+        }
+
+        _relayStateService.SetRelayUnreadCounts(unreadByRelay);
     }
 
     private void CancelAndClearActivePersona()
@@ -312,7 +308,7 @@ public sealed class ConversationStateService : IConversationStateService
                 _logger.LogInformation("Peer {PeerId} is already in conversation directory; updating status to Pending", model.PeerId);
                 existing.IsPendingOutbound = true;
                 existing.DeliveryStatus = ConversationDeliveryStatus.Pending;
-                existing.LastMessageSnippet = "Waiting for peer to come online...";
+                existing.LastMessageSnippet = "Waiting for peer to accept connection request.";
             }
             else
             {
@@ -321,9 +317,10 @@ public sealed class ConversationStateService : IConversationStateService
                     conversationId: null,
                     peerOrGroupId: model.PeerId,
                     displayName: model.DisplayName,
-                    routeType: ConversationRouteType.DirectP2P,
-                    relayId: null,
-                    lastMessageSnippet: "Waiting for peer to come online...",
+                    kind: ConversationChannelKind.Direct,
+                    routeType: ConversationRouteType.Relayed,
+                    relayId: model.RelayIdentityId,
+                    lastMessageSnippet: "Waiting for peer to accept connection request.",
                     lastActivityUtc: model.InitiatedAtUtc,
                     unreadCount: 0,
                     isPendingOutbound: true,
@@ -332,15 +329,12 @@ public sealed class ConversationStateService : IConversationStateService
                 _conversationsList.Add(summary);
             }
         }
-
-        _retryWorker.EnqueueRetry(model);
     }
 
     public void CancelOutboundRequest(PublicIdentityId peerId)
     {
         if (_disposed) return;
 
-        var removed = false;
         lock (_lock)
         {
             var existing = _conversationsList.FirstOrDefault(c => c.PeerOrGroupId == peerId && c.IsPendingOutbound);
@@ -348,14 +342,7 @@ public sealed class ConversationStateService : IConversationStateService
             {
                 _logger.LogInformation("Removing pending outbound conversation for peer {PeerId} on cancellation", peerId);
                 _conversationsList.Remove(existing);
-                removed = true;
             }
-        }
-
-        if (removed || _retryWorker.IsRetrying(peerId))
-        {
-            _retryWorker.CancelRetry(peerId);
-            _connectionCancelled.OnNext(peerId);
         }
     }
 
@@ -386,7 +373,8 @@ public sealed class ConversationStateService : IConversationStateService
                     channelId ?? ChannelId.New(),
                     peerId,
                     displayName,
-                    ConversationRouteType.DirectP2P,
+                    ConversationChannelKind.Direct,
+                    ConversationRouteType.Relayed,
                     relayId: null,
                     lastMessageSnippet: "Direct peer connection active.",
                     lastActivityUtc: _timeProvider.GetUtcNow(),
@@ -418,6 +406,7 @@ public sealed class ConversationStateService : IConversationStateService
                     conversationId: channelId,
                     peerOrGroupId: relayId,
                     displayName: displayName,
+                    kind: isGroup ? ConversationChannelKind.Group : ConversationChannelKind.Direct,
                     routeType: ConversationRouteType.Relayed,
                     relayId: relayId,
                     lastMessageSnippet: isGroup ? "Group created." : "Relayed connection active.",
@@ -453,12 +442,6 @@ public sealed class ConversationStateService : IConversationStateService
         }
 
         _conversationsView.Dispose();
-
-        _connectionSucceeded.OnCompleted();
-        _connectionSucceeded.Dispose();
-
-        _connectionCancelled.OnCompleted();
-        _connectionCancelled.Dispose();
 
         personaCtsToDispose.Dispose();
         _disposeCts.Dispose();

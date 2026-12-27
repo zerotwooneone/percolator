@@ -4,6 +4,7 @@ namespace Percolator.Desktop.Features.Chats.Models;
 
 using System;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
 
@@ -12,7 +13,6 @@ using Percolator.Domain.Identities;
 /// </summary>
 public enum ConversationRouteType
 {
-    DirectP2P,
     Relayed
 }
 
@@ -34,6 +34,7 @@ public sealed partial class ConversationSummaryModel : ObservableObject
 {
     public ChannelId? ConversationId { get; }
     public PublicIdentityId PeerOrGroupId { get; }
+    public ConversationChannelKind Kind { get; }
     public ConversationRouteType RouteType { get; }
     public PublicIdentityId? RelayId { get; }
 
@@ -68,6 +69,7 @@ public sealed partial class ConversationSummaryModel : ObservableObject
         ChannelId? conversationId,
         PublicIdentityId peerOrGroupId,
         string displayName,
+        ConversationChannelKind kind,
         ConversationRouteType routeType,
         PublicIdentityId? relayId,
         string lastMessageSnippet,
@@ -79,6 +81,7 @@ public sealed partial class ConversationSummaryModel : ObservableObject
     {
         ConversationId = conversationId;
         PeerOrGroupId = peerOrGroupId;
+        Kind = kind;
         _displayName = string.IsNullOrWhiteSpace(displayName) ? $"Peer {peerOrGroupId.Value:N}"[..12] : displayName;
         RouteType = routeType;
         RelayId = relayId;

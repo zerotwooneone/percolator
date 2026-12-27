@@ -22,7 +22,6 @@ public interface IPersonaDirectory
     Task<PersonaDirectoryEntry> CreateAsync(
         PublicIdentityId identityId,
         string displayName,
-        int preferredPort,
         CancellationToken ct = default);
 
     /// <summary>Renames an existing persona (edit-profile path).</summary>

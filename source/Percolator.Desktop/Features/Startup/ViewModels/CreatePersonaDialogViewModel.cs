@@ -58,6 +58,7 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
     private readonly IIdenticonGenerator _identicons;
     private readonly IPersonaRelayQueryService _relayQuery;
     private readonly IRelayDirectory _relayDirectory;
+    private readonly IDialogService _dialogService;
 
     private readonly ObservableCollection<PersonaRelayItemViewModel> _connectedRelays = new();
     public ReadOnlyObservableCollection<PersonaRelayItemViewModel> ConnectedRelays { get; }
@@ -69,16 +70,20 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
         IDialogContext<PersonaEditorInput, PersonaEditorResult?> dialogContext,
         IIdenticonGenerator identicons,
         IPersonaRelayQueryService relayQuery,
-        IRelayDirectory relayDirectory)
+        IRelayDirectory relayDirectory,
+        IDialogService dialogService)
     {
         _dialogContext = dialogContext ?? throw new ArgumentNullException(nameof(dialogContext));
         _identicons = identicons ?? throw new ArgumentNullException(nameof(identicons));
         _relayQuery = relayQuery ?? throw new ArgumentNullException(nameof(relayQuery));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
 
         ConnectedRelays = new ReadOnlyObservableCollection<PersonaRelayItemViewModel>(_connectedRelays);
 
         var input = dialogContext.Data;
+        // Must precede Initialize* — OnPreferredPortChanged gates validation on this flag.
+        IsPortEditorVisible = input?.ShowPortEditor ?? false;
         if (input is not null && input.IsEdit && input.IdentityId.HasValue)
         {
             InitializeForEdit(input.DisplayName ?? string.Empty, input.PreferredPort ?? PersonaDirectoryService.DefaultPreferredPort, input.IdentityId.Value);
@@ -113,10 +118,24 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
     private string _displayName = string.Empty;
 
     [ObservableProperty]
-    [Range(1024, 65535, ErrorMessage = "Port must be between 1024 and 65535.")]
-    [NotifyDataErrorInfo]
     [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
     private int _preferredPort = PersonaDirectoryService.DefaultPreferredPort;
+
+    /// <summary>True only for the self-hosted Exchange edit path — personas lease no ports.</summary>
+    [ObservableProperty]
+    private bool _isPortEditorVisible;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
+    private string? _portErrorMessage;
+
+    /// <summary>Port validation is gated on <see cref="IsPortEditorVisible"/>: a hidden editor can never produce an error.</summary>
+    partial void OnPreferredPortChanged(int value)
+    {
+        PortErrorMessage = IsPortEditorVisible && value is < 1024 or > 65535
+            ? "Port must be between 1024 and 65535."
+            : null;
+    }
 
     /// <summary>Create mode: a fresh candidate identity seeds the preview identicon.</summary>
     public void InitializeForCreate(int? preferredPort = null)
@@ -179,6 +198,29 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
     {
         if (_isEdit)
         {
+            // HAZ-CROSS-RELAY-IDENTITY-CORRELATION: enabling a relay while this persona
+            // is already linked elsewhere requires explicit consent.
+            var enabling = _connectedRelays.Where(r => r.HasChanged && r.IsEnabled).ToList();
+            if (enabling.Count > 0)
+            {
+                var entries = await _relayDirectory.ListAsync(ct).ConfigureAwait(true);
+                var needsConfirm = enabling.Any(item =>
+                    entries.Any(e => e.LinkedOwnerIdentityIds.Contains(_candidateId)
+                                     && e.RelayIdentityId != item.RelayId));
+                if (needsConfirm)
+                {
+                    var confirm = await _dialogService.ShowAsync(new DialogRequest(
+                        "Cross-Relay Identity Correlation",
+                        "This persona is already linked to another Relay. Linking the same persona across multiple Relays lets peers or operators across those Relays correlate your PublicIdentityId. Link anyway?",
+                        "Link Anyway",
+                        "Cancel"), ct).ConfigureAwait(true);
+                    if (confirm != DialogResult.Primary)
+                    {
+                        return;
+                    }
+                }
+            }
+
             foreach (var item in _connectedRelays.Where(r => r.HasChanged))
             {
                 var newStatus = item.IsEnabled ? RelayBindingStatus.Active : RelayBindingStatus.Inactive;
@@ -199,5 +241,5 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
         _dialogContext.Cancel();
     }
 
-    private bool CanSave() => !HasErrors;
+    private bool CanSave() => !HasErrors && PortErrorMessage is null;
 }

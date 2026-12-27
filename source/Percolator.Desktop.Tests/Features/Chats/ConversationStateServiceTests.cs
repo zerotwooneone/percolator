@@ -21,6 +21,7 @@ using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Desktop.Features.Transports.Models;
+using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.Tests.Features.Transports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -33,7 +34,7 @@ public sealed class ConversationStateServiceTests
 {
     private Mock<IConversationListQueryService> _conversationQueryMock = null!;
     private Mock<IPeerContactQueryService> _contactQueryMock = null!;
-    private FakeOutboundPendingRetryWorker _fakeRetryWorker = null!;
+    private Mock<IRelayStateService> _relayStateMock = null!;
     private Mock<ICurrentPersonaService> _currentPersonaMock = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
@@ -42,6 +43,7 @@ public sealed class ConversationStateServiceTests
     private PublicIdentityId _personaId;
     private ActivePersonaModel _personaModel = null!;
     private PublicIdentityId _peerId;
+    private PublicIdentityId _relayId;
     private OutboundPendingConnectionModel _pendingModel = null!;
 
     [SetUp]
@@ -49,15 +51,16 @@ public sealed class ConversationStateServiceTests
     {
         _conversationQueryMock = new Mock<IConversationListQueryService>();
         _contactQueryMock = new Mock<IPeerContactQueryService>();
-        _fakeRetryWorker = new FakeOutboundPendingRetryWorker();
+        _relayStateMock = new Mock<IRelayStateService>();
         _currentPersonaMock = new Mock<ICurrentPersonaService>();
         _currentPersonaChanged = new Subject<ActivePersonaModel?>();
         _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
         _timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
 
         _personaId = PublicIdentityId.New();
-        _personaModel = new ActivePersonaModel(_personaId, "Alice", 5124);
+        _personaModel = new ActivePersonaModel(_personaId, "Alice");
         _peerId = PublicIdentityId.New();
+        _relayId = PublicIdentityId.New();
 
         _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns(_personaModel);
         _currentPersonaMock.SetupGet(p => p.CurrentPersonaChanged).Returns(_currentPersonaChanged);
@@ -81,6 +84,7 @@ public sealed class ConversationStateServiceTests
             _peerId,
             "Bob Offline",
             payload,
+            _relayId,
             _timeProvider.GetUtcNow());
     }
 
@@ -88,7 +92,6 @@ public sealed class ConversationStateServiceTests
     public void TearDown()
     {
         _currentPersonaChanged.Dispose();
-        _fakeRetryWorker.Dispose();
         _eventBus.Dispose();
     }
 
@@ -97,7 +100,7 @@ public sealed class ConversationStateServiceTests
         return new ConversationStateService(
             _conversationQueryMock.Object,
             _contactQueryMock.Object,
-            _fakeRetryWorker,
+            _relayStateMock.Object,
             _currentPersonaMock.Object,
             _eventBus,
             NullLogger<ConversationStateService>.Instance,
@@ -109,13 +112,13 @@ public sealed class ConversationStateServiceTests
     {
         var logger = NullLogger<ConversationStateService>.Instance;
 
-        Action act1 = () => new ConversationStateService(null!, _contactQueryMock.Object, _fakeRetryWorker, _currentPersonaMock.Object, _eventBus, logger, _timeProvider);
-        Action act2 = () => new ConversationStateService(_conversationQueryMock.Object, null!, _fakeRetryWorker, _currentPersonaMock.Object, _eventBus, logger, _timeProvider);
+        Action act1 = () => new ConversationStateService(null!, _contactQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, _eventBus, logger, _timeProvider);
+        Action act2 = () => new ConversationStateService(_conversationQueryMock.Object, null!, _relayStateMock.Object, _currentPersonaMock.Object, _eventBus, logger, _timeProvider);
         Action act3 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, null!, _currentPersonaMock.Object, _eventBus, logger, _timeProvider);
-        Action act4 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _fakeRetryWorker, null!, _eventBus, logger, _timeProvider);
-        Action act5 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _fakeRetryWorker, _currentPersonaMock.Object, null!, logger, _timeProvider);
-        Action act6 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _fakeRetryWorker, _currentPersonaMock.Object, _eventBus, null!, _timeProvider);
-        Action act7 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _fakeRetryWorker, _currentPersonaMock.Object, _eventBus, logger, null!);
+        Action act4 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _relayStateMock.Object, null!, _eventBus, logger, _timeProvider);
+        Action act5 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, null!, logger, _timeProvider);
+        Action act6 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, _eventBus, null!, _timeProvider);
+        Action act7 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, _eventBus, logger, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -147,6 +150,8 @@ public sealed class ConversationStateServiceTests
             .Setup(q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<ConversationSummaryReadModel> { convRead });
 
+        // Null persona suppresses the ctor's auto-load so exactly one unread push occurs.
+        _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns((ActivePersonaModel?)null);
         using var service = CreateService();
         await service.LoadConversationsForPersonaAsync(_personaId);
 
@@ -181,6 +186,8 @@ public sealed class ConversationStateServiceTests
             .Setup(q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<ConversationSummaryReadModel> { convRead });
 
+        // Null persona suppresses the ctor's auto-load so exactly one unread push occurs.
+        _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns((ActivePersonaModel?)null);
         using var service = CreateService();
         await service.LoadConversationsForPersonaAsync(_personaId);
 
@@ -190,7 +197,7 @@ public sealed class ConversationStateServiceTests
     }
 
     [Test]
-    public void StagePendingOutbound_AddsConversationWithPendingStatus_AndEnqueuesRetry()
+    public void StagePendingOutbound_AddsConversationWithPendingStatus()
     {
         using var service = CreateService();
 
@@ -202,46 +209,97 @@ public sealed class ConversationStateServiceTests
         conv.DisplayName.Should().Be("Bob Offline");
         conv.IsPendingOutbound.Should().BeTrue();
         conv.DeliveryStatus.Should().Be(ConversationDeliveryStatus.Pending);
-
-        _fakeRetryWorker.EnqueuedRetries.Should().ContainSingle(r => r.PeerId == _peerId);
+        conv.RelayId.Should().Be(_relayId);
         service.IsPending(_peerId).Should().BeTrue();
     }
 
     [Test]
-    public void CancelOutboundRequest_RemovesPendingItem_AndAbortsRetry()
+    public void CancelOutboundRequest_RemovesPendingItem()
     {
         using var service = CreateService();
         service.StagePendingOutbound(_pendingModel);
-
-        PublicIdentityId? cancelledPeer = null;
-        using var sub = service.ConnectionCancelled.Subscribe(id => cancelledPeer = id);
 
         service.CancelOutboundRequest(_peerId);
 
         service.Conversations.Should().BeEmpty();
         service.IsPending(_peerId).Should().BeFalse();
-        _fakeRetryWorker.CancelledRetries.Should().Contain(_peerId);
-        cancelledPeer.Should().Be(_peerId);
     }
 
     [Test]
-    public void ConnectionSucceeded_FromRetryWorker_TransitionsConversationToConnected()
+    public async Task DirectChannelActivatedEvent_TransitionsPendingConversationToConnected()
     {
+        // Suppress the ctor's fire-and-forget load so this test's loads are deterministic.
+        _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns((ActivePersonaModel?)null);
         using var service = CreateService();
+        // Establish the active persona so the event handler accepts owner-scoped events.
+        await service.LoadConversationsForPersonaAsync(_personaId);
         service.StagePendingOutbound(_pendingModel);
 
-        OutboundPendingConnectionModel? succeededModel = null;
-        using var sub = service.ConnectionSucceeded.Subscribe(m => succeededModel = m);
+        // Once the channel activates it is persisted, so the post-event reload surfaces
+        // it through the query service rather than the staged pending placeholder.
+        var channelId = ChannelId.New();
+        _conversationQueryMock
+            .Setup(q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ConversationSummaryReadModel>
+            {
+                new(channelId,
+                    ConversationChannelKind.Direct,
+                    _peerId,
+                    "Bob Offline",
+                    "Connected.",
+                    (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+                    0,
+                    _peerId,
+                    IsPendingAcceptance: false,
+                    RelayEndpoint: "127.0.0.1:5100",
+                    RelayIdentityId: _relayId)
+            });
 
-        _fakeRetryWorker.SimulateSuccess(_pendingModel);
+        await _eventBus.PublishAsync(new DirectChannelActivatedEvent
+        {
+            ChannelId = channelId,
+            OwnerIdentityId = _personaId,
+            RemotePeerId = _peerId,
+            RelayEndpoint = RelayEndpoint.Parse("127.0.0.1:5100")
+        });
 
         service.Conversations.Should().ContainSingle();
         var conv = service.Conversations.First();
+        conv.PeerOrGroupId.Should().Be(_peerId);
         conv.IsPendingOutbound.Should().BeFalse();
         conv.DeliveryStatus.Should().Be(ConversationDeliveryStatus.Connected);
-        conv.LastMessageSnippet.Should().Be("Connected.");
+    }
 
-        succeededModel.Should().Be(_pendingModel);
+    [Test]
+    public async Task LoadConversationsForPersonaAsync_PushesAggregatedUnreadCountsToRelayState()
+    {
+        var channelId = ChannelId.New();
+        var convRead = new ConversationSummaryReadModel(
+            channelId,
+            ConversationChannelKind.Direct,
+            _peerId,
+            "Bob Chat",
+            "Hey Alice",
+            (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+            3,
+            _peerId,
+            IsPendingAcceptance: false,
+            RelayEndpoint: "127.0.0.1:5100",
+            RelayIdentityId: _relayId);
+
+        _conversationQueryMock
+            .Setup(q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ConversationSummaryReadModel> { convRead });
+
+        // Null persona suppresses the ctor's auto-load so exactly one unread push occurs.
+        _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns((ActivePersonaModel?)null);
+        using var service = CreateService();
+        await service.LoadConversationsForPersonaAsync(_personaId);
+
+        _relayStateMock.Verify(
+            s => s.SetRelayUnreadCounts(It.Is<IReadOnlyDictionary<PublicIdentityId, int>>(d =>
+                d.Count == 1 && d[_relayId] == 3)),
+            Times.Once);
     }
 
     [Test]
@@ -255,7 +313,7 @@ public sealed class ConversationStateServiceTests
         service.Conversations.Should().ContainSingle(c => c.PeerOrGroupId == directPeer);
         var conv = service.Conversations.First(c => c.PeerOrGroupId == directPeer);
         conv.DisplayName.Should().Be("Charlie Direct");
-        conv.RouteType.Should().Be(ConversationRouteType.DirectP2P);
+        conv.RouteType.Should().Be(ConversationRouteType.Relayed);
         conv.DeliveryStatus.Should().Be(ConversationDeliveryStatus.Connected);
     }
 

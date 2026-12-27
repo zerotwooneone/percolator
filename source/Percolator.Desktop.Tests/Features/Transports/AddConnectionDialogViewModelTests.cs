@@ -5,8 +5,10 @@ using Moq;
 using IOutboundConnectionWorkflow = Percolator.Application.Connections.IOutboundConnectionWorkflow;
 using OutboundConnectionResult = Percolator.Application.Connections.OutboundConnectionResult;
 using AppOutboundStatus = Percolator.Application.Connections.OutboundConnectionStatus;
+using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Invitations;
+using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Startup.Models;
@@ -28,7 +30,9 @@ public sealed class AddConnectionDialogViewModelTests
     private Mock<IPeerInvitationCodec> _mockCodec = null!;
     private Mock<IOutboundConnectionWorkflow> _mockOutboundWorkflow = null!;
     private Mock<IRelayDirectory> _mockRelayDirectory = null!;
-    private FakeRelayMailboxProvisioner _fakeRelayProvisioner = null!;
+    private Mock<IRelayLinkWorkflow> _mockRelayLinkWorkflow = null!;
+    private Mock<IProfileSyncWorkflow> _mockProfileSyncWorkflow = null!;
+    private Mock<IDialogService> _mockDialogService = null!;
     private FakeClipboardService _fakeClipboardService = null!;
     private Mock<IPersonaDirectory> _mockPersonaDirectory = null!;
     private FakeConversationStateService _fakeConversationService = null!;
@@ -44,7 +48,9 @@ public sealed class AddConnectionDialogViewModelTests
         _mockCodec = new Mock<IPeerInvitationCodec>(MockBehavior.Strict);
         _mockOutboundWorkflow = new Mock<IOutboundConnectionWorkflow>(MockBehavior.Strict);
         _mockRelayDirectory = new Mock<IRelayDirectory>(MockBehavior.Strict);
-        _fakeRelayProvisioner = new FakeRelayMailboxProvisioner();
+        _mockRelayLinkWorkflow = new Mock<IRelayLinkWorkflow>(MockBehavior.Strict);
+        _mockProfileSyncWorkflow = new Mock<IProfileSyncWorkflow>(MockBehavior.Strict);
+        _mockDialogService = new Mock<IDialogService>(MockBehavior.Strict);
         _fakeClipboardService = new FakeClipboardService();
         _mockPersonaDirectory = new Mock<IPersonaDirectory>(MockBehavior.Strict);
         _fakeConversationService = new FakeConversationStateService();
@@ -89,7 +95,9 @@ public sealed class AddConnectionDialogViewModelTests
             _mockCodec.Object,
             _mockOutboundWorkflow.Object,
             _mockRelayDirectory.Object,
-            _fakeRelayProvisioner,
+            _mockRelayLinkWorkflow.Object,
+            _mockProfileSyncWorkflow.Object,
+            _mockDialogService.Object,
             _fakeClipboardService,
             _mockPersonaDirectory.Object,
             _fakeConversationService,
@@ -109,34 +117,52 @@ public sealed class AddConnectionDialogViewModelTests
 
         Action act0 = () => new AddConnectionDialogViewModel(
             null!, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _fakeRelayProvisioner, _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act1 = () => new AddConnectionDialogViewModel(
             contextMock.Object, null!, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _fakeRelayProvisioner, _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act2 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, null!, _mockRelayDirectory.Object,
-            _fakeRelayProvisioner, _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act3 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, null!,
-            _fakeRelayProvisioner, _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act4 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            null!, _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            null!, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act5 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _fakeRelayProvisioner, null!, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _mockRelayLinkWorkflow.Object, null!, _mockDialogService.Object,
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act6 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _fakeRelayProvisioner, _fakeClipboardService, null!, _fakeConversationService, logger, time);
+            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, null!,
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act7 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _fakeRelayProvisioner, _fakeClipboardService, _mockPersonaDirectory.Object, null!, logger, time);
+            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            null!, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act8 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _fakeRelayProvisioner, _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, null!, time);
+            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _fakeClipboardService, null!, _fakeConversationService, logger, time);
         Action act9 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _fakeRelayProvisioner, _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, null!);
+            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _fakeClipboardService, _mockPersonaDirectory.Object, null!, logger, time);
+        Action act10 = () => new AddConnectionDialogViewModel(
+            contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
+            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, null!, time);
+        Action act11 = () => new AddConnectionDialogViewModel(
+            contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
+            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, null!);
 
         act0.Should().Throw<ArgumentNullException>();
         act1.Should().Throw<ArgumentNullException>();
@@ -148,15 +174,15 @@ public sealed class AddConnectionDialogViewModelTests
         act7.Should().Throw<ArgumentNullException>();
         act8.Should().Throw<ArgumentNullException>();
         act9.Should().Throw<ArgumentNullException>();
+        act10.Should().Throw<ArgumentNullException>();
+        act11.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
-    public void DefaultState_HasPrekeySeedingDisabled_PerSysPreActivationStealth()
+    public void DefaultState_HasIdleDefaults()
     {
         var vm = CreateViewModel();
 
-        vm.SeedPreKeysToRelay.Should().BeFalse(
-            "SYS-PRE-ACTIVATION-STEALTH mandates prekey bundle publication is opt-in and unchecked by default");
         vm.SelectedTabIndex.Should().Be(0);
         vm.IsProbing.Should().BeFalse();
         _dialogResult.Should().BeNull();
@@ -360,42 +386,37 @@ public sealed class AddConnectionDialogViewModelTests
         vm.RelayEndpointInput.Should().Be("127.0.0.1:5100");
     }
 
-    [Test]
-    public async Task SubmitRelayConnectionAsync_WhenNoActivePersona_ListsPersonasAndUsesFirst()
+    private void SetupSuccessfulLinkPath(RelayEndpoint expectedEndpoint)
     {
-        var expectedEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
-        var dummyEntry = new RelayDirectoryEntry(PublicIdentityId.New(), "Relay", expectedEndpoint, false, Array.Empty<PublicIdentityId>());
-        var personaEntry = new PersonaDirectoryEntry(_testPersonaId, "Fallback Persona", 5100, null, false, 0);
-
-        _mockPersonaDirectory
-            .Setup(p => p.ListAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { personaEntry });
-
         _mockRelayDirectory
             .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<RelayDirectoryEntry>());
 
-        _mockRelayDirectory
-            .Setup(r => r.RegisterRemoteRelayAsync(expectedEndpoint, It.IsAny<IdentityKey>(), null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(dummyEntry));
-
-        _mockRelayDirectory
-            .Setup(r => r.LinkIdentityAsync(
-                It.IsAny<PublicIdentityId>(),
+        _mockRelayLinkWorkflow
+            .Setup(w => w.LinkAndBootstrapRemoteRelayAsync(
                 _testPersonaId,
                 DeviceId.Primary,
-                null,
+                expectedEndpoint,
+                20u,
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<RelayMailboxBinding>.Success(
-                new RelayMailboxBinding(_testPersonaId, DeviceId.Primary, DrainToken.GenerateRandom(), RegistrationId.GenerateRandom(), DateTimeOffset.UtcNow)));
+            .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(
+                new RelayDirectoryEntry(PublicIdentityId.New(), "Relay", expectedEndpoint, false,
+                    new List<PublicIdentityId> { _testPersonaId })));
 
-        _mockRelayDirectory
-            .Setup(r => r.EnsureMailboxProvisionedAsync(
-                It.IsAny<PublicIdentityId>(),
-                _testPersonaId,
-                DeviceId.Primary,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult.Success());
+        _mockPersonaDirectory
+            .Setup(p => p.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new PersonaDirectoryEntry(_testPersonaId, "Alice", 5100, null, false, 0) });
+
+        _mockProfileSyncWorkflow
+            .Setup(w => w.PublishOwnProfileAsync(It.IsAny<PublishOwnProfileCommand>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<uint>.Success(1u));
+    }
+
+    [Test]
+    public async Task SubmitRelayConnectionAsync_WhenNoActivePersona_ListsPersonasAndUsesFirst()
+    {
+        var expectedEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
+        SetupSuccessfulLinkPath(expectedEndpoint);
 
         var vm = CreateViewModel(initializeWithPersona: false);
         vm.RelayEndpointInput = "127.0.0.1:5100";
@@ -407,33 +428,10 @@ public sealed class AddConnectionDialogViewModelTests
     }
 
     [Test]
-    public async Task SubmitRelayConnectionAsync_WhenRelayAlreadyRegistered_ReusesExistingRegistration()
+    public async Task SubmitRelayConnectionAsync_WhenLinkSucceeds_RunsBootstrapWorkflowAndRepublishesProfile()
     {
         var expectedEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
-        var existingRelayId = PublicIdentityId.New();
-        var existingEntry = new RelayDirectoryEntry(existingRelayId, "Existing Relay", expectedEndpoint, false, Array.Empty<PublicIdentityId>());
-
-        _mockRelayDirectory
-            .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { existingEntry });
-
-        _mockRelayDirectory
-            .Setup(r => r.LinkIdentityAsync(
-                existingRelayId,
-                _testPersonaId,
-                DeviceId.Primary,
-                null,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<RelayMailboxBinding>.Success(
-                new RelayMailboxBinding(_testPersonaId, DeviceId.Primary, DrainToken.GenerateRandom(), RegistrationId.GenerateRandom(), DateTimeOffset.UtcNow)));
-
-        _mockRelayDirectory
-            .Setup(r => r.EnsureMailboxProvisionedAsync(
-                existingRelayId,
-                _testPersonaId,
-                DeviceId.Primary,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult.Success());
+        SetupSuccessfulLinkPath(expectedEndpoint);
 
         var vm = CreateViewModel();
         vm.RelayEndpointInput = "127.0.0.1:5100";
@@ -443,119 +441,39 @@ public sealed class AddConnectionDialogViewModelTests
         _dialogResult.Should().NotBeNull();
         _dialogResult!.Status.Should().Be(OutboundConnectionStatus.RelayAdded);
         _dialogResult.RelayEndpoint.Should().Be(expectedEndpoint.ToString());
+        vm.ErrorMessage.Should().BeNull();
+
+        _mockRelayLinkWorkflow.Verify(
+            w => w.LinkAndBootstrapRemoteRelayAsync(
+                _testPersonaId, DeviceId.Primary, expectedEndpoint, 20u, It.IsAny<CancellationToken>()),
+            Times.Once);
+        _mockProfileSyncWorkflow.Verify(
+            w => w.PublishOwnProfileAsync(
+                It.Is<PublishOwnProfileCommand>(c => c.OwnerId == _testPersonaId && !c.AdvanceRevision),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [Test]
-    public async Task SubmitRelayConnectionAsync_WhenValidWithoutPrekeyOptIn_DoesNotPublishPrekeys()
+    public async Task SubmitRelayConnectionAsync_WhenProfilePublishFails_StillCompletesWithRelayAdded()
     {
         var expectedEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
-        var dummyEntry = new RelayDirectoryEntry(PublicIdentityId.New(), "Relay", expectedEndpoint, false, Array.Empty<PublicIdentityId>());
-
-        _mockRelayDirectory
-            .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Array.Empty<RelayDirectoryEntry>());
-
-        _mockRelayDirectory
-            .Setup(r => r.RegisterRemoteRelayAsync(expectedEndpoint, It.IsAny<IdentityKey>(), null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(dummyEntry));
-
-        _mockRelayDirectory
-            .Setup(r => r.LinkIdentityAsync(
-                It.IsAny<PublicIdentityId>(),
-                _testPersonaId,
-                DeviceId.Primary,
-                null,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<RelayMailboxBinding>.Success(
-                new RelayMailboxBinding(_testPersonaId, DeviceId.Primary, DrainToken.GenerateRandom(), RegistrationId.GenerateRandom(), DateTimeOffset.UtcNow)));
-
-        _mockRelayDirectory
-            .Setup(r => r.EnsureMailboxProvisionedAsync(
-                It.IsAny<PublicIdentityId>(),
-                _testPersonaId,
-                DeviceId.Primary,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult.Success());
+        SetupSuccessfulLinkPath(expectedEndpoint);
+        _mockProfileSyncWorkflow
+            .Setup(w => w.PublishOwnProfileAsync(It.IsAny<PublishOwnProfileCommand>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<uint>.Failure(new DomainError("PUBLISH_FAILED", "publish failed")));
 
         var vm = CreateViewModel();
         vm.RelayEndpointInput = "127.0.0.1:5100";
-        vm.SeedPreKeysToRelay.Should().BeFalse();
 
         await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
 
         _dialogResult.Should().NotBeNull();
         _dialogResult!.Status.Should().Be(OutboundConnectionStatus.RelayAdded);
-        _dialogResult.RelayEndpoint.Should().Be(expectedEndpoint.ToString());
-        vm.ErrorMessage.Should().BeNull();
-
-        // State-based assertion on fake provisioner: zero prekeys published
-        _fakeRelayProvisioner.PublishedBundles.Should().BeEmpty(
-            "prekey bundle publication must remain dormant unless explicitly opted into");
     }
 
     [Test]
-    public async Task SubmitRelayConnectionAsync_WhenPrekeyOptInChecked_PublishesPrekeys()
-    {
-        var expectedEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
-        var dummyEntry = new RelayDirectoryEntry(PublicIdentityId.New(), "Relay", expectedEndpoint, false, Array.Empty<PublicIdentityId>());
-        var triad = new MailboxTokenTriad(_testPersonaId, DeviceId.Primary, DeliveryToken.DeriveFromProfileKey(Percolator.Domain.Security.ValueObjects.ProfileKey.Generate()), DrainToken.GenerateRandom(), RegistrationId.GenerateRandom());
-
-        _mockRelayDirectory
-            .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Array.Empty<RelayDirectoryEntry>());
-
-        _mockRelayDirectory
-            .Setup(r => r.RegisterRemoteRelayAsync(expectedEndpoint, It.IsAny<IdentityKey>(), null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(dummyEntry));
-
-        _mockRelayDirectory
-            .Setup(r => r.LinkIdentityAsync(
-                It.IsAny<PublicIdentityId>(),
-                _testPersonaId,
-                DeviceId.Primary,
-                null,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<RelayMailboxBinding>.Success(
-                new RelayMailboxBinding(_testPersonaId, DeviceId.Primary, DrainToken.GenerateRandom(), RegistrationId.GenerateRandom(), DateTimeOffset.UtcNow)));
-
-        _mockRelayDirectory
-            .Setup(r => r.EnsureMailboxProvisionedAsync(
-                It.IsAny<PublicIdentityId>(),
-                _testPersonaId,
-                DeviceId.Primary,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult.Success());
-
-        _mockRelayDirectory
-            .Setup(r => r.GetMailboxTokensAsync(
-                _testPersonaId,
-                DeviceId.Primary,
-                It.IsAny<PublicIdentityId>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<MailboxTokenTriad>.Success(triad));
-
-        var vm = CreateViewModel();
-        vm.RelayEndpointInput = "127.0.0.1:5100";
-        vm.SeedPreKeysToRelay = true;
-
-        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
-
-        _dialogResult.Should().NotBeNull();
-        _dialogResult!.Status.Should().Be(OutboundConnectionStatus.RelayAdded);
-        vm.ErrorMessage.Should().BeNull();
-
-        // State-based assertion on fake provisioner: single published bundle recorded
-        _fakeRelayProvisioner.PublishedBundles.Should().ContainSingle();
-        var bundle = _fakeRelayProvisioner.PublishedBundles[0];
-        bundle.OwnerIdentityId.Should().Be(_testPersonaId);
-        bundle.DeviceId.Should().Be(DeviceId.Primary);
-        bundle.Endpoint.Should().Be(expectedEndpoint);
-        bundle.Tokens.Should().Be(triad);
-        bundle.Count.Should().Be(20);
-    }
-
-    [Test]
-    public async Task SubmitRelayConnectionAsync_WhenRegistrationFails_DisplaysError()
+    public async Task SubmitRelayConnectionAsync_WhenLinkWorkflowFails_DisplaysError()
     {
         var expectedEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
 
@@ -563,8 +481,9 @@ public sealed class AddConnectionDialogViewModelTests
             .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<RelayDirectoryEntry>());
 
-        _mockRelayDirectory
-            .Setup(r => r.RegisterRemoteRelayAsync(expectedEndpoint, It.IsAny<IdentityKey>(), null, It.IsAny<CancellationToken>()))
+        _mockRelayLinkWorkflow
+            .Setup(w => w.LinkAndBootstrapRemoteRelayAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<DeviceId>(), expectedEndpoint, It.IsAny<uint>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Failure(new DomainError("TLS_FAULT", "Remote host rejected TLS handshake.")));
 
         var vm = CreateViewModel();
@@ -574,6 +493,77 @@ public sealed class AddConnectionDialogViewModelTests
 
         _dialogResult.Should().BeNull();
         vm.ErrorMessage.Should().Be("Remote host rejected TLS handshake.");
+    }
+
+    [Test]
+    public async Task SubmitRelayConnectionAsync_WhenPersonaLinkedToOtherRelay_PromptsCrossRelayWarning()
+    {
+        var expectedEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
+        var otherEndpoint = RelayEndpoint.FromHostAndPort("10.0.0.2", 5200);
+        var linkedEntry = new RelayDirectoryEntry(PublicIdentityId.New(), "Other Relay", otherEndpoint, false,
+            new List<PublicIdentityId> { _testPersonaId });
+
+        _mockRelayDirectory
+            .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { linkedEntry });
+
+        DialogRequest? capturedRequest = null;
+        _mockDialogService
+            .Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<DialogRequest, CancellationToken>((r, _) => capturedRequest = r)
+            .ReturnsAsync(DialogResult.Primary);
+
+        _mockRelayLinkWorkflow
+            .Setup(w => w.LinkAndBootstrapRemoteRelayAsync(
+                _testPersonaId, DeviceId.Primary, expectedEndpoint, 20u, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(
+                new RelayDirectoryEntry(PublicIdentityId.New(), "Relay", expectedEndpoint, false,
+                    new List<PublicIdentityId> { _testPersonaId })));
+
+        _mockPersonaDirectory
+            .Setup(p => p.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new PersonaDirectoryEntry(_testPersonaId, "Alice", 5100, null, false, 0) });
+        _mockProfileSyncWorkflow
+            .Setup(w => w.PublishOwnProfileAsync(It.IsAny<PublishOwnProfileCommand>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<uint>.Success(1u));
+
+        var vm = CreateViewModel();
+        vm.RelayEndpointInput = "127.0.0.1:5100";
+
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
+
+        capturedRequest.Should().NotBeNull("HAZ-CROSS-RELAY-IDENTITY-CORRELATION requires a confirmation prompt");
+        capturedRequest!.Title.Should().Be("Cross-Relay Identity Correlation");
+        _dialogResult.Should().NotBeNull();
+        _dialogResult!.Status.Should().Be(OutboundConnectionStatus.RelayAdded);
+    }
+
+    [Test]
+    public async Task SubmitRelayConnectionAsync_WhenCrossRelayWarningDeclined_AbortsWithoutLinking()
+    {
+        var expectedEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
+        var otherEndpoint = RelayEndpoint.FromHostAndPort("10.0.0.2", 5200);
+        var linkedEntry = new RelayDirectoryEntry(PublicIdentityId.New(), "Other Relay", otherEndpoint, false,
+            new List<PublicIdentityId> { _testPersonaId });
+
+        _mockRelayDirectory
+            .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { linkedEntry });
+
+        _mockDialogService
+            .Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DialogResult.None);
+
+        var vm = CreateViewModel();
+        vm.RelayEndpointInput = "127.0.0.1:5100";
+
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
+
+        _dialogResult.Should().BeNull();
+        _mockRelayLinkWorkflow.Verify(
+            w => w.LinkAndBootstrapRemoteRelayAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<DeviceId>(), It.IsAny<RelayEndpoint>(), It.IsAny<uint>(), It.IsAny<CancellationToken>()),
+            Times.Never);
     }
 
     [Test]
@@ -597,57 +587,5 @@ internal sealed class FakeClipboardService : IClipboardService
     {
         Text = text;
         return Task.CompletedTask;
-    }
-}
-
-internal sealed class FakeRelayMailboxProvisioner : IRelayMailboxProvisioner
-{
-    public sealed record PublishedBundle(
-        PublicIdentityId OwnerIdentityId,
-        DeviceId DeviceId,
-        RelayEndpoint Endpoint,
-        MailboxTokenTriad Tokens,
-        uint Count);
-
-    public List<PublishedBundle> PublishedBundles { get; } = new();
-
-    public Task<DomainResult> ProvisionMailboxAsync(
-        PublicIdentityId ownerIdentityId,
-        PublicIdentityId relayIdentityId,
-        RelayEndpoint endpoint,
-        MailboxTokenTriad tokens,
-        CancellationToken ct = default)
-    {
-        return Task.FromResult(DomainResult.Success());
-    }
-
-    public Task<DomainResult<IdentityKey>> ProbeRelayIdentityAsync(
-        RelayEndpoint endpoint,
-        CancellationToken ct = default)
-    {
-        return Task.FromResult(DomainResult<IdentityKey>.Success(
-            IdentityKey.FromBytes(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))));
-    }
-
-    public Task<DomainResult> PublishPreKeyBundleAsync(
-        PublicIdentityId ownerIdentityId,
-        DeviceId deviceId,
-        RelayEndpoint endpoint,
-        MailboxTokenTriad tokens,
-        uint newOneTimePreKeyCount,
-        uint newPqOneTimePreKeyCount,
-        CancellationToken ct = default)
-    {
-        PublishedBundles.Add(new PublishedBundle(ownerIdentityId, deviceId, endpoint, tokens, newOneTimePreKeyCount));
-        return Task.FromResult(DomainResult.Success());
-    }
-
-    public Task<DomainResult<RelayPreKeyStatus>> GetPreKeyStatusAsync(
-        DeviceId deviceId,
-        RelayEndpoint endpoint,
-        MailboxTokenTriad tokens,
-        CancellationToken ct = default)
-    {
-        return Task.FromResult(DomainResult<RelayPreKeyStatus>.Success(new RelayPreKeyStatus(true, 50, new SignedPreKeyId(1), 50u)));
     }
 }

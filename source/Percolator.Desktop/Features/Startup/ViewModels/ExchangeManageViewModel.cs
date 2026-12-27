@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Desktop.ViewModels;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -31,6 +32,8 @@ public partial class ExchangeManageViewModel : ViewModelBase
     private readonly IExchangeDirectory _exchanges;
     private readonly IWindowManager _windows;
     private readonly IIdenticonGenerator _identicons;
+    private readonly IDialogService _dialogService;
+    private readonly IRelayDirectory _relayDirectory;
     private readonly ILogger<ExchangeManageViewModel> _logger;
 
     private bool _initialized;
@@ -44,12 +47,16 @@ public partial class ExchangeManageViewModel : ViewModelBase
         IExchangeDirectory exchanges,
         IWindowManager windows,
         IIdenticonGenerator identicons,
+        IDialogService dialogService,
+        IRelayDirectory relayDirectory,
         ILogger<ExchangeManageViewModel> logger)
     {
         _dialogContext = dialogContext ?? throw new ArgumentNullException(nameof(dialogContext));
         _exchanges = exchanges ?? throw new ArgumentNullException(nameof(exchanges));
         _windows = windows ?? throw new ArgumentNullException(nameof(windows));
         _identicons = identicons ?? throw new ArgumentNullException(nameof(identicons));
+        _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
+        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         if (dialogContext.Data is not null)
@@ -116,6 +123,25 @@ public partial class ExchangeManageViewModel : ViewModelBase
 
         if (persona.IsLinked)
         {
+            // HAZ-CROSS-RELAY-IDENTITY-CORRELATION: linking this persona while it is
+            // already linked to another relay requires explicit consent.
+            var linkedElsewhere = (await _relayDirectory.ListAsync(ct).ConfigureAwait(true))
+                .Any(e => e.LinkedOwnerIdentityIds.Contains(persona.PersonaId)
+                          && e.RelayIdentityId.Value != _relayIdentityId);
+            if (linkedElsewhere)
+            {
+                var confirm = await _dialogService.ShowAsync(new DialogRequest(
+                    "Cross-Relay Identity Correlation",
+                    "This persona is already linked to another Relay. Linking the same persona across multiple Relays lets peers or operators across those Relays correlate your PublicIdentityId. Link anyway?",
+                    "Link Anyway",
+                    "Cancel"), ct).ConfigureAwait(true);
+                if (confirm != DialogResult.Primary)
+                {
+                    Revert(persona, isLinked: false);
+                    return;
+                }
+            }
+
             var result = await _exchanges
                 .LinkPersonaAsync(new PublicIdentityId(_relayIdentityId), persona.PersonaId, ct)
                 .ConfigureAwait(true);
@@ -173,7 +199,7 @@ public partial class ExchangeManageViewModel : ViewModelBase
 
         var result = await _windows
             .ShowDialogAsync<CreatePersonaDialogViewModel, PersonaEditorInput, PersonaEditorResult?>(
-                PersonaEditorInput.ForEdit(ExchangeDisplayName, _preferredPort, new PublicIdentityId(_relayIdentityId)))
+                PersonaEditorInput.ForEdit(ExchangeDisplayName, _preferredPort, new PublicIdentityId(_relayIdentityId), showPortEditor: true))
             .ConfigureAwait(true);
         if (result is null)
         {

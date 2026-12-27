@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
 using Percolator.Application.Delivery.Ports;
+using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Desktop.Features.Transports.Models;
@@ -30,6 +31,7 @@ public sealed class RelayStateServiceTests
     private Mock<IRelayDirectory> _directoryMock = null!;
     private Mock<IRelayMailboxProvisioner> _provisionerMock = null!;
     private Mock<ICurrentPersonaService> _currentPersonaMock = null!;
+    private ShellNavigationStateService _navigationService = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private PublicIdentityId _personaId;
     private ActivePersonaModel _personaModel = null!;
@@ -41,10 +43,11 @@ public sealed class RelayStateServiceTests
         _directoryMock = new Mock<IRelayDirectory>();
         _provisionerMock = new Mock<IRelayMailboxProvisioner>();
         _currentPersonaMock = new Mock<ICurrentPersonaService>();
+        _navigationService = new ShellNavigationStateService(NullLogger<ShellNavigationStateService>.Instance);
         _currentPersonaChanged = new Subject<ActivePersonaModel?>();
 
         _personaId = PublicIdentityId.New();
-        _personaModel = new ActivePersonaModel(_personaId, "Alice", 5124);
+        _personaModel = new ActivePersonaModel(_personaId, "Alice");
 
         _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns(_personaModel);
         _currentPersonaMock.SetupGet(p => p.CurrentPersonaChanged).Returns(_currentPersonaChanged);
@@ -73,6 +76,7 @@ public sealed class RelayStateServiceTests
     public void TearDown()
     {
         _currentPersonaChanged.Dispose();
+        _navigationService.Dispose();
     }
 
     private RelayStateService CreateService()
@@ -82,6 +86,7 @@ public sealed class RelayStateServiceTests
             _directoryMock.Object,
             _provisionerMock.Object,
             _currentPersonaMock.Object,
+            _navigationService,
             NullLogger<RelayStateService>.Instance);
     }
 
@@ -90,17 +95,19 @@ public sealed class RelayStateServiceTests
     {
         var logger = NullLogger<RelayStateService>.Instance;
 
-        Action act1 = () => new RelayStateService(null!, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, logger);
-        Action act2 = () => new RelayStateService(_queryServiceMock.Object, null!, _provisionerMock.Object, _currentPersonaMock.Object, logger);
-        Action act3 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, null!, _currentPersonaMock.Object, logger);
-        Action act4 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, null!, logger);
-        Action act5 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, null!);
+        Action act1 = () => new RelayStateService(null!, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, logger);
+        Action act2 = () => new RelayStateService(_queryServiceMock.Object, null!, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, logger);
+        Action act3 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, null!, _currentPersonaMock.Object, _navigationService, logger);
+        Action act4 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, null!, _navigationService, logger);
+        Action act5 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, null!, logger);
+        Action act6 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
         act3.Should().Throw<ArgumentNullException>();
         act4.Should().Throw<ArgumentNullException>();
         act5.Should().Throw<ArgumentNullException>();
+        act6.Should().Throw<ArgumentNullException>();
     }
 
     [Test]

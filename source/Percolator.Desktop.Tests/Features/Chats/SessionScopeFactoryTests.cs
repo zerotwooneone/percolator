@@ -35,7 +35,7 @@ public sealed class SessionScopeFactoryTests
         _personaChangedSubject = new Subject<ActivePersonaModel?>();
         _personaServiceMock = new Mock<ICurrentPersonaService>();
         _personaServiceMock.Setup(p => p.CurrentPersona)
-            .Returns(new ActivePersonaModel(PublicIdentityId.New(), "Alice", 5124));
+            .Returns(new ActivePersonaModel(PublicIdentityId.New(), "Alice"));
         _personaServiceMock.Setup(p => p.CurrentPersonaChanged)
             .Returns(_personaChangedSubject);
 
@@ -125,7 +125,7 @@ public sealed class SessionScopeFactoryTests
         var vm1 = _factory.GetOrCreateChatViewModel(channelId);
 
         // Persona change triggers ClearAll()
-        _personaChangedSubject.OnNext(new ActivePersonaModel(PublicIdentityId.New(), "Bob", 5126));
+        _personaChangedSubject.OnNext(new ActivePersonaModel(PublicIdentityId.New(), "Bob"));
 
         var vm2 = _factory.GetOrCreateChatViewModel(channelId);
         vm2.Should().NotBeSameAs(vm1);

@@ -69,13 +69,19 @@ public sealed class DesktopStage2SessionFactoryTests
         var windowManager = session.Services.GetRequiredService<IWindowManager>();
         windowManager.Should().NotBeNull();
 
-        var outboundWorker = session.Services.GetRequiredService<OutboundPendingRetryWorker>();
-        outboundWorker.Should().NotBeNull();
-
         var mainWindowVm = session.Services.GetRequiredService<MainWindowViewModel>();
         mainWindowVm.Should().NotBeNull();
 
         var currentPersonaService = session.Services.GetRequiredService<ICurrentPersonaService>();
         currentPersonaService.Should().NotBeNull();
+
+        var relayStateService = session.Services.GetRequiredService<IRelayStateService>();
+        relayStateService.Should().NotBeNull();
+
+        // Session-scoped link/provision workflows resolve through a child scope.
+        using var scope = session.Services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<Percolator.Application.Delivery.IRelayLinkWorkflow>();
+        scope.ServiceProvider.GetRequiredService<Percolator.Application.Identities.IPersonaProvisioningService>();
+        scope.ServiceProvider.GetRequiredService<Percolator.Apps.Chat.Features.Profiles.IProfileSyncWorkflow>();
     }
 }

@@ -96,8 +96,7 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
             personaService.InitializeActivePersonas(
                 personas.Select(p => new ActivePersonaModel(
                     p.IdentityId,
-                    p.DisplayName,
-                    p.Lease.Port)));
+                    p.DisplayName)));
         }
 
         // 2. Launches all registered IHostedService background workers in the Stage 2 container.
@@ -190,11 +189,7 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
 
         lock (_activePersonas)
         {
-            foreach (var persona in _activePersonas)
-            {
-                persona.Lease.Dispose();
-            }
-
+            // Personas hold no leases; only self-hosted exchanges release theirs.
             foreach (var exchange in _activeExchanges)
             {
                 exchange.Lease.Dispose();

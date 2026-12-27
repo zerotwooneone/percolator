@@ -60,7 +60,6 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
     public async Task<PersonaDirectoryEntry> CreateAsync(
         PublicIdentityId identityId,
         string displayName,
-        int preferredPort,
         CancellationToken ct = default)
     {
         var trimmed = (displayName ?? string.Empty).Trim();
@@ -81,11 +80,11 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         var existingSettings = await _settings.GetAsync(identityId.Value, ct).ConfigureAwait(false);
         var order = existingSettings?.SidebarOrder
             ?? (await _settings.GetAllAsync(ct).ConfigureAwait(false)).Count;
-        var settingsEntity = new IdentityLaunchSettings(preferredPort, null, false, order);
+        var settingsEntity = new IdentityLaunchSettings(DefaultPreferredPort, null, false, order);
         await _settings.SaveAsync(identityId.Value, settingsEntity, ct).ConfigureAwait(false);
 
         return new PersonaDirectoryEntry(
-            identityId, trimmed, preferredPort, null, false, order);
+            identityId, trimmed, DefaultPreferredPort, null, false, order);
     }
 
     public async Task RenameAsync(

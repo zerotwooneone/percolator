@@ -47,6 +47,11 @@ public sealed class IdentityGateViewModelTests
                 It.IsAny<IEnumerable<PublicIdentityId>>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult.Success());
+        _exchanges
+            .Setup(e => e.StartSelfHostedEndpointAsync(
+                It.IsAny<ExchangeLaunchDescriptor>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((int?)5102);
         _settings
             .Setup(s => s.GetAppSettingAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((string?)null);
@@ -92,23 +97,22 @@ public sealed class IdentityGateViewModelTests
             .ReturnsAsync(new List<PersonaDirectoryEntry>(entries));
 
     [Test]
-    public async Task LoadAsync_PopulatesPersonas_AndProbesPreferredPort()
+    public async Task LoadAsync_PopulatesPersonas_WithoutProbingPorts()
     {
         var entry = Entry("Alice", 5100);
         ArrangeDirectory(entry);
-        _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
 
         await _vm.LoadAsync(_session);
 
         Personas.Count.Should().Be(1);
         Personas[0].DisplayName.Should().Be("Alice");
-        Personas[0].PortStatus.Should().Be(PortStatus.Ready);
-        Personas[0].EffectivePort.Should().Be(5100);
+        Personas[0].PreferredPort.Should().Be(5100);
         _vm.HasPersonas.Should().BeTrue();
         _vm.HasEmptyState.Should().BeFalse();
         _vm.IsLoading.Should().BeFalse();
+
+        _ports.Verify(p => p.ProbeAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never,
+            "personas bind no local port — probing stays exclusive to self-hosted exchanges");
     }
 
     [Test]
@@ -124,50 +128,19 @@ public sealed class IdentityGateViewModelTests
     }
 
     [Test]
-    public async Task LoadAsync_PortConflict_MarksCardAutoSelected()
-    {
-        ArrangeDirectory(Entry("Alice", 5100));
-        _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.AutoSelected, 5101));
-
-        await _vm.LoadAsync(_session);
-
-        var card = Personas[0];
-        card.PortStatus.Should().Be(PortStatus.AutoSelected);
-        card.EffectivePort.Should().Be(5101);
-        card.PortPillText.Should().Contain("5100").And.Contain("5101");
-    }
-
-    [Test]
-    public async Task LaunchPersonas_AcquiresLease_PersistsBoundPort_AndTransitions()
+    public async Task LaunchPersonas_TransitionsDescriptors_ProvisionsMailboxes_AndCompletesOnboarding()
     {
         var entry = Entry("Alice", 5100);
         ArrangeDirectory(entry);
-        _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
         await _vm.LoadAsync(_session);
 
         var card = Personas[0];
-        var lease = new Mock<IPortLease>();
-        lease.SetupGet(l => l.Port).Returns(5100);
-        _ports
-            .Setup(p => p.AcquireAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(lease.Object);
-        _settings
-            .Setup(s => s.GetAsync(entry.IdentityId.Value, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((IdentityLaunchSettings?)null);
-        _settings
-            .Setup(s => s.SaveAsync(
-                It.IsAny<Guid>(), It.IsAny<IdentityLaunchSettings>(), It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
         _handoff
             .Setup(h => h.TransitionToMainShellAsync(
                 _session,
                 It.Is<IReadOnlyList<PersonaLaunchDescriptor>>(l =>
-                    l.Count == 1 && l[0].Lease == lease.Object && l[0].RequestedPort == 5100),
-                It.IsAny<IReadOnlyList<ExchangeLaunchDescriptor>>(),
+                    l.Count == 1 && l[0].IdentityId == entry.IdentityId && l[0].DisplayName == "Alice"),
+                It.Is<IReadOnlyList<ExchangeLaunchDescriptor>>(l => l.Count == 0),
                 It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
@@ -184,34 +157,43 @@ public sealed class IdentityGateViewModelTests
                 It.IsAny<IReadOnlyList<ExchangeLaunchDescriptor>>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
-        _settings.Verify(
-            s => s.SaveAsync(
-                entry.IdentityId.Value,
-                It.Is<IdentityLaunchSettings>(e => e.LastBoundPort == 5100),
+        _exchanges.Verify(
+            e => e.ProvisionLinkedMailboxesAsync(
+                It.Is<IEnumerable<PublicIdentityId>>(ids => ids.Contains(entry.IdentityId)),
                 It.IsAny<CancellationToken>()),
-            Times.Once,
-            "the bound port must persist so the next launch prefers it");
-        lease.Verify(l => l.Dispose(), Times.Never,
-            "lease ownership transfers to the handoff coordinator for the session lifetime");
+            Times.Once);
+        _settings.Verify(
+            s => s.SetAppSettingAsync(
+                VaultSettingKeys.OnboardingCompleted, VaultSettingKeys.FlagSetValue, It.IsAny<CancellationToken>()),
+            Times.Once);
+        _ports.Verify(p => p.AcquireAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never,
+            "personas lease no sockets — only selected self-hosted exchanges do");
     }
 
     [Test]
-    public async Task LaunchPersonas_LeaseLandsOnOtherPort_SurfacesRecoveryBanner()
+    public async Task LaunchPersonas_ExchangeLeaseLandsOnOtherPort_SurfacesRecoveryBanner()
     {
         ArrangeDirectory(Entry("Alice", 5100));
+
+        var relayId = Guid.NewGuid();
+        var exchangeEntry = new ExchangeDirectoryEntry(
+            relayId, "Local Relay", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
+        _exchanges
+            .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { exchangeEntry });
         _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
+            .Setup(p => p.ProbeAsync(5102, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5102));
         await _vm.LoadAsync(_session);
 
-        var card = Personas[0];
+        var tile = Exchanges[0];
         var lease = new Mock<IPortLease>();
-        lease.SetupGet(l => l.Port).Returns(5101);
+        lease.SetupGet(l => l.Port).Returns(5103);
         _ports
-            .Setup(p => p.AcquireAsync(5100, It.IsAny<CancellationToken>()))
+            .Setup(p => p.AcquireAsync(5102, It.IsAny<CancellationToken>()))
             .ReturnsAsync(lease.Object);
         _settings
-            .Setup(s => s.GetAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetAsync(relayId, It.IsAny<CancellationToken>()))
             .ReturnsAsync((IdentityLaunchSettings?)null);
         _settings
             .Setup(s => s.SaveAsync(
@@ -220,39 +202,50 @@ public sealed class IdentityGateViewModelTests
         _handoff
             .Setup(h => h.TransitionToMainShellAsync(
                 _session,
-                It.Is<IReadOnlyList<PersonaLaunchDescriptor>>(l =>
-                    l.Count == 1 && l[0].RequestedPort == 5101),
-                It.IsAny<IReadOnlyList<ExchangeLaunchDescriptor>>(),
+                It.IsAny<IReadOnlyList<PersonaLaunchDescriptor>>(),
+                It.Is<IReadOnlyList<ExchangeLaunchDescriptor>>(l => l.Count == 1 && l[0].RequestedPort == 5103),
                 It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
-        card.IsSelected = true;
+        tile.IsSelectedForLaunch = true;
         await _vm.LaunchPersonasCommand.ExecuteAsync(null);
 
-        card.EffectivePort.Should().Be(5101);
-        card.PortStatus.Should().Be(PortStatus.AutoSelected);
+        tile.EffectivePort.Should().Be(5103);
+        tile.PortStatus.Should().Be(PortStatus.AutoSelected);
         _vm.BannerMessage.Should().NotBeNullOrEmpty(
             "a port claimed between probe and launch must surface an inline recovery banner");
+        _settings.Verify(
+            s => s.SaveAsync(
+                relayId,
+                It.Is<IdentityLaunchSettings>(e => e.LastBoundPort == 5103),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [Test]
-    public async Task LaunchPersonas_RangeExhausted_MarksUnavailable_WithoutTransition()
+    public async Task LaunchPersonas_ExchangeLeaseFails_MarksUnavailable_WithoutTransition()
     {
         ArrangeDirectory(Entry("Alice", 5100));
+
+        var exchangeEntry = new ExchangeDirectoryEntry(
+            Guid.NewGuid(), "Local Relay", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
+        _exchanges
+            .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { exchangeEntry });
         _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
+            .Setup(p => p.ProbeAsync(5102, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5102));
         await _vm.LoadAsync(_session);
 
-        var card = Personas[0];
+        var tile = Exchanges[0];
         _ports
-            .Setup(p => p.AcquireAsync(5100, It.IsAny<CancellationToken>()))
+            .Setup(p => p.AcquireAsync(5102, It.IsAny<CancellationToken>()))
             .ReturnsAsync((IPortLease?)null);
 
-        card.IsSelected = true;
+        tile.IsSelectedForLaunch = true;
         await _vm.LaunchPersonasCommand.ExecuteAsync(null);
 
-        card.PortStatus.Should().Be(PortStatus.Unavailable);
+        tile.PortStatus.Should().Be(PortStatus.Unavailable);
         _vm.BannerMessage.Should().NotBeNullOrEmpty();
         _handoff.Verify(
             h => h.TransitionToMainShellAsync(
@@ -270,9 +263,6 @@ public sealed class IdentityGateViewModelTests
     {
         var entry = Entry("Alice", 5100);
         ArrangeDirectory(entry);
-        _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
         await _vm.LoadAsync(_session);
 
         _settings
@@ -307,9 +297,6 @@ public sealed class IdentityGateViewModelTests
     {
         var entry = Entry("Alice", 5100);
         ArrangeDirectory(entry);
-        _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
         await _vm.LoadAsync(_session);
 
         var card = Personas[0];
@@ -337,44 +324,50 @@ public sealed class IdentityGateViewModelTests
     }
 
     [Test]
-    public async Task LaunchPersonas_SecondAcquireFails_DisposesEarlierLease_WithoutTransition()
+    public async Task LaunchPersonas_SecondExchangeAcquireFails_DisposesEarlierLease_WithoutTransition()
     {
-        var alice = Entry("Alice", 5100);
-        var bob = Entry("Bob", 5101);
-        ArrangeDirectory(alice, bob);
+        ArrangeDirectory(Entry("Alice", 5100));
+
+        var first = new ExchangeDirectoryEntry(
+            Guid.NewGuid(), "Relay One", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
+        var second = new ExchangeDirectoryEntry(
+            Guid.NewGuid(), "Relay Two", "percolator://127.0.0.1:5104", 5104, IsSelfHosted: true, Array.Empty<Guid>());
+        _exchanges
+            .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { first, second });
         _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
+            .Setup(p => p.ProbeAsync(5102, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5102));
         _ports
-            .Setup(p => p.ProbeAsync(5101, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5101));
+            .Setup(p => p.ProbeAsync(5104, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5104));
         await _vm.LoadAsync(_session);
 
-        var firstCard = Personas[0];
-        var secondCard = Personas[1];
+        var firstTile = Exchanges[0];
+        var secondTile = Exchanges[1];
         var firstLease = new Mock<IPortLease>();
-        firstLease.SetupGet(l => l.Port).Returns(5100);
+        firstLease.SetupGet(l => l.Port).Returns(5102);
         _ports
-            .Setup(p => p.AcquireAsync(5100, It.IsAny<CancellationToken>()))
+            .Setup(p => p.AcquireAsync(5102, It.IsAny<CancellationToken>()))
             .ReturnsAsync(firstLease.Object);
         _ports
-            .Setup(p => p.AcquireAsync(5101, It.IsAny<CancellationToken>()))
+            .Setup(p => p.AcquireAsync(5104, It.IsAny<CancellationToken>()))
             .ReturnsAsync((IPortLease?)null);
         _settings
-            .Setup(s => s.GetAsync(alice.IdentityId.Value, It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IdentityLaunchSettings?)null);
         _settings
             .Setup(s => s.SaveAsync(
                 It.IsAny<Guid>(), It.IsAny<IdentityLaunchSettings>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
-        firstCard.IsSelected = true;
-        secondCard.IsSelected = true;
+        firstTile.IsSelectedForLaunch = true;
+        secondTile.IsSelectedForLaunch = true;
         await _vm.LaunchPersonasCommand.ExecuteAsync(null);
 
         firstLease.Verify(l => l.Dispose(), Times.Once,
-            "a lease acquired for a persona that cannot launch must be released");
-        secondCard.PortStatus.Should().Be(PortStatus.Unavailable);
+            "a lease acquired for an exchange that cannot launch must be released");
+        secondTile.PortStatus.Should().Be(PortStatus.Unavailable);
         _handoff.Verify(
             h => h.TransitionToMainShellAsync(
                 It.IsAny<IAuthenticatedSession>(),
@@ -385,22 +378,27 @@ public sealed class IdentityGateViewModelTests
     }
 
     [Test]
-    public async Task LaunchPersonas_HandoffThrows_DisposesAcquiredLeases()
+    public async Task LaunchPersonas_HandoffThrows_DisposesAcquiredExchangeLease()
     {
-        var entry = Entry("Alice", 5100);
-        ArrangeDirectory(entry);
+        ArrangeDirectory(Entry("Alice", 5100));
+
+        var exchangeEntry = new ExchangeDirectoryEntry(
+            Guid.NewGuid(), "Local Relay", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
+        _exchanges
+            .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { exchangeEntry });
         _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
+            .Setup(p => p.ProbeAsync(5102, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5102));
         await _vm.LoadAsync(_session);
 
         var lease = new Mock<IPortLease>();
-        lease.SetupGet(l => l.Port).Returns(5100);
+        lease.SetupGet(l => l.Port).Returns(5102);
         _ports
-            .Setup(p => p.AcquireAsync(5100, It.IsAny<CancellationToken>()))
+            .Setup(p => p.AcquireAsync(5102, It.IsAny<CancellationToken>()))
             .ReturnsAsync(lease.Object);
         _settings
-            .Setup(s => s.GetAsync(entry.IdentityId.Value, It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IdentityLaunchSettings?)null);
         _settings
             .Setup(s => s.SaveAsync(
@@ -414,7 +412,7 @@ public sealed class IdentityGateViewModelTests
                 It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("simulated handoff failure"));
 
-        Personas[0].IsSelected = true;
+        Exchanges[0].IsSelectedForLaunch = true;
 
         Assert.ThrowsAsync<InvalidOperationException>(
             () => _vm.LaunchPersonasCommand.ExecuteAsync(null));
@@ -428,10 +426,6 @@ public sealed class IdentityGateViewModelTests
         var alice = Entry("Alice", 5100);
         var bob = Entry("Bob", 5101);
         ArrangeDirectory(alice, bob);
-        _ports
-            .Setup(p => p.ProbeAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((int port, CancellationToken _) =>
-                new PortProbeResult(PortProbeStatus.Ready, port));
         await _vm.LoadAsync(_session);
 
         _settings
@@ -460,46 +454,7 @@ public sealed class IdentityGateViewModelTests
     }
 
     [Test]
-    public async Task ApplyPortOverride_PersistsPreference_AndReprobes()
-    {
-        var entry = Entry("Alice", 5100);
-        ArrangeDirectory(entry);
-        _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
-        await _vm.LoadAsync(_session);
-
-        var card = Personas[0];
-        card.PortEditorValue = 5150;
-        card.IsPortEditorOpen = true;
-        _settings
-            .Setup(s => s.GetAsync(entry.IdentityId.Value, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new IdentityLaunchSettings(5100, null, false, 0));
-        _settings
-            .Setup(s => s.SaveAsync(
-                It.IsAny<Guid>(), It.IsAny<IdentityLaunchSettings>(), It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-        _ports
-            .Setup(p => p.ProbeAsync(5150, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5150));
-
-        await _vm.ApplyPortOverrideCommand.ExecuteAsync(card);
-
-        _settings.Verify(
-            s => s.SaveAsync(
-                entry.IdentityId.Value,
-                It.Is<IdentityLaunchSettings>(e => e.PreferredPort == 5150),
-                It.IsAny<CancellationToken>()),
-            Times.Once,
-            "the inline port editor must persist the new preference");
-        card.PreferredPort.Should().Be(5150);
-        card.EffectivePort.Should().Be(5150);
-        card.IsPortEditorOpen.Should().BeFalse();
-        card.PortStatus.Should().Be(PortStatus.Ready);
-    }
-
-    [Test]
-    public async Task CreatePersona_Confirmed_AddsSelectedProbedCard()
+    public async Task CreatePersona_Confirmed_AddsSelectedCard()
     {
         ArrangeDirectory(); // start from empty-vault state
         await _vm.LoadAsync(_session);
@@ -515,18 +470,8 @@ public sealed class IdentityGateViewModelTests
             .Setup(d => d.CreateAsync(
                 It.Is<PublicIdentityId>(id => id == identityId),
                 "Bob",
-                5100,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(created);
-        _ports
-            .Setup(p => p.ProbeNextAvailableAsync(
-                PersonaDirectoryService.DefaultPreferredPort,
-                It.IsAny<IReadOnlyCollection<int>?>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
-        _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
 
         await _vm.CreatePersonaCommand.ExecuteAsync(null);
 
@@ -534,13 +479,12 @@ public sealed class IdentityGateViewModelTests
             d => d.CreateAsync(
                 It.Is<PublicIdentityId>(id => id == identityId),
                 "Bob",
-                5100,
                 It.IsAny<CancellationToken>()),
             Times.Once);
         Personas.Count.Should().Be(1);
         Personas[0].IsSelected.Should().BeTrue("a newly created persona is pre-selected for launch");
-        Personas[0].PortStatus.Should().Be(PortStatus.Ready);
         _vm.HasEmptyState.Should().BeFalse();
+        _ports.Verify(p => p.ProbeAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]
@@ -548,9 +492,6 @@ public sealed class IdentityGateViewModelTests
     {
         var alice = Entry("Alice", 5100);
         ArrangeDirectory(alice);
-        _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
         await _vm.LoadAsync(_session);
 
         ExchangeCreationInput? capturedInput = null;
@@ -579,9 +520,6 @@ public sealed class IdentityGateViewModelTests
     {
         var alice = Entry("Alice", 5100);
         ArrangeDirectory(alice);
-        _ports
-            .Setup(p => p.ProbeAsync(5100, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new PortProbeResult(PortProbeStatus.Ready, 5100));
 
         var selfHosted = new ExchangeDirectoryEntry(
             Guid.NewGuid(), "Local Relay", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
@@ -603,5 +541,3 @@ public sealed class IdentityGateViewModelTests
         Exchanges[0].IsSelfHosted.Should().BeTrue();
     }
 }
-
-

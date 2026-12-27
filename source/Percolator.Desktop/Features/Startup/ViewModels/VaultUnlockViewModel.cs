@@ -21,7 +21,6 @@ public partial class VaultUnlockViewModel : ViewModelBase
 {
     private readonly IDatabaseUnlockCoordinator _unlockCoordinator;
     private readonly IWindowHandoffCoordinator _handoff;
-    private readonly IPortReservationService _ports;
 
     [ObservableProperty]
     private string _password = string.Empty;
@@ -41,12 +40,10 @@ public partial class VaultUnlockViewModel : ViewModelBase
 
     public VaultUnlockViewModel(
         IDatabaseUnlockCoordinator unlockCoordinator,
-        IWindowHandoffCoordinator handoff,
-        IPortReservationService ports)
+        IWindowHandoffCoordinator handoff)
     {
         _unlockCoordinator = unlockCoordinator ?? throw new ArgumentNullException(nameof(unlockCoordinator));
         _handoff = handoff ?? throw new ArgumentNullException(nameof(handoff));
-        _ports = ports ?? throw new ArgumentNullException(nameof(ports));
     }
 
     [RelayCommand]
@@ -134,28 +131,13 @@ public partial class VaultUnlockViewModel : ViewModelBase
 
         if (autoStart is not null)
         {
-            var lease = await _ports
-                .AcquireAsync(autoStart.LastBoundPort ?? autoStart.PreferredPort, ct)
+            // Personas bind no local port — the auto-start handoff needs only the identity.
+            var descriptor = new PersonaLaunchDescriptor(
+                autoStart.IdentityId, autoStart.DisplayName);
+            await _handoff
+                .TransitionToMainShellAsync(session, new[] { descriptor }, Array.Empty<ExchangeLaunchDescriptor>(), ct: ct)
                 .ConfigureAwait(true);
-            if (lease is not null)
-            {
-                var descriptor = new PersonaLaunchDescriptor(
-                    autoStart.IdentityId, autoStart.DisplayName, lease.Port, lease);
-                try
-                {
-                    await _handoff
-                        .TransitionToMainShellAsync(session, new[] { descriptor }, Array.Empty<ExchangeLaunchDescriptor>(), ct: ct)
-                        .ConfigureAwait(true);
-                    return;
-                }
-                catch
-                {
-                    // Handoff owns the lease only after a successful transition — release it
-                    // here so no bound socket lingers ([DEP-DESKTOP-PRE-ACTIVATION-STEALTH]).
-                    lease.Dispose();
-                    throw;
-                }
-            }
+            return;
         }
 
         await _handoff.TransitionToGateAsync(session, ct).ConfigureAwait(true);

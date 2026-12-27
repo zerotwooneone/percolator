@@ -21,7 +21,9 @@ using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.Features.Transports.ViewModels;
 using Percolator.Desktop.Tests.Features.Chats;
 using Percolator.Desktop.Tests.Features.Transports;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Ports;
 using R3;
 
 [TestFixture]
@@ -32,6 +34,8 @@ public sealed class MainWindowViewModelTests
     private Mock<ISessionScopeFactory> _sessionScopeFactoryMock = null!;
     private Mock<IWindowManager> _windowManagerMock = null!;
     private Mock<IRelayStateService> _relayStateServiceMock = null!;
+    private Mock<ILocalIdentityKeyStore> _identityKeyStoreMock = null!;
+    private Mock<IRelayDirectory> _relayDirectoryMock = null!;
     private FakeInboundRequestStateService _fakeInboundService = null!;
     private FakeConversationStateService _fakeConversationService = null!;
     private TransportsSidebarViewModel _transportsSidebar = null!;
@@ -58,12 +62,14 @@ public sealed class MainWindowViewModelTests
         _sessionScopeFactoryMock = new Mock<ISessionScopeFactory>();
         _windowManagerMock = new Mock<IWindowManager>();
         _relayStateServiceMock = new Mock<IRelayStateService>();
+        _identityKeyStoreMock = new Mock<ILocalIdentityKeyStore>();
+        _relayDirectoryMock = new Mock<IRelayDirectory>();
         _fakeInboundService = new FakeInboundRequestStateService();
         _fakeConversationService = new FakeConversationStateService();
         _currentPersonaChanged = new Subject<ActivePersonaModel?>();
 
         _activePersonaId = new PublicIdentityId(Guid.NewGuid());
-        _testPersonaModel = new ActivePersonaModel(_activePersonaId, "Alice", 5124);
+        _testPersonaModel = new ActivePersonaModel(_activePersonaId, "Alice");
 
         _currentPersonaServiceMock.Setup(s => s.CurrentPersona).Returns(_testPersonaModel);
         _currentPersonaServiceMock.Setup(s => s.CurrentPersonaChanged).Returns(_currentPersonaChanged);
@@ -78,12 +84,16 @@ public sealed class MainWindowViewModelTests
             _fakeInboundService,
             _currentPersonaServiceMock.Object,
             _windowManagerMock.Object,
-            NullLogger<TransportsSidebarViewModel>.Instance);
+            NullLogger<TransportsSidebarViewModel>.Instance,
+            _identityKeyStoreMock.Object,
+            _relayDirectoryMock.Object);
 
         _chatsSidebar = new ChatsSidebarViewModel(
             _navigationService,
             _fakeConversationService,
             _relayStateServiceMock.Object,
+            _currentPersonaServiceMock.Object,
+            _windowManagerMock.Object,
             NullLogger<ChatsSidebarViewModel>.Instance);
     }
 
@@ -136,7 +146,6 @@ public sealed class MainWindowViewModelTests
         vm.CurrentPersona.Should().NotBeNull();
         vm.CurrentPersona!.IdentityId.Should().Be(_activePersonaId);
         vm.CurrentPersona.DisplayName.Should().Be("Alice");
-        vm.CurrentPersona.BoundPort.Should().Be(5124);
         vm.HasCurrentPersona.Should().BeTrue();
     }
 
@@ -146,7 +155,7 @@ public sealed class MainWindowViewModelTests
         using var vm = CreateViewModel();
 
         var newPersonaId = new PublicIdentityId(Guid.NewGuid());
-        var newPersona = new ActivePersonaModel(newPersonaId, "Bob", 5126);
+        var newPersona = new ActivePersonaModel(newPersonaId, "Bob");
 
         _currentPersonaChanged.OnNext(newPersona);
 
@@ -195,7 +204,7 @@ public sealed class MainWindowViewModelTests
     {
         using var vm = CreateViewModel();
 
-        var newPersona = new ActivePersonaModel(PublicIdentityId.New(), "Charlie", 5128);
+        var newPersona = new ActivePersonaModel(PublicIdentityId.New(), "Charlie");
         _currentPersonaChanged.OnNext(newPersona);
 
         vm.CurrentChat.Should().BeNull();

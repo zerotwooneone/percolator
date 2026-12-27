@@ -10,6 +10,7 @@ using Percolator.Desktop.Features.Transports.ViewModels;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Desktop.Tests.Features.Transports;
 
@@ -20,9 +21,11 @@ public sealed class ShareInvitationDialogViewModelTests
     private FakeClipboardService _fakeClipboard = null!;
     private FakeQrCodeGenerator _fakeQrGenerator = null!;
     private PublicIdentityId _testIdentityId;
-    private DeliveryToken _testDeliveryToken;
-    private readonly string[] _testHosts = new[] { "192.168.1.100", "127.0.0.1" };
-    private const int TestBoundPort = 5124;
+    private IdentityKey _testIdentityKey = null!;
+    private RelayEndpoint _relayA = null!;
+    private RelayEndpoint _relayB = null!;
+    private IdentityKey _signingKeyA = null!;
+    private IdentityKey _signingKeyB = null!;
 
     [SetUp]
     public void SetUp()
@@ -31,26 +34,22 @@ public sealed class ShareInvitationDialogViewModelTests
         _fakeClipboard = new FakeClipboardService();
         _fakeQrGenerator = new FakeQrCodeGenerator();
         _testIdentityId = PublicIdentityId.New();
-        _testDeliveryToken = DeliveryToken.DeriveFromProfileKey(Percolator.Domain.Security.ValueObjects.ProfileKey.Generate());
+        _testIdentityKey = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x42, 32).ToArray());
+        _relayA = RelayEndpoint.Parse("127.0.0.1:5100");
+        _relayB = RelayEndpoint.Parse("127.0.0.1:5200");
+        _signingKeyA = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray());
+        _signingKeyB = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x0A, 32).ToArray());
     }
 
-    [TearDown]
-    public void TearDown()
-    {
-        _testDeliveryToken?.Dispose();
-    }
-
-    private ShareInvitationDialogParams CreateParams() => new(
-        _testIdentityId,
-        _testDeliveryToken,
-        _testHosts,
-        TestBoundPort,
-        IdentityKey: Percolator.Domain.Identities.ValueObjects.IdentityKey.FromBytes(Enumerable.Repeat((byte)0x42, 32).ToArray()),
-        RelayEndpoint: Percolator.Domain.Delivery.ValueObjects.RelayEndpoint.Parse("127.0.0.1:5100"),
-        RelaySigningKeys: new Dictionary<Percolator.Domain.Delivery.ValueObjects.RelayEndpoint, Percolator.Domain.Identities.ValueObjects.IdentityKey>
+    private ShareInvitationDialogParams CreateParams(IdentityKey? identityKey = null) => new(
+        IdentityId: _testIdentityId,
+        IdentityKey: identityKey ?? _testIdentityKey,
+        RelayEndpoint: _relayA,
+        AvailableRelays: new List<RelayEndpoint> { _relayA, _relayB },
+        RelaySigningKeys: new Dictionary<RelayEndpoint, IdentityKey>
         {
-            [Percolator.Domain.Delivery.ValueObjects.RelayEndpoint.Parse("127.0.0.1:5100")] =
-                Percolator.Domain.Identities.ValueObjects.IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray())
+            [_relayA] = _signingKeyA,
+            [_relayB] = _signingKeyB
         });
 
     private (ShareInvitationDialogViewModel Vm, Mock<IDialogContext<ShareInvitationDialogParams>> ContextMock) CreateViewModel(ShareInvitationDialogParams? p = null)
@@ -87,18 +86,20 @@ public sealed class ShareInvitationDialogViewModelTests
     }
 
     [Test]
-    public void Initialize_WithDefaultRangePreset_GeneratesInvitationWithNullPortRange()
+    public void Initialize_WithIdentityKeyAndLinkedRelay_GeneratesInvitationUrlAndQr()
     {
         var (vm, _) = CreateViewModel();
         using (vm)
         {
-            vm.SelectedPrivacyPreset.Should().Be(PortRangePrivacyPreset.DefaultRange);
-            vm.IsDefaultRangePreset.Should().BeTrue();
-            vm.IsCustomRangeVisible.Should().BeFalse();
-            vm.BoundPort.Should().Be(TestBoundPort);
+            vm.SelectedRelayEndpoint.Should().Be(_relayA);
+            vm.AvailableRelays.Should().BeEquivalentTo(new[] { _relayA, _relayB });
+            vm.ErrorMessage.Should().BeNull();
 
             _fakeCodec.LastEncodedPayload.Should().NotBeNull();
             _fakeCodec.LastEncodedPayload!.IdentityId.Should().Be(_testIdentityId);
+            _fakeCodec.LastEncodedPayload.IdentityKey.Should().Be(_testIdentityKey);
+            _fakeCodec.LastEncodedPayload.RelayEndpoint.Should().Be(_relayA);
+            _fakeCodec.LastEncodedPayload.RelaySigningPublicKey.Should().Be(_signingKeyA);
 
             vm.InvitationUrl.Should().Be("percolator://invite?test=1");
             vm.QrCodePngBytes.Should().NotBeNull();
@@ -107,82 +108,78 @@ public sealed class ShareInvitationDialogViewModelTests
     }
 
     [Test]
-    public void SelectedPrivacyPreset_WhenCustomRange_EmbedsDiscretePortRange()
+    public void SelectedRelayEndpoint_WhenChanged_ReencodesInvitationForNewRelay()
     {
         var (vm, _) = CreateViewModel();
         using (vm)
         {
-            vm.SelectedPrivacyPreset = PortRangePrivacyPreset.CustomRange;
-            vm.CustomRangeMin = 5150;
-            vm.CustomRangeMax = 5200;
-
-            vm.IsCustomRangeVisible.Should().BeTrue();
-            vm.IsCustomRangePreset.Should().BeTrue();
+            vm.SelectedRelayEndpoint = _relayB;
 
             _fakeCodec.LastEncodedPayload.Should().NotBeNull();
-            _fakeCodec.LastEncodedPayload!.IdentityId.Should().Be(_testIdentityId);
+            _fakeCodec.LastEncodedPayload!.RelayEndpoint.Should().Be(_relayB);
+            _fakeCodec.LastEncodedPayload.RelaySigningPublicKey.Should().Be(_signingKeyB);
+            vm.ErrorMessage.Should().BeNull();
         }
     }
 
     [Test]
-    public void SelectedPrivacyPreset_WhenSinglePort_EmbedsBoundListeningPort()
+    public void Initialize_WhenIdentityKeyMissing_SetsErrorMessage()
     {
-        var (vm, _) = CreateViewModel();
+        var p = new ShareInvitationDialogParams(
+            IdentityId: _testIdentityId,
+            IdentityKey: null,
+            RelayEndpoint: _relayA,
+            AvailableRelays: new List<RelayEndpoint> { _relayA, _relayB },
+            RelaySigningKeys: new Dictionary<RelayEndpoint, IdentityKey>
+            {
+                [_relayA] = _signingKeyA,
+                [_relayB] = _signingKeyB
+            });
+        var (vm, _) = CreateViewModel(p);
         using (vm)
         {
-            vm.SelectedPrivacyPreset = PortRangePrivacyPreset.SinglePort;
-
-            vm.IsSinglePortPreset.Should().BeTrue();
-            vm.IsCustomRangeVisible.Should().BeFalse();
-
-            _fakeCodec.LastEncodedPayload.Should().NotBeNull();
-            _fakeCodec.LastEncodedPayload!.IdentityId.Should().Be(_testIdentityId);
+            vm.InvitationUrl.Should().BeEmpty();
+            vm.QrCodePngBytes.Should().BeNull();
+            vm.ErrorMessage.Should().Be("Identity key not found for this persona.");
         }
     }
 
     [Test]
-    public void RadioBooleanProperties_ReflectSelectedPrivacyPreset()
+    public void Initialize_WhenNoRelayLinked_SetsErrorMessage()
     {
-        var (vm, _) = CreateViewModel();
+        var p = new ShareInvitationDialogParams(
+            IdentityId: _testIdentityId,
+            IdentityKey: _testIdentityKey,
+            RelayEndpoint: null,
+            AvailableRelays: Array.Empty<RelayEndpoint>(),
+            RelaySigningKeys: new Dictionary<RelayEndpoint, IdentityKey>());
+
+        var (vm, _) = CreateViewModel(p);
         using (vm)
         {
-            vm.IsCustomRangePreset = true;
-            vm.SelectedPrivacyPreset.Should().Be(PortRangePrivacyPreset.CustomRange);
-            vm.IsCustomRangePreset.Should().BeTrue();
-            vm.IsDefaultRangePreset.Should().BeFalse();
-            vm.IsSinglePortPreset.Should().BeFalse();
-
-            vm.IsSinglePortPreset = true;
-            vm.SelectedPrivacyPreset.Should().Be(PortRangePrivacyPreset.SinglePort);
-            vm.IsSinglePortPreset.Should().BeTrue();
-            vm.IsCustomRangePreset.Should().BeFalse();
-            vm.IsDefaultRangePreset.Should().BeFalse();
-
-            vm.IsDefaultRangePreset = true;
-            vm.SelectedPrivacyPreset.Should().Be(PortRangePrivacyPreset.DefaultRange);
-            vm.IsDefaultRangePreset.Should().BeTrue();
-            vm.IsCustomRangePreset.Should().BeFalse();
-            vm.IsSinglePortPreset.Should().BeFalse();
-
-            // Setting false on radio properties does not alter state
-            vm.IsCustomRangePreset = false;
-            vm.SelectedPrivacyPreset.Should().Be(PortRangePrivacyPreset.DefaultRange);
+            vm.InvitationUrl.Should().BeEmpty();
+            vm.ErrorMessage.Should().Be("Add and link a relay first to generate an invitation link.");
         }
     }
 
     [Test]
-    public void SelectedPrivacyPreset_WithInvertedCustomRange_NormalizesMinAndMax()
+    public void SelectedRelayEndpoint_WhenSigningKeyMissing_SetsErrorMessage()
     {
-        var (vm, _) = CreateViewModel();
+        var p = new ShareInvitationDialogParams(
+            IdentityId: _testIdentityId,
+            IdentityKey: _testIdentityKey,
+            RelayEndpoint: _relayA,
+            AvailableRelays: new List<RelayEndpoint> { _relayA, _relayB },
+            RelaySigningKeys: new Dictionary<RelayEndpoint, IdentityKey> { [_relayA] = _signingKeyA });
+
+        var (vm, _) = CreateViewModel(p);
         using (vm)
         {
-            vm.SelectedPrivacyPreset = PortRangePrivacyPreset.CustomRange;
-            // Inverted: min is larger than max
-            vm.CustomRangeMin = 5400;
-            vm.CustomRangeMax = 5100;
+            vm.SelectedRelayEndpoint = _relayB;
 
-            _fakeCodec.LastEncodedPayload.Should().NotBeNull();
-            _fakeCodec.LastEncodedPayload!.IdentityId.Should().Be(_testIdentityId);
+            vm.InvitationUrl.Should().BeEmpty();
+            vm.QrCodePngBytes.Should().BeNull();
+            vm.ErrorMessage.Should().Be("Relay signing key missing; re-link the relay to generate an invitation.");
         }
     }
 
@@ -209,6 +206,19 @@ public sealed class ShareInvitationDialogViewModelTests
 
             _fakeClipboard.Text.Should().BeNull();
             vm.StatusMessage.Should().BeNull();
+        }
+    }
+
+    [Test]
+    public async Task CopyInvitationUrlAsync_WhenUrlPresent_CopiesToClipboardAndSetsStatus()
+    {
+        var (vm, _) = CreateViewModel();
+        using (vm)
+        {
+            await vm.CopyInvitationUrlAsync();
+
+            _fakeClipboard.Text.Should().Be("percolator://invite?test=1");
+            vm.StatusMessage.Should().Be("Invitation link copied to clipboard!");
         }
     }
 

@@ -3,9 +3,10 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
-using Percolator.Application.Delivery.Ports;
+using Percolator.Application.Delivery;
 using IOutboundConnectionWorkflow = Percolator.Application.Connections.IOutboundConnectionWorkflow;
 using AppOutboundStatus = Percolator.Application.Connections.OutboundConnectionStatus;
+using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Application.Invitations;
 using Percolator.Desktop.Common.Services;
@@ -26,7 +27,9 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     private readonly IPeerInvitationCodec _invitationCodec;
     private readonly IOutboundConnectionWorkflow _outboundWorkflow;
     private readonly IRelayDirectory _relayDirectory;
-    private readonly IRelayMailboxProvisioner _relayProvisioner;
+    private readonly IRelayLinkWorkflow _relayLinkWorkflow;
+    private readonly IProfileSyncWorkflow _profileSyncWorkflow;
+    private readonly IDialogService _dialogService;
     private readonly IClipboardService _clipboardService;
     private readonly IPersonaDirectory _personaDirectory;
     private readonly IConversationStateService _conversationStateService;
@@ -40,7 +43,9 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         IPeerInvitationCodec invitationCodec,
         IOutboundConnectionWorkflow outboundWorkflow,
         IRelayDirectory relayDirectory,
-        IRelayMailboxProvisioner relayProvisioner,
+        IRelayLinkWorkflow relayLinkWorkflow,
+        IProfileSyncWorkflow profileSyncWorkflow,
+        IDialogService dialogService,
         IClipboardService clipboardService,
         IPersonaDirectory personaDirectory,
         IConversationStateService conversationStateService,
@@ -51,7 +56,9 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         _invitationCodec = invitationCodec ?? throw new ArgumentNullException(nameof(invitationCodec));
         _outboundWorkflow = outboundWorkflow ?? throw new ArgumentNullException(nameof(outboundWorkflow));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
-        _relayProvisioner = relayProvisioner ?? throw new ArgumentNullException(nameof(relayProvisioner));
+        _relayLinkWorkflow = relayLinkWorkflow ?? throw new ArgumentNullException(nameof(relayLinkWorkflow));
+        _profileSyncWorkflow = profileSyncWorkflow ?? throw new ArgumentNullException(nameof(profileSyncWorkflow));
+        _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _clipboardService = clipboardService ?? throw new ArgumentNullException(nameof(clipboardService));
         _personaDirectory = personaDirectory ?? throw new ArgumentNullException(nameof(personaDirectory));
         _conversationStateService = conversationStateService ?? throw new ArgumentNullException(nameof(conversationStateService));
@@ -71,9 +78,6 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
 
     [ObservableProperty]
     private string _relayEndpointInput = string.Empty;
-
-    [ObservableProperty]
-    private bool _seedPreKeysToRelay;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SubmitPeerConnectionCommand))]
@@ -186,6 +190,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
                     payload.IdentityId,
                     peerDisplayName,
                     payload,
+                    payload.RelayIdentityId,
                     _timeProvider.GetUtcNow());
                 _conversationStateService.StagePendingOutbound(pendingModel);
             }
@@ -266,100 +271,54 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30), _timeProvider);
             var relayEndpoint = RelayEndpoint.FromHostAndPort(host, port);
 
-            // Deduplicate: If relay endpoint is already known, reuse its identity registration.
+            // HAZ-CROSS-RELAY-IDENTITY-CORRELATION: warn before linking this persona to
+            // an additional relay — peers/operators across relays could correlate the
+            // same PublicIdentityId.
             var existingRelays = await _relayDirectory.ListAsync(cts.Token).ConfigureAwait(true);
-            var existing = existingRelays.FirstOrDefault(r => r.Endpoint.Equals(relayEndpoint));
-            PublicIdentityId relayIdentityId;
-
-            if (existing != null)
+            if (existingRelays.Any(e => e.LinkedOwnerIdentityIds.Contains(activePersonaId) && !e.Endpoint.Equals(relayEndpoint)))
             {
-                relayIdentityId = existing.RelayIdentityId;
-                _logger.LogInformation("Reusing existing relay registration {RelayIdentityId} for endpoint {Endpoint}",
-                    relayIdentityId, relayEndpoint);
-            }
-            else
-            {
-                // TOFU: probe the relay for its Ed25519 signing key — the registered
-                // RelayIdentityId is the canonical derivation. A relay that cannot prove
-                // its identity is not registered (fail-closed; no generated ids).
-                var probeResult = await _relayProvisioner.ProbeRelayIdentityAsync(relayEndpoint, cts.Token).ConfigureAwait(true);
-                if (probeResult.IsFailure)
+                var confirm = await _dialogService.ShowAsync(new DialogRequest(
+                    "Cross-Relay Identity Correlation",
+                    "This persona is already linked to another Relay. Linking the same persona across multiple Relays lets peers or operators across those Relays correlate your PublicIdentityId. Link anyway?",
+                    "Link Anyway",
+                    "Cancel"), cts.Token).ConfigureAwait(true);
+                if (confirm != DialogResult.Primary)
                 {
-                    _logger.LogWarning("Relay identity probe failed for {Endpoint}: {Error}", relayEndpoint, probeResult.Error!.Description);
-                    ErrorMessage = "Relay did not prove its identity; cannot register.";
                     return;
                 }
+            }
 
-                var probedRelayKey = probeResult.Value!;
-                relayIdentityId = RelayRegistration.DeriveRelayIdentityId(probedRelayKey);
-
-                var regResult = await _relayDirectory.RegisterRemoteRelayAsync(
+            ProbeStatusText = "Linking persona and bootstrapping relay...";
+            var linkResult = await _relayLinkWorkflow
+                .LinkAndBootstrapRemoteRelayAsync(
+                    activePersonaId,
+                    DeviceId.Primary,
                     relayEndpoint,
-                    probedRelayKey,
-                    ct: cts.Token).ConfigureAwait(true);
-
-                if (regResult.IsFailure)
-                {
-                    _logger.LogWarning("Failed to register remote relay {Endpoint}: {Error}", relayEndpoint, regResult.Error.Description);
-                    ErrorMessage = regResult.Error.Description;
-                    return;
-                }
-            }
-
-            var linkResult = await _relayDirectory.LinkIdentityAsync(
-                relayIdentityId,
-                activePersonaId,
-                DeviceId.Primary,
-                ct: cts.Token).ConfigureAwait(true);
+                    initialOneTimePreKeyCount: 20u,
+                    cts.Token)
+                .ConfigureAwait(true);
 
             if (linkResult.IsFailure)
             {
-                _logger.LogWarning("Failed to link persona {PersonaId} to relay {RelayId}: {Error}",
-                    activePersonaId, relayIdentityId, linkResult.Error.Description);
+                _logger.LogWarning("Relay link bootstrap failed for {Endpoint}: {Error}",
+                    relayEndpoint, linkResult.Error.Description);
                 ErrorMessage = linkResult.Error.Description;
                 return;
             }
 
-            var provisionResult = await _relayDirectory.EnsureMailboxProvisionedAsync(
-                relayIdentityId,
-                activePersonaId,
-                DeviceId.Primary,
-                ct: cts.Token).ConfigureAwait(true);
-
-            if (provisionResult.IsFailure)
+            // Relayed-profile activation: republish the persona profile so the new
+            // mailbox serves it (no revision advance — metadata only changed lanes).
+            var personas = await _personaDirectory.ListAsync(cts.Token).ConfigureAwait(true);
+            var displayName = personas.FirstOrDefault(p => p.IdentityId == activePersonaId)?.DisplayName ?? "User";
+            var publishResult = await _profileSyncWorkflow
+                .PublishOwnProfileAsync(
+                    new PublishOwnProfileCommand(activePersonaId, displayName, AdvanceRevision: false),
+                    cts.Token)
+                .ConfigureAwait(true);
+            if (publishResult.IsFailure)
             {
-                _logger.LogWarning("Failed to provision mailbox on relay {RelayId}: {Error}",
-                    relayIdentityId, provisionResult.Error.Description);
-                ErrorMessage = provisionResult.Error.Description;
-                return;
-            }
-
-            if (SeedPreKeysToRelay)
-            {
-                ProbeStatusText = "Publishing prekeys to relay...";
-                var tokensResult = await _relayDirectory.GetMailboxTokensAsync(
-                    activePersonaId,
-                    DeviceId.Primary,
-                    relayIdentityId,
-                    cts.Token).ConfigureAwait(true);
-
-                if (tokensResult.IsSuccess)
-                {
-                    var pubResult = await _relayProvisioner.PublishPreKeyBundleAsync(
-                        activePersonaId,
-                        DeviceId.Primary,
-                        relayEndpoint,
-                        tokensResult.Value!,
-                        newOneTimePreKeyCount: 20,
-                        newPqOneTimePreKeyCount: 20,
-                        ct: cts.Token).ConfigureAwait(true);
-
-                    if (pubResult.IsFailure)
-                    {
-                        _logger.LogWarning("Failed to publish prekeys to relay {RelayId}: {Error}",
-                            relayIdentityId, pubResult.Error.Description);
-                    }
-                }
+                _logger.LogWarning("Profile publish after relay link failed for persona {PersonaId}: {Error}",
+                    activePersonaId, publishResult.Error.Description);
             }
 
             CloseWithResult(new AddConnectionDialogResult(

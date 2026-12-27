@@ -126,7 +126,7 @@
                 IsVisible="{Binding IsPendingOutbound}">
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
                 <TextBlock Text="⚠️" VerticalAlignment="Center" />
-                <TextBlock Text="Waiting for peer to come online. Messages will be queued once connected."
+                <TextBlock Text="Waiting for peer to accept connection request."
                            Foreground="#FFFFD54F"
                            FontWeight="Medium"
                            VerticalAlignment="Center" />

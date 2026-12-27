@@ -47,7 +47,7 @@ public sealed class InboundRequestStateServiceTests
         _timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
 
         _personaId = PublicIdentityId.New();
-        _personaModel = new ActivePersonaModel(_personaId, "Alice", 5124);
+        _personaModel = new ActivePersonaModel(_personaId, "Alice");
 
         _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns(_personaModel);
         _currentPersonaMock.SetupGet(p => p.CurrentPersonaChanged).Returns(_currentPersonaChanged);

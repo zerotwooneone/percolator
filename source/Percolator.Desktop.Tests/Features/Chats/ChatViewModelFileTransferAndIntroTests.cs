@@ -73,7 +73,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _personaChangedSubject = new Subject<ActivePersonaModel?>();
         _currentPersonaServiceMock = new Mock<ICurrentPersonaService>();
         _currentPersonaServiceMock.Setup(p => p.CurrentPersona)
-            .Returns(new ActivePersonaModel(_myPersonaId, "Alice", 5124));
+            .Returns(new ActivePersonaModel(_myPersonaId, "Alice"));
         _currentPersonaServiceMock.Setup(p => p.CurrentPersonaChanged)
             .Returns(_personaChangedSubject);
 

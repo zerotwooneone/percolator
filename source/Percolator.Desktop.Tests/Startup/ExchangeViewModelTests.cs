@@ -9,6 +9,7 @@ using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Desktop.Features.Startup.ViewModels;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Desktop.Tests.Startup;
@@ -171,6 +172,11 @@ public sealed class ExchangeViewModelTests
     {
         var exchanges = new Mock<IExchangeDirectory>(MockBehavior.Strict);
         var windows = new Mock<IWindowManager>(MockBehavior.Strict);
+        var dialogs = new Mock<IDialogService>(MockBehavior.Strict);
+        var relayDirectory = new Mock<IRelayDirectory>(MockBehavior.Strict);
+        relayDirectory
+            .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<RelayDirectoryEntry>());
         var contextMock = new Mock<IDialogContext<ExchangeManageInput, bool>>();
         contextMock.SetupGet(c => c.Data).Returns(new ExchangeManageInput(tile, personas));
 
@@ -179,6 +185,8 @@ public sealed class ExchangeViewModelTests
             exchanges.Object,
             windows.Object,
             new IdenticonGenerator(),
+            dialogs.Object,
+            relayDirectory.Object,
             NullLogger<ExchangeManageViewModel>.Instance);
         return (vm, exchanges, windows, contextMock);
     }

@@ -63,7 +63,7 @@ public sealed partial class ChatViewModel : ViewModelBase
     private string _conversationTitle = "Conversation";
 
     [ObservableProperty]
-    private ConversationRouteType _routeType = ConversationRouteType.DirectP2P;
+    private ConversationRouteType _routeType = ConversationRouteType.Relayed;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SendMessageCommand))]
@@ -83,7 +83,7 @@ public sealed partial class ChatViewModel : ViewModelBase
     private bool _isExpiringMessagesEnabled;
 
     [ObservableProperty]
-    private string _expiringTimerLabel = "Off";
+    private string _expiringTimerLabel = "4 weeks";
 
     [ObservableProperty]
     private bool _isLoading;
@@ -175,11 +175,6 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         // Track pending connection and title from ConversationStateService
         _conversationStateService.Conversations.ObserveChanged()
-            .ObserveOnCurrentSynchronizationContext()
-            .Subscribe(_ => UpdateConversationMetadata())
-            .AddTo(ref Bag);
-
-        _conversationStateService.ConnectionSucceeded
             .ObserveOnCurrentSynchronizationContext()
             .Subscribe(_ => UpdateConversationMetadata())
             .AddTo(ref Bag);
@@ -320,7 +315,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             ConversationTitle = match.DisplayName;
             RouteType = match.RouteType;
             IsPendingOutbound = match.IsPendingOutbound;
-            Is1To1Conversation = match.RouteType != ConversationRouteType.Relayed || match.RelayId == null;
+            Is1To1Conversation = match.Kind == ConversationChannelKind.Direct;
         }
 
         // Update available candidate contacts for introduction

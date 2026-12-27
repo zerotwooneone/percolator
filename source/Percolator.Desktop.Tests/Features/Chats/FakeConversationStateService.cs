@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using ObservableCollections;
+using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Transports.Models;
@@ -17,8 +18,6 @@ internal sealed class FakeConversationStateService : IConversationStateService
 {
     private readonly ObservableList<ConversationSummaryModel> _list = new();
     private readonly ISynchronizedView<ConversationSummaryModel, ConversationSummaryModel> _view;
-    private readonly Subject<OutboundPendingConnectionModel> _connectionSucceeded = new();
-    private readonly Subject<PublicIdentityId> _connectionCancelled = new();
 
     public FakeConversationStateService()
     {
@@ -27,8 +26,6 @@ internal sealed class FakeConversationStateService : IConversationStateService
 
     public ISynchronizedView<ConversationSummaryModel, ConversationSummaryModel> Conversations => _view;
     public ObservableList<ConversationSummaryModel> BackingList => _list;
-    public Observable<OutboundPendingConnectionModel> ConnectionSucceeded => _connectionSucceeded;
-    public Observable<PublicIdentityId> ConnectionCancelled => _connectionCancelled;
 
     public List<OutboundPendingConnectionModel> StagedPending { get; } = new();
     public List<(PublicIdentityId PeerId, string DisplayName, ChannelId? ChannelId)> RegisteredDirect { get; } = new();
@@ -46,8 +43,9 @@ internal sealed class FakeConversationStateService : IConversationStateService
             conversationId: null,
             peerOrGroupId: model.PeerId,
             displayName: model.DisplayName,
-            routeType: ConversationRouteType.DirectP2P,
-            relayId: null,
+            kind: ConversationChannelKind.Direct,
+            routeType: ConversationRouteType.Relayed,
+            relayId: model.RelayIdentityId,
             lastMessageSnippet: "Waiting for peer to come online...",
             lastActivityUtc: model.InitiatedAtUtc,
             unreadCount: 0,
@@ -61,7 +59,6 @@ internal sealed class FakeConversationStateService : IConversationStateService
         CancelledRequests.Add(peerId);
         var existing = _list.FirstOrDefault(c => c.PeerOrGroupId == peerId);
         if (existing != null) _list.Remove(existing);
-        _connectionCancelled.OnNext(peerId);
     }
 
     public bool IsPending(PublicIdentityId peerId)
@@ -85,7 +82,8 @@ internal sealed class FakeConversationStateService : IConversationStateService
                 channelId ?? ChannelId.New(),
                 peerId,
                 displayName,
-                ConversationRouteType.DirectP2P,
+                ConversationChannelKind.Direct,
+                ConversationRouteType.Relayed,
                 relayId: null,
                 lastMessageSnippet: "Direct peer connection active.",
                 lastActivityUtc: DateTimeOffset.UtcNow,
@@ -112,6 +110,7 @@ internal sealed class FakeConversationStateService : IConversationStateService
                 channelId,
                 relayId,
                 displayName,
+                isGroup ? ConversationChannelKind.Group : ConversationChannelKind.Direct,
                 ConversationRouteType.Relayed,
                 relayId: relayId,
                 lastMessageSnippet: isGroup ? "Group created." : "Relayed connection active.",
@@ -130,15 +129,10 @@ internal sealed class FakeConversationStateService : IConversationStateService
             match.IsPendingOutbound = false;
             match.DeliveryStatus = ConversationDeliveryStatus.Connected;
         }
-        _connectionSucceeded.OnNext(model);
     }
 
     public void Dispose()
     {
         _view.Dispose();
-        _connectionSucceeded.OnCompleted();
-        _connectionSucceeded.Dispose();
-        _connectionCancelled.OnCompleted();
-        _connectionCancelled.Dispose();
     }
 }

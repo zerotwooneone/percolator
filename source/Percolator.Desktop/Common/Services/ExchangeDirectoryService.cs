@@ -1,7 +1,11 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/ViewModel.spec.md before modifying this file.
 
 using System.Net;
+using Microsoft.Extensions.DependencyInjection;
+using Percolator.Application.Delivery;
+using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
+using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Domain.Common;
@@ -33,19 +37,25 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
     private readonly IRelayMailboxCapabilityStore _capabilities;
     private readonly IPeerTransportServer _transport;
     private readonly IDesktopSettingsRepository _settings;
+    private readonly IPreKeyMaintenanceService _preKeyMaintenance;
+    private readonly IServiceScopeFactory _scopeFactory;
 
     public ExchangeDirectoryService(
         IRelayDirectory directory,
         IIdentityProfileRepository profiles,
         IRelayMailboxCapabilityStore capabilities,
         IPeerTransportServer transport,
-        IDesktopSettingsRepository settings)
+        IDesktopSettingsRepository settings,
+        IPreKeyMaintenanceService preKeyMaintenance,
+        IServiceScopeFactory scopeFactory)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
         _capabilities = capabilities ?? throw new ArgumentNullException(nameof(capabilities));
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _preKeyMaintenance = preKeyMaintenance ?? throw new ArgumentNullException(nameof(preKeyMaintenance));
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
     }
 
     public async Task<IReadOnlyList<ExchangeDirectoryEntry>> ListAsync(
@@ -235,6 +245,38 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
             if (result.IsFailure)
             {
                 failures.Add($"{personaId.Value}: {result.Error.Description}");
+            }
+
+            var relays = (await _directory.ListAsync(ct).ConfigureAwait(false))
+                .Where(e => e.LinkedOwnerIdentityIds.Contains(personaId))
+                .ToList();
+            foreach (var entry in relays)
+            {
+                await _preKeyMaintenance
+                    .EvaluateAsync(
+                        new MailboxDrainTarget(personaId, entry.RelayIdentityId, entry.Endpoint),
+                        forced: true,
+                        ct)
+                    .ConfigureAwait(false);
+            }
+
+            if (relays.Count > 0)
+            {
+                var profile = await _profiles.GetByIdAsync(personaId, ct).ConfigureAwait(false);
+                if (profile is not null)
+                {
+                    using var scope = _scopeFactory.CreateScope();
+                    var publishResult = await scope.ServiceProvider
+                        .GetRequiredService<IProfileSyncWorkflow>()
+                        .PublishOwnProfileAsync(
+                            new PublishOwnProfileCommand(personaId, profile.DisplayName, AdvanceRevision: false),
+                            ct)
+                        .ConfigureAwait(false);
+                    if (publishResult.IsFailure)
+                    {
+                        failures.Add($"{personaId.Value}: {publishResult.Error.Description}");
+                    }
+                }
             }
         }
 

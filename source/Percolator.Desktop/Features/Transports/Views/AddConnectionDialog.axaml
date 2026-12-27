@@ -98,10 +98,6 @@
                                  VerticalAlignment="Stretch" />
                     </Grid>
 
-                    <!-- Prekey Seeding Opt-In (unchecked by default per SYS-PRE-ACTIVATION-STEALTH) -->
-                    <CheckBox Content="Publish prekey bundle to relay for offline messaging"
-                              IsChecked="{Binding SeedPreKeysToRelay, Mode=TwoWay}" />
-
                     <!-- Progressive Feedback during probing -->
                     <StackPanel Spacing="8" IsVisible="{Binding IsProbing}">
                         <ProgressBar IsIndeterminate="True" Height="4" />

@@ -35,8 +35,8 @@ public sealed class CurrentPersonaServiceTests
 
         var id1 = new PublicIdentityId(Guid.NewGuid());
         var id2 = new PublicIdentityId(Guid.NewGuid());
-        var persona1 = new ActivePersonaModel(id1, "Alice", 5100);
-        var persona2 = new ActivePersonaModel(id2, "Bob", 5102);
+        var persona1 = new ActivePersonaModel(id1, "Alice");
+        var persona2 = new ActivePersonaModel(id2, "Bob");
 
         sut.InitializeActivePersonas(new[] { persona1, persona2 });
 
@@ -51,8 +51,8 @@ public sealed class CurrentPersonaServiceTests
         using var sut = CreateService();
         var id1 = new PublicIdentityId(Guid.NewGuid());
         var id2 = new PublicIdentityId(Guid.NewGuid());
-        var persona1 = new ActivePersonaModel(id1, "Alice", 5100);
-        var persona2 = new ActivePersonaModel(id2, "Bob", 5102);
+        var persona1 = new ActivePersonaModel(id1, "Alice");
+        var persona2 = new ActivePersonaModel(id2, "Bob");
 
         sut.InitializeActivePersonas(new[] { persona1, persona2 });
 
@@ -71,7 +71,7 @@ public sealed class CurrentPersonaServiceTests
     {
         using var sut = CreateService();
         var id1 = new PublicIdentityId(Guid.NewGuid());
-        var persona1 = new ActivePersonaModel(id1, "Alice", 5100);
+        var persona1 = new ActivePersonaModel(id1, "Alice");
 
         sut.InitializeActivePersonas(new[] { persona1 });
 
@@ -87,7 +87,7 @@ public sealed class CurrentPersonaServiceTests
     {
         using var sut = CreateService();
         var id = new PublicIdentityId(Guid.NewGuid());
-        var persona = new ActivePersonaModel(id, "Charlie", 5104);
+        var persona = new ActivePersonaModel(id, "Charlie");
 
         sut.SelectPersona(persona);
 
@@ -101,7 +101,7 @@ public sealed class CurrentPersonaServiceTests
         var sut = CreateService();
         sut.Dispose();
 
-        var act = () => sut.SelectPersona(new ActivePersonaModel(PublicIdentityId.New(), "Dave", 5100));
+        var act = () => sut.SelectPersona(new ActivePersonaModel(PublicIdentityId.New(), "Dave"));
         act.Should().NotThrow();
     }
 }

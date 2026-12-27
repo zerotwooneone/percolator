@@ -29,7 +29,7 @@ public sealed class ShellNavigationStateServiceTests
     [Test]
     public void InitialState_HasExpectedDefaults()
     {
-        _service.ActiveLeftRailTarget.CurrentValue.Should().Be(LeftRailTarget.DirectMessages);
+        _service.ActiveLeftRailTarget.CurrentValue.Should().Be(LeftRailTarget.None);
         _service.SelectedConversationId.CurrentValue.Should().BeNull();
         _service.IsInspectorOpen.CurrentValue.Should().BeFalse();
         _service.ActiveInspectorTarget.CurrentValue.Should().BeNull();
@@ -47,14 +47,14 @@ public sealed class ShellNavigationStateServiceTests
     }
 
     [Test]
-    public void NavigateLeftRail_ToDirectMessages_UpdatesActiveLeftRailTarget()
+    public void ClearLeftRailSelection_ResetsActiveLeftRailTargetToNone()
     {
         var relayId = PublicIdentityId.New();
         _service.NavigateLeftRail(LeftRailTarget.Relay(relayId));
 
-        _service.NavigateLeftRail(LeftRailTarget.DirectMessages);
+        _service.ClearLeftRailSelection();
 
-        _service.ActiveLeftRailTarget.CurrentValue.Should().Be(LeftRailTarget.DirectMessages);
+        _service.ActiveLeftRailTarget.CurrentValue.Should().Be(LeftRailTarget.None);
     }
 
     [Test]

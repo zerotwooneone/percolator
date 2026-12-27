@@ -43,8 +43,14 @@
             <TextBox Watermark="Display name"
                      MaxLength="32"
                      Text="{Binding DisplayName, Mode=TwoWay}" />
-            <TextBox Watermark="Preferred port (e.g. 5100)"
-                     Text="{Binding PreferredPort, Mode=TwoWay}" />
+            <StackPanel IsVisible="{Binding IsPortEditorVisible}">
+                <TextBox Watermark="Preferred port (e.g. 5100)"
+                         Text="{Binding PreferredPort, Mode=TwoWay}" />
+                <TextBlock Text="{Binding PortErrorMessage}"
+                           Foreground="{DynamicResource SystemFillColorCriticalBrush}"
+                           Theme="{StaticResource CaptionTextBlockStyle}"
+                           IsVisible="{Binding PortErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            </StackPanel>
 
             <!-- Connected Relays (visible in edit mode when the persona has linked relays) -->
             <StackPanel Spacing="8" IsVisible="{Binding HasConnectedRelays}" Margin="0,8,0,0">

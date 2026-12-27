@@ -64,7 +64,7 @@ public sealed class ChatViewModelTests
         _conversationStateService = new FakeConversationStateService();
         _currentPersonaServiceMock = new Mock<ICurrentPersonaService>();
         _currentPersonaServiceMock.Setup(p => p.CurrentPersona)
-            .Returns(new ActivePersonaModel(_myPersonaId, "Alice", 5124));
+            .Returns(new ActivePersonaModel(_myPersonaId, "Alice"));
         _currentPersonaServiceMock.Setup(p => p.CurrentPersonaChanged)
             .Returns(R3.Observable.Empty<ActivePersonaModel?>());
 
@@ -357,7 +357,8 @@ public sealed class ChatViewModelTests
             conversationId: _channelId,
             peerOrGroupId: targetPeer,
             displayName: "Charlie",
-            routeType: ConversationRouteType.DirectP2P,
+            kind: ConversationChannelKind.Direct,
+            routeType: ConversationRouteType.Relayed,
             relayId: null,
             lastMessageSnippet: "Waiting...",
             lastActivityUtc: DateTimeOffset.UtcNow,

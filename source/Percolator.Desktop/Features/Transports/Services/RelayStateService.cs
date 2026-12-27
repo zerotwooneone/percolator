@@ -13,6 +13,7 @@ using Microsoft.Extensions.Logging;
 using ObservableCollections;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
+using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -30,6 +31,7 @@ public sealed class RelayStateService : IRelayStateService
     private readonly IRelayDirectory _relayDirectory;
     private readonly IRelayMailboxProvisioner _relayProvisioner;
     private readonly ICurrentPersonaService _currentPersonaService;
+    private readonly IShellNavigationStateService _navigationService;
     private readonly ILogger<RelayStateService> _logger;
 
     private readonly ObservableList<RelayChannelModel> _relaysList = new();
@@ -46,12 +48,14 @@ public sealed class RelayStateService : IRelayStateService
         IRelayDirectory relayDirectory,
         IRelayMailboxProvisioner relayProvisioner,
         ICurrentPersonaService currentPersonaService,
+        IShellNavigationStateService navigationService,
         ILogger<RelayStateService> logger)
     {
         _personaRelayQueryService = personaRelayQueryService ?? throw new ArgumentNullException(nameof(personaRelayQueryService));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _relayProvisioner = relayProvisioner ?? throw new ArgumentNullException(nameof(relayProvisioner));
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
+        _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         _relaysView = _relaysList.CreateView(x => x);
@@ -76,6 +80,7 @@ public sealed class RelayStateService : IRelayStateService
                         _activePersonaId = null;
                         _relaysList.Clear();
                     }
+                    _navigationService.ClearLeftRailSelection();
                 }
             })
             .AddTo(ref _bag);
@@ -129,6 +134,49 @@ public sealed class RelayStateService : IRelayStateService
                     isLocalRelayHost: link.IsLocalRelayHost);
 
                 _relaysList.Add(model);
+            }
+        }
+
+        ReconcileLeftRailSelection();
+        UpdateTotalUnread();
+    }
+
+    /// <summary>
+    /// Keeps the Left Rail selection coherent with the loaded relay set: when nothing is
+    /// selected the first relay becomes active, and a selection pointing at a relay that
+    /// no longer exists is cleared ([NAV-01]).
+    /// </summary>
+    private void ReconcileLeftRailSelection()
+    {
+        PublicIdentityId? firstRelayId;
+        bool selectionIsLiveRelay;
+        lock (_lock)
+        {
+            firstRelayId = _relaysList.Count > 0 ? _relaysList[0].RelayIdentityId : null;
+            selectionIsLiveRelay = _navigationService.ActiveLeftRailTarget.CurrentValue
+                is LeftRailTarget.RelayTarget rt
+                && _relaysList.Any(r => r.RelayIdentityId == rt.RelayIdentityId);
+        }
+
+        if (firstRelayId is null)
+        {
+            _navigationService.ClearLeftRailSelection();
+        }
+        else if (!selectionIsLiveRelay)
+        {
+            _navigationService.NavigateToRelay(firstRelayId.Value);
+        }
+    }
+
+    public void SetRelayUnreadCounts(IReadOnlyDictionary<PublicIdentityId, int> counts)
+    {
+        ArgumentNullException.ThrowIfNull(counts);
+
+        lock (_lock)
+        {
+            foreach (var relay in _relaysList)
+            {
+                relay.UnreadCount = counts.TryGetValue(relay.RelayIdentityId, out var count) ? count : 0;
             }
         }
 

@@ -98,7 +98,7 @@ internal sealed class FakeDesktopPersonaDirectory : IPersonaDirectory
         return Task.FromResult<IReadOnlyList<PersonaDirectoryEntry>>(Personas);
     }
 
-    public Task<PersonaDirectoryEntry> CreateAsync(PublicIdentityId identityId, string displayName, int preferredPort, CancellationToken ct = default)
+    public Task<PersonaDirectoryEntry> CreateAsync(PublicIdentityId identityId, string displayName, CancellationToken ct = default)
     {
         throw new NotImplementedException();
     }

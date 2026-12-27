@@ -38,12 +38,10 @@ public sealed class WindowHandoffCoordinatorTests
         var publisher = new FakeEventPublisher();
         var activeSet = new ActiveIdentitySet(publisher, NullLogger<ActiveIdentitySet>.Instance);
         var personaId = PublicIdentityId.New();
-        var lease = new Mock<IPortLease>();
-        lease.SetupGet(l => l.Port).Returns(5100);
 
         var personas = new List<PersonaLaunchDescriptor>
         {
-            new(personaId, "Alice", 5100, lease.Object)
+            new(personaId, "Alice")
         };
         var exchanges = Array.Empty<ExchangeLaunchDescriptor>();
 
@@ -75,7 +73,7 @@ public sealed class WindowHandoffCoordinatorTests
 
         // Assert
         activeSet.Current.Should().Contain(personaId);
-        personaService.Verify(p => p.InitializeActivePersonas(It.Is<IEnumerable<ActivePersonaModel>>(list => list.Any(m => m.IdentityId == personaId && m.BoundPort == 5100))), Times.Once);
+        personaService.Verify(p => p.InitializeActivePersonas(It.Is<IEnumerable<ActivePersonaModel>>(list => list.Any(m => m.IdentityId == personaId && m.DisplayName == "Alice"))), Times.Once);
         callOrder.Should().ContainSingle().Which.Should().Be("StartAsync");
     }
 
@@ -103,9 +101,6 @@ public sealed class WindowHandoffCoordinatorTests
         var publisher = new FakeEventPublisher();
         var activeSet = new ActiveIdentitySet(publisher, NullLogger<ActiveIdentitySet>.Instance);
         var personaId = PublicIdentityId.New();
-        var personaLease = new Mock<IPortLease>(MockBehavior.Strict);
-        personaLease.Setup(l => l.Dispose());
-        personaLease.SetupGet(l => l.Port).Returns(5100);
 
         var exchangeLease = new Mock<IPortLease>(MockBehavior.Strict);
         exchangeLease.Setup(l => l.Dispose());
@@ -113,7 +108,7 @@ public sealed class WindowHandoffCoordinatorTests
 
         var personas = new List<PersonaLaunchDescriptor>
         {
-            new(personaId, "Alice", 5100, personaLease.Object)
+            new(personaId, "Alice")
         };
         var exchanges = new List<ExchangeLaunchDescriptor>
         {
@@ -136,8 +131,8 @@ public sealed class WindowHandoffCoordinatorTests
         await _coordinator.LockSessionAsync();
 
         // Assert
-        personaLease.Verify(l => l.Dispose(), Times.Once);
-        exchangeLease.Verify(l => l.Dispose(), Times.Once);
+        exchangeLease.Verify(l => l.Dispose(), Times.Once,
+            "only self-hosted exchange leases are held — personas bind no local port");
         _unlockCoordinator.Verify(u => u.LockAsync(), Times.Once);
     }
 

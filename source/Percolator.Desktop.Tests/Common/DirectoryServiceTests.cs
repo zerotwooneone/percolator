@@ -1,6 +1,8 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/ViewModel.spec.md before modifying this file.
 
+using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Storage;
@@ -248,7 +250,9 @@ public sealed class DirectoryServiceTests
         transport = new Mock<IPeerTransportServer>(MockBehavior.Strict);
         settings = new Mock<IDesktopSettingsRepository>(MockBehavior.Strict);
         return new ExchangeDirectoryService(
-            directory.Object, profiles.Object, capabilities.Object, transport.Object, settings.Object);
+            directory.Object, profiles.Object, capabilities.Object, transport.Object, settings.Object,
+            new Mock<IPreKeyMaintenanceService>(MockBehavior.Loose).Object,
+            new Mock<IServiceScopeFactory>(MockBehavior.Loose).Object);
     }
 
     [Test]

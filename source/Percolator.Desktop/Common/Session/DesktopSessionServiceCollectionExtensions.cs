@@ -52,13 +52,10 @@ internal static class DesktopSessionServiceCollectionExtensions
         // are instantiated on-demand inside scoped dialog lifetimes via IWindowManager (ActivatorUtilities + IDialogContext).
         services.AddSingleton<IQrCodeGenerator, QrCodeGenerator>();
         services.AddSingleton<ICurrentPersonaService, CurrentPersonaService>();
-        services.AddSingleton<Percolator.Apps.FileTransfer.Ports.INetworkEndpointDiscoveryPort>(sp =>
-        {
-            var currentPersona = sp.GetRequiredService<ICurrentPersonaService>();
-            return new Percolator.Infrastructure.Plugins.FileTransfer.NetworkInterfaceEndpointDiscoveryPort(
-                () => currentPersona.CurrentPersona?.BoundPort,
-                allowLoopback: true);
-        });
+        services.AddSingleton<Percolator.Apps.FileTransfer.Ports.INetworkEndpointDiscoveryPort>(_ =>
+            new Percolator.Infrastructure.Plugins.FileTransfer.NetworkInterfaceEndpointDiscoveryPort(
+                () => (int?)null,
+                allowLoopback: true));
 
         // Navigation and Left Rail state services (DESK-05)
         services.AddSingleton<IShellNavigationStateService, ShellNavigationStateService>();
@@ -66,11 +63,8 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<IInboundRequestStateService, InboundRequestStateService>();
         services.AddTransient<TransportsSidebarViewModel>();
 
-        // Outbound pending connection retry and state services (CONN-08)
+        // Outbound pending connection state services (CONN-08)
         services.AddSingleton<IPeerConnectionService, DesktopPeerConnectionService>();
-        services.AddSingleton<OutboundPendingRetryWorker>();
-        services.AddSingleton<IOutboundPendingRetryWorker>(sp => sp.GetRequiredService<OutboundPendingRetryWorker>());
-        services.AddHostedService(sp => sp.GetRequiredService<OutboundPendingRetryWorker>());
         // Conversation state and query services (DESK-06) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IConversationListQueryService, SqlConversationListQueryService>();
         services.AddSingleton<IConversationStateService, ConversationStateService>();
@@ -84,6 +78,8 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddScoped<IOutboundConnectionWorkflow, OutboundConnectionWorkflow>();
         services.AddScoped<InboundConnectionWorkflow>();
         services.AddSingleton<IInboundConnectionWorkflow, DesktopInboundConnectionWorkflow>();
+        services.AddScoped<Percolator.Application.Identities.IPersonaProvisioningService, Percolator.Application.Identities.PersonaProvisioningService>();
+        services.AddScoped<Percolator.Application.Delivery.IRelayLinkWorkflow, Percolator.Application.Delivery.RelayLinkWorkflow>();
 
         // Inbound contact query service (CONN-11) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IPeerContactQueryService, SqlPeerContactQueryService>();

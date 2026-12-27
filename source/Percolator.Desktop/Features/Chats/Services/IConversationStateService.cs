@@ -25,16 +25,6 @@ public interface IConversationStateService : IDisposable
     ISynchronizedView<ConversationSummaryModel, ConversationSummaryModel> Conversations { get; }
 
     /// <summary>
-    /// Emits when an outbound pending connection successfully completes its handshake.
-    /// </summary>
-    Observable<OutboundPendingConnectionModel> ConnectionSucceeded { get; }
-
-    /// <summary>
-    /// Emits when an outbound connection request is cancelled by the user.
-    /// </summary>
-    Observable<PublicIdentityId> ConnectionCancelled { get; }
-
-    /// <summary>
     /// Loads conversation snapshots from SQLite CQRS query services for the specified persona.
     /// </summary>
     Task LoadConversationsForPersonaAsync(PublicIdentityId personaId, CancellationToken ct = default);

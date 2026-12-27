@@ -76,8 +76,8 @@ public sealed class CurrentPersonaService : ICurrentPersonaService, IDisposable
             }
 
             _currentPersona = persona;
-            _logger.LogInformation("Current persona selected: {IdentityId} ({DisplayName}) on port {Port}",
-                persona.IdentityId, persona.DisplayName, persona.BoundPort);
+            _logger.LogInformation("Current persona selected: {IdentityId} ({DisplayName})",
+                persona.IdentityId, persona.DisplayName);
         }
 
         _currentPersonaChanged.OnNext(persona);

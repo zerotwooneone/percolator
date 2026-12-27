@@ -10,5 +10,4 @@ namespace Percolator.Desktop.Features.Shell.Models;
 /// </summary>
 public sealed record ActivePersonaModel(
     PublicIdentityId IdentityId,
-    string DisplayName,
-    int BoundPort);
+    string DisplayName);
