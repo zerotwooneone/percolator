@@ -56,6 +56,8 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 
 **New mechanical coverage from DESK-19** (reduces need for manual checks, doesn't close findings): `DesktopAssembly_NeverBlocksSynchronouslyOnTasksOrLocks`, `DesktopAssembly_NeverReferencesEfCoreOrAdoTypes`, `DesktopXamlViews_NeverNestVirtualizedListsInsideUnboundedContainers`. `OffUiThread` helper itself is clean (`ShouldOffload` keyed on `AvaloniaSynchronizationContext`, inline-when-background).
 
+**⚠ Pre-existing regression (found during REV-02 verification)**: `Percolator.ApplicationIntegrationTests` — `FullSystem_FivePeer_…_LateSwarmFileTransfer` and `MultiDevice_Provisioning_ZeroRttPreKeySelfHealing_…_DeleteAccountUuids404` both fail with `TimeoutException` waiting for messages, **at `ded0b555` (merge-base, before any REV commit)** — i.e. broken by the DESK-16→19 merge or earlier, not by remediation. Needs its own investigation when R18+ audits those commits.
+
 ---
 
 ## Review Steps & Findings
