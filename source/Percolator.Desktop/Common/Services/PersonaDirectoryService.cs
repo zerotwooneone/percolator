@@ -103,7 +103,7 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         }
 
         return new PersonaDirectoryEntry(
-            identityId, trimmed, DefaultPreferredPort, null, false, order,
+            identityId, trimmed, false, order,
             statusBio, avatarPng);
     }
 
@@ -172,8 +172,6 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         return new PersonaDirectoryEntry(
             profile.Id,
             profile.DisplayName,
-            entity?.PreferredPort ?? DefaultPreferredPort,
-            entity?.LastBoundPort,
             entity?.AutoStart ?? false,
             entity?.SidebarOrder ?? int.MaxValue,
             profile.StatusBio,

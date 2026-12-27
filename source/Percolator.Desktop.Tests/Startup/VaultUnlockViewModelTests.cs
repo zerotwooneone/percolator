@@ -61,7 +61,7 @@ public sealed class VaultUnlockViewModelTests
             .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<PersonaDirectoryEntry>
             {
-                new(PublicIdentityId.New(), "Alice", 5100, null, false, 0)
+                new(PublicIdentityId.New(), "Alice", false, 0)
             });
         _handoff
             .Setup(h => h.TransitionToGateAsync(session.Object, It.IsAny<CancellationToken>()))
@@ -107,7 +107,7 @@ public sealed class VaultUnlockViewModelTests
     public async Task Unlock_MasterSuccess_WithAutoStart_LaunchesShell()
     {
         var session = CreateSession();
-        var persona = new PersonaDirectoryEntry(PublicIdentityId.New(), "Alice", 5100, null, true, 0);
+        var persona = new PersonaDirectoryEntry(PublicIdentityId.New(), "Alice", true, 0);
 
         _unlockCoordinator
             .Setup(c => c.UnlockAsync(It.IsAny<VaultPassphrase>(), It.IsAny<CancellationToken>()))
@@ -227,7 +227,7 @@ public sealed class VaultUnlockViewModelTests
     public async Task Unlock_AutoStartHandoffThrows_Propagates()
     {
         var session = CreateSession();
-        var persona = new PersonaDirectoryEntry(PublicIdentityId.New(), "Alice", 5100, null, true, 0);
+        var persona = new PersonaDirectoryEntry(PublicIdentityId.New(), "Alice", true, 0);
 
         _unlockCoordinator
             .Setup(c => c.UnlockAsync(It.IsAny<VaultPassphrase>(), It.IsAny<CancellationToken>()))
@@ -260,8 +260,8 @@ public sealed class VaultUnlockViewModelTests
             .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<PersonaDirectoryEntry>
             {
-                new(PublicIdentityId.New(), "Alice", 5100, null, true, 0),
-                new(PublicIdentityId.New(), "Bob", 5101, null, true, 1)
+                new(PublicIdentityId.New(), "Alice", true, 0),
+                new(PublicIdentityId.New(), "Bob", true, 1)
             });
         _handoff
             .Setup(h => h.TransitionToGateAsync(session.Object, It.IsAny<CancellationToken>()))

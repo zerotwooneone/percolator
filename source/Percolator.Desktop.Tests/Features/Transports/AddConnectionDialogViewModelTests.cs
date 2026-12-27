@@ -405,7 +405,7 @@ public sealed class AddConnectionDialogViewModelTests
 
         _mockPersonaDirectory
             .Setup(p => p.ListAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { new PersonaDirectoryEntry(_testPersonaId, "Alice", 5100, null, false, 0) });
+            .ReturnsAsync(new[] { new PersonaDirectoryEntry(_testPersonaId, "Alice", false, 0) });
 
         _mockProfileSyncWorkflow
             .Setup(w => w.PublishOwnProfileAsync(It.IsAny<PublishOwnProfileCommand>(), It.IsAny<CancellationToken>()))
@@ -522,7 +522,7 @@ public sealed class AddConnectionDialogViewModelTests
 
         _mockPersonaDirectory
             .Setup(p => p.ListAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { new PersonaDirectoryEntry(_testPersonaId, "Alice", 5100, null, false, 0) });
+            .ReturnsAsync(new[] { new PersonaDirectoryEntry(_testPersonaId, "Alice", false, 0) });
         _mockProfileSyncWorkflow
             .Setup(w => w.PublishOwnProfileAsync(It.IsAny<PublishOwnProfileCommand>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<uint>.Success(1u));

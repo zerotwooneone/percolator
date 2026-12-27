@@ -343,7 +343,7 @@ public partial class IdentityGateViewModel : ViewModelBase
             .ShowDialogAsync<CreatePersonaDialogViewModel, PersonaEditorInput, PersonaEditorResult?>(
                 PersonaEditorInput.ForEdit(
                     persona.DisplayName,
-                    persona.PreferredPort,
+                    preferredPort: null,
                     persona.IdentityId,
                     statusBio: persona.StatusBio,
                     avatarPng: persona.AvatarBytes))
@@ -361,7 +361,6 @@ public partial class IdentityGateViewModel : ViewModelBase
                 .ConfigureAwait(true);
 
             persona.DisplayName = result.DisplayName;
-            persona.PreferredPort = result.PreferredPort;
             persona.StatusBio = result.StatusBio;
             persona.AvatarBytes = result.CustomAvatarPng;
         }
@@ -529,7 +528,7 @@ public partial class IdentityGateViewModel : ViewModelBase
             .ToList();
 
     private static PersonaDirectoryEntry ToPersonaEntry(SelectablePersonaModel model) =>
-        new(model.IdentityId, model.DisplayName, model.PreferredPort, model.LastBoundPort, model.AutoStart, 0);
+        new(model.IdentityId, model.DisplayName, model.AutoStart, 0);
 
     private void OnExchangeStateChanged()
     {
@@ -619,7 +618,7 @@ public partial class IdentityGateViewModel : ViewModelBase
         {
             await _settings.SaveAsync(
                 target.IdentityId.Value,
-                new IdentityLaunchSettings(target.PreferredPort, null, enabled, all.Count),
+                new IdentityLaunchSettings(PersonaDirectoryService.DefaultPreferredPort, null, enabled, all.Count),
                 ct).ConfigureAwait(false);
         }
     }
@@ -639,11 +638,8 @@ public partial class IdentityGateViewModel : ViewModelBase
 
     private HashSet<int> GetClaimedPorts()
     {
+        // Personas bind no listening port — only self-hosted exchanges claim ports.
         var claimed = new HashSet<int>();
-        foreach (var p in _personaList)
-        {
-            claimed.Add(p.PreferredPort);
-        }
         foreach (var e in _exchangeList)
         {
             claimed.Add(e.PreferredPort);

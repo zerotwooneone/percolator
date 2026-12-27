@@ -35,7 +35,7 @@ public sealed class ExchangeViewModelTests
             linkedPersonas.ToList());
 
     private static PersonaDirectoryEntry Persona(string name) =>
-        new(PublicIdentityId.New(), name, 5100, null, false, 0);
+        new(PublicIdentityId.New(), name, false, 0);
 
     // ---- Tile ----
 

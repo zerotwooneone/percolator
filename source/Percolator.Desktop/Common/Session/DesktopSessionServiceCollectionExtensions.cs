@@ -55,7 +55,6 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<ICurrentPersonaService, CurrentPersonaService>();
         services.AddSingleton<Percolator.Apps.FileTransfer.Ports.INetworkEndpointDiscoveryPort>(_ =>
             new Percolator.Infrastructure.Plugins.FileTransfer.NetworkInterfaceEndpointDiscoveryPort(
-                () => (int?)null,
                 allowLoopback: true));
 
         // Navigation and Left Rail state services (DESK-05)

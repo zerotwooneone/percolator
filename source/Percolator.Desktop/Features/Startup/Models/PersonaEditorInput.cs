@@ -19,7 +19,7 @@ public sealed record PersonaEditorInput(
 
     public static PersonaEditorInput ForEdit(
         string displayName,
-        int preferredPort,
+        int? preferredPort,
         PublicIdentityId identityId,
         bool showPortEditor = false,
         string? statusBio = null,

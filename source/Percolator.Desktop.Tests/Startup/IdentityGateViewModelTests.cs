@@ -88,8 +88,8 @@ public sealed class IdentityGateViewModelTests
 
 
     private static PersonaDirectoryEntry Entry(
-        string name, int port, bool autoStart = false, int? lastBound = null) =>
-        new(PublicIdentityId.New(), name, port, lastBound, autoStart, 0);
+        string name, bool autoStart = false) =>
+        new(PublicIdentityId.New(), name, autoStart, 0);
 
     private void ArrangeDirectory(params PersonaDirectoryEntry[] entries) =>
         _directory
@@ -99,14 +99,13 @@ public sealed class IdentityGateViewModelTests
     [Test]
     public async Task LoadAsync_PopulatesPersonas_WithoutProbingPorts()
     {
-        var entry = Entry("Alice", 5100);
+        var entry = Entry("Alice");
         ArrangeDirectory(entry);
 
         await _vm.LoadAsync(_session);
 
         Personas.Count.Should().Be(1);
         Personas[0].DisplayName.Should().Be("Alice");
-        Personas[0].PreferredPort.Should().Be(5100);
         _vm.HasPersonas.Should().BeTrue();
         _vm.HasEmptyState.Should().BeFalse();
         _vm.IsLoading.Should().BeFalse();
@@ -130,7 +129,7 @@ public sealed class IdentityGateViewModelTests
     [Test]
     public async Task LaunchPersonas_TransitionsDescriptors_ProvisionsMailboxes_AndCompletesOnboarding()
     {
-        var entry = Entry("Alice", 5100);
+        var entry = Entry("Alice");
         ArrangeDirectory(entry);
         await _vm.LoadAsync(_session);
 
@@ -173,7 +172,7 @@ public sealed class IdentityGateViewModelTests
     [Test]
     public async Task LaunchPersonas_ExchangeLeaseLandsOnOtherPort_SurfacesRecoveryBanner()
     {
-        ArrangeDirectory(Entry("Alice", 5100));
+        ArrangeDirectory(Entry("Alice"));
 
         var relayId = Guid.NewGuid();
         var exchangeEntry = new ExchangeDirectoryEntry(
@@ -225,7 +224,7 @@ public sealed class IdentityGateViewModelTests
     [Test]
     public async Task LaunchPersonas_ExchangeLeaseFails_MarksUnavailable_WithoutTransition()
     {
-        ArrangeDirectory(Entry("Alice", 5100));
+        ArrangeDirectory(Entry("Alice"));
 
         var exchangeEntry = new ExchangeDirectoryEntry(
             Guid.NewGuid(), "Local Relay", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
@@ -261,7 +260,7 @@ public sealed class IdentityGateViewModelTests
     [Test]
     public async Task AutoStartToggle_OnSingleSelection_PersistsFlag()
     {
-        var entry = Entry("Alice", 5100);
+        var entry = Entry("Alice");
         ArrangeDirectory(entry);
         await _vm.LoadAsync(_session);
 
@@ -295,7 +294,7 @@ public sealed class IdentityGateViewModelTests
     [Test]
     public async Task DeletePersona_Confirmed_ShredsAndRemovesCard()
     {
-        var entry = Entry("Alice", 5100);
+        var entry = Entry("Alice");
         ArrangeDirectory(entry);
         await _vm.LoadAsync(_session);
 
@@ -326,7 +325,7 @@ public sealed class IdentityGateViewModelTests
     [Test]
     public async Task LaunchPersonas_SecondExchangeAcquireFails_DisposesEarlierLease_WithoutTransition()
     {
-        ArrangeDirectory(Entry("Alice", 5100));
+        ArrangeDirectory(Entry("Alice"));
 
         var first = new ExchangeDirectoryEntry(
             Guid.NewGuid(), "Relay One", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
@@ -380,7 +379,7 @@ public sealed class IdentityGateViewModelTests
     [Test]
     public async Task LaunchPersonas_HandoffThrows_DisposesAcquiredExchangeLease()
     {
-        ArrangeDirectory(Entry("Alice", 5100));
+        ArrangeDirectory(Entry("Alice"));
 
         var exchangeEntry = new ExchangeDirectoryEntry(
             Guid.NewGuid(), "Local Relay", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
@@ -423,8 +422,8 @@ public sealed class IdentityGateViewModelTests
     [Test]
     public async Task AutoStartToggle_ClearsFlagOnOtherPersonas()
     {
-        var alice = Entry("Alice", 5100);
-        var bob = Entry("Bob", 5101);
+        var alice = Entry("Alice");
+        var bob = Entry("Bob");
         ArrangeDirectory(alice, bob);
         await _vm.LoadAsync(_session);
 
@@ -460,7 +459,7 @@ public sealed class IdentityGateViewModelTests
         await _vm.LoadAsync(_session);
 
         var identityId = PublicIdentityId.New();
-        var created = new PersonaDirectoryEntry(identityId, "Bob", 5100, null, false, 0);
+        var created = new PersonaDirectoryEntry(identityId, "Bob", false, 0);
         _windows
             .Setup(w => w.ShowDialogAsync<CreatePersonaDialogViewModel, PersonaEditorInput, PersonaEditorResult?>(
                 It.IsAny<PersonaEditorInput>(),
@@ -494,7 +493,7 @@ public sealed class IdentityGateViewModelTests
     [Test]
     public async Task CreateExchange_ProbesNextAvailablePort_PassesToDialog()
     {
-        var alice = Entry("Alice", 5100);
+        var alice = Entry("Alice");
         ArrangeDirectory(alice);
         await _vm.LoadAsync(_session);
 
@@ -502,7 +501,7 @@ public sealed class IdentityGateViewModelTests
         _ports
             .Setup(p => p.ProbeNextAvailableAsync(
                 ExchangeDirectoryService.DefaultPreferredPort,
-                It.Is<IReadOnlyCollection<int>?>(c => c != null && c.Contains(5100)),
+                It.Is<IReadOnlyCollection<int>?>(c => c == null || !c.Contains(5100)),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PortProbeResult(PortProbeStatus.AutoSelected, 5101));
 
@@ -522,7 +521,7 @@ public sealed class IdentityGateViewModelTests
     [Test]
     public async Task LoadAsync_OnlyAddsSelfHostedExchangesToExchangesList()
     {
-        var alice = Entry("Alice", 5100);
+        var alice = Entry("Alice");
         ArrangeDirectory(alice);
 
         var selfHosted = new ExchangeDirectoryEntry(

@@ -98,12 +98,8 @@ public sealed class DirectoryServiceTests
 
         entries.Should().HaveCount(2, "relay-host profiles are never exposed as personas");
         entries[0].DisplayName.Should().Be("Bob", "sidebar order wins before display name");
-        entries[0].PreferredPort.Should().Be(5200);
-        entries[0].LastBoundPort.Should().Be(5201);
         entries[0].AutoStart.Should().BeTrue();
         entries[1].DisplayName.Should().Be("Alice");
-        entries[1].PreferredPort.Should().Be(PersonaDirectoryService.DefaultPreferredPort,
-            "a persona with no settings row falls back to the default port");
         entries[1].AutoStart.Should().BeFalse();
     }
 

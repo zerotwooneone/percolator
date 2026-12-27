@@ -26,8 +26,6 @@ public enum PortStatus
 public sealed record PersonaDirectoryEntry(
     PublicIdentityId IdentityId,
     string DisplayName,
-    int PreferredPort,
-    int? LastBoundPort,
     bool AutoStart,
     int SidebarOrder,
     string? StatusBio = null,
@@ -54,9 +52,6 @@ public sealed partial class SelectablePersonaModel : ObservableObject
     private string _displayName = string.Empty;
 
     [ObservableProperty]
-    private int _preferredPort;
-
-    [ObservableProperty]
     private bool _isSelected;
 
     /// <summary>Persona-published PNG avatar; null falls back to the identicon tile ([UISS-002]).</summary>
@@ -76,8 +71,6 @@ public sealed partial class SelectablePersonaModel : ObservableObject
 
         IdentityId = entry.IdentityId;
         _displayName = entry.DisplayName;
-        _preferredPort = entry.PreferredPort;
-        LastBoundPort = entry.LastBoundPort;
         AutoStart = entry.AutoStart;
         Avatar = AvatarPresentation.FromIdenticon(identicon);
         _avatarBytes = entry.AvatarPng;
@@ -86,7 +79,6 @@ public sealed partial class SelectablePersonaModel : ObservableObject
     }
 
     public PublicIdentityId IdentityId { get; }
-    public int? LastBoundPort { get; }
     public bool AutoStart { get; }
 
     public AvatarPresentation Avatar { get; }

@@ -4,7 +4,7 @@
 **Audit range**: `b75a4a48..3039d658` (R1–R17 reviewed); merge added `3039d658..8fbbbe13` (DESK-16→19 — see Post-Merge section)
 **Authoritative spec**: [`implementation-plan.md`](implementation-plan.md) tickets `[DESK-08]`–`[DESK-19]`, [`spec/Design.md`](spec/Design.md), [`shell-flow.md`](shell-flow.md)
 **Method**: QMS Workflow B — Retrospective Code & Integrity Audit (`qms-implementation-review-cycle`), audited against the 16 invariants in `anti-shortcut-discipline`.
-**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation in progress — **26 open, 3 fixed (F15 → REV-08; F26, F27 → REV-04), 1 mitigated/accepted (F25)**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` at the bottom awaiting the human gate.
+**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation in progress — **23 open, 6 fixed (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01), 1 mitigated/accepted (F25)**. DESK-16→19 commits not yet audited (pending steps R18+). Remediation tickets `REV-01`–`REV-10` at the bottom awaiting the human gate.
 
 ## Commit Inventory
 
@@ -64,10 +64,10 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 **Layers**: `Percolator.Desktop` (Features/Transports + Startup, Common/Services + Navigation, csproj), `Percolator.Desktop.Tests`.
 **Verified**: `#if WINDOWS` + `AddWindowsInfrastructureOverrides()` placement correct; scoped `IPersonaProvisioningService`/`IRelayLinkWorkflow` registrations correct; `TransportsSidebarViewModel` nullable-optional params promoted to required + `ThrowIfNull`; `OutboundPendingRetryWorker` fully excised; zero `lease`/`port range` residue in production code.
 **Findings**:
-- **F1 (medium)** `DesktopSessionServiceCollectionExtensions`: `INetworkEndpointDiscoveryPort` registered as `new NetworkInterfaceEndpointDiscoveryPort(() => (int?)null, allowLoopback: true)` — a constant-null lambda keeps the `Func<int?>` ctor overload alive only to pass nothing. Simulator uses the plain `allowLoopback:` overload. Either use `new NetworkInterfaceEndpointDiscoveryPort(allowLoopback: true)` or, better, delete the now-dead `Func<int?>` overload (the only caller feeds it a constant).
-- **F2 (medium)** Persona port-binding residue: `LastBoundPort`/`PreferredPort` still flow through `SelectablePersonaModel`, `IVaultSettingsStore`, `VaultSettingsEntities`, `SqliteVaultSettingsStore` (with port validation!), and `IdentityGateViewModel` still **saves** `LastBoundPort = port` (line ~593). Commit message says personas no longer bind ports — persisted persona port state is stale schema/UI surface or, if kept for self-hosted exchanges, the identity-gate plumbing conflates the two.
+- **F1 (medium) — FIXED (REV-01)** `DesktopSessionServiceCollectionExtensions`: `INetworkEndpointDiscoveryPort` registered as `new NetworkInterfaceEndpointDiscoveryPort(() => (int?)null, allowLoopback: true)` — a constant-null lambda keeps the `Func<int?>` ctor overload alive only to pass nothing. *Fix*: desktop registration now uses the plain `allowLoopback:` overload and the dead `Func<int?>` ctor is deleted (field simplified to `int?`).
+- **F2 (medium) — FIXED (REV-01)** Persona port-binding residue: `LastBoundPort`/`PreferredPort` still flow through `SelectablePersonaModel`, `IVaultSettingsStore`, `VaultSettingsEntities`, `SqliteVaultSettingsStore` (with port validation!), and `IdentityGateViewModel` still **saves** `LastBoundPort = port` (line ~593). *Post-merge re-scope*: `PersistBoundPortAsync` is now exchange-scoped (`exchange.RelayIdentityId`) — legitimate. *Fix*: `PreferredPort`/`LastBoundPort` dropped from `PersonaDirectoryEntry` + `SelectablePersonaModel`; persona ports removed from `GetClaimedPorts()` (personas bind nothing — their phantom claims were bumping exchanges off 5100); persona autostart fallback uses `PersonaDirectoryService.DefaultPreferredPort`; `PersonaEditorInput.ForEdit` `preferredPort` is `int?` and the persona path passes null. `IVaultSettingsStore`/`VaultSettingsEntities` keep the fields — the shared `identity_settings` table is keyed by identity and exchanges genuinely use them.
 - **F3 (low)** `ExchangeDirectoryService.ProvisionLinkedMailboxesAsync`: profile-publish failures are aggregated into `failures` but `_preKeyMaintenance.EvaluateAsync` exceptions propagate — inconsistent failure handling aborts remaining personas. `_directory.ListAsync` is also re-queried inside the per-persona loop (N+1).
-- **F4 (nit)** `Percolator.Desktop.csproj`: non-Windows `<TargetFrameworks>` line mis-indented (4 vs 8 spaces).
+- **F4 (nit) — FIXED (REV-01)** `Percolator.Desktop.csproj`: non-Windows `<TargetFrameworks>` line mis-indented (4 vs 8 spaces).
 
 ### [x] R2 — `17a0a40b` DESK-08 review: stale lease-era comments
 **Findings**: none — comment now matches behavior.
@@ -173,8 +173,8 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | :-: | :-: | :-: | :--- | :-: |
 | F27 | R15 | **High** | ~~`AuthenticatedRelayEndpoint` random-identity fallback still reachable via nullable param~~ **FIXED (REV-04)** | REV-04 |
 | F15 | R10 | **High** | ~~No golden vector test — "Signal parity" unproven~~ **FIXED (REV-08)** | REV-08 |
-| F1 | R1 | Med | Dead `Func<int?>` overload fed constant-null lambda | REV-01 |
-| F2 | R1 | Med | `LastBoundPort`/`PreferredPort` persona plumbing survives relay-only model | REV-01 |
+| F1 | R1 | Med | ~~Dead `Func<int?>` overload fed constant-null lambda~~ **FIXED (REV-01)** | REV-01 |
+| F2 | R1 | Med | ~~`LastBoundPort`/`PreferredPort` persona plumbing survives relay-only model~~ **FIXED (REV-01)** | REV-01 |
 | F5 | R4 | Med | Avatar pipeline primitive obsession (`byte[]?`, stringly endpoint tuple) | REV-02 |
 | F7 | R4 | Med | `PeerProfileQueryService` scoped + write-repo injection → captive scopes | REV-03 |
 | F12 | R7 | Low* | Migrator special-cases `RecipientIdentityId` by column-name string (*deferrable while vaults disposable) | REV-07 |
@@ -188,12 +188,12 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F6 | R4 | Low | PNG constants duplicated in Domain + Application | REV-02 |
 | F8 | R4 | Low | Bare catch + no logging in PNG converter | REV-10 |
 | F11 | R6 | Low | Invite lookup by name-match fallback; stringly invitationId | REV-10 |
-| F13 | R8 | Low | `ex.Message` leaked into DomainError descriptions | REV-10 |
+| F13 | R8 | Low | `ex.Message` leaked into DomainError descriptions | REV-09 |
 | F17 | R10 | Low | Malformed pin silently = unpinned; unvalidated enum cast | REV-03 |
 | F18 | R10 | Low | Mute state: MaxValue sentinel + silent parse fallback | REV-07 |
 | F23 | R13 | Low | `?? default` pushes invalid relay id into notification bridge | REV-06 |
 | F24 | R13 | Low | Static-initializer process probe can stall first use ≤2s | REV-10 |
-| F4 | R1 | Nit | csproj mis-indentation | REV-10 |
+| F4 | R1 | Nit | ~~csproj mis-indentation~~ **FIXED (REV-01)** | REV-01 |
 | F9 | R4 | Nit | Duplicated display-name validation; `Rehydrate` optional params | REV-02 |
 | F10 | R5 | Nit | `BlobStorageService.cs:199-202` file:line comment | REV-10 |
 | F14 | R8 | Nit | Magic channel-type `0`/`1` literals | REV-10 |
