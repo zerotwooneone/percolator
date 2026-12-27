@@ -302,12 +302,13 @@ public sealed class DesktopSimulatorParityFlowTests
         var aliceGroupChannelId = aliceConversations.Conversations
             .First(c => c.Kind == ConversationChannelKind.Group).ConversationId!.Value;
         var nextRosterProbe = DateTime.MinValue;
-        Task<GroupChannel?> ReadAliceGroupAsync()
+        async Task<GroupChannel?> ReadAliceGroupAsync()
         {
             using var probeScope = alice.Session.Services.CreateScope();
-            return probeScope.ServiceProvider
+            return await probeScope.ServiceProvider
                 .GetRequiredService<IChannelRepository>()
-                .GetGroupByIdAsync(aliceGroupChannelId);
+                .GetGroupByIdAsync(aliceGroupChannelId)
+                .ConfigureAwait(false);
         }
         var aliceRosterPoll = WaitUntilAsync(() =>
         {
