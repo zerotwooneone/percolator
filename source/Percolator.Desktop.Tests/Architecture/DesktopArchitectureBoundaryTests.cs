@@ -5,15 +5,18 @@ namespace Percolator.Desktop.Tests.Architecture;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using FluentAssertions;
 using NUnit.Framework;
 using Percolator.Desktop;
 
 /// <summary>
-/// IL/reflection boundary guardrails enforcing [VM-003], [VM-006], and [VM-010] ([DESK-15]):
+/// IL/reflection boundary guardrails enforcing [VM-003], [VM-006], [VM-010] ([DESK-15]) and
+/// [VM-011] ([DESK-19]):
 /// no UI State Service or ViewModel holds a domain/persistence store or repository reference,
 /// no ViewModel carries a service-provider backdoor or nullable-optional ctor dep, and no
 /// Desktop test synchronizes on Task.Delay/Thread.Sleep (event-driven convergence only).
@@ -262,5 +265,262 @@ public sealed class DesktopArchitectureBoundaryTests
 
             i += 4;
         }
+    }
+
+    /// <summary>
+    /// Element local-names that bound a XAML parent walk for the virtualization check —
+    /// a template or popup subtree is measured against its own viewport, not the host's.
+    /// </summary>
+    private static readonly HashSet<string> XamlBoundaryElements = new(StringComparer.Ordinal)
+    {
+        "DataTemplate", "TreeDataTemplate", "ControlTemplate", "ItemsPanelTemplate",
+        "Flyout", "MenuFlyout", "Popup", "ContextMenu",
+    };
+
+    private static readonly HashSet<string> VirtualizedListElements = new(StringComparer.Ordinal)
+    {
+        "ListBox", "ItemsRepeater", "DataGrid",
+    };
+
+    [Test]
+    public void DesktopAssembly_NeverBlocksSynchronouslyOnTasksOrLocks()
+    {
+        var violations = new List<string>();
+        foreach (var type in AllTypes(DesktopAssembly))
+        {
+            var isStateMachine = typeof(System.Runtime.CompilerServices.IAsyncStateMachine).IsAssignableFrom(type);
+            foreach (var method in type.GetMethods(
+                         BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+                         BindingFlags.Static | BindingFlags.DeclaredOnly))
+            {
+                if (type.Name == "Program" && method.Name == "Main")
+                {
+                    continue;
+                }
+
+                foreach (var called in GetCalledMethods(method))
+                {
+                    var decl = called.DeclaringType;
+                    var name = called.Name;
+
+                    var banned =
+                        (decl == typeof(Task) &&
+                         (name == nameof(Task.Wait) || name == nameof(Task.WaitAll) || name == nameof(Task.WaitAny))) ||
+                        (decl is { IsGenericType: true } && name == "get_Result" &&
+                         (decl.GetGenericTypeDefinition() == typeof(Task<>) ||
+                          decl.GetGenericTypeDefinition() == typeof(ValueTask<>))) ||
+                        (decl == typeof(Thread) && name == nameof(Thread.Sleep)) ||
+                        (decl == typeof(SemaphoreSlim) && name == "Wait") ||
+                        (decl is not null && typeof(WaitHandle).IsAssignableFrom(decl) &&
+                         (name == nameof(WaitHandle.WaitOne) || name == nameof(WaitHandle.WaitAll) ||
+                          name == nameof(WaitHandle.WaitAny)));
+
+                    // Synchronous awaiter blocking is banned outside compiler-generated
+                    // MoveNext continuations (which legitimately call GetResult on awaited ops).
+                    if (!banned && !isStateMachine && name == "GetResult" &&
+                        decl?.Namespace == "System.Runtime.CompilerServices" &&
+                        decl.Name.Contains("Awaiter", StringComparison.Ordinal))
+                    {
+                        banned = true;
+                    }
+
+                    if (banned)
+                    {
+                        violations.Add($"{type.FullName}.{method.Name} -> {decl?.Name}.{name}");
+                    }
+                }
+            }
+        }
+
+        violations.Should().BeEmpty(
+            "Percolator.Desktop must never block a thread on tasks or wait primitives — " +
+            "sync-over-async (.Result/.Wait()/GetResult(), Thread.Sleep, WaitHandle.*) freezes or " +
+            "deadlocks the Avalonia UI thread ([VM-011])");
+    }
+
+    [Test]
+    public void DesktopAssembly_NeverReferencesEfCoreOrAdoTypes()
+    {
+        var violations = new List<string>();
+        foreach (var type in AllTypes(DesktopAssembly))
+        {
+            if (type.BaseType is { } baseType && IsEfCoreOrAdoType(baseType))
+            {
+                violations.Add($"{type.FullName} base : {baseType.FullName}");
+            }
+
+            foreach (var iface in type.GetInterfaces())
+            {
+                if (IsEfCoreOrAdoType(iface))
+                {
+                    violations.Add($"{type.FullName} interface : {iface.FullName}");
+                }
+            }
+
+            foreach (var field in type.GetFields(
+                         BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+                         BindingFlags.Static | BindingFlags.DeclaredOnly))
+            {
+                if (IsEfCoreOrAdoType(field.FieldType))
+                {
+                    violations.Add($"{type.FullName} field {field.Name} : {field.FieldType.FullName}");
+                }
+            }
+
+            foreach (var prop in type.GetProperties(
+                         BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+                         BindingFlags.Static | BindingFlags.DeclaredOnly))
+            {
+                if (IsEfCoreOrAdoType(prop.PropertyType))
+                {
+                    violations.Add($"{type.FullName} property {prop.Name} : {prop.PropertyType.FullName}");
+                }
+            }
+
+            foreach (var method in type.GetMethods(
+                         BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance |
+                         BindingFlags.Static | BindingFlags.DeclaredOnly))
+            {
+                if (IsEfCoreOrAdoType(method.ReturnType))
+                {
+                    violations.Add($"{type.FullName}.{method.Name} returns : {method.ReturnType.FullName}");
+                }
+
+                foreach (var param in method.GetParameters())
+                {
+                    if (IsEfCoreOrAdoType(param.ParameterType))
+                    {
+                        violations.Add($"{type.FullName}.{method.Name} param {param.Name} : {param.ParameterType.FullName}");
+                    }
+                }
+
+                MethodBody? body;
+                try
+                {
+                    body = method.GetMethodBody();
+                }
+                catch
+                {
+                    body = null;
+                }
+
+                if (body is not null)
+                {
+                    foreach (var local in body.LocalVariables)
+                    {
+                        if (IsEfCoreOrAdoType(local.LocalType))
+                        {
+                            violations.Add($"{type.FullName}.{method.Name} local : {local.LocalType.FullName}");
+                        }
+                    }
+                }
+
+                foreach (var called in GetCalledMethods(method))
+                {
+                    if (called.DeclaringType is { } calledType && IsEfCoreOrAdoType(calledType))
+                    {
+                        violations.Add($"{type.FullName}.{method.Name} -> {calledType.FullName}.{called.Name}");
+                    }
+                }
+            }
+        }
+
+        violations.Distinct().ToList().Should().BeEmpty(
+            "Percolator.Desktop must not touch EF Core / ADO.NET (Microsoft.EntityFrameworkCore.*, " +
+            "Microsoft.Data.Sqlite.*, System.Data.Common.*) — persistence belongs behind Application " +
+            "ports resolved in session scopes ([VM-011])");
+    }
+
+    /// <summary>
+    /// True when <paramref name="type"/> or any of its generic arguments is declared in an
+    /// EF Core / ADO.NET namespace.
+    /// </summary>
+    private static bool IsEfCoreOrAdoType(Type type)
+    {
+        var ns = type.Namespace ?? string.Empty;
+        if (ns.StartsWith("Microsoft.EntityFrameworkCore", StringComparison.Ordinal) ||
+            ns.StartsWith("Microsoft.Data.Sqlite", StringComparison.Ordinal) ||
+            ns.StartsWith("System.Data.Common", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return type.GetGenericArguments().Any(IsEfCoreOrAdoType);
+    }
+
+    [Test]
+    public void DesktopXamlViews_NeverNestVirtualizedListsInsideUnboundedContainers()
+    {
+        var repoRoot = FindRepoRoot();
+        var viewsDir = Path.Combine(repoRoot, "Percolator.Desktop");
+        Directory.Exists(viewsDir).Should().BeTrue(
+            $"expected views directory under resolved repo root {repoRoot}");
+
+        var violations = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(viewsDir, "*.axaml", SearchOption.AllDirectories))
+        {
+            var doc = XDocument.Load(file);
+            foreach (var element in doc.Descendants())
+            {
+                var localName = element.Name.LocalName;
+                if (!VirtualizedListElements.Contains(localName))
+                {
+                    continue;
+                }
+
+                if (HasFiniteHeight(element))
+                {
+                    continue;
+                }
+
+                for (var ancestor = element.Parent;
+                     ancestor is not null && !XamlBoundaryElements.Contains(ancestor.Name.LocalName);
+                     ancestor = ancestor.Parent)
+                {
+                    var ancestorName = ancestor.Name.LocalName;
+                    var isUnboundedStackPanel =
+                        ancestorName == "StackPanel" &&
+                        !string.Equals(
+                            (string?)ancestor.Attribute("Orientation"), "Horizontal", StringComparison.Ordinal);
+                    if (ancestorName == "ScrollViewer" || isUnboundedStackPanel)
+                    {
+                        violations.Add($"{Path.GetFileName(file)}: <{localName}> inside <{ancestorName}>");
+                        break;
+                    }
+                }
+            }
+        }
+
+        violations.Should().BeEmpty(
+            "virtualized list controls measured inside a ScrollViewer or vertical StackPanel get " +
+            "infinite height and silently lose item virtualization — give the list a finite " +
+            "viewport (a *-sized grid row or explicit Height/MaxHeight) ([VM-011])");
+    }
+
+    private static bool HasFiniteHeight(XElement element)
+    {
+        foreach (var attr in new[] { "Height", "MaxHeight" })
+        {
+            var raw = (string?)element.Attribute(attr);
+            if (raw is not null && double.TryParse(raw, out var value) && !double.IsNaN(value) && !double.IsInfinity(value))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Percolator.sln")))
+        {
+            dir = dir.Parent;
+        }
+
+        Assert.That(dir, Is.Not.Null,
+            "could not locate Percolator.sln walking up from test output — repository layout changed");
+        return dir!.FullName;
     }
 }
