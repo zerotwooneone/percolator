@@ -311,23 +311,178 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 
 ## Remediation Tickets (draft — pending human approval before implementation)
 
+*Conventions for both tickets*: files in this repo put `using` directives **after** the file-scoped `namespace` line; test classes use `[TestFixture] public sealed class …`, `[Test]` methods, FluentAssertions. `InternalsVisibleTo` already exposes `internal` Desktop types to `Percolator.Desktop.Tests` — no csproj work needed.
+
 ### [REV-11] DESK-19 guardrail coverage hardening
 * **Addresses**: F31, F32, F33
-* **Goal**: Close the mechanical gaps in `DesktopArchitectureBoundaryTests` that let real UI-thread-blocking and encoding-corruption regressions pass silently.
 * **Changes**:
-  1. **Blocking-primitive ban extension** (`Percolator.Desktop.Tests/Architecture/DesktopArchitectureBoundaryTests.cs`, `DesktopAssembly_NeverBlocksSynchronouslyOnTasksOrLocks`): extend the `banned` predicate with — `(decl == typeof(Thread) && name == nameof(Thread.Join))`, `(decl == typeof(ManualResetEventSlim) && name == "Wait")`, `(decl == typeof(CountdownEvent) && name == "Wait")`, `(decl == typeof(Barrier) && name == "SignalAndWait")`, `(decl == typeof(SpinWait) && name == "SpinUntil")`, `(decl == typeof(Monitor) && name == "Wait")`, `(decl == typeof(Avalonia.Threading.Dispatcher) && name == "Invoke")` (synchronous dispatch blocks the caller; all current call sites use `InvokeAsync` — verified). **Deliberately excluded, with a comment saying why**: `Monitor.Enter`/`Monitor.TryEnter` (`lock {}` on private objects is the sanctioned short-critical-section idiom — 15 production files use it) and `ReaderWriterLockSlim` acquisition (same category). Update the assertion message to name the widened set. Zero current production usages of every banned API were verified — the extended test will pass on day one.
-  2. **Source-integrity guardrail test** (new `Percolator.Desktop.Tests/Architecture/SourceIntegrityTests.cs`, mirroring `scripts/verify-code-integrity.ps1` semantics but portable): resolve the repo root via the existing `FindRepoRoot()` sln-walk pattern; enumerate `source/**/*.cs` and `source/**/*.axaml`; assert each file (a) parses as valid UTF-8 (reject cp1252/UTF-16 bytes like the `0x97` F31 left behind), (b) has no UTF-8 BOM, (c) has *consistent* line endings within the file (no mixed CRLF/LF). Do NOT enforce CRLF specifically — the ps1 linter's CRLF default is Windows-flavored; a unit test must not break LF checkouts on other platforms. Assert the glob matched a non-trivial file count so a path break fails loudly.
-  3. **XAML unbounded-container extension**: add `"WrapPanel"` to the unbounded-ancestor check with the same `Orientation` gate used for `StackPanel` (horizontal WrapPanel constrains height — only flag vertical/default orientation). Document in the test comment that `DockPanel` (docked children receive the remaining finite extent) and custom panels are out of scope.
-* **Verify**: `dotnet test source/Percolator.Desktop.Tests` — the three tests must pass as-written on the current tree (they guard *future* regressions); optionally prove bite by temporarily re-introducing a violation (e.g., a `Thread.Join` or a stray `0x97` byte) and watching it fail.
+  1. **Extend the banned set** in `Percolator.Desktop.Tests/Architecture/DesktopArchitectureBoundaryTests.cs` inside `DesktopAssembly_NeverBlocksSynchronouslyOnTasksOrLocks`. Replace the current `var banned = …;` expression (lines ~306–316) verbatim with:
+     ```csharp
+     var banned =
+         (decl == typeof(Task) &&
+          (name == nameof(Task.Wait) || name == nameof(Task.WaitAll) || name == nameof(Task.WaitAny))) ||
+         (decl is { IsGenericType: true } && name == "get_Result" &&
+          (decl.GetGenericTypeDefinition() == typeof(Task<>) ||
+           decl.GetGenericTypeDefinition() == typeof(ValueTask<>))) ||
+         (decl == typeof(Thread) && (name == nameof(Thread.Sleep) || name == nameof(Thread.Join))) ||
+         (decl == typeof(SemaphoreSlim) && name == "Wait") ||
+         (decl == typeof(ManualResetEventSlim) && name == "Wait") ||
+         (decl == typeof(CountdownEvent) && name == "Wait") ||
+         (decl == typeof(Barrier) && name == "SignalAndWait") ||
+         (decl == typeof(SpinWait) && name == "SpinUntil") ||
+         (decl == typeof(Monitor) && name == "Wait") ||
+         (decl == typeof(Avalonia.Threading.Dispatcher) && name == "Invoke") ||
+         (decl is not null && decl.FullName == "Avalonia.Threading.DispatcherOperation" && name == "Wait") ||
+         (decl is not null && typeof(WaitHandle).IsAssignableFrom(decl) &&
+          (name == nameof(WaitHandle.WaitOne) || name == nameof(WaitHandle.WaitAll) ||
+           name == nameof(WaitHandle.WaitAny)));
+     ```
+     Immediately below it add this comment, keeping the existing "Synchronous awaiter blocking…" `if` block untouched:
+     ```csharp
+     // Deliberately NOT banned: Monitor.Enter / Monitor.TryEnter (the lock{} idiom is the
+     // sanctioned short-critical-section pattern across Desktop state services — ~15 files)
+     // and ReaderWriterLockSlim acquisition. Brief lock holds are not sync-over-async.
+     ```
+     Replace the `violations.Should().BeEmpty(...)` message with: `"Percolator.Desktop must never block a thread on tasks or wait primitives — sync-over-async (.Result/.Wait()/GetResult(), Thread.Sleep/Join, WaitHandle.*, ManualResetEventSlim/CountdownEvent/Barrier waits, SpinWait.SpinUntil, Monitor.Wait, synchronous Dispatcher.Invoke/DispatcherOperation.Wait) freezes or deadlocks the Avalonia UI thread ([VM-011])"`. **No new usings** — `System.Threading` is already imported (line ~11); `Avalonia.Threading.Dispatcher` is fully qualified. Verified: zero call sites for every newly banned API exist today, so the test passes as-written.
+  2. **New file** `Percolator.Desktop.Tests/Architecture/SourceIntegrityTests.cs` (mirrors `scripts/verify-code-integrity.ps1`, portable — no CRLF enforcement). `FindRepoRoot` returns the `source/` directory (where `Percolator.sln` lives) — enumerate it directly, do not append `"source"` again:
+     ```csharp
+     // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/implementation-plan.md [DESK-19] before modifying this file.
+
+     namespace Percolator.Desktop.Tests.Architecture;
+
+     using System;
+     using System.Collections.Generic;
+     using System.IO;
+     using System.Text;
+     using FluentAssertions;
+     using NUnit.Framework;
+
+     /// <summary>
+     /// Source-file integrity guardrail ([DESK-19] / F31): every .cs/.axaml file under source/
+     /// is valid UTF-8 without a BOM and has consistent line endings (no mixed CRLF/LF).
+     /// Port of scripts/verify-code-integrity.ps1 minus its Windows-specific CRLF expectation.
+     /// </summary>
+     [TestFixture]
+     public sealed class SourceIntegrityTests
+     {
+         [Test]
+         public void SourceFiles_AreValidUtf8NoBomAndConsistentLineEndings()
+         {
+             var sourceDir = FindRepoRoot();
+             var files = new List<string>();
+             files.AddRange(Directory.EnumerateFiles(sourceDir, "*.cs", SearchOption.AllDirectories));
+             files.AddRange(Directory.EnumerateFiles(sourceDir, "*.axaml", SearchOption.AllDirectories));
+             files.Should().HaveCountGreaterThan(1000,
+                 "source glob matched only {0} files — repo layout changed, test is not scanning the tree", files.Count);
+
+             var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+             var violations = new List<string>();
+             foreach (var file in files)
+             {
+                 var bytes = File.ReadAllBytes(file);
+                 if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+                 {
+                     violations.Add($"{file}: UTF-8 BOM");
+                     continue;
+                 }
+
+                 string text;
+                 try { text = utf8.GetString(bytes); }
+                 catch (DecoderFallbackException)
+                 {
+                     violations.Add($"{file}: not valid UTF-8");
+                     continue;
+                 }
+
+                 var lfTotal = 0; var crlf = 0;
+                 for (var i = 0; i < text.Length; i++)
+                 {
+                     if (text[i] == '\n') lfTotal++;
+                     else if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n') { crlf++; i++; }
+                 }
+                 if (crlf > 0 && lfTotal - crlf > 0)
+                 {
+                     violations.Add($"{file}: mixed CRLF/LF line endings");
+                 }
+             }
+
+             violations.Should().BeEmpty("source files must be BOM-free valid UTF-8 with consistent line endings");
+         }
+
+         // Copy of DesktopArchitectureBoundaryTests.FindRepoRoot (private there — duplicate, do not share).
+         private static string FindRepoRoot()
+         {
+             var dir = new DirectoryInfo(AppContext.BaseDirectory);
+             while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Percolator.sln")))
+             {
+                 dir = dir.Parent;
+             }
+
+             Assert.That(dir, Is.Not.Null,
+                 "could not locate Percolator.sln walking up from test output — repository layout changed");
+             return dir!.FullName;
+         }
+     }
+     ```
+  3. **XAML check extension** in `DesktopXamlViews_NeverNestVirtualizedListsInsideUnboundedContainers`: rename `isUnboundedStackPanel` to `isUnboundedPanel` and change its assignment to `(ancestorName == "StackPanel" || ancestorName == "WrapPanel") && !string.Equals((string?)ancestor.Attribute("Orientation"), "Horizontal", StringComparison.Ordinal)`. Update the enclosing `if` to `if (ancestorName == "ScrollViewer" || isUnboundedPanel)`. Update the assertion message to say "ScrollViewer, vertical StackPanel, or vertical WrapPanel". Append a comment near `XamlBoundaryElements`: `// Out of scope: DockPanel (docked children get finite remaining extent) and custom panels (undetectable by name).`
+* **Verify**: `dotnet test source/Percolator.Desktop.Tests` — all green as-written; optional prove-bite: temporarily add a `Thread.Join()` or a `0x97` byte and watch the tests fail.
 
 ### [REV-12] SyncInPlace key contract + stale reload-coordinator docs
 * **Addresses**: F34, F35
-* **Goal**: Two small production-hardening edits in `Percolator.Desktop`.
 * **Changes**:
-  1. `Common/Collections/ObservableListDiff.cs`: enforce the implicit unique-key contract — while building `desiredKeys`, `if (!desiredKeys.Add(keySelector(item))) throw new ArgumentException($"SyncInPlace requires unique keys; duplicate '{key}'", nameof(desired));`; keep last-wins semantics for `target` duplicates (defensive — callers only control `desired`); append `Debug.Assert(target.Count == desired.Count)` after the reconcile loop to catch residual drift in test runs; extend the XML `<param name="keySelector">` doc with the uniqueness requirement.
-  2. `Percolator.Desktop.Tests/Common/Collections/ObservableListDiffTests.cs`: add cases — duplicate keys in `desired` throws `ArgumentException`; duplicate keys in `target` reconcile to the desired snapshot without drift; reorder-with-update keeps the correct element identity.
-  3. `Features/Chats/Services/ChatReloadCoordinator.cs` (F34): class summary — replace "executed with `AwaitOperation.Drop`" with sequential semantics ("debounced by 50ms, then executed sequentially (`AwaitOperation.Sequential`) so no appended payload is silently dropped"); `TriggerReload` doc — replace "will be safely dropped" with "are debounced to at most one query per 50ms window; post-debounce reloads execute sequentially — every trigger is eventually reflected".
-* **Verify**: `dotnet test source/Percolator.Desktop.Tests` (new diff cases + existing reload-coordinator tests).
+  1. `Percolator.Desktop/Common/Collections/ObservableListDiff.cs`: insert `using System.Diagnostics;` as a new line immediately after `namespace Percolator.Desktop.Common.Collections;` (the file has no usings today — `System.Diagnostics` is not in the implicit-usings set). Replace the `desiredKeys` population block (currently `var desiredKeys = new HashSet<TKey>(); foreach (var item in desired) { desiredKeys.Add(keySelector(item)); }`) with:
+     ```csharp
+     var desiredKeys = new HashSet<TKey>();
+     foreach (var item in desired)
+     {
+         var key = keySelector(item);
+         if (!desiredKeys.Add(key))
+         {
+             throw new ArgumentException(
+                 $"SyncInPlace requires unique keys; duplicate '{key}'", nameof(desired));
+         }
+     }
+     ```
+     Add `Debug.Assert(target.Count == desired.Count, "SyncInPlace left target count != desired count — duplicate or colliding keys in target");` as the final statement of `SyncInPlace`. Keep last-wins `existingByKey` behavior for `target` duplicates unchanged. Append to the `keySelector` param doc: `"Keys must be unique within <paramref name="desired"/>; a duplicate throws <see cref="ArgumentException"/>."`
+  2. `Percolator.Desktop.Tests/Common/Collections/ObservableListDiffTests.cs`: append three tests inside the fixture (use the existing `Row`/`MutableRow` types):
+     ```csharp
+     [Test]
+     public void DuplicateKeysInDesired_Throws()
+     {
+         var target = new ObservableCollection<Row>();
+         var desired = new[] { new Row(1, "a"), new Row(1, "b") };
+
+         var act = () => ObservableListDiff.SyncInPlace(target, desired, r => r.Key);
+
+         act.Should().Throw<ArgumentException>();
+     }
+
+     [Test]
+     public void DuplicateKeysInTarget_ReconcileToDesired()
+     {
+         var target = new ObservableCollection<Row> { new(1, "a"), new(1, "a"), new(2, "b") };
+         var desired = new[] { new Row(1, "a"), new Row(2, "b") };
+
+         ObservableListDiff.SyncInPlace(target, desired, r => r.Key);
+
+         target.Should().Equal(desired);
+     }
+
+     [Test]
+     public void MoveWithUpdateExisting_KeepsInstanceAndCopiesState()
+     {
+         var keep = new MutableRow { Key = 1, Value = "old" };
+         var target = new ObservableCollection<MutableRow> { new() { Key = 2, Value = "b" }, keep };
+         var desired = new[] { new MutableRow { Key = 1, Value = "new" }, new MutableRow { Key = 2, Value = "b" } };
+
+         ObservableListDiff.SyncInPlace(target, desired, r => r.Key, (e, d) => e.Value = d.Value);
+
+         target[0].Should().BeSameAs(keep);
+         keep.Value.Should().Be("new");
+     }
+     ```
+  3. `Percolator.Desktop/Features/Chats/Services/ChatReloadCoordinator.cs` (F34): class `<summary>` — replace `are debounced by 50ms and executed with <see cref="AwaitOperation.Drop"/> to eliminate` with `are debounced by 50ms and executed sequentially (<see cref="AwaitOperation.Sequential"/>) so no appended payload is silently dropped, eliminating`; `TriggerReload` doc — replace `Redundant signals arriving within 50ms or while a query is in-flight will be safely dropped.` with `Signals are debounced to at most one query per 50ms window; post-debounce reloads execute sequentially — every trigger is eventually reflected.`
+* **Verify**: `dotnet test source/Percolator.Desktop.Tests` — new diff cases plus existing suite green.
 
 ## Verification
 
