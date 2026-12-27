@@ -36,7 +36,6 @@ public sealed class ConversationStateService : IConversationStateService
     private static readonly TimeSpan CoalesceWindow = TimeSpan.FromMilliseconds(50);
 
     private readonly IConversationListQueryService _conversationQueryService;
-    private readonly IPeerContactQueryService _contactQueryService;
     private readonly IRelayStateService _relayStateService;
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IServiceScopeFactory _scopeFactory;
@@ -59,7 +58,6 @@ public sealed class ConversationStateService : IConversationStateService
 
     public ConversationStateService(
         IConversationListQueryService conversationQueryService,
-        IPeerContactQueryService contactQueryService,
         IRelayStateService relayStateService,
         ICurrentPersonaService currentPersonaService,
         IServiceScopeFactory scopeFactory,
@@ -69,7 +67,6 @@ public sealed class ConversationStateService : IConversationStateService
         TimeProvider timeProvider)
     {
         _conversationQueryService = conversationQueryService ?? throw new ArgumentNullException(nameof(conversationQueryService));
-        _contactQueryService = contactQueryService ?? throw new ArgumentNullException(nameof(contactQueryService));
         _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));

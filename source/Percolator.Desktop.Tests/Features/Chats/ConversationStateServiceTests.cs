@@ -34,7 +34,6 @@ using R3;
 public sealed class ConversationStateServiceTests
 {
     private Mock<IConversationListQueryService> _conversationQueryMock = null!;
-    private Mock<IPeerContactQueryService> _contactQueryMock = null!;
     private Mock<IRelayStateService> _relayStateMock = null!;
     private Mock<ICurrentPersonaService> _currentPersonaMock = null!;
     private Mock<IPeerProfileQueryService> _peerProfileQueryMock = null!;
@@ -54,7 +53,6 @@ public sealed class ConversationStateServiceTests
     public void SetUp()
     {
         _conversationQueryMock = new Mock<IConversationListQueryService>();
-        _contactQueryMock = new Mock<IPeerContactQueryService>();
         _relayStateMock = new Mock<IRelayStateService>();
         _currentPersonaMock = new Mock<ICurrentPersonaService>();
         _peerProfileQueryMock = new Mock<IPeerProfileQueryService>();
@@ -77,10 +75,6 @@ public sealed class ConversationStateServiceTests
         _conversationQueryMock
             .Setup(q => q.GetConversationsAsync(It.IsAny<PublicIdentityId>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<ConversationSummaryReadModel>());
-
-        _contactQueryMock
-            .Setup(q => q.GetContactSummariesAsync(It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<PeerContactSummaryReadModel>());
 
         _peerProfileQueryMock
             .Setup(q => q.GetProfilesAsync(
@@ -119,7 +113,6 @@ public sealed class ConversationStateServiceTests
     {
         return new ConversationStateService(
             _conversationQueryMock.Object,
-            _contactQueryMock.Object,
             _relayStateMock.Object,
             _currentPersonaMock.Object,
             _serviceProvider.GetRequiredService<IServiceScopeFactory>(),
@@ -137,19 +130,17 @@ public sealed class ConversationStateServiceTests
         var scopeFactory = _serviceProvider.GetRequiredService<IServiceScopeFactory>();
         var avatarCache = _avatarCacheMock.Object;
 
-        Action act1 = () => new ConversationStateService(null!, _contactQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, _eventBus, logger, _timeProvider);
-        Action act2 = () => new ConversationStateService(_conversationQueryMock.Object, null!, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, _eventBus, logger, _timeProvider);
-        Action act3 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, null!, _currentPersonaMock.Object, scopeFactory, avatarCache, _eventBus, logger, _timeProvider);
-        Action act4 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _relayStateMock.Object, null!, scopeFactory, avatarCache, _eventBus, logger, _timeProvider);
-        Action act5 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, null!, avatarCache, _eventBus, logger, _timeProvider);
-        Action act6 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, null!, _eventBus, logger, _timeProvider);
-        Action act7 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, null!, logger, _timeProvider);
-        Action act8 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, _eventBus, null!, _timeProvider);
-        Action act9 = () => new ConversationStateService(_conversationQueryMock.Object, _contactQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, _eventBus, logger, null!);
+        Action act1 = () => new ConversationStateService(null!, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, _eventBus, logger, _timeProvider);
+        Action act2 = () => new ConversationStateService(_conversationQueryMock.Object, null!, _currentPersonaMock.Object, scopeFactory, avatarCache, _eventBus, logger, _timeProvider);
+        Action act4 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, null!, scopeFactory, avatarCache, _eventBus, logger, _timeProvider);
+        Action act5 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, null!, avatarCache, _eventBus, logger, _timeProvider);
+        Action act6 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, null!, _eventBus, logger, _timeProvider);
+        Action act7 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, null!, logger, _timeProvider);
+        Action act8 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, _eventBus, null!, _timeProvider);
+        Action act9 = () => new ConversationStateService(_conversationQueryMock.Object, _relayStateMock.Object, _currentPersonaMock.Object, scopeFactory, avatarCache, _eventBus, logger, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
-        act3.Should().Throw<ArgumentNullException>();
         act4.Should().Throw<ArgumentNullException>();
         act5.Should().Throw<ArgumentNullException>();
         act6.Should().Throw<ArgumentNullException>();
