@@ -18,5 +18,10 @@ internal static class AvaloniaHeadlessSetup
         AppBuilder.Configure<Application>()
             .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true })
             .SetupWithoutStarting();
+
+        // SetupWithoutStarting installs an AvaloniaSynchronizationContext on this thread but
+        // never pumps it — a stranded context would capture test continuations on a dispatcher
+        // that never runs, deadlocking any await that resumes on it.
+        SynchronizationContext.SetSynchronizationContext(null);
     }
 }

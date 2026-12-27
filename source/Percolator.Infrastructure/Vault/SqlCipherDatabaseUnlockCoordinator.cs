@@ -124,7 +124,10 @@ public sealed class SqlCipherDatabaseUnlockCoordinator : IDatabaseUnlockCoordina
 
         try
         {
-            var trialResult = _envelopePacker.EvaluateSlots(header, candidatePassword, candidateKey);
+            // Argon2id KDF is multi-second CPU work — run off the caller's (UI) thread.
+            var trialResult = await Task.Run(
+                () => _envelopePacker.EvaluateSlots(header, candidatePassword, candidateKey), ct)
+                .ConfigureAwait(false);
 
             if (trialResult.Outcome == SlotTrialOutcome.DuressTriggered)
             {
@@ -228,9 +231,9 @@ public sealed class SqlCipherDatabaseUnlockCoordinator : IDatabaseUnlockCoordina
         IMasterKeyHandle masterKeyHandle,
         CancellationToken ct)
     {
-        // Create encrypted envelope wrapping the master key
+        // Create encrypted envelope wrapping the master key (Argon2id KDF per slot — off-UI)
         DatabaseHeader header = default!;
-        masterKeyHandle.WithKeySpan(keySpan =>
+        await Task.Run(() => masterKeyHandle.WithKeySpan(keySpan =>
         {
             var envelopeResult = _envelopePacker.CreateEnvelope(masterPassword, duressPassword, keySpan);
             if (envelopeResult.IsFailure)
@@ -238,7 +241,7 @@ public sealed class SqlCipherDatabaseUnlockCoordinator : IDatabaseUnlockCoordina
                 throw new InvalidOperationException(envelopeResult.Error.Description);
             }
             header = envelopeResult.Value;
-        });
+        }), ct).ConfigureAwait(false);
 
         // Cold Launch Self-Healing Invariant: Clean up any orphaned ciphertext database files
         var dbFiles = new[]
@@ -315,7 +318,9 @@ public sealed class SqlCipherDatabaseUnlockCoordinator : IDatabaseUnlockCoordina
         byte[] tempBuffer = new byte[32];
         try
         {
-            var trialResult = _envelopePacker.EvaluateSlots(currentHeader, currentPassword, tempBuffer);
+            var trialResult = await Task.Run(
+                () => _envelopePacker.EvaluateSlots(currentHeader, currentPassword, tempBuffer), ct)
+                .ConfigureAwait(false);
             if (trialResult.Outcome != SlotTrialOutcome.MasterUnlocked)
             {
                 return DomainResult.Failure(
@@ -323,7 +328,9 @@ public sealed class SqlCipherDatabaseUnlockCoordinator : IDatabaseUnlockCoordina
             }
 
             // Check if new master password conflicts with configured duress password
-            var duressTrial = _envelopePacker.EvaluateSlots(currentHeader, newPassword, tempBuffer);
+            var duressTrial = await Task.Run(
+                () => _envelopePacker.EvaluateSlots(currentHeader, newPassword, tempBuffer), ct)
+                .ConfigureAwait(false);
             if (duressTrial.Outcome == SlotTrialOutcome.DuressTriggered)
             {
                 return DomainResult.Failure(
@@ -331,7 +338,7 @@ public sealed class SqlCipherDatabaseUnlockCoordinator : IDatabaseUnlockCoordina
             }
 
             DatabaseHeader updatedHeader = default!;
-            _activeKeyHandle.WithKeySpan(activeKeySpan =>
+            await Task.Run(() => _activeKeyHandle.WithKeySpan(activeKeySpan =>
             {
                 var rewrapResult = _envelopePacker.RewrapMasterSlot(currentHeader, newPassword, activeKeySpan);
                 if (rewrapResult.IsFailure)
@@ -339,7 +346,7 @@ public sealed class SqlCipherDatabaseUnlockCoordinator : IDatabaseUnlockCoordina
                     throw new InvalidOperationException(rewrapResult.Error.Description);
                 }
                 updatedHeader = rewrapResult.Value;
-            });
+            }), ct).ConfigureAwait(false);
 
             return await _headerStorage.WriteHeaderAsync(updatedHeader, ct).ConfigureAwait(false);
         }
@@ -367,7 +374,9 @@ public sealed class SqlCipherDatabaseUnlockCoordinator : IDatabaseUnlockCoordina
 
         var currentHeader = headerResult.Value;
 
-        var configureResult = _envelopePacker.ConfigureDuressSlot(currentHeader, duressPassword);
+        var configureResult = await Task.Run(
+            () => _envelopePacker.ConfigureDuressSlot(currentHeader, duressPassword), ct)
+            .ConfigureAwait(false);
         if (configureResult.IsFailure)
         {
             return DomainResult.Failure(configureResult.Error);
@@ -401,7 +410,9 @@ public sealed class SqlCipherDatabaseUnlockCoordinator : IDatabaseUnlockCoordina
         byte[] tempBuffer = new byte[32];
         try
         {
-            var trialResult = _envelopePacker.EvaluateSlots(currentHeader, currentMasterPassword, tempBuffer);
+            var trialResult = await Task.Run(
+                () => _envelopePacker.EvaluateSlots(currentHeader, currentMasterPassword, tempBuffer), ct)
+                .ConfigureAwait(false);
             if (trialResult.Outcome != SlotTrialOutcome.MasterUnlocked)
             {
                 return DomainResult.Failure(
@@ -414,7 +425,9 @@ public sealed class SqlCipherDatabaseUnlockCoordinator : IDatabaseUnlockCoordina
                     new DomainError("Vault.Collision", "Duress passphrase cannot match the master passphrase."));
             }
 
-            var configureResult = _envelopePacker.ConfigureDuressSlot(currentHeader, duressPassword);
+            var configureResult = await Task.Run(
+                () => _envelopePacker.ConfigureDuressSlot(currentHeader, duressPassword), ct)
+                .ConfigureAwait(false);
             if (configureResult.IsFailure)
             {
                 return DomainResult.Failure(configureResult.Error);
