@@ -158,7 +158,7 @@ public sealed class SqlitePersonaDeletionWorkflow : IPersonaDeletionWorkflow
             }
 
             // A group is orphaned once no remaining member maps to a local persona profile.
-            var orphanGroupIds = await db.ChatChannelMembers
+            var survivingGroupIds = await db.ChatChannelMembers
                 .Where(m => memberGroupIds.Contains(m.ChannelId))
                 .Join(
                     db.IdentityProfiles.Where(p => p.Role == (int)IdentityRole.UserPersona),
@@ -167,7 +167,7 @@ public sealed class SqlitePersonaDeletionWorkflow : IPersonaDeletionWorkflow
                     (m, p) => m.ChannelId)
                 .Distinct()
                 .ToListAsync(ct).ConfigureAwait(false);
-            var orphaned = memberGroupIds.Except(orphanGroupIds).ToList();
+            var orphaned = memberGroupIds.Except(survivingGroupIds).ToList();
 
             var allDeletedChannelIds = directChannelIds.Concat(orphaned).ToList();
             deletedChannelCount = allDeletedChannelIds.Count;
