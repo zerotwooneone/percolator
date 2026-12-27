@@ -26,7 +26,8 @@ using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Desktop.Common;
 
-using Percolator.Desktop.Common.Collections;using Percolator.Desktop.Common.Navigation;
+using Percolator.Desktop.Common.Collections;
+using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Chats.Models;

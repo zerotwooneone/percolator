@@ -4,7 +4,8 @@ namespace Percolator.Desktop.Features.Shell.ViewModels;
 
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;using Percolator.Desktop.Common.Collections;
+using System.Collections.ObjectModel;
+using Percolator.Desktop.Common.Collections;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
