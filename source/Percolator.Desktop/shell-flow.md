@@ -6,7 +6,7 @@ This application is strictly controlled by the QMS system found in `/source/spec
 
 ## Main Application Shell
 
-The main application shell is a modern, responsive desktop shell inspired by Discord and Microsoft Teams.
+The main application shell is a modern, responsive 3-pane desktop shell inspired by Slack and Signal, built around Sovereign Relay Post Offices (Exchanges).
 
 ### Responsive Design Principles
 - **Window Geometry**:
@@ -14,108 +14,114 @@ The main application shell is a modern, responsive desktop shell inspired by Dis
 
 ---
 
-### 1. Left Sidebar (Transports & Navigation Rail)
+### 1. Left Sidebar (Relays & Navigation Rail)
 
-The Left Sidebar uses a functional Split Rail layout inspired by modern collaboration platforms, categorizing Direct Messages and Relay Post Offices with clear visual hierarchy while keeping pending invitations and identity controls accessible at the bottom.
+Because every 1-to-1 conversation and Group V2 channel in Percolator routes through a specific cryptographic Relay Post Office (and a persona may hold distinct 1-to-1 channels with the same remote identity across different Relays), the Left Sidebar acts exclusively as a **Relay Switcher** above global connection, consent, and persona controls.
 
-- **Top Zone: Direct Messages Button (`[Direct Messages]`)**:
-  - A prominent icon button at the very top of the rail featuring a direct chat bubble icon, unread message count badge, and clear tooltip (*"Direct Messages"*).
-  - Clicking selects the Direct Messages view, loading all pairwise 1-to-1 conversations into the Right Sidebar.
-- **Middle Zone: Relays / Post Offices List**:
-  - Displays connected relays (post offices) facilitating asynchronous store-and-forward routing and group messaging.
+- **Top / Main Zone: Relays / Post Offices List**:
+  - Displays all linked Relays (both remote post offices and locally launched Self-Hosted Relays) for the active persona.
+  - Auto-selects the last active (or first linked) Relay when switching personas or launching the shell.
   - **Visual Presentation**:
-    - Each relay displays a distinct relay icon / badge.
-    - **Zero Technical Clutter**: Do not show IP addresses, ports, or protocol strings in the sidebar list.
-    - **Hover Tooltip**: Hovering over an item displays the relay's friendly display name or public endpoint in a clean tooltip.
+    - Each Relay displays a distinct icon / avatar badge and an **aggregate unread count badge** summing unread 1-to-1 Direct Messages and Group V2 messages on that Relay.
+    - **Zero Technical Clutter**: Do not show IP addresses, ports, or protocol strings in the rail list.
+    - **Hover Tooltip**: Hovering over an item displays the Relay's friendly display name and status (or endpoint when no custom name is set) in a clean tooltip.
   - **Drag-and-Drop Reordering & Relay Folders**:
-    - Users can drag and drop relay icons vertically to reorder them; order is persisted per persona.
-    - Users can drag one relay onto another to create a collapsible **Relay Folder**.
+    - Users can drag and drop Relay icons vertically to reorder them; order is persisted per persona.
+    - Users can drag one Relay onto another to create a collapsible **Relay Folder**.
     - Relays can be dragged into or out of existing folders.
     - Right-clicking a folder opens a menu to *"Rename Folder"* or *"Ungroup Folder"*.
   - **Right-Click Context Menu (Relay)**:
-    - "Relay Details" (opens the right-anchored inspector drawer), "Reconnect", "Remove Relay".
-  - **Selection**: Clicking a relay selects it, populating the Right Sidebar with channels and group chats hosted on that relay.
-- **Bottom Zone: Connection Controls & Anchored Pending**:
+    - *"Relay Details"* (opens the right-anchored Inspector drawer), *"Share My Invitation"*, *"Reconnect"*, *"Remove Relay"*.
+  - **Selection**: Clicking a Relay selects it, populating the Right Sidebar with that Relay's pinned **Direct Messages** and **Groups** sections.
+- **Bottom Zone: Connection Controls & Global Pending Requests**:
   - **Add Connection (`+`) Button**:
     - Prominently anchored above `[Pending Requests]`.
-    - Clicking opens the **Add Connection Dialog**, providing dedicated tabs to connect to a direct peer or register a relay post office.
+    - Clicking opens the **Add Connection Dialog**, providing tabs to connect to a peer via a `percolator://invite/...` link or register and link a Relay post office.
   - **Pending Requests Button (`[Pending Requests]`)**:
-    - Anchored at the bottom of the rail, strictly positioned above the user's avatar.
-    - **UX Rationale**: Anchoring at the bottom prevents pending invitation spam from occupying prime visual real estate at the top of the interface, allowing users to comfortably ignore incoming connection requests.
-    - Displays a subtle badge/indicator light showing the count of pending inbound requests.
-    - **Zero Distraction Privacy Invariant (`INV-UNSOLICITED-CONNECTION-SILENCE`, `SYS-CONTACT-CONSENT-GATE`)**: Inbound unsolicited connections or handshake offers **must never** trigger OS toasts, audio pings, or unsolicited modal popups.
-    - **Strict Isolation from DMs**: Inbound unsolicited requests **must never** appear in the Direct Messages list. They are isolated entirely within this panel.
-    - Clicking opens the **Pending Requests Panel**, allowing users to review incoming invitations with requester display name and cryptographic fingerprint, with options to **Accept**, **Reject**, or **Block** (`SYS-BLOCK-WIRE-INDISTINGUISHABILITY`).
-- **Empty State (Left Sidebar)**:
-  - When no relays are configured, displays a subtle dashed placeholder guiding the user to the `+` button: *"Add a relay to discover public groups and post offices"*.
+    - Anchored at the bottom of the rail, strictly positioned above the user's persona avatar, and **global across all Relays** for the active persona.
+    - **UX Rationale**: Anchoring at the bottom prevents unsolicited invitation spam from occupying prime visual real estate at the top of the interface while ensuring the user never has to click through multiple Relays to notice a pending 1-to-1 request or Group V2 invite.
+    - Displays a subtle badge/indicator light showing the combined count of pending inbound 1-to-1 requests and Group V2 invitations.
+    - **Zero Distraction Privacy Invariant (`INV-UNSOLICITED-CONNECTION-SILENCE`, `SYS-CONTACT-CONSENT-GATE`)**: Inbound unsolicited connections, handshakes, or group invitations **must never** trigger OS toasts, audio pings, or unsolicited modal popups.
+    - **Strict Isolation from Chat Lists**: Inbound unsolicited requests **must never** appear in the Right Sidebar's Direct Messages or Groups lists. They reside solely within this panel.
+    - Clicking opens the **Pending Requests Panel**, displaying each incoming 1-to-1 request or Group V2 invitation with requester/inviter avatar, display name, hosting Relay badge, and cryptographic fingerprint, with options to **Accept** (switching focus to that Relay and conversation), **Reject / Decline**, or **Block** (`SYS-BLOCK-WIRE-INDISTINGUISHABILITY`).
+- **Empty State (Zero Linked Relays)**:
+  - When no Relays are linked to the active persona, displays a subtle dashed placeholder guiding the user to the `+` button: *"Add or host a Relay Post Office to start messaging and sharing invitations."*
 
 ---
 
-### 2. Right Sidebar (Chats & Conversations)
+### 2. Right Sidebar (Relay Conversations: Pinned Direct Messages & Groups)
 
-Displays conversations contextual to the selection in the Left Sidebar:
+Displays all conversations hosted on the **currently selected Relay** in the Left Sidebar, partitioned into two collapsible sections:
 
-- **When Direct Messages is Selected**:
-  - Lists all 1-to-1 pairwise direct conversations associated with the active persona.
-  - Displays conversation avatar, display name, last message snippet, timestamp, and unread badge.
-  - **Outbound-Pending Placeholders**: Displays initiated connections waiting for offline peers to respond, with a distinctive status badge (*"Pending..."*).
-  - **Strict Inbound Exclusion**: Inbound unsolicited requests **never** appear here; they reside solely in the anchored `[Pending Requests]` panel.
-- **When a Relay is Selected**:
-  - Lists public and private channels, groups, and relay mailboxes hosted through that specific relay post office.
+- **Top Section (Pinned): `Direct Messages`**:
+  - Always pinned at the top of the Relay's conversation list, with an inline `+` button (*"Connect or Share Invite on this Relay"*).
+  - Lists all 1-to-1 pairwise conversations scoped to the selected Relay (`avatar`, `display name`, `last message snippet`, `timestamp`, and `unread badge`).
+  - **Outbound-Pending Placeholders**: Displays initiated 1-to-1 invitations waiting for the remote peer's acceptance, badged *"Pending..."*.
+  - **Strict Inbound Exclusion**: Inbound unsolicited requests **never** appear here; they reside solely in `[Pending Requests]`.
+- **Bottom Section: `Groups`**:
+  - Positioned directly below `Direct Messages`, with an inline `+` button (*"Create Group on this Relay"*).
+  - Lists all invite-only E2EE Group V2 conversations hosted on the selected Relay.
 - **Drag-and-Drop Reordering**:
-  - Chats can be reordered vertically with sort order persisted per view.
-- **Empty State**:
-  - *"No conversations yet. Use the '+' button to connect with a peer or relay."*
+  - Conversations can be reordered vertically within their respective section (`Direct Messages` or `Groups`), with sort order persisted per Relay per persona.
+- **Empty States**:
+  - *No Relay Linked*: *"Link or host a Relay using '+' to start chatting."*
+  - *Relay Selected, No Chats Yet*: *"No conversations on this Relay yet. Share an invitation or create a group."*
 
 ---
 
 ### 3. Content Area (Conversation & Messaging Experience)
 
 - **Header**:
-  - Shows conversation display name, avatar, and active status indicator.
-  - **Pending Connection Banner**: For outbound-pending connections, displays an informational banner: *"Waiting for peer to come online. Messages will be queued once connected."*
-  - Clicking the header title or avatar opens the **Right-Anchored Profile & Connection Inspector**.
-  - Top-right icon button toggles the inspector drawer open and closed.
+  - Shows conversation display name, avatar, hosting Relay pill, disappearing message timer indicator, and active status.
+  - **Pending Acceptance Banner**: For outbound-pending 1-to-1 connections, displays an informational banner: *"Waiting for peer to accept connection request."*
+  - Clicking the header title or avatar (or pressing `Ctrl+I`) opens the **Right-Anchored Profile, Group & Relay Inspector**.
+  - Top-right icon button toggles the Inspector drawer open and closed.
 - **Empty State (Content Area)**:
-  - When no conversation is selected, displays a centered welcome screen with the Percolator emblem, active identity display name, and keyboard shortcut cheatsheet (`Ctrl+K` for Quick-Switcher, `Ctrl+Shift+L` to Lock).
+  - When no conversation is selected, displays a centered welcome screen with the Percolator emblem, active persona display name, and keyboard shortcut cheatsheet (`Ctrl+K` Quick-Switcher across all Relays, `Ctrl+I` Inspector, `Ctrl+Shift+L` Lock Session).
 - **Message List & Item Presentation (Placeholder)**:
   - Visual and interaction design for sent/received message bubbles (receipts, reactions, quotes, edits, tombstones) will be detailed in a dedicated design turn.
-- **P2P Swarm File Transfer Cards (Placeholder)**:
-  - In-chat embedded cards representing swarm chunk progress and disk assembly status will be detailed in a dedicated design turn.
+- **P2P Swarm File Transfer Surface (High-Level Plan)**:
+  - **Top-of-Chat Slim Collapsible Active Swarms Strip**: Positioned directly beneath the chat header, visible *only* while locally actionable transfers exist (`PendingConsent` offer, `InFlight` / `Paused` download, or actively `Seeding` with a one-click `[Stop Seeding]` action). When multiple transfers are active, collapses into a single summary bar (e.g., *"2 Active Transfers — 1 downloading, 1 seeding"*) that expands on click. Completed (non-seeding), cancelled, and expired transfers automatically leave the top strip so the chat viewport never accumulates clutter.
+  - **Late Swarm Pickup & Self-Cleaning Lifecycle**: Existing 1-to-1 or Group V2 members who want to pick up an earlier transfer later browse live offers in the Inspector Drawer's **Shared Files** section. Because Relays hold zero bulk file data on disk, swarm availability is naturally governed by seeder liveness and the channel's disappearing message timer: once zero seeders remain (or the sender stops seeding / cancels, or the disappearing timer expires), stale transfers automatically prune without requiring group-admin deletion permissions. Detailed `PieceMap` visual design will be covered in a dedicated File Transfer turn.
 - **Chat Composer**:
-  - Auto-expanding message text box, emoji reaction flyout, and file attachment drop-zone. Disabled when viewing an unestablished pending connection.
+  - Auto-expanding message text box, emoji reaction flyout, and file attachment drop-zone. Disabled when viewing an unaccepted pending connection.
 - **Volatile Draft & ViewModel Caching**:
-  - The desktop application maintains an in-memory `ChatDraftStateService` and an LRU cache of recently active `ChatViewModel` instances.
-  - Switching back and forth between chats or sidebars is instantaneous, restoring unsent message drafts, scroll positions, and attachment states from volatile memory without database re-fetching or schema pollution.
+  - The desktop application maintains an in-memory `ChatDraftStateService` and an LRU cache of recently active `ChatViewModel` scopes (`SessionScopeFactory`).
+  - Switching back and forth between chats or Relays is instantaneous, restoring unsent message drafts, scroll positions, and composer state from volatile memory without database re-fetching or schema pollution.
 
 ---
 
-### 4. Right-Anchored Profile & Connection Inspector Drawer
+### 4. Right-Anchored Profile, Group & Relay Inspector Drawer
 
-Clicking a peer's profile name in the chat header or selecting "View Profile" opens a slide-over panel on the right side of the window.
+Clicking a conversation header, selecting *"View Profile"* / *"Relay Details"*, or pressing `Ctrl+I` opens a slide-over panel on the right side of the window.
 
 - **Direct Peer Inspector**:
   - **Profile Summary**:
-    - Large avatar (or identicon).
-    - Remote display name and copyable truncated Identity ID (`4a8f9c...b12e`).
-  - **Disappearing Messages (Signal-style)**:
-    - Shows current timer status (*Off*, *30 seconds*, *5 minutes*, *1 hour*, *1 day*, *1 week*, *4 weeks*).
-    - Changing the timer applies immediately to all future messages in the chat.
+    - Large custom avatar (or deterministic identicon fallback).
+    - Remote display name, status/bio, and copyable `PublicIdentityId` (`4a8f9c...b12e`).
+  - **Disappearing Messages (`DEC-DESKTOP-DISAPPEARING-TIMER-DEFAULT`)**:
+    - Shows current channel timer (*30 seconds*, *5 minutes*, *1 hour*, *1 day*, *1 week*, or *4 weeks [default]* — **no "Off" / indefinite option** in Desktop UI).
+    - Changing the timer applies non-retroactively to future messages upon receipt.
   - **Notification Settings**:
     - Mute toggle with presets: *1 hour*, *8 hours*, *1 day*, *7 days*, or *Always*.
-  - **Safety Numbers & Verification (Contextual - `UN-CONTACT-VERIFICATION`, `SYS-KEY-CHANGE-TRUST-HALT`)**:
-    - *Not displayed by default* during ordinary conversation.
-    - Appears only if the peer has not yet established a completed handshake, or if an **Identity Key Change Alert** is triggered.
-    - When visible, displays the 60-digit fingerprint with a "Mark as Verified" toggle.
-  - **Connection & Route Telemetry**:
-    - Clean technical metadata: Route type (Direct LAN, STUN, or Relayed) and current roundtrip latency/ping.
+  - **Safety Numbers & Verification (`UN-CONTACT-VERIFICATION`, `SYS-KEY-CHANGE-TRUST-HALT`)**:
+    - Persists Signal-style verification state (`Default`, `Verified`, `Unverified`) bound directly to the peer's pinned `IdentityKey`.
+    - Compact/collapsed during ordinary TOFU chat (expandable on click), and **automatically expanded with a prominent alert** if an **Identity Key Change (`Unverified`)** occurs.
+    - Displays the 60-digit numeric Safety Number fingerprint with a *"Mark as Verified"* toggle.
+  - **Relay Route Telemetry**:
+    - Hosting Relay display name, `RelayIdentityId` / pinned `RelaySigningPublicKey` status, and roundtrip ping.
+  - **Shared Files (Deferred File Transfer Shelf)**:
+    - Lists live seeded swarm transfers in this chat for late pickup, automatically expiring when zero seeders remain or the channel's disappearing timer elapses (with local *"Dismiss"* and sender *"Stop Seeding / Cancel"*).
   - **Contact Actions**:
-    - "Clear Chat History" (deletes local messages and tombstones).
-    - "Block Contact" (destroys ratchet session, rejects future ingress, and removes from sidebar per `SYS-BLOCK-WIRE-INDISTINGUISHABILITY`).
+    - *"Clear Chat History"* (deletes local messages and tombstones).
+    - *"Block Contact"* (retains blocked pin state and silently drops future ingress per `SYS-BLOCK-WIRE-INDISTINGUISHABILITY`).
+    - *"Delete Contact"* (purges channels, sessions, routing capabilities, profile, and contact state).
 
-- **Relay / Group Inspector Variant**:
-  - *Relay*: Shows Relay URI, connection status, latency, and active hosted mailboxes for the current persona.
-  - *Group*: Shows Group Name, Avatar, Disappearing Message timer, and **Member Roster** (with Admin / Member badges). Clicking a member opens that peer's profile.
+- **Group V2 Inspector**:
+  - Shows Group Name, Avatar, hosting Relay pill, current SenderKey Epoch badge, Disappearing Message timer (editable by Admins, read-only for Members), **Shared Files** shelf, **Member Roster** (with Admin / Member badges; clicking a member inspects that peer), and Group actions (**Invite Member**, Admin **Evict Member**, **Leave Group**).
+
+- **Relay Inspector**:
+  - Shows Relay display name, endpoint URI, `RelayIdentityId` & pinned `RelaySigningPublicKey` fingerprint, Self-Hosted vs. Remote badge, connection status, roundtrip latency, active mailbox status for the current persona, and *"Remove Relay"*.
 
 ---
 
@@ -123,41 +129,39 @@ Clicking a peer's profile name in the chat header or selecting "View Profile" op
 
 - **Compact Visual Focus**:
   - Anchored at the very bottom of the Left Sidebar.
-  - Focus is placed on the local user's **profile picture**.
+  - Focus is placed on the local persona's **profile picture** (custom avatar or identicon).
   - Local display name is compact and truncated with an ellipsis (`...`) to preserve screen real estate.
-  - **Do NOT show port status in the identity area.**
-  - Clicking the profile picture opens the **Identity & Profile Drawer**.
+  - **Do NOT show port status in the identity area** (personas never bind chat listener ports).
+  - Clicking the profile picture opens the **Identity & Profile Drawer**, allowing the user to edit their **Display Name, Bio/Status, and Avatar** (broadcasting updates across linked Relays and active contacts) or open **Share My Invitation**.
 - **Share My Invitation**:
-  - Accessible via the Identity & Profile Drawer ("View Profile & Share Invite"), allowing the user to display and export out-of-band invitation QR codes and links with configurable port range privacy.
+  - Accessible from the Identity & Profile Drawer or directly from a Relay's context/header action, allowing the user to pick one of their linked Relays and export a v3 relay-pinned `percolator://invite/...` link and QR code.
 - **Active Identity Switcher Flyout**:
-  - The notification indicator (which displays if there are unread messages from other active personas) serves as the click anchor for the **Identity Switcher Flyout**.
-  - Clicking it opens a flyout listing all identities currently activated for the session, showing each identity's avatar, display name, and unread badge count.
-  - **Strict No-Quick-Jump Rule**: The user must switch to the persona first; clicking an identity switches the shell's active context to that persona. It does not launch directly into a conversation.
-  - Once switched, the Left and Right sidebars reactively re-filter to display the newly focused persona's channels, contacts, and chats. Background message processing and outboxes continue running concurrently for all active identities.
+  - The notification indicator (which illuminates when other active personas in the session have unread messages) serves as the click anchor for the **Identity Switcher Flyout**.
+  - Clicking it opens a flyout listing all personas currently active in the session, showing each persona's avatar, display name, and unread badge count.
+  - **Strict No-Quick-Jump Rule**: Clicking another persona switches the shell's active context to that persona (re-filtering the Left Rail Relays, Pending Requests, and Right Sidebar conversations) without jumping directly into a specific chat. Background mailbox draining and outbox workers continue running concurrently for all active personas.
 
 ---
 
-### QMS Non-Functional Invariant: Local Network Stealth
-- **Strict Opt-In Discovery (`SYS-PRE-ACTIVATION-STEALTH`, `INV-UNSOLICITED-CONNECTION-SILENCE`)**:
-  - Automatic Wi-Fi / local LAN multicast or broadcast peer discovery is **strictly prohibited** by default to prevent unintentional metadata leakage or network fingerprinting.
-  - Automatic peer discovery requires an explicit, opt-in toggle in Persona Settings and is **deferred as out-of-scope** for current milestone deliverables.
+### QMS Non-Functional Invariant: Network Stealth
+- **Zero Pre-Activation Listeners & Strict Opt-In Discovery (`SYS-PRE-ACTIVATION-STEALTH`, `INV-UNSOLICITED-CONNECTION-SILENCE`)**:
+  - Personas bind zero listening sockets for chat; local Kestrel listeners bind **only** when the user explicitly selects a **Self-Hosted Relay** for launch on the Startup Identity Gate (plus ephemeral transfer-scoped data channels during user-consented File Transfers).
+  - Automatic Wi-Fi / local LAN multicast or broadcast peer discovery is **strictly prohibited** by default to prevent metadata leakage or network fingerprinting.
 
 ---
 
 ## Global Quick-Switcher (`Ctrl+K` / `Ctrl+P`)
 
-- Pressing `Ctrl+K` or `Ctrl+P` opens a centered modal Command Palette.
-- Provides fast fuzzy-search navigation across:
-  - Direct peers.
-  - Relays.
-  - Group conversations.
-  - Quick actions ("Add Connection", "Lock Session").
-- Selecting an item switches the active transport and chat view immediately without taking hands off the keyboard.
+- Pressing `Ctrl+K` or `Ctrl+P` opens a centered modal Command Palette searching across **all linked Relays** for the active persona:
+  - 1-to-1 peers (labeled with their hosting Relay when disambiguating multi-Relay contacts).
+  - Group V2 conversations.
+  - Linked Relays.
+  - Quick actions (*"Add Connection"*, *"Share Invitation"*, *"Lock Session"*).
+- Selecting an item switches the active Relay and conversation view immediately without taking hands off the keyboard.
 
 ---
 
 ## Session Locking & Teardown (`UN-SESSION-LOCK`, `SYS-LOCK-TEARDOWN-AND-ZEROIZATION`)
 
-- A "Lock Session" action in the shell menu or system tray executes immediate teardown:
-  - The unlock window re-appears in total network stealth mode and `MainWindow` closes.
-  - Session teardown clears all active Kestrel listener sockets and relay streams, clears all SQLite connection pools (`SqliteConnection.ClearAllPools()`), securely zeroizes the master key in memory (`CryptographicOperations.ZeroMemory`), and disposes the Stage 2 container.
+- A *"Lock Session"* action (`Ctrl+Shift+L`, shell menu, or system tray) executes immediate teardown:
+  - The startup unlock window re-appears in total network stealth mode and `MainWindow` closes (persisting window geometry before container disposal).
+  - Session teardown stops all Self-Hosted Relay Kestrel listeners, relay drain streams, and ephemeral transfer runtimes, clears all SQLite connection pools (`SqliteConnection.ClearAllPools()`), securely zeroizes the master key in memory (`CryptographicOperations.ZeroMemory`), and disposes the Stage-2 container.
