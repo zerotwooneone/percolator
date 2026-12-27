@@ -40,6 +40,12 @@
 | DESK-18 | `76ee4e3f` | restore sidebar virtualization and keyed in-place list diffing (`ObservableListDiff`) |
 | DESK-18 rev | `8fbbbe13` | split concatenated using directives |
 | DESK-19 | `6bc4f51d` | VM-011 guardrails: blocking-primitive ban, EF/ADO isolation, XAML virtualization check |
+| — | `fe3fa0ab` | Route `ChannelPayloadAppendedEvent` to open ChatViewModel reloads |
+| — | `092df022` | Fix unresolvable brush keys leaving chat surfaces unthemed |
+| — | `e3034b51` | Fix `peer_profiles` dropped at every unlock (snake_case vs PascalCase column check) |
+| — | `4ad662b9` | Add copy host:port button to relay inspector |
+
+Second merge (`ce9d4e93`): one conflict in `SqlCipherSchemaMigrator` — resolved to desktop-impl's side (ctor now takes `ILogger<SqliteDatabaseMigrator>` and passes it through; supersedes the REV-09 `NullLogger` adapter at that call site). Post-merge build + all unit suites green (Desktop 328/329, Infra 481, App 276, Chat 195).
 
 ---
 
