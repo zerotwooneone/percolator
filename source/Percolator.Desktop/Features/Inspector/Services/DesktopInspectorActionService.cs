@@ -13,6 +13,7 @@ using Percolator.Application.Connections;
 using Percolator.Application.Delivery;
 using Percolator.Application.Ports;
 using Percolator.Application.Profiles;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
@@ -44,83 +45,97 @@ public sealed class DesktopInspectorActionService : IInspectorActionService
     public async Task<DomainResult> SetDisappearingTimerAsync(ChannelId channelId, uint seconds, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
-        return await scope.ServiceProvider.GetRequiredService<IChatService>()
-            .SetDisappearingTimerAsync(channelId, seconds, ct).ConfigureAwait(false);
+        return await OffUiThread.RunAsync(
+            t => scope.ServiceProvider.GetRequiredService<IChatService>()
+                .SetDisappearingTimerAsync(channelId, seconds, t).AsTask(), ct)
+            .ConfigureAwait(false);
     }
 
     public async Task<DomainResult> SetGroupDisappearingTimerAsync(
         ChannelId channelId, PublicIdentityId actorId, uint seconds, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
-        return await scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>()
-            .SetGroupDisappearingTimerAsync(channelId, actorId, seconds, ct).ConfigureAwait(false);
+        return await OffUiThread.RunAsync(
+            t => scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>()
+                .SetGroupDisappearingTimerAsync(channelId, actorId, seconds, t).AsTask(), ct)
+            .ConfigureAwait(false);
     }
 
     public async Task<DomainResult> RenameGroupAsync(
         ChannelId channelId, PublicIdentityId actorId, string newTitle, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
-        return await scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>()
-            .RenameGroupAsync(new RenameGroupCommand(channelId, actorId, newTitle), ct).ConfigureAwait(false);
+        return await OffUiThread.RunAsync(
+            t => scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>()
+                .RenameGroupAsync(new RenameGroupCommand(channelId, actorId, newTitle), t).AsTask(), ct)
+            .ConfigureAwait(false);
     }
 
     public async Task<DomainResult> EvictGroupMemberAsync(
         ChannelId channelId, PublicIdentityId actorId, PublicIdentityId targetId, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
-        return await scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>()
-            .EvictGroupMemberAsync(new EvictGroupMemberCommand(channelId, actorId, targetId), ct).ConfigureAwait(false);
+        return await OffUiThread.RunAsync(
+            t => scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>()
+                .EvictGroupMemberAsync(new EvictGroupMemberCommand(channelId, actorId, targetId), t).AsTask(), ct)
+            .ConfigureAwait(false);
     }
 
     public async Task<DomainResult<InvitationId>> InviteGroupMemberAsync(
         ChannelId channelId, PublicIdentityId actorId, PublicIdentityId inviteeId, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
-        return await scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>()
-            .InviteGroupMemberAsync(new InviteGroupMemberCommand(channelId, actorId, inviteeId), ct).ConfigureAwait(false);
+        return await OffUiThread.RunAsync(
+            t => scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>()
+                .InviteGroupMemberAsync(new InviteGroupMemberCommand(channelId, actorId, inviteeId), t).AsTask(), ct)
+            .ConfigureAwait(false);
     }
 
     public async Task<PeerProfileReadModel?> GetPeerProfileAsync(
         PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
-        return await scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>()
-            .GetProfileAsync(ownerId, peerId, ct).ConfigureAwait(false);
+        return await OffUiThread.RunAsync(
+            t => scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>()
+                .GetProfileAsync(ownerId, peerId, t), ct)
+            .ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel>> GetPeerProfilesAsync(
         PublicIdentityId ownerId, IEnumerable<PublicIdentityId> peerIds, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
-        return await scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>()
-            .GetProfilesAsync(ownerId, peerIds, ct).ConfigureAwait(false);
+        return await OffUiThread.RunAsync(
+            t => scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>()
+                .GetProfilesAsync(ownerId, peerIds, t), ct)
+            .ConfigureAwait(false);
     }
 
     public Task<DomainResult> AcknowledgeKeyChangeAsync(
         PublicIdentityId ownerId, PublicIdentityId peerId, IdentityKey expectedKey, CancellationToken ct = default) =>
-        _peerVerificationWorkflow.AcknowledgeKeyChangeAsync(ownerId, peerId, expectedKey, ct);
+        OffUiThread.RunAsync(t => _peerVerificationWorkflow.AcknowledgeKeyChangeAsync(ownerId, peerId, expectedKey, t), ct);
 
     public Task<DomainResult> SetVerificationStatusAsync(
         PublicIdentityId ownerId, PublicIdentityId peerId, IdentityKey expectedKey, IdentityVerificationStatus status, CancellationToken ct = default) =>
-        _peerVerificationWorkflow.SetVerificationStatusAsync(ownerId, peerId, expectedKey, status, ct);
+        OffUiThread.RunAsync(t => _peerVerificationWorkflow.SetVerificationStatusAsync(ownerId, peerId, expectedKey, status, t), ct);
 
     public Task<DomainResult> ClearChannelHistoryAsync(
         PublicIdentityId ownerId, ChannelId channelId, CancellationToken ct = default) =>
-        _peerDeletionWorkflow.ClearChannelHistoryAsync(ownerId, channelId, ct);
+        OffUiThread.RunAsync(t => _peerDeletionWorkflow.ClearChannelHistoryAsync(ownerId, channelId, t), ct);
 
     public Task<DomainResult> BlockContactAsync(
         PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct = default) =>
-        _peerDeletionWorkflow.BlockPeerAsync(ownerId, peerId, ct);
+        OffUiThread.RunAsync(t => _peerDeletionWorkflow.BlockPeerAsync(ownerId, peerId, t), ct);
 
     public Task<DomainResult> DeleteContactAsync(
         PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct = default) =>
-        _peerDeletionWorkflow.DeletePeerAsync(ownerId, peerId, ct);
+        OffUiThread.RunAsync(t => _peerDeletionWorkflow.DeletePeerAsync(ownerId, peerId, t), ct);
 
     public Task<DomainResult> UnlinkRelayAsync(
         PublicIdentityId ownerId, PublicIdentityId relayId, bool purgeOrDeleteMailbox, CancellationToken ct = default) =>
-        _relayDeletionWorkflow.UnlinkPersonaFromRelayAsync(ownerId, relayId, purgeOrDeleteMailbox, ct);
+        OffUiThread.RunAsync(t => _relayDeletionWorkflow.UnlinkPersonaFromRelayAsync(ownerId, relayId, purgeOrDeleteMailbox, t), ct);
 
     public async Task<RelayDirectoryEntry?> GetRelayEntryAsync(PublicIdentityId relayId, CancellationToken ct = default) =>
-        (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
+        (await OffUiThread.RunAsync(t => _relayDirectory.ListAsync(t), ct).ConfigureAwait(false))
             .FirstOrDefault(e => e.RelayIdentityId == relayId);
 }

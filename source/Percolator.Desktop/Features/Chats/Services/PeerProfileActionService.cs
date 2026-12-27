@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Profiles;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Domain.Common;
 using Percolator.Domain.Identities;
 
@@ -29,9 +30,10 @@ public sealed class PeerProfileActionService : IPeerProfileActionService
         PublicIdentityId ownerIdentityId, IEnumerable<PublicIdentityId> peerIds, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
-        return await scope.ServiceProvider
-            .GetRequiredService<IPeerProfileQueryService>()
-            .GetProfilesAsync(ownerIdentityId, peerIds, ct)
+        return await OffUiThread.RunAsync(
+            t => scope.ServiceProvider
+                .GetRequiredService<IPeerProfileQueryService>()
+                .GetProfilesAsync(ownerIdentityId, peerIds, t), ct)
             .ConfigureAwait(false);
     }
 
@@ -39,9 +41,10 @@ public sealed class PeerProfileActionService : IPeerProfileActionService
         PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
-        return await scope.ServiceProvider
-            .GetRequiredService<IPeerProfileQueryService>()
-            .CheckUntrustedAvatarStatusAsync(ownerIdentityId, peerId, ct)
+        return await OffUiThread.RunAsync(
+            t => scope.ServiceProvider
+                .GetRequiredService<IPeerProfileQueryService>()
+                .CheckUntrustedAvatarStatusAsync(ownerIdentityId, peerId, t), ct)
             .ConfigureAwait(false);
     }
 
@@ -49,9 +52,10 @@ public sealed class PeerProfileActionService : IPeerProfileActionService
         PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
-        return await scope.ServiceProvider
-            .GetRequiredService<IProfileSyncWorkflow>()
-            .FetchConsentedUntrustedAvatarAsync(ownerIdentityId, peerId, ct)
+        return await OffUiThread.RunAsync(
+            t => scope.ServiceProvider
+                .GetRequiredService<IProfileSyncWorkflow>()
+                .FetchConsentedUntrustedAvatarAsync(ownerIdentityId, peerId, t).AsTask(), ct)
             .ConfigureAwait(false);
     }
 }

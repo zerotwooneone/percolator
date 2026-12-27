@@ -25,8 +25,11 @@ using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Desktop.Common;
+
+using Percolator.Desktop.Common.Collections;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.ViewModels;
@@ -263,7 +266,10 @@ public sealed partial class ChatViewModel : ViewModelBase
     private void OnPeriodicTimerTick()
     {
         TickExpirations();
-        _ = RefreshTransfersAndPendingIntroductionsAsync();
+        if (HasActiveTransfers)
+        {
+            _ = RefreshTransfersAsync();
+        }
     }
 
     /// <summary>Re-runs the paginated message query (e.g., after channel history was cleared).</summary>
@@ -289,6 +295,8 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     private void OnMessagesLoaded(IReadOnlyList<ChatMessageReadModel> readModels)
     {
+        _ = RefreshTransfersAndPendingIntroductionsAsync();
+
         var currentPersona = _currentPersonaService.CurrentPersona;
         var myId = currentPersona?.IdentityId ?? default;
         var nowUtc = _timeProvider.GetUtcNow();
@@ -296,6 +304,23 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         lock (_lock)
         {
+            // Evict rows whose message no longer exists in the reloaded snapshot (e.g. after
+            // ChannelHistoryClearedEvent) — an empty snapshot clears everything. When backward
+            // pagination lands, older pages must merge here rather than evict.
+            var loadedIds = new HashSet<PayloadId>(readModels.Select(r => r.Id));
+            for (var i = _messagesList.Count - 1; i >= 0; i--)
+            {
+                if (!loadedIds.Contains(_messagesList[i].Id))
+                {
+                    _messagesList[i].Dispose();
+                    _messagesList.RemoveAt(i);
+                }
+            }
+            foreach (var staleId in _modelsById.Keys.Where(id => !loadedIds.Contains(id)).ToList())
+            {
+                _modelsById.Remove(staleId);
+            }
+
             foreach (var readModel in readModels)
             {
                 var isOutgoing = myId.IsValid && readModel.AuthorId == myId;
@@ -435,16 +460,15 @@ public sealed partial class ChatViewModel : ViewModelBase
         }
 
         // Update available candidate contacts for introduction
-        AvailableCandidatesForIntro.Clear();
-        foreach (var conv in _conversationStateService.Conversations)
-        {
-            if (conv.ConversationId != _channelId &&
+        var candidates = _conversationStateService.Conversations
+            .Where(conv => conv.ConversationId != _channelId &&
                 conv.PeerOrGroupId.IsValid &&
                 (match == null || conv.PeerOrGroupId != match.PeerOrGroupId))
-            {
-                AvailableCandidatesForIntro.Add(conv);
-            }
-        }
+            .ToList();
+        ObservableListDiff.SyncInPlace(
+            AvailableCandidatesForIntro,
+            candidates,
+            c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId));
         if (SelectedCandidateForIntro == null && AvailableCandidatesForIntro.Count > 0)
         {
             SelectedCandidateForIntro = AvailableCandidatesForIntro[0];
@@ -467,8 +491,8 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         try
         {
-            var verification = await _peerContactQuery
-                .GetPeerVerificationAsync(persona.IdentityId, pid, ct)
+            var verification = await OffUiThread.RunAsync(
+                    t => _peerContactQuery.GetPeerVerificationAsync(persona.IdentityId, pid, t), ct)
                 .ConfigureAwait(true);
             SafetyNumberNeedsApproval = verification.NeedsApproval;
         }
@@ -641,7 +665,7 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         try
         {
-            var result = await _chatService.SendMessageAsync(command).ConfigureAwait(true);
+            var result = await OffUiThread.RunAsync(t => _chatService.SendMessageAsync(command, t).AsTask()).ConfigureAwait(true);
             if (result.IsSuccess)
             {
                 ComposerText = string.Empty;
@@ -679,7 +703,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             Route: route,
             Emoji: emoji);
 
-        await _chatService.AddReactionAsync(command).ConfigureAwait(true);
+        await OffUiThread.RunAsync(t => _chatService.AddReactionAsync(command, t).AsTask()).ConfigureAwait(true);
         _reloadCoordinator.TriggerReload();
     }
 
@@ -699,7 +723,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             RecipientDeviceId: DeviceId.Primary,
             Route: route);
 
-        await _chatService.DeleteMessageAsync(command).ConfigureAwait(true);
+        await OffUiThread.RunAsync(t => _chatService.DeleteMessageAsync(command, t).AsTask()).ConfigureAwait(true);
         _reloadCoordinator.TriggerReload();
     }
 
@@ -978,7 +1002,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             ForwardChannelId: SelectedCandidateForIntro.ConversationId,
             Note: string.IsNullOrWhiteSpace(IntroNoteText) ? null : IntroNoteText.Trim());
 
-        var result = await _chatService.RequestIntroductionConsentAsync(cmd).ConfigureAwait(true);
+        var result = await OffUiThread.RunAsync(t => _chatService.RequestIntroductionConsentAsync(cmd, t).AsTask()).ConfigureAwait(true);
         if (result.IsSuccess)
         {
             IntroNoteText = string.Empty;
@@ -996,7 +1020,7 @@ public sealed partial class ChatViewModel : ViewModelBase
         if (PendingIntroductionRequestId is not { IsValid: true } allowRequestId) return;
 
         var cmd = new RespondToIntroductionConsentCommand(allowRequestId, Allowed: true);
-        var result = await _chatService.RespondToIntroductionConsentAsync(cmd).ConfigureAwait(true);
+        var result = await OffUiThread.RunAsync(t => _chatService.RespondToIntroductionConsentAsync(cmd, t).AsTask()).ConfigureAwait(true);
         if (result.IsSuccess)
         {
             HasPendingIntroduction = false;
@@ -1011,7 +1035,7 @@ public sealed partial class ChatViewModel : ViewModelBase
         if (PendingIntroductionRequestId is not { IsValid: true } declineRequestId) return;
 
         var cmd = new RespondToIntroductionConsentCommand(declineRequestId, Allowed: false, DeclineReason: "Declined by user.");
-        var result = await _chatService.RespondToIntroductionConsentAsync(cmd).ConfigureAwait(true);
+        var result = await OffUiThread.RunAsync(t => _chatService.RespondToIntroductionConsentAsync(cmd, t).AsTask()).ConfigureAwait(true);
         if (result.IsSuccess)
         {
             HasPendingIntroduction = false;

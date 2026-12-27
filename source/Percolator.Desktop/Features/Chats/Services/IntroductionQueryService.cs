@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Percolator.Apps.Chat.Features.Introductions;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Domain.Identities;
 
 /// <summary>
@@ -27,9 +28,10 @@ public sealed class IntroductionQueryService : IIntroductionQueryService
         PublicIdentityId localIdentityId, CancellationToken ct = default)
     {
         using var scope = _scopeFactory.CreateScope();
-        return await scope.ServiceProvider
-            .GetRequiredService<IPeerIntroductionConsentRepository>()
-            .GetPendingInboundRequestsAsync(localIdentityId, ct)
+        return await OffUiThread.RunAsync(
+            t => scope.ServiceProvider
+                .GetRequiredService<IPeerIntroductionConsentRepository>()
+                .GetPendingInboundRequestsAsync(localIdentityId, t), ct)
             .ConfigureAwait(false);
     }
 }

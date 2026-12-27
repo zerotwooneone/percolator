@@ -3,6 +3,7 @@ using Percolator.Application.Identities;
 using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Desktop.Common.Storage;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities.Model;
@@ -39,8 +40,12 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         _personaDeletionWorkflow = personaDeletionWorkflow ?? throw new ArgumentNullException(nameof(personaDeletionWorkflow));
     }
 
-    public async Task<IReadOnlyList<PersonaDirectoryEntry>> ListAsync(
-        CancellationToken ct = default)
+    public Task<IReadOnlyList<PersonaDirectoryEntry>> ListAsync(
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(ListCoreAsync, ct);
+
+    private async Task<IReadOnlyList<PersonaDirectoryEntry>> ListCoreAsync(
+        CancellationToken ct)
     {
         var profiles = await _profiles.GetAllAsync(ct).ConfigureAwait(false);
         var settings = (await _settings.GetAllAsync(ct).ConfigureAwait(false))
@@ -54,12 +59,20 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
             .ToList();
     }
 
-    public async Task<PersonaDirectoryEntry> CreateAsync(
+    public Task<PersonaDirectoryEntry> CreateAsync(
         PublicIdentityId identityId,
         string displayName,
         string? statusBio,
         byte[]? avatarPng,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => CreateCoreAsync(identityId, displayName, statusBio, avatarPng, t), ct);
+
+    private async Task<PersonaDirectoryEntry> CreateCoreAsync(
+        PublicIdentityId identityId,
+        string displayName,
+        string? statusBio,
+        byte[]? avatarPng,
+        CancellationToken ct)
     {
         var trimmed = (displayName ?? string.Empty).Trim();
         if (trimmed.Length == 0)
@@ -86,7 +99,7 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
 
         if (statusBio is not null || avatarPng is not null)
         {
-            await UpdateProfileAsync(identityId, trimmed, statusBio, avatarPng, ct).ConfigureAwait(false);
+            await UpdateProfileCoreAsync(identityId, trimmed, statusBio, avatarPng, ct).ConfigureAwait(false);
         }
 
         return new PersonaDirectoryEntry(
@@ -94,12 +107,20 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
             statusBio, avatarPng);
     }
 
-    public async Task UpdateProfileAsync(
+    public Task UpdateProfileAsync(
         PublicIdentityId identityId,
         string displayName,
         string? statusBio,
         byte[]? avatarPng,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => UpdateProfileCoreAsync(identityId, displayName, statusBio, avatarPng, t), ct);
+
+    private async Task UpdateProfileCoreAsync(
+        PublicIdentityId identityId,
+        string displayName,
+        string? statusBio,
+        byte[]? avatarPng,
+        CancellationToken ct)
     {
         var trimmed = (displayName ?? string.Empty).Trim();
         if (trimmed.Length == 0)
@@ -125,9 +146,14 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         }
     }
 
-    public async Task ShredAndDeleteAsync(
+    public Task ShredAndDeleteAsync(
         PublicIdentityId identityId,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => ShredAndDeleteCoreAsync(identityId, t), ct);
+
+    private async Task ShredAndDeleteCoreAsync(
+        PublicIdentityId identityId,
+        CancellationToken ct)
     {
         var result = await _personaDeletionWorkflow
             .DeletePersonaAsync(identityId, deleteRemoteRelayAccounts: true, ct)

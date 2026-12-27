@@ -16,7 +16,9 @@ using Percolator.Application.Connections.Events;
 using Percolator.Application.Ports;
 using Percolator.Application.Profiles.Events;
 using Percolator.Desktop.Common;
+using Percolator.Desktop.Common.Collections;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
@@ -34,7 +36,6 @@ public sealed class ConversationStateService : IConversationStateService
     private static readonly TimeSpan CoalesceWindow = TimeSpan.FromMilliseconds(50);
 
     private readonly IConversationListQueryService _conversationQueryService;
-    private readonly IPeerContactQueryService _contactQueryService;
     private readonly IRelayStateService _relayStateService;
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IServiceScopeFactory _scopeFactory;
@@ -57,7 +58,6 @@ public sealed class ConversationStateService : IConversationStateService
 
     public ConversationStateService(
         IConversationListQueryService conversationQueryService,
-        IPeerContactQueryService contactQueryService,
         IRelayStateService relayStateService,
         ICurrentPersonaService currentPersonaService,
         IServiceScopeFactory scopeFactory,
@@ -67,7 +67,6 @@ public sealed class ConversationStateService : IConversationStateService
         TimeProvider timeProvider)
     {
         _conversationQueryService = conversationQueryService ?? throw new ArgumentNullException(nameof(conversationQueryService));
-        _contactQueryService = contactQueryService ?? throw new ArgumentNullException(nameof(contactQueryService));
         _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
@@ -351,34 +350,9 @@ public sealed class ConversationStateService : IConversationStateService
 
             try
             {
-                var nowUnixMs = (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-                var conversations = await _conversationQueryService.GetConversationsAsync(personaId, nowUnixMs, linkedCts.Token).ConfigureAwait(false);
-                var contacts = await _contactQueryService.GetContactSummariesAsync(personaId, linkedCts.Token).ConfigureAwait(false);
-
-                // Enrich with published peer profiles (display name + avatar PNG); null avatar
-                // bytes keep identicon rendering ([UISS-002]).
-                var directPeerIds = conversations
-                    .Where(c => c.Kind == ConversationChannelKind.Direct)
-                    .Select(c => c.RemotePeerId ?? c.LastAuthorId)
-                    .Where(id => id.HasValue)
-                    .Select(id => id!.Value)
-                    .Distinct()
-                    .ToList();
-
-                IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel> profiles =
-                    new Dictionary<PublicIdentityId, PeerProfileReadModel>();
-                if (directPeerIds.Count > 0)
-                {
-                    using var scope = _scopeFactory.CreateScope();
-                    var profileQuery = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
-                    profiles = await profileQuery.GetProfilesAsync(personaId, directPeerIds, linkedCts.Token).ConfigureAwait(false);
-                }
-
-                var avatarByPeer = new Dictionary<PublicIdentityId, byte[]?>();
-                foreach (var peerId in directPeerIds)
-                {
-                    avatarByPeer[peerId] = await _avatarCache.GetPeerAvatarAsync(personaId, peerId, linkedCts.Token).ConfigureAwait(false);
-                }
+                var (conversations, profiles, avatarByPeer) =
+                    await OffUiThread.RunAsync(t => FetchConversationsAsync(personaId, t), linkedCts.Token)
+                        .ConfigureAwait(false);
 
                 lock (_lock)
                 {
@@ -387,19 +361,14 @@ public sealed class ConversationStateService : IConversationStateService
                         return;
                     }
 
-                    // Preserve existing pending outbound items that haven't established connection yet
-                    var pendingOutbound = _conversationsList.Where(c => c.IsPendingOutbound).ToList();
-
-                    _conversationsList.Clear();
-
-                    // Add loaded conversations from chat service
+                    var desired = new List<ConversationSummaryModel>(conversations.Count);
                     foreach (var conv in conversations)
                     {
                         var peerId = conv.RemotePeerId ?? (conv.Kind == ConversationChannelKind.Direct ? conv.LastAuthorId ?? personaId : new PublicIdentityId(conv.ChannelId.Value));
                         var title = profiles.TryGetValue(peerId, out var profile) && !string.IsNullOrWhiteSpace(profile.DisplayName)
                             ? profile.DisplayName
                             : conv.Title;
-                        _conversationsList.Add(new ConversationSummaryModel(
+                        desired.Add(new ConversationSummaryModel(
                             conv.ChannelId,
                             peerId,
                             title,
@@ -414,14 +383,30 @@ public sealed class ConversationStateService : IConversationStateService
                             avatarBytes: avatarByPeer.GetValueOrDefault(peerId)));
                     }
 
-                    // Restore pending outbound items
-                    foreach (var pending in pendingOutbound)
+                    // Preserve existing pending outbound items that haven't established connection yet
+                    foreach (var pending in _conversationsList.Where(c => c.IsPendingOutbound))
                     {
-                        if (!_conversationsList.Any(c => c.PeerOrGroupId == pending.PeerOrGroupId))
+                        if (!desired.Any(c => c.PeerOrGroupId == pending.PeerOrGroupId))
                         {
-                            _conversationsList.Add(pending);
+                            desired.Add(pending);
                         }
                     }
+
+                    ObservableListDiff.SyncInPlace(
+                        _conversationsList,
+                        desired,
+                        c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId),
+                        (existing, wanted) =>
+                        {
+                            existing.DisplayName = wanted.DisplayName;
+                            existing.AvatarHash = wanted.AvatarHash;
+                            existing.AvatarBytes = wanted.AvatarBytes;
+                            existing.LastMessageSnippet = wanted.LastMessageSnippet;
+                            existing.LastActivityUtc = wanted.LastActivityUtc;
+                            existing.UnreadCount = wanted.UnreadCount;
+                            existing.IsPendingOutbound = wanted.IsPendingOutbound;
+                            existing.DeliveryStatus = wanted.DeliveryStatus;
+                        });
                 }
 
                 PushRelayUnreadCounts();
@@ -435,6 +420,48 @@ public sealed class ConversationStateService : IConversationStateService
                 _logger.LogError(ex, "Failed to load conversations for persona {PersonaId}", personaId);
             }
         }
+    }
+
+    /// <summary>
+    /// Vault-bound fetch phase of <see cref="LoadConversationsInternalAsync"/>: runs the
+    /// conversation query, peer-profile enrichment, and avatar reads off the UI thread.
+    /// List mutation stays on the caller's continuation under <c>_lock</c>.
+    /// </summary>
+    private async Task<(IReadOnlyList<ConversationSummaryReadModel> Conversations,
+                        IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel> Profiles,
+                        Dictionary<PublicIdentityId, byte[]?> Avatars)> FetchConversationsAsync(
+        PublicIdentityId personaId,
+        CancellationToken ct)
+    {
+        var nowUnixMs = (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        var conversations = await _conversationQueryService.GetConversationsAsync(personaId, nowUnixMs, ct).ConfigureAwait(false);
+
+        // Enrich with published peer profiles (display name + avatar PNG); null avatar
+        // bytes keep identicon rendering ([UISS-002]).
+        var directPeerIds = conversations
+            .Where(c => c.Kind == ConversationChannelKind.Direct)
+            .Select(c => c.RemotePeerId ?? c.LastAuthorId)
+            .Where(id => id.HasValue)
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToList();
+
+        IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel> profiles =
+            new Dictionary<PublicIdentityId, PeerProfileReadModel>();
+        if (directPeerIds.Count > 0)
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var profileQuery = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
+            profiles = await profileQuery.GetProfilesAsync(personaId, directPeerIds, ct).ConfigureAwait(false);
+        }
+
+        var avatarByPeer = new Dictionary<PublicIdentityId, byte[]?>();
+        foreach (var peerId in directPeerIds)
+        {
+            avatarByPeer[peerId] = await _avatarCache.GetPeerAvatarAsync(personaId, peerId, ct).ConfigureAwait(false);
+        }
+
+        return (conversations, profiles, avatarByPeer);
     }
 
     private void TriggerReload(PublicIdentityId personaId)

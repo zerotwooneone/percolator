@@ -1,4 +1,5 @@
 using Percolator.Application.Ports;
+using Percolator.Desktop.Common.Threading;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Desktop.Common.Storage;
@@ -20,21 +21,21 @@ internal sealed class VaultDesktopSettingsRepository : IDesktopSettingsRepositor
     }
 
     public Task<IdentityLaunchSettings?> GetAsync(Guid identityId, CancellationToken ct = default) =>
-        _store.GetAsync(new PublicIdentityId(identityId), ct);
+        OffUiThread.RunAsync(t => _store.GetAsync(new PublicIdentityId(identityId), t), ct);
 
     public Task<IReadOnlyList<(PublicIdentityId IdentityId, IdentityLaunchSettings Settings)>> GetAllAsync(
         CancellationToken ct = default) =>
-        _store.GetAllAsync(ct);
+        OffUiThread.RunAsync(_store.GetAllAsync, ct);
 
     public Task SaveAsync(Guid identityId, IdentityLaunchSettings settings, CancellationToken ct = default) =>
-        _store.SaveAsync(new PublicIdentityId(identityId), settings, ct);
+        OffUiThread.RunAsync(t => _store.SaveAsync(new PublicIdentityId(identityId), settings, t), ct);
 
     public Task DeleteAsync(Guid identityId, CancellationToken ct = default) =>
-        _store.DeleteAsync(new PublicIdentityId(identityId), ct);
+        OffUiThread.RunAsync(t => _store.DeleteAsync(new PublicIdentityId(identityId), t), ct);
 
     public Task<string?> GetAppSettingAsync(string key, CancellationToken ct = default) =>
-        _store.GetAppSettingAsync(key, ct);
+        OffUiThread.RunAsync(t => _store.GetAppSettingAsync(key, t), ct);
 
     public Task SetAppSettingAsync(string key, string value, CancellationToken ct = default) =>
-        _store.SetAppSettingAsync(key, value, ct);
+        OffUiThread.RunAsync(t => _store.SetAppSettingAsync(key, value, t), ct);
 }

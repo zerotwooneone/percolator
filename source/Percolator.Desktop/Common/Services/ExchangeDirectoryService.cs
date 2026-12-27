@@ -7,6 +7,7 @@ using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Desktop.Common.Storage;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -61,8 +62,12 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         _selfHostedRelay = selfHostedRelay ?? throw new ArgumentNullException(nameof(selfHostedRelay));
     }
 
-    public async Task<IReadOnlyList<ExchangeDirectoryEntry>> ListAsync(
-        CancellationToken ct = default)
+    public Task<IReadOnlyList<ExchangeDirectoryEntry>> ListAsync(
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(ListCoreAsync, ct);
+
+    private async Task<IReadOnlyList<ExchangeDirectoryEntry>> ListCoreAsync(
+        CancellationToken ct)
     {
         var relays = await _directory.ListAsync(ct).ConfigureAwait(false);
         var settings = (await _settings.GetAllAsync(ct).ConfigureAwait(false))
@@ -71,11 +76,18 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         return relays.Select(r => ToEntry(r, settings)).ToList();
     }
 
-    public async Task<ExchangeDirectoryEntry> CreateSelfHostedAsync(
+    public Task<ExchangeDirectoryEntry> CreateSelfHostedAsync(
         string displayName,
         int preferredPort,
         IReadOnlyList<PublicIdentityId> initialLinkedPersonaIds,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => CreateSelfHostedCoreAsync(displayName, preferredPort, initialLinkedPersonaIds, t), ct);
+
+    private async Task<ExchangeDirectoryEntry> CreateSelfHostedCoreAsync(
+        string displayName,
+        int preferredPort,
+        IReadOnlyList<PublicIdentityId> initialLinkedPersonaIds,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(initialLinkedPersonaIds);
 
@@ -111,10 +123,16 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         return ToEntry(result.Value!, new Dictionary<PublicIdentityId, IdentityLaunchSettings>());
     }
 
-    public async Task<ExchangeDirectoryEntry> RegisterRemoteAsync(
+    public Task<ExchangeDirectoryEntry> RegisterRemoteAsync(
         string endpoint,
         Percolator.Domain.Identities.ValueObjects.IdentityKey relaySigningPublicKey,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => RegisterRemoteCoreAsync(endpoint, relaySigningPublicKey, t), ct);
+
+    private async Task<ExchangeDirectoryEntry> RegisterRemoteCoreAsync(
+        string endpoint,
+        Percolator.Domain.Identities.ValueObjects.IdentityKey relaySigningPublicKey,
+        CancellationToken ct)
     {
         var endpointResult = RelayEndpoint.Create(endpoint);
         if (endpointResult.IsFailure)
@@ -133,11 +151,18 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         return ToEntry(result.Value!, new Dictionary<PublicIdentityId, IdentityLaunchSettings>());
     }
 
-    public async Task<DomainResult> UpdateSelfHostedProfileAsync(
+    public Task<DomainResult> UpdateSelfHostedProfileAsync(
         PublicIdentityId relayIdentityId,
         string displayName,
         int preferredPort,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => UpdateSelfHostedProfileCoreAsync(relayIdentityId, displayName, preferredPort, t), ct);
+
+    private async Task<DomainResult> UpdateSelfHostedProfileCoreAsync(
+        PublicIdentityId relayIdentityId,
+        string displayName,
+        int preferredPort,
+        CancellationToken ct)
     {
         var trimmed = (displayName ?? string.Empty).Trim();
         if (trimmed.Length == 0)
@@ -172,10 +197,16 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         return DomainResult.Success();
     }
 
-    public async Task<DomainResult> LinkPersonaAsync(
+    public Task<DomainResult> LinkPersonaAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId personaId,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => LinkPersonaCoreAsync(relayIdentityId, personaId, t), ct);
+
+    private async Task<DomainResult> LinkPersonaCoreAsync(
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId personaId,
+        CancellationToken ct)
     {
         var result = await _directory
             .LinkIdentityAsync(relayIdentityId, personaId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, ct: ct)
@@ -188,11 +219,18 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
     // the life of the relay registration so re-linking keeps its launch preferences. A future
     // delete-exchange feature MUST call _settings.DeleteAsync(relayIdentityId.Value, ct)
     // inside the same operation.
-    public async Task<DomainResult> UnlinkPersonaAsync(
+    public Task<DomainResult> UnlinkPersonaAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId personaId,
         bool purgeQueuedEnvelopes,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => UnlinkPersonaCoreAsync(relayIdentityId, personaId, purgeQueuedEnvelopes, t), ct);
+
+    private async Task<DomainResult> UnlinkPersonaCoreAsync(
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId personaId,
+        bool purgeQueuedEnvelopes,
+        CancellationToken ct)
     {
         if (purgeQueuedEnvelopes)
         {
@@ -239,9 +277,14 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         return _transport.BoundPort?.Value;
     }
 
-    public async Task<DomainResult> ProvisionLinkedMailboxesAsync(
+    public Task<DomainResult> ProvisionLinkedMailboxesAsync(
         IEnumerable<PublicIdentityId> personaIds,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => ProvisionLinkedMailboxesCoreAsync(personaIds, t), ct);
+
+    private async Task<DomainResult> ProvisionLinkedMailboxesCoreAsync(
+        IEnumerable<PublicIdentityId> personaIds,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(personaIds);
 
