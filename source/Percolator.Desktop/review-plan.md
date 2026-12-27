@@ -311,7 +311,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 
 ## Remediation Tickets (draft — pending human approval before implementation)
 
-*Conventions for both tickets*: files in this repo put `using` directives **after** the file-scoped `namespace` line; test classes use `[TestFixture] public sealed class …`, `[Test]` methods, FluentAssertions. `InternalsVisibleTo` already exposes `internal` Desktop types to `Percolator.Desktop.Tests` — no csproj work needed.
+*Conventions for all tickets*: files in this repo put `using` directives **after** the file-scoped `namespace` line; test classes use `[TestFixture] public sealed class …`, `[Test]` methods, FluentAssertions. `InternalsVisibleTo` already exposes `internal` Desktop types to `Percolator.Desktop.Tests` — no csproj work needed.
 
 ### [REV-11] DESK-19 guardrail coverage hardening
 * **Addresses**: F31, F32, F33
@@ -344,7 +344,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
      // and ReaderWriterLockSlim acquisition. Brief lock holds are not sync-over-async.
      ```
      Replace the `violations.Should().BeEmpty(...)` message with: `"Percolator.Desktop must never block a thread on tasks or wait primitives — sync-over-async (.Result/.Wait()/GetResult(), Thread.Sleep/Join, WaitHandle.*, ManualResetEventSlim/CountdownEvent/Barrier waits, SpinWait.SpinUntil, Monitor.Wait, synchronous Dispatcher.Invoke/DispatcherOperation.Wait) freezes or deadlocks the Avalonia UI thread ([VM-011])"`. **No new usings** — `System.Threading` is already imported (line ~11); `Avalonia.Threading.Dispatcher` is fully qualified. Verified: zero call sites for every newly banned API exist today, so the test passes as-written.
-  2. **New file** `Percolator.Desktop.Tests/Architecture/SourceIntegrityTests.cs` (mirrors `scripts/verify-code-integrity.ps1`, portable — no CRLF enforcement). `FindRepoRoot` returns the `source/` directory (where `Percolator.sln` lives) — enumerate it directly, do not append `"source"` again:
+  2. **New file** `Percolator.Desktop.Tests/Architecture/SourceIntegrityTests.cs` (mirrors `scripts/verify-code-integrity.ps1`, portable — no CRLF enforcement). `FindRepoRoot` returns the `source/` directory (where `Percolator.sln` lives) — enumerate it directly, do not append `"source"` again. **Must skip `obj/` and `bin/` output directories** — generated `.g.cs` files there routinely carry BOMs/mixed endings and would break the test:
      ```csharp
      // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/implementation-plan.md [DESK-19] before modifying this file.
 
@@ -353,6 +353,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
      using System;
      using System.Collections.Generic;
      using System.IO;
+     using System.Linq;
      using System.Text;
      using FluentAssertions;
      using NUnit.Framework;
@@ -369,9 +370,13 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
          public void SourceFiles_AreValidUtf8NoBomAndConsistentLineEndings()
          {
              var sourceDir = FindRepoRoot();
-             var files = new List<string>();
-             files.AddRange(Directory.EnumerateFiles(sourceDir, "*.cs", SearchOption.AllDirectories));
-             files.AddRange(Directory.EnumerateFiles(sourceDir, "*.axaml", SearchOption.AllDirectories));
+             var sep = Path.DirectorySeparatorChar;
+             var objSeg = $"{sep}obj{sep}";
+             var binSeg = $"{sep}bin{sep}";
+             var files = Directory.EnumerateFiles(sourceDir, "*.cs", SearchOption.AllDirectories)
+                 .Concat(Directory.EnumerateFiles(sourceDir, "*.axaml", SearchOption.AllDirectories))
+                 .Where(f => !f.Contains(objSeg) && !f.Contains(binSeg))
+                 .ToList();
              files.Should().HaveCountGreaterThan(1000,
                  "source glob matched only {0} files — repo layout changed, test is not scanning the tree", files.Count);
 
@@ -394,13 +399,13 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
                      continue;
                  }
 
-                 var lfTotal = 0; var crlf = 0;
+                 var bareLf = 0; var crlf = 0;
                  for (var i = 0; i < text.Length; i++)
                  {
-                     if (text[i] == '\n') lfTotal++;
-                     else if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n') { crlf++; i++; }
+                     if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n') { crlf++; i++; }
+                     else if (text[i] == '\n') bareLf++;
                  }
-                 if (crlf > 0 && lfTotal - crlf > 0)
+                 if (crlf > 0 && bareLf > 0)
                  {
                      violations.Add($"{file}: mixed CRLF/LF line endings");
                  }
@@ -424,7 +429,8 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
          }
      }
      ```
-  3. **XAML check extension** in `DesktopXamlViews_NeverNestVirtualizedListsInsideUnboundedContainers`: rename `isUnboundedStackPanel` to `isUnboundedPanel` and change its assignment to `(ancestorName == "StackPanel" || ancestorName == "WrapPanel") && !string.Equals((string?)ancestor.Attribute("Orientation"), "Horizontal", StringComparison.Ordinal)`. Update the enclosing `if` to `if (ancestorName == "ScrollViewer" || isUnboundedPanel)`. Update the assertion message to say "ScrollViewer, vertical StackPanel, or vertical WrapPanel". Append a comment near `XamlBoundaryElements`: `// Out of scope: DockPanel (docked children get finite remaining extent) and custom panels (undetectable by name).`
+     (Line-ending math: the `\r\n` arm consumes `i++` so the `\n` inside a CRLF pair is skipped — `bareLf` counts **only** LFs not preceded by `\r`; `crlf > 0 && bareLf > 0` is then the exact mixed-ending predicate.)
+  3. **XAML check extension** in `DesktopXamlViews_NeverNestVirtualizedListsInsideUnboundedContainers`: flag `<WrapPanel>` as an unbounded ancestor **unconditionally — no `Orientation` gate** (Avalonia's default is `Horizontal`, so an omitted attribute and `Orientation="Horizontal"` are identical; gating would inconsistently flag the default while exempting the same explicit value). Change the enclosing `if` to `if (ancestorName == "ScrollViewer" || ancestorName == "WrapPanel" || isUnboundedStackPanel)` leaving `isUnboundedStackPanel` exactly as-is (still gated on `Orientation != "Horizontal"`). Update the assertion message to say "ScrollViewer, WrapPanel, or vertical StackPanel". Append a comment near `XamlBoundaryElements`: `// WrapPanel is flagged conservatively: Avalonia passes its own constraint to children, so a bounded WrapPanel is safe — but a virtualized list inside one is suspicious enough to force an explicit Height/MaxHeight. DockPanel/custom panels remain out of scope.` **Note the nuance**: per Avalonia source, `WrapPanel.MeasureOverride` hands children `new Size(constraint.Width, constraint.Height)` — it is *not* a true unbounded container; this ban is a conservative lint per review decision, not a measure-semantics fix.
 * **Verify**: `dotnet test source/Percolator.Desktop.Tests` — all green as-written; optional prove-bite: temporarily add a `Thread.Join()` or a `0x97` byte and watch the tests fail.
 
 ### [REV-12] SyncInPlace key contract + stale reload-coordinator docs
@@ -443,7 +449,19 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
          }
      }
      ```
-     Add `Debug.Assert(target.Count == desired.Count, "SyncInPlace left target count != desired count — duplicate or colliding keys in target");` as the final statement of `SyncInPlace`. Keep last-wins `existingByKey` behavior for `target` duplicates unchanged. Append to the `keySelector` param doc: `"Keys must be unique within <paramref name="desired"/>; a duplicate throws <see cref="ArgumentException"/>."`
+     Then replace the backwards removal loop (currently `if (!desiredKeys.Contains(keySelector(target[i]))) { target.RemoveAt(i); }`) with a deduplicating version — iterating backwards keeps the **last** occurrence, matching `existingByKey`'s last-wins build order so the kept instance is the one the walk later references:
+     ```csharp
+     var seenKeys = new HashSet<TKey>();
+     for (var i = target.Count - 1; i >= 0; i--)
+     {
+         var key = keySelector(target[i]);
+         if (!desiredKeys.Contains(key) || !seenKeys.Add(key))
+         {
+             target.RemoveAt(i);
+         }
+     }
+     ```
+     Add `Debug.Assert(target.Count == desired.Count, "SyncInPlace left target count != desired count — residual key collision");` as the final statement of `SyncInPlace`. Append to the `keySelector` param doc: `"Keys must be unique within <paramref name="desired"/>; a duplicate throws <see cref="ArgumentException"/>. Duplicate keys in <paramref name="target"/> are deduplicated keeping the last occurrence."`
   2. `Percolator.Desktop.Tests/Common/Collections/ObservableListDiffTests.cs`: append three tests inside the fixture (use the existing `Row`/`MutableRow` types):
      ```csharp
      [Test]
@@ -484,6 +502,19 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
   3. `Percolator.Desktop/Features/Chats/Services/ChatReloadCoordinator.cs` (F34): class `<summary>` — replace `are debounced by 50ms and executed with <see cref="AwaitOperation.Drop"/> to eliminate` with `are debounced by 50ms and executed sequentially (<see cref="AwaitOperation.Sequential"/>) so no appended payload is silently dropped, eliminating`; `TriggerReload` doc — replace `Redundant signals arriving within 50ms or while a query is in-flight will be safely dropped.` with `Signals are debounced to at most one query per 50ms window; post-debounce reloads execute sequentially — every trigger is eventually reflected.`
 * **Verify**: `dotnet test source/Percolator.Desktop.Tests` — new diff cases plus existing suite green.
 
+### [REV-13] Investigate & fix the two E2E delivery-timeout regressions
+* **Addresses**: the dropped Verification thread — `Percolator.ApplicationIntegrationTests` failures confirmed at merge-base `ded0b555`, before any REV work.
+* **Goal**: `dotnet test source/Percolator.ApplicationIntegrationTests` fully green.
+* **Failing tests** (exact names, both `TimeoutException` waiting for message delivery):
+  * `FullSystemGroupAndSwarmLifecycleIntegrationTests.FullSystem_FivePeer_Profiles_RichChat_Introductions_GroupAdmin_PostGenesisInvite_CreatorEviction_And_LateSwarmFileTransfer`
+  * `MultiDeviceAndAccountLifecycleIntegrationTests.MultiDevice_Provisioning_ZeroRttPreKeySelfHealing_1To1AndGroupMrm_Unlink_And_DeleteAccountUuids404`
+* **Procedure**:
+  1. Reproduce locally: `dotnet test source/Percolator.ApplicationIntegrationTests --filter "FullyQualifiedName~FullSystem_FivePeer|FullyQualifiedName~DeleteAccountUuids404"` — capture the logs/timeout site.
+  2. Establish the pass/fail boundary: run the same filter at `3039d658` (pre-DESK-16 tip, last pre-merge commit). If green → `git bisect 3039d658..4ad662b9` (12 commits) with the filtered test command. If red → the regression predates the DESK-16 merge — test `ded0b555`'s parents (`338aebad` audited-plan commit is doc-only; check `b75a4a48` baseline) before bisecting further back.
+  3. Prime suspects to evaluate during bisect, in order: (a) DESK-16 `ConditionalWeakTable` key-once memoization — a pooled `sqlite3` handle surviving a context where `PRAGMA key`/canary *should* re-run would break vault access after lock/unlock; (b) DESK-17 `OffUiThread` wrappers changing event ordering (`AwaitOperation.Sequential`, `TriggerMessageReload` timing); (c) `fe3fa0ab` event routing — `ChannelPayloadAppendedEvent` delivery. The two failing tests are the only E2E flows exercising swarm transfer + multi-device unlink/404 paths, so also diff those test bodies against their pre-merge versions.
+  4. Fix the root cause (no band-aid retries/timeouts), keep both tests green, and record the cause in this plan's Verification section.
+* **Verify**: the filtered `dotnet test` above green ×3 consecutive runs (these are timing-sensitive paths — one pass isn't proof).
+
 ## Verification
 
 - [x] `dotnet build source/Percolator.sln` — clean (0 errors).
@@ -506,3 +537,16 @@ All ten tickets implemented, one commit each (branch `desk-review`):
 - `6f4c9fe0` REV-10 — F3, F8, F10, F11, F14, F24, F28, F30
 
 Accepted/deferred: F19 (VM-019-sanctioned facade), F25 (mitigated by DESK-18 `SyncInPlace`).
+
+---
+
+## Lessons Learned — systemic patterns across F1–F35
+
+Reviewer-derived rules for future audit checklists and implementation prompts:
+
+1. **Stringly cross-boundary contracts** (`e3034b51` `"OwnerIdentityId"` vs `owner_identity_id`, F12 `"RecipientIdentityId"`, F29 `"SENDER_NOT_MEMBER"`, F20 `"Relay"`/`"Folder"`, R27 undefined XAML brush keys): never match DB column names, error codes, DTO discriminators, or resource keys with duplicated string literals across layers — use EF metadata, shared `DomainErrorCodes` constants, enums/polymorphic records, and theme resource checks.
+2. **Fail-open defaults & silent downgrades** (F27 `?? PublicIdentityId.New()`, F22/F23 `default` identity IDs, F17 corrupt pin → unpinned + unvalidated enum cast, F18 corrupt mute → unmuted, F8 bare `catch {}`): never fabricate random/empty identities or silently downgrade corrupt persisted security state to "default/safe" — fail closed and log.
+3. **Self-consistency tests instead of ground-truth tests** (F15 safety numbers without a libsignal golden vector; `e3034b51` migrator tested against synthetic PascalCase SQL rather than real EF snake_case DDL): crypto/protocol code requires frozen golden vectors from an independent reference; schema/migrator code requires round-trip tests against real `GenerateCreateScript()` output plus a second `MigrateAsync` unlock pass.
+4. **Silent destructive migrations** (`e3034b51` dropping `peer_profiles` on every unlock without logging): any `DROP TABLE` in a migrator must log the inspected columns and the drop at `Warning`, normalize column-name comparisons, and have a test asserting rows survive repeated `MigrateAsync` calls.
+5. **Unverified scripted patches & stale docs** (F31 cp1252 patch scripts corrupting UTF-8, R24 concatenated `using`s, F34 stale `AwaitOperation.Drop` docs): always run `scripts/verify-code-integrity.ps1` after edits, and update XML/spec comments in the same commit whenever concurrency or lifecycle semantics change.
+
