@@ -5,6 +5,26 @@
              xmlns:local="using:Percolator.Desktop"
              x:Class="Percolator.Desktop.App"
              RequestedThemeVariant="Default">
+
+    <TrayIcon.Icons>
+        <TrayIcons>
+            <TrayIcon ToolTipText="Percolator"
+                      Icon="/Assets/tray-icon.png">
+                <TrayIcon.Menu>
+                    <NativeMenu NeedsUpdate="OnTrayMenuNeedsUpdate">
+                        <NativeMenuItem Header="Open Percolator" Click="OnTrayOpenClicked" />
+                        <NativeMenuItem Header="Lock Session (Stealth)"
+                                        Click="OnTrayLockClicked" />
+                        <NativeMenuItem Header="Minimize to tray on close"
+                                        ToggleType="CheckBox"
+                                        Click="OnTrayMinimizeToggled" />
+                        <NativeMenuItem Header="Exit" Click="OnTrayExitClicked" />
+                    </NativeMenu>
+                </TrayIcon.Menu>
+            </TrayIcon>
+        </TrayIcons>
+    </TrayIcon.Icons>
+
     <Application.DataTemplates>
         <local:ViewLocator />
     </Application.DataTemplates>

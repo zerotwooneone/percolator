@@ -14,6 +14,7 @@ using Percolator.Desktop.Features.Shell.Views;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Desktop.Features.Startup.ViewModels;
 using Percolator.Desktop.Features.Startup.Views;
+using R3;
 
 namespace Percolator.Desktop.Common.Windowing;
 
@@ -26,6 +27,17 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
     private readonly IDatabaseUnlockCoordinator _unlockCoordinator;
     private readonly Func<StartupHostViewModel> _startupHostFactory;
     private readonly ILogger<WindowHandoffCoordinator> _logger;
+
+    private readonly ReactiveProperty<bool> _isSessionUnlocked = new(false);
+
+    /// <inheritdoc />
+    public ReadOnlyReactiveProperty<bool> IsSessionUnlocked => _isSessionUnlocked;
+
+    /// <summary>
+    /// The live authenticated session while one exists (gate or shell phase); the
+    /// system tray resolves session services through it.
+    /// </summary>
+    internal IAuthenticatedSession? ActiveSession { get; private set; }
 
     // Exchange port leases acquired at the Identity Gate; held for the session lifetime and
     // released on LockSessionAsync ([INV-DESKTOP-STEALTH-ACTIVATION-GATE]). Personas hold no leases.
@@ -50,6 +62,8 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
     public async Task TransitionToGateAsync(IAuthenticatedSession session, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+
+        ActiveSession = session;
 
         if (Avalonia.Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
@@ -82,6 +96,8 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(personas);
         ArgumentNullException.ThrowIfNull(exchanges);
+
+        ActiveSession = session;
 
         // 1. Seed active personas in IActiveIdentitySet BEFORE session.StartAsync so
         // hosted workers (DrainScheduler / RelayMailboxDrainHost) observe a populated set.
@@ -132,7 +148,9 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
                 var geometryStore = session.Services.GetRequiredService<IShellWindowGeometryStore>();
                 var mainWindow = new MainWindow(
                     session.Services.GetRequiredService<MainWindowViewModel>(),
-                    geometryStore);
+                    geometryStore,
+                    session.Services.GetRequiredService<Storage.IDesktopSettingsRepository>(),
+                    this);
 
                 // Restore before Show — absent/corrupt record keeps the XAML CenterScreen default.
                 var geometry = await geometryStore.LoadAsync(ct).ConfigureAwait(true);
@@ -152,10 +170,16 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
             _logger.LogWarning(
                 "TransitionToMainShellAsync invoked without an available desktop application lifetime; UI window display skipped.");
         }
+
+        _isSessionUnlocked.Value = true;
     }
 
     public async Task LockSessionAsync(CancellationToken ct = default)
     {
+        // Cleared before the shell window closes — MainWindow.OnClosing treats the close as
+        // teardown, not a user minimize-to-tray request.
+        _isSessionUnlocked.Value = false;
+
         // WIN-02 close ordering: the geometry store dies with the session container, so the
         // shell's Closing save must land BEFORE LockAsync tears the session down. Show the
         // startup frame first (keeps the app alive under OnLastWindowClose), close the
@@ -197,6 +221,7 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
 
         // Flushes pools, zeroizes the key buffer, disposes the authenticated host.
         await _unlockCoordinator.LockAsync().ConfigureAwait(false);
+        ActiveSession = null;
 
         lock (_activePersonas)
         {

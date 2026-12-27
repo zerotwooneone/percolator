@@ -31,6 +31,9 @@ public static class VaultSettingKeys
 
     /// <summary>JSON-serialized <c>ShellWindowGeometry</c> — position, size, and window state (WIN-02).</summary>
     public const string ShellWindowGeometry = "Shell.Window.Geometry";
+
+    /// <summary>"1" hides the shell to the system tray on user window close instead of closing (DESK-14).</summary>
+    public const string MinimizeToTray = "Shell.MinimizeToTray";
 }
 
 /// <summary>

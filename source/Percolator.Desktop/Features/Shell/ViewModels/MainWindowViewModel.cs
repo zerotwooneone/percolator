@@ -5,11 +5,16 @@ namespace Percolator.Desktop.Features.Shell.ViewModels;
 using System;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.Logging;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Chats.ViewModels;
 using Percolator.Desktop.Features.Shell.Models;
+using Percolator.Desktop.Features.Shell.Services;
+using Percolator.Desktop.Features.Transports.Models;
+using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.Features.Transports.ViewModels;
 using Percolator.Desktop.ViewModels;
 using R3;
@@ -23,6 +28,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IShellNavigationStateService _navigationService;
     private readonly ISessionScopeFactory _sessionScopeFactory;
+    private readonly IWindowManager _windowManager;
+    private readonly IWindowHandoffCoordinator _handoffCoordinator;
+    private readonly IRelayStateService _relayStateService;
+    private readonly IShareInvitationLauncher _shareInvitationLauncher;
+    private readonly ILogger<MainWindowViewModel> _logger;
 
     /// <summary>
     /// ViewModel governing the 72px fixed Left Rail navigation sidebar ([DESK-05]).
@@ -78,7 +88,12 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         ISessionScopeFactory sessionScopeFactory,
         TransportsSidebarViewModel transportsSidebar,
         ChatsSidebarViewModel chatsSidebar,
-        Percolator.Desktop.Features.Inspector.ViewModels.ProfileInspectorViewModel inspector)
+        Percolator.Desktop.Features.Inspector.ViewModels.ProfileInspectorViewModel inspector,
+        IWindowManager windowManager,
+        IWindowHandoffCoordinator handoffCoordinator,
+        IRelayStateService relayStateService,
+        IShareInvitationLauncher shareInvitationLauncher,
+        ILogger<MainWindowViewModel> logger)
     {
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
@@ -86,6 +101,11 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         TransportsSidebar = transportsSidebar ?? throw new ArgumentNullException(nameof(transportsSidebar));
         ChatsSidebar = chatsSidebar ?? throw new ArgumentNullException(nameof(chatsSidebar));
         Inspector = inspector ?? throw new ArgumentNullException(nameof(inspector));
+        _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
+        _handoffCoordinator = handoffCoordinator ?? throw new ArgumentNullException(nameof(handoffCoordinator));
+        _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
+        _shareInvitationLauncher = shareInvitationLauncher ?? throw new ArgumentNullException(nameof(shareInvitationLauncher));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         _currentPersona = _currentPersonaService.CurrentPersona;
 
@@ -143,5 +163,88 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private void ToggleChatsSidebar()
     {
         IsChatsSidebarOpen = !IsChatsSidebarOpen;
+    }
+
+    /// <summary>Ctrl+K / Ctrl+P — opens the quick-switcher and applies the chosen target.</summary>
+    [RelayCommand]
+    private async Task OpenQuickSwitcherAsync(CancellationToken ct)
+    {
+        try
+        {
+            var item = await _windowManager
+                .ShowDialogAsync<QuickSwitcherViewModel, Unit, QuickSwitcherItemModel?>(Unit.Default)
+                .ConfigureAwait(true);
+            if (item is null)
+            {
+                return;
+            }
+
+            switch (item.Kind)
+            {
+                case QuickSwitcherItemKind.Relay:
+                    if (item.RelayIdentityId is { } relayId)
+                    {
+                        _navigationService.NavigateToRelay(relayId);
+                    }
+
+                    break;
+                case QuickSwitcherItemKind.DirectChat:
+                case QuickSwitcherItemKind.GroupChat:
+                    if (item.RelayIdentityId is { } conversationRelayId)
+                    {
+                        _navigationService.NavigateToRelay(conversationRelayId);
+                    }
+
+                    if (item.ChannelId is { } channelId)
+                    {
+                        _navigationService.SelectConversation(channelId);
+                    }
+
+                    break;
+                case QuickSwitcherItemKind.Command:
+                    await ExecuteQuickCommandAsync(item.CommandId, ct).ConfigureAwait(true);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Quick-switcher failed");
+        }
+    }
+
+    private async Task ExecuteQuickCommandAsync(string? commandId, CancellationToken ct)
+    {
+        var persona = _currentPersonaService.CurrentPersona;
+        switch (commandId)
+        {
+            case QuickSwitcherViewModel.AddConnectionCommandId:
+                if (persona is null || !persona.IdentityId.IsValid)
+                {
+                    return;
+                }
+
+                var result = await _windowManager
+                    .ShowDialogAsync<AddConnectionDialogViewModel, Domain.Identities.PublicIdentityId, AddConnectionDialogResult>(persona.IdentityId)
+                    .ConfigureAwait(true);
+                if (result != null && result.Status == OutboundConnectionStatus.RelayAdded)
+                {
+                    await _relayStateService.LoadRelaysForPersonaAsync(persona.IdentityId, ct).ConfigureAwait(true);
+                }
+
+                break;
+            case QuickSwitcherViewModel.ShareInviteCommandId:
+                await _shareInvitationLauncher.ShowAsync(ct).ConfigureAwait(true);
+                break;
+            case QuickSwitcherViewModel.LockSessionCommandId:
+                await _handoffCoordinator.LockSessionAsync(ct).ConfigureAwait(true);
+                break;
+        }
+    }
+
+    /// <summary>Ctrl+Shift+L — secure relock back to the vault gate.</summary>
+    [RelayCommand]
+    private async Task LockSessionAsync(CancellationToken ct)
+    {
+        await _handoffCoordinator.LockSessionAsync(ct).ConfigureAwait(true);
     }
 }

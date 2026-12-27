@@ -551,7 +551,13 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
             await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
             await _eventPublisher.PublishAsync(
-                new ChannelPayloadAppendedEvent(context.ChannelId, dto.Id, context.ReceivedAtUtc), ct).ConfigureAwait(false);
+                new ChannelPayloadAppendedEvent(
+                    context.ChannelId,
+                    dto.Id,
+                    context.ReceivedAtUtc,
+                    context.RecipientIdentityId,
+                    context.SenderIdentityId),
+                ct).ConfigureAwait(false);
         }
         else
         {
@@ -576,7 +582,13 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
                 await _channelRepo.SaveGroupAsync(groupChannel, ct).ConfigureAwait(false);
                 await _eventPublisher.PublishAsync(
-                    new ChannelPayloadAppendedEvent(context.ChannelId, dto.Id, context.ReceivedAtUtc), ct).ConfigureAwait(false);
+                    new ChannelPayloadAppendedEvent(
+                        context.ChannelId,
+                        dto.Id,
+                        context.ReceivedAtUtc,
+                        context.RecipientIdentityId,
+                        context.SenderIdentityId),
+                    ct).ConfigureAwait(false);
             }
             else
             {

@@ -5,6 +5,8 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Styling;
 using FluentAvalonia.Styling;
+using Percolator.Application.Ports;
+using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Shell.ViewModels;
 using R3;
@@ -23,12 +25,15 @@ public partial class MainWindow : Window
     // ctor — every session path injects it, so capture/restore is armed unconditionally
     // outside the designer.
     private readonly IShellWindowGeometryStore? _geometryStore;
+    private readonly IDesktopSettingsRepository? _settingsRepository;
+    private readonly IWindowHandoffCoordinator? _handoffCoordinator;
     private readonly Subject<bool> _geometryPersistRequests = new();
     private readonly IDisposable _geometryPersistSubscription;
     private Rect _normalBoundsDip;
     private WindowState _capturedState = WindowState.Normal;
     private WindowState _pendingRestoreState = WindowState.Normal;
     private bool _finalGeometrySaveInFlight;
+    private bool _closeInterceptInFlight;
 
     // The chats-pane state to restore when the inline column returns. Updated by
     // OnChatsSidebarPropertyChanged while the drawer is up, so user intent while
@@ -58,10 +63,16 @@ public partial class MainWindow : Window
     }
 
     // Complies with [CB-002] (constructor injection; parameterless ctor reserved for the XAML previewer)
-    public MainWindow(MainWindowViewModel viewModel, IShellWindowGeometryStore geometryStore) : this()
+    public MainWindow(
+        MainWindowViewModel viewModel,
+        IShellWindowGeometryStore geometryStore,
+        IDesktopSettingsRepository settingsRepository,
+        IWindowHandoffCoordinator handoffCoordinator) : this()
     {
         DataContext = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
         _geometryStore = geometryStore ?? throw new ArgumentNullException(nameof(geometryStore));
+        _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
+        _handoffCoordinator = handoffCoordinator ?? throw new ArgumentNullException(nameof(handoffCoordinator));
     }
 
     // Complies with [CB-003] (Loaded used for layout-dependent initialization)
@@ -170,6 +181,10 @@ public partial class MainWindow : Window
     // Async-close pattern: the debounced write may not have landed, so the final persist
     // happens here — cancel once, save, then Close() again with the guard set. No
     // sync-over-async on the UI thread; a persistence failure never aborts teardown.
+    //
+    // Minimize-to-tray ([DESK-14]): a user window close while the session is unlocked and
+    // Shell.MinimizeToTray="1" hides to the tray instead — session-lock closes and app
+    // shutdown still tear down normally.
     private async void OnClosing(object? sender, WindowClosingEventArgs e)
     {
         if (_geometryStore is null || _finalGeometrySaveInFlight)
@@ -177,10 +192,50 @@ public partial class MainWindow : Window
             return;
         }
 
-        _finalGeometrySaveInFlight = true;
+        if (_closeInterceptInFlight)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        _closeInterceptInFlight = true;
         e.Cancel = true;
+        try
+        {
+            if (!e.IsProgrammatic &&
+                _settingsRepository is not null &&
+                _handoffCoordinator is not null &&
+                _handoffCoordinator.IsSessionUnlocked.CurrentValue &&
+                await IsMinimizeToTrayEnabledAsync().ConfigureAwait(true))
+            {
+                Hide();
+                return;
+            }
+        }
+        finally
+        {
+            _closeInterceptInFlight = false;
+        }
+
+        _finalGeometrySaveInFlight = true;
         await PersistGeometryAsync(CancellationToken.None);
         Close();
+    }
+
+    private async Task<bool> IsMinimizeToTrayEnabledAsync()
+    {
+        try
+        {
+            var value = await _settingsRepository!
+                .GetAppSettingAsync(VaultSettingKeys.MinimizeToTray)
+                .ConfigureAwait(true);
+            return value == VaultSettingKeys.FlagSetValue;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[MainWindow] minimize-to-tray probe failed: {ex}");
+            return false;
+        }
     }
 
     private async Task PersistGeometryAsync(CancellationToken ct)

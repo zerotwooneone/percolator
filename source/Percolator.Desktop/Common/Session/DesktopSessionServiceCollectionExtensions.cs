@@ -92,6 +92,15 @@ internal static class DesktopSessionServiceCollectionExtensions
             Percolator.Desktop.Features.Inspector.Services.DesktopInspectorActionService>();
         services.AddTransient<Percolator.Desktop.Features.Inspector.ViewModels.ProfileInspectorViewModel>();
 
+        // DESK-14: quick-switcher share-invite launcher — scoped vault ports resolved
+        // per call via IServiceScopeFactory.
+        services.AddSingleton<Percolator.Desktop.Features.Shell.Services.IShareInvitationLauncher,
+            Percolator.Desktop.Features.Shell.Services.ShareInvitationLauncher>();
+
+        // DESK-14: mute-aware notification fanout — subscribes ChannelPayloadAppendedEvent
+        // with the strict inbound-silence gate.
+        services.AddHostedService<DesktopNotificationCoordinator>();
+
         // Persona relay query service (CONN-12d) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IPersonaRelayQueryService, SqlPersonaRelayQueryService>();
 
@@ -122,6 +131,7 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton(_ => stage1.GetRequiredService<IClipboardService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IDialogService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IFilePickerService>());
+        services.AddSingleton(_ => stage1.GetRequiredService<IPlatformNotificationBridge>());
         services.AddSingleton(_ => stage1.GetRequiredService<TimeProvider>());
 
         return services;

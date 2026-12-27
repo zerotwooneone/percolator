@@ -2,6 +2,7 @@
 
 using Percolator.Application.Ports;
 using Percolator.Desktop.Features.Startup.Models;
+using R3;
 
 namespace Percolator.Desktop.Common.Windowing;
 
@@ -11,6 +12,12 @@ namespace Percolator.Desktop.Common.Windowing;
 /// </summary>
 public interface IWindowHandoffCoordinator
 {
+    /// <summary>
+    /// True while the authenticated shell is live — set after
+    /// <see cref="TransitionToMainShellAsync"/>, cleared at the start of
+    /// <see cref="LockSessionAsync"/>. Drives the system-tray lock menu ([DESK-14]).
+    /// </summary>
+    ReadOnlyReactiveProperty<bool> IsSessionUnlocked { get; }
     /// <summary>
     /// Navigates the open <c>StartupWindow</c> forward to Screen 2 (Identity Gate).
     /// </summary>
