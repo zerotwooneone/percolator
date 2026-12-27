@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Percolator.Apps.Chat.Features.Messaging;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Domain.Channels.ValueObjects;
 using R3;
 
@@ -59,12 +60,12 @@ public sealed class ChatReloadCoordinator : IDisposable
                 try
                 {
                     var nowMs = (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-                    return await _queryService.GetMessagesAsync(
+                    return await OffUiThread.RunAsync(t => _queryService.GetMessagesAsync(
                         _channelId,
                         beforeTimestampMs: null,
                         limit: defaultPageSize,
                         currentTimestampMs: nowMs,
-                        ct: ct).ConfigureAwait(false);
+                        ct: t), ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {

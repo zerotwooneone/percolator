@@ -16,6 +16,7 @@ using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -116,8 +117,12 @@ public sealed class RelayStateService : IRelayStateService
         PersonaRelayLayoutDto? layout;
         try
         {
-            links = await _personaRelayQueryService.GetRelayLinksForPersonaAsync(personaId, ct).ConfigureAwait(false);
-            layout = await LoadLayoutAsync(personaId, ct).ConfigureAwait(false);
+            (links, layout) = await OffUiThread.RunAsync(async t =>
+            {
+                var l = await _personaRelayQueryService.GetRelayLinksForPersonaAsync(personaId, t).ConfigureAwait(false);
+                var ly = await LoadLayoutAsync(personaId, t).ConfigureAwait(false);
+                return (l, ly);
+            }, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -265,11 +270,18 @@ public sealed class RelayStateService : IRelayStateService
         return AddRelayAsync(personaId, RelayEndpoint.Parse(endpoint), friendlyName, ct);
     }
 
-    public async Task<RelayChannelModel> AddRelayAsync(
+    public Task<RelayChannelModel> AddRelayAsync(
         PublicIdentityId personaId,
         RelayEndpoint endpoint,
         string? friendlyName = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => AddRelayCoreAsync(personaId, endpoint, friendlyName, t), ct);
+
+    private async Task<RelayChannelModel> AddRelayCoreAsync(
+        PublicIdentityId personaId,
+        RelayEndpoint endpoint,
+        string? friendlyName,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         if (!personaId.IsValid) throw new ArgumentException("Invalid persona ID", nameof(personaId));
@@ -362,7 +374,9 @@ public sealed class RelayStateService : IRelayStateService
 
         try
         {
-            await _relayDirectory.UnlinkIdentityAsync(relayId, personaId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, ct).ConfigureAwait(false);
+            await OffUiThread.RunAsync(
+                t => _relayDirectory.UnlinkIdentityAsync(relayId, personaId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, t), ct)
+                .ConfigureAwait(false);
         }
         catch (Exception ex)
         {

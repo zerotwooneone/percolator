@@ -17,6 +17,7 @@ using Percolator.Application.Ports;
 using Percolator.Application.Profiles.Events;
 using Percolator.Desktop.Common;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
@@ -247,41 +248,9 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
 
             try
             {
-                var summaries = await _contactQueryService.GetContactSummariesAsync(personaId, linkedCts.Token).ConfigureAwait(false);
-                var pending = summaries.Where(c => c.State == ContactState.PendingApproval).ToList();
-
-                var avatars = new Dictionary<PublicIdentityId, byte[]?>();
-                foreach (var item in pending)
-                {
-                    avatars[item.IdentityId] = await _avatarCache.GetPeerAvatarAsync(personaId, item.IdentityId, linkedCts.Token).ConfigureAwait(false);
-                }
-
-                var pendingInvites = await _groupInvitationQuery
-                    .GetPendingInvitationsAsync(personaId, linkedCts.Token)
-                    .ConfigureAwait(false);
-
-                var relayEntries = await _relayDirectory.ListAsync(linkedCts.Token).ConfigureAwait(false);
-
-                IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel> inviterProfiles;
-                using (var profileScope = _scopeFactory.CreateScope())
-                {
-                    var profileQuery = profileScope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
-                    inviterProfiles = await profileQuery.GetProfilesAsync(
-                            personaId,
-                            pendingInvites.Select(i => i.InviterId).Distinct(),
-                            linkedCts.Token)
+                var (pending, avatars, pendingInvites, relayEntries, inviterProfiles, inviterAvatars) =
+                    await OffUiThread.RunAsync(t => FetchInboundRequestsAsync(personaId, t), linkedCts.Token)
                         .ConfigureAwait(false);
-                }
-
-                var inviterAvatars = new Dictionary<PublicIdentityId, byte[]?>();
-                foreach (var inviterId in pendingInvites.Select(i => i.InviterId).Distinct())
-                {
-                    if (!avatars.TryGetValue(inviterId, out var cached))
-                    {
-                        cached = await _avatarCache.GetPeerAvatarAsync(personaId, inviterId, linkedCts.Token).ConfigureAwait(false);
-                    }
-                    inviterAvatars[inviterId] = cached;
-                }
 
                 lock (_lock)
                 {
@@ -336,6 +305,59 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
                 _logger.LogError(ex, "Failed to load inbound requests for persona {PersonaId}", personaId);
             }
         }
+    }
+
+    /// <summary>
+    /// Vault-bound fetch phase of <see cref="LoadRequestsInternalAsync"/>: contact query,
+    /// pending group invites, relay directory, and inviter profiles/avatars — all off the
+    /// UI thread. List mutation stays on the caller's continuation under <c>_lock</c>.
+    /// </summary>
+    private async Task<(List<PeerContactSummaryReadModel> Pending,
+                        Dictionary<PublicIdentityId, byte[]?> Avatars,
+                        IReadOnlyList<GroupInvitationSummaryReadModel> PendingInvites,
+                        IReadOnlyList<RelayDirectoryEntry> RelayEntries,
+                        IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel> InviterProfiles,
+                        Dictionary<PublicIdentityId, byte[]?> InviterAvatars)> FetchInboundRequestsAsync(
+        PublicIdentityId personaId,
+        CancellationToken ct)
+    {
+        var summaries = await _contactQueryService.GetContactSummariesAsync(personaId, ct).ConfigureAwait(false);
+        var pending = summaries.Where(c => c.State == ContactState.PendingApproval).ToList();
+
+        var avatars = new Dictionary<PublicIdentityId, byte[]?>();
+        foreach (var item in pending)
+        {
+            avatars[item.IdentityId] = await _avatarCache.GetPeerAvatarAsync(personaId, item.IdentityId, ct).ConfigureAwait(false);
+        }
+
+        var pendingInvites = await _groupInvitationQuery
+            .GetPendingInvitationsAsync(personaId, ct)
+            .ConfigureAwait(false);
+
+        var relayEntries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+
+        IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel> inviterProfiles;
+        using (var profileScope = _scopeFactory.CreateScope())
+        {
+            var profileQuery = profileScope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();
+            inviterProfiles = await profileQuery.GetProfilesAsync(
+                    personaId,
+                    pendingInvites.Select(i => i.InviterId).Distinct(),
+                    ct)
+                .ConfigureAwait(false);
+        }
+
+        var inviterAvatars = new Dictionary<PublicIdentityId, byte[]?>();
+        foreach (var inviterId in pendingInvites.Select(i => i.InviterId).Distinct())
+        {
+            if (!avatars.TryGetValue(inviterId, out var cached))
+            {
+                cached = await _avatarCache.GetPeerAvatarAsync(personaId, inviterId, ct).ConfigureAwait(false);
+            }
+            inviterAvatars[inviterId] = cached;
+        }
+
+        return (pending, avatars, pendingInvites, relayEntries, inviterProfiles, inviterAvatars);
     }
 
     private void HandleRequestRemovedEvent(PublicIdentityId ownerIdentityId, PublicIdentityId remotePeerId)
@@ -399,7 +421,8 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
 
         _logger.LogInformation("Accepting inbound request from {RequesterId} for persona {PersonaId}", requesterId, personaId);
 
-        var result = await _inboundWorkflow.AcceptRequestAsync(personaId, requesterId, ct).ConfigureAwait(false);
+        var result = await OffUiThread.RunAsync(
+            t => _inboundWorkflow.AcceptRequestAsync(personaId, requesterId, t), ct).ConfigureAwait(false);
         if (!result.IsSuccess)
         {
             _logger.LogWarning("Failed to accept inbound request from {RequesterId}: {Error}", requesterId, result.Error.Description);
@@ -422,7 +445,8 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
 
         _logger.LogInformation("Rejecting inbound request from {RequesterId} for persona {PersonaId}", requesterId, personaId);
 
-        var result = await _inboundWorkflow.RejectRequestAsync(personaId, requesterId, ct).ConfigureAwait(false);
+        var result = await OffUiThread.RunAsync(
+            t => _inboundWorkflow.RejectRequestAsync(personaId, requesterId, t), ct).ConfigureAwait(false);
         if (!result.IsSuccess)
         {
             _logger.LogWarning("Failed to reject inbound request from {RequesterId}: {Error}", requesterId, result.Error.Description);
@@ -445,7 +469,8 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
 
         _logger.LogInformation("Blocking requester {RequesterId} per SYS-BLOCK-WIRE-INDISTINGUISHABILITY", requesterId);
 
-        var result = await _inboundWorkflow.BlockRequestAsync(personaId, requesterId, ct).ConfigureAwait(false);
+        var result = await OffUiThread.RunAsync(
+            t => _inboundWorkflow.BlockRequestAsync(personaId, requesterId, t), ct).ConfigureAwait(false);
         if (!result.IsSuccess)
         {
             _logger.LogWarning("Failed to block inbound requester {RequesterId}: {Error}", requesterId, result.Error.Description);
@@ -489,8 +514,9 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
         using (var scope = _scopeFactory.CreateScope())
         {
             var lifecycle = scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>();
-            result = await lifecycle.AcceptGroupInvitationAsync(
-                new AcceptGroupInvitationCommand(invitationId, personaId), ct).ConfigureAwait(false);
+            result = await OffUiThread.RunAsync(
+                t => lifecycle.AcceptGroupInvitationAsync(
+                    new AcceptGroupInvitationCommand(invitationId, personaId), t).AsTask(), ct).ConfigureAwait(false);
         }
 
         if (!result.IsSuccess)
@@ -527,8 +553,9 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
         using (var scope = _scopeFactory.CreateScope())
         {
             var lifecycle = scope.ServiceProvider.GetRequiredService<IGroupLifecycleService>();
-            result = await lifecycle.DeclineGroupInvitationAsync(
-                new DeclineGroupInvitationCommand(invitationId, personaId), ct).ConfigureAwait(false);
+            result = await OffUiThread.RunAsync(
+                t => lifecycle.DeclineGroupInvitationAsync(
+                    new DeclineGroupInvitationCommand(invitationId, personaId), t).AsTask(), ct).ConfigureAwait(false);
         }
 
         if (!result.IsSuccess)

@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Percolator.Application.Ports;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Application.Profiles.Events;
 using Percolator.Domain.Identities;
 using Percolator.PluginSdk.Events;
@@ -33,7 +34,10 @@ public sealed class PersonaAvatarCache : IPersonaAvatarCache
             .AddTo(ref _bag);
     }
 
-    public async Task<byte[]?> GetPeerAvatarAsync(PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct = default)
+    public Task<byte[]?> GetPeerAvatarAsync(PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => GetPeerAvatarCoreAsync(ownerId, peerId, t), ct);
+
+    private async Task<byte[]?> GetPeerAvatarCoreAsync(PublicIdentityId ownerId, PublicIdentityId peerId, CancellationToken ct)
     {
         using var scope = _scopeFactory.CreateScope();
         var query = scope.ServiceProvider.GetRequiredService<IPeerProfileQueryService>();

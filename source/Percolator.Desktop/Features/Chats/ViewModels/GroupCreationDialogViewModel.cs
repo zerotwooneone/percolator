@@ -15,6 +15,7 @@ using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Desktop.Common.Windowing;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.ViewModels;
@@ -173,8 +174,10 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
         IsLoading = true;
         try
         {
-            var result = await _groupLifecycleService.CreateGroupAsync(
-                new CreateGroupCommand(_activePersonaId, groupName, relay.Endpoint, selectedMemberIds), ct)
+            var result = await OffUiThread.RunAsync(
+                    t => _groupLifecycleService.CreateGroupAsync(
+                        new CreateGroupCommand(_activePersonaId, groupName, relay.Endpoint, selectedMemberIds), t).AsTask(),
+                    ct)
                 .ConfigureAwait(true);
 
             if (!result.IsSuccess)

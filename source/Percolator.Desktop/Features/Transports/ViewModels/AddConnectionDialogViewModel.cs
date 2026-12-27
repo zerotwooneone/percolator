@@ -10,6 +10,7 @@ using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Application.Invitations;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Transports.Models;
@@ -164,10 +165,11 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
 
         try
         {
-            var workflowResult = await _outboundWorkflow.ConnectAsync(
-                _activePersonaId.Value,
-                payload,
-                TimeSpan.FromSeconds(3)).ConfigureAwait(true);
+            var workflowResult = await OffUiThread.RunAsync(t =>
+                _outboundWorkflow.ConnectAsync(
+                    _activePersonaId.Value,
+                    payload,
+                    TimeSpan.FromSeconds(3), t)).ConfigureAwait(true);
 
             if (workflowResult.IsFailure)
             {
@@ -289,13 +291,14 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
             }
 
             ProbeStatusText = "Linking persona and bootstrapping relay...";
-            var linkResult = await _relayLinkWorkflow
-                .LinkAndBootstrapRemoteRelayAsync(
+            var linkResult = await OffUiThread.RunAsync(t =>
+                _relayLinkWorkflow.LinkAndBootstrapRemoteRelayAsync(
                     activePersonaId,
                     DeviceId.Primary,
                     relayEndpoint,
                     initialOneTimePreKeyCount: 20u,
-                    cts.Token)
+                    t),
+                cts.Token)
                 .ConfigureAwait(true);
 
             if (linkResult.IsFailure)

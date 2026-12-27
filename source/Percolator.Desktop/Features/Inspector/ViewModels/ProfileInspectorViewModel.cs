@@ -14,6 +14,7 @@ using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Application.Connections.Events;
 using Percolator.Application.Ports;
 using Percolator.Desktop.Common;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
@@ -32,7 +33,7 @@ using R3;
 
 /// <summary>
 /// Right-anchored 3-variant inspector (DirectPeer / Group / Relay). Root-resolved
-/// Transient — injects no Scoped services and no IServiceScopeFactory ([VM-019]);
+/// Transient â€” injects no Scoped services and no IServiceScopeFactory ([VM-019]);
 /// all scoped work routes through <see cref="IInspectorActionService"/>.
 /// </summary>
 public sealed partial class ProfileInspectorViewModel : ViewModelBase
@@ -237,7 +238,9 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
             .FirstOrDefault(c => c.Kind == ConversationChannelKind.Direct && c.PeerOrGroupId == peerId);
         var profile = await _actions.GetPeerProfileAsync(persona.IdentityId, peerId).ConfigureAwait(true);
         var avatar = await _avatarCache.GetPeerAvatarAsync(persona.IdentityId, peerId).ConfigureAwait(true);
-        var verification = await _peerContactQuery.GetPeerVerificationAsync(persona.IdentityId, peerId).ConfigureAwait(true);
+        var verification = await OffUiThread.RunAsync(
+            t => _peerContactQuery.GetPeerVerificationAsync(persona.IdentityId, peerId, t), CancellationToken.None)
+            .ConfigureAwait(true);
         var relay = conversation?.RelayId is { } relayId
             ? _relayState.Relays.FirstOrDefault(r => r.RelayIdentityId == relayId)
             : null;
@@ -274,7 +277,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
             AvatarBytes = avatar ?? conversation?.AvatarBytes,
             RelayDisplayName = relay?.DisplayName,
             RelayIdentityId = conversation?.RelayId,
-            RelayStatusText = relay is null ? null : $"{relay.Status} · {relay.LatencyMs} ms",
+            RelayStatusText = relay is null ? null : $"{relay.Status} Â· {relay.LatencyMs} ms",
             FormattedSafetyNumber = verification.FormattedSafetyNumber,
             VerificationStatus = verification.VerificationStatus,
             NeedsApproval = verification.NeedsApproval,
@@ -288,7 +291,9 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         var persona = _currentPersona.CurrentPersona;
         if (persona == null || DirectPeer is not { } current || current.PeerId != peerId) return;
 
-        var verification = await _peerContactQuery.GetPeerVerificationAsync(persona.IdentityId, peerId, ct).ConfigureAwait(true);
+        var verification = await OffUiThread.RunAsync(
+            t => _peerContactQuery.GetPeerVerificationAsync(persona.IdentityId, peerId, t), ct)
+            .ConfigureAwait(true);
         var needsAttention = verification.NeedsApproval
             || verification.VerificationStatus == IdentityVerificationStatus.Unverified;
         _suppressOptionEvents = true;
@@ -400,7 +405,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     private static MuteDurationPreset? PresetFromUntil(DateTimeOffset? until, DateTimeOffset nowUtc)
     {
         if (until is null || until <= nowUtc) return MuteDurationPreset.Off;
-        // A finite in-flight duration can't be re-expressed as a preset � leave unselected.
+        // A finite in-flight duration can't be re-expressed as a preset — leave unselected.
         return until == DateTimeOffset.MaxValue ? MuteDurationPreset.Always : null;
     }
 

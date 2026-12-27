@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using Percolator.Application.Invitations;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.ViewModels;
@@ -31,6 +32,7 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
     private readonly PublicIdentityId _identityId;
     private readonly IdentityKey? _identityKey;
     private readonly IReadOnlyDictionary<RelayEndpoint, IdentityKey> _relaySigningKeys;
+    private int _invitationPayloadVersion;
 
     public ShareInvitationDialogViewModel(
         IDialogContext<ShareInvitationDialogParams> dialogContext,
@@ -56,7 +58,7 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
         _relaySigningKeys = p.RelaySigningKeys;
         _selectedRelayEndpoint = p.RelayEndpoint ?? AvailableRelays.FirstOrDefault();
 
-        UpdateInvitationPayload();
+        _ = RefreshInvitationPayloadAsync();
     }
 
     public IReadOnlyList<RelayEndpoint> AvailableRelays { get; }
@@ -64,7 +66,7 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
     [ObservableProperty]
     private RelayEndpoint? _selectedRelayEndpoint;
 
-    partial void OnSelectedRelayEndpointChanged(RelayEndpoint? value) => UpdateInvitationPayload();
+    partial void OnSelectedRelayEndpointChanged(RelayEndpoint? value) => _ = RefreshInvitationPayloadAsync();
 
     [ObservableProperty]
     private string _invitationUrl = string.Empty;
@@ -81,9 +83,9 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
     /// <summary>
     /// Re-encodes the invitation URL and QR code based on the selected relay endpoint.
     /// </summary>
-    [RelayCommand]
-    public void UpdateInvitationPayload()
+    public async Task RefreshInvitationPayloadAsync()
     {
+        var version = ++_invitationPayloadVersion;
         try
         {
             if (_identityKey == null)
@@ -116,8 +118,15 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
                 SelectedRelayEndpoint,
                 relaySigningKey);
 
-            InvitationUrl = _invitationCodec.Encode(payload);
-            QrCodePngBytes = _qrCodeGenerator.GeneratePngBytes(InvitationUrl);
+            var generated = await OffUiThread.RunCpuAsync(() =>
+            {
+                var url = _invitationCodec.Encode(payload);
+                return (url, png: _qrCodeGenerator.GeneratePngBytes(url));
+            }).ConfigureAwait(true);
+            if (version != _invitationPayloadVersion) return;
+
+            InvitationUrl = generated.url;
+            QrCodePngBytes = generated.png;
             ErrorMessage = null;
         }
         catch (Exception ex)
