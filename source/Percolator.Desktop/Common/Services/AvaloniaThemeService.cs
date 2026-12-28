@@ -29,17 +29,23 @@ public sealed class AvaloniaThemeService : IThemeService
 
     public ReadOnlyReactiveProperty<AppTheme> Current => _current;
 
-    public async Task SetThemeAsync(AppTheme theme, CancellationToken ct = default)
+    public async Task<bool> SetThemeAsync(AppTheme theme, CancellationToken ct = default)
     {
         Apply(theme);
         try
         {
             await _settings.SetAppSettingAsync(VaultSettingKeys.Theme, theme.ToString(), ct)
                 .ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to persist theme selection {Theme}", theme);
+            return false;
         }
     }
 

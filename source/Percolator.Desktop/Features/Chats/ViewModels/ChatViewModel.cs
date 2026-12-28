@@ -725,7 +725,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             else
             {
                 _logger.LogWarning("Failed to send message: {Error}", result.Error.Description);
-                _toastService.Show($"Message could not be sent — {result.Error.Description}", ToastKind.Error);
+                _toastService.Show("Message could not be sent", ToastKind.Error);
             }
         }
         catch (Exception ex)

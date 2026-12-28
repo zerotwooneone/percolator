@@ -107,6 +107,7 @@ public sealed class MainWindowViewModelTests
             _windowManagerMock.Object,
             new Mock<IWindowHandoffCoordinator>().Object,
             _navigationService,
+            new Mock<Percolator.Desktop.Common.Services.IToastService>().Object,
             NullLogger<AccountPopoverViewModel>.Instance);
 
         _transportsSidebar = new TransportsSidebarViewModel(

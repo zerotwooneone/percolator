@@ -85,6 +85,7 @@ public sealed class TransportsSidebarViewModelTests
             _windowManagerMock.Object,
             new Mock<IWindowHandoffCoordinator>().Object,
             _navigationService,
+            new Mock<IToastService>().Object,
             NullLogger<AccountPopoverViewModel>.Instance);
 
         _relayList = new ObservableList<RelayChannelModel>();

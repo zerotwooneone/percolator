@@ -25,6 +25,7 @@ public sealed class AccountPopoverViewModelTests
     private Mock<IWindowManager> _windowManagerMock = null!;
     private Mock<IWindowHandoffCoordinator> _handoffCoordinatorMock = null!;
     private ShellNavigationStateService _navigationService = null!;
+    private Mock<IToastService> _toastServiceMock = null!;
     private ReactiveProperty<AppTheme> _themeCurrent = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private Subject<IReadOnlyList<ActivePersonaModel>> _activePersonasChanged = null!;
@@ -50,6 +51,9 @@ public sealed class AccountPopoverViewModelTests
         _themeCurrent = new ReactiveProperty<AppTheme>(AppTheme.Dark);
         _themeServiceMock = new Mock<IThemeService>();
         _themeServiceMock.SetupGet(t => t.Current).Returns(_themeCurrent);
+        _themeServiceMock.Setup(t => t.SetThemeAsync(It.IsAny<AppTheme>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        _toastServiceMock = new Mock<IToastService>();
 
         _currentPersonaChanged = new Subject<ActivePersonaModel?>();
         _activePersonasChanged = new Subject<IReadOnlyList<ActivePersonaModel>>();
@@ -87,6 +91,7 @@ public sealed class AccountPopoverViewModelTests
             _windowManagerMock.Object,
             _handoffCoordinatorMock.Object,
             _navigationService,
+            _toastServiceMock.Object,
             NullLogger<AccountPopoverViewModel>.Instance);
 
     [Test]
@@ -123,6 +128,22 @@ public sealed class AccountPopoverViewModelTests
 
         _themeServiceMock.Verify(
             t => t.SetThemeAsync(AppTheme.HighContrast, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task SelectedTheme_PersistFailure_WarnsUserViaToast()
+    {
+        _themeServiceMock
+            .Setup(t => t.SetThemeAsync(AppTheme.Light, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        using var vm = CreateViewModel();
+
+        vm.SelectedTheme = vm.Themes.First(o => o.Theme == AppTheme.Light);
+        await Task.Delay(50); // let the observed async apply complete
+
+        _toastServiceMock.Verify(
+            t => t.Show(It.Is<string>(m => m.Contains("could not be saved")), ToastKind.Warning),
+            Times.Once);
     }
 
     [Test]
