@@ -48,6 +48,10 @@ public sealed partial class RelayChannelModel : RelayRailItemModel
     [ObservableProperty]
     private bool _isLocalRelayHost;
 
+    /// <summary>True when this relay is the active Left Rail selection (drives the selection pill).</summary>
+    [ObservableProperty]
+    private bool _isSelected;
+
     public RelayChannelModel(
         PublicIdentityId relayIdentityId,
         string displayName,

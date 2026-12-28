@@ -91,16 +91,14 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
                     var match = Relays.FirstOrDefault(r => r.RelayIdentityId == relayTarget.RelayIdentityId);
                     if (!ReferenceEquals(_selectedRelay, match))
                     {
-                        _selectedRelay = match;
-                        OnPropertyChanged(nameof(SelectedRelay));
+                        SetSelectedRelay(match);
                     }
                 }
                 else
                 {
                     if (_selectedRelay != null)
                     {
-                        _selectedRelay = null;
-                        OnPropertyChanged(nameof(SelectedRelay));
+                        SetSelectedRelay(null);
                     }
                 }
             })
@@ -156,6 +154,17 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         {
             _navigationService.NavigateLeftRail(LeftRailTarget.Relay(value.RelayIdentityId));
         }
+    }
+
+    /// <summary>Single funnel for selection changes — keeps <see cref="RelayChannelModel.IsSelected"/>
+    /// consistent whether the change came from a rail click or an external nav-target sync.</summary>
+    private void SetSelectedRelay(RelayChannelModel? value)
+    {
+        if (ReferenceEquals(_selectedRelay, value)) return;
+        if (_selectedRelay != null) _selectedRelay.IsSelected = false;
+        _selectedRelay = value;
+        if (value != null) value.IsSelected = true;
+        OnPropertyChanged(nameof(SelectedRelay));
     }
 
     [ObservableProperty]

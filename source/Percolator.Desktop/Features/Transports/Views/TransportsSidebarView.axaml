@@ -6,6 +6,7 @@
              xmlns:sm="using:Percolator.Desktop.Features.Shell.Models"
              xmlns:ui="using:FluentAvalonia.UI.Controls"
              xmlns:controls="using:Percolator.Desktop.Common.Controls"
+             xmlns:converters="using:Percolator.Desktop.Common.Converters"
              xmlns:behaviors="using:Percolator.Desktop.Common.Behaviors"
              x:Class="Percolator.Desktop.Features.Transports.Views.TransportsSidebarView"
              x:DataType="vm:TransportsSidebarViewModel">
@@ -16,6 +17,7 @@
             <Button Classes="shell-icon"
                     HorizontalAlignment="Center"
                     Margin="0,4"
+                    MinWidth="44" MinHeight="44"
                     ToolTip.Tip="{Binding DisplayName}"
                     Command="{Binding $parent[UserControl].((vm:TransportsSidebarViewModel)DataContext).SelectRelayCommand}"
                     CommandParameter="{Binding RelayIdentityId}"
@@ -34,6 +36,15 @@
                     </MenuFlyout>
                 </Button.ContextFlyout>
                 <Grid Width="40" Height="40">
+                    <!-- Active-selection pill (Discord-style left edge) -->
+                    <Border Width="4" Height="24"
+                            CornerRadius="2"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Center"
+                            Margin="-4,0,0,0"
+                            Background="{DynamicResource AccentFillColorDefaultBrush}"
+                            IsVisible="{Binding IsSelected}" />
+
                     <!-- Relay Avatar / Icon -->
                     <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
@@ -44,12 +55,12 @@
                         <ui:SymbolIcon Symbol="World" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
 
-                    <!-- Status Dot (Bottom-Right) -->
+                    <!-- Status Dot (Bottom-Right) — color follows live connection health -->
                     <Ellipse Width="10" Height="10"
                              HorizontalAlignment="Right"
                              VerticalAlignment="Bottom"
                              Margin="0,0,2,2"
-                             Fill="{DynamicResource SystemFillColorSuccessBrush}" />
+                             Fill="{Binding Status, Converter={x:Static converters:RelayStatusToBrushConverter.Instance}}" />
 
                     <!-- Unread Badge (Top-Right) -->
                     <Border Background="{DynamicResource SystemFillColorCriticalBrush}"
@@ -83,6 +94,7 @@
                 <Button Classes="shell-icon"
                         HorizontalAlignment="Center"
                         Margin="0,4"
+                        MinWidth="44" MinHeight="44"
                         ToolTip.Tip="{Binding Name}"
                         IsVisible="{Binding !IsRenaming}"
                         Command="{Binding $parent[UserControl].((vm:TransportsSidebarViewModel)DataContext).ToggleFolderExpandedCommand}"
@@ -160,7 +172,7 @@
             Background="{DynamicResource LayerFillColorAltBrush}"
             BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
             BorderThickness="0,0,1,0">
-        <Grid RowDefinitions="*,Auto,Auto,Auto,Auto" Margin="0,8,0,8">
+        <Grid RowDefinitions="*,Auto,Auto,Auto,Auto,Auto" Margin="0,8,0,8">
 
             <!-- Row 0: Relays list (Discord post offices) -->
             <ScrollViewer Grid.Row="0"
@@ -170,21 +182,29 @@
                 <ItemsControl ItemsSource="{Binding RailItems}" />
             </ScrollViewer>
 
-            <!-- Row 1: Add Connection (+) button -->
-            <Button Grid.Row="1"
+            <!-- Row 1: divider between scrollable list and utility cluster -->
+            <Border Grid.Row="1"
+                    Height="1"
+                    Margin="8,4"
+                    Background="{DynamicResource DividerStrokeColorDefaultBrush}" />
+
+            <!-- Row 2: Add Connection (+) button -->
+            <Button Grid.Row="2"
                     Classes="shell-icon"
                     HorizontalAlignment="Center"
                     Margin="0,4"
+                    MinWidth="44" MinHeight="44"
                     ToolTip.Tip="Add Connection"
                     Command="{Binding OpenAddConnectionCommand}">
                 <ui:SymbolIcon Symbol="AddFriend" FontSize="20" />
             </Button>
 
-            <!-- Row 2: Pending Requests button with pull-based silent indicator light -->
-            <Button Grid.Row="2"
+            <!-- Row 3: Pending Requests button with pull-based silent indicator light -->
+            <Button Grid.Row="3"
                     Classes="shell-icon"
                     HorizontalAlignment="Center"
                     Margin="0,4"
+                    MinWidth="44" MinHeight="44"
                     ToolTip.Tip="Pending Requests"
                     Command="{Binding OpenPendingRequestsCommand}">
                 <Grid Width="40" Height="40">
@@ -198,9 +218,10 @@
                 </Grid>
             </Button>
 
-            <!-- Row 3: Multi-persona switcher badge (visible only with >1 launched persona) -->
-            <Button Grid.Row="3"
+            <!-- Row 4: Multi-persona switcher badge (visible only with >1 launched persona) -->
+            <Button Grid.Row="4"
                     Classes="shell-icon"
+                    MinWidth="44" MinHeight="44"
                     Margin="0,8,0,0"
                     HorizontalAlignment="Center"
                     ToolTip.Tip="Switch Persona"
@@ -272,18 +293,25 @@
                 </Grid>
             </Button>
 
-            <!-- Row 4: Active identity avatar — opens the persona profile drawer -->
-            <Button Grid.Row="4"
-                    Classes="shell-icon"
+            <!-- Row 5: Active identity avatar — opens the persona profile drawer -->
+            <Button Grid.Row="5"
+                    Classes="rail-avatar"
                     Margin="0,4,0,0"
+                    MinWidth="44" MinHeight="44"
                     HorizontalAlignment="Center"
                     ToolTip.Tip="Persona Profile"
                     Command="{Binding OpenPersonaProfileCommand}">
-                <controls:PeerAvatar DisplayName="{Binding CurrentPersona.DisplayName, FallbackValue='Percolator User'}"
-                                     IdentityKeyHex="{Binding CurrentPersona.IdentityId.Value, FallbackValue='PERCOLATOR-USER'}"
-                                     AvatarBytes="{Binding CurrentPersona.AvatarBytes}"
-                                     AvatarSize="40"
-                                     ShowPresence="False" />
+                <Border Classes="avatar-ring"
+                        CornerRadius="20"
+                        BorderThickness="1"
+                        BorderBrush="Transparent"
+                        Padding="1">
+                    <controls:PeerAvatar DisplayName="{Binding CurrentPersona.DisplayName, FallbackValue='Percolator User'}"
+                                         IdentityKeyHex="{Binding CurrentPersona.IdentityId.Value, FallbackValue='PERCOLATOR-USER'}"
+                                         AvatarBytes="{Binding CurrentPersona.AvatarBytes}"
+                                         AvatarSize="40"
+                                         ShowPresence="False" />
+                </Border>
             </Button>
         </Grid>
     </Border>
