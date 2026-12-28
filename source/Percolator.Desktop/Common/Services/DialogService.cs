@@ -1,5 +1,7 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/CodeBehind.spec.md before modifying this file.
 
+using System.Collections.Generic;
+using System.Linq;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
 using FluentAvalonia.UI.Controls;
@@ -19,8 +21,16 @@ public sealed class DialogService : IDialogService
 
         return await Dispatcher.UIThread.InvokeAsync(async () =>
         {
-            var host = (Avalonia.Application.Current?.ApplicationLifetime
-                as IClassicDesktopStyleApplicationLifetime)?.MainWindow
+            var desktop = (Avalonia.Application.Current?.ApplicationLifetime
+                as IClassicDesktopStyleApplicationLifetime)
+                ?? throw new InvalidOperationException("Cannot display a modal dialog without an active main window.");
+
+            // Host on the topmost active window — prompts raised from modal dialogs
+            // (e.g. Add Connection's cross-relay warning) must render in that dialog's
+            // overlay, not behind it on MainWindow where they are unreachable.
+            var states = desktop.Windows.Select(w => (w.IsVisible, w.IsActive)).ToList();
+            var hostIndex = SelectHostIndex(states);
+            var host = (hostIndex >= 0 ? desktop.Windows[hostIndex] : desktop.MainWindow)
                 ?? throw new InvalidOperationException("Cannot display a modal dialog without an active main window.");
 
             var dialog = new ContentDialog
@@ -35,5 +45,23 @@ public sealed class DialogService : IDialogService
             var result = await dialog.ShowAsync(host);
             return result == ContentDialogResult.Primary ? DialogResult.Primary : DialogResult.None;
         });
+    }
+
+    /// <summary>
+    /// Index of the last window that is both visible and active; when none is active,
+    /// the last visible window; -1 when no window is visible (caller falls back to
+    /// <c>MainWindow</c>). List order follows show order, so "last" is the topmost.
+    /// </summary>
+    internal static int SelectHostIndex(IReadOnlyList<(bool IsVisible, bool IsActive)> windows)
+    {
+        var lastActive = -1;
+        var lastVisible = -1;
+        for (var i = 0; i < windows.Count; i++)
+        {
+            if (!windows[i].IsVisible) continue;
+            lastVisible = i;
+            if (windows[i].IsActive) lastActive = i;
+        }
+        return lastActive >= 0 ? lastActive : lastVisible;
     }
 }
