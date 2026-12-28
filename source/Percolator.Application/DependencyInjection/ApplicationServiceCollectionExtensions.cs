@@ -47,6 +47,7 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<OutboxWorker>();
         services.AddScoped<MismatchedDeviceHealer>();
         services.AddScoped<MailboxDrainService>();
+        services.AddSingleton<PendingIngressProcessingCoordinator>();
         services.AddSingleton<DrainScheduler>();
         services.AddSingleton<IPreKeyMaintenanceService, PreKeyMaintenanceService>();
         services.AddSingleton<IDeliveryCertificateStore, InMemoryDeliveryCertificateStore>();

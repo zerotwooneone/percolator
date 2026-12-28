@@ -71,6 +71,7 @@ public sealed class DrainSchedulerTests
             new NullPreKeyMaintenanceService(),
             _time,
             new FakeLocalDeviceContext(DeviceId.Primary),
+            new PendingIngressProcessingCoordinator(),
             NullLogger<MailboxDrainService>.Instance);
 
         _scopeProvider = new FakeServiceProvider(new Dictionary<Type, object>
@@ -854,6 +855,13 @@ public sealed class DrainSchedulerTests
                         new byte[] { 1 }, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(1))),
                 0, null);
             UpsertGate!.TrySetResult(record);
+        }
+
+        public Task<PendingIngressRecord?> GetAsync(
+            PublicIdentityId ownerId, PublicIdentityId relayIdentityId, MailboxQueueId queueId,
+            CancellationToken ct = default)
+        {
+            lock (_rows) { return Task.FromResult(_rows.TryGetValue((ownerId.Value, relayIdentityId.Value, queueId.Value), out var r) ? r : null); }
         }
 
         public Task<IReadOnlyList<PendingIngressRecord>> ListByTargetAsync(

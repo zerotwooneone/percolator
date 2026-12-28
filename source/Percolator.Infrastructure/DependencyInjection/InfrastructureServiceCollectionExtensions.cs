@@ -351,6 +351,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<Percolator.Application.Egress.IPairwiseDeviceEncryptor, Percolator.Application.Egress.PairwiseDeviceEncryptor>();
         services.AddScoped<OutboxWorker>();
         services.AddScoped<MailboxDrainService>();
+        services.AddSingleton<PendingIngressProcessingCoordinator>();
 
         services.AddScoped<IPreKeyBundleProvider, PreKeyBundleProviderAdapter>();
         services.AddScoped<IProfileDeliveryClient, GrpcProfileDeliveryClient>();

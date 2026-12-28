@@ -25,6 +25,17 @@ public interface IPendingIngressStore
         QueuedMailboxEnvelope envelope,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// Single-row existence/read check by the (OwnerIdentityId, RelayIdentityId, QueueId)
+    /// dedup key. Null when the row was already resolved — used to re-verify a snapshotted
+    /// record inside the pending-ingress processing gate.
+    /// </summary>
+    Task<PendingIngressRecord?> GetAsync(
+        PublicIdentityId ownerId,
+        PublicIdentityId relayIdentityId,
+        MailboxQueueId queueId,
+        CancellationToken ct = default);
+
     /// <summary>All spooled records for an (owner, relay, device) target in receive order.</summary>
     Task<IReadOnlyList<PendingIngressRecord>> ListByTargetAsync(
         PublicIdentityId ownerId,

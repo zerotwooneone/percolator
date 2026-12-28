@@ -40,6 +40,7 @@ public sealed class MailboxDrainService
     private readonly IPreKeyMaintenanceService _preKeyMaintenance;
     private readonly IDateTimeProvider _timeProvider;
     private readonly ILocalDeviceContext _localDeviceContext;
+    private readonly PendingIngressProcessingCoordinator _processingCoordinator;
     private readonly ILogger<MailboxDrainService> _logger;
 
     public MailboxDrainService(
@@ -49,6 +50,7 @@ public sealed class MailboxDrainService
         IPreKeyMaintenanceService preKeyMaintenance,
         IDateTimeProvider timeProvider,
         ILocalDeviceContext localDeviceContext,
+        PendingIngressProcessingCoordinator processingCoordinator,
         ILogger<MailboxDrainService> logger)
     {
         _pendingStore = pendingStore ?? throw new ArgumentNullException(nameof(pendingStore));
@@ -57,6 +59,7 @@ public sealed class MailboxDrainService
         _preKeyMaintenance = preKeyMaintenance ?? throw new ArgumentNullException(nameof(preKeyMaintenance));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
+        _processingCoordinator = processingCoordinator ?? throw new ArgumentNullException(nameof(processingCoordinator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -81,6 +84,12 @@ public sealed class MailboxDrainService
             "Mailbox envelope {QueueId} received for owner {OwnerId} on relay {RelayId} after {MailboxAgeMs}ms in relay queue",
             queued.QueueId.Value, target.OwnerIdentityId.Value, target.RelayIdentityId.Value, (long)mailboxAge.TotalMilliseconds);
 
+        // Spool-write and processing hold the per-target gate so a concurrent
+        // ReplayPendingAsync cannot snapshot-then-process the same row.
+        using var gate = await _processingCoordinator
+            .AcquireAsync(target.OwnerIdentityId, target.RelayIdentityId, session.LocalDeviceId, ct)
+            .ConfigureAwait(false);
+
         var record = await _pendingStore.UpsertAsync(target.OwnerIdentityId, target.RelayIdentityId, session.LocalDeviceId, queued, ct)
             .ConfigureAwait(false);
 
@@ -103,6 +112,12 @@ public sealed class MailboxDrainService
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(target);
+
+        // List + process inside the per-target gate: a live ReceiveAsync must wait
+        // for the replay pass rather than double-processing a snapshotted row.
+        using var gate = await _processingCoordinator
+            .AcquireAsync(target.OwnerIdentityId, target.RelayIdentityId, _localDeviceContext.LocalDeviceId, ct)
+            .ConfigureAwait(false);
 
         IReadOnlyList<PendingIngressRecord> pending;
         try
@@ -144,6 +159,16 @@ public sealed class MailboxDrainService
     {
         var ownerId = target.OwnerIdentityId;
         var queueId = record.QueueId;
+
+        // Re-read inside the gate: the caller's record may be a pre-lock snapshot —
+        // if the row is gone, the other path already resolved it.
+        var current = await _pendingStore.GetAsync(ownerId, target.RelayIdentityId, queueId, ct).ConfigureAwait(false);
+        if (current == null)
+        {
+            return DomainResult.Success();
+        }
+
+        record = current;
         var envelope = record.Queued.Envelope;
 
         if (envelope.ExpiresAtUtc <= _timeProvider.UtcNow)
