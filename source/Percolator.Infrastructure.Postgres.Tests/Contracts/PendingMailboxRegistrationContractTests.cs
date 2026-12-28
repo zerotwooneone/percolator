@@ -53,6 +53,42 @@ public abstract class PendingMailboxRegistrationRepositoryContractTests
     }
 
     [Test]
+    public async Task SaveAsync_OnDecidedRow_LeavesDecisionIntact()
+    {
+        var repo = await CreateRepositoryAsync();
+        var relayId = PublicIdentityId.New();
+        var applicant = PublicIdentityId.New();
+        var requested = DateTimeOffset.UtcNow;
+
+        await repo.SaveAsync(new PendingMailboxRegistration(
+            relayId, applicant, RegistrationModerationStatus.PendingApproval, requested));
+        await repo.UpdateStatusAsync(relayId, applicant, RegistrationModerationStatus.Approved);
+
+        await repo.SaveAsync(new PendingMailboxRegistration(
+            relayId, applicant, RegistrationModerationStatus.PendingApproval, requested));
+
+        var loaded = await repo.GetByApplicantIdentityIdAsync(applicant);
+        loaded!.Status.Should().Be(RegistrationModerationStatus.Approved);
+    }
+
+    [Test]
+    public async Task UpdateStatus_OnDecidedRow_IsNoOp()
+    {
+        var repo = await CreateRepositoryAsync();
+        var relayId = PublicIdentityId.New();
+        var applicant = PublicIdentityId.New();
+
+        await repo.SaveAsync(new PendingMailboxRegistration(
+            relayId, applicant, RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+        await repo.UpdateStatusAsync(relayId, applicant, RegistrationModerationStatus.Approved);
+
+        await repo.UpdateStatusAsync(relayId, applicant, RegistrationModerationStatus.Rejected);
+
+        var loaded = await repo.GetByApplicantIdentityIdAsync(applicant);
+        loaded!.Status.Should().Be(RegistrationModerationStatus.Approved);
+    }
+
+    [Test]
     public async Task GetPendingByRelayId_ReturnsOnlyPendingForThatRelay()
     {
         var repo = await CreateRepositoryAsync();

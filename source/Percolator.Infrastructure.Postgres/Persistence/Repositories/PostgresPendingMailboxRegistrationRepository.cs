@@ -65,7 +65,8 @@ public sealed class PostgresPendingMailboxRegistrationRepository : IPendingMailb
 
         // Atomic upsert — no check-then-insert window (cross-instance 23505 race,
         // §3.3). ON CONFLICT preserves the original requested_at_utc; only the
-        // moderation outcome moves.
+        // moderation outcome moves. The DO UPDATE latch stops a stale Pending-shaped
+        // save resurrecting an already-decided row.
         await db.Database.ExecuteSqlAsync(
             $"""
             INSERT INTO pending_mailbox_registrations
@@ -74,6 +75,7 @@ public sealed class PostgresPendingMailboxRegistrationRepository : IPendingMailb
                     {registration.RequestedAtUtc}, {registration.DecidedAtUtc})
             ON CONFLICT (relay_id, applicant_routing_token)
             DO UPDATE SET status = EXCLUDED.status, decided_at_utc = EXCLUDED.decided_at_utc
+            WHERE pending_mailbox_registrations.status = {(int)RegistrationModerationStatus.PendingApproval}
             """).ConfigureAwait(false);
     }
 
@@ -87,16 +89,15 @@ public sealed class PostgresPendingMailboxRegistrationRepository : IPendingMailb
         var identityBytes = applicantIdentityId.ToByteArray();
 
         await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        var existing = await db.PendingMailboxRegistrations
-            .FirstOrDefaultAsync(p => p.RelayId == relayIdStr && p.ApplicantRoutingToken == identityBytes, ct)
+        // Decided latch — moderation outcomes are one-way; a racing second decision
+        // is a guarded no-op instead of a silent last-writer-wins overwrite (§3.3).
+        await db.PendingMailboxRegistrations
+            .Where(p => p.RelayId == relayIdStr && p.ApplicantRoutingToken == identityBytes
+                && p.Status == (int)RegistrationModerationStatus.PendingApproval)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(p => p.Status, (int)status)
+                .SetProperty(p => p.DecidedAtUtc, DateTimeOffset.UtcNow), ct)
             .ConfigureAwait(false);
-
-        if (existing != null)
-        {
-            existing.Status = (int)status;
-            existing.DecidedAtUtc = DateTimeOffset.UtcNow;
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        }
     }
 
     private static PendingMailboxRegistration MapEntityToDomain(PendingMailboxRegistrationEntity entity)
