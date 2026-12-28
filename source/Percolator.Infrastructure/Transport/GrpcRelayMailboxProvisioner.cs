@@ -109,7 +109,7 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
         {
             return DomainResult.Failure(new DomainError(
                 "RELAY_REGISTER_FAILED",
-                $"Mailbox registration RPC failed: {ex.Status.Detail ?? ex.Message}"));
+                $"Mailbox registration RPC failed [{ex.StatusCode}]: {ex.Status.Detail ?? ex.Message}"));
         }
     }
 

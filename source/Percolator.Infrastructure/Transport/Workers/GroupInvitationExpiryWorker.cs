@@ -34,7 +34,7 @@ public sealed class GroupInvitationExpiryWorker : BackgroundService
         var repository = scope.ServiceProvider.GetRequiredService<IGroupInvitationRepository>();
 
         var nowMs = (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        var pending = await repository.GetAllPendingAsync(ct).ConfigureAwait(false);
+        var pending = await repository.GetAllPendingAsync(null, ct).ConfigureAwait(false);
 
         var expiredCount = 0;
         foreach (var invitation in pending)

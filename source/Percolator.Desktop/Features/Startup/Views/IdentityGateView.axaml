@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Percolator.Desktop.Features.Startup.ViewModels"
              xmlns:models="using:Percolator.Desktop.Features.Startup.Models"
+             xmlns:converters="using:Percolator.Desktop.Common.Converters"
              xmlns:sys="using:System"
              x:Class="Percolator.Desktop.Features.Startup.Views.IdentityGateView"
              x:DataType="vm:IdentityGateViewModel">
@@ -69,22 +70,27 @@
                                                     Width="48" Height="48"
                                                     Margin="0,0,12,0"
                                                     VerticalAlignment="Top">
-                                                <ItemsControl DataContext="{Binding Avatar}"
-                                                              ItemsSource="{Binding Cells}">
-                                                    <ItemsControl.ItemsPanel>
-                                                        <ItemsPanelTemplate>
-                                                            <UniformGrid Columns="5" />
-                                                        </ItemsPanelTemplate>
-                                                    </ItemsControl.ItemsPanel>
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate x:DataType="sys:Boolean">
-                                                            <Border Margin="1"
-                                                                    CornerRadius="1"
-                                                                    IsVisible="{Binding .}"
-                                                                    Background="{Binding $parent[ItemsControl].((models:AvatarPresentation)DataContext).Color}" />
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
+                                                <Grid>
+                                                    <ItemsControl DataContext="{Binding Avatar}"
+                                                                  ItemsSource="{Binding Cells}">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate>
+                                                                <UniformGrid Columns="5" />
+                                                            </ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="sys:Boolean">
+                                                                <Border Margin="1"
+                                                                        CornerRadius="1"
+                                                                        IsVisible="{Binding .}"
+                                                                        Background="{Binding $parent[ItemsControl].((models:AvatarPresentation)DataContext).Color}" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                    <Image Source="{Binding AvatarBytes, Converter={x:Static converters:PngBytesToBitmapConverter.Instance}}"
+                                                           Stretch="UniformToFill"
+                                                           IsVisible="{Binding AvatarBytes, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                                </Grid>
                                             </Border>
 
                                             <Grid Grid.Column="1" Grid.Row="0" ColumnDefinitions="Auto,*">
@@ -99,36 +105,6 @@
                                                            Margin="4,0,0,0" />
                                             </Grid>
 
-                                            <StackPanel Grid.Column="1" Grid.Row="1"
-                                                        Orientation="Horizontal"
-                                                        Spacing="4"
-                                                        Margin="0,10,0,0">
-                                                <Border Classes="port-pill"
-                                                        Classes.ready="{Binding IsStatusReady}"
-                                                        Classes.auto="{Binding IsStatusAutoSelected}"
-                                                        Classes.busy="{Binding IsStatusUnavailable}"
-                                                        VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding PortPillText}"
-                                                               FontSize="11" />
-                                                </Border>
-                                                <Button Classes="pill-edit"
-                                                        Content="✎"
-                                                        VerticalAlignment="Center">
-                                                    <Button.Flyout>
-                                                        <Flyout>
-                                                            <StackPanel Spacing="8" MinWidth="180" Margin="12">
-                                                                <TextBlock Text="Preferred port"
-                                                                           Theme="{StaticResource CaptionTextBlockStyle}" />
-                                                                <TextBox Text="{Binding PortEditorValue, Mode=TwoWay}" />
-                                                                <Button Classes="accent"
-                                                                        Content="Apply"
-                                                                        Command="{Binding $parent[UserControl].((vm:IdentityGateViewModel)DataContext).ApplyPortOverrideCommand}"
-                                                                        CommandParameter="{Binding}" />
-                                                            </StackPanel>
-                                                        </Flyout>
-                                                    </Button.Flyout>
-                                                </Button>
-                                            </StackPanel>
                                         </Grid>
                                     </Border>
                                 </ToggleButton>

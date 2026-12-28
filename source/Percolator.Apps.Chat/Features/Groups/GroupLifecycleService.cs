@@ -310,7 +310,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        var invitation = await _invitationRepo.GetByIdAsync(command.InvitationId, ct).ConfigureAwait(false);
+        var invitation = await _invitationRepo.GetByIdAsync(command.AccepterId, command.InvitationId, ct).ConfigureAwait(false);
         if (invitation is null)
         {
             return DomainResult.Failure(new DomainError("INVITATION_NOT_FOUND", "Group invitation was not found."));
@@ -497,7 +497,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        var invitation = await _invitationRepo.GetByIdAsync(command.InvitationId, ct).ConfigureAwait(false);
+        var invitation = await _invitationRepo.GetByIdAsync(command.DeclinerId, command.InvitationId, ct).ConfigureAwait(false);
         if (invitation is null)
         {
             return DomainResult.Failure(new DomainError("INVITATION_NOT_FOUND", "Group invitation was not found."));
@@ -801,7 +801,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var credentials = await _credentialsRepo.GetAsync(command.ChannelId, ct).ConfigureAwait(false);
         if (credentials is null || credentials.LocalBlobKey is null)
         {
-            return DomainResult<InvitationId>.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
+            return DomainResult<InvitationId>.Failure(new DomainError(DomainErrorCodes.CredentialsNotFound, "Group credentials or relay endpoint missing."));
         }
 
         var consentResult = await ValidateInviteeConsentAsync(command.ActorId, command.InviteeId, ct).ConfigureAwait(false);
@@ -886,12 +886,12 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var group = await _channelRepo.GetGroupByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
         if (group is null)
         {
-            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "Group channel was not found."));
         }
 
         if (group.RelayEndpoint is null)
         {
-            return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group channel has no relay endpoint."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.CredentialsNotFound, "Group channel has no relay endpoint."));
         }
 
         var credResult = await TryBuildLocalProfileCredentialAsync(
@@ -976,7 +976,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     public async ValueTask<DomainResult> ExpireStaleInvitationsAsync(CancellationToken ct = default)
     {
         // Expire inbound pending invitations past their TTL.
-        var pendingInvitations = await _invitationRepo.GetAllPendingAsync(ct).ConfigureAwait(false);
+        var pendingInvitations = await _invitationRepo.GetAllPendingAsync(null, ct).ConfigureAwait(false);
         ulong nowMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
         foreach (var invitation in pendingInvitations)
         {
@@ -1036,7 +1036,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         if (credentials is null || credentials.LocalBlobKey is null)
         {
             return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Failure(
-                new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
+                new DomainError(DomainErrorCodes.CredentialsNotFound, "Group credentials or relay endpoint missing."));
         }
 
         using var masterKeyCopy = GroupMasterKey.FromSpan(credentials.MasterKey.Span);
@@ -1053,13 +1053,13 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             if (group is null)
             {
                 return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Failure(
-                    new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
+                    new DomainError(DomainErrorCodes.ChannelNotFound, "Group channel was not found."));
             }
 
             if (group.RelayEndpoint is null)
             {
                 return DomainResult<(GroupChannel?, SignedGroupChangeBytes?)>.Failure(
-                    new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
+                    new DomainError(DomainErrorCodes.CredentialsNotFound, "Group credentials or relay endpoint missing."));
             }
 
             var presentationResult = await CreatePresentationAsync(

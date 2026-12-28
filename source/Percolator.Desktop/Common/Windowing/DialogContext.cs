@@ -6,6 +6,9 @@ internal class DialogContext : IDialogContext
 
     public bool IsClosed { get; private set; }
 
+    /// <summary>Assigned by <see cref="WindowManager"/> after the window is created.</summary>
+    public IWindowHandle? WindowHandle { get; set; }
+
     public DialogContext(Action closeAction)
     {
         _closeAction = closeAction ?? throw new ArgumentNullException(nameof(closeAction));
@@ -50,6 +53,9 @@ internal class DialogResultContext<TResult> : IDialogResultContext<TResult>
 
     public TResult? Result { get; private set; }
     public bool IsClosed { get; private set; }
+
+    /// <summary>Assigned by <see cref="WindowManager"/> after the window is created.</summary>
+    public IWindowHandle? WindowHandle { get; set; }
 
     public DialogResultContext(Action closeAction)
     {

@@ -14,6 +14,7 @@ using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
@@ -49,6 +50,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
     private readonly IRelayServerSecretParamsProvider? _serverSecretParamsProvider;
     private readonly ZkgroupCryptographyService? _zkgroupCrypto;
     private readonly PublicIdentityId _relayIdentityId;
+    private readonly ILogger<AuthenticatedRelayEndpoint> _logger;
 
     public AuthenticatedRelayEndpoint(
         IRelayMailboxCapabilityStore capabilityStore,
@@ -61,7 +63,8 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         RelayEphemeralTokenStore ephemeralTokenStore,
         NativeSealedSenderAdapter sealedSenderAdapter,
         IDateTimeProvider timeProvider,
-        PublicIdentityId? relayIdentityId = null,
+        ILogger<AuthenticatedRelayEndpoint> logger,
+        PublicIdentityId relayIdentityId,
         ILocalIdentityKeyStore? identityKeyStore = null,
         IRelayServerSecretParamsProvider? serverSecretParamsProvider = null,
         ZkgroupCryptographyService? zkgroupCrypto = null)
@@ -76,7 +79,10 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         _ephemeralTokenStore = ephemeralTokenStore ?? throw new ArgumentNullException(nameof(ephemeralTokenStore));
         _sealedSenderAdapter = sealedSenderAdapter ?? throw new ArgumentNullException(nameof(sealedSenderAdapter));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-        _relayIdentityId = relayIdentityId ?? PublicIdentityId.New();
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _relayIdentityId = relayIdentityId.IsValid
+            ? relayIdentityId
+            : throw new ArgumentException("Relay identity must be a valid PublicIdentityId — the hosting exchange must set it before endpoints are constructed.", nameof(relayIdentityId));
         _identityKeyStore = identityKeyStore;
         _serverSecretParamsProvider = serverSecretParamsProvider;
         _zkgroupCrypto = zkgroupCrypto;
@@ -320,6 +326,9 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             });
 
         using var subscription = _capabilityStore.SubscribeMailbox(account, liveChannel.Writer);
+        _logger.LogDebug(
+            "Mailbox stream authenticated for owner {OwnerId} device {DeviceId}",
+            account.OwnerIdentityId.Value, account.DeviceId.Value);
 
         // Drain persisted envelopes once from the single SQLite queue, recording sent QueueIds
         // so concurrent live pushes arriving during initial drain are never duplicated.
@@ -343,6 +352,10 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             QueueEmpty = true,
             ServerTimeEpochMillis = CurrentEpochMillis()
         });
+
+        _logger.LogDebug(
+            "Mailbox stream for owner {OwnerId} device {DeviceId} drained {PersistedCount} persisted envelope(s)",
+            account.OwnerIdentityId.Value, account.DeviceId.Value, sentQueueIds.Count);
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
 
@@ -389,7 +402,12 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             catch (OperationCanceledException) { }
         });
 
-        await Task.WhenAny(readTask, writeTask);
+        var winner = await Task.WhenAny(readTask, writeTask);
+        _logger.LogInformation(
+            "Mailbox stream for owner {OwnerId} device {DeviceId} ending: {Winner} task finished first (readTask faulted: {ReadFaulted}, writeTask faulted: {WriteFaulted})",
+            account.OwnerIdentityId.Value, account.DeviceId.Value,
+            winner == readTask ? "read" : "write",
+            readTask.IsFaulted, writeTask.IsFaulted);
         linkedCts.Cancel();
         await Task.WhenAll(readTask, writeTask);
     }

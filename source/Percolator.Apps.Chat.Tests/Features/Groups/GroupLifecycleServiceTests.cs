@@ -296,6 +296,7 @@ public sealed class GroupLifecycleServiceTests
         var material = _zkCrypto.GenerateGroupMaterial();
         var invitationId = InvitationId.New();
         var invitation = new PendingGroupInvitation(
+            _inviteeId,
             invitationId,
             channelId,
             "Team Alpha",
@@ -453,6 +454,7 @@ public sealed class GroupLifecycleServiceTests
         var material = _zkCrypto.GenerateGroupMaterial();
         var invitationId = InvitationId.New();
         await _invitationRepo.AddAsync(new PendingGroupInvitation(
+            _inviteeId,
             invitationId,
             channelId,
             "Team Alpha",
@@ -514,6 +516,7 @@ public sealed class GroupLifecycleServiceTests
         var material = _zkCrypto.GenerateGroupMaterial();
         var invitationId = InvitationId.New();
         var invitation = new PendingGroupInvitation(
+            _inviteeId,
             invitationId,
             channelId,
             "Team Alpha",
@@ -537,7 +540,7 @@ public sealed class GroupLifecycleServiceTests
         AssertLastCommittedMutationKind(GroupLedgerMutationKind.PromotePending);
 
         // Invitation marked accepted only after relay commit.
-        var updated = await _invitationRepo.GetByIdAsync(invitationId);
+        var updated = await _invitationRepo.GetByIdAsync(_inviteeId, invitationId);
         updated!.Status.Should().Be(GroupInvitationStatus.Accepted);
 
         // Local group aggregate exists with invitee active.
@@ -557,6 +560,7 @@ public sealed class GroupLifecycleServiceTests
         var material = _zkCrypto.GenerateGroupMaterial();
         var invitationId = InvitationId.New();
         var invitation = new PendingGroupInvitation(
+            _inviteeId,
             invitationId,
             channelId,
             "Team Alpha",
@@ -578,7 +582,7 @@ public sealed class GroupLifecycleServiceTests
         acceptResult.Error!.Code.Should().Be("RELAY_NOT_LINKED");
         _relayClient.FetchCallCount.Should().Be(0, "linkage must be enforced before reading relay state");
         _relayClient.ApplyCallCount.Should().Be(0, "linkage must be enforced before mutating relay state");
-        var unchanged = await _invitationRepo.GetByIdAsync(invitationId);
+        var unchanged = await _invitationRepo.GetByIdAsync(_inviteeId, invitationId);
         unchanged!.Status.Should().Be(GroupInvitationStatus.Pending);
     }
 
@@ -592,6 +596,7 @@ public sealed class GroupLifecycleServiceTests
         var material = _zkCrypto.GenerateGroupMaterial();
         var invitationId = InvitationId.New();
         var invitation = new PendingGroupInvitation(
+            _inviteeId,
             invitationId,
             channelId,
             "Team Alpha",
@@ -610,7 +615,7 @@ public sealed class GroupLifecycleServiceTests
             new AcceptGroupInvitationCommand(invitationId, _inviteeId));
 
         acceptResult.IsFailure.Should().BeTrue();
-        var unchanged = await _invitationRepo.GetByIdAsync(invitationId);
+        var unchanged = await _invitationRepo.GetByIdAsync(_inviteeId, invitationId);
         unchanged!.Status.Should().Be(GroupInvitationStatus.Pending);
     }
 
@@ -647,6 +652,7 @@ public sealed class GroupLifecycleServiceTests
         var material = _zkCrypto.GenerateGroupMaterial();
         var invitationId = InvitationId.New();
         var invitation = new PendingGroupInvitation(
+            _inviteeId,
             invitationId,
             channelId,
             "Team Alpha",
@@ -673,7 +679,7 @@ public sealed class GroupLifecycleServiceTests
 
         declineResult.IsSuccess.Should().BeTrue(declineResult.Error.Description);
 
-        var updated = await _invitationRepo.GetByIdAsync(invitationId);
+        var updated = await _invitationRepo.GetByIdAsync(_inviteeId, invitationId);
         updated!.Status.Should().Be(GroupInvitationStatus.Declined);
 
         AssertLastCommittedMutationKind(GroupLedgerMutationKind.DeletePending);
@@ -793,6 +799,7 @@ public sealed class GroupLifecycleServiceTests
     {
         var invitationId = InvitationId.New();
         var invitation = new PendingGroupInvitation(
+            _inviteeId,
             invitationId,
             ChannelId.New(),
             "Expired Group",
@@ -808,7 +815,7 @@ public sealed class GroupLifecycleServiceTests
         var result = await _sut.ExpireStaleInvitationsAsync();
 
         result.IsSuccess.Should().BeTrue();
-        var updated = await _invitationRepo.GetByIdAsync(invitationId);
+        var updated = await _invitationRepo.GetByIdAsync(_inviteeId, invitationId);
         updated!.Status.Should().Be(GroupInvitationStatus.Expired);
     }
 
@@ -1092,11 +1099,32 @@ public sealed class GroupLifecycleServiceTests
             PublicIdentityId peerId,
             CancellationToken ct = default) => Task.FromResult<Percolator.Domain.Identities.ValueObjects.IdentityKey?>(null);
 
+        public Task<Percolator.Application.Ports.PeerIdentityKeyPinRecord?> GetPinRecordAsync(
+            PublicIdentityId localOwnerId,
+            PublicIdentityId peerId,
+            CancellationToken ct = default) => Task.FromResult<Percolator.Application.Ports.PeerIdentityKeyPinRecord?>(null);
+
         public Task<Percolator.Application.Ports.IdentityPinOutcome> VerifyOrPinAsync(
             PublicIdentityId localOwnerId,
             PublicIdentityId peerId,
             Percolator.Domain.Identities.ValueObjects.IdentityKey observedKey,
             DateTimeOffset observedAtUtc,
+            Percolator.Application.Ports.IdentityTrustDirection direction = Percolator.Application.Ports.IdentityTrustDirection.Sending,
             CancellationToken ct = default) => Task.FromResult(Percolator.Application.Ports.IdentityPinOutcome.PinnedFirstUse);
+
+        public Task<Percolator.Domain.Common.DomainResult> AcknowledgeKeyChangeAsync(
+            PublicIdentityId localOwnerId,
+            PublicIdentityId peerId,
+            Percolator.Domain.Identities.ValueObjects.IdentityKey expectedKey,
+            DateTimeOffset timestampUtc,
+            CancellationToken ct = default) => Task.FromResult(Percolator.Domain.Common.DomainResult.Success());
+
+        public Task<Percolator.Domain.Common.DomainResult> SetVerificationStatusAsync(
+            PublicIdentityId localOwnerId,
+            PublicIdentityId peerId,
+            Percolator.Domain.Identities.ValueObjects.IdentityKey expectedKey,
+            Percolator.Application.Ports.IdentityVerificationStatus status,
+            DateTimeOffset timestampUtc,
+            CancellationToken ct = default) => Task.FromResult(Percolator.Domain.Common.DomainResult.Success());
     }
 }

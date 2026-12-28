@@ -23,6 +23,7 @@ public sealed class ProfileSecurityAndQueryTests
     private FakeRelayDirectory _relayDirectory = null!;
     private PublicIdentityId _ownerId;
     private PeerProfileQueryService _queryService = null!;
+    private PeerAvatarQueryService _avatarService = null!;
 
     [SetUp]
     public void SetUp()
@@ -40,7 +41,9 @@ public sealed class ProfileSecurityAndQueryTests
             false,
             new[] { _ownerId }));
         _queryService = new PeerProfileQueryService(
-            _profileRepo, _blobStorage, _relayDirectory, NullLogger<PeerProfileQueryService>.Instance);
+            _profileRepo, NullLogger<PeerProfileQueryService>.Instance);
+        _avatarService = new PeerAvatarQueryService(
+            _profileRepo, _blobStorage, _relayDirectory, NullLogger<PeerAvatarQueryService>.Instance);
     }
 
     [Test]
@@ -175,23 +178,68 @@ public sealed class ProfileSecurityAndQueryTests
         _blobStorage.NextDownloadResult = DomainResult<BlobDownloadResult>.Success(
             new BlobDownloadResult(new MemoryStream(png), "image/png", png.Length));
 
-        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+        var bytes = await _avatarService.GetAvatarAsync(_ownerId, peerId);
 
-        bytes.Should().Equal(png);
+        bytes!.ToArray().Should().Equal(png);
         _blobStorage.DownloadCallCount.Should().Be(1);
     }
 
     [Test]
-    public async Task GetAvatarAsync_UntrustedRelayUri_ReturnsNullAndDoesNotFetch()
+    public async Task GetAvatarAsync_CachedUntrustedRelayUri_ReturnsCachedBytes()
+    {
+        // Local presence implies prior trusted ingest or explicit consent via
+        // FetchConsentedUntrustedAvatarAsync — endpoint trust gates network egress
+        // (CheckUntrustedAvatarStatusAsync), never reads of bytes already on disk.
+        var peerId = PublicIdentityId.New();
+        var png = PngBytes();
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://untrusted.example.com", png.Length)));
+        _blobStorage.CachedResult = true;
+        _blobStorage.NextDownloadResult = DomainResult<BlobDownloadResult>.Success(
+            new BlobDownloadResult(new MemoryStream(png), "image/png", png.Length));
+
+        var bytes = await _avatarService.GetAvatarAsync(_ownerId, peerId);
+
+        bytes!.ToArray().Should().Equal(png);
+        _blobStorage.DownloadCallCount.Should().Be(1);
+    }
+
+    [Test]
+    public async Task CheckUntrustedAvatarStatusAsync_UncachedUntrustedUri_RequiresConsent()
+    {
+        var peerId = PublicIdentityId.New();
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://untrusted.example.com")));
+        _blobStorage.CachedResult = false;
+
+        var status = await _avatarService.CheckUntrustedAvatarStatusAsync(_ownerId, peerId);
+
+        status.RequiresConsent.Should().BeTrue();
+        status.UntrustedEndpointUri.Should().Be(new Uri("percolator://untrusted.example.com"));
+    }
+
+    [Test]
+    public async Task CheckUntrustedAvatarStatusAsync_CachedBlob_DoesNotRequireConsent()
     {
         var peerId = PublicIdentityId.New();
         await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://untrusted.example.com")));
         _blobStorage.CachedResult = true;
 
-        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+        var status = await _avatarService.CheckUntrustedAvatarStatusAsync(_ownerId, peerId);
 
-        bytes.Should().BeNull();
-        _blobStorage.DownloadCallCount.Should().Be(0);
+        status.RequiresConsent.Should().BeFalse("a locally cached blob needs no network fetch, hence no consent");
+        status.UntrustedEndpointUri.Should().BeNull();
+    }
+
+    [Test]
+    public async Task CheckUntrustedAvatarStatusAsync_TrustedUncachedUri_DoesNotRequireConsent()
+    {
+        var peerId = PublicIdentityId.New();
+        await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://relay.example.com")));
+        _blobStorage.CachedResult = false;
+
+        var status = await _avatarService.CheckUntrustedAvatarStatusAsync(_ownerId, peerId);
+
+        status.RequiresConsent.Should().BeFalse("trusted (linked) relay endpoints may be fetched without consent");
+        status.UntrustedEndpointUri.Should().BeNull();
     }
 
     [Test]
@@ -202,7 +250,7 @@ public sealed class ProfileSecurityAndQueryTests
         await _profileRepo.SaveAsync(Record(_ownerId, peerId, avatarRef));
         _blobStorage.CachedResult = true;
 
-        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+        var bytes = await _avatarService.GetAvatarAsync(_ownerId, peerId);
 
         bytes.Should().BeNull();
         _blobStorage.DownloadCallCount.Should().Be(0);
@@ -215,7 +263,7 @@ public sealed class ProfileSecurityAndQueryTests
         await _profileRepo.SaveAsync(Record(_ownerId, peerId, AvatarRef("percolator://relay.example.com")));
         _blobStorage.CachedResult = false;
 
-        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+        var bytes = await _avatarService.GetAvatarAsync(_ownerId, peerId);
 
         bytes.Should().BeNull();
         _blobStorage.DownloadCallCount.Should().Be(0);
@@ -237,9 +285,9 @@ public sealed class ProfileSecurityAndQueryTests
             BlindedProfileLocator.FromBytes(new byte[32]),
             DateTimeOffset.UtcNow));
 
-        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+        var bytes = await _avatarService.GetAvatarAsync(_ownerId, peerId);
 
-        bytes.Should().Equal(png);
+        bytes!.ToArray().Should().Equal(png);
         _blobStorage.DownloadCallCount.Should().Be(0);
     }
 
@@ -259,16 +307,16 @@ public sealed class ProfileSecurityAndQueryTests
             BlindedProfileLocator.FromBytes(new byte[32]),
             DateTimeOffset.UtcNow));
 
-        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+        var bytes = await _avatarService.GetAvatarAsync(_ownerId, peerId);
 
-        bytes.Should().Equal(png);
+        bytes!.ToArray().Should().Equal(png);
         _blobStorage.DownloadCallCount.Should().Be(0);
     }
 
     [Test]
     public async Task GetAvatarAsync_AbsentProfile_ReturnsNull()
     {
-        var bytes = await _queryService.GetAvatarAsync(_ownerId, PublicIdentityId.New());
+        var bytes = await _avatarService.GetAvatarAsync(_ownerId, PublicIdentityId.New());
         bytes.Should().BeNull();
     }
 
@@ -280,7 +328,7 @@ public sealed class ProfileSecurityAndQueryTests
             AvatarRef("percolator://relay.example.com", plaintextSize: 600 * 1024)));
         _blobStorage.CachedResult = true;
 
-        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+        var bytes = await _avatarService.GetAvatarAsync(_ownerId, peerId);
 
         bytes.Should().BeNull();
         _blobStorage.DownloadCallCount.Should().Be(0);
@@ -295,7 +343,7 @@ public sealed class ProfileSecurityAndQueryTests
         _blobStorage.NextDownloadResult = DomainResult<BlobDownloadResult>.Success(
             new BlobDownloadResult(new MemoryStream(new byte[64]), "image/png", 600 * 1024));
 
-        var bytes = await _queryService.GetAvatarAsync(_ownerId, peerId);
+        var bytes = await _avatarService.GetAvatarAsync(_ownerId, peerId);
 
         bytes.Should().BeNull();
     }

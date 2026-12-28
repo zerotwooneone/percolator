@@ -30,7 +30,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
         var channelIdGuid = id.Value;
         var entity = await db.ChatChannels
             .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.Id == channelIdGuid && c.Type == 0, cancellationToken);
+            .FirstOrDefaultAsync(c => c.Id == channelIdGuid && c.Type == ChatChannelTypes.Direct, cancellationToken);
 
         if (entity == null || !entity.OwnerIdentityId.HasValue || !entity.RemotePeerId.HasValue)
         {
@@ -60,7 +60,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
         var entity = await db.ChatChannels
             .AsNoTracking()
             .FirstOrDefaultAsync(
-                c => c.Type == 0 &&
+                c => c.Type == ChatChannelTypes.Direct &&
                      c.OwnerIdentityId == ownerGuid &&
                      c.RemotePeerId == remoteGuid,
                 cancellationToken);
@@ -92,7 +92,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
 
         var entities = await db.ChatChannels
             .AsNoTracking()
-            .Where(c => c.Type == 0 && c.OwnerIdentityId == ownerGuid && c.RemotePeerId == remoteGuid)
+            .Where(c => c.Type == ChatChannelTypes.Direct && c.OwnerIdentityId == ownerGuid && c.RemotePeerId == remoteGuid)
             .ToListAsync(cancellationToken);
 
         var channels = new List<DirectChannel>(entities.Count);
@@ -120,7 +120,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
         var channelIdGuid = id.Value;
         var entity = await db.ChatChannels
             .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.Id == channelIdGuid && c.Type == 1, cancellationToken);
+            .FirstOrDefaultAsync(c => c.Id == channelIdGuid && c.Type == ChatChannelTypes.Group, cancellationToken);
 
         if (entity == null)
         {
@@ -163,7 +163,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
 
         var entities = await db.ChatChannels
             .AsNoTracking()
-            .Where(c => c.Type == 1 && channelIds.Contains(c.Id))
+            .Where(c => c.Type == ChatChannelTypes.Group && channelIds.Contains(c.Id))
             .ToListAsync(cancellationToken);
 
         var result = new List<GroupChannel>(entities.Count);
@@ -210,7 +210,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             var entity = new ChatChannelEntity
             {
                 Id = channelIdGuid,
-                Type = 0, // Direct
+                Type = ChatChannelTypes.Direct,
                 Name = string.Empty,
                 OwnerIdentityId = ownerGuid,
                 RemotePeerId = remoteGuid,
@@ -258,7 +258,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             var entity = new ChatChannelEntity
             {
                 Id = channelIdGuid,
-                Type = 1, // Group
+                Type = ChatChannelTypes.Group,
                 Name = channel.Name,
                 OwnerIdentityId = null,
                 RemotePeerId = null,

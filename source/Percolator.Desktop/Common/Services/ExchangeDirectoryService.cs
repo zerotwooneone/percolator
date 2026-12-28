@@ -1,8 +1,13 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/ViewModel.spec.md before modifying this file.
 
 using System.Net;
+using Microsoft.Extensions.DependencyInjection;
+using Percolator.Application.Delivery;
+using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
+using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Desktop.Common.Storage;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -33,23 +38,36 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
     private readonly IRelayMailboxCapabilityStore _capabilities;
     private readonly IPeerTransportServer _transport;
     private readonly IDesktopSettingsRepository _settings;
+    private readonly IPreKeyMaintenanceService _preKeyMaintenance;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly ISelfHostedRelayIdentityContext _selfHostedRelay;
 
     public ExchangeDirectoryService(
         IRelayDirectory directory,
         IIdentityProfileRepository profiles,
         IRelayMailboxCapabilityStore capabilities,
         IPeerTransportServer transport,
-        IDesktopSettingsRepository settings)
+        IDesktopSettingsRepository settings,
+        IPreKeyMaintenanceService preKeyMaintenance,
+        IServiceScopeFactory scopeFactory,
+        ISelfHostedRelayIdentityContext selfHostedRelay)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
         _capabilities = capabilities ?? throw new ArgumentNullException(nameof(capabilities));
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _preKeyMaintenance = preKeyMaintenance ?? throw new ArgumentNullException(nameof(preKeyMaintenance));
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
+        _selfHostedRelay = selfHostedRelay ?? throw new ArgumentNullException(nameof(selfHostedRelay));
     }
 
-    public async Task<IReadOnlyList<ExchangeDirectoryEntry>> ListAsync(
-        CancellationToken ct = default)
+    public Task<IReadOnlyList<ExchangeDirectoryEntry>> ListAsync(
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(ListCoreAsync, ct);
+
+    private async Task<IReadOnlyList<ExchangeDirectoryEntry>> ListCoreAsync(
+        CancellationToken ct)
     {
         var relays = await _directory.ListAsync(ct).ConfigureAwait(false);
         var settings = (await _settings.GetAllAsync(ct).ConfigureAwait(false))
@@ -58,11 +76,18 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         return relays.Select(r => ToEntry(r, settings)).ToList();
     }
 
-    public async Task<ExchangeDirectoryEntry> CreateSelfHostedAsync(
+    public Task<ExchangeDirectoryEntry> CreateSelfHostedAsync(
         string displayName,
         int preferredPort,
         IReadOnlyList<PublicIdentityId> initialLinkedPersonaIds,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => CreateSelfHostedCoreAsync(displayName, preferredPort, initialLinkedPersonaIds, t), ct);
+
+    private async Task<ExchangeDirectoryEntry> CreateSelfHostedCoreAsync(
+        string displayName,
+        int preferredPort,
+        IReadOnlyList<PublicIdentityId> initialLinkedPersonaIds,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(initialLinkedPersonaIds);
 
@@ -98,10 +123,16 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         return ToEntry(result.Value!, new Dictionary<PublicIdentityId, IdentityLaunchSettings>());
     }
 
-    public async Task<ExchangeDirectoryEntry> RegisterRemoteAsync(
+    public Task<ExchangeDirectoryEntry> RegisterRemoteAsync(
         string endpoint,
         Percolator.Domain.Identities.ValueObjects.IdentityKey relaySigningPublicKey,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => RegisterRemoteCoreAsync(endpoint, relaySigningPublicKey, t), ct);
+
+    private async Task<ExchangeDirectoryEntry> RegisterRemoteCoreAsync(
+        string endpoint,
+        Percolator.Domain.Identities.ValueObjects.IdentityKey relaySigningPublicKey,
+        CancellationToken ct)
     {
         var endpointResult = RelayEndpoint.Create(endpoint);
         if (endpointResult.IsFailure)
@@ -120,11 +151,18 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         return ToEntry(result.Value!, new Dictionary<PublicIdentityId, IdentityLaunchSettings>());
     }
 
-    public async Task<DomainResult> UpdateSelfHostedProfileAsync(
+    public Task<DomainResult> UpdateSelfHostedProfileAsync(
         PublicIdentityId relayIdentityId,
         string displayName,
         int preferredPort,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => UpdateSelfHostedProfileCoreAsync(relayIdentityId, displayName, preferredPort, t), ct);
+
+    private async Task<DomainResult> UpdateSelfHostedProfileCoreAsync(
+        PublicIdentityId relayIdentityId,
+        string displayName,
+        int preferredPort,
+        CancellationToken ct)
     {
         var trimmed = (displayName ?? string.Empty).Trim();
         if (trimmed.Length == 0)
@@ -159,10 +197,16 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         return DomainResult.Success();
     }
 
-    public async Task<DomainResult> LinkPersonaAsync(
+    public Task<DomainResult> LinkPersonaAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId personaId,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => LinkPersonaCoreAsync(relayIdentityId, personaId, t), ct);
+
+    private async Task<DomainResult> LinkPersonaCoreAsync(
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId personaId,
+        CancellationToken ct)
     {
         var result = await _directory
             .LinkIdentityAsync(relayIdentityId, personaId, Percolator.Domain.Identities.ValueObjects.DeviceId.Primary, ct: ct)
@@ -175,11 +219,18 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
     // the life of the relay registration so re-linking keeps its launch preferences. A future
     // delete-exchange feature MUST call _settings.DeleteAsync(relayIdentityId.Value, ct)
     // inside the same operation.
-    public async Task<DomainResult> UnlinkPersonaAsync(
+    public Task<DomainResult> UnlinkPersonaAsync(
         PublicIdentityId relayIdentityId,
         PublicIdentityId personaId,
         bool purgeQueuedEnvelopes,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => UnlinkPersonaCoreAsync(relayIdentityId, personaId, purgeQueuedEnvelopes, t), ct);
+
+    private async Task<DomainResult> UnlinkPersonaCoreAsync(
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId personaId,
+        bool purgeQueuedEnvelopes,
+        CancellationToken ct)
     {
         if (purgeQueuedEnvelopes)
         {
@@ -211,23 +262,37 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
         {
             // The session owns a single transport singleton — a second self-hosted exchange
             // shares the already-bound listener rather than failing the launch.
+            exchange.Lease.Dispose();
             return _transport.BoundPort?.Value;
         }
 
+        // The lease holds a loopback socket claiming the port; left open it shadows
+        // 0.0.0.0-bound traffic addressed to 127.0.0.1 (loopback hits the lease's
+        // never-accepting listener). The transport now takes over the socket.
+        exchange.Lease.Dispose();
+        _selfHostedRelay.SetRelayIdentity(new PublicIdentityId(exchange.RelayIdentityId));
         await _transport
             .StartAsync(IPAddress.Any, new PortNumber(exchange.RequestedPort), ct)
             .ConfigureAwait(false);
         return _transport.BoundPort?.Value;
     }
 
-    public async Task<DomainResult> ProvisionLinkedMailboxesAsync(
+    public Task<DomainResult> ProvisionLinkedMailboxesAsync(
         IEnumerable<PublicIdentityId> personaIds,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => ProvisionLinkedMailboxesCoreAsync(personaIds, t), ct);
+
+    private async Task<DomainResult> ProvisionLinkedMailboxesCoreAsync(
+        IEnumerable<PublicIdentityId> personaIds,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(personaIds);
 
         var failures = new List<string>();
-        foreach (var personaId in personaIds)
+        var distinctPersonaIds = personaIds.Distinct().ToList();
+
+        // Phase 1: provision every persona's linked mailboxes — failures aggregate.
+        foreach (var personaId in distinctPersonaIds)
         {
             var result = await _directory
                 .ProvisionLinkedMailboxesAsync(personaId, ct)
@@ -235,6 +300,51 @@ public sealed class ExchangeDirectoryService : IExchangeDirectory
             if (result.IsFailure)
             {
                 failures.Add($"{personaId.Value}: {result.Error.Description}");
+            }
+        }
+
+        // Phase 2: single directory read after all provisioning — provisioning can add
+        // links, so the snapshot must be post-provision (not hoisted above phase 1).
+        var allRelays = await _directory.ListAsync(ct).ConfigureAwait(false);
+        foreach (var personaId in distinctPersonaIds)
+        {
+            var relays = allRelays
+                .Where(e => e.LinkedOwnerIdentityIds.Contains(personaId))
+                .ToList();
+            foreach (var entry in relays)
+            {
+                try
+                {
+                    await _preKeyMaintenance
+                        .EvaluateAsync(
+                            new MailboxDrainTarget(personaId, entry.RelayIdentityId, entry.Endpoint),
+                            forced: true,
+                            ct)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    failures.Add($"{personaId.Value}: pre-key evaluation threw {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+
+            if (relays.Count > 0)
+            {
+                var profile = await _profiles.GetByIdAsync(personaId, ct).ConfigureAwait(false);
+                if (profile is not null)
+                {
+                    using var scope = _scopeFactory.CreateScope();
+                    var publishResult = await scope.ServiceProvider
+                        .GetRequiredService<IProfileSyncWorkflow>()
+                        .PublishOwnProfileAsync(
+                            new PublishOwnProfileCommand(personaId, profile.DisplayName, AdvanceRevision: false),
+                            ct)
+                        .ConfigureAwait(false);
+                    if (publishResult.IsFailure)
+                    {
+                        failures.Add($"{personaId.Value}: {publishResult.Error.Description}");
+                    }
+                }
             }
         }
 

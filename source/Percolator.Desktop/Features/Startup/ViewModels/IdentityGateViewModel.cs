@@ -9,6 +9,7 @@ using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Desktop.Features.Startup.Services;
 using Percolator.Desktop.ViewModels;
 using R3;
 using IPortReservationService = Percolator.Application.Ports.IPortReservationService;
@@ -28,6 +29,7 @@ public partial class IdentityGateViewModel : ViewModelBase
     private readonly IExchangeDirectory _exchanges;
     private readonly IPortReservationService _ports;
     private readonly IDesktopSettingsRepository _settings;
+    private readonly IExchangeLaunchSelectionStore _selectionStore;
     private readonly IIdenticonGenerator _identicons;
     private readonly IWindowHandoffCoordinator _handoff;
     private readonly IWindowManager _windows;
@@ -79,6 +81,7 @@ public partial class IdentityGateViewModel : ViewModelBase
         IExchangeDirectory exchanges,
         IPortReservationService ports,
         IDesktopSettingsRepository settings,
+        IExchangeLaunchSelectionStore selectionStore,
         IIdenticonGenerator identicons,
         IWindowHandoffCoordinator handoff,
         IWindowManager windows,
@@ -88,6 +91,7 @@ public partial class IdentityGateViewModel : ViewModelBase
         _exchanges = exchanges ?? throw new ArgumentNullException(nameof(exchanges));
         _ports = ports ?? throw new ArgumentNullException(nameof(ports));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _selectionStore = selectionStore ?? throw new ArgumentNullException(nameof(selectionStore));
         _identicons = identicons ?? throw new ArgumentNullException(nameof(identicons));
         _handoff = handoff ?? throw new ArgumentNullException(nameof(handoff));
         _windows = windows ?? throw new ArgumentNullException(nameof(windows));
@@ -163,9 +167,7 @@ public partial class IdentityGateViewModel : ViewModelBase
             _personaList.Clear();
             foreach (var entry in entries)
             {
-                var model = BuildModel(entry);
-                _personaList.Add(model);
-                await ProbeCardAsync(model, ct).ConfigureAwait(true);
+                _personaList.Add(BuildModel(entry));
             }
 
             // The Exchange `+` tile stays ghosted until the first successful launch marks
@@ -177,9 +179,11 @@ public partial class IdentityGateViewModel : ViewModelBase
 
             _exchangeList.Clear();
             var exchangeEntries = await _exchanges.ListAsync(ct).ConfigureAwait(true);
+            var persistedSelection = await _selectionStore.LoadAsync(ct).ConfigureAwait(true);
             foreach (var exchangeEntry in exchangeEntries.Where(e => e.IsSelfHosted))
             {
                 var tile = BuildExchangeTile(exchangeEntry);
+                tile.IsSelectedForLaunch = persistedSelection.Contains(exchangeEntry.RelayIdentityId);
                 _exchangeList.Add(tile);
                 await ProbeExchangeAsync(tile, ct).ConfigureAwait(true);
             }
@@ -209,31 +213,12 @@ public partial class IdentityGateViewModel : ViewModelBase
         var exchangeDescriptors = new List<ExchangeLaunchDescriptor>();
         try
         {
+            await PersistSelectedExchangeIdsAsync(ct).ConfigureAwait(true);
+
+            // Personas bind no local ports — only self-hosted exchanges lease sockets.
             foreach (var persona in _personaList.Where(p => p.IsSelected).ToList())
             {
-                var lease = await _ports.AcquireAsync(persona.EffectivePort, ct).ConfigureAwait(true);
-                if (lease is null)
-                {
-                    persona.PortStatus = PortStatus.Unavailable;
-                    BannerMessage = $"All default ports are busy; {persona.DisplayName} cannot launch.";
-                    DisposeLeases(descriptors, exchangeDescriptors);
-                    return;
-                }
-
-                if (lease.Port != persona.EffectivePort)
-                {
-                    // Race recovery: another process claimed the port between selection
-                    // and launch — re-lease the next free port and surface the banner.
-                    persona.EffectivePort = lease.Port;
-                    persona.PortStatus = PortStatus.AutoSelected;
-                    BannerMessage =
-                        $"Port {persona.PreferredPort} was claimed by another application. " +
-                        $"Re-leased port {lease.Port} for {persona.DisplayName}.";
-                }
-
-                descriptors.Add(new PersonaLaunchDescriptor(
-                    persona.IdentityId, persona.DisplayName, lease.Port, lease));
-                await PersistBoundPortAsync(persona.IdentityId.Value, lease.Port, ct).ConfigureAwait(true);
+                descriptors.Add(new PersonaLaunchDescriptor(persona.IdentityId, persona.DisplayName));
             }
 
             foreach (var exchange in _exchangeList
@@ -244,7 +229,7 @@ public partial class IdentityGateViewModel : ViewModelBase
                 {
                     exchange.PortStatus = PortStatus.Unavailable;
                     BannerMessage = $"All default ports are busy; {exchange.DisplayName} cannot launch.";
-                    DisposeLeases(descriptors, exchangeDescriptors);
+                    DisposeLeases(exchangeDescriptors);
                     return;
                 }
 
@@ -314,7 +299,7 @@ public partial class IdentityGateViewModel : ViewModelBase
         {
             // Handoff owns leases only after a successful transition — on failure, release
             // them here so no bound socket lingers ([DEP-DESKTOP-PRE-ACTIVATION-STEALTH]).
-            DisposeLeases(descriptors, exchangeDescriptors);
+            DisposeLeases(exchangeDescriptors);
             throw;
         }
         finally
@@ -327,14 +312,9 @@ public partial class IdentityGateViewModel : ViewModelBase
     [RelayCommand]
     private async Task CreatePersonaAsync(CancellationToken ct)
     {
-        var probe = await _ports
-            .ProbeNextAvailableAsync(PersonaDirectoryService.DefaultPreferredPort, GetClaimedPorts(), ct)
-            .ConfigureAwait(true);
-        var initialPort = probe.Port ?? PersonaDirectoryService.DefaultPreferredPort;
-
         var result = await _windows
             .ShowDialogAsync<CreatePersonaDialogViewModel, PersonaEditorInput, PersonaEditorResult?>(
-                PersonaEditorInput.ForCreate(initialPort))
+                PersonaEditorInput.ForCreate())
             .ConfigureAwait(true);
         if (result?.IdentityId is null)
         {
@@ -345,12 +325,11 @@ public partial class IdentityGateViewModel : ViewModelBase
         try
         {
             var entry = await _directory
-                .CreateAsync(result.IdentityId.Value, result.DisplayName, result.PreferredPort, ct)
+                .CreateAsync(result.IdentityId.Value, result.DisplayName, result.StatusBio, result.CustomAvatarPng, ct)
                 .ConfigureAwait(true);
             var model = BuildModel(entry);
             model.IsSelected = true;
             _personaList.Add(model);
-            await ProbeCardAsync(model, ct).ConfigureAwait(true);
             RefreshDerivedState();
         }
         finally
@@ -370,7 +349,12 @@ public partial class IdentityGateViewModel : ViewModelBase
 
         var result = await _windows
             .ShowDialogAsync<CreatePersonaDialogViewModel, PersonaEditorInput, PersonaEditorResult?>(
-                PersonaEditorInput.ForEdit(persona.DisplayName, persona.PreferredPort, persona.IdentityId))
+                PersonaEditorInput.ForEdit(
+                    persona.DisplayName,
+                    preferredPort: null,
+                    persona.IdentityId,
+                    statusBio: persona.StatusBio,
+                    avatarPng: persona.AvatarBytes))
             .ConfigureAwait(true);
         if (result is null)
         {
@@ -381,13 +365,12 @@ public partial class IdentityGateViewModel : ViewModelBase
         try
         {
             await _directory
-                .RenameAsync(persona.IdentityId, result.DisplayName, ct)
+                .UpdateProfileAsync(persona.IdentityId, result.DisplayName, result.StatusBio, result.CustomAvatarPng, ct)
                 .ConfigureAwait(true);
-            await PersistPortPreferenceAsync(persona.IdentityId.Value, result.PreferredPort, ct).ConfigureAwait(true);
 
             persona.DisplayName = result.DisplayName;
-            persona.PreferredPort = result.PreferredPort;
-            await ProbeCardAsync(persona, ct).ConfigureAwait(true);
+            persona.StatusBio = result.StatusBio;
+            persona.AvatarBytes = result.CustomAvatarPng;
         }
         finally
         {
@@ -525,28 +508,12 @@ public partial class IdentityGateViewModel : ViewModelBase
         IsOnboardingActive = false;
     }
 
-    /// <summary>Applies the port popover value: persists the preference and re-probes.</summary>
-    [RelayCommand]
-    private async Task ApplyPortOverrideAsync(SelectablePersonaModel? persona, CancellationToken ct)
-    {
-        if (persona is null)
-        {
-            return;
-        }
-
-        persona.IsPortEditorOpen = false;
-        persona.PreferredPort = persona.PortEditorValue;
-        await PersistPortPreferenceAsync(persona.IdentityId.Value, persona.PreferredPort, ct).ConfigureAwait(true);
-        await ProbeCardAsync(persona, ct).ConfigureAwait(true);
-    }
-
     /// <summary>Clears the inline conflict/recovery banner.</summary>
     [RelayCommand]
     private void DismissBanner() => BannerMessage = null;
 
     private bool CanLaunch() =>
         !IsBusy
-        && !_personaList.Any(p => p.IsSelected && p.HasUnresolvedConflict)
         && !_exchangeList.Any(e => e.IsSelectedForLaunch && e.HasUnresolvedConflict)
         && (_personaList.Any(p => p.IsSelected) || _exchangeList.Any(e => e.IsSelectedForLaunch));
 
@@ -569,7 +536,7 @@ public partial class IdentityGateViewModel : ViewModelBase
             .ToList();
 
     private static PersonaDirectoryEntry ToPersonaEntry(SelectablePersonaModel model) =>
-        new(model.IdentityId, model.DisplayName, model.PreferredPort, model.LastBoundPort, model.AutoStart, 0);
+        new(model.IdentityId, model.DisplayName, model.AutoStart, 0);
 
     private void OnExchangeStateChanged()
     {
@@ -601,25 +568,6 @@ public partial class IdentityGateViewModel : ViewModelBase
         OnPersonaStateChanged();
     }
 
-    private async Task ProbeCardAsync(SelectablePersonaModel persona, CancellationToken ct)
-    {
-        var probe = await _ports.ProbeAsync(persona.PreferredPort, ct).ConfigureAwait(true);
-        switch (probe.Status)
-        {
-            case PortProbeStatus.Ready:
-                persona.EffectivePort = persona.PreferredPort;
-                persona.PortStatus = PortStatus.Ready;
-                break;
-            case PortProbeStatus.AutoSelected:
-                persona.EffectivePort = probe.Port!.Value;
-                persona.PortStatus = PortStatus.AutoSelected;
-                break;
-            default:
-                persona.PortStatus = PortStatus.Unavailable;
-                break;
-        }
-    }
-
     /// <summary>Only self-hosted exchanges bind local ports — remote tiles skip the probe.</summary>
     private async Task ProbeExchangeAsync(ExchangeTileViewModel exchange, CancellationToken ct)
     {
@@ -645,11 +593,14 @@ public partial class IdentityGateViewModel : ViewModelBase
         }
     }
 
-    private async Task PersistPortPreferenceAsync(Guid identityId, int port, CancellationToken ct)
+    /// <summary>Remembers the exchange launch selection across gate visits ([DESK-GATE-EXCHANGE-SELECTION]).</summary>
+    private Task PersistSelectedExchangeIdsAsync(CancellationToken ct)
     {
-        var entity = await _settings.GetAsync(identityId, ct).ConfigureAwait(false)
-            ?? new IdentityLaunchSettings(port, null, false, 0);
-        await _settings.SaveAsync(identityId, entity with { PreferredPort = port }, ct).ConfigureAwait(false);
+        var ids = _exchangeList
+            .Where(e => e.IsSelectedForLaunch)
+            .Select(e => e.RelayIdentityId)
+            .ToArray();
+        return _selectionStore.SaveAsync(ids, ct);
     }
 
     private async Task PersistBoundPortAsync(Guid identityId, int port, CancellationToken ct)
@@ -685,7 +636,7 @@ public partial class IdentityGateViewModel : ViewModelBase
         {
             await _settings.SaveAsync(
                 target.IdentityId.Value,
-                new IdentityLaunchSettings(target.PreferredPort, null, enabled, all.Count),
+                new IdentityLaunchSettings(PersonaDirectoryService.DefaultPreferredPort, null, enabled, all.Count),
                 ct).ConfigureAwait(false);
         }
     }
@@ -705,11 +656,8 @@ public partial class IdentityGateViewModel : ViewModelBase
 
     private HashSet<int> GetClaimedPorts()
     {
+        // Personas bind no listening port — only self-hosted exchanges claim ports.
         var claimed = new HashSet<int>();
-        foreach (var p in _personaList)
-        {
-            claimed.Add(p.PreferredPort);
-        }
         foreach (var e in _exchangeList)
         {
             claimed.Add(e.PreferredPort);
@@ -717,21 +665,11 @@ public partial class IdentityGateViewModel : ViewModelBase
         return claimed;
     }
 
-    private static void DisposeLeases(
-        IEnumerable<PersonaLaunchDescriptor> descriptors,
-        IEnumerable<ExchangeLaunchDescriptor>? exchangeDescriptors = null)
+    private static void DisposeLeases(IEnumerable<ExchangeLaunchDescriptor> exchangeDescriptors)
     {
-        foreach (var descriptor in descriptors)
+        foreach (var descriptor in exchangeDescriptors)
         {
             descriptor.Lease.Dispose();
-        }
-
-        if (exchangeDescriptors is not null)
-        {
-            foreach (var descriptor in exchangeDescriptors)
-            {
-                descriptor.Lease.Dispose();
-            }
         }
     }
 

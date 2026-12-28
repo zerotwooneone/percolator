@@ -43,9 +43,12 @@ using Percolator.Infrastructure.Adapters;
 using Percolator.Infrastructure.Common;
 using Percolator.Infrastructure.Events;
 using Percolator.Infrastructure.Maintenance;
+using Percolator.Application.Connections;
+using Percolator.Application.Identities;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Queries;
 using Percolator.Infrastructure.Persistence.Repositories;
+using Percolator.Infrastructure.Persistence.Workflows;
 using Percolator.Infrastructure.Plugins.BlobStorage;
 using Percolator.Infrastructure.Plugins.FileTransfer;
 using Percolator.Infrastructure.Security;
@@ -230,6 +233,14 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IRelayLedgerRepository>(sp => sp.GetRequiredService<SqliteRelayLedgerRepository>());
         services.AddSingleton<IPeerProfileRepository, SqlitePeerProfileRepository>();
         services.AddSingleton<IPeerMailboxRoutingRepository, SqlitePeerMailboxRoutingRepository>();
+
+        // Entity teardown workflows — singletons over the pooled context factory; every
+        // multi-table delete runs in one transaction and publishes events post-commit.
+        services.AddSingleton<IPersonaDeletionWorkflow, SqlitePersonaDeletionWorkflow>();
+        services.AddSingleton<IPeerDeletionWorkflow, SqlitePeerDeletionWorkflow>();
+        services.AddSingleton<IPeerVerificationWorkflow, PeerVerificationWorkflow>();
+        services.AddSingleton<IRelayDeletionWorkflow, SqliteRelayDeletionWorkflow>();
+
         services.AddScoped<ILocalRelayAssociationRepository, SqliteLocalRelayAssociationRepository>();
         services.AddScoped<IPendingMailboxRegistrationRepository, SqlitePendingMailboxRegistrationRepository>();
         services.AddScoped<IExchangeRegistrationModerationService, Percolator.Application.Hosting.ExchangeRegistrationModerationService>();
@@ -266,6 +277,7 @@ public static class InfrastructureServiceCollectionExtensions
         // Session-bound: opens one scope per mailbox drain to resolve the per-node
         // ISealedEnvelopeUnwrapper/IInboundIngressPipeline (CTX-02 lifetime audit).
         services.AddSingleton<IRelayMailboxProvisioner, GrpcRelayMailboxProvisioner>();
+        services.AddSingleton<IRelayPortProbe, TcpRelayPortProbe>();
         services.AddSingleton<IRelayMailboxClient, GrpcRelayMailboxClient>();
         services.AddSingleton<IAnonymousGroupRelayClient, GrpcAnonymousGroupRelayClient>();
         services.AddSingleton<IRelayAuthCredentialClient, GrpcRelayAuthCredentialClient>();
@@ -343,6 +355,14 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IPreKeyBundleProvider, PreKeyBundleProviderAdapter>();
         services.AddScoped<IProfileDeliveryClient, GrpcProfileDeliveryClient>();
         services.AddScoped<IProfileManager, ProfileManager>();
+
+        services.AddSingleton<ISelfHostedRelayIdentityContext, SelfHostedRelayIdentityContext>();
+        // Relay endpoints require a non-nullable PublicIdentityId at construction; resolve it
+        // from the self-hosted context and fail fast when no exchange has established one.
+        services.AddScoped(typeof(Percolator.Domain.Identities.PublicIdentityId), sp =>
+            sp.GetRequiredService<ISelfHostedRelayIdentityContext>().RelayIdentityId
+            ?? throw new InvalidOperationException(
+                "Self-hosted relay identity is not set — an exchange must be launched before relay endpoints resolve."));
 
         services.AddScoped<UnauthenticatedDeliveryEndpoint>();
         services.AddScoped<AuthenticatedRelayEndpoint>();

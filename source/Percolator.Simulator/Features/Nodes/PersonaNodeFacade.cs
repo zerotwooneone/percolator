@@ -772,7 +772,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             var inviteQuery = ports.Resolve<IGroupInvitationQueryService>();
             var contactQuery = ports.Resolve<IPeerContactQueryService>();
 
-            var pending = await inviteQuery.GetPendingInvitationsAsync(ct).ConfigureAwait(false);
+            var pending = await inviteQuery.GetPendingInvitationsAsync(PublicIdentityId, ct).ConfigureAwait(false);
             var result = new List<PendingGroupInviteReadModel>();
 
             foreach (var inv in pending)
@@ -807,7 +807,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             var lifecycle = ports.Resolve<IGroupLifecycleService>();
 
             var invId = new InvitationId(invitationId);
-            var invitation = (await inviteQuery.GetPendingInvitationsAsync(ct).ConfigureAwait(false))
+            var invitation = (await inviteQuery.GetPendingInvitationsAsync(PublicIdentityId, ct).ConfigureAwait(false))
                 .FirstOrDefault(i => i.InvitationId == invId);
             if (invitation == null)
             {
@@ -834,7 +834,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             var lifecycle = ports.Resolve<IGroupLifecycleService>();
 
             var invId = new InvitationId(invitationId);
-            var invitation = (await inviteQuery.GetPendingInvitationsAsync(ct).ConfigureAwait(false))
+            var invitation = (await inviteQuery.GetPendingInvitationsAsync(PublicIdentityId, ct).ConfigureAwait(false))
                 .FirstOrDefault(i => i.InvitationId == invId);
             if (invitation == null)
             {
@@ -852,8 +852,8 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         {
             var inviteQuery = ports.Resolve<IGroupInvitationQueryService>();
 
-            var pendingInvites = await inviteQuery.GetPendingInvitationsAsync(ct).ConfigureAwait(false);
-            var invite = pendingInvites.FirstOrDefault(i => i.TargetGroupChannelId == channelId || string.Equals(i.GroupName, groupName, StringComparison.OrdinalIgnoreCase));
+            var pendingInvites = await inviteQuery.GetPendingInvitationsAsync(PublicIdentityId, ct).ConfigureAwait(false);
+            var invite = pendingInvites.FirstOrDefault(i => i.TargetGroupChannelId == channelId);
             if (invite == null)
             {
                 return DomainResult.Failure(new DomainError("INVITATION_NOT_FOUND", $"No pending group invitation found for group '{groupName}'."));
@@ -1059,16 +1059,17 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                 return cached;
             }
 
-            var png = await profileQuery.GetAvatarAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
-            if (png is not null)
+            var avatar = await ports.Resolve<IPeerAvatarQueryService>()
+                .GetAvatarAsync(PublicIdentityId, peerId, ct).ConfigureAwait(false);
+            if (avatar is not null)
             {
                 // No negative caching: a null result can mean "no avatar", "blob not yet
                 // downloaded", or "snapshot not yet persisted" — none are safe to pin for a
                 // whole revision. The next read retries the cache gate.
-                _avatarCache.Set(peerId, profile.Revision, png);
+                _avatarCache.Set(peerId, profile.Revision, avatar.ToArray());
             }
 
-            return png;
+            return avatar?.ToArray();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

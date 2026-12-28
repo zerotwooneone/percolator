@@ -83,6 +83,7 @@ public class ChatPayloadHandlerTests
             _contactRepo,
             _groupLifecycleService,
             _relayDirectory,
+            ConfirmerFactory.Create(_channelRepo),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<ChatPayloadHandler>.Instance);
     }
 
@@ -605,6 +606,7 @@ public class ChatPayloadHandlerTests
             new InMemoryPeerContactRepository(),
             new FakeGroupLifecycleService(),
             new FakeRelayDirectory(),
+            ConfirmerFactory.Create(bobChannelRepo),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<ChatPayloadHandler>.Instance);
 
         var localResult = await aliceService.SetDisappearingTimerAsync(channelId, 30u);
@@ -1242,7 +1244,7 @@ public class ChatPayloadHandlerTests
         var result = await _sut.HandleInboundAsync(context);
 
         result.IsSuccess.Should().BeTrue();
-        var stored = await _invitationRepo.GetByIdAsync(new InvitationId("invite-999"));
+        var stored = await _invitationRepo.GetByIdAsync(channel.OwnerIdentityId, new InvitationId("invite-999"));
         stored.Should().NotBeNull();
         stored!.InviterId.Should().Be(channel.RemotePeerId);
     }
@@ -1336,6 +1338,72 @@ public class ChatPayloadHandlerTests
     }
 
     [Test]
+    public async Task GroupMessageBeforeRosterSync_ReconcilesAndDeliversMessage()
+    {
+        // Sender is only invited locally — their promotion committed on the relay but
+        // hasn't synced yet. Append fails SENDER_NOT_MEMBER; the handler must reconcile
+        // once and retry rather than dropping the message.
+        var senderId = PublicIdentityId.New();
+        var group = ChatTestFactory.CreateGroupChannel(_timeProvider);
+        var adminId = group.Members.First().Id;
+        group.InviteMember(adminId, senderId, ChannelRole.Member, _timeProvider).IsSuccess.Should().BeTrue();
+        await _channelRepo.SaveGroupAsync(group);
+
+        var synchronizer = new FakeGroupStateSynchronizer
+        {
+            OnReconcile = async (channelId, _, ct) =>
+            {
+                var reloaded = await _channelRepo.GetGroupByIdAsync(channelId, ct);
+                reloaded!.PromotePendingMember(senderId, _timeProvider).IsSuccess.Should().BeTrue();
+                await _channelRepo.SaveGroupAsync(reloaded, ct);
+            }
+        };
+        var handler = new ChatPayloadHandler(
+            _chatRepo,
+            _channelRepo,
+            _invitationRepo,
+            _serializer,
+            _timeProvider,
+            _payloadSender,
+            _unknownGroupCache,
+            blobStorage: _blobStorage,
+            _peerProfileRepo,
+            _profileDeliveryClient,
+            _profileManager,
+            _cryptoEngine,
+            _peerMailboxRoutingRepo,
+            _eventPublisher,
+            _introConsentRepo,
+            _contactRepo,
+            _groupLifecycleService,
+            _relayDirectory,
+            ConfirmerFactory.Create(_channelRepo, synchronizer: synchronizer, maxAttempts: 3),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ChatPayloadHandler>.Instance);
+
+        var msgId = PayloadId.New();
+        var msgDto = new ChatMessageDto(
+            msgId,
+            group.Id,
+            _timeProvider.UtcNowUnixMs,
+            "Group hello!",
+            Array.Empty<MentionDto>(),
+            null,
+            null,
+            Array.Empty<MediaAttachmentDto>(),
+            null);
+
+        var envelope = new ChatPayloadEnvelopeDto(ChatPayloadType.Message, _serializer.Serialize(msgDto), Array.Empty<byte>());
+        var context = new InboundPayloadContext(group.Id, adminId, senderId, ChatTestFactory.BobDeviceId, AppId.Chat, _serializer.Serialize(envelope), _timeProvider.UtcNow);
+
+        var result = await handler.HandleInboundAsync(context);
+
+        result.IsSuccess.Should().BeTrue($"reconcile-and-retry must deliver lagging member's message, got {result.Error.Description}");
+        synchronizer.CallCount.Should().BeGreaterThan(0, "a roster reconcile must run before retrying the append");
+        var persistedGroup = await _channelRepo.GetGroupByIdAsync(group.Id);
+        persistedGroup!.Payloads.Should().ContainSingle(p => p.Id == msgId);
+    }
+
+    [Test]
     public async Task HandleInboundAsync_WhenMessageReceivedOnDirectChannel_WithPayloadSender_EnqueuesDeliveryReceipt()
     {
         var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
@@ -1361,6 +1429,7 @@ public class ChatPayloadHandlerTests
             _contactRepo,
             new FakeGroupLifecycleService(),
             new FakeRelayDirectory(),
+            ConfirmerFactory.Create(_channelRepo),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<ChatPayloadHandler>.Instance);
 
 

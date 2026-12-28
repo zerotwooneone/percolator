@@ -11,11 +11,15 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
+using Percolator.Apps.Chat.Features.Groups;
+using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.ViewModels;
+using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Model;
@@ -27,6 +31,8 @@ public sealed class GroupCreationDialogViewModelTests
     private Mock<IDialogContext<GroupCreationDialogParameter, GroupCreationDialogResult>> _dialogContextMock = null!;
     private Mock<IPeerContactQueryService> _contactQueryMock = null!;
     private Mock<IPersonaRelayQueryService> _relayQueryMock = null!;
+    private Mock<IConversationListQueryService> _conversationQueryMock = null!;
+    private Mock<IGroupLifecycleService> _groupLifecycleMock = null!;
     private FakeConversationStateService _conversationStateService = null!;
 
     private RelayEndpoint _relayEndpoint;
@@ -42,7 +48,7 @@ public sealed class GroupCreationDialogViewModelTests
         _relayEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
 
         _dialogContextMock = new Mock<IDialogContext<GroupCreationDialogParameter, GroupCreationDialogResult>>();
-        _dialogContextMock.Setup(d => d.Data).Returns(new GroupCreationDialogParameter(_activePersonaId, _relayEndpoint));
+        _dialogContextMock.Setup(d => d.Data).Returns(new GroupCreationDialogParameter(_activePersonaId, _relayId));
 
         _contactQueryMock = new Mock<IPeerContactQueryService>();
         _contactQueryMock.Setup(c => c.GetContactSummariesAsync(_activePersonaId, It.IsAny<CancellationToken>()))
@@ -57,6 +63,20 @@ public sealed class GroupCreationDialogViewModelTests
             {
                 new PersonaRelayLinkReadModel(_relayId, "Local Relay", _relayEndpoint, false, RelayBindingStatus.Active)
             });
+
+        _conversationQueryMock = new Mock<IConversationListQueryService>();
+        _conversationQueryMock
+            .Setup(q => q.GetConversationsAsync(_activePersonaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ConversationSummaryReadModel>
+            {
+                new(ChannelId.New(), ConversationChannelKind.Direct, _contactId, "Bob", string.Empty,
+                    0UL, 0, null, false, _relayEndpoint.Value, _relayId)
+            });
+
+        _groupLifecycleMock = new Mock<IGroupLifecycleService>();
+        _groupLifecycleMock
+            .Setup(g => g.CreateGroupAsync(It.IsAny<CreateGroupCommand>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<ChannelId>.Success(ChannelId.New()));
 
         _conversationStateService = new FakeConversationStateService();
     }
@@ -73,7 +93,10 @@ public sealed class GroupCreationDialogViewModelTests
             _dialogContextMock.Object,
             _contactQueryMock.Object,
             _relayQueryMock.Object,
+            _conversationQueryMock.Object,
             _conversationStateService,
+            _groupLifecycleMock.Object,
+            TimeProvider.System,
             NullLogger<GroupCreationDialogViewModel>.Instance);
     }
 
@@ -84,7 +107,10 @@ public sealed class GroupCreationDialogViewModelTests
             null!,
             _contactQueryMock.Object,
             _relayQueryMock.Object,
+            _conversationQueryMock.Object,
             _conversationStateService,
+            _groupLifecycleMock.Object,
+            TimeProvider.System,
             NullLogger<GroupCreationDialogViewModel>.Instance);
         act1.Should().Throw<ArgumentNullException>().WithParameterName("dialogContext");
 
@@ -92,7 +118,10 @@ public sealed class GroupCreationDialogViewModelTests
             _dialogContextMock.Object,
             null!,
             _relayQueryMock.Object,
+            _conversationQueryMock.Object,
             _conversationStateService,
+            _groupLifecycleMock.Object,
+            TimeProvider.System,
             NullLogger<GroupCreationDialogViewModel>.Instance);
         act2.Should().Throw<ArgumentNullException>().WithParameterName("contactQueryService");
     }
@@ -135,7 +164,7 @@ public sealed class GroupCreationDialogViewModelTests
         vm.GroupName = "Alpha Team";
         vm.Contacts[0].IsSelected = true;
 
-        vm.CreateGroupCommand.Execute(null);
+        await vm.CreateGroupCommand.ExecuteAsync(null);
 
         _dialogContextMock.Verify(d => d.Close(It.Is<GroupCreationDialogResult>(r =>
             r.IsSuccess &&

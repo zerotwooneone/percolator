@@ -35,6 +35,7 @@ public sealed class DesktopStage2SessionFactoryTests
         stage1Services.AddSingleton(Mock.Of<IIdenticonGenerator>());
         stage1Services.AddSingleton(Mock.Of<Percolator.Application.Ports.IPortReservationService>());
         stage1Services.AddSingleton(Mock.Of<IClipboardService>());
+        stage1Services.AddSingleton(Mock.Of<IToastService>());
         stage1Services.AddSingleton(Mock.Of<IDialogService>());
         stage1Services.AddSingleton(Mock.Of<IFilePickerService>());
         stage1Services.AddSingleton(TimeProvider.System);
@@ -69,13 +70,19 @@ public sealed class DesktopStage2SessionFactoryTests
         var windowManager = session.Services.GetRequiredService<IWindowManager>();
         windowManager.Should().NotBeNull();
 
-        var outboundWorker = session.Services.GetRequiredService<OutboundPendingRetryWorker>();
-        outboundWorker.Should().NotBeNull();
-
         var mainWindowVm = session.Services.GetRequiredService<MainWindowViewModel>();
         mainWindowVm.Should().NotBeNull();
 
         var currentPersonaService = session.Services.GetRequiredService<ICurrentPersonaService>();
         currentPersonaService.Should().NotBeNull();
+
+        var relayStateService = session.Services.GetRequiredService<IRelayStateService>();
+        relayStateService.Should().NotBeNull();
+
+        // Session-scoped link/provision workflows resolve through a child scope.
+        using var scope = session.Services.CreateScope();
+        scope.ServiceProvider.GetRequiredService<Percolator.Application.Delivery.IRelayLinkWorkflow>();
+        scope.ServiceProvider.GetRequiredService<Percolator.Application.Identities.IPersonaProvisioningService>();
+        scope.ServiceProvider.GetRequiredService<Percolator.Apps.Chat.Features.Profiles.IProfileSyncWorkflow>();
     }
 }

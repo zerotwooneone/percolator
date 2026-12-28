@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -32,16 +33,19 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
 
     private readonly IDbContextFactory<PercolatorDbContext> _contextFactory;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly ILogger<SqliteRelayMailboxCapabilityStore> _logger;
     private readonly ConcurrentDictionary<RelayDeviceAccountId, List<ChannelWriter<RelayQueuedEnvelopeRecord>>> _subscribers = new();
     private readonly SemaphoreSlim _enqueueLock = new(1, 1);
     private readonly SemaphoreSlim _registerLock = new(1, 1);
 
     public SqliteRelayMailboxCapabilityStore(
         IDbContextFactory<PercolatorDbContext> contextFactory,
-        IDateTimeProvider timeProvider)
+        IDateTimeProvider timeProvider,
+        ILogger<SqliteRelayMailboxCapabilityStore> logger)
     {
         _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     private static byte[] ToAccountKey(RelayDeviceAccountId account)
@@ -907,6 +911,9 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
         lock (writers)
         {
             writers.Add(writer);
+            _logger.LogDebug(
+                "Mailbox subscriber added for owner {OwnerId} device {DeviceId} (total {Count})",
+                account.OwnerIdentityId.Value, account.DeviceId.Value, writers.Count);
         }
 
         return new Subscription(() =>
@@ -1048,6 +1055,15 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
     {
         if (!_subscribers.TryGetValue(account, out var writers))
         {
+            // The subscriber-list join runs on every missed lookup — only pay for it
+            // when a Debug sink is actually attached.
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug(
+                    "No live mailbox subscribers for owner {OwnerId} device {DeviceId}; envelope {QueueId} waits for next session drain (subscribed devices: {SubscribedAccounts})",
+                    account.OwnerIdentityId.Value, account.DeviceId.Value, envelope.QueueId.Value,
+                    string.Join(",", _subscribers.Keys.Select(k => $"{k.OwnerIdentityId.Value:N}/{k.DeviceId.Value}")));
+            }
             return;
         }
 
@@ -1059,7 +1075,11 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
 
         foreach (var writer in snapshot)
         {
-            writer.TryWrite(envelope);
+            var accepted = writer.TryWrite(envelope);
+            _logger.LogDebug(
+                "Live push of envelope {QueueId} to subscriber of owner {OwnerId} device {DeviceId}: {Result}",
+                envelope.QueueId.Value, account.OwnerIdentityId.Value, account.DeviceId.Value,
+                accepted ? "accepted" : "channel-full");
         }
     }
 

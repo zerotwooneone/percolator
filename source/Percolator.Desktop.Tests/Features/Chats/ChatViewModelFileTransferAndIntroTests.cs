@@ -8,10 +8,12 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using NUnit.Framework;
+using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.FileTransfer.Domain.Common;
@@ -46,7 +48,14 @@ public sealed class ChatViewModelFileTransferAndIntroTests
     private Mock<IFileTransferQueryService> _ftQueryServiceMock = null!;
     private Mock<IDialogService> _dialogServiceMock = null!;
     private Mock<IFilePickerService> _filePickerMock = null!;
-    private Mock<IPeerIntroductionConsentRepository> _introRepoMock = null!;
+    private Mock<IIntroductionQueryService> _introQueryMock = null!;
+    private Mock<IPersonaAvatarCache> _avatarCacheMock = null!;
+    private Mock<IPeerProfileActionService> _peerProfileActionsMock = null!;
+    private Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService> _navigationServiceMock = null!;
+    private Mock<Percolator.Application.Ports.IPeerContactQueryService> _peerContactQueryMock = null!;
+    private Mock<Percolator.Desktop.Common.Services.IToastService> _toastServiceMock = null!;
+    private Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService> _relayStateServiceMock = null!;
+    private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
     private SynchronizationContext? _previousSyncContext;
     private string _tempDir = null!;
 
@@ -73,18 +82,32 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _personaChangedSubject = new Subject<ActivePersonaModel?>();
         _currentPersonaServiceMock = new Mock<ICurrentPersonaService>();
         _currentPersonaServiceMock.Setup(p => p.CurrentPersona)
-            .Returns(new ActivePersonaModel(_myPersonaId, "Alice", 5124));
+            .Returns(new ActivePersonaModel(_myPersonaId, "Alice"));
         _currentPersonaServiceMock.Setup(p => p.CurrentPersonaChanged)
             .Returns(_personaChangedSubject);
 
-        _draftStateService = new ChatDraftStateService(_currentPersonaServiceMock.Object, NullLogger<ChatDraftStateService>.Instance);
+        _draftStateService = new ChatDraftStateService(_currentPersonaServiceMock.Object, new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ChatDraftStateService>.Instance);
         _timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
 
         _actionHandlerMock = new Mock<IFileTransferActionHandler>();
         _ftQueryServiceMock = new Mock<IFileTransferQueryService>();
         _dialogServiceMock = new Mock<IDialogService>();
         _filePickerMock = new Mock<IFilePickerService>();
-        _introRepoMock = new Mock<IPeerIntroductionConsentRepository>();
+        _introQueryMock = new Mock<IIntroductionQueryService>();
+        _avatarCacheMock = new Mock<IPersonaAvatarCache>();
+        _avatarCacheMock
+            .Setup(c => c.GetPeerAvatarAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((byte[]?)null);
+        _peerProfileActionsMock = new Mock<IPeerProfileActionService>();
+        _peerProfileActionsMock
+            .Setup(a => a.GetProfilesAsync(It.IsAny<PublicIdentityId>(), It.IsAny<IEnumerable<PublicIdentityId>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<PublicIdentityId, PeerProfileReadModel>());
+        _navigationServiceMock = new Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService>();
+        _peerContactQueryMock = new Mock<Percolator.Application.Ports.IPeerContactQueryService>();
+        _toastServiceMock = new Mock<Percolator.Desktop.Common.Services.IToastService>();
+        _relayStateServiceMock = new Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService>();
+        _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
                 _channelId,
@@ -107,6 +130,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _personaChangedSubject.Dispose();
         _conversationStateService.Dispose();
         _draftStateService.Dispose();
+        _eventBus.Dispose();
         if (Directory.Exists(_tempDir))
         {
             try { Directory.Delete(_tempDir, true); } catch { }
@@ -129,7 +153,14 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             _ftQueryServiceMock.Object,
             _dialogServiceMock.Object,
             _filePickerMock.Object,
-            _introRepoMock.Object);
+            _introQueryMock.Object,
+            _peerProfileActionsMock.Object,
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
+            _eventBus);
     }
 
     [Test]
@@ -170,7 +201,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         // Arrange: User accepts disclosure
         DialogRequest? capturedRequest = null;
         _dialogServiceMock.Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
-            .Callback<DialogRequest, CancellationToken>((req, _) => capturedRequest = req)
+            .Callback<DialogRequest, CancellationToken, global::Percolator.Desktop.Common.Windowing.IWindowHandle?>((req, _, _) => capturedRequest = req)
             .ReturnsAsync(DialogResult.Primary);
 
         var testFile = Path.Combine(_tempDir, "document.pdf");
@@ -398,7 +429,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             status: IntroductionStatus.Pending,
             createdAtUtc: DateTimeOffset.UtcNow);
 
-        _introRepoMock.Setup(r => r.GetPendingInboundRequestsAsync(_myPersonaId, It.IsAny<CancellationToken>()))
+        _introQueryMock.Setup(r => r.GetPendingInboundRequestsAsync(_myPersonaId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { consent });
 
         _chatServiceMock.Setup(c => c.RespondToIntroductionConsentAsync(It.IsAny<RespondToIntroductionConsentCommand>(), It.IsAny<CancellationToken>()))

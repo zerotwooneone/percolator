@@ -3,10 +3,14 @@ namespace Percolator.Desktop.Common.Session;
 using System;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Percolator.Application.Ports;
 using Percolator.Domain.Security.Ports;
 using Percolator.Infrastructure.DependencyInjection;
 using Percolator.Infrastructure.Vault;
+#if WINDOWS
+using Percolator.Infrastructure.Windows.DependencyInjection;
+#endif
 
 /// <summary>
 /// Desktop-owned <see cref="ISessionHostFactory"/> (CTX-02). The Stage-2 session host is
@@ -31,6 +35,8 @@ public sealed class DesktopStage2SessionFactory : ISessionHostFactory
         ArgumentNullException.ThrowIfNull(masterKey);
 
         var builder = Host.CreateDefaultBuilder();
+        builder.ConfigureLogging(logging =>
+            logging.AddFilter("Microsoft.EntityFrameworkCore", LogLevel.Warning));
         builder.UseDefaultServiceProvider((_, spOptions) =>
         {
             spOptions.ValidateScopes = true;
@@ -46,6 +52,11 @@ public sealed class DesktopStage2SessionFactory : ISessionHostFactory
             services.AddChatInfrastructure();
             services.AddBlobStorageInfrastructure();
             services.AddFileTransferInfrastructure();
+
+#if WINDOWS
+            // Windows-specific overrides: SChannel TLS certificate provider + NTFS sparse file store.
+            services.AddWindowsInfrastructureOverrides();
+#endif
 
             services.AddDesktopSessionServices(_stage1);
         });

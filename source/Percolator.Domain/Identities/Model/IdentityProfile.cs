@@ -7,8 +7,12 @@ namespace Percolator.Domain.Identities.Model;
 
 public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
 {
+    public const int MaxDisplayNameLength = 64;
+
     public override PublicIdentityId Id { get; }
     public string DisplayName { get; private set; }
+    public StatusBio? StatusBio { get; private set; }
+    public AvatarPng? AvatarPng { get; private set; }
     public IdentityRole Role { get; private set; }
     public IdentityState State { get; private set; }
     public DateTimeOffset CreatedAtUtc { get; private set; }
@@ -38,7 +42,9 @@ public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
         IdentityState state,
         DateTimeOffset createdAtUtc,
         DateTimeOffset? disabledAtUtc,
-        uint profileRevision)
+        uint profileRevision,
+        StatusBio? statusBio = null,
+        AvatarPng? avatarPng = null)
     {
         if (!id.IsValid) throw new ArgumentException("PublicIdentityId cannot be empty.", nameof(id));
         if (string.IsNullOrWhiteSpace(displayName)) throw new ArgumentException("DisplayName cannot be null or whitespace.", nameof(displayName));
@@ -49,7 +55,9 @@ public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
         var profile = new IdentityProfile(id, displayName, role, state, createdAtUtc)
         {
             DisabledAtUtc = disabledAtUtc,
-            ProfileRevision = profileRevision
+            ProfileRevision = profileRevision,
+            StatusBio = statusBio,
+            AvatarPng = avatarPng
         };
         return profile;
     }
@@ -65,9 +73,9 @@ public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
             return DomainResult<IdentityProfile>.Failure(new DomainError("INVALID_IDENTITY_ID", "PublicIdentityId cannot be empty."));
         }
 
-        if (string.IsNullOrWhiteSpace(displayName))
+        if (ValidateDisplayName(displayName) is { } createNameError)
         {
-            return DomainResult<IdentityProfile>.Failure(new DomainError("INVALID_DISPLAY_NAME", "DisplayName cannot be null or whitespace."));
+            return DomainResult<IdentityProfile>.Failure(createNameError);
         }
 
         var profile = new IdentityProfile(id, displayName.Trim(), role, IdentityState.Active, timeProvider.UtcNow);
@@ -114,14 +122,32 @@ public sealed class IdentityProfile : AggregateRoot<PublicIdentityId>
 
     public DomainResult Rename(string newDisplayName)
     {
-        if (string.IsNullOrWhiteSpace(newDisplayName))
+        if (ValidateDisplayName(newDisplayName) is { } error)
         {
-            return DomainResult.Failure(new DomainError("INVALID_DISPLAY_NAME", "DisplayName cannot be empty."));
+            return DomainResult.Failure(error);
         }
 
         DisplayName = newDisplayName.Trim();
         return DomainResult.Success();
     }
+
+    public DomainResult UpdateProfileDetails(string displayName, StatusBio? statusBio, AvatarPng? avatarPng)
+    {
+        if (ValidateDisplayName(displayName) is { } error)
+        {
+            return DomainResult.Failure(error);
+        }
+
+        DisplayName = displayName.Trim();
+        StatusBio = statusBio;
+        AvatarPng = avatarPng;
+        return DomainResult.Success();
+    }
+
+    private static DomainError? ValidateDisplayName(string? displayName) =>
+        string.IsNullOrWhiteSpace(displayName) || displayName.Trim().Length > MaxDisplayNameLength
+            ? new DomainError("INVALID_DISPLAY_NAME", $"DisplayName cannot be empty and must be {MaxDisplayNameLength} characters or fewer.")
+            : null;
 
     public uint AdvanceProfileRevision() => ++ProfileRevision;
 }

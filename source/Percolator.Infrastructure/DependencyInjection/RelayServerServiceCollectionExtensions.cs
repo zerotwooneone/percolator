@@ -22,11 +22,17 @@ public static class RelayServerServiceCollectionExtensions
 {
     public static IServiceCollection AddPercolatorRelayServer(
         this IServiceCollection services,
-        PublicIdentityId? relayIdentityId = null)
+        PublicIdentityId relayIdentityId)
     {
         ArgumentNullException.ThrowIfNull(services);
+        if (!relayIdentityId.IsValid)
+        {
+            throw new ArgumentException("Relay server requires a valid PublicIdentityId.", nameof(relayIdentityId));
+        }
 
-        var resolvedRelayId = relayIdentityId ?? PublicIdentityId.New();
+        // Default identity registration for hosts that did not pre-register one;
+        // relay endpoints require a non-nullable PublicIdentityId at construction.
+        services.TryAddSingleton(typeof(PublicIdentityId), _ => relayIdentityId);
 
         services.TryAddSingleton<RelayEphemeralTokenStore>();
         services.TryAddSingleton<NativeSealedSenderAdapter>();

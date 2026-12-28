@@ -10,18 +10,18 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
+using Percolator.Application.Delivery;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Shell.Models;
+using Percolator.Desktop.Features.Shell.Services;
+using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Desktop.Features.Startup.ViewModels;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
-using Percolator.Domain.Delivery.Ports;
-using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
-using Percolator.Domain.Identities.Ports;
-using Percolator.Domain.Identities.ValueObjects;
 using R3;
 
 /// <summary>
@@ -37,8 +37,10 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IWindowManager _windowManager;
     private readonly ILogger<TransportsSidebarViewModel> _logger;
-    private readonly ILocalIdentityKeyStore? _identityKeyStore;
-    private readonly IRelayDirectory? _relayDirectory;
+    /// <summary>Avatar-anchored account flyout VM (persona card, theme, switcher, lock).</summary>
+    public AccountPopoverViewModel AccountPopover { get; }
+
+    private readonly IRelayDeletionWorkflow _relayDeletionWorkflow;
 
     public TransportsSidebarViewModel(
         IShellNavigationStateService navigationService,
@@ -47,8 +49,8 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         ICurrentPersonaService currentPersonaService,
         IWindowManager windowManager,
         ILogger<TransportsSidebarViewModel> logger,
-        ILocalIdentityKeyStore? identityKeyStore = null,
-        IRelayDirectory? relayDirectory = null)
+        AccountPopoverViewModel accountPopover,
+        IRelayDeletionWorkflow relayDeletionWorkflow)
     {
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
         _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
@@ -56,14 +58,20 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _identityKeyStore = identityKeyStore;
-        _relayDirectory = relayDirectory;
+        AccountPopover = accountPopover ?? throw new ArgumentNullException(nameof(accountPopover));
+        _relayDeletionWorkflow = relayDeletionWorkflow ?? throw new ArgumentNullException(nameof(relayDeletionWorkflow));
 
         var view = _relayStateService.Relays;
         Relays = SynchronizationContext.Current != null
             ? view.ToNotifyCollectionChanged(SynchronizationContextCollectionEventDispatcher.Current)
             : view.ToNotifyCollectionChanged();
         Relays.AddTo(ref Bag);
+
+        var railView = _relayStateService.RailItems;
+        RailItems = SynchronizationContext.Current != null
+            ? railView.ToNotifyCollectionChanged(SynchronizationContextCollectionEventDispatcher.Current)
+            : railView.ToNotifyCollectionChanged();
+        RailItems.AddTo(ref Bag);
 
         ActiveTarget = _navigationService.ActiveLeftRailTarget;
 
@@ -80,25 +88,9 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
             .ObserveOnCurrentSynchronizationContext()
             .Subscribe(target =>
             {
-                IsDirectMessagesActive = target is LeftRailTarget.DirectMessagesTarget;
-
-                if (target is LeftRailTarget.RelayTarget relayTarget)
-                {
-                    var match = Relays.FirstOrDefault(r => r.RelayIdentityId == relayTarget.RelayIdentityId);
-                    if (!ReferenceEquals(_selectedRelay, match))
-                    {
-                        _selectedRelay = match;
-                        OnPropertyChanged(nameof(SelectedRelay));
-                    }
-                }
-                else
-                {
-                    if (_selectedRelay != null)
-                    {
-                        _selectedRelay = null;
-                        OnPropertyChanged(nameof(SelectedRelay));
-                    }
-                }
+                SelectedRelay = target is LeftRailTarget.RelayTarget relayTarget
+                    ? Relays.FirstOrDefault(r => r.RelayIdentityId == relayTarget.RelayIdentityId)
+                    : null;
             })
             .AddTo(ref Bag);
 
@@ -106,6 +98,11 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         _currentPersonaService.CurrentPersonaChanged
             .ObserveOnCurrentSynchronizationContext()
             .Subscribe(p => CurrentPersona = p)
+            .AddTo(ref Bag);
+
+        _currentPersonaService.ActivePersonasChanged
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(RefreshCurrentPersonaFromSnapshot)
             .AddTo(ref Bag);
     }
 
@@ -115,15 +112,14 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     public INotifyCollectionChangedSynchronizedViewList<RelayChannelModel> Relays { get; }
 
     /// <summary>
+    /// Root Left-Rail slots (relay tiles and collapsible folders) in display order ([DESK-13]).
+    /// </summary>
+    public INotifyCollectionChangedSynchronizedViewList<RelayRailItemModel> RailItems { get; }
+
+    /// <summary>
     /// Live stream of active left rail navigation target.
     /// </summary>
     public ReadOnlyReactiveProperty<LeftRailTarget> ActiveTarget { get; }
-
-    /// <summary>
-    /// True when Direct Messages is the active left rail selection.
-    /// </summary>
-    [ObservableProperty]
-    private bool _isDirectMessagesActive = true;
 
     /// <summary>
     /// Total count of staged inbound requests awaiting review.
@@ -140,6 +136,14 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     [ObservableProperty]
     private RelayChannelModel? _selectedRelay;
 
+    partial void OnSelectedRelayChanging(RelayChannelModel? oldValue, RelayChannelModel? newValue)
+    {
+        // Keeps RelayChannelModel.IsSelected consistent whether the change came from a rail
+        // click or an external nav-target sync; drives the selection-pill visual.
+        if (oldValue != null) oldValue.IsSelected = false;
+        if (newValue != null) newValue.IsSelected = true;
+    }
+
     partial void OnSelectedRelayChanged(RelayChannelModel? value)
     {
         if (value != null)
@@ -148,6 +152,7 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         }
     }
 
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasCurrentPersona))]
     private ActivePersonaModel? _currentPersona;
@@ -155,14 +160,18 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     /// <summary>True when a valid persona is currently active.</summary>
     public bool HasCurrentPersona => CurrentPersona != null && CurrentPersona.IdentityId.IsValid;
 
-    /// <summary>
-    /// Switches left rail selection to Direct Messages ([NAV-01]).
-    /// </summary>
-    [RelayCommand]
-    public void SelectDirectMessages()
+    private void RefreshCurrentPersonaFromSnapshot(IReadOnlyList<ActivePersonaModel> snapshot)
     {
-        SelectedRelay = null;
-        _navigationService.NavigateLeftRail(LeftRailTarget.DirectMessages);
+        // Persona field updates (profile publish, unread) do not re-fire CurrentPersonaChanged —
+        // re-resolve the current persona from the snapshot.
+        if (CurrentPersona is { } current)
+        {
+            var refreshed = snapshot.FirstOrDefault(p => p.IdentityId == current.IdentityId);
+            if (refreshed is not null && refreshed != current)
+            {
+                CurrentPersona = refreshed;
+            }
+        }
     }
 
     /// <summary>
@@ -178,21 +187,186 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     }
 
     /// <summary>
+    /// Opens the relay-variant inspector drawer for the specified relay tile ([DESK-12]).
+    /// </summary>
+    [RelayCommand]
+    public void OpenRelayInspector(RelayChannelModel? relay)
+    {
+        if (relay is null || !relay.RelayIdentityId.IsValid) return;
+        _navigationService.OpenInspector(new InspectorTarget(InspectorTargetKind.Relay, relay.RelayIdentityId));
+    }
+
+    /// <summary>Toggles a Left-Rail folder's expanded/collapsed state and persists it ([DESK-13]).</summary>
+    [RelayCommand]
+    public async Task ToggleFolderExpandedAsync(RelayFolderModel? folder)
+    {
+        if (folder is null || !TryGetPersona(out var personaId)) return;
+        await _relayStateService
+            .SetFolderExpandedAsync(personaId, folder.FolderId, !folder.IsExpanded)
+            .ConfigureAwait(true);
+    }
+
+    /// <summary>Enters inline rename mode on a folder header ([DESK-13]).</summary>
+    [RelayCommand]
+    public void BeginRenameFolder(RelayFolderModel? folder)
+    {
+        if (folder is null) return;
+        folder.EditName = folder.Name;
+        folder.IsRenaming = true;
+    }
+
+    /// <summary>Commits the inline folder rename (Enter) ([DESK-13]).</summary>
+    [RelayCommand]
+    public async Task CommitRenameFolderAsync(RelayFolderModel? folder)
+    {
+        if (folder is null) return;
+        folder.IsRenaming = false;
+        if (!TryGetPersona(out var personaId)) return;
+        await _relayStateService
+            .RenameFolderAsync(personaId, folder.FolderId, folder.EditName)
+            .ConfigureAwait(true);
+    }
+
+    /// <summary>Cancels the inline folder rename (Escape) ([DESK-13]).</summary>
+    [RelayCommand]
+    public void CancelRenameFolder(RelayFolderModel? folder)
+    {
+        if (folder is null) return;
+        folder.IsRenaming = false;
+        folder.EditName = folder.Name;
+    }
+
+    /// <summary>Dissolves a folder, splicing member relays back into the root slot order ([DESK-13]).</summary>
+    [RelayCommand]
+    public async Task UngroupFolderAsync(RelayFolderModel? folder)
+    {
+        if (folder is null || !TryGetPersona(out var personaId)) return;
+        await _relayStateService
+            .UngroupFolderAsync(personaId, folder.FolderId)
+            .ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// Drop handler for <c>SidebarDragDropBehavior</c> on Left-Rail items — translates
+    /// (source, target, zone) into reorder / group / folder-move / extract service calls ([DESK-13]).
+    /// </summary>
+    [RelayCommand]
+    public async Task DropRailItemAsync(Percolator.Desktop.Common.Behaviors.SidebarDropCommandArgs? args)
+    {
+        if (args?.Source is not RelayRailItemModel source
+            || args.Target is not RelayRailItemModel target
+            || ReferenceEquals(source, target)
+            || !TryGetPersona(out var personaId))
+        {
+            return;
+        }
+
+        var rail = RailItems.ToList();
+        var sourceRelay = source as RelayChannelModel;
+        var targetRelay = target as RelayChannelModel;
+        var targetFolder = target as RelayFolderModel
+            ?? rail.OfType<RelayFolderModel>().FirstOrDefault(f => targetRelay is not null && f.Relays.Contains(targetRelay));
+        var targetMember = targetFolder is not null && targetRelay is not null && targetFolder.Relays.Contains(targetRelay)
+            ? targetRelay
+            : null;
+
+        switch (args.Zone)
+        {
+            case Percolator.Desktop.Common.Behaviors.SidebarDropZone.Into:
+            {
+                // Folders cannot nest inside folders.
+                if (sourceRelay is null) return;
+                if (targetFolder is not null)
+                {
+                    await _relayStateService
+                        .MoveRelayIntoFolderAsync(personaId, sourceRelay.RelayIdentityId, targetFolder.FolderId)
+                        .ConfigureAwait(true);
+                }
+                else if (targetRelay is not null)
+                {
+                    await _relayStateService
+                        .GroupRelaysIntoFolderAsync(personaId, targetRelay.RelayIdentityId, sourceRelay.RelayIdentityId)
+                        .ConfigureAwait(true);
+                }
+                return;
+            }
+            case Percolator.Desktop.Common.Behaviors.SidebarDropZone.Before:
+            case Percolator.Desktop.Common.Behaviors.SidebarDropZone.After:
+            {
+                if (targetMember is not null && targetFolder is not null)
+                {
+                    // Drop on a folder member → move into the folder at the member's position.
+                    if (sourceRelay is null) return;
+                    var memberIndex = targetFolder.Relays.IndexOf(targetMember)
+                        + (args.Zone == Percolator.Desktop.Common.Behaviors.SidebarDropZone.After ? 1 : 0);
+                    await _relayStateService
+                        .MoveRelayIntoFolderAsync(personaId, sourceRelay.RelayIdentityId, targetFolder.FolderId, memberIndex)
+                        .ConfigureAwait(true);
+                    return;
+                }
+
+                var targetRootIndex = rail.IndexOf(target);
+                if (targetRootIndex < 0) return;
+                var insertIndex = args.Zone == Percolator.Desktop.Common.Behaviors.SidebarDropZone.After
+                    ? targetRootIndex + 1
+                    : targetRootIndex;
+
+                if (sourceRelay is not null && !rail.Contains(source))
+                {
+                    // Source is a folder member → extract to the root slot position.
+                    await _relayStateService
+                        .ExtractRelayFromFolderAsync(personaId, sourceRelay.RelayIdentityId, insertIndex)
+                        .ConfigureAwait(true);
+                    return;
+                }
+
+                var fromIndex = rail.IndexOf(source);
+                if (fromIndex < 0) return;
+                // Removing the source slot shifts a later insert position down by one.
+                var toIndex = fromIndex < insertIndex ? insertIndex - 1 : insertIndex;
+                await _relayStateService
+                    .ReorderRailSlotsAsync(personaId, fromIndex, toIndex)
+                    .ConfigureAwait(true);
+                return;
+            }
+        }
+    }
+
+    private bool TryGetPersona(out PublicIdentityId personaId)
+    {
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona is not null && persona.IdentityId.IsValid)
+        {
+            personaId = persona.IdentityId;
+            return true;
+        }
+
+        personaId = default;
+        return false;
+    }
+
+    /// <summary>
     /// Launches the Add Connection dialog and registers any added relay into the Left Rail ([DESK-05], Flow A).
     /// </summary>
     [RelayCommand]
-    public async Task OpenAddConnectionAsync()
+    public Task OpenAddConnectionAsync() => OpenAddConnectionAsync(AddConnectionTab.ConnectToPeer);
+
+    /// <summary>
+    /// Launches the Add Connection dialog preselected on <paramref name="initialTab"/>
+    /// (welcome-screen "Add Relay" vs "Connect to Peer" surface distinct intents).
+    /// </summary>
+    public async Task OpenAddConnectionAsync(AddConnectionTab initialTab)
     {
         var persona = _currentPersonaService.CurrentPersona;
         if (persona == null || !persona.IdentityId.IsValid) return;
 
         try
         {
-            var result = await _windowManager.ShowDialogAsync<AddConnectionDialogViewModel, PublicIdentityId, AddConnectionDialogResult>(persona.IdentityId);
-            if (result != null && result.Status == OutboundConnectionStatus.RelayAdded && !string.IsNullOrWhiteSpace(result.RelayEndpoint))
+            var result = await _windowManager.ShowDialogAsync<AddConnectionDialogViewModel, AddConnectionDialogParams, AddConnectionDialogResult>(new AddConnectionDialogParams(persona.IdentityId, initialTab));
+            if (result != null && result.Status == OutboundConnectionStatus.RelayAdded)
             {
-                _logger.LogInformation("Registering added relay {Endpoint} for persona {PersonaId}", result.RelayEndpoint, persona.IdentityId);
-                await _relayStateService.AddRelayAsync(persona.IdentityId, result.RelayEndpoint).ConfigureAwait(true);
+                // The dialog already ran the full link workflow — just reload the rail.
+                await _relayStateService.LoadRelaysForPersonaAsync(persona.IdentityId).ConfigureAwait(true);
             }
         }
         catch (Exception ex)
@@ -202,75 +376,57 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Launches the Pending Requests review panel ([SYS-CONTACT-CONSENT-GATE]).
+    /// Switches the main pane to the Pending Requests review surface ([SYS-CONTACT-CONSENT-GATE]).
     /// </summary>
     [RelayCommand]
-    public async Task OpenPendingRequestsAsync()
+    public void OpenPendingRequests()
     {
-        var persona = _currentPersonaService.CurrentPersona;
-        if (persona == null || !persona.IdentityId.IsValid) return;
-
-        try
-        {
-            await _windowManager.ShowDialogAsync<PendingRequestsPanelViewModel, PublicIdentityId>(persona.IdentityId);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to open Pending Requests panel");
-        }
+        _navigationService.OpenPendingRequests();
     }
 
     /// <summary>
-    /// Launches the Share My Invitation dialog.
+    /// Context-menu [ Remove Relay ] on a Left Rail icon — "Stop using this Exchange?"
+    /// confirmation, then the atomic unlink-and-shred teardown. A remote relay with no
+    /// remaining bindings is unregistered entirely ([DESK-11]).
     /// </summary>
     [RelayCommand]
-    public async Task OpenShareInvitationAsync()
+    public async Task RemoveRelayAsync(RelayChannelModel? relay, CancellationToken ct)
     {
+        if (relay is null) return;
+
         var persona = _currentPersonaService.CurrentPersona;
         if (persona == null || !persona.IdentityId.IsValid) return;
 
         try
         {
-            IdentityKey? identityKey = _identityKeyStore != null
-                ? await _identityKeyStore.GetIdentityPublicKeyAsync(persona.IdentityId).ConfigureAwait(true)
-                : null;
-
-            IReadOnlyList<RelayEndpoint> linkedRelays = Array.Empty<RelayEndpoint>();
-            var relaySigningKeys = new Dictionary<RelayEndpoint, IdentityKey>();
-            if (_relayDirectory != null)
+            var result = await _windowManager
+                .ShowDialogAsync<StopUsingExchangeDialogViewModel, StopUsingExchangeInput, StopUsingExchangeResult>(
+                    new StopUsingExchangeInput(persona.DisplayName, relay.DisplayName, relay.IsLocalRelayHost))
+                .ConfigureAwait(true);
+            if (result?.Confirmed != true)
             {
-                var allRelays = await _relayDirectory.ListAsync().ConfigureAwait(true);
-                var linkedEntries = allRelays
-                    .Where(r => r.LinkedOwnerIdentityIds.Contains(persona.IdentityId))
-                    .ToList();
-                linkedRelays = linkedEntries
-                    .Select(r => r.Endpoint)
-                    .Distinct()
-                    .ToList();
-                foreach (var entry in linkedEntries)
-                {
-                    if (entry.RelaySigningPublicKey is not null)
-                    {
-                        relaySigningKeys.TryAdd(entry.Endpoint, entry.RelaySigningPublicKey);
-                    }
-                }
+                return;
             }
 
-            var dialogParams = new ShareInvitationDialogParams(
-                IdentityId: persona.IdentityId,
-                DeliveryToken: null,
-                EndpointHosts: new[] { "127.0.0.1" },
-                BoundPort: persona.BoundPort,
-                IdentityKey: identityKey,
-                RelayEndpoint: linkedRelays.FirstOrDefault(),
-                AvailableRelays: linkedRelays,
-                RelaySigningKeys: relaySigningKeys);
+            var unlink = await _relayDeletionWorkflow
+                .UnlinkPersonaFromRelayAsync(
+                    persona.IdentityId,
+                    relay.RelayIdentityId,
+                    purgeOrDeleteMailbox: relay.IsLocalRelayHost && result.PurgeQueuedEnvelopes,
+                    ct)
+                .ConfigureAwait(true);
+            if (unlink.IsFailure)
+            {
+                _logger.LogWarning("Remove Relay failed for {RelayId}: {Error}", relay.RelayIdentityId, unlink.Error.Description);
+                return;
+            }
 
-            await _windowManager.ShowDialogAsync<ShareInvitationDialogViewModel, ShareInvitationDialogParams>(dialogParams);
+            await _relayStateService.LoadRelaysForPersonaAsync(persona.IdentityId).ConfigureAwait(true);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to open Share Invitation dialog");
+            _logger.LogError(ex, "Failed to remove relay {RelayId}", relay.RelayIdentityId);
         }
     }
+
 }

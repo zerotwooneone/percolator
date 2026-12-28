@@ -22,13 +22,19 @@ public interface IPersonaDirectory
     Task<PersonaDirectoryEntry> CreateAsync(
         PublicIdentityId identityId,
         string displayName,
-        int preferredPort,
+        string? statusBio,
+        byte[]? avatarPng,
         CancellationToken ct = default);
 
-    /// <summary>Renames an existing persona (edit-profile path).</summary>
-    Task RenameAsync(
+    /// <summary>
+    /// Updates an existing persona's published profile (display name, bio, avatar) and
+    /// broadcasts to linked relays when present; unlinked personas save locally only.
+    /// </summary>
+    Task UpdateProfileAsync(
         PublicIdentityId identityId,
         string displayName,
+        string? statusBio,
+        byte[]? avatarPng,
         CancellationToken ct = default);
 
     /// <summary>

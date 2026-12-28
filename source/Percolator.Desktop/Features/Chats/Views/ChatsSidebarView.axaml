@@ -2,9 +2,11 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Percolator.Desktop.Features.Chats.ViewModels"
+             xmlns:shell="using:Percolator.Desktop.Features.Shell.ViewModels"
              xmlns:m="using:Percolator.Desktop.Features.Chats.Models"
              xmlns:ui="using:FluentAvalonia.UI.Controls"
              xmlns:controls="using:Percolator.Desktop.Common.Controls"
+             xmlns:behaviors="using:Percolator.Desktop.Common.Behaviors"
              x:Class="Percolator.Desktop.Features.Chats.Views.ChatsSidebarView"
              x:DataType="vm:ChatsSidebarViewModel">
 
@@ -13,106 +15,234 @@
             BorderThickness="0,0,1,0">
         <Grid RowDefinitions="Auto,*">
 
-            <!-- Section Header (e.g. "Direct Messages" or Relay Name) -->
+            <!-- Section Header: relay name or shell title; Quick-Switcher entry when idle -->
             <Border Grid.Row="0"
                     Padding="{StaticResource CardPadding}"
                     BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                     BorderThickness="0,0,0,1">
-                <TextBlock Text="{Binding HeaderTitle}"
-                           Theme="{StaticResource SubtitleTextBlockStyle}"
-                           TextTrimming="CharacterEllipsis" />
+                <Grid>
+                    <TextBlock Text="{Binding HeaderTitle}"
+                               Theme="{StaticResource SubtitleTextBlockStyle}"
+                               TextTrimming="CharacterEllipsis"
+                               IsVisible="{Binding HasSelectedRelay}" />
+                    <Button HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left"
+                            IsVisible="{Binding HasNoRelaySelected}"
+                            Command="{Binding $parent[Window].((shell:MainWindowViewModel)DataContext).OpenQuickSwitcherCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <controls:NerdIcon GlyphType="Magnify" FontSize="14" />
+                            <TextBlock Text="Search / Jump…" VerticalAlignment="Center" />
+                            <TextBlock Text="Ctrl+K"
+                                       Theme="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
             </Border>
 
-            <!-- Conversations List -->
-            <ListBox Grid.Row="1"
-                     ItemsSource="{Binding Conversations}"
-                     SelectedItem="{Binding SelectedConversation, Mode=TwoWay}"
-                     SelectionMode="Single"
-                     Background="Transparent"
-                     IsVisible="{Binding HasConversations}">
-                <ListBox.ItemTemplate>
-                    <DataTemplate x:DataType="m:ConversationSummaryModel">
-                        <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4">
-                            <!-- Avatar / Route indicator -->
-                            <Border Grid.Column="0"
-                                    Width="36" Height="36"
-                                    CornerRadius="18"
-                                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
-                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                                    BorderThickness="1"
-                                    Margin="0,0,8,0">
-                                <controls:NerdIcon GlyphType="DirectRoute"
-                                                   FontSize="18"
-                                                   HorizontalAlignment="Center"
-                                                   VerticalAlignment="Center"
-                                                   Foreground="{DynamicResource AccentFillColorDefaultBrush}" />
-                            </Border>
+            <Grid Grid.Row="1" RowDefinitions="Auto,*,Auto,4,Auto,*,Auto"
+                  IsVisible="{Binding HasSelectedRelay}">
 
-                            <!-- Name, Snippet & Pending status -->
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Grid.Column="0"
-                                               Text="{Binding DisplayName}"
-                                               Theme="{StaticResource BodyStrongTextBlockStyle}"
-                                               TextTrimming="CharacterEllipsis" />
+                    <!-- Pinned DIRECT MESSAGES section -->
+                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="12,10,8,0">
+                        <TextBlock Grid.Column="0"
+                                   Text="DIRECT MESSAGES"
+                                   Theme="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   VerticalAlignment="Center" />
+                        <Button Grid.Column="1"
+                                Classes="subtle"
+                                Padding="6,2"
+                                ToolTip.Tip="Add connection"
+                                Command="{Binding OpenConnectOnRelayCommand}">
+                            <ui:SymbolIcon Symbol="Add" FontSize="12" />
+                        </Button>
+                    </Grid>
 
-                                    <!-- Pending pill -->
-                                    <Border Grid.Column="1"
-                                            Background="{DynamicResource SystemFillColorCautionBrush}"
-                                            CornerRadius="4"
+                    <ListBox Grid.Row="1" ItemsSource="{Binding DirectConversations}"
+                             SelectedItem="{Binding SelectedConversation, Mode=TwoWay}"
+                             SelectionMode="Single"
+                             Background="Transparent"
+                             IsVisible="{Binding IsDirectSectionExpanded}">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="m:ConversationSummaryModel">
+                                <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4"
+                                      behaviors:SidebarDragDropBehavior.IsDragSource="True"
+                                      behaviors:SidebarDragDropBehavior.AcceptsDrop="True"
+                                      behaviors:SidebarDragDropBehavior.DropCommand="{Binding $parent[ListBox].((vm:ChatsSidebarViewModel)DataContext).DropConversationCommand}">
+                                    <Grid.ContextFlyout>
+                                        <MenuFlyout>
+                                            <MenuItem Header="Delete Contact"
+                                                      Command="{Binding $parent[ListBox].((vm:ChatsSidebarViewModel)DataContext).DeletePeerCommand}"
+                                                      CommandParameter="{Binding}" />
+                                        </MenuFlyout>
+                                    </Grid.ContextFlyout>
+                                    <!-- Avatar / Route indicator -->
+                                    <controls:PeerAvatar Grid.Column="0"
+                                                         DisplayName="{Binding DisplayName}"
+                                                         IdentityKeyHex="{Binding PeerOrGroupId.Value}"
+                                                         AvatarBytes="{Binding AvatarBytes}"
+                                                         AvatarSize="36"
+                                                         ShowPresence="False"
+                                                         Margin="0,0,8,0" />
+
+                                    <!-- Name, Snippet & Pending status -->
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Grid.Column="0"
+                                                       Text="{Binding DisplayName}"
+                                                       Theme="{StaticResource BodyStrongTextBlockStyle}"
+                                                       TextTrimming="CharacterEllipsis" />
+
+                                            <!-- Pending pill -->
+                                            <Border Grid.Column="1"
+                                                    Background="{DynamicResource SystemFillColorCautionBrush}"
+                                                    CornerRadius="4"
+                                                    Padding="4,1"
+                                                    Margin="4,0,0,0"
+                                                    IsVisible="{Binding IsPendingOutbound}">
+                                                <TextBlock Text="Pending"
+                                                           FontSize="10"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="Black" />
+                                            </Border>
+                                        </Grid>
+
+                                        <TextBlock Text="{Binding LastMessageSnippet}"
+                                                   Theme="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+
+                                    <!-- Unread badge -->
+                                    <Border Grid.Column="2"
+                                            Background="{DynamicResource SystemFillColorCriticalBrush}"
+                                            CornerRadius="8"
+                                            MinHeight="16" MinWidth="16"
                                             Padding="4,1"
+                                            HorizontalAlignment="Right"
+                                            VerticalAlignment="Center"
                                             Margin="4,0,0,0"
-                                            IsVisible="{Binding IsPendingOutbound}">
-                                        <TextBlock Text="Pending"
+                                            IsVisible="{Binding HasUnread}">
+                                        <TextBlock Text="{Binding UnreadCount}"
                                                    FontSize="10"
                                                    FontWeight="SemiBold"
-                                                   Foreground="Black" />
+                                                   Foreground="White"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center" />
                                     </Border>
                                 </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
 
-                                <TextBlock Text="{Binding LastMessageSnippet}"
-                                           Theme="{StaticResource CaptionTextBlockStyle}"
-                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                           TextTrimming="CharacterEllipsis" />
-                            </StackPanel>
+                    <TextBlock Grid.Row="2" Text="No direct messages on this relay."
+                               Theme="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                               Margin="16,6,0,6"
+                               IsVisible="{Binding !HasDirectConversations}" />
 
-                            <!-- Unread badge -->
-                            <Border Grid.Column="2"
-                                    Background="{DynamicResource SystemFillColorCriticalBrush}"
-                                    CornerRadius="8"
-                                    MinHeight="16" MinWidth="16"
-                                    Padding="4,1"
-                                    HorizontalAlignment="Right"
-                                    VerticalAlignment="Center"
-                                    Margin="4,0,0,0"
-                                    IsVisible="{Binding HasUnread}">
-                                <TextBlock Text="{Binding UnreadCount}"
-                                           FontSize="10"
-                                           FontWeight="SemiBold"
-                                           Foreground="White"
-                                           HorizontalAlignment="Center"
-                                           VerticalAlignment="Center" />
-                            </Border>
-                        </Grid>
-                    </DataTemplate>
-                </ListBox.ItemTemplate>
-            </ListBox>
+                    <GridSplitter Grid.Row="3"
+                                  Height="4"
+                                  HorizontalAlignment="Stretch"
+                                  ResizeDirection="Rows"
+                                  Background="Transparent" />
 
-            <!-- Empty State when no conversations -->
+                    <!-- Pinned GROUPS section -->
+                    <Grid Grid.Row="4" ColumnDefinitions="*,Auto" Margin="12,10,8,0">
+                        <TextBlock Grid.Column="0"
+                                   Text="GROUPS"
+                                   Theme="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   VerticalAlignment="Center" />
+                        <Button Grid.Column="1"
+                                Classes="subtle"
+                                Padding="6,2"
+                                ToolTip.Tip="Create group"
+                                Command="{Binding OpenCreateGroupOnRelayCommand}">
+                            <ui:SymbolIcon Symbol="Add" FontSize="12" />
+                        </Button>
+                    </Grid>
+
+                    <ListBox Grid.Row="5" ItemsSource="{Binding GroupConversations}"
+                             SelectedItem="{Binding SelectedConversation, Mode=TwoWay}"
+                             SelectionMode="Single"
+                             Background="Transparent"
+                             IsVisible="{Binding IsGroupsSectionExpanded}">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="m:ConversationSummaryModel">
+                                <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4"
+                                      behaviors:SidebarDragDropBehavior.IsDragSource="True"
+                                      behaviors:SidebarDragDropBehavior.AcceptsDrop="True"
+                                      behaviors:SidebarDragDropBehavior.DropCommand="{Binding $parent[ListBox].((vm:ChatsSidebarViewModel)DataContext).DropConversationCommand}">
+                                    <Border Grid.Column="0"
+                                            Width="36" Height="36"
+                                            CornerRadius="18"
+                                            Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1"
+                                            Margin="0,0,8,0">
+                                        <controls:NerdIcon GlyphType="RelayedRoute"
+                                                           FontSize="18"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource AccentFillColorDefaultBrush}" />
+                                    </Border>
+
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="{Binding DisplayName}"
+                                                   Theme="{StaticResource BodyStrongTextBlockStyle}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding LastMessageSnippet}"
+                                                   Theme="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+
+                                    <Border Grid.Column="2"
+                                            Background="{DynamicResource SystemFillColorCriticalBrush}"
+                                            CornerRadius="8"
+                                            MinHeight="16" MinWidth="16"
+                                            Padding="4,1"
+                                            HorizontalAlignment="Right"
+                                            VerticalAlignment="Center"
+                                            Margin="4,0,0,0"
+                                            IsVisible="{Binding HasUnread}">
+                                        <TextBlock Text="{Binding UnreadCount}"
+                                                   FontSize="10"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="White"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center" />
+                                    </Border>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <TextBlock Grid.Row="6" Text="No groups on this relay."
+                               Theme="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                               Margin="16,6,0,6"
+                               IsVisible="{Binding !HasGroupConversations}" />
+            </Grid>
+
+            <!-- Zero-relay onboarding state -->
             <StackPanel Grid.Row="1"
                         Spacing="6"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center"
                         Margin="{StaticResource CardPadding}"
-                        IsVisible="{Binding !HasConversations}">
-                <controls:NerdIcon GlyphType="DirectRoute"
+                        IsVisible="{Binding HasNoRelaySelected}">
+                <controls:NerdIcon GlyphType="RelayedRoute"
                                    FontSize="32"
                                    HorizontalAlignment="Center"
                                    Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
-                <TextBlock Text="No conversations yet."
+                <TextBlock Text="Select a relay to view its channels."
                            Theme="{StaticResource BodyStrongTextBlockStyle}"
                            TextAlignment="Center" />
-                <TextBlock Text="Add a direct peer or select a relay to begin chatting."
+                <TextBlock Text="Relays route your conversations — pick one from the left rail, or add a connection to get started."
                            Theme="{StaticResource CaptionTextBlockStyle}"
                            Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                            TextWrapping="Wrap"

@@ -1,5 +1,6 @@
 namespace Percolator.Infrastructure.Tests.Plugins.Chat;
 
+using Microsoft.Extensions.Logging.Abstractions;
 using System;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -166,6 +167,7 @@ public sealed class SqlConversationListQueryServiceTests
         testDb.DbContext.PeerProfiles.Add(new PeerProfileEntity
         {
             PeerId = peer2.Value,
+            OwnerIdentityId = currentUserId.Value,
             DisplayName = "Bob Profile",
             UpdatedAtUtc = DateTimeOffset.UtcNow
         });
@@ -280,5 +282,88 @@ public sealed class SqlConversationListQueryServiceTests
         groupSummary.Title.Should().Be("Engineering Team");
         groupSummary.RemotePeerId.Should().BeNull();
         groupSummary.IsPendingAcceptance.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task GetDirectChannelByPeer_ReturnsMatchingChannelOnly()
+    {
+        using var testDb = new SqliteTestDb();
+        var repo = new SqlChatMessageRepository(testDb.ContextFactory);
+        var convQueryService = new SqlConversationListQueryService(testDb.ContextFactory);
+
+        var targetChannelId = ChannelId.New();
+        var otherChannelId = ChannelId.New();
+        var currentUserId = Domain.Identities.PublicIdentityId.New();
+        var peerId = Domain.Identities.PublicIdentityId.New();
+        var otherPeerId = Domain.Identities.PublicIdentityId.New();
+
+        testDb.DbContext.ChatChannels.Add(new ChatChannelEntity
+        {
+            Id = targetChannelId.Value,
+            Type = 0,
+            Name = string.Empty,
+            OwnerIdentityId = currentUserId.Value,
+            RemotePeerId = peerId.Value,
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+            LastActivityUtc = DateTimeOffset.UtcNow
+        });
+        testDb.DbContext.ChatChannels.Add(new ChatChannelEntity
+        {
+            Id = otherChannelId.Value,
+            Type = 0,
+            Name = string.Empty,
+            OwnerIdentityId = currentUserId.Value,
+            RemotePeerId = otherPeerId.Value,
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+            LastActivityUtc = DateTimeOffset.UtcNow
+        });
+        await testDb.DbContext.SaveChangesAsync();
+
+        await repo.AddAsync(new ChatMessage(
+            PayloadId.New(), targetChannelId, peerId, 1000UL, "hi", readAtUnixMs: null));
+
+        var found = await convQueryService.GetDirectChannelByPeerAsync(
+            currentUserId, peerId, currentTimestampMs: 2000UL);
+
+        found.Should().NotBeNull();
+        found!.ChannelId.Should().Be(targetChannelId);
+        found.RemotePeerId.Should().Be(peerId);
+        found.LastMessageSnippet.Should().Be("hi");
+        found.UnreadCount.Should().Be(1);
+
+        var missing = await convQueryService.GetDirectChannelByPeerAsync(
+            currentUserId, Domain.Identities.PublicIdentityId.New(), currentTimestampMs: 2000UL);
+        missing.Should().BeNull();
+    }
+
+    [Test]
+    public async Task GetDirectChannelByPeer_MatchesEitherDirection()
+    {
+        using var testDb = new SqliteTestDb();
+        var convQueryService = new SqlConversationListQueryService(testDb.ContextFactory);
+
+        var channelId = ChannelId.New();
+        var currentUserId = Domain.Identities.PublicIdentityId.New();
+        var peerId = Domain.Identities.PublicIdentityId.New();
+
+        // Peer-owned channel — the user is the remote side.
+        testDb.DbContext.ChatChannels.Add(new ChatChannelEntity
+        {
+            Id = channelId.Value,
+            Type = 0,
+            Name = string.Empty,
+            OwnerIdentityId = peerId.Value,
+            RemotePeerId = currentUserId.Value,
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+            LastActivityUtc = DateTimeOffset.UtcNow
+        });
+        await testDb.DbContext.SaveChangesAsync();
+
+        var found = await convQueryService.GetDirectChannelByPeerAsync(
+            currentUserId, peerId, currentTimestampMs: 2000UL);
+
+        found.Should().NotBeNull();
+        found!.ChannelId.Should().Be(channelId);
+        found.RemotePeerId.Should().Be(peerId);
     }
 }

@@ -14,7 +14,7 @@ using Percolator.Apps.FileTransfer.Ports;
 
 public sealed class NetworkInterfaceEndpointDiscoveryPort : INetworkEndpointDiscoveryPort
 {
-    private readonly Func<int?> _listenPortProvider;
+    private readonly int? _listenPort;
     private readonly bool _allowLoopback;
 
     public NetworkInterfaceEndpointDiscoveryPort(
@@ -26,15 +26,7 @@ public sealed class NetworkInterfaceEndpointDiscoveryPort : INetworkEndpointDisc
             throw new ArgumentOutOfRangeException(nameof(listenPort), listenPort, "Port must be between 1 and 65535.");
         }
 
-        _listenPortProvider = () => listenPort;
-        _allowLoopback = allowLoopback;
-    }
-
-    public NetworkInterfaceEndpointDiscoveryPort(
-        Func<int?> listenPortProvider,
-        bool allowLoopback = false)
-    {
-        _listenPortProvider = listenPortProvider ?? throw new ArgumentNullException(nameof(listenPortProvider));
+        _listenPort = listenPort;
         _allowLoopback = allowLoopback;
     }
 
@@ -44,7 +36,7 @@ public sealed class NetworkInterfaceEndpointDiscoveryPort : INetworkEndpointDisc
     {
         ct.ThrowIfCancellationRequested();
 
-        int? currentPort = _listenPortProvider();
+        int? currentPort = _listenPort;
         if (!currentPort.HasValue || currentPort.Value is < 1 or > 65535)
         {
             // Ephemeral ICE candidates are gathered dynamically per active transfer session.

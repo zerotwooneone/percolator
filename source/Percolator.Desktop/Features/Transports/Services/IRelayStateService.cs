@@ -20,8 +20,15 @@ public interface IRelayStateService : IDisposable
 {
     /// <summary>
     /// Synchronized read-only projection of configured relays for UI data binding ([UISS-005]).
+    /// Flat list containing every linked relay regardless of folder membership — used for
+    /// id lookups and per-relay telemetry writes.
     /// </summary>
     ISynchronizedView<RelayChannelModel, RelayChannelModel> Relays { get; }
+
+    /// <summary>
+    /// Root Left-Rail slots in display order — relay tiles and collapsible folders ([DESK-13]).
+    /// </summary>
+    ISynchronizedView<RelayRailItemModel, RelayRailItemModel> RailItems { get; }
 
     /// <summary>
     /// Total aggregate unread message count across all configured relays.
@@ -49,12 +56,47 @@ public interface IRelayStateService : IDisposable
     Task RemoveRelayAsync(PublicIdentityId personaId, PublicIdentityId relayId, CancellationToken ct = default);
 
     /// <summary>
-    /// Reorders the Left Rail relay list and persists the order to launch settings.
+    /// Moves a root Left-Rail slot (relay tile or folder) to a new index and persists the layout.
     /// </summary>
-    Task ReorderRelaysAsync(PublicIdentityId personaId, IReadOnlyList<PublicIdentityId> orderedRelayIds, CancellationToken ct = default);
+    Task ReorderRailSlotsAsync(PublicIdentityId personaId, int fromIndex, int toIndex, CancellationToken ct = default);
+
+    /// <summary>
+    /// Groups two root relay tiles into a new folder inserted at the target's slot index.
+    /// Returns the new folder id — <see cref="RelayFolderId.IsValid"/> is false when no
+    /// folder was created.
+    /// </summary>
+    Task<RelayFolderId> GroupRelaysIntoFolderAsync(PublicIdentityId personaId, PublicIdentityId targetRelayId, PublicIdentityId droppedRelayId, string defaultName = "Folder", CancellationToken ct = default);
+
+    /// <summary>
+    /// Moves a relay into an existing folder at <paramref name="insertIndex"/> (append when null).
+    /// An emptied source folder is dissolved.
+    /// </summary>
+    Task MoveRelayIntoFolderAsync(PublicIdentityId personaId, PublicIdentityId relayId, RelayFolderId folderId, int? insertIndex = null, CancellationToken ct = default);
+
+    /// <summary>
+    /// Pulls a relay out of its folder and re-inserts it as a root slot at
+    /// <paramref name="targetRootIndex"/>. An emptied folder is dissolved.
+    /// </summary>
+    Task ExtractRelayFromFolderAsync(PublicIdentityId personaId, PublicIdentityId relayId, int targetRootIndex, CancellationToken ct = default);
+
+    /// <summary>Renames a folder and persists the layout.</summary>
+    Task RenameFolderAsync(PublicIdentityId personaId, RelayFolderId folderId, string newName, CancellationToken ct = default);
+
+    /// <summary>Dissolves a folder, splicing its member relays back into the root slot order.</summary>
+    Task UngroupFolderAsync(PublicIdentityId personaId, RelayFolderId folderId, CancellationToken ct = default);
+
+    /// <summary>Persists a folder's expanded/collapsed state.</summary>
+    Task SetFolderExpandedAsync(PublicIdentityId personaId, RelayFolderId folderId, bool isExpanded, CancellationToken ct = default);
 
     /// <summary>
     /// Updates the runtime connectivity and latency telemetry for an active relay.
     /// </summary>
     void UpdateRelayStatus(PublicIdentityId relayId, RelayConnectionStatus status, int latencyMs);
+
+    /// <summary>
+    /// Pushes per-relay unread aggregates onto <see cref="RelayChannelModel.UnreadCount"/>;
+    /// relays absent from <paramref name="counts"/> reset to zero. Called by
+    /// <c>ConversationStateService</c> whenever the conversation projection changes.
+    /// </summary>
+    void SetRelayUnreadCounts(IReadOnlyDictionary<PublicIdentityId, int> counts);
 }

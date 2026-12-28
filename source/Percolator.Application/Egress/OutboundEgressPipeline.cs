@@ -94,7 +94,7 @@ public sealed class OutboundEgressPipeline : IPayloadSender
                 if (groupChannel == null)
                 {
                     return DomainResult.Failure(new DomainError(
-                        "CHANNEL_NOT_FOUND", "Group channel was not found for sender key distribution."));
+                        DomainErrorCodes.ChannelNotFound, "Group channel was not found for sender key distribution."));
                 }
 
                 var distributionResult = await _groupKeyDistributionService.EnsureSenderKeyDistributedAsync(

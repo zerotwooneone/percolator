@@ -10,6 +10,8 @@ public sealed class PendingGroupInvitation
     public static readonly DomainError InvitationExpiredError = new("INVITATION_EXPIRED", "The group invitation has expired.");
     public static readonly DomainError InvalidStateTransitionError = new("INVALID_STATE_TRANSITION", "Cannot transition invitation from its current state.");
 
+    /// <summary>The local persona that received this invitation (multi-persona vault scoping).</summary>
+    public PublicIdentityId RecipientIdentityId { get; }
     public InvitationId InvitationId { get; }
     public ChannelId TargetGroupChannelId { get; }
     public string GroupName { get; }
@@ -44,6 +46,7 @@ public sealed class PendingGroupInvitation
     public ulong? RespondedAtUnixMs { get; private set; }
 
     public PendingGroupInvitation(
+        PublicIdentityId recipientIdentityId,
         InvitationId invitationId,
         ChannelId targetGroupChannelId,
         string groupName,
@@ -60,6 +63,7 @@ public sealed class PendingGroupInvitation
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(groupName);
 
+        RecipientIdentityId = recipientIdentityId;
         InvitationId = invitationId;
         TargetGroupChannelId = targetGroupChannelId;
         GroupName = groupName;

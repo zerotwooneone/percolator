@@ -7,6 +7,7 @@ using Percolator.Domain.Identities;
 using Percolator.PluginSdk.Events;
 
 public sealed record GroupInvitationReceivedApplicationEvent(
+    PublicIdentityId RecipientIdentityId,
     InvitationId InvitationId,
     ChannelId TargetGroupChannelId,
     string GroupName,

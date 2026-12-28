@@ -4,6 +4,7 @@ namespace Percolator.Desktop.Features.Chats.Models;
 
 using System;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
 
@@ -12,7 +13,6 @@ using Percolator.Domain.Identities;
 /// </summary>
 public enum ConversationRouteType
 {
-    DirectP2P,
     Relayed
 }
 
@@ -34,6 +34,7 @@ public sealed partial class ConversationSummaryModel : ObservableObject
 {
     public ChannelId? ConversationId { get; }
     public PublicIdentityId PeerOrGroupId { get; }
+    public ConversationChannelKind Kind { get; }
     public ConversationRouteType RouteType { get; }
     public PublicIdentityId? RelayId { get; }
 
@@ -42,6 +43,10 @@ public sealed partial class ConversationSummaryModel : ObservableObject
 
     [ObservableProperty]
     private string? _avatarHash;
+
+    /// <summary>Peer-published PNG avatar; null falls back to identicon rendering ([UISS-002]).</summary>
+    [ObservableProperty]
+    private byte[]? _avatarBytes;
 
     [ObservableProperty]
     private string _lastMessageSnippet;
@@ -68,6 +73,7 @@ public sealed partial class ConversationSummaryModel : ObservableObject
         ChannelId? conversationId,
         PublicIdentityId peerOrGroupId,
         string displayName,
+        ConversationChannelKind kind,
         ConversationRouteType routeType,
         PublicIdentityId? relayId,
         string lastMessageSnippet,
@@ -75,10 +81,12 @@ public sealed partial class ConversationSummaryModel : ObservableObject
         int unreadCount = 0,
         bool isPendingOutbound = false,
         ConversationDeliveryStatus deliveryStatus = ConversationDeliveryStatus.None,
-        string? avatarHash = null)
+        string? avatarHash = null,
+        byte[]? avatarBytes = null)
     {
         ConversationId = conversationId;
         PeerOrGroupId = peerOrGroupId;
+        Kind = kind;
         _displayName = string.IsNullOrWhiteSpace(displayName) ? $"Peer {peerOrGroupId.Value:N}"[..12] : displayName;
         RouteType = routeType;
         RelayId = relayId;
@@ -88,5 +96,6 @@ public sealed partial class ConversationSummaryModel : ObservableObject
         _isPendingOutbound = isPendingOutbound;
         _deliveryStatus = deliveryStatus;
         _avatarHash = avatarHash;
+        _avatarBytes = avatarBytes;
     }
 }

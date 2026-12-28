@@ -22,6 +22,18 @@ public sealed class MailboxDrainService
 {
     public const int MaxAttempts = 5;
 
+    /// <summary>
+    /// Ingress failures that can self-heal once roster or sender-key state catches up —
+    /// retained in the spool instead of dead-lettered; the drain replays them when
+    /// <c>GroupRosterSynchronizedApplicationEvent</c> signals the lag has resolved.
+    /// </summary>
+    private static readonly HashSet<string> RetriableIngressErrorCodes = new(StringComparer.Ordinal)
+    {
+        DomainErrorCodes.SenderNotMember,
+        DomainErrorCodes.UnauthorizedGroup,
+        DomainErrorCodes.SenderKeyMissing,
+    };
+
     private readonly IPendingIngressStore _pendingStore;
     private readonly ISealedEnvelopeUnwrapper _unwrapper;
     private readonly IInboundIngressPipeline _ingress;
@@ -63,6 +75,11 @@ public sealed class MailboxDrainService
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(queued);
         ArgumentNullException.ThrowIfNull(session);
+
+        var mailboxAge = _timeProvider.UtcNow - queued.Envelope.EnqueuedAtUtc;
+        _logger.LogInformation(
+            "Mailbox envelope {QueueId} received for owner {OwnerId} on relay {RelayId} after {MailboxAgeMs}ms in relay queue",
+            queued.QueueId.Value, target.OwnerIdentityId.Value, target.RelayIdentityId.Value, (long)mailboxAge.TotalMilliseconds);
 
         var record = await _pendingStore.UpsertAsync(target.OwnerIdentityId, target.RelayIdentityId, session.LocalDeviceId, queued, ct)
             .ConfigureAwait(false);
@@ -182,6 +199,10 @@ public sealed class MailboxDrainService
                 return DomainResult.Success();
             }
 
+            _logger.LogWarning(ex,
+                "Mailbox envelope {QueueId} for owner {OwnerId} failed attempt {Attempt}/{MaxAttempts}; retained for retry",
+                queueId.Value, ownerId.Value, record.Attempts + 1, MaxAttempts);
+
             var transientError = new DomainError("INGRESS_TRANSIENT_FAILURE", ex.Message);
             await _pendingStore.RecordTransientFailureAsync(ownerId, target.RelayIdentityId, queueId, transientError, ct)
                 .ConfigureAwait(false);
@@ -191,9 +212,20 @@ public sealed class MailboxDrainService
 
         if (ingressResult.IsFailure)
         {
+            var ingressError = ingressResult.Error!;
+            if (RetriableIngressErrorCodes.Contains(ingressError.Code) && record.Attempts + 1 < MaxAttempts)
+            {
+                _logger.LogWarning(
+                    "Mailbox envelope {QueueId} for owner {OwnerId} hit retriable ingress lag {ErrorCode} (attempt {Attempt}/{MaxAttempts}); retained in spool",
+                    queueId.Value, ownerId.Value, ingressError.Code, record.Attempts + 1, MaxAttempts);
+                await _pendingStore.RecordTransientFailureAsync(ownerId, target.RelayIdentityId, queueId, ingressError, ct)
+                    .ConfigureAwait(false);
+                return DomainResult.Failure(ingressError);
+            }
+
             _logger.LogWarning(
                 "Dropping rejected mailbox envelope {QueueId} for owner {OwnerId}: {ErrorCode} {ErrorDescription}",
-                queueId.Value, ownerId.Value, ingressResult.Error.Code, ingressResult.Error.Description);
+                queueId.Value, ownerId.Value, ingressError.Code, ingressError.Description);
             await _pendingStore.DeleteAsync(ownerId, target.RelayIdentityId, queueId, ct).ConfigureAwait(false);
             return DomainResult.Success();
         }

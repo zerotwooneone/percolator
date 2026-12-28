@@ -11,9 +11,11 @@ using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Application.Ports;
+using Percolator.Application.Profiles.Events;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk;
+using Percolator.PluginSdk.Events;
 using Percolator.PluginSdk.Profiles;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -35,6 +37,9 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
     private readonly IUploadFormClient _uploadFormClient;
     private readonly IProfileManager _profileManager;
     private readonly IProfileDeliveryClient _profileDeliveryClient;
+    private readonly IPeerProfileRepository _peerProfileRepository;
+    private readonly IBlobStorageService _blobStorage;
+    private readonly IEventPublisher _eventPublisher;
     private readonly IDateTimeProvider _timeProvider;
     private readonly ILogger<ProfileSyncWorkflow> _logger;
 
@@ -53,6 +58,9 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         IUploadFormClient uploadFormClient,
         IProfileManager profileManager,
         IProfileDeliveryClient profileDeliveryClient,
+        IPeerProfileRepository peerProfileRepository,
+        IBlobStorageService blobStorage,
+        IEventPublisher eventPublisher,
         IDateTimeProvider timeProvider,
         ILogger<ProfileSyncWorkflow> logger)
     {
@@ -70,6 +78,9 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         _uploadFormClient = uploadFormClient ?? throw new ArgumentNullException(nameof(uploadFormClient));
         _profileManager = profileManager ?? throw new ArgumentNullException(nameof(profileManager));
         _profileDeliveryClient = profileDeliveryClient ?? throw new ArgumentNullException(nameof(profileDeliveryClient));
+        _peerProfileRepository = peerProfileRepository ?? throw new ArgumentNullException(nameof(peerProfileRepository));
+        _blobStorage = blobStorage ?? throw new ArgumentNullException(nameof(blobStorage));
+        _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -86,12 +97,35 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
             return DomainResult<uint>.Failure(new DomainError("PROFILE_NOT_FOUND", "Identity profile was not found."));
         }
 
+        var trimmedName = command.DisplayName.Trim();
+        // Local vault is the source of truth for bio/avatar — non-updated fields resolve
+        // from the persisted IdentityProfile rather than the remote profile slot.
+        var effectiveBio = command.UpdateStatusBio ? command.StatusBio : profile.StatusBio;
+        var effectiveAvatar = command.UpdateAvatar ? command.Avatar : profile.AvatarPng;
+
+        var updateRes = profile.UpdateProfileDetails(trimmedName, effectiveBio, effectiveAvatar);
+        if (updateRes.IsFailure)
+        {
+            return DomainResult<uint>.Failure(updateRes.Error!);
+        }
+
         var linkedRelays = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
             .Where(entry => entry.LinkedOwnerIdentityIds.Contains(command.OwnerId))
             .ToArray();
         if (linkedRelays.Length == 0)
         {
-            return DomainResult<uint>.Failure(new DomainError("NO_LINKED_RELAY", "Cannot publish profile before linking at least one relay."));
+            // Unlinked-safe path: persist locally and signal UI; no relay publish attempted.
+            if (command.AdvanceRevision)
+            {
+                profile.AdvanceProfileRevision();
+            }
+
+            await _identityProfileRepo.SaveAsync(profile, ct).ConfigureAwait(false);
+            await _eventPublisher.PublishAsync(
+                new LocalPersonaProfileUpdatedEvent(
+                    profile.Id, profile.DisplayName, profile.StatusBio?.Value, profile.ProfileRevision, _timeProvider.UtcNow),
+                ct).ConfigureAwait(false);
+            return DomainResult<uint>.Success(profile.ProfileRevision);
         }
 
         using var profileKey = await _identityKeyStore.GetProfileKeyAsync(command.OwnerId, ct).ConfigureAwait(false);
@@ -105,102 +139,78 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
         uint targetRevision = command.AdvanceRevision ? profile.ProfileRevision + 1u : profile.ProfileRevision;
         DateTimeOffset expiresAtUtc = _timeProvider.UtcNow.AddDays(30);
         var locator = BlindedProfileLocator.Derive(pubKey, profileKey, _cryptoEngine);
-        var trimmedName = command.DisplayName.Trim();
 
         var writeToken = ProfileWriteToken.Derive(privKey, profileKey, _cryptoEngine);
 
         foreach (var relay in linkedRelays)
         {
-            ProfileMetadata? existingDecrypted = null;
-            if (!command.UpdateStatusBio || !command.UpdateAvatar)
+            BlobReference? effectiveAvatarRef = null;
+
+            if (effectiveAvatar is { Length: > 0 } avatar)
             {
-                var existingSlot = await _profileDeliveryClient.FetchProfileAsync(relay.Endpoint.ToUri(), locator, ct).ConfigureAwait(false);
-                if (existingSlot.IsSuccess)
+                using var pngStream = new MemoryStream(avatar.ToArray());
+                var encAvatarResult = await _blobCryptoService.EncryptAndPackageAsync(pngStream, "image/png", ct).ConfigureAwait(false);
+                if (encAvatarResult.IsFailure)
                 {
-                    var decRes = _profileManager.DecryptProfile(
-                        existingSlot.Value.Package, profileKey, _cryptoEngine, existingSlot.Value.HostedRevision);
-                    if (decRes.IsSuccess)
-                    {
-                        existingDecrypted = decRes.Value;
-                    }
+                    return DomainResult<uint>.Failure(encAvatarResult.Error!);
                 }
+
+                var tokensRes = await _relayDirectory.GetMailboxTokensAsync(
+                    command.OwnerId, _localDeviceContext.LocalDeviceId, relay.RelayIdentityId, ct).ConfigureAwait(false);
+                if (tokensRes.IsFailure)
+                {
+                    return DomainResult<uint>.Failure(tokensRes.Error!);
+                }
+
+                var pkg = encAvatarResult.Value!;
+                var avatarBlobId = BlobId.FromSha256(pkg.CiphertextSha256);
+                var formResult = await _uploadFormClient.GetUploadFormAsync(
+                    relay.Endpoint,
+                    new RelayDeviceAccountId(command.OwnerId, _localDeviceContext.LocalDeviceId),
+                    tokensRes.Value!.DrainToken,
+                    pkg.CiphertextStream.Length,
+                    ct).ConfigureAwait(false);
+                if (formResult.IsFailure)
+                {
+                    return DomainResult<uint>.Failure(formResult.Error!);
+                }
+
+                var uploadBlobResult = await _relayBlobClient.UploadBlobAsync(
+                    relay.Endpoint.ToUri(),
+                    avatarBlobId,
+                    pkg.CiphertextStream,
+                    Percolator.Domain.Channels.ValueObjects.ChannelId.New(),
+                    formResult.Value!,
+                    ct: ct).ConfigureAwait(false);
+                if (uploadBlobResult.IsFailure)
+                {
+                    return DomainResult<uint>.Failure(uploadBlobResult.Error!);
+                }
+
+                effectiveAvatarRef = new BlobReference
+                {
+                    Id = avatarBlobId,
+                    CiphertextSha256 = pkg.CiphertextSha256,
+                    EncryptionKey = pkg.EncryptionKey,
+                    BaseNonce = pkg.BaseNonce,
+                    PlaintextSizeBytes = avatar.Length,
+                    CiphertextSizeBytes = pkg.CiphertextStream.Length,
+                    MimeType = "image/png",
+                    ExpiresAtUtc = expiresAtUtc,
+                    StorageMode = BlobStorageMode.PublicRelayBlob,
+                    RelayEndpointUri = relay.Endpoint.ToUri().ToString()
+                };
             }
 
-            var effectiveBio = command.UpdateStatusBio ? command.StatusBio : existingDecrypted?.StatusBio;
-            byte[]? effectiveAvatarBytes;
-            BlobReference? effectiveAvatarRef;
-
-            if (command.UpdateAvatar)
-            {
-                if (command.AvatarPngBytes is { Length: > 0 } pngBytes)
-                {
-                    using var pngStream = new MemoryStream(pngBytes);
-                    var encAvatarResult = await _blobCryptoService.EncryptAndPackageAsync(pngStream, "image/png", ct).ConfigureAwait(false);
-                    if (encAvatarResult.IsFailure)
-                    {
-                        return DomainResult<uint>.Failure(encAvatarResult.Error!);
-                    }
-
-                    var tokensRes = await _relayDirectory.GetMailboxTokensAsync(
-                        command.OwnerId, _localDeviceContext.LocalDeviceId, relay.RelayIdentityId, ct).ConfigureAwait(false);
-                    if (tokensRes.IsFailure)
-                    {
-                        return DomainResult<uint>.Failure(tokensRes.Error!);
-                    }
-
-                    var pkg = encAvatarResult.Value!;
-                    var avatarBlobId = BlobId.FromSha256(pkg.CiphertextSha256);
-                    var formResult = await _uploadFormClient.GetUploadFormAsync(
-                        relay.Endpoint,
-                        new RelayDeviceAccountId(command.OwnerId, _localDeviceContext.LocalDeviceId),
-                        tokensRes.Value!.DrainToken,
-                        pkg.CiphertextStream.Length,
-                        ct).ConfigureAwait(false);
-                    if (formResult.IsFailure)
-                    {
-                        return DomainResult<uint>.Failure(formResult.Error!);
-                    }
-
-                    var uploadBlobResult = await _relayBlobClient.UploadBlobAsync(
-                        relay.Endpoint.ToUri(),
-                        avatarBlobId,
-                        pkg.CiphertextStream,
-                        Percolator.Domain.Channels.ValueObjects.ChannelId.New(),
-                        formResult.Value!,
-                        ct: ct).ConfigureAwait(false);
-                    if (uploadBlobResult.IsFailure)
-                    {
-                        return DomainResult<uint>.Failure(uploadBlobResult.Error!);
-                    }
-
-                    effectiveAvatarBytes = pngBytes;
-                    effectiveAvatarRef = new BlobReference
-                    {
-                        Id = avatarBlobId,
-                        CiphertextSha256 = pkg.CiphertextSha256,
-                        EncryptionKey = pkg.EncryptionKey,
-                        BaseNonce = pkg.BaseNonce,
-                        PlaintextSizeBytes = pngBytes.Length,
-                        CiphertextSizeBytes = pkg.CiphertextStream.Length,
-                        MimeType = "image/png",
-                        ExpiresAtUtc = expiresAtUtc,
-                        StorageMode = BlobStorageMode.PublicRelayBlob,
-                        RelayEndpointUri = relay.Endpoint.ToUri().ToString()
-                    };
-                }
-                else
-                {
-                    effectiveAvatarBytes = null;
-                    effectiveAvatarRef = null;
-                }
-            }
-            else
-            {
-                effectiveAvatarBytes = existingDecrypted?.AvatarBytes;
-                effectiveAvatarRef = existingDecrypted?.AvatarReference;
-            }
-
-            var metadata = new ProfileMetadata(trimmedName, effectiveAvatarBytes, effectiveBio, targetRevision, effectiveAvatarRef);
+            // When the avatar lives as a blob reference, keep raw PNG bytes out of the
+            // encrypted profile slot so it does not duplicate up to 512 KiB alongside
+            // the blob pointer (AvatarPng stays persisted locally on IdentityProfile).
+            var metadata = new ProfileMetadata(
+                trimmedName,
+                effectiveAvatarRef is null ? effectiveAvatar?.ToArray() : null,
+                effectiveBio?.Value,
+                targetRevision,
+                effectiveAvatarRef);
             var uploadRes = await UploadProfileToRelayAsync(
                 relay, command.OwnerId, locator, writeToken, profileKey, metadata, targetRevision, expiresAtUtc, ct).ConfigureAwait(false);
             if (uploadRes.IsFailure)
@@ -209,20 +219,45 @@ public sealed class ProfileSyncWorkflow : IProfileSyncWorkflow
             }
         }
 
-        var renameRes = profile.Rename(trimmedName);
-        if (renameRes.IsFailure)
-        {
-            return DomainResult<uint>.Failure(renameRes.Error!);
-        }
-
         if (command.AdvanceRevision)
         {
             profile.AdvanceProfileRevision();
         }
 
         await _identityProfileRepo.SaveAsync(profile, ct).ConfigureAwait(false);
+        await _eventPublisher.PublishAsync(
+            new LocalPersonaProfileUpdatedEvent(
+                profile.Id, profile.DisplayName, profile.StatusBio?.Value, profile.ProfileRevision, _timeProvider.UtcNow),
+            ct).ConfigureAwait(false);
         await BroadcastProfileToActiveContactsAsync(command.OwnerId, profile.ProfileRevision, ct).ConfigureAwait(false);
         return DomainResult<uint>.Success(profile.ProfileRevision);
+    }
+
+    /// <summary>
+    /// Consented fetch of a peer avatar hosted on a relay the owner is not linked to
+    /// ([HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK] — the caller obtained explicit user consent).
+    /// </summary>
+    public async ValueTask<DomainResult> FetchConsentedUntrustedAvatarAsync(
+        PublicIdentityId ownerId,
+        PublicIdentityId peerId,
+        CancellationToken ct = default)
+    {
+        var record = await _peerProfileRepository.GetByPeerIdAsync(ownerId, peerId, ct).ConfigureAwait(false);
+        if (record?.AvatarReference is not { } avatarRef)
+        {
+            return DomainResult.Failure(new DomainError("AVATAR_NOT_FOUND", "Peer profile has no avatar reference to fetch."));
+        }
+
+        var download = await _blobStorage.DownloadBlobAsync(new BlobDownloadRequest(avatarRef), ct: ct).ConfigureAwait(false);
+        if (download.IsFailure)
+        {
+            return DomainResult.Failure(download.Error);
+        }
+
+        await _eventPublisher.PublishAsync(
+            new PeerProfileUpdatedApplicationEvent(ownerId, peerId, record.Revision, _timeProvider.UtcNow),
+            ct).ConfigureAwait(false);
+        return DomainResult.Success();
     }
 
     private async Task<DomainResult> UploadProfileToRelayAsync(

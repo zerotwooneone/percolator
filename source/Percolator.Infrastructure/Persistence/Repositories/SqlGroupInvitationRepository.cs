@@ -28,6 +28,7 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
 
         var entity = new ChatGroupInvitationEntity
         {
+            RecipientIdentityId = invitation.RecipientIdentityId.Value,
             Id = invitation.InvitationId.Value,
             TargetGroupChannelId = invitation.TargetGroupChannelId.Value,
             GroupName = invitation.GroupName,
@@ -50,6 +51,7 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
             {
                 db.ChatGroupInvitationMembers.Add(new ChatGroupInvitationMemberEntity
                 {
+                    RecipientIdentityId = entity.RecipientIdentityId,
                     InvitationId = entity.Id,
                     Ordinal = i,
                     MemberId = invitation.InitialMembers[i].ToByteArray()
@@ -60,20 +62,22 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
         await db.SaveChangesAsync(ct);
     }
 
-    public async Task<PendingGroupInvitation?> GetByIdAsync(InvitationId invitationId, CancellationToken ct = default)
+    public async Task<PendingGroupInvitation?> GetByIdAsync(
+        Domain.Identities.PublicIdentityId recipientId, InvitationId invitationId, CancellationToken ct = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var idStr = invitationId.Value;
+        var ownerGuid = recipientId.Value;
         var entity = await db.ChatGroupInvitations
             .AsNoTracking()
-            .FirstOrDefaultAsync(i => i.Id == idStr, ct);
+            .FirstOrDefaultAsync(i => i.RecipientIdentityId == ownerGuid && i.Id == idStr, ct);
 
         if (entity == null)
         {
             return null;
         }
 
-        var members = await LoadMembersAsync(db, new[] { idStr }, ct);
+        var members = await LoadMembersAsync(db, new[] { (entity.RecipientIdentityId, idStr) }, ct);
         return ToDomainModel(entity, members);
     }
 
@@ -83,8 +87,9 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var idStr = invitation.InvitationId.Value;
+        var ownerGuid = invitation.RecipientIdentityId.Value;
         var entity = await db.ChatGroupInvitations
-            .FirstOrDefaultAsync(i => i.Id == idStr, ct);
+            .FirstOrDefaultAsync(i => i.RecipientIdentityId == ownerGuid && i.Id == idStr, ct);
 
         if (entity == null)
         {
@@ -97,15 +102,23 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
         await db.SaveChangesAsync(ct);
     }
 
-    public async Task<IReadOnlyList<PendingGroupInvitation>> GetAllPendingAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<PendingGroupInvitation>> GetAllPendingAsync(
+        Domain.Identities.PublicIdentityId? recipientId = null, CancellationToken ct = default)
     {
         await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        var entities = await db.ChatGroupInvitations
+        var query = db.ChatGroupInvitations
             .AsNoTracking()
-            .Where(i => i.Status == (int)GroupInvitationStatus.Pending)
-            .ToListAsync(ct);
+            .Where(i => i.Status == (int)GroupInvitationStatus.Pending);
+        if (recipientId is { } recipient)
+        {
+            var ownerGuid = recipient.Value;
+            query = query.Where(i => i.RecipientIdentityId == ownerGuid);
+        }
 
-        var members = await LoadMembersAsync(db, entities.Select(i => i.Id).ToList(), ct);
+        var entities = await query.ToListAsync(ct);
+
+        var members = await LoadMembersAsync(
+            db, entities.Select(i => (i.RecipientIdentityId, i.Id)).ToList(), ct);
         return entities.Select(e => ToDomainModel(e, members)).ToList();
     }
 
@@ -122,29 +135,38 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
         }
 
         // Explicit member cleanup — do not rely on SQLite FK cascade enforcement.
+        // Match on the composite (RecipientIdentityId, InvitationId) key: invitation ids
+        // are not unique across recipient personas.
         var expiredIds = expired.Select(i => i.Id).ToList();
-        var expiredMembers = await db.ChatGroupInvitationMembers
+        var expiredKeys = expired.Select(i => (i.RecipientIdentityId, i.Id)).ToHashSet();
+        var expiredMembers = (await db.ChatGroupInvitationMembers
             .Where(m => expiredIds.Contains(m.InvitationId))
-            .ToListAsync(ct);
+            .ToListAsync(ct))
+            .Where(m => expiredKeys.Contains((m.RecipientIdentityId, m.InvitationId)))
+            .ToList();
         db.ChatGroupInvitationMembers.RemoveRange(expiredMembers);
         db.ChatGroupInvitations.RemoveRange(expired);
         await db.SaveChangesAsync(ct);
         return expired.Count;
     }
 
-    private static async Task<Dictionary<string, List<Domain.Identities.PublicIdentityId>>> LoadMembersAsync(
+    private static async Task<Dictionary<(Guid RecipientIdentityId, string InvitationId), List<Domain.Identities.PublicIdentityId>>> LoadMembersAsync(
         PercolatorDbContext db,
-        IReadOnlyCollection<string> invitationIds,
+        IReadOnlyCollection<(Guid RecipientIdentityId, string InvitationId)> keys,
         CancellationToken ct)
     {
+        var recipientIds = keys.Select(k => k.RecipientIdentityId).Distinct().ToList();
+        var invitationIds = keys.Select(k => k.InvitationId).Distinct().ToList();
         var memberRows = await db.ChatGroupInvitationMembers
             .AsNoTracking()
-            .Where(m => invitationIds.Contains(m.InvitationId))
+            .Where(m => recipientIds.Contains(m.RecipientIdentityId) && invitationIds.Contains(m.InvitationId))
             .OrderBy(m => m.Ordinal)
             .ToListAsync(ct);
 
+        var wanted = keys.ToHashSet();
         return memberRows
-            .GroupBy(m => m.InvitationId)
+            .Where(m => wanted.Contains((m.RecipientIdentityId, m.InvitationId)))
+            .GroupBy(m => (m.RecipientIdentityId, m.InvitationId))
             .ToDictionary(
                 g => g.Key,
                 g => g.Select(m => Domain.Identities.PublicIdentityId.FromBytes(m.MemberId)).ToList());
@@ -152,13 +174,14 @@ public sealed class SqlGroupInvitationRepository : IGroupInvitationRepository
 
     private static PendingGroupInvitation ToDomainModel(
         ChatGroupInvitationEntity entity,
-        IReadOnlyDictionary<string, List<Domain.Identities.PublicIdentityId>> members)
+        IReadOnlyDictionary<(Guid RecipientIdentityId, string InvitationId), List<Domain.Identities.PublicIdentityId>> members)
     {
-        var initialMembers = members.TryGetValue(entity.Id, out var list) && list.Count > 0
+        var initialMembers = members.TryGetValue((entity.RecipientIdentityId, entity.Id), out var list) && list.Count > 0
             ? list
             : null;
 
         return new PendingGroupInvitation(
+            new Domain.Identities.PublicIdentityId(entity.RecipientIdentityId),
             new InvitationId(entity.Id),
             ChannelId.FromGuid(entity.TargetGroupChannelId),
             entity.GroupName,

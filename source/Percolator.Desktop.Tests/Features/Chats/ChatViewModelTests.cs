@@ -8,10 +8,12 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using NUnit.Framework;
+using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Features.Reactions;
@@ -41,7 +43,14 @@ public sealed class ChatViewModelTests
     private Mock<IFileTransferQueryService> _ftQueryServiceMock = null!;
     private Mock<IDialogService> _dialogServiceMock = null!;
     private Mock<IFilePickerService> _filePickerMock = null!;
-    private Mock<IPeerIntroductionConsentRepository> _introRepoMock = null!;
+    private Mock<IIntroductionQueryService> _introQueryMock = null!;
+    private Mock<IPersonaAvatarCache> _avatarCacheMock = null!;
+    private Mock<IPeerProfileActionService> _peerProfileActionsMock = null!;
+    private Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService> _navigationServiceMock = null!;
+    private Mock<Percolator.Application.Ports.IPeerContactQueryService> _peerContactQueryMock = null!;
+    private Mock<Percolator.Desktop.Common.Services.IToastService> _toastServiceMock = null!;
+    private Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService> _relayStateServiceMock = null!;
+    private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
     private SynchronizationContext? _previousSyncContext;
 
     private sealed class ImmediateSynchronizationContext : SynchronizationContext
@@ -64,18 +73,32 @@ public sealed class ChatViewModelTests
         _conversationStateService = new FakeConversationStateService();
         _currentPersonaServiceMock = new Mock<ICurrentPersonaService>();
         _currentPersonaServiceMock.Setup(p => p.CurrentPersona)
-            .Returns(new ActivePersonaModel(_myPersonaId, "Alice", 5124));
+            .Returns(new ActivePersonaModel(_myPersonaId, "Alice"));
         _currentPersonaServiceMock.Setup(p => p.CurrentPersonaChanged)
             .Returns(R3.Observable.Empty<ActivePersonaModel?>());
 
-        _draftStateService = new ChatDraftStateService(_currentPersonaServiceMock.Object, NullLogger<ChatDraftStateService>.Instance);
+        _draftStateService = new ChatDraftStateService(_currentPersonaServiceMock.Object, new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance), NullLogger<ChatDraftStateService>.Instance);
         _timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
 
         _actionHandlerMock = new Mock<IFileTransferActionHandler>();
         _ftQueryServiceMock = new Mock<IFileTransferQueryService>();
         _dialogServiceMock = new Mock<IDialogService>();
         _filePickerMock = new Mock<IFilePickerService>();
-        _introRepoMock = new Mock<IPeerIntroductionConsentRepository>();
+        _introQueryMock = new Mock<IIntroductionQueryService>();
+        _avatarCacheMock = new Mock<IPersonaAvatarCache>();
+        _avatarCacheMock
+            .Setup(c => c.GetPeerAvatarAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((byte[]?)null);
+        _peerProfileActionsMock = new Mock<IPeerProfileActionService>();
+        _peerProfileActionsMock
+            .Setup(a => a.GetProfilesAsync(It.IsAny<PublicIdentityId>(), It.IsAny<IEnumerable<PublicIdentityId>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<PublicIdentityId, PeerProfileReadModel>());
+        _navigationServiceMock = new Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService>();
+        _peerContactQueryMock = new Mock<Percolator.Application.Ports.IPeerContactQueryService>();
+        _toastServiceMock = new Mock<Percolator.Desktop.Common.Services.IToastService>();
+        _relayStateServiceMock = new Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService>();
+        _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
                 _channelId,
@@ -95,6 +118,7 @@ public sealed class ChatViewModelTests
         SynchronizationContext.SetSynchronizationContext(_previousSyncContext);
         _conversationStateService.Dispose();
         _draftStateService.Dispose();
+        _eventBus.Dispose();
     }
 
     private ChatViewModel CreateViewModel()
@@ -113,7 +137,14 @@ public sealed class ChatViewModelTests
             _ftQueryServiceMock.Object,
             _dialogServiceMock.Object,
             _filePickerMock.Object,
-            _introRepoMock.Object);
+            _introQueryMock.Object,
+            _peerProfileActionsMock.Object,
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
+            _eventBus);
     }
 
     [Test]
@@ -133,7 +164,14 @@ public sealed class ChatViewModelTests
             _ftQueryServiceMock.Object,
             _dialogServiceMock.Object,
             _filePickerMock.Object,
-            _introRepoMock.Object);
+            _introQueryMock.Object,
+            _peerProfileActionsMock.Object,
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
+            _eventBus);
         act1.Should().Throw<ArgumentNullException>().WithParameterName("chatService");
 
         var act2 = () => new ChatViewModel(
@@ -150,7 +188,14 @@ public sealed class ChatViewModelTests
             _ftQueryServiceMock.Object,
             _dialogServiceMock.Object,
             _filePickerMock.Object,
-            _introRepoMock.Object);
+            _introQueryMock.Object,
+            _peerProfileActionsMock.Object,
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
+            _eventBus);
         act2.Should().Throw<ArgumentNullException>().WithParameterName("queryService");
 
         var act3 = () => new ChatViewModel(
@@ -167,7 +212,14 @@ public sealed class ChatViewModelTests
             _ftQueryServiceMock.Object,
             _dialogServiceMock.Object,
             _filePickerMock.Object,
-            _introRepoMock.Object);
+            _introQueryMock.Object,
+            _peerProfileActionsMock.Object,
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
+            _eventBus);
         act3.Should().Throw<ArgumentNullException>().WithParameterName("fileTransferActionHandler");
 
         var act4 = () => new ChatViewModel(
@@ -184,7 +236,14 @@ public sealed class ChatViewModelTests
             null!,
             _dialogServiceMock.Object,
             _filePickerMock.Object,
-            _introRepoMock.Object);
+            _introQueryMock.Object,
+            _peerProfileActionsMock.Object,
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
+            _eventBus);
         act4.Should().Throw<ArgumentNullException>().WithParameterName("fileTransferQueryService");
 
         var act5 = () => new ChatViewModel(
@@ -201,7 +260,14 @@ public sealed class ChatViewModelTests
             _ftQueryServiceMock.Object,
             null!,
             _filePickerMock.Object,
-            _introRepoMock.Object);
+            _introQueryMock.Object,
+            _peerProfileActionsMock.Object,
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
+            _eventBus);
         act5.Should().Throw<ArgumentNullException>().WithParameterName("dialogService");
 
         var act6 = () => new ChatViewModel(
@@ -218,7 +284,14 @@ public sealed class ChatViewModelTests
             _ftQueryServiceMock.Object,
             _dialogServiceMock.Object,
             null!,
-            _introRepoMock.Object);
+            _introQueryMock.Object,
+            _peerProfileActionsMock.Object,
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
+            _eventBus);
         act6.Should().Throw<ArgumentNullException>().WithParameterName("filePickerService");
 
         var act7 = () => new ChatViewModel(
@@ -235,8 +308,15 @@ public sealed class ChatViewModelTests
             _ftQueryServiceMock.Object,
             _dialogServiceMock.Object,
             _filePickerMock.Object,
-            null!);
-        act7.Should().Throw<ArgumentNullException>().WithParameterName("peerIntroductionConsentRepository");
+            null!,
+            _peerProfileActionsMock.Object,
+            _avatarCacheMock.Object,
+            _navigationServiceMock.Object,
+            _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
+            _eventBus);
+        act7.Should().Throw<ArgumentNullException>().WithParameterName("introductionQueryService");
     }
 
     [Test]
@@ -357,7 +437,8 @@ public sealed class ChatViewModelTests
             conversationId: _channelId,
             peerOrGroupId: targetPeer,
             displayName: "Charlie",
-            routeType: ConversationRouteType.DirectP2P,
+            kind: ConversationChannelKind.Direct,
+            routeType: ConversationRouteType.Relayed,
             relayId: null,
             lastMessageSnippet: "Waiting...",
             lastActivityUtc: DateTimeOffset.UtcNow,
@@ -371,5 +452,137 @@ public sealed class ChatViewModelTests
         vm.ComposerText = "Hello?";
         vm.CanSendMessage.Should().BeFalse();
         vm.SendMessageCommand.CanExecute(null).Should().BeFalse();
+    }
+
+    private ChatMessageReadModel BuildMessage(
+        PublicIdentityId authorId, DateTimeOffset timestampUtc, bool isTombstone = false, string content = "hello") =>
+        new(
+            PayloadId.New(),
+            _channelId,
+            authorId,
+            (ulong)timestampUtc.ToUnixTimeMilliseconds(),
+            content,
+            Array.Empty<MentionDto>(),
+            ReplyContext: null,
+            LinkPreview: null,
+            Array.Empty<MediaAttachmentDto>(),
+            EditedAtUnixMs: null,
+            isTombstone,
+            Array.Empty<ReactionGroupReadModel>());
+
+    private void SetupMessages(params ChatMessageReadModel[] messages) =>
+        _queryServiceMock.Setup(q => q.GetMessagesAsync(
+                _channelId,
+                It.IsAny<ulong?>(),
+                It.IsAny<int>(),
+                It.IsAny<ulong>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ChatMessageReadModel>(messages));
+
+    [Test]
+    public async Task Grouping_ConsecutiveSameAuthorWithinFiveMinutes_HidesSecondHeader()
+    {
+        var now = _timeProvider.GetUtcNow();
+        var peer = PublicIdentityId.New();
+        SetupMessages(
+            BuildMessage(peer, now),
+            BuildMessage(peer, now.AddMinutes(2)));
+
+        using var vm = CreateViewModel();
+        await Task.Yield();
+
+        vm.Messages.Should().HaveCount(2);
+        vm.Messages.ElementAt(0).ShowAuthorHeader.Should().BeTrue();
+        vm.Messages.ElementAt(1).ShowAuthorHeader.Should().BeFalse();
+        vm.Messages.ElementAt(1).IsContinuation.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task Grouping_AuthorChange_ShowsSecondHeader()
+    {
+        var now = _timeProvider.GetUtcNow();
+        SetupMessages(
+            BuildMessage(PublicIdentityId.New(), now),
+            BuildMessage(PublicIdentityId.New(), now.AddMinutes(1)));
+
+        using var vm = CreateViewModel();
+        await Task.Yield();
+
+        vm.Messages.Should().HaveCount(2);
+        vm.Messages.ElementAt(1).ShowAuthorHeader.Should().BeTrue();
+        vm.Messages.ElementAt(1).IsContinuation.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task Grouping_GapBeyondFiveMinutes_ShowsSecondHeader()
+    {
+        var now = _timeProvider.GetUtcNow();
+        var peer = PublicIdentityId.New();
+        SetupMessages(
+            BuildMessage(peer, now),
+            BuildMessage(peer, now.AddMinutes(6)));
+
+        using var vm = CreateViewModel();
+        await Task.Yield();
+
+        vm.Messages.Should().HaveCount(2);
+        vm.Messages.ElementAt(1).ShowAuthorHeader.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task Grouping_PreviousTombstone_ShowsHeader()
+    {
+        var now = _timeProvider.GetUtcNow();
+        var peer = PublicIdentityId.New();
+        SetupMessages(
+            BuildMessage(peer, now, isTombstone: true),
+            BuildMessage(peer, now.AddMinutes(1)));
+
+        using var vm = CreateViewModel();
+        await Task.Yield();
+
+        vm.Messages.Should().HaveCount(2);
+        vm.Messages.ElementAt(1).ShowAuthorHeader.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task Grouping_PreviousExpired_ShowsHeader()
+    {
+        var now = _timeProvider.GetUtcNow();
+        var peer = PublicIdentityId.New();
+        var expired = BuildMessage(peer, now) with
+        {
+            ExpiresAtUnixMs = (ulong)now.AddSeconds(-1).ToUnixTimeMilliseconds(),
+        };
+        SetupMessages(expired, BuildMessage(peer, now.AddMinutes(1)));
+
+        using var vm = CreateViewModel();
+        await Task.Yield();
+
+        vm.Messages.Should().HaveCount(2);
+        vm.Messages.ElementAt(0).IsExpired.Should().BeTrue();
+        vm.Messages.ElementAt(1).ShowAuthorHeader.Should().BeTrue();
+        vm.Messages.ElementAt(1).IsContinuation.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task Grouping_PreviousMessageTombstonesOnReload_SecondGainsHeader()
+    {
+        var now = _timeProvider.GetUtcNow();
+        var peer = PublicIdentityId.New();
+        var first = BuildMessage(peer, now);
+        var second = BuildMessage(peer, now.AddMinutes(1));
+        SetupMessages(first, second);
+
+        using var vm = CreateViewModel();
+        await Task.Yield();
+        vm.Messages.ElementAt(1).ShowAuthorHeader.Should().BeFalse();
+
+        SetupMessages(first with { IsTombstone = true }, second);
+        vm.TriggerMessageReload();
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(60));
+
+        vm.Messages.ElementAt(1).ShowAuthorHeader.Should().BeTrue();
+        vm.Messages.ElementAt(1).IsContinuation.Should().BeFalse();
     }
 }

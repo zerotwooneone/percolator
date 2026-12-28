@@ -59,7 +59,6 @@ public static class ApplicationServiceCollectionExtensions
         services.AddScoped<IGroupStateSynchronizer, Percolator.Application.Groups.GroupStateSynchronizer>();
         services.AddSingleton<Percolator.Application.Groups.IGroupReconcileGate, Percolator.Application.Groups.GroupReconcileGate>();
         services.AddScoped<Percolator.Application.Groups.PendingGroupMembershipConfirmer>();
-        services.AddScoped<PeerProfileQueryService>();
         services.AddScoped<IContactRequestCoordinator, ContactRequestCoordinator>();
         services.AddScoped<Percolator.Application.Identities.IPersonaProvisioningService, Percolator.Application.Identities.PersonaProvisioningService>();
         services.AddScoped<IRelayLinkWorkflow, RelayLinkWorkflow>();

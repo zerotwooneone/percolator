@@ -3,6 +3,7 @@
 namespace Percolator.Desktop.Features.Chats.ViewModels;
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -10,23 +11,35 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
+using Percolator.Application.Connections.Events;
+using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Introductions;
 using Percolator.Apps.Chat.Features.Messaging;
+using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
 using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
+using Percolator.Desktop.Common;
+
+using Percolator.Desktop.Common.Collections;
+using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
+using Percolator.Desktop.Features.Transports.Models;
+using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
+using Percolator.PluginSdk.Events;
 using R3;
 
 /// <summary>
@@ -47,7 +60,22 @@ public sealed partial class ChatViewModel : ViewModelBase
     private readonly IFileTransferQueryService _fileTransferQueryService;
     private readonly IDialogService _dialogService;
     private readonly IFilePickerService _filePickerService;
-    private readonly IPeerIntroductionConsentRepository _peerIntroductionConsentRepository;
+    private readonly IIntroductionQueryService _introductionQueryService;
+    private readonly IPeerProfileActionService _peerProfileActions;
+    private readonly IPersonaAvatarCache _avatarCache;
+    private readonly IShellNavigationStateService _navigationService;
+    private readonly IPeerContactQueryService _peerContactQuery;
+    private readonly IToastService _toastService;
+    private readonly IRelayStateService _relayStateService;
+    private PublicIdentityId? _remotePeerId;
+
+    /// <summary>
+    /// Volatile session memory of user-declined untrusted avatar endpoints keyed on
+    /// (owner, peer, endpointUri) — resets on restart [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK].
+    /// </summary>
+    private static readonly ConcurrentDictionary<(PublicIdentityId Owner, PublicIdentityId Peer, Uri EndpointUri), byte> DeclinedUntrustedAvatars = new();
+
+    private bool _untrustedAvatarConsentEvaluated;
 
     private readonly ObservableList<ChatMessageViewModel> _messagesList = new();
     private readonly Dictionary<PayloadId, ChatMessageModel> _modelsById = new();
@@ -63,7 +91,7 @@ public sealed partial class ChatViewModel : ViewModelBase
     private string _conversationTitle = "Conversation";
 
     [ObservableProperty]
-    private ConversationRouteType _routeType = ConversationRouteType.DirectP2P;
+    private ConversationRouteType _routeType = ConversationRouteType.Relayed;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SendMessageCommand))]
@@ -83,7 +111,7 @@ public sealed partial class ChatViewModel : ViewModelBase
     private bool _isExpiringMessagesEnabled;
 
     [ObservableProperty]
-    private string _expiringTimerLabel = "Off";
+    private string _expiringTimerLabel = "4 weeks";
 
     [ObservableProperty]
     private bool _isLoading;
@@ -93,6 +121,10 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _is1To1Conversation;
+
+    /// <summary>DESK-12: peer key rotated and needs review — drives the amber banner.</summary>
+    [ObservableProperty]
+    private bool _safetyNumberNeedsApproval;
 
     [ObservableProperty]
     private bool _isIntroduceFlyoutOpen;
@@ -135,7 +167,14 @@ public sealed partial class ChatViewModel : ViewModelBase
         IFileTransferQueryService fileTransferQueryService,
         IDialogService dialogService,
         IFilePickerService filePickerService,
-        IPeerIntroductionConsentRepository peerIntroductionConsentRepository)
+        IIntroductionQueryService introductionQueryService,
+        IPeerProfileActionService peerProfileActions,
+        IPersonaAvatarCache avatarCache,
+        IShellNavigationStateService navigationService,
+        IPeerContactQueryService peerContactQuery,
+        IToastService toastService,
+        IRelayStateService relayStateService,
+        IEventSubscriber eventSubscriber)
     {
         _channelId = channelId;
         _chatService = chatService ?? throw new ArgumentNullException(nameof(chatService));
@@ -151,7 +190,14 @@ public sealed partial class ChatViewModel : ViewModelBase
         _fileTransferQueryService = fileTransferQueryService ?? throw new ArgumentNullException(nameof(fileTransferQueryService));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
-        _peerIntroductionConsentRepository = peerIntroductionConsentRepository ?? throw new ArgumentNullException(nameof(peerIntroductionConsentRepository));
+        _introductionQueryService = introductionQueryService ?? throw new ArgumentNullException(nameof(introductionQueryService));
+        _peerProfileActions = peerProfileActions ?? throw new ArgumentNullException(nameof(peerProfileActions));
+        _avatarCache = avatarCache ?? throw new ArgumentNullException(nameof(avatarCache));
+        _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
+        _peerContactQuery = peerContactQuery ?? throw new ArgumentNullException(nameof(peerContactQuery));
+        _toastService = toastService ?? throw new ArgumentNullException(nameof(toastService));
+        _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
+        ArgumentNullException.ThrowIfNull(eventSubscriber);
 
         var view = _messagesList.CreateView(x => x);
         Messages = SynchronizationContext.Current != null
@@ -179,11 +225,6 @@ public sealed partial class ChatViewModel : ViewModelBase
             .Subscribe(_ => UpdateConversationMetadata())
             .AddTo(ref Bag);
 
-        _conversationStateService.ConnectionSucceeded
-            .ObserveOnCurrentSynchronizationContext()
-            .Subscribe(_ => UpdateConversationMetadata())
-            .AddTo(ref Bag);
-
         // Vault lock / persona switch listener: teardown active transfers
         _currentPersonaService.CurrentPersonaChanged
             .ObserveOnCurrentSynchronizationContext()
@@ -194,6 +235,26 @@ public sealed partial class ChatViewModel : ViewModelBase
                     TeardownTransfersOnLock();
                 }
             })
+            .AddTo(ref Bag);
+
+        // DESK-12: key rotation / verification events refresh the amber banner live.
+        eventSubscriber.ObserveEvent<PeerIdentityKeyChangedEvent>()
+            .SubscribeAwait(async (evt, ct) =>
+            {
+                if (_remotePeerId == evt.PeerId)
+                {
+                    await RefreshSafetyNumberStateAsync(ct).ConfigureAwait(true);
+                }
+            }, AwaitOperation.Sequential)
+            .AddTo(ref Bag);
+        eventSubscriber.ObserveEvent<PeerVerificationChangedEvent>()
+            .SubscribeAwait(async (evt, ct) =>
+            {
+                if (_remotePeerId == evt.PeerId)
+                {
+                    await RefreshSafetyNumberStateAsync(ct).ConfigureAwait(true);
+                }
+            }, AwaitOperation.Sequential)
             .AddTo(ref Bag);
 
         UpdateConversationMetadata();
@@ -213,8 +274,14 @@ public sealed partial class ChatViewModel : ViewModelBase
     private void OnPeriodicTimerTick()
     {
         TickExpirations();
-        _ = RefreshTransfersAndPendingIntroductionsAsync();
+        if (HasActiveTransfers)
+        {
+            _ = RefreshTransfersAsync();
+        }
     }
+
+    /// <summary>Re-runs the paginated message query (e.g., after channel history was cleared).</summary>
+    public void TriggerMessageReload() => _reloadCoordinator.TriggerReload();
 
     private async Task LoadInitialMessagesAsync()
     {
@@ -236,12 +303,32 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     private void OnMessagesLoaded(IReadOnlyList<ChatMessageReadModel> readModels)
     {
+        _ = RefreshTransfersAndPendingIntroductionsAsync();
+
         var currentPersona = _currentPersonaService.CurrentPersona;
         var myId = currentPersona?.IdentityId ?? default;
         var nowUtc = _timeProvider.GetUtcNow();
+        var incomingAuthorIds = new HashSet<PublicIdentityId>();
 
         lock (_lock)
         {
+            // Evict rows whose message no longer exists in the reloaded snapshot (e.g. after
+            // ChannelHistoryClearedEvent) — an empty snapshot clears everything. When backward
+            // pagination lands, older pages must merge here rather than evict.
+            var loadedIds = new HashSet<PayloadId>(readModels.Select(r => r.Id));
+            for (var i = _messagesList.Count - 1; i >= 0; i--)
+            {
+                if (!loadedIds.Contains(_messagesList[i].Id))
+                {
+                    _messagesList[i].Dispose();
+                    _messagesList.RemoveAt(i);
+                }
+            }
+            foreach (var staleId in _modelsById.Keys.Where(id => !loadedIds.Contains(id)).ToList())
+            {
+                _modelsById.Remove(staleId);
+            }
+
             foreach (var readModel in readModels)
             {
                 var isOutgoing = myId.IsValid && readModel.AuthorId == myId;
@@ -300,6 +387,10 @@ public sealed partial class ChatViewModel : ViewModelBase
 
                     model.UpdateExpiration(nowUtc);
                     _modelsById[readModel.Id] = model;
+                    if (!isOutgoing)
+                    {
+                        incomingAuthorIds.Add(readModel.AuthorId);
+                    }
 
                     var vm = new ChatMessageViewModel(
                         model,
@@ -309,6 +400,76 @@ public sealed partial class ChatViewModel : ViewModelBase
                     _messagesList.Add(vm);
                 }
             }
+
+            RecomputeAuthorHeaders();
+        }
+
+        if (incomingAuthorIds.Count > 0 && myId.IsValid)
+        {
+            _ = EnrichAuthorProfilesAsync(myId, incomingAuthorIds);
+        }
+    }
+
+    /// <summary>
+    /// Recomputes the 5-minute sender-group headers in a single pass. Runs after every
+    /// reload because in-place tombstoning/eviction can force a later message to grow a header.
+    /// Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    private void RecomputeAuthorHeaders()
+    {
+        for (var i = 0; i < _messagesList.Count; i++)
+        {
+            var model = _messagesList[i].Model;
+            var showHeader = true;
+            if (i > 0)
+            {
+                var prev = _messagesList[i - 1].Model;
+                showHeader = !(prev.AuthorId == model.AuthorId
+                    && prev.IsOutgoing == model.IsOutgoing
+                    && model.TimestampUtc - prev.TimestampUtc <= TimeSpan.FromMinutes(5)
+                    && !prev.IsTombstone
+                    && !prev.IsExpired);
+            }
+
+            model.ShowAuthorHeader = showHeader;
+        }
+    }
+
+    /// <summary>
+    /// Overlays published peer profile display names and avatar PNGs onto incoming message
+    /// models; null avatars keep identicon rendering ([UISS-002]).
+    /// </summary>
+    private async Task EnrichAuthorProfilesAsync(PublicIdentityId ownerId, IReadOnlyCollection<PublicIdentityId> authorIds)
+    {
+        try
+        {
+            var profiles = await _peerProfileActions.GetProfilesAsync(ownerId, authorIds).ConfigureAwait(true);
+
+            foreach (var authorId in authorIds)
+            {
+                var avatar = await _avatarCache.GetPeerAvatarAsync(ownerId, authorId).ConfigureAwait(true);
+                profiles.TryGetValue(authorId, out var profile);
+
+                lock (_lock)
+                {
+                    foreach (var model in _modelsById.Values.Where(m => m.AuthorId == authorId && !m.IsOutgoing))
+                    {
+                        if (!string.IsNullOrWhiteSpace(profile?.DisplayName))
+                        {
+                            model.AuthorDisplayName = profile!.DisplayName;
+                        }
+
+                        if (avatar is not null)
+                        {
+                            model.AvatarBytes = avatar;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to enrich author profiles for channel {ChannelId}", _channelId);
         }
     }
 
@@ -320,23 +481,128 @@ public sealed partial class ChatViewModel : ViewModelBase
             ConversationTitle = match.DisplayName;
             RouteType = match.RouteType;
             IsPendingOutbound = match.IsPendingOutbound;
-            Is1To1Conversation = match.RouteType != ConversationRouteType.Relayed || match.RelayId == null;
+            Is1To1Conversation = match.Kind == ConversationChannelKind.Direct;
+            _remotePeerId = Is1To1Conversation ? match.PeerOrGroupId : null;
+            _ = RefreshSafetyNumberStateAsync(CancellationToken.None);
+
+            // [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK]: prompt once per chat-open for avatars
+            // hosted on relays this persona is not linked to.
+            if (Is1To1Conversation && !_untrustedAvatarConsentEvaluated)
+            {
+                _untrustedAvatarConsentEvaluated = true;
+                _ = EvaluateUntrustedAvatarConsentAsync(match.PeerOrGroupId);
+            }
         }
 
         // Update available candidate contacts for introduction
-        AvailableCandidatesForIntro.Clear();
-        foreach (var conv in _conversationStateService.Conversations)
-        {
-            if (conv.ConversationId != _channelId &&
+        var candidates = _conversationStateService.Conversations
+            .Where(conv => conv.ConversationId != _channelId &&
                 conv.PeerOrGroupId.IsValid &&
                 (match == null || conv.PeerOrGroupId != match.PeerOrGroupId))
-            {
-                AvailableCandidatesForIntro.Add(conv);
-            }
-        }
+            .ToList();
+        ObservableListDiff.SyncInPlace(
+            AvailableCandidatesForIntro,
+            candidates,
+            c => (c.Kind, c.ConversationId, c.PeerOrGroupId, c.RelayId));
         if (SelectedCandidateForIntro == null && AvailableCandidatesForIntro.Count > 0)
         {
             SelectedCandidateForIntro = AvailableCandidatesForIntro[0];
+        }
+    }
+
+    /// <summary>
+    /// DESK-12: loads the pin-store verification state for the remote peer so the
+    /// amber "safety number changed" banner reflects rotation/acknowledgement live.
+    /// </summary>
+    private async Task RefreshSafetyNumberStateAsync(CancellationToken ct)
+    {
+        var persona = _currentPersonaService.CurrentPersona;
+        var peerId = _remotePeerId;
+        if (persona == null || peerId is not { IsValid: true } pid)
+        {
+            SafetyNumberNeedsApproval = false;
+            return;
+        }
+
+        try
+        {
+            var verification = await OffUiThread.RunAsync(
+                    t => _peerContactQuery.GetPeerVerificationAsync(persona.IdentityId, pid, t), ct)
+                .ConfigureAwait(true);
+            SafetyNumberNeedsApproval = verification.NeedsApproval;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Failed to refresh safety-number state for channel {ChannelId}", _channelId);
+        }
+    }
+
+    /// <summary>Opens the right-anchored inspector drawer on this conversation's target.</summary>
+    [RelayCommand]
+    private void OpenInspector()
+    {
+        InspectorTarget target = Is1To1Conversation && _remotePeerId is { } pid
+            ? new InspectorTarget(InspectorTargetKind.DirectPeer, pid)
+            : new InspectorTarget(InspectorTargetKind.Group, new PublicIdentityId(_channelId.Value));
+        _navigationService.OpenInspector(target);
+    }
+
+    /// <summary>
+    /// [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK]: if the peer's avatar points at a relay this
+    /// persona is not linked to, prompt once for consent before fetching — connecting
+    /// discloses the local IP to that relay. "Skip" is remembered in volatile session
+    /// memory keyed on (owner, peer, endpoint).
+    /// </summary>
+    private async Task EvaluateUntrustedAvatarConsentAsync(PublicIdentityId peerId)
+    {
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona is null || !persona.IdentityId.IsValid || !peerId.IsValid)
+        {
+            return;
+        }
+
+        try
+        {
+            var status = await _peerProfileActions
+                .CheckUntrustedAvatarStatusAsync(persona.IdentityId, peerId).ConfigureAwait(true);
+
+            if (!status.RequiresConsent || status.UntrustedEndpointUri is null)
+            {
+                return;
+            }
+
+            var endpointUri = status.UntrustedEndpointUri;
+
+            var key = (persona.IdentityId, peerId, endpointUri);
+            if (DeclinedUntrustedAvatars.ContainsKey(key))
+            {
+                return;
+            }
+
+            var result = await _dialogService.ShowAsync(new DialogRequest(
+                "External Relay Avatar",
+                $"Download {ConversationTitle}'s profile picture from unlinked Relay '{endpointUri}'? Connecting discloses your IP address to that Relay.",
+                "Download",
+                "Skip")).ConfigureAwait(true);
+
+            if (result == DialogResult.Primary)
+            {
+                var fetchResult = await _peerProfileActions
+                    .FetchConsentedUntrustedAvatarAsync(persona.IdentityId, peerId).ConfigureAwait(true);
+                if (fetchResult.IsFailure)
+                {
+                    _logger.LogWarning("Consented untrusted avatar fetch failed for peer {PeerId}: {Error}",
+                        peerId, fetchResult.Error.Description);
+                }
+            }
+            else
+            {
+                DeclinedUntrustedAvatars[key] = 1;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Untrusted avatar consent evaluation failed for peer {PeerId}", peerId);
         }
     }
 
@@ -416,7 +682,9 @@ public sealed partial class ChatViewModel : ViewModelBase
         if (string.IsNullOrEmpty(text) && ComposerAttachments.Count == 0) return;
 
         var conversation = _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
-        PublicIdentityId? recipientId = conversation?.PeerOrGroupId;
+        PublicIdentityId? recipientId = conversation is { Kind: ConversationChannelKind.Direct }
+            ? conversation.PeerOrGroupId
+            : null;
 
         var route = DeliveryRoute.RelayedOneToOne;
 
@@ -434,7 +702,7 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         try
         {
-            var result = await _chatService.SendMessageAsync(command).ConfigureAwait(true);
+            var result = await OffUiThread.RunAsync(t => _chatService.SendMessageAsync(command, t).AsTask()).ConfigureAwait(true);
             if (result.IsSuccess)
             {
                 ComposerText = string.Empty;
@@ -443,15 +711,27 @@ public sealed partial class ChatViewModel : ViewModelBase
 
                 // Optimistically request reload to pick up saved message
                 _reloadCoordinator.TriggerReload();
+
+                // The outbox job is durably pending regardless — surface the queue when
+                // no relay is reachable so the user isn't surprised by a quiet send.
+                if (_relayStateService.Relays.Any()
+                    && _relayStateService.Relays.All(r => r.Status != RelayConnectionStatus.Connected))
+                {
+                    _toastService.Show(
+                        "No relay connected — message queued and will send when the connection returns",
+                        ToastKind.Warning);
+                }
             }
             else
             {
                 _logger.LogWarning("Failed to send message: {Error}", result.Error.Description);
+                _toastService.Show("Message could not be sent", ToastKind.Error);
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error sending message on channel {ChannelId}", _channelId);
+            _toastService.Show("Message could not be sent — an unexpected error occurred", ToastKind.Error);
         }
     }
 
@@ -467,12 +747,12 @@ public sealed partial class ChatViewModel : ViewModelBase
             TargetPayloadId: msgVm.Id,
             ChannelId: _channelId,
             AuthorId: currentPersona.IdentityId,
-            RecipientIdentityId: conversation?.PeerOrGroupId,
+            RecipientIdentityId: conversation is { Kind: ConversationChannelKind.Direct } ? conversation.PeerOrGroupId : null,
             RecipientDeviceId: DeviceId.Primary,
             Route: route,
             Emoji: emoji);
 
-        await _chatService.AddReactionAsync(command).ConfigureAwait(true);
+        await OffUiThread.RunAsync(t => _chatService.AddReactionAsync(command, t).AsTask()).ConfigureAwait(true);
         _reloadCoordinator.TriggerReload();
     }
 
@@ -488,11 +768,11 @@ public sealed partial class ChatViewModel : ViewModelBase
             TargetPayloadId: msgVm.Id,
             ChannelId: _channelId,
             RequestedBy: currentPersona.IdentityId,
-            RecipientIdentityId: conversation?.PeerOrGroupId,
+            RecipientIdentityId: conversation is { Kind: ConversationChannelKind.Direct } ? conversation.PeerOrGroupId : null,
             RecipientDeviceId: DeviceId.Primary,
             Route: route);
 
-        await _chatService.DeleteMessageAsync(command).ConfigureAwait(true);
+        await OffUiThread.RunAsync(t => _chatService.DeleteMessageAsync(command, t).AsTask()).ConfigureAwait(true);
         _reloadCoordinator.TriggerReload();
     }
 
@@ -771,7 +1051,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             ForwardChannelId: SelectedCandidateForIntro.ConversationId,
             Note: string.IsNullOrWhiteSpace(IntroNoteText) ? null : IntroNoteText.Trim());
 
-        var result = await _chatService.RequestIntroductionConsentAsync(cmd).ConfigureAwait(true);
+        var result = await OffUiThread.RunAsync(t => _chatService.RequestIntroductionConsentAsync(cmd, t).AsTask()).ConfigureAwait(true);
         if (result.IsSuccess)
         {
             IntroNoteText = string.Empty;
@@ -789,7 +1069,7 @@ public sealed partial class ChatViewModel : ViewModelBase
         if (PendingIntroductionRequestId is not { IsValid: true } allowRequestId) return;
 
         var cmd = new RespondToIntroductionConsentCommand(allowRequestId, Allowed: true);
-        var result = await _chatService.RespondToIntroductionConsentAsync(cmd).ConfigureAwait(true);
+        var result = await OffUiThread.RunAsync(t => _chatService.RespondToIntroductionConsentAsync(cmd, t).AsTask()).ConfigureAwait(true);
         if (result.IsSuccess)
         {
             HasPendingIntroduction = false;
@@ -804,7 +1084,7 @@ public sealed partial class ChatViewModel : ViewModelBase
         if (PendingIntroductionRequestId is not { IsValid: true } declineRequestId) return;
 
         var cmd = new RespondToIntroductionConsentCommand(declineRequestId, Allowed: false, DeclineReason: "Declined by user.");
-        var result = await _chatService.RespondToIntroductionConsentAsync(cmd).ConfigureAwait(true);
+        var result = await OffUiThread.RunAsync(t => _chatService.RespondToIntroductionConsentAsync(cmd, t).AsTask()).ConfigureAwait(true);
         if (result.IsSuccess)
         {
             HasPendingIntroduction = false;
@@ -823,7 +1103,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             var match = _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
             var recipientId = match?.PeerOrGroupId;
 
-            var pending = await _peerIntroductionConsentRepository.GetPendingInboundRequestsAsync(currentPersona.IdentityId).ConfigureAwait(true);
+            var pending = await _introductionQueryService.GetPendingInboundRequestsAsync(currentPersona.IdentityId).ConfigureAwait(true);
             var matching = pending.FirstOrDefault(p =>
                 p.ChannelId == _channelId ||
                 (recipientId.HasValue && recipientId.Value.IsValid && p.RemotePeerId == recipientId.Value));

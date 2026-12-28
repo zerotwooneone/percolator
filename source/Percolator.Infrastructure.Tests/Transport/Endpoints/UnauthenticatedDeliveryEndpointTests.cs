@@ -78,7 +78,8 @@ public sealed class UnauthenticatedDeliveryEndpointTests
             new NativeSealedSenderAdapter(),
             new ZkgroupCryptographyService(),
             new StubServerSecretParamsProvider(),
-            time);
+            time,
+            PublicIdentityId.New());
     }
 
     [Test]

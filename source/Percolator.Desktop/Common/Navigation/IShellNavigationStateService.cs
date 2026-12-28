@@ -14,7 +14,7 @@ using R3;
 public interface IShellNavigationStateService : IDisposable
 {
     /// <summary>
-    /// Current selection in the Left Sidebar (Direct Messages or a specific Relay).
+    /// Current selection in the Left Sidebar (<see cref="LeftRailTarget.NoneTarget"/> or a specific Relay).
     /// </summary>
     ReadOnlyReactiveProperty<LeftRailTarget> ActiveLeftRailTarget { get; }
 
@@ -22,6 +22,11 @@ public interface IShellNavigationStateService : IDisposable
     /// Current conversation ID selected in the Right Sidebar (null if none selected).
     /// </summary>
     ReadOnlyReactiveProperty<ChannelId?> SelectedConversationId { get; }
+
+    /// <summary>
+    /// Which surface occupies the main content area (conversation/Welcome vs. Pending Requests).
+    /// </summary>
+    ReadOnlyReactiveProperty<MainPaneKind> ActiveMainPane { get; }
 
     /// <summary>
     /// True when the right-anchored inspector slide-over panel is open.
@@ -34,9 +39,10 @@ public interface IShellNavigationStateService : IDisposable
     ReadOnlyReactiveProperty<InspectorTarget?> ActiveInspectorTarget { get; }
 
     void NavigateLeftRail(LeftRailTarget target);
-    void NavigateToDirectMessages();
+    void ClearLeftRailSelection();
     void NavigateToRelay(PublicIdentityId relayId);
     void SelectConversation(ChannelId? conversationId);
+    void OpenPendingRequests();
     void OpenInspector(InspectorTarget target);
     void CloseInspector();
     void ToggleInspector();

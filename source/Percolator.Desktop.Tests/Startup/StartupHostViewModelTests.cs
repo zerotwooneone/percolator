@@ -8,6 +8,7 @@ using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Desktop.Features.Startup.Services;
 using Percolator.Desktop.Features.Startup.ViewModels;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Vault;
@@ -70,6 +71,8 @@ public sealed class StartupHostViewModelTests
         _exchanges.Object,
         _ports.Object,
         _settings.Object,
+        new ExchangeLaunchSelectionStore(_settings.Object,
+            NullLogger<ExchangeLaunchSelectionStore>.Instance),
         _identicons.Object,
         _handoff.Object,
         _windows.Object,
@@ -95,7 +98,7 @@ public sealed class StartupHostViewModelTests
         _cryptoProbe.Object,
         _storageOptions,
         () => new VaultSetupViewModel(_unlockCoordinator.Object, _handoff.Object, _dialogs.Object),
-        () => new VaultUnlockViewModel(_unlockCoordinator.Object, _handoff.Object, _ports.Object),
+        () => new VaultUnlockViewModel(_unlockCoordinator.Object, _handoff.Object),
         _appLifetime.Object,
         _dialogs.Object,
         _launcher.Object,
@@ -137,7 +140,7 @@ public sealed class StartupHostViewModelTests
         var shownRequest = (DialogRequest?)null;
         _dialogs
             .Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
-            .Callback<DialogRequest, CancellationToken>((r, _) => shownRequest = r)
+            .Callback<DialogRequest, CancellationToken, global::Percolator.Desktop.Common.Windowing.IWindowHandle?>((r, _, _) => shownRequest = r)
             .ReturnsAsync(DialogResult.None);
 
         var vm = CreateVm();
@@ -161,7 +164,7 @@ public sealed class StartupHostViewModelTests
         var shownRequest = (DialogRequest?)null;
         _dialogs
             .Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
-            .Callback<DialogRequest, CancellationToken>((r, _) => shownRequest = r)
+            .Callback<DialogRequest, CancellationToken, global::Percolator.Desktop.Common.Windowing.IWindowHandle?>((r, _, _) => shownRequest = r)
             .ReturnsAsync(DialogResult.Primary);
         _launcher
             .Setup(l => l.OpenDirectoryAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))

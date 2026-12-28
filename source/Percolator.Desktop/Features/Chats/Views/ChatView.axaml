@@ -4,34 +4,42 @@
              xmlns:vm="using:Percolator.Desktop.Features.Chats.ViewModels"
              xmlns:models="using:Percolator.Desktop.Features.Chats.Models"
              xmlns:controls="using:Percolator.Desktop.Features.Chats.Controls"
+             xmlns:common="using:Percolator.Desktop.Common.Controls"
+             xmlns:converters="using:Percolator.Desktop.Common.Converters"
              x:Class="Percolator.Desktop.Features.Chats.Views.ChatView"
              x:DataType="vm:ChatViewModel">
 
     <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto">
         <!-- 1. Conversation Header -->
         <Border Grid.Row="0"
-                Background="{DynamicResource SurfaceSubtleBrush}"
-                BorderBrush="{DynamicResource ControlBorderBrush}"
+                Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                 BorderThickness="0,0,0,1"
                 Padding="16,10">
-            <Grid ColumnDefinitions="*,Auto">
+            <StackPanel>
+                <Grid ColumnDefinitions="*,Auto">
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding ConversationTitle}"
-                               FontSize="16"
-                               FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextPrimaryBrush}"
-                               VerticalAlignment="Center" />
+                    <Button Classes="subtle"
+                            Padding="0"
+                            Command="{Binding OpenInspectorCommand}"
+                            ToolTip.Tip="Open conversation inspector">
+                        <TextBlock Text="{Binding ConversationTitle}"
+                                   FontSize="16"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                   VerticalAlignment="Center" />
+                    </Button>
 
                     <!-- Route badge -->
-                    <Border Background="{DynamicResource SurfaceBrush}"
-                            BorderBrush="{DynamicResource ControlBorderBrush}"
+                    <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                             BorderThickness="1"
                             CornerRadius="10"
                             Padding="8,2"
                             VerticalAlignment="Center">
                         <TextBlock Text="{Binding RouteType}"
                                    FontSize="11"
-                                   Foreground="{DynamicResource TextMutedBrush}" />
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                     </Border>
                 </StackPanel>
 
@@ -45,7 +53,7 @@
                         <TextBlock Text="⏱" FontSize="12" VerticalAlignment="Center" />
                         <TextBlock Text="{Binding ExpiringTimerLabel}"
                                    FontSize="12"
-                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                    VerticalAlignment="Center" />
                     </StackPanel>
 
@@ -58,10 +66,10 @@
                             ToolTip.Tip="Introduce a contact to this peer">
                         <Button.Flyout>
                             <Flyout Placement="BottomEdgeAlignedRight" IsOpen="{Binding IsIntroduceFlyoutOpen, Mode=TwoWay}">
-                                <Border Width="300" Padding="12" Background="{DynamicResource SurfaceBrush}">
+                                <Border Width="300" Padding="12" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
                                     <StackPanel Spacing="8">
                                         <TextBlock Text="Introduce Contact" FontWeight="SemiBold" FontSize="13" />
-                                        <TextBlock Text="Select a contact to introduce to this peer:" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <TextBlock Text="Select a contact to introduce to this peer:" FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                         <ComboBox ItemsSource="{Binding AvailableCandidatesForIntro}"
                                                   SelectedItem="{Binding SelectedCandidateForIntro, Mode=TwoWay}"
                                                   HorizontalAlignment="Stretch">
@@ -86,6 +94,25 @@
                     </Button>
                 </StackPanel>
             </Grid>
+
+            <!-- DESK-12: compact amber banner on peer key rotation (SYS-KEY-CHANGE-TRUST-HALT) -->
+            <Button Classes="subtle"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Left"
+                    Margin="0,8,0,0"
+                    Command="{Binding OpenInspectorCommand}"
+                    IsVisible="{Binding SafetyNumberNeedsApproval}"
+                    ToolTip.Tip="Open the inspector to review">
+                <Border Background="#33FFB900"
+                        CornerRadius="4"
+                        Padding="8,4">
+                    <TextBlock Text="⚠ Safety number changed — review before sending."
+                               Foreground="#FFB45309"
+                               FontSize="12"
+                               FontWeight="Medium" />
+                </Border>
+            </Button>
+            </StackPanel>
         </Border>
 
         <!-- 2. Pending Introduction Consent Banner -->
@@ -126,7 +153,7 @@
                 IsVisible="{Binding IsPendingOutbound}">
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
                 <TextBlock Text="⚠️" VerticalAlignment="Center" />
-                <TextBlock Text="Waiting for peer to come online. Messages will be queued once connected."
+                <TextBlock Text="Waiting for peer to accept connection request."
                            Foreground="#FFFFD54F"
                            FontWeight="Medium"
                            VerticalAlignment="Center" />
@@ -135,16 +162,16 @@
 
         <!-- 4. Active Swarm File Transfers Strip -->
         <Border Grid.Row="3"
-                Background="{DynamicResource SurfaceSubtleBrush}"
-                BorderBrush="{DynamicResource ControlBorderBrush}"
+                Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                 BorderThickness="0,0,0,1"
                 Padding="12,8"
                 IsVisible="{Binding HasActiveTransfers}">
             <ItemsControl ItemsSource="{Binding Transfers}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:FileTransferItemViewModel">
-                        <Border Background="{DynamicResource SurfaceBrush}"
-                                BorderBrush="{DynamicResource ControlBorderBrush}"
+                        <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1"
                                 CornerRadius="8"
                                 Padding="10,8"
@@ -154,13 +181,13 @@
                                 <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <TextBlock Text="📦" FontSize="14" VerticalAlignment="Center" />
                                     <TextBlock Text="{Binding RootBundleName}" FontWeight="SemiBold" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="250" />
-                                    <Border Background="{DynamicResource SurfaceSubtleBrush}"
-                                            BorderBrush="{DynamicResource ControlBorderBrush}"
+                                    <Border Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                             BorderThickness="1"
                                             CornerRadius="4"
                                             Padding="4,1"
                                             VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding StatusBadgeText}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
+                                        <TextBlock Text="{Binding StatusBadgeText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                     </Border>
                                     <!-- Active Seeding Badge -->
                                     <Border Background="#334CAF50"
@@ -172,7 +199,7 @@
                                             IsVisible="{Binding IsSeeding}">
                                         <TextBlock Text="🌱 Seeding" FontSize="10" Foreground="#FF81C784" FontWeight="SemiBold" />
                                     </Border>
-                                    <TextBlock Text="{Binding PeersText}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding PeersText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                 </StackPanel>
 
                                 <!-- Action buttons -->
@@ -240,8 +267,8 @@
                                 <!-- Bottom row: Progress text, speed, failure feedback -->
                                 <Grid Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" Margin="0,2,0,0">
                                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
-                                        <TextBlock Text="{Binding ProgressText}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
-                                        <TextBlock Text="{Binding SpeedText}" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" IsVisible="{Binding SpeedText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                        <TextBlock Text="{Binding ProgressText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Text="{Binding SpeedText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" IsVisible="{Binding SpeedText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                                     </StackPanel>
 
                                     <!-- NAT-traversal failure feedback text -->
@@ -272,12 +299,12 @@
             </ListBox.ItemsPanel>
             <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:ChatMessageViewModel">
-                    <Grid Margin="0,4">
+                    <Grid Margin="{Binding IsContinuation, Converter={x:Static converters:ContinuationMarginConverter.Instance}}">
                         <!-- Outgoing Message Bubble (Right-aligned) -->
                         <StackPanel IsVisible="{Binding IsOutgoing}"
                                     HorizontalAlignment="Right"
                                     MaxWidth="500">
-                            <Border Background="{DynamicResource AccentBrush}"
+                            <Border Background="{DynamicResource AccentFillColorDefaultBrush}"
                                     CornerRadius="14,14,2,14"
                                     Padding="12,8">
                                 <StackPanel Spacing="4">
@@ -312,9 +339,17 @@
                                         <TextBlock Text="{Binding FormattedTime}"
                                                    FontSize="10"
                                                    Foreground="White" />
-                                        <TextBlock Text="{Binding DeliveryStatus}"
-                                                   FontSize="10"
-                                                   Foreground="White" />
+                                        <common:NerdIcon GlyphType="{Binding DeliveryStatus, Converter={x:Static converters:DeliveryStatusToGlyphConverter.Instance}}"
+                                                         FontSize="11"
+                                                         VerticalAlignment="Center"
+                                                         ToolTip.Tip="{Binding DeliveryStatus}">
+                                            <common:NerdIcon.Foreground>
+                                                <MultiBinding Converter="{x:Static converters:DeliveryStatusToBrushConverter.Instance}">
+                                                    <Binding Path="DeliveryStatus" />
+                                                    <Binding Path="ActualThemeVariant" RelativeSource="{RelativeSource AncestorType=TopLevel}" />
+                                                </MultiBinding>
+                                            </common:NerdIcon.Foreground>
+                                        </common:NerdIcon>
                                     </StackPanel>
                                 </StackPanel>
                             </Border>
@@ -339,7 +374,7 @@
                                                     Classes="plain"
                                                     Padding="4,2"
                                                     CornerRadius="10"
-                                                    Background="{DynamicResource SurfaceSubtleBrush}">
+                                                    Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}">
                                                 <StackPanel Orientation="Horizontal" Spacing="3">
                                                     <TextBlock Text="{Binding Emoji.Value}" FontSize="11" />
                                                     <TextBlock Text="{Binding Count}" FontSize="10" FontWeight="SemiBold" />
@@ -350,11 +385,10 @@
                                 </ItemsControl>
 
                                 <!-- Add Reaction Flyout Button -->
-                                <Button Content="😀"
-                                        Classes="plain"
-                                        FontSize="12"
+                                <Button Classes="plain"
                                         Padding="3,1"
                                         ToolTip.Tip="Add Reaction">
+                                    <common:NerdIcon GlyphType="AddReaction" FontSize="14" />
                                     <Button.Flyout>
                                         <Flyout Placement="Top">
                                             <controls:ReactionPickerFlyout DataContext="{Binding}" />
@@ -373,18 +407,31 @@
                         </StackPanel>
 
                         <!-- Incoming Message Bubble (Left-aligned) -->
-                        <StackPanel IsVisible="{Binding !IsOutgoing}"
+                        <StackPanel Orientation="Horizontal"
+                                    IsVisible="{Binding !IsOutgoing}"
                                     HorizontalAlignment="Left"
                                     MaxWidth="500">
+                            <Grid Width="36" VerticalAlignment="Bottom">
+                                <common:PeerAvatar DisplayName="{Binding AuthorDisplayName}"
+                                                   IdentityKeyHex="{Binding AuthorId.Value}"
+                                                   AvatarBytes="{Binding AvatarBytes}"
+                                                   AvatarSize="28"
+                                                   ShowPresence="False"
+                                                   VerticalAlignment="Bottom"
+                                                   Margin="0,0,8,0"
+                                                   IsVisible="{Binding ShowAuthorHeader}" />
+                            </Grid>
+                            <StackPanel>
                             <!-- Sender Name -->
                             <TextBlock Text="{Binding AuthorDisplayName}"
                                        FontSize="11"
                                        FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextMutedBrush}"
-                                       Margin="4,0,0,2" />
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       Margin="4,0,0,2"
+                                       IsVisible="{Binding ShowAuthorHeader}" />
 
-                            <Border Background="{DynamicResource SurfaceSubtleBrush}"
-                                    BorderBrush="{DynamicResource ControlBorderBrush}"
+                            <Border Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                     BorderThickness="1"
                                     CornerRadius="14,14,14,2"
                                     Padding="12,8">
@@ -404,7 +451,7 @@
 
                                     <!-- Content / Tombstone -->
                                     <TextBlock Text="{Binding DisplayContent}"
-                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                                TextWrapping="Wrap" />
 
                                     <!-- Metadata Row: Expiration countdown & timestamp -->
@@ -441,7 +488,7 @@
                                                     Classes="plain"
                                                     Padding="4,2"
                                                     CornerRadius="10"
-                                                    Background="{DynamicResource SurfaceSubtleBrush}">
+                                                    Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}">
                                                 <StackPanel Orientation="Horizontal" Spacing="3">
                                                     <TextBlock Text="{Binding Emoji.Value}" FontSize="11" />
                                                     <TextBlock Text="{Binding Count}" FontSize="10" FontWeight="SemiBold" />
@@ -452,17 +499,17 @@
                                 </ItemsControl>
 
                                 <!-- Add Reaction Flyout Button -->
-                                <Button Content="😀"
-                                        Classes="plain"
-                                        FontSize="12"
+                                <Button Classes="plain"
                                         Padding="3,1"
                                         ToolTip.Tip="Add Reaction">
+                                    <common:NerdIcon GlyphType="AddReaction" FontSize="14" />
                                     <Button.Flyout>
                                         <Flyout Placement="Top">
                                             <controls:ReactionPickerFlyout DataContext="{Binding}" />
                                         </Flyout>
                                     </Button.Flyout>
                                 </Button>
+                            </StackPanel>
                             </StackPanel>
                         </StackPanel>
                     </Grid>

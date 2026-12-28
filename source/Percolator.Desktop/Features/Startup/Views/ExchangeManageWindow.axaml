@@ -11,6 +11,10 @@
         SizeToContent="Height"
         CanResize="False"
         WindowStartupLocation="CenterOwner">
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Escape" Command="{Binding DoneCommand}" />
+    </Window.KeyBindings>
+
 
     <StackPanel Margin="24" Spacing="16">
         <StackPanel Orientation="Horizontal" Spacing="8">
@@ -68,11 +72,17 @@
                        TextWrapping="Wrap" />
         </Border>
 
-        <Grid ColumnDefinitions="Auto,*,Auto">
+        <Grid ColumnDefinitions="Auto,Auto,*,Auto">
             <Button Content="Edit profile"
                     Command="{Binding EditProfileCommand}"
                     IsVisible="{Binding IsSelfHosted}" />
-            <Button Grid.Column="2"
+            <Button Grid.Column="1"
+                    Classes="danger"
+                    Content="Delete Exchange"
+                    Command="{Binding DeleteExchangeCommand}"
+                    ToolTip.Tip="{Binding DeleteExchangeTooltip}"
+                    Margin="8,0,0,0" />
+            <Button Grid.Column="3"
                     Classes="accent"
                     Content="Done"
                     Command="{Binding DoneCommand}" />

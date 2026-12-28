@@ -50,11 +50,32 @@ public sealed class MasterKeyHandle : IMasterKeyHandle
                 throw new InvalidOperationException("SQLite connection handle is null. Connection must be open.");
             }
 
-            var keySpan = new ReadOnlySpan<byte>((void*)_ptr, 32);
-            int rc = SQLitePCL.raw.sqlite3_key(handle, keySpan);
-            if (rc != SQLitePCL.raw.SQLITE_OK)
+            // SQLCipher 4 raw-key spec x'<64-hex>' (67 ASCII bytes): the master key is already
+            // Argon2id-stretched at unlock, so this form skips SQLCipher's 256,000-iteration
+            // PBKDF2 passphrase derivation entirely. The key never enters SQL statement text.
+            Span<byte> rawKeyAscii = stackalloc byte[67];
+            try
             {
-                throw new InvalidOperationException($"sqlite3_key failed with result code {rc}.");
+                const string Hex = "0123456789abcdef";
+                var keySpan = new ReadOnlySpan<byte>((void*)_ptr, 32);
+                rawKeyAscii[0] = (byte)'x';
+                rawKeyAscii[1] = (byte)'\'';
+                for (var i = 0; i < 32; i++)
+                {
+                    rawKeyAscii[2 + i * 2] = (byte)Hex[keySpan[i] >> 4];
+                    rawKeyAscii[3 + i * 2] = (byte)Hex[keySpan[i] & 0xF];
+                }
+                rawKeyAscii[66] = (byte)'\'';
+
+                int rc = SQLitePCL.raw.sqlite3_key(handle, rawKeyAscii);
+                if (rc != SQLitePCL.raw.SQLITE_OK)
+                {
+                    throw new InvalidOperationException($"sqlite3_key failed with result code {rc}.");
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(rawKeyAscii);
             }
         }
         else

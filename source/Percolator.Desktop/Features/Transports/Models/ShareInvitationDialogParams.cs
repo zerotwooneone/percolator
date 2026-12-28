@@ -9,10 +9,7 @@ namespace Percolator.Desktop.Features.Transports.Models;
 /// </summary>
 public sealed record ShareInvitationDialogParams(
     PublicIdentityId IdentityId,
-    DeliveryToken? DeliveryToken = null,
-    IReadOnlyList<string>? EndpointHosts = null,
-    int BoundPort = 0,
-    IdentityKey? IdentityKey = null,
-    RelayEndpoint? RelayEndpoint = null,
-    IReadOnlyList<RelayEndpoint>? AvailableRelays = null,
-    IReadOnlyDictionary<RelayEndpoint, IdentityKey>? RelaySigningKeys = null);
+    IdentityKey? IdentityKey,
+    RelayEndpoint? RelayEndpoint,
+    IReadOnlyList<RelayEndpoint> AvailableRelays,
+    IReadOnlyDictionary<RelayEndpoint, IdentityKey> RelaySigningKeys);

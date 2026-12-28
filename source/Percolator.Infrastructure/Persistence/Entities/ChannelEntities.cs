@@ -2,10 +2,17 @@ namespace Percolator.Infrastructure.Persistence.Entities;
 
 using System;
 
+/// <summary>Named values for <see cref="ChatChannelEntity.Type"/>.</summary>
+public static class ChatChannelTypes
+{
+    public const int Direct = 0;
+    public const int Group = 1;
+}
+
 public sealed class ChatChannelEntity
 {
     public Guid Id { get; set; }
-    public int Type { get; set; } // 0 = Direct, 1 = Group
+    public int Type { get; set; } // see ChatChannelTypes
     public string Name { get; set; } = string.Empty;
     public Guid? OwnerIdentityId { get; set; }
     public Guid? RemotePeerId { get; set; }

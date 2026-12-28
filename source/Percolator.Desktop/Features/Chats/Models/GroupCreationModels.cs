@@ -13,7 +13,7 @@ using Percolator.Domain.Identities;
 /// </summary>
 public sealed record GroupCreationDialogParameter(
     PublicIdentityId ActivePersonaId,
-    RelayEndpoint? InitialRelay = null);
+    PublicIdentityId? SelectedRelayIdentityId = null);
 
 /// <summary>
 /// Result returned by the GroupCreationDialog upon closure.

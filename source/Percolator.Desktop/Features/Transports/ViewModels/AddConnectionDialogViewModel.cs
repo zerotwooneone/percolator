@@ -3,15 +3,19 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
-using Percolator.Application.Delivery.Ports;
+using ObservableCollections;
+using Percolator.Application.Delivery;
 using IOutboundConnectionWorkflow = Percolator.Application.Connections.IOutboundConnectionWorkflow;
 using AppOutboundStatus = Percolator.Application.Connections.OutboundConnectionStatus;
+using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Application.Invitations;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Transports.Models;
+using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -22,28 +26,38 @@ namespace Percolator.Desktop.Features.Transports.ViewModels;
 
 public sealed partial class AddConnectionDialogViewModel : ViewModelBase
 {
-    private readonly IDialogContext<PublicIdentityId, AddConnectionDialogResult> _dialogContext;
+    private readonly IDialogContext<AddConnectionDialogParams, AddConnectionDialogResult> _dialogContext;
     private readonly IPeerInvitationCodec _invitationCodec;
     private readonly IOutboundConnectionWorkflow _outboundWorkflow;
     private readonly IRelayDirectory _relayDirectory;
-    private readonly IRelayMailboxProvisioner _relayProvisioner;
+    private readonly IRelayLinkWorkflow _relayLinkWorkflow;
+    private readonly IRelayEndpointScanWorkflow _scanWorkflow;
+    private readonly IProfileSyncWorkflow _profileSyncWorkflow;
+    private readonly IDialogService _dialogService;
     private readonly IClipboardService _clipboardService;
     private readonly IPersonaDirectory _personaDirectory;
     private readonly IConversationStateService _conversationStateService;
+    private readonly IRelayStateService _relayStateService;
     private readonly ILogger<AddConnectionDialogViewModel> _logger;
     private readonly TimeProvider _timeProvider;
 
     private PublicIdentityId? _activePersonaId;
+    private RelayHost? _pendingScanHost;
+    private CancellationTokenSource? _scanCts;
 
     public AddConnectionDialogViewModel(
-        IDialogContext<PublicIdentityId, AddConnectionDialogResult> dialogContext,
+        IDialogContext<AddConnectionDialogParams, AddConnectionDialogResult> dialogContext,
         IPeerInvitationCodec invitationCodec,
         IOutboundConnectionWorkflow outboundWorkflow,
         IRelayDirectory relayDirectory,
-        IRelayMailboxProvisioner relayProvisioner,
+        IRelayLinkWorkflow relayLinkWorkflow,
+        IRelayEndpointScanWorkflow scanWorkflow,
+        IProfileSyncWorkflow profileSyncWorkflow,
+        IDialogService dialogService,
         IClipboardService clipboardService,
         IPersonaDirectory personaDirectory,
         IConversationStateService conversationStateService,
+        IRelayStateService relayStateService,
         ILogger<AddConnectionDialogViewModel> logger,
         TimeProvider timeProvider)
     {
@@ -51,14 +65,19 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         _invitationCodec = invitationCodec ?? throw new ArgumentNullException(nameof(invitationCodec));
         _outboundWorkflow = outboundWorkflow ?? throw new ArgumentNullException(nameof(outboundWorkflow));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
-        _relayProvisioner = relayProvisioner ?? throw new ArgumentNullException(nameof(relayProvisioner));
+        _relayLinkWorkflow = relayLinkWorkflow ?? throw new ArgumentNullException(nameof(relayLinkWorkflow));
+        _scanWorkflow = scanWorkflow ?? throw new ArgumentNullException(nameof(scanWorkflow));
+        _profileSyncWorkflow = profileSyncWorkflow ?? throw new ArgumentNullException(nameof(profileSyncWorkflow));
+        _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _clipboardService = clipboardService ?? throw new ArgumentNullException(nameof(clipboardService));
         _personaDirectory = personaDirectory ?? throw new ArgumentNullException(nameof(personaDirectory));
         _conversationStateService = conversationStateService ?? throw new ArgumentNullException(nameof(conversationStateService));
+        _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
 
-        _activePersonaId = dialogContext.Data;
+        _activePersonaId = dialogContext.Data.ActivePersonaId;
+        _selectedTabIndex = (int)dialogContext.Data.InitialTab;
     }
 
 
@@ -70,10 +89,36 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     private string _peerInvitationInput = string.Empty;
 
     [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SubmitRelayConnectionCommand))]
     private string _relayEndpointInput = string.Empty;
 
     [ObservableProperty]
-    private bool _seedPreKeysToRelay;
+    [NotifyCanExecuteChangedFor(nameof(SubmitRelayConnectionCommand))]
+    private bool _isScanPromptVisible;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SubmitRelayConnectionCommand))]
+    private bool _isScanning;
+
+    [ObservableProperty]
+    private string _scanPromptText = string.Empty;
+
+    [ObservableProperty]
+    private string _scanProgressText = string.Empty;
+
+    /// <summary>All relays that verified during the scan — the user picks one, then clicks Add Relay.</summary>
+    public ObservableList<RelayScanCandidateItem> ScanCandidates { get; } = new();
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SubmitRelayConnectionCommand))]
+    private bool _isScanResultsVisible;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SubmitRelayConnectionCommand))]
+    private RelayScanCandidateItem? _selectedScanCandidate;
+
+    [ObservableProperty]
+    private string? _scanResultsText;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SubmitPeerConnectionCommand))]
@@ -85,9 +130,10 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     [ObservableProperty]
     private string? _errorMessage;
 
-    public void Initialize(PublicIdentityId activePersonaId)
+    public void Initialize(AddConnectionDialogParams parameters)
     {
-        _activePersonaId = activePersonaId;
+        _activePersonaId = parameters.ActivePersonaId;
+        SelectedTabIndex = (int)parameters.InitialTab;
     }
 
     partial void OnPeerInvitationInputChanged(string value)
@@ -102,14 +148,22 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         }
     }
 
+    partial void OnSelectedScanCandidateChanged(RelayScanCandidateItem? value)
+    {
+        if (value is not null)
+        {
+            RelayEndpointInput = value.Endpoint.HostPort;
+        }
+    }
+
     partial void OnRelayEndpointInputChanged(string value)
     {
         if (!string.IsNullOrWhiteSpace(value))
         {
             var trimmed = value.Trim();
-            if (trimmed.StartsWith("percolator://", StringComparison.OrdinalIgnoreCase))
+            if (trimmed.StartsWith(RelayEndpoint.SchemePrefix, StringComparison.OrdinalIgnoreCase))
             {
-                var stripped = trimmed["percolator://".Length..].Trim();
+                var stripped = trimmed[RelayEndpoint.SchemePrefix.Length..].Trim();
                 if (stripped != value)
                 {
                     RelayEndpointInput = stripped;
@@ -160,10 +214,57 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
 
         try
         {
-            var workflowResult = await _outboundWorkflow.ConnectAsync(
-                _activePersonaId.Value,
-                payload,
-                TimeSpan.FromSeconds(3)).ConfigureAwait(true);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30), _timeProvider);
+
+            // Peer on an unlinked relay: offer to join it first. The link workflow
+            // verifies the relay's proved signing key against the invitation BEFORE
+            // any mailbox registration / pre-key upload (fails closed on mismatch).
+            var directoryEntries = await _relayDirectory.ListAsync(cts.Token).ConfigureAwait(true);
+            var alreadyLinked = directoryEntries.Any(e =>
+                e.RelayIdentityId == payload.RelayIdentityId &&
+                e.LinkedOwnerIdentityIds.Contains(_activePersonaId.Value));
+            if (!alreadyLinked)
+            {
+                var confirm = await _dialogService.ShowAsync(new DialogRequest(
+                    "Join Relay to Reach Peer?",
+                    $"This peer is reachable on '{payload.RelayEndpoint.Value}', a Relay your persona has not linked. Linking lets that Relay's operator correlate your PublicIdentityId with other Relays you use. Link this Relay and connect?",
+                    "Link && Connect",
+                    "Cancel"), cts.Token, host: _dialogContext.WindowHandle).ConfigureAwait(true);
+                if (confirm != DialogResult.Primary)
+                {
+                    return;
+                }
+
+                ProbeStatusText = "Linking persona to the peer's relay...";
+                var linkResult = await OffUiThread.RunAsync(t =>
+                    _relayLinkWorkflow.LinkAndBootstrapRemoteRelayAsync(
+                        _activePersonaId.Value,
+                        DeviceId.Primary,
+                        payload.RelayEndpoint,
+                        initialOneTimePreKeyCount: 20u,
+                        expectedRelaySigningKey: payload.RelaySigningPublicKey,
+                        ct: t),
+                    cts.Token)
+                    .ConfigureAwait(true);
+                if (linkResult.IsFailure)
+                {
+                    _logger.LogWarning("Join-relay bootstrap failed for {Endpoint}: {Error}",
+                        payload.RelayEndpoint, linkResult.Error.Description);
+                    ErrorMessage = linkResult.Error.Description;
+                    return;
+                }
+
+                // Refresh the Left Rail so the newly linked relay renders immediately.
+                await _relayStateService.LoadRelaysForPersonaAsync(_activePersonaId.Value, cts.Token)
+                    .ConfigureAwait(true);
+                ProbeStatusText = "Probing network route...";
+            }
+
+            var workflowResult = await OffUiThread.RunAsync(t =>
+                _outboundWorkflow.ConnectAsync(
+                    _activePersonaId.Value,
+                    payload,
+                    TimeSpan.FromSeconds(3), t)).ConfigureAwait(true);
 
             if (workflowResult.IsFailure)
             {
@@ -186,6 +287,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
                     payload.IdentityId,
                     peerDisplayName,
                     payload,
+                    payload.RelayIdentityId,
                     _timeProvider.GetUtcNow());
                 _conversationStateService.StagePendingOutbound(pendingModel);
             }
@@ -202,17 +304,130 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         }
     }
 
+    private bool CanSubmitRelayConnection() =>
+        !IsProbing && !IsScanning && !IsScanPromptVisible && IsRelayInputRecognized(RelayEndpointInput)
+        && (!IsScanResultsVisible || HasExplicitPort(RelayEndpointInput));
+
+    /// <summary>
+    /// While scan results are showing, submission requires a port in the input —
+    /// otherwise a bare host would resubmit and loop back into the scan prompt.
+    /// </summary>
+    private static bool HasExplicitPort(string? input) =>
+        RelayEndpoint.Create(StripEndpointScheme(input)) is { IsSuccess: true } r && r.Value!.Port.HasValue;
+
+    private static string StripEndpointScheme(string? input)
+    {
+        var clean = (input ?? string.Empty).Trim();
+        if (clean.StartsWith(RelayEndpoint.SchemePrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            clean = clean[RelayEndpoint.SchemePrefix.Length..].Trim();
+        }
+
+        return clean.TrimEnd('/');
+    }
+
+    private static bool IsRelayInputRecognized(string? input)
+    {
+        var clean = StripEndpointScheme(input);
+        if (clean.Length == 0)
+        {
+            return false;
+        }
+
+        return RelayEndpoint.Create(clean).IsSuccess || RelayHost.Create(clean).IsSuccess;
+    }
+
+    /// <summary>Dismisses the scan prompt without scanning — the user enters a port by hand.</summary>
     [RelayCommand]
+    private void EnterPortManually()
+    {
+        IsScanPromptVisible = false;
+        _pendingScanHost = null;
+    }
+
+    [RelayCommand]
+    private void CancelScan() => _scanCts?.Cancel();
+
+    /// <summary>Consent-gated canonical-port scan — runs only after the user confirms the prompt.</summary>
+    [RelayCommand]
+    private async Task ConfirmScanAsync()
+    {
+        if (_pendingScanHost is null || IsScanning)
+        {
+            IsScanPromptVisible = false;
+            return;
+        }
+
+        var host = _pendingScanHost;
+        IsScanPromptVisible = false;
+        IsScanning = true;
+        ErrorMessage = null;
+        ScanCandidates.Clear();
+        SelectedScanCandidate = null;
+        ScanResultsText = null;
+        IsScanResultsVisible = false;
+        ScanProgressText = $"Probing {host}…";
+        _scanCts = new CancellationTokenSource();
+
+        try
+        {
+            var progress = new Progress<RelayScanProgress>(p =>
+                ScanProgressText = p.VerifiedPort.HasValue
+                    ? $"Verified relay on port {p.VerifiedPort}"
+                    : $"Probing {host} — {p.PortsProbed}/{p.PortsTotal} ports"
+                        + (p.OpenPort.HasValue ? $" — open port {p.OpenPort}" : string.Empty));
+
+            var result = await OffUiThread.RunAsync(
+                    t => _scanWorkflow.ScanAsync(host, PortRange.DefaultDynamicRange, progress, t),
+                    _scanCts.Token)
+                .ConfigureAwait(true);
+
+            if (result.IsSuccess)
+            {
+                // Every verified port is a candidate — the user picks one and clicks
+                // Add Relay; the scan never submits on their behalf.
+                foreach (var candidate in result.Value!)
+                {
+                    ScanCandidates.Add(new RelayScanCandidateItem(candidate.Endpoint, candidate.RelayIdentityId));
+                }
+
+                ScanResultsText = ScanCandidates.Count == 1
+                    ? $"Found 1 relay on {host} — confirm, then Add Relay:"
+                    : $"Found {ScanCandidates.Count} relays on {host} — pick one, then Add Relay:";
+                IsScanResultsVisible = true;
+                if (ScanCandidates.Count == 1)
+                {
+                    SelectedScanCandidate = ScanCandidates[0];
+                }
+
+                return;
+            }
+
+            ErrorMessage = result.Error.Description;
+        }
+        catch (OperationCanceledException)
+        {
+            ScanProgressText = "Scan cancelled.";
+        }
+        finally
+        {
+            IsScanning = false;
+            _scanCts?.Dispose();
+            _scanCts = null;
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSubmitRelayConnection))]
     private async Task SubmitRelayConnectionAsync()
     {
         ErrorMessage = null;
-        if (string.IsNullOrWhiteSpace(RelayEndpointInput))
+        var clean = StripEndpointScheme(RelayEndpointInput);
+        if (clean.Length == 0)
         {
             ErrorMessage = "Please enter a relay endpoint (host:port).";
             return;
         }
 
-        var clean = RelayEndpointInput.Trim();
         if (clean.StartsWith("relay://", StringComparison.OrdinalIgnoreCase) ||
             clean.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
             clean.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
@@ -221,25 +436,26 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
             return;
         }
 
-        if (clean.StartsWith("percolator://", StringComparison.OrdinalIgnoreCase))
+        var endpointResult = RelayEndpoint.Create(clean);
+        if (endpointResult.IsFailure || !endpointResult.Value!.Port.HasValue)
         {
-            clean = clean["percolator://".Length..];
-        }
+            // Portless input — a bare host gets the consent-gated scan prompt.
+            var hostCandidate = endpointResult.IsSuccess ? endpointResult.Value!.Host : clean;
+            if (RelayHost.Create(hostCandidate) is { IsSuccess: true } hostResult)
+            {
+                _pendingScanHost = hostResult.Value;
+                ScanPromptText = $"No port specified — scan {hostResult.Value} for a relay on ports {PortRange.DefaultDynamicRange.MinPort}–{PortRange.DefaultDynamicRange.MaxPort}?";
+                IsScanResultsVisible = false;
+                IsScanPromptVisible = true;
+                return;
+            }
 
-        clean = clean.TrimEnd('/');
-        var colonIndex = clean.LastIndexOf(':');
-        if (colonIndex <= 0 || !int.TryParse(clean[(colonIndex + 1)..], out var port) || port < 1 || port > 65535)
-        {
             ErrorMessage = "Invalid relay endpoint format. Expected percolator://host:port or host:port (e.g. 127.0.0.1:5100).";
             return;
         }
 
-        var host = clean[..colonIndex].Trim();
-        if (string.IsNullOrWhiteSpace(host))
-        {
-            ErrorMessage = "Invalid host specified for relay endpoint.";
-            return;
-        }
+        var host = endpointResult.Value!.Host;
+        var port = endpointResult.Value.Port!.Value;
 
         PublicIdentityId activePersonaId;
         if (_activePersonaId.HasValue && _activePersonaId.Value.IsValid)
@@ -266,100 +482,55 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30), _timeProvider);
             var relayEndpoint = RelayEndpoint.FromHostAndPort(host, port);
 
-            // Deduplicate: If relay endpoint is already known, reuse its identity registration.
+            // HAZ-CROSS-RELAY-IDENTITY-CORRELATION: warn before linking this persona to
+            // an additional relay — peers/operators across relays could correlate the
+            // same PublicIdentityId.
             var existingRelays = await _relayDirectory.ListAsync(cts.Token).ConfigureAwait(true);
-            var existing = existingRelays.FirstOrDefault(r => r.Endpoint.Equals(relayEndpoint));
-            PublicIdentityId relayIdentityId;
-
-            if (existing != null)
+            if (existingRelays.Any(e => e.LinkedOwnerIdentityIds.Contains(activePersonaId) && !e.Endpoint.Equals(relayEndpoint)))
             {
-                relayIdentityId = existing.RelayIdentityId;
-                _logger.LogInformation("Reusing existing relay registration {RelayIdentityId} for endpoint {Endpoint}",
-                    relayIdentityId, relayEndpoint);
-            }
-            else
-            {
-                // TOFU: probe the relay for its Ed25519 signing key — the registered
-                // RelayIdentityId is the canonical derivation. A relay that cannot prove
-                // its identity is not registered (fail-closed; no generated ids).
-                var probeResult = await _relayProvisioner.ProbeRelayIdentityAsync(relayEndpoint, cts.Token).ConfigureAwait(true);
-                if (probeResult.IsFailure)
+                var confirm = await _dialogService.ShowAsync(new DialogRequest(
+                    "Cross-Relay Identity Correlation",
+                    "This persona is already linked to another Relay. Linking the same persona across multiple Relays lets peers or operators across those Relays correlate your PublicIdentityId. Link anyway?",
+                    "Link Anyway",
+                    "Cancel"), cts.Token, host: _dialogContext.WindowHandle).ConfigureAwait(true);
+                if (confirm != DialogResult.Primary)
                 {
-                    _logger.LogWarning("Relay identity probe failed for {Endpoint}: {Error}", relayEndpoint, probeResult.Error!.Description);
-                    ErrorMessage = "Relay did not prove its identity; cannot register.";
                     return;
                 }
+            }
 
-                var probedRelayKey = probeResult.Value!;
-                relayIdentityId = RelayRegistration.DeriveRelayIdentityId(probedRelayKey);
-
-                var regResult = await _relayDirectory.RegisterRemoteRelayAsync(
+            ProbeStatusText = "Linking persona and bootstrapping relay...";
+            var linkResult = await OffUiThread.RunAsync(t =>
+                _relayLinkWorkflow.LinkAndBootstrapRemoteRelayAsync(
+                    activePersonaId,
+                    DeviceId.Primary,
                     relayEndpoint,
-                    probedRelayKey,
-                    ct: cts.Token).ConfigureAwait(true);
-
-                if (regResult.IsFailure)
-                {
-                    _logger.LogWarning("Failed to register remote relay {Endpoint}: {Error}", relayEndpoint, regResult.Error.Description);
-                    ErrorMessage = regResult.Error.Description;
-                    return;
-                }
-            }
-
-            var linkResult = await _relayDirectory.LinkIdentityAsync(
-                relayIdentityId,
-                activePersonaId,
-                DeviceId.Primary,
-                ct: cts.Token).ConfigureAwait(true);
+                    initialOneTimePreKeyCount: 20u,
+                    ct: t),
+                cts.Token)
+                .ConfigureAwait(true);
 
             if (linkResult.IsFailure)
             {
-                _logger.LogWarning("Failed to link persona {PersonaId} to relay {RelayId}: {Error}",
-                    activePersonaId, relayIdentityId, linkResult.Error.Description);
+                _logger.LogWarning("Relay link bootstrap failed for {Endpoint}: {Error}",
+                    relayEndpoint, linkResult.Error.Description);
                 ErrorMessage = linkResult.Error.Description;
                 return;
             }
 
-            var provisionResult = await _relayDirectory.EnsureMailboxProvisionedAsync(
-                relayIdentityId,
-                activePersonaId,
-                DeviceId.Primary,
-                ct: cts.Token).ConfigureAwait(true);
-
-            if (provisionResult.IsFailure)
+            // Relayed-profile activation: republish the persona profile so the new
+            // mailbox serves it (no revision advance — metadata only changed lanes).
+            var personas = await _personaDirectory.ListAsync(cts.Token).ConfigureAwait(true);
+            var displayName = personas.FirstOrDefault(p => p.IdentityId == activePersonaId)?.DisplayName ?? "User";
+            var publishResult = await _profileSyncWorkflow
+                .PublishOwnProfileAsync(
+                    new PublishOwnProfileCommand(activePersonaId, displayName, AdvanceRevision: false),
+                    cts.Token)
+                .ConfigureAwait(true);
+            if (publishResult.IsFailure)
             {
-                _logger.LogWarning("Failed to provision mailbox on relay {RelayId}: {Error}",
-                    relayIdentityId, provisionResult.Error.Description);
-                ErrorMessage = provisionResult.Error.Description;
-                return;
-            }
-
-            if (SeedPreKeysToRelay)
-            {
-                ProbeStatusText = "Publishing prekeys to relay...";
-                var tokensResult = await _relayDirectory.GetMailboxTokensAsync(
-                    activePersonaId,
-                    DeviceId.Primary,
-                    relayIdentityId,
-                    cts.Token).ConfigureAwait(true);
-
-                if (tokensResult.IsSuccess)
-                {
-                    var pubResult = await _relayProvisioner.PublishPreKeyBundleAsync(
-                        activePersonaId,
-                        DeviceId.Primary,
-                        relayEndpoint,
-                        tokensResult.Value!,
-                        newOneTimePreKeyCount: 20,
-                        newPqOneTimePreKeyCount: 20,
-                        ct: cts.Token).ConfigureAwait(true);
-
-                    if (pubResult.IsFailure)
-                    {
-                        _logger.LogWarning("Failed to publish prekeys to relay {RelayId}: {Error}",
-                            relayIdentityId, pubResult.Error.Description);
-                    }
-                }
+                _logger.LogWarning("Profile publish after relay link failed for persona {PersonaId}: {Error}",
+                    activePersonaId, publishResult.Error.Description);
             }
 
             CloseWithResult(new AddConnectionDialogResult(

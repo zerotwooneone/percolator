@@ -6,13 +6,16 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Percolator.Application.Ports;
 using Percolator.Application.Session.Ports;
+using Percolator.Domain.Identities.Ports;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Desktop.Features.Shell.ViewModels;
 using Percolator.Desktop.Features.Shell.Views;
 using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Desktop.Features.Startup.Services;
 using Percolator.Desktop.Features.Startup.ViewModels;
 using Percolator.Desktop.Features.Startup.Views;
+using R3;
 
 namespace Percolator.Desktop.Common.Windowing;
 
@@ -26,8 +29,19 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
     private readonly Func<StartupHostViewModel> _startupHostFactory;
     private readonly ILogger<WindowHandoffCoordinator> _logger;
 
-    // Port leases acquired at the Identity Gate; held for the persona session lifetime and
-    // released on LockSessionAsync ([INV-DESKTOP-STEALTH-ACTIVATION-GATE]).
+    private readonly ReactiveProperty<bool> _isSessionUnlocked = new(false);
+
+    /// <inheritdoc />
+    public ReadOnlyReactiveProperty<bool> IsSessionUnlocked => _isSessionUnlocked;
+
+    /// <summary>
+    /// The live authenticated session while one exists (gate or shell phase); the
+    /// system tray resolves session services through it.
+    /// </summary>
+    internal IAuthenticatedSession? ActiveSession { get; private set; }
+
+    // Exchange port leases acquired at the Identity Gate; held for the session lifetime and
+    // released on LockSessionAsync ([INV-DESKTOP-STEALTH-ACTIVATION-GATE]). Personas hold no leases.
     private readonly List<PersonaLaunchDescriptor> _activePersonas = new();
     private readonly List<ExchangeLaunchDescriptor> _activeExchanges = new();
 
@@ -49,6 +63,8 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
     public async Task TransitionToGateAsync(IAuthenticatedSession session, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+
+        ActiveSession = session;
 
         if (Avalonia.Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
@@ -72,6 +88,18 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
         }
     }
 
+    /// <inheritdoc />
+    public Task<AutoStartLaunchPlan?> ResolveAutoStartLaunchAsync(
+        IAuthenticatedSession session, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        // Composition-seam resolution: the planner lives in the Stage-2 session container —
+        // the same seam used for the persona directory / window-geometry resolutions below.
+        return session.Services.GetRequiredService<IExchangeLaunchPlanner>()
+            .ResolveAutoStartAsync(ct);
+    }
+
     public async Task TransitionToMainShellAsync(
         IAuthenticatedSession session,
         IReadOnlyList<PersonaLaunchDescriptor> personas,
@@ -82,6 +110,8 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
         ArgumentNullException.ThrowIfNull(personas);
         ArgumentNullException.ThrowIfNull(exchanges);
 
+        ActiveSession = session;
+
         // 1. Seed active personas in IActiveIdentitySet BEFORE session.StartAsync so
         // hosted workers (DrainScheduler / RelayMailboxDrainHost) observe a populated set.
         var activeIdentities = session.Services.GetRequiredService<IActiveIdentitySet>();
@@ -90,14 +120,23 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
             await activeIdentities.AddAsync(persona.IdentityId, ct).ConfigureAwait(false);
         }
 
-        // Seed active personas presentation models in ICurrentPersonaService
+        // Seed active personas presentation models in ICurrentPersonaService, hydrating
+        // profile fields (bio + avatar PNG) from the vault ([UISS-002]).
         if (session.Services.GetService<ICurrentPersonaService>() is { } personaService && personas.Count > 0)
         {
-            personaService.InitializeActivePersonas(
-                personas.Select(p => new ActivePersonaModel(
-                    p.IdentityId,
-                    p.DisplayName,
-                    p.Lease.Port)));
+            var profileRepo = session.Services.GetRequiredService<IIdentityProfileRepository>();
+            var models = new List<ActivePersonaModel>(personas.Count);
+            foreach (var persona in personas)
+            {
+                var profile = await profileRepo.GetByIdAsync(persona.IdentityId, ct).ConfigureAwait(false);
+                models.Add(new ActivePersonaModel(
+                    persona.IdentityId,
+                    profile?.DisplayName ?? persona.DisplayName,
+                    profile?.StatusBio?.Value,
+                    profile?.AvatarPng?.ToArray()));
+            }
+
+            personaService.InitializeActivePersonas(models);
         }
 
         // 2. Launches all registered IHostedService background workers in the Stage 2 container.
@@ -122,11 +161,17 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
                 var geometryStore = session.Services.GetRequiredService<IShellWindowGeometryStore>();
                 var mainWindow = new MainWindow(
                     session.Services.GetRequiredService<MainWindowViewModel>(),
-                    geometryStore);
+                    geometryStore,
+                    session.Services.GetRequiredService<Storage.IDesktopSettingsRepository>(),
+                    this);
 
                 // Restore before Show — absent/corrupt record keeps the XAML CenterScreen default.
                 var geometry = await geometryStore.LoadAsync(ct).ConfigureAwait(true);
                 mainWindow.ApplyGeometry(geometry);
+
+                // Theme restore happens before Show so the shell never flashes the default theme.
+                await session.Services.GetRequiredService<Common.Services.IThemeService>()
+                    .RestoreAsync(ct).ConfigureAwait(true);
 
                 _shellClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 mainWindow.Closed += (_, _) => _shellClosed.TrySetResult();
@@ -142,10 +187,16 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
             _logger.LogWarning(
                 "TransitionToMainShellAsync invoked without an available desktop application lifetime; UI window display skipped.");
         }
+
+        _isSessionUnlocked.Value = true;
     }
 
     public async Task LockSessionAsync(CancellationToken ct = default)
     {
+        // Cleared before the shell window closes — MainWindow.OnClosing treats the close as
+        // teardown, not a user minimize-to-tray request.
+        _isSessionUnlocked.Value = false;
+
         // WIN-02 close ordering: the geometry store dies with the session container, so the
         // shell's Closing save must land BEFORE LockAsync tears the session down. Show the
         // startup frame first (keeps the app alive under OnLastWindowClose), close the
@@ -187,14 +238,11 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
 
         // Flushes pools, zeroizes the key buffer, disposes the authenticated host.
         await _unlockCoordinator.LockAsync().ConfigureAwait(false);
+        ActiveSession = null;
 
         lock (_activePersonas)
         {
-            foreach (var persona in _activePersonas)
-            {
-                persona.Lease.Dispose();
-            }
-
+            // Personas hold no leases; only self-hosted exchanges release theirs.
             foreach (var exchange in _activeExchanges)
             {
                 exchange.Lease.Dispose();

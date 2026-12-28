@@ -1,9 +1,12 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/UiStateService.spec.md before modifying this file.
 
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.Ports;
+using Percolator.Infrastructure.Events;
 using R3;
 
 namespace Percolator.Desktop.Tests.Common.Services;
@@ -13,13 +16,19 @@ public sealed class CurrentPersonaServiceTests
 {
     private CurrentPersonaService CreateService()
     {
-        return new CurrentPersonaService(NullLogger<CurrentPersonaService>.Instance);
+        return new CurrentPersonaService(
+            NullLogger<CurrentPersonaService>.Instance,
+            new Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(MockBehavior.Loose).Object,
+            new InMemoryEventBus(NullLogger<InMemoryEventBus>.Instance));
     }
 
     [Test]
     public void Constructor_WithNullLogger_ThrowsArgumentNullException()
     {
-        var act = () => new CurrentPersonaService(null!);
+        var act = () => new CurrentPersonaService(
+            null!,
+            new Mock<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(MockBehavior.Loose).Object,
+            new InMemoryEventBus(NullLogger<InMemoryEventBus>.Instance));
         act.Should().Throw<ArgumentNullException>().WithParameterName("logger");
     }
 
@@ -35,8 +44,8 @@ public sealed class CurrentPersonaServiceTests
 
         var id1 = new PublicIdentityId(Guid.NewGuid());
         var id2 = new PublicIdentityId(Guid.NewGuid());
-        var persona1 = new ActivePersonaModel(id1, "Alice", 5100);
-        var persona2 = new ActivePersonaModel(id2, "Bob", 5102);
+        var persona1 = new ActivePersonaModel(id1, "Alice");
+        var persona2 = new ActivePersonaModel(id2, "Bob");
 
         sut.InitializeActivePersonas(new[] { persona1, persona2 });
 
@@ -51,8 +60,8 @@ public sealed class CurrentPersonaServiceTests
         using var sut = CreateService();
         var id1 = new PublicIdentityId(Guid.NewGuid());
         var id2 = new PublicIdentityId(Guid.NewGuid());
-        var persona1 = new ActivePersonaModel(id1, "Alice", 5100);
-        var persona2 = new ActivePersonaModel(id2, "Bob", 5102);
+        var persona1 = new ActivePersonaModel(id1, "Alice");
+        var persona2 = new ActivePersonaModel(id2, "Bob");
 
         sut.InitializeActivePersonas(new[] { persona1, persona2 });
 
@@ -71,7 +80,7 @@ public sealed class CurrentPersonaServiceTests
     {
         using var sut = CreateService();
         var id1 = new PublicIdentityId(Guid.NewGuid());
-        var persona1 = new ActivePersonaModel(id1, "Alice", 5100);
+        var persona1 = new ActivePersonaModel(id1, "Alice");
 
         sut.InitializeActivePersonas(new[] { persona1 });
 
@@ -87,7 +96,7 @@ public sealed class CurrentPersonaServiceTests
     {
         using var sut = CreateService();
         var id = new PublicIdentityId(Guid.NewGuid());
-        var persona = new ActivePersonaModel(id, "Charlie", 5104);
+        var persona = new ActivePersonaModel(id, "Charlie");
 
         sut.SelectPersona(persona);
 
@@ -101,7 +110,7 @@ public sealed class CurrentPersonaServiceTests
         var sut = CreateService();
         sut.Dispose();
 
-        var act = () => sut.SelectPersona(new ActivePersonaModel(PublicIdentityId.New(), "Dave", 5100));
+        var act = () => sut.SelectPersona(new ActivePersonaModel(PublicIdentityId.New(), "Dave"));
         act.Should().NotThrow();
     }
 }

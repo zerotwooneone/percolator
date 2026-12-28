@@ -207,7 +207,8 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
 
         _capabilityStore = new SimulatorNotifyingRelayCapabilityStoreDecorator(
             Id,
-            new SqliteRelayMailboxCapabilityStore(contextFactory, _virtualClock),
+            new SqliteRelayMailboxCapabilityStore(contextFactory, _virtualClock,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance),
             contextFactory,
             evt => _events.OnNext(evt));
 
@@ -333,7 +334,6 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         builder.Services.AddSingleton(aciPinStore);
         builder.Services.AddSingleton<Percolator.Domain.Identities.Ports.ILocalIdentityKeyStore>(identityKeyStore);
         builder.Services.AddSingleton(typeof(PublicIdentityId), RelayIdentityId);
-        builder.Services.AddSingleton(typeof(PublicIdentityId?), (PublicIdentityId?)RelayIdentityId);
         builder.Services.AddSingleton<IUdpStunEndpointProvider>(new NullUdpStunEndpointProvider());
         builder.Services.AddSingleton<IDbContextFactory<PercolatorDbContext>>(contextFactory);
 

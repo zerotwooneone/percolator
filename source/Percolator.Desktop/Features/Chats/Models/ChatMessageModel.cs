@@ -18,9 +18,15 @@ public sealed partial class ChatMessageModel : ObservableObject
     public PayloadId Id { get; }
     public ChannelId ChannelId { get; }
     public PublicIdentityId AuthorId { get; }
-    public string AuthorDisplayName { get; }
     public DateTimeOffset TimestampUtc { get; }
     public bool IsOutgoing { get; }
+
+    [ObservableProperty]
+    private string _authorDisplayName;
+
+    /// <summary>Author-published PNG avatar; null falls back to identicon rendering ([UISS-002]).</summary>
+    [ObservableProperty]
+    private byte[]? _avatarBytes;
 
     [ObservableProperty]
     private string _content;
@@ -48,6 +54,18 @@ public sealed partial class ChatMessageModel : ObservableObject
     [ObservableProperty]
     private IReadOnlyList<string> _attachmentFileNames = Array.Empty<string>();
 
+    /// <summary>
+    /// True when this message opens a sender group (shows avatar + author name). Mutable —
+    /// recomputed at the end of every message-list reload because in-place tombstoning can
+    /// force a later message to grow a header.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsContinuation))]
+    private bool _showAuthorHeader = true;
+
+    /// <summary>True when this message continues the previous sender's group (tight row margin).</summary>
+    public bool IsContinuation => !ShowAuthorHeader;
+
     public string DisplayContent => IsTombstone || IsExpired
         ? "This message was deleted"
         : Content;
@@ -64,14 +82,16 @@ public sealed partial class ChatMessageModel : ObservableObject
         bool isTombstone = false,
         DateTimeOffset? expiresAtUtc = null,
         IReadOnlyList<ReactionGroupModel>? reactions = null,
-        IReadOnlyList<string>? attachmentFileNames = null)
+        IReadOnlyList<string>? attachmentFileNames = null,
+        byte[]? avatarBytes = null)
     {
         Id = id;
         ChannelId = channelId;
         AuthorId = authorId;
-        AuthorDisplayName = string.IsNullOrWhiteSpace(authorDisplayName)
+        _authorDisplayName = string.IsNullOrWhiteSpace(authorDisplayName)
             ? $"Peer {authorId.Value:N}"[..12]
             : authorDisplayName;
+        _avatarBytes = avatarBytes;
         _content = content;
         TimestampUtc = timestampUtc;
         IsOutgoing = isOutgoing;

@@ -200,7 +200,8 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                 sp.GetRequiredService<IOutboundConnectionWorkflow>(),
                 sp.GetRequiredService<IRelayDirectory>()));
             // 4b. Simulator-only read-model query services (isolated from core application/domain layers)
-            services.AddScoped<IPeerProfileQueryService, PeerProfileQueryService>();
+            services.AddSingleton<IPeerProfileQueryService, PeerProfileQueryService>();
+            services.AddScoped<IPeerAvatarQueryService, PeerAvatarQueryService>();
             // 5. Cross-Host Virtual Transport & Ingress Hooks
             services.AddScoped<IInboundConnectionWorkflow, InboundConnectionWorkflow>();
         });
@@ -316,9 +317,9 @@ internal sealed class SimulatedPersonaHost : ISimulatedPersonaHost
                     PublicIdentityId,
                     DisplayName,
                     UpdateStatusBio: true,
-                    StatusBio: $"Status bio for {DisplayName}",
+                    StatusBio: StatusBio.Create($"Status bio for {DisplayName}").Value,
                     UpdateAvatar: true,
-                    AvatarPngBytes: IdenticonPng,
+                    Avatar: AvatarPng.FromBytes(IdenticonPng),
                     AdvanceRevision: advanceRevision),
                 ct).ConfigureAwait(false);
             if (publishResult.IsFailure)

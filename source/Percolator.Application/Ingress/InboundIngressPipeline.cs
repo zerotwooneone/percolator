@@ -684,7 +684,7 @@ public sealed class InboundIngressPipeline : IInboundIngressPipeline
             !groupChannel.ActiveMembers.Any(m => m.Id == group.AuthorIdentityId))
         {
             return DomainResult.Failure(new DomainError(
-                "UNAUTHORIZED_GROUP",
+                DomainErrorCodes.UnauthorizedGroup,
                 "Sender or recipient is not an active member of this group."));
         }
 

@@ -579,7 +579,7 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
 
         if (!_membersById.TryGetValue(payload.AuthorId, out var author) || !author.IsActive)
         {
-            return DomainResult.Failure(new DomainError("SENDER_NOT_MEMBER", "Payload author is not an active member of this channel."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.SenderNotMember, "Payload author is not an active member of this channel."));
         }
 
         if (!_payloadIds.Add(payload.Id))

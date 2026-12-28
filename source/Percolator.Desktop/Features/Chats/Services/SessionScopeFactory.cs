@@ -6,9 +6,12 @@ using System;
 using System.Collections.Generic;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Percolator.Application.Connections.Events;
+using Percolator.Desktop.Common;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Chats.ViewModels;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.PluginSdk.Events;
 using R3;
 
 /// <summary>
@@ -23,6 +26,7 @@ public sealed class SessionScopeFactory : ISessionScopeFactory
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly ILogger<SessionScopeFactory> _logger;
     private readonly IDisposable _personaSubscription;
+    private DisposableBag _eventBag;
 
     private readonly object _lock = new();
     private readonly Dictionary<ChannelId, (IServiceScope Scope, ChatViewModel ViewModel, LinkedListNode<ChannelId> Node)> _cache = new();
@@ -32,14 +36,62 @@ public sealed class SessionScopeFactory : ISessionScopeFactory
     public SessionScopeFactory(
         IServiceScopeFactory scopeFactory,
         ICurrentPersonaService currentPersonaService,
+        IEventSubscriber eventSubscriber,
         ILogger<SessionScopeFactory> logger)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
+        ArgumentNullException.ThrowIfNull(eventSubscriber);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         _personaSubscription = _currentPersonaService.CurrentPersonaChanged
             .Subscribe(_ => ClearAll());
+
+        eventSubscriber.ObserveEvent<PeerContactDeletedEvent>()
+            .Subscribe(evt =>
+            {
+                foreach (var channelId in evt.DeletedChannelIds)
+                {
+                    EvictChat(channelId);
+                }
+            })
+            .AddTo(ref _eventBag);
+
+        eventSubscriber.ObserveEvent<PersonaRelayUnlinkedEvent>()
+            .Subscribe(evt =>
+            {
+                foreach (var channelId in evt.RemovedChannelIds)
+                {
+                    EvictChat(channelId);
+                }
+            })
+            .AddTo(ref _eventBag);
+
+        eventSubscriber.ObserveEvent<ChannelHistoryClearedEvent>()
+            .Subscribe(evt =>
+            {
+                ChatViewModel? cached;
+                lock (_lock)
+                {
+                    cached = _cache.TryGetValue(evt.ChannelId, out var entry) ? entry.ViewModel : null;
+                }
+
+                cached?.TriggerMessageReload();
+            })
+            .AddTo(ref _eventBag);
+
+        eventSubscriber.ObserveEvent<ChannelPayloadAppendedEvent>()
+            .Subscribe(evt =>
+            {
+                ChatViewModel? cached;
+                lock (_lock)
+                {
+                    cached = _cache.TryGetValue(evt.ChannelId, out var entry) ? entry.ViewModel : null;
+                }
+
+                cached?.TriggerMessageReload();
+            })
+            .AddTo(ref _eventBag);
     }
 
     public ChatViewModel GetOrCreateChatViewModel(ChannelId channelId)
@@ -177,6 +229,7 @@ public sealed class SessionScopeFactory : ISessionScopeFactory
         }
 
         _personaSubscription.Dispose();
+        _eventBag.Dispose();
         ClearAll();
     }
 }

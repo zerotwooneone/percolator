@@ -24,17 +24,18 @@ public sealed class GroupInvitationService
         _invitationRepo = invitationRepo ?? throw new ArgumentNullException(nameof(invitationRepo));
     }
 
-    public async ValueTask<DomainResult> ReceiveInvitationAsync(GroupInvitationDto dto, PublicIdentityId inviterId, CancellationToken ct = default)
+    public async ValueTask<DomainResult> ReceiveInvitationAsync(PublicIdentityId recipientId, GroupInvitationDto dto, PublicIdentityId inviterId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(dto);
 
-        var existing = await _invitationRepo.GetByIdAsync(dto.InvitationId, ct).ConfigureAwait(false);
+        var existing = await _invitationRepo.GetByIdAsync(recipientId, dto.InvitationId, ct).ConfigureAwait(false);
         if (existing is not null)
         {
             return DomainResult.Failure(DuplicateInvitationError);
         }
 
         var invitation = new PendingGroupInvitation(
+            recipientId,
             dto.InvitationId,
             dto.TargetGroupChannelId,
             dto.GroupName,

@@ -46,19 +46,22 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<IDesktopSettingsRepository, VaultDesktopSettingsRepository>();
         // WIN-02: shell geometry rides the same store — JSON in the vault's app_settings.
         services.AddSingleton<IShellWindowGeometryStore, VaultShellWindowGeometryStore>();
+        // Single owner of the Gate.SelectedExchangeIds JSON contract + the auto-start
+        // launch planner resolved at the window-handoff composition seam (F50/F51).
+        services.AddSingleton<Features.Startup.Services.IExchangeLaunchSelectionStore,
+            Features.Startup.Services.ExchangeLaunchSelectionStore>();
+        services.AddTransient<Features.Startup.Services.IExchangeLaunchPlanner,
+            Features.Startup.Services.ExchangeLaunchPlanner>();
         services.AddTransient<IdentityGateViewModel>();
         services.AddTransient<MainWindowViewModel>();     // resolved at the WIN-02 seam
+        services.AddTransient<PersonaProfileDrawerViewModel>(); // IWindowManager.Show<> resolves via GetRequiredService
         // Dialog ViewModels (CreatePersonaDialogViewModel, DeletePersonaDialogViewModel, etc.)
         // are instantiated on-demand inside scoped dialog lifetimes via IWindowManager (ActivatorUtilities + IDialogContext).
         services.AddSingleton<IQrCodeGenerator, QrCodeGenerator>();
         services.AddSingleton<ICurrentPersonaService, CurrentPersonaService>();
-        services.AddSingleton<Percolator.Apps.FileTransfer.Ports.INetworkEndpointDiscoveryPort>(sp =>
-        {
-            var currentPersona = sp.GetRequiredService<ICurrentPersonaService>();
-            return new Percolator.Infrastructure.Plugins.FileTransfer.NetworkInterfaceEndpointDiscoveryPort(
-                () => currentPersona.CurrentPersona?.BoundPort,
-                allowLoopback: true);
-        });
+        services.AddSingleton<Percolator.Apps.FileTransfer.Ports.INetworkEndpointDiscoveryPort>(_ =>
+            new Percolator.Infrastructure.Plugins.FileTransfer.NetworkInterfaceEndpointDiscoveryPort(
+                allowLoopback: true));
 
         // Navigation and Left Rail state services (DESK-05)
         services.AddSingleton<IShellNavigationStateService, ShellNavigationStateService>();
@@ -66,15 +69,18 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<IInboundRequestStateService, InboundRequestStateService>();
         services.AddTransient<TransportsSidebarViewModel>();
 
-        // Outbound pending connection retry and state services (CONN-08)
+        // Outbound pending connection state services (CONN-08)
         services.AddSingleton<IPeerConnectionService, DesktopPeerConnectionService>();
-        services.AddSingleton<OutboundPendingRetryWorker>();
-        services.AddSingleton<IOutboundPendingRetryWorker>(sp => sp.GetRequiredService<OutboundPendingRetryWorker>());
-        services.AddHostedService(sp => sp.GetRequiredService<OutboundPendingRetryWorker>());
         // Conversation state and query services (DESK-06) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IConversationListQueryService, SqlConversationListQueryService>();
         services.AddSingleton<IConversationStateService, ConversationStateService>();
         services.AddTransient<ChatsSidebarViewModel>();
+        services.AddSingleton<Percolator.Desktop.Features.Transports.Services.IPendingRequestActionService,
+            Percolator.Desktop.Features.Transports.Services.PendingRequestActionService>();
+        services.AddTransient<Percolator.Desktop.Features.Transports.ViewModels.PendingRequestsPanelViewModel>();
+        services.AddSingleton<Percolator.Desktop.Common.Services.IThemeService,
+            Percolator.Desktop.Common.Services.AvaloniaThemeService>();
+        services.AddTransient<Percolator.Desktop.Features.Transports.ViewModels.AccountPopoverViewModel>();
 
         // Real-time messaging, volatile drafts, and LRU session scope factory (DESK-07)
         services.AddSingleton<IChatDraftStateService, ChatDraftStateService>();
@@ -84,12 +90,46 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddScoped<IOutboundConnectionWorkflow, OutboundConnectionWorkflow>();
         services.AddScoped<InboundConnectionWorkflow>();
         services.AddSingleton<IInboundConnectionWorkflow, DesktopInboundConnectionWorkflow>();
+        services.AddScoped<Percolator.Application.Identities.IPersonaProvisioningService, Percolator.Application.Identities.PersonaProvisioningService>();
+        services.AddScoped<Percolator.Application.Delivery.IRelayLinkWorkflow, Percolator.Application.Delivery.RelayLinkWorkflow>();
+        services.AddScoped<Percolator.Application.Delivery.IRelayEndpointScanWorkflow, Percolator.Application.Delivery.RelayEndpointScanWorkflow>();
 
         // Inbound contact query service (CONN-11) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IPeerContactQueryService, SqlPeerContactQueryService>();
 
+        // Inspector drawer surface (DESK-12): mute presets persist via the vault
+        // settings store; the action facade resolves scoped workflows per call.
+        services.AddSingleton<IConversationMuteStateService, ConversationMuteStateService>();
+        services.AddSingleton<Percolator.Desktop.Features.Inspector.Services.IInspectorActionService,
+            Percolator.Desktop.Features.Inspector.Services.DesktopInspectorActionService>();
+        services.AddTransient<Percolator.Desktop.Features.Inspector.ViewModels.ProfileInspectorViewModel>();
+
+        // DESK-14: quick-switcher share-invite launcher — scoped vault ports resolved
+        // per call via IServiceScopeFactory.
+        services.AddSingleton<Percolator.Desktop.Features.Shell.Services.IShareInvitationLauncher,
+            Percolator.Desktop.Features.Shell.Services.ShareInvitationLauncher>();
+
+        // DESK-15: chat-surface facades — scoped application ports resolved per call so
+        // ViewModels hold no repository, store, or service-provider references ([VM-003]).
+        services.AddSingleton<Percolator.Desktop.Features.Chats.Services.IIntroductionQueryService,
+            Percolator.Desktop.Features.Chats.Services.IntroductionQueryService>();
+        services.AddSingleton<Percolator.Desktop.Features.Chats.Services.IPeerProfileActionService,
+            Percolator.Desktop.Features.Chats.Services.PeerProfileActionService>();
+
+        // DESK-14: mute-aware notification fanout — subscribes ChannelPayloadAppendedEvent
+        // with the strict inbound-silence gate.
+        services.AddHostedService<DesktopNotificationCoordinator>();
+
         // Persona relay query service (CONN-12d) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IPersonaRelayQueryService, SqlPersonaRelayQueryService>();
+
+        // Peer profile query + singleton avatar cache (DESK-09) — metadata reads are a
+        // singleton over IDbContextFactory-backed repositories; avatar/blob reads stay
+        // scoped (IBlobStorageService is Scoped). The cache resolves the scoped avatar
+        // service per call via IServiceScopeFactory.
+        services.AddSingleton<IPeerProfileQueryService, Percolator.Application.Profiles.PeerProfileQueryService>();
+        services.AddScoped<IPeerAvatarQueryService, Percolator.Application.Profiles.PeerAvatarQueryService>();
+        services.AddSingleton<IPersonaAvatarCache, PersonaAvatarCache>();
 
         // App-payload dispatch surface for the mailbox drain (DRAIN-06): without these,
         // the shared IAppRouter registers no handlers and drained payloads die as
@@ -111,8 +151,10 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton(_ => stage1.GetRequiredService<IIdenticonGenerator>());
         services.AddSingleton(_ => stage1.GetRequiredService<Percolator.Application.Ports.IPortReservationService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IClipboardService>());
+        services.AddSingleton(_ => stage1.GetRequiredService<IToastService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IDialogService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IFilePickerService>());
+        services.AddSingleton(_ => stage1.GetRequiredService<IPlatformNotificationBridge>());
         services.AddSingleton(_ => stage1.GetRequiredService<TimeProvider>());
 
         return services;

@@ -14,13 +14,13 @@ public sealed record PeerProfileReadModel(
     DateTimeOffset UpdatedAtUtc);
 
 /// <summary>
-/// CQRS query service port for reading peer profiles.
+/// CQRS query service port for reading peer profiles. Pure SQLite metadata — registered
+/// singleton over <c>IDbContextFactory</c>-backed repositories. Avatar/blob reads live on
+/// the scoped <see cref="IPeerAvatarQueryService"/> — see REV-03 split.
 /// </summary>
 public interface IPeerProfileQueryService
 {
     Task<PeerProfileReadModel?> GetProfileAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default);
     Task<IReadOnlyDictionary<PublicIdentityId, PeerProfileReadModel>> GetProfilesAsync(
         PublicIdentityId ownerIdentityId, IEnumerable<PublicIdentityId> peerIds, CancellationToken ct = default);
-
-    Task<byte[]?> GetAvatarAsync(PublicIdentityId ownerIdentityId, PublicIdentityId peerId, CancellationToken ct = default);
 }

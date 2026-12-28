@@ -21,12 +21,13 @@ public enum RelayConnectionStatus
 /// <summary>
 /// Presentation model representing a configured relay (post office) in the Left Rail ([INV-DESKTOP-PRESENTATION-MODELS]).
 /// </summary>
-public sealed partial class RelayChannelModel : ObservableObject
+public sealed partial class RelayChannelModel : RelayRailItemModel
 {
     public PublicIdentityId RelayIdentityId { get; }
     public RelayEndpoint Endpoint { get; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ToolTipText))]
     private string _displayName;
 
     [ObservableProperty]
@@ -43,13 +44,23 @@ public sealed partial class RelayChannelModel : ObservableObject
     public bool HasUnread => UnreadCount > 0;
 
     [ObservableProperty]
-    private string? _folderId;
-
-    [ObservableProperty]
     private int _displayOrder;
 
     [ObservableProperty]
     private bool _isLocalRelayHost;
+
+    /// <summary>True when this relay is the active Left Rail selection (drives the selection pill).</summary>
+    [ObservableProperty]
+    private bool _isSelected;
+
+    /// <summary>First 8 hex chars of the relay identity — disambiguates same-endpoint registrations.</summary>
+    public string ShortRelayId => RelayIdentityId.Value.ToString("N")[..8];
+
+    /// <summary>
+    /// Tooltip: name + endpoint + short relay id. Two distinct <see cref="RelayIdentityId"/>s
+    /// can legitimately share an endpoint (relay re-key) — the id lets the user tell them apart.
+    /// </summary>
+    public string ToolTipText => $"{DisplayName} ({Endpoint.HostPort}) — relay {ShortRelayId}";
 
     public RelayChannelModel(
         PublicIdentityId relayIdentityId,
@@ -58,7 +69,6 @@ public sealed partial class RelayChannelModel : ObservableObject
         RelayConnectionStatus status = RelayConnectionStatus.Disconnected,
         int latencyMs = 0,
         int unreadCount = 0,
-        string? folderId = null,
         int displayOrder = 0,
         bool isLocalRelayHost = false)
     {
@@ -68,7 +78,6 @@ public sealed partial class RelayChannelModel : ObservableObject
         _status = status;
         _latencyMs = latencyMs;
         _unreadCount = unreadCount;
-        _folderId = folderId;
         _displayOrder = displayOrder;
         _isLocalRelayHost = isLocalRelayHost;
     }

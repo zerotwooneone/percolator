@@ -48,7 +48,7 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         IZkGroupVerifier zkGroupVerifier,
         IRelayServerSecretParamsProvider serverSecretParamsProvider,
         IDateTimeProvider timeProvider,
-        PublicIdentityId? relayIdentityId = null)
+        PublicIdentityId relayIdentityId)
     {
         _profileRepository = profileRepository ?? throw new ArgumentNullException(nameof(profileRepository));
         _chunkStore = chunkStore ?? throw new ArgumentNullException(nameof(chunkStore));
@@ -60,7 +60,9 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         _zkGroupVerifier = zkGroupVerifier ?? throw new ArgumentNullException(nameof(zkGroupVerifier));
         _serverSecretParamsProvider = serverSecretParamsProvider ?? throw new ArgumentNullException(nameof(serverSecretParamsProvider));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-        _relayIdentityId = relayIdentityId ?? PublicIdentityId.New();
+        _relayIdentityId = relayIdentityId.IsValid
+            ? relayIdentityId
+            : throw new ArgumentException("Relay identity must be a valid PublicIdentityId — the hosting exchange must set it before endpoints are constructed.", nameof(relayIdentityId));
     }
 
     public override async Task<EnqueueMailboxResponseProto> EnqueueMailbox(EnqueueMailboxRequestProto request, ServerCallContext context)

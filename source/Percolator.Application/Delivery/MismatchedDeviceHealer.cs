@@ -244,7 +244,7 @@ public sealed class MismatchedDeviceHealer
         }
 
         var keyPinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
-            ownerId, targetId, bundle.IdentityKey, _timeProvider.UtcNow, ct).ConfigureAwait(false);
+            ownerId, targetId, bundle.IdentityKey, _timeProvider.UtcNow, IdentityTrustDirection.Sending, ct).ConfigureAwait(false);
         if (keyPinOutcome == IdentityPinOutcome.KeyMismatch)
         {
             _logger.LogWarning(

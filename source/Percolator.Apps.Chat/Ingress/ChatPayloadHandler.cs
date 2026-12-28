@@ -50,6 +50,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
     private readonly IPeerContactRepository _contactRepo;
     private readonly IGroupLifecycleService _groupLifecycleService;
     private readonly IRelayDirectory _relayDirectory;
+    private readonly Percolator.Application.Groups.PendingGroupMembershipConfirmer _pendingMembershipConfirmer;
     private readonly ILogger<ChatPayloadHandler> _logger;
 
     public ChatPayloadHandler(
@@ -71,6 +72,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         IPeerContactRepository contactRepo,
         IGroupLifecycleService groupLifecycleService,
         IRelayDirectory relayDirectory,
+        Percolator.Application.Groups.PendingGroupMembershipConfirmer pendingMembershipConfirmer,
         ILogger<ChatPayloadHandler> logger)
     {
         _chatRepo = chatRepo ?? throw new ArgumentNullException(nameof(chatRepo));
@@ -91,6 +93,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         _contactRepo = contactRepo ?? throw new ArgumentNullException(nameof(contactRepo));
         _groupLifecycleService = groupLifecycleService ?? throw new ArgumentNullException(nameof(groupLifecycleService));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _pendingMembershipConfirmer = pendingMembershipConfirmer ?? throw new ArgumentNullException(nameof(pendingMembershipConfirmer));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -440,6 +443,11 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             }
         }
 
+        await _eventPublisher.PublishAsync(
+            new Percolator.Application.Profiles.Events.PeerProfileUpdatedApplicationEvent(
+                context.RecipientIdentityId, context.SenderIdentityId, record.Revision, _timeProvider.UtcNow),
+            ct).ConfigureAwait(false);
+
         // Record multi-source snapshot without remote-provided expiry heuristics
         var snapshot = new PeerProfileSourceSnapshot(
             context.RecipientIdentityId,
@@ -546,7 +554,13 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
             await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
             await _eventPublisher.PublishAsync(
-                new ChannelPayloadAppendedEvent(context.ChannelId, dto.Id, context.ReceivedAtUtc), ct).ConfigureAwait(false);
+                new ChannelPayloadAppendedEvent(
+                    context.ChannelId,
+                    dto.Id,
+                    context.ReceivedAtUtc,
+                    context.RecipientIdentityId,
+                    context.SenderIdentityId),
+                ct).ConfigureAwait(false);
         }
         else
         {
@@ -564,6 +578,23 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                     context.ReceivedAtUtc);
 
                 var appendResult = groupChannel.AppendPayload(channelPayload, _timeProvider);
+                if (appendResult.IsFailure && appendResult.Error.Code == DomainErrorCodes.SenderNotMember)
+                {
+                    // Roster lag: the sender's promotion may be committed on the relay
+                    // ledger but not yet synced locally — reconcile once and retry the
+                    // append before surfacing the failure upstream.
+                    var confirmed = await _pendingMembershipConfirmer.TryConfirmActiveMembershipAsync(
+                        context.ChannelId, context.RecipientIdentityId, context.SenderIdentityId, ct).ConfigureAwait(false);
+                    if (confirmed)
+                    {
+                        groupChannel = await _channelRepo.GetGroupByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
+                        if (groupChannel is not null)
+                        {
+                            appendResult = groupChannel.AppendPayload(channelPayload, _timeProvider);
+                        }
+                    }
+                }
+
                 if (appendResult.IsFailure)
                 {
                     return appendResult;
@@ -571,7 +602,13 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
                 await _channelRepo.SaveGroupAsync(groupChannel, ct).ConfigureAwait(false);
                 await _eventPublisher.PublishAsync(
-                    new ChannelPayloadAppendedEvent(context.ChannelId, dto.Id, context.ReceivedAtUtc), ct).ConfigureAwait(false);
+                    new ChannelPayloadAppendedEvent(
+                        context.ChannelId,
+                        dto.Id,
+                        context.ReceivedAtUtc,
+                        context.RecipientIdentityId,
+                        context.SenderIdentityId),
+                    ct).ConfigureAwait(false);
             }
             else
             {
@@ -681,7 +718,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var directChannel = await _channelRepo.GetDirectByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
         if (directChannel is null)
         {
-            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Expiration timer update target is not a known direct channel."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "Expiration timer update target is not a known direct channel."));
         }
 
         if (!DisappearingMessageTimerRules.TryNormalize(dto.TimerSeconds, out _))
@@ -977,6 +1014,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var dto = inviteResult.Value;
 
         var invitation = new PendingGroupInvitation(
+            context.RecipientIdentityId,
             dto.InvitationId,
             dto.TargetGroupChannelId,
             dto.GroupName,
@@ -992,6 +1030,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         await _invitationRepo.AddAsync(invitation, ct).ConfigureAwait(false);
 
         await _eventPublisher.PublishAsync(new GroupInvitationReceivedApplicationEvent(
+            context.RecipientIdentityId,
             dto.InvitationId,
             dto.TargetGroupChannelId,
             dto.GroupName,
@@ -1013,7 +1052,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
 
         var dto = responseResult.Value;
 
-        var existing = await _invitationRepo.GetByIdAsync(dto.InvitationId, ct).ConfigureAwait(false);
+        var existing = await _invitationRepo.GetByIdAsync(context.RecipientIdentityId, dto.InvitationId, ct).ConfigureAwait(false);
         if (existing is not null)
         {
             if (dto.Accepted)
@@ -1105,7 +1144,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var channel = await _channelRepo.GetDirectByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
         if (channel is null)
         {
-            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Introduction consent request received on unknown or non-direct channel."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "Introduction consent request received on unknown or non-direct channel."));
         }
 
         // Verify sender is the other channel participant
@@ -1299,7 +1338,7 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var channel = await _channelRepo.GetDirectByIdAsync(context.ChannelId, ct).ConfigureAwait(false);
         if (channel is null)
         {
-            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "PeerIntroductionCard received on unknown or non-direct channel."));
+            return DomainResult.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "PeerIntroductionCard received on unknown or non-direct channel."));
         }
 
         var invitationResult = dto.Invitation.ToDomain();

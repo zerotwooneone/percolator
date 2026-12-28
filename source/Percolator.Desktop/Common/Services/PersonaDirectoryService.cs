@@ -3,6 +3,7 @@ using Percolator.Application.Identities;
 using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Desktop.Common.Storage;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities.Model;
@@ -23,27 +24,28 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
     public const int DefaultPreferredPort = 5100;
 
     private readonly IIdentityProfileRepository _profiles;
-    private readonly ILocalIdentityKeyStore _keys;
     private readonly IDesktopSettingsRepository _settings;
     private readonly IServiceScopeFactory _scopeFactory;
-    private readonly IRelayDirectory _relayDirectory;
+    private readonly IPersonaDeletionWorkflow _personaDeletionWorkflow;
 
     public PersonaDirectoryService(
         IIdentityProfileRepository profiles,
-        ILocalIdentityKeyStore keys,
         IDesktopSettingsRepository settings,
         IServiceScopeFactory scopeFactory,
-        IRelayDirectory relayDirectory)
+        IPersonaDeletionWorkflow personaDeletionWorkflow)
     {
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
-        _keys = keys ?? throw new ArgumentNullException(nameof(keys));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
-        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
+        _personaDeletionWorkflow = personaDeletionWorkflow ?? throw new ArgumentNullException(nameof(personaDeletionWorkflow));
     }
 
-    public async Task<IReadOnlyList<PersonaDirectoryEntry>> ListAsync(
-        CancellationToken ct = default)
+    public Task<IReadOnlyList<PersonaDirectoryEntry>> ListAsync(
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(ListCoreAsync, ct);
+
+    private async Task<IReadOnlyList<PersonaDirectoryEntry>> ListCoreAsync(
+        CancellationToken ct)
     {
         var profiles = await _profiles.GetAllAsync(ct).ConfigureAwait(false);
         var settings = (await _settings.GetAllAsync(ct).ConfigureAwait(false))
@@ -57,11 +59,20 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
             .ToList();
     }
 
-    public async Task<PersonaDirectoryEntry> CreateAsync(
+    public Task<PersonaDirectoryEntry> CreateAsync(
         PublicIdentityId identityId,
         string displayName,
-        int preferredPort,
-        CancellationToken ct = default)
+        string? statusBio,
+        byte[]? avatarPng,
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => CreateCoreAsync(identityId, displayName, statusBio, avatarPng, t), ct);
+
+    private async Task<PersonaDirectoryEntry> CreateCoreAsync(
+        PublicIdentityId identityId,
+        string displayName,
+        string? statusBio,
+        byte[]? avatarPng,
+        CancellationToken ct)
     {
         var trimmed = (displayName ?? string.Empty).Trim();
         if (trimmed.Length == 0)
@@ -69,29 +80,47 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
             throw new ArgumentException("Display name cannot be whitespace.", nameof(displayName));
         }
 
-        using var scope = _scopeFactory.CreateScope();
-        var provisioning = scope.ServiceProvider.GetRequiredService<IPersonaProvisioningService>();
-        var res = await provisioning.ProvisionUserPersonaAsync(identityId, trimmed, DeviceId.Primary, ct)
-            .ConfigureAwait(false);
-        if (res.IsFailure)
+        using (var scope = _scopeFactory.CreateScope())
         {
-            throw new InvalidOperationException(res.Error.Description);
+            var provisioning = scope.ServiceProvider.GetRequiredService<IPersonaProvisioningService>();
+            var res = await provisioning.ProvisionUserPersonaAsync(identityId, trimmed, DeviceId.Primary, ct)
+                .ConfigureAwait(false);
+            if (res.IsFailure)
+            {
+                throw new InvalidOperationException(res.Error.Description);
+            }
         }
 
         var existingSettings = await _settings.GetAsync(identityId.Value, ct).ConfigureAwait(false);
         var order = existingSettings?.SidebarOrder
             ?? (await _settings.GetAllAsync(ct).ConfigureAwait(false)).Count;
-        var settingsEntity = new IdentityLaunchSettings(preferredPort, null, false, order);
+        var settingsEntity = new IdentityLaunchSettings(DefaultPreferredPort, null, false, order);
         await _settings.SaveAsync(identityId.Value, settingsEntity, ct).ConfigureAwait(false);
 
+        if (statusBio is not null || avatarPng is not null)
+        {
+            await UpdateProfileCoreAsync(identityId, trimmed, statusBio, avatarPng, ct).ConfigureAwait(false);
+        }
+
         return new PersonaDirectoryEntry(
-            identityId, trimmed, preferredPort, null, false, order);
+            identityId, trimmed, false, order,
+            statusBio, avatarPng);
     }
 
-    public async Task RenameAsync(
+    public Task UpdateProfileAsync(
         PublicIdentityId identityId,
         string displayName,
-        CancellationToken ct = default)
+        string? statusBio,
+        byte[]? avatarPng,
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => UpdateProfileCoreAsync(identityId, displayName, statusBio, avatarPng, t), ct);
+
+    private async Task UpdateProfileCoreAsync(
+        PublicIdentityId identityId,
+        string displayName,
+        string? statusBio,
+        byte[]? avatarPng,
+        CancellationToken ct)
     {
         var trimmed = (displayName ?? string.Empty).Trim();
         if (trimmed.Length == 0)
@@ -99,46 +128,60 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
             throw new ArgumentException("Display name cannot be whitespace.", nameof(displayName));
         }
 
-        var relays = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
-        if (relays.Any(r => r.LinkedOwnerIdentityIds.Contains(identityId)))
+        // Presentation boundary → domain VOs: reject oversize bios and non-PNG avatars
+        // before the publish workflow ever sees them.
+        var bioResult = StatusBio.CreateOptional(statusBio);
+        if (bioResult.IsFailure)
         {
-            using var scope = _scopeFactory.CreateScope();
-            var profileSyncWorkflow = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
-            var publishRes = await profileSyncWorkflow.PublishOwnProfileAsync(
-                new PublishOwnProfileCommand(
-                    identityId,
-                    trimmed,
-                    UpdateStatusBio: false,
-                    UpdateAvatar: false,
-                    AdvanceRevision: true),
-                ct).ConfigureAwait(false);
-            if (publishRes.IsFailure)
+            throw new InvalidOperationException(bioResult.Error!.Description);
+        }
+
+        AvatarPng? avatar = null;
+        if (avatarPng is not null)
+        {
+            var avatarResult = AvatarPng.Create(avatarPng);
+            if (avatarResult.IsFailure)
             {
-                throw new InvalidOperationException(publishRes.Error!.Description);
+                throw new InvalidOperationException(avatarResult.Error!.Description);
             }
 
-            return;
+            avatar = avatarResult.Value;
         }
 
-        var existing = await _profiles.GetByIdAsync(identityId, ct).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("Persona no longer exists.");
-
-        var renameResult = existing.Rename(trimmed);
-        if (renameResult.IsFailure)
+        using var scope = _scopeFactory.CreateScope();
+        var profileSyncWorkflow = scope.ServiceProvider.GetRequiredService<IProfileSyncWorkflow>();
+        var publishRes = await profileSyncWorkflow.PublishOwnProfileAsync(
+            new PublishOwnProfileCommand(
+                identityId,
+                trimmed,
+                UpdateStatusBio: true,
+                StatusBio: bioResult.Value,
+                UpdateAvatar: true,
+                Avatar: avatar,
+                AdvanceRevision: true),
+            ct).ConfigureAwait(false);
+        if (publishRes.IsFailure)
         {
-            throw new InvalidOperationException(renameResult.Error!.Description);
+            throw new InvalidOperationException(publishRes.Error!.Description);
         }
-
-        await _profiles.SaveAsync(existing, ct).ConfigureAwait(false);
     }
 
-    public async Task ShredAndDeleteAsync(
+    public Task ShredAndDeleteAsync(
         PublicIdentityId identityId,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        OffUiThread.RunAsync(t => ShredAndDeleteCoreAsync(identityId, t), ct);
+
+    private async Task ShredAndDeleteCoreAsync(
+        PublicIdentityId identityId,
+        CancellationToken ct)
     {
-        await _keys.DeleteIdentityKeysAsync(identityId, ct).ConfigureAwait(false);
-        await _profiles.DeleteAsync(identityId, ct).ConfigureAwait(false);
-        await _settings.DeleteAsync(identityId.Value, ct).ConfigureAwait(false);
+        var result = await _personaDeletionWorkflow
+            .DeletePersonaAsync(identityId, deleteRemoteRelayAccounts: true, ct)
+            .ConfigureAwait(false);
+        if (result.IsFailure)
+        {
+            throw new InvalidOperationException(result.Error.Description);
+        }
     }
 
     private PersonaDirectoryEntry ToEntry(
@@ -149,9 +192,9 @@ public sealed class PersonaDirectoryService : IPersonaDirectory
         return new PersonaDirectoryEntry(
             profile.Id,
             profile.DisplayName,
-            entity?.PreferredPort ?? DefaultPreferredPort,
-            entity?.LastBoundPort,
             entity?.AutoStart ?? false,
-            entity?.SidebarOrder ?? int.MaxValue);
+            entity?.SidebarOrder ?? int.MaxValue,
+            profile.StatusBio?.Value,
+            profile.AvatarPng?.ToArray());
     }
 }

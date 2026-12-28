@@ -1,7 +1,6 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/ViewModel.spec.md before modifying this file.
 
 using CommunityToolkit.Mvvm.ComponentModel;
-using Percolator.Application.Ports;
 using Percolator.Desktop.Common.Services;
 using Percolator.Domain.Identities;
 
@@ -27,25 +26,23 @@ public enum PortStatus
 public sealed record PersonaDirectoryEntry(
     PublicIdentityId IdentityId,
     string DisplayName,
-    int PreferredPort,
-    int? LastBoundPort,
     bool AutoStart,
-    int SidebarOrder);
+    int SidebarOrder,
+    string? StatusBio = null,
+    byte[]? AvatarPng = null);
 
 /// <summary>
-/// A port lease plus the persona it belongs to, handed to the window handoff
-/// coordinator at launch ([INV-DESKTOP-TWO-STAGE-HANDOFF]).
+/// A persona handed to the window handoff coordinator at launch. Personas bind no
+/// listening port — only self-hosted exchanges lease ports ([INV-DESKTOP-TWO-STAGE-HANDOFF]).
 /// </summary>
 public sealed record PersonaLaunchDescriptor(
     PublicIdentityId IdentityId,
-    string DisplayName,
-    int RequestedPort,
-    IPortLease Lease);
+    string DisplayName);
 
 /// <summary>
 /// Observable persona-card presentation model for Screen 2A: identity summary, selection
-/// state, port probe outcome, and the derived avatar. Logic (probe, persist, launch)
-/// stays in <c>IdentityGateViewModel</c> ([VM-013]); this model only carries bound state.
+/// state, and the derived avatar. Personas lease no ports — probing stays in
+/// <c>IdentityGateViewModel</c> only for self-hosted exchanges ([VM-013]).
 /// </summary>
 public sealed partial class SelectablePersonaModel : ObservableObject
 {
@@ -55,22 +52,14 @@ public sealed partial class SelectablePersonaModel : ObservableObject
     private string _displayName = string.Empty;
 
     [ObservableProperty]
-    private int _preferredPort;
-
-    [ObservableProperty]
     private bool _isSelected;
 
+    /// <summary>Persona-published PNG avatar; null falls back to the identicon tile ([UISS-002]).</summary>
     [ObservableProperty]
-    private PortStatus _portStatus = PortStatus.Ready;
+    private byte[]? _avatarBytes;
 
     [ObservableProperty]
-    private int _effectivePort;
-
-    [ObservableProperty]
-    private int _portEditorValue;
-
-    [ObservableProperty]
-    private bool _isPortEditorOpen;
+    private string? _statusBio;
 
     public SelectablePersonaModel(
         PersonaDirectoryEntry entry,
@@ -82,48 +71,17 @@ public sealed partial class SelectablePersonaModel : ObservableObject
 
         IdentityId = entry.IdentityId;
         _displayName = entry.DisplayName;
-        _preferredPort = entry.PreferredPort;
-        LastBoundPort = entry.LastBoundPort;
         AutoStart = entry.AutoStart;
         Avatar = AvatarPresentation.FromIdenticon(identicon);
-        _effectivePort = entry.PreferredPort;
-        _portEditorValue = entry.PreferredPort;
+        _avatarBytes = entry.AvatarPng;
+        _statusBio = entry.StatusBio;
         _notifyChanged = notifyChanged ?? (_ => { });
     }
 
     public PublicIdentityId IdentityId { get; }
-    public int? LastBoundPort { get; }
     public bool AutoStart { get; }
 
     public AvatarPresentation Avatar { get; }
 
-    /// <summary>True while a port conflict could not be resolved — disables launch.</summary>
-    public bool HasUnresolvedConflict => PortStatus == PortStatus.Unavailable;
-
-    /// <summary>Pill class selectors ([VIEW-008] declarative class toggling).</summary>
-    public bool IsStatusReady => PortStatus == PortStatus.Ready;
-    public bool IsStatusAutoSelected => PortStatus == PortStatus.AutoSelected;
-    public bool IsStatusUnavailable => PortStatus == PortStatus.Unavailable;
-
-    /// <summary>Pill caption, e.g. "Port 5100 Ready" or "Port 5100 in use → 5101".</summary>
-    public string PortPillText => PortStatus switch
-    {
-        PortStatus.Ready => $"Port {EffectivePort} Ready",
-        PortStatus.AutoSelected => $"Port {PreferredPort} in use → Auto-selected {EffectivePort}",
-        _ => $"All default ports busy ({PreferredPort})"
-    };
-
     partial void OnIsSelectedChanged(bool value) => _notifyChanged(this);
-
-    partial void OnPortStatusChanged(PortStatus value)
-    {
-        OnPropertyChanged(nameof(PortPillText));
-        OnPropertyChanged(nameof(HasUnresolvedConflict));
-        OnPropertyChanged(nameof(IsStatusReady));
-        OnPropertyChanged(nameof(IsStatusAutoSelected));
-        OnPropertyChanged(nameof(IsStatusUnavailable));
-        _notifyChanged(this);
-    }
-
-    partial void OnEffectivePortChanged(int value) => OnPropertyChanged(nameof(PortPillText));
 }

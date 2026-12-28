@@ -1,0 +1,47 @@
+<!-- SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/View.spec.md before modifying this file. -->
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Percolator.Desktop.Features.Shell.ViewModels"
+        xmlns:models="using:Percolator.Desktop.Features.Shell.Models"
+        x:Class="Percolator.Desktop.Features.Shell.Views.QuickSwitcherDialog"
+        x:DataType="vm:QuickSwitcherViewModel"
+        Title="Quick Switcher"
+        Width="480"
+        Height="400"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        ShowActivated="True">
+
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Enter" Command="{Binding CommitSelectionCommand}" />
+        <KeyBinding Gesture="Escape" Command="{Binding CancelCommand}" />
+    </Window.KeyBindings>
+
+    <Grid RowDefinitions="Auto,*" Margin="16">
+        <TextBox x:Name="SearchBox"
+                 Grid.Row="0"
+                 Text="{Binding Query, Mode=TwoWay}"
+                 Watermark="Jump to a chat, relay, or command..."
+                 KeyDown="OnSearchKeyDown" />
+
+        <ListBox Grid.Row="1"
+                 Margin="0,12,0,0"
+                 ItemsSource="{Binding FilteredItems}"
+                 SelectedIndex="{Binding SelectedIndex, Mode=TwoWay}"
+                 HorizontalAlignment="Stretch">
+            <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="models:QuickSwitcherItemModel">
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto">
+                        <TextBlock Grid.Row="0" Grid.Column="0"
+                                   Text="{Binding Title}"
+                                   FontWeight="Medium" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
+                                   Text="{Binding Subtitle}"
+                                   FontSize="12"
+                                   Opacity="0.7" />
+                    </Grid>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+    </Grid>
+</Window>

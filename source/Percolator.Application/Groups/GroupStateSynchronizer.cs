@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Percolator.Application.Connections.Events;
 using Percolator.Application.Ports;
 using Percolator.Application.Services;
 using Percolator.Domain.Channels.Model;
@@ -78,22 +79,31 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         PublicIdentityId localOwnerId,
         CancellationToken ct = default)
     {
-        var group = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+        GroupChannel? group = null;
+        DomainResult Fail(string stage, DomainError error)
+        {
+            _logger.LogWarning(
+                "Group reconcile failed for channel {ChannelId} (owner {OwnerId}, epoch {Epoch}, stage {Stage}): {ErrorCode} - {ErrorDescription}",
+                channelId, localOwnerId, group?.CurrentEpoch, stage, error.Code, error.Description);
+            return DomainResult.Failure(error);
+        }
+
+        group = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
         if (group is null)
         {
-            return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
+            return Fail("load-channel", new DomainError(DomainErrorCodes.ChannelNotFound, "Group channel was not found."));
         }
 
         var credentials = await _credentialsRepo.GetAsync(channelId, ct).ConfigureAwait(false);
         if (credentials is null || credentials.LocalBlobKey is null || group.RelayEndpoint is null)
         {
-            return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
+            return Fail("load-credentials", new DomainError(DomainErrorCodes.CredentialsNotFound, "Group credentials or relay endpoint missing."));
         }
 
         var credentialResult = await AcquireAuthCredentialAsync(group.RelayEndpoint, localOwnerId, ct).ConfigureAwait(false);
         if (credentialResult.IsFailure)
         {
-            return DomainResult.Failure(credentialResult.Error!);
+            return Fail("acquire-credential", credentialResult.Error!);
         }
 
         var cachedCredential = credentialResult.Value!;
@@ -107,7 +117,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
             channelId, group.RelayEndpoint, presentation, ct).ConfigureAwait(false);
         if (fetchResult.IsFailure)
         {
-            return DomainResult.Failure(fetchResult.Error!);
+            return Fail("fetch-group-state", fetchResult.Error!);
         }
 
         var snapshot = fetchResult.Value!;
@@ -117,13 +127,13 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
             group = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
             if (group is null)
             {
-                return DomainResult.Failure(new DomainError("CHANNEL_NOT_FOUND", "Group channel was not found."));
+                return Fail("reload-channel", new DomainError(DomainErrorCodes.ChannelNotFound, "Group channel was not found."));
             }
 
             credentials = await _credentialsRepo.GetAsync(channelId, ct).ConfigureAwait(false);
             if (credentials is null || credentials.LocalBlobKey is null)
             {
-                return DomainResult.Failure(new DomainError("CREDENTIALS_NOT_FOUND", "Group credentials or relay endpoint missing."));
+                return Fail("reload-credentials", new DomainError(DomainErrorCodes.CredentialsNotFound, "Group credentials or relay endpoint missing."));
             }
 
             if (snapshot.Revision.Value <= group.CurrentEpoch.Value)
@@ -150,7 +160,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
                 _cryptoEngine);
             if (hydratedResult.IsFailure)
             {
-                return DomainResult.Failure(hydratedResult.Error!);
+                return Fail("hydrate-snapshot", hydratedResult.Error!);
             }
 
             var (title, disappearingMessageTimerSeconds, members) = hydratedResult.Value;
@@ -164,7 +174,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
                 disappearingMessageTimerSeconds: disappearingMessageTimerSeconds);
             if (rebaseResult.IsFailure)
             {
-                return rebaseResult;
+                return Fail("commit-rebase", rebaseResult.Error!);
             }
 
             var postRebaseActiveMemberIds = group.ActiveMembers.Select(member => member.Id).ToHashSet();
@@ -179,12 +189,18 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
 
                 if (cred.VerifySignature(channelId, member.Id, _cryptoEngine))
                 {
-                    await _identityKeyPinStore.VerifyOrPinAsync(
+                    var pinOutcome = await _identityKeyPinStore.VerifyOrPinAsync(
                         localOwnerId,
                         member.Id,
                         cred.IdentityPublicKey,
                         _timeProvider.UtcNow,
+                        IdentityTrustDirection.Receiving,
                         ct).ConfigureAwait(false);
+                    if (pinOutcome == IdentityPinOutcome.KeyRotatedNeedsApproval)
+                    {
+                        await _eventPublisher.PublishAsync(new PeerIdentityKeyChangedEvent(
+                            localOwnerId, member.Id, _timeProvider.UtcNow), ct).ConfigureAwait(false);
+                    }
                 }
             }
 

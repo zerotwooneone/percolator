@@ -8,14 +8,16 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Percolator.Apps.Chat.Features.Messaging;
+using Percolator.Desktop.Common.Threading;
 using Percolator.Domain.Channels.ValueObjects;
 using R3;
 
 /// <summary>
 /// Debounced conversation reload coordinator implementing <c>DEC-DEBOUNCED-DROP-RELOAD</c>.
 /// Inbound database update triggers arriving in bursts (such as swarm payload flushes)
-/// are debounced by 50ms and executed with <see cref="AwaitOperation.Drop"/> to eliminate
-/// SQLite lock contention and prevent UI frame rate stutter.
+/// are debounced by 50ms and executed sequentially (<see cref="AwaitOperation.Sequential"/>)
+/// so no appended payload is silently dropped, eliminating
+/// SQLite lock contention and preventing UI frame rate stutter.
 /// </summary>
 public sealed class ChatReloadCoordinator : IDisposable
 {
@@ -59,26 +61,29 @@ public sealed class ChatReloadCoordinator : IDisposable
                 try
                 {
                     var nowMs = (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-                    return await _queryService.GetMessagesAsync(
+                    return (IReadOnlyList<ChatMessageReadModel>?)await OffUiThread.RunAsync(t => _queryService.GetMessagesAsync(
                         _channelId,
                         beforeTimestampMs: null,
                         limit: defaultPageSize,
                         currentTimestampMs: nowMs,
-                        ct: ct).ConfigureAwait(false);
+                        ct: t), ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
-                    return (IReadOnlyList<ChatMessageReadModel>)Array.Empty<ChatMessageReadModel>();
+                    return null;
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Error reloading messages for channel {ChannelId}", _channelId);
-                    return (IReadOnlyList<ChatMessageReadModel>)Array.Empty<ChatMessageReadModel>();
+                    return null;
                 }
-            }, AwaitOperation.Drop)
+            }, AwaitOperation.Sequential)
             .Subscribe(msgs =>
             {
-                _messagesLoaded.OnNext(msgs);
+                if (msgs is not null)
+                {
+                    _messagesLoaded.OnNext(msgs);
+                }
             })
             .AddTo(ref _bag);
     }
@@ -89,8 +94,9 @@ public sealed class ChatReloadCoordinator : IDisposable
     public Observable<IReadOnlyList<ChatMessageReadModel>> MessagesLoaded => _messagesLoaded;
 
     /// <summary>
-    /// Signals a reload trigger into the debounced pipeline. Redundant signals arriving
-    /// within 50ms or while a query is in-flight will be safely dropped.
+    /// Signals a reload trigger into the debounced pipeline. Signals are debounced to at
+    /// most one query per 50ms window; post-debounce reloads execute sequentially — every
+    /// trigger is eventually reflected.
     /// </summary>
     public void TriggerReload()
     {

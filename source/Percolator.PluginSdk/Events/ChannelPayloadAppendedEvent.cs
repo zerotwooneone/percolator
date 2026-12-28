@@ -1,4 +1,5 @@
 using Percolator.Domain.Channels.ValueObjects;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.PluginSdk.Events;
 
@@ -9,7 +10,9 @@ namespace Percolator.PluginSdk.Events;
 public sealed record ChannelPayloadAppendedEvent(
     ChannelId ChannelId,
     PayloadId PayloadId,
-    DateTimeOffset OccurredOnUtc) : IApplicationEvent
+    DateTimeOffset OccurredOnUtc,
+    PublicIdentityId OwnerIdentityId,
+    PublicIdentityId SenderIdentityId) : IApplicationEvent
 {
     public Guid EventId { get; } = Guid.NewGuid();
 }
