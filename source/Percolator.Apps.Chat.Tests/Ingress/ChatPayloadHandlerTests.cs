@@ -89,6 +89,86 @@ public class ChatPayloadHandlerTests
 
 
     [Test]
+    public async Task HandleInboundAsync_PublishesAppendEvent_OnlyAfterMessageIsStored()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var msgId = PayloadId.New();
+        var msgDto = new ChatMessageDto(
+            msgId,
+            channel.Id,
+            _timeProvider.UtcNowUnixMs,
+            "Inbound text from remote peer",
+            Array.Empty<MentionDto>(),
+            null,
+            null,
+            Array.Empty<MediaAttachmentDto>(),
+            null);
+
+        var envelope = new ChatPayloadEnvelopeDto(
+            ChatPayloadType.Message,
+            _serializer.Serialize(msgDto),
+            new byte[128]);
+        var rawPayload = _serializer.Serialize(envelope);
+
+        var context = new InboundPayloadContext(
+            channel.Id,
+            channel.OwnerIdentityId,
+            channel.RemotePeerId,
+            ChatTestFactory.BobDeviceId,
+            AppId.Chat,
+            rawPayload,
+            _timeProvider.UtcNow);
+
+        var orderingProbe = new AppendEventOrderingProbe(_chatRepo);
+        var sut = new ChatPayloadHandler(
+            _chatRepo,
+            _channelRepo,
+            _invitationRepo,
+            _serializer,
+            _timeProvider,
+            _payloadSender,
+            _unknownGroupCache,
+            blobStorage: _blobStorage,
+            _peerProfileRepo,
+            _profileDeliveryClient,
+            _profileManager,
+            _cryptoEngine,
+            _peerMailboxRoutingRepo,
+            orderingProbe,
+            _introConsentRepo,
+            _contactRepo,
+            _groupLifecycleService,
+            _relayDirectory,
+            ConfirmerFactory.Create(_channelRepo),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ChatPayloadHandler>.Instance);
+
+        var result = await sut.HandleInboundAsync(context);
+
+        result.IsSuccess.Should().BeTrue(result.Error.Code + ": " + result.Error.Description);
+        orderingProbe.PublishedEvents.Should().ContainSingle(e => e is ChannelPayloadAppendedEvent);
+        orderingProbe.MessageStoredAtPublishTime.Should().BeTrue(
+            "consumers re-read the transcript on wake — the message row must exist before the event fires");
+    }
+
+    private sealed class AppendEventOrderingProbe(InMemoryChatMessageRepository chatRepo) : IEventPublisher
+    {
+        public List<IApplicationEvent> PublishedEvents { get; } = [];
+        public bool? MessageStoredAtPublishTime { get; private set; }
+
+        public async ValueTask PublishAsync<TEvent>(TEvent @event, CancellationToken cancellationToken = default)
+            where TEvent : IApplicationEvent
+        {
+            PublishedEvents.Add(@event);
+            if (@event is ChannelPayloadAppendedEvent appended)
+            {
+                MessageStoredAtPublishTime = await chatRepo.GetByIdAsync(appended.PayloadId, cancellationToken) is not null;
+            }
+        }
+    }
+
+    [Test]
     public async Task HandleInboundAsync_TextMessage_AppendsToChannel_AndPersistsToChatMessageRepository()
     {
         var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
