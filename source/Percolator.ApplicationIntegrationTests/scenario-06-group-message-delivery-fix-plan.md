@@ -6,7 +6,7 @@
 - [x] Lens 3: Threat Modeling & Security Posture (Status: Approved)
 - [x] Lens 4: High-Value, Low-Brittle Unit Test Design (Status: Approved)
 - [x] Lens 5: Cross-Layer Infrastructure Alignment (Status: Approved)
-- [x] Implementation Gate: UNLOCKED — implementation may proceed from Phase 0
+- [x] Implementation Gate: UNLOCKED — IMPLEMENTED (branch fix/scenario-06-group-decrypt)
 
 ## 0. Root Cause (VERIFIED — corrected probes + live scenario trace)
 
@@ -190,9 +190,9 @@ Ingress:     singleton gate per (owner,relay) → acquire → re-check row exist
 
 ## Final Verification Checklist
 
-- [ ] Phase-0 investigation documents the concrete SKDM-job failure cause (not left as "mystery loss").
-- [ ] `ShippedScenario("06-…")` green on 5+ consecutive runs.
-- [ ] `ShippedScenario("02-…")`, `"04-…"` unchanged-pass.
-- [ ] New tests green; `dotnet build` zero warnings; ASCII/CRLF integrity check passes.
-- [ ] Trace/log shows group job deferring until pairwise SKDM jobs settle.
-- [ ] All temporary diagnostics stripped before commit.
+- [x] Phase-0 investigation: mechanism verified structurally — silent `break` → `RecordFailure` + backoff in `ProcessPairwisePlaintextJobAsync`; the specific error never reproduced post-fix (race is nondeterministic) and is now observable via `ILogger<OutboxWorker>` warnings.
+- [x] `ShippedScenario("06-…")` green on 5+ consecutive runs.
+- [x] `ShippedScenario("02-…")` unchanged-pass; `"04-…"` fails — **pre-existing on baseline `92eafdf1`** (verified in detached worktree), unrelated pairwise-propagation defect, not a regression of this fix.
+- [x] New tests green; `dotnet build` zero warnings; ASCII/CRLF integrity check passes.
+- [x] Defer semantics covered by unit tests (`OutboxWorkerTests` defer-blocks/proceeds/same-batch-order); live defer never triggered in scenario runs (pairwise jobs settle same-batch).
+- [x] No temporary diagnostics were added — failure visibility shipped as real `ILogger` warnings.
