@@ -48,6 +48,7 @@ public sealed class MainWindowViewModelTests
     private ProfileInspectorViewModel _inspector = null!;
     private ChatsSidebarViewModel _chatsSidebar = null!;
     private PendingRequestsPanelViewModel _pendingRequests = null!;
+    private AccountPopoverViewModel _accountPopover = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private PublicIdentityId _activePersonaId;
     private ActivePersonaModel _testPersonaModel = null!;
@@ -95,6 +96,19 @@ public sealed class MainWindowViewModelTests
         var fakeRailList = new ObservableList<RelayRailItemModel>();
         _relayStateServiceMock.Setup(r => r.RailItems).Returns(fakeRailList.CreateView(r => r));
 
+        var themeCurrent = new ReactiveProperty<Percolator.Desktop.Common.Services.AppTheme>(
+            Percolator.Desktop.Common.Services.AppTheme.Dark);
+        var themeServiceMock = new Mock<Percolator.Desktop.Common.Services.IThemeService>();
+        themeServiceMock.SetupGet(t => t.Current).Returns(themeCurrent);
+        _accountPopover = new AccountPopoverViewModel(
+            themeServiceMock.Object,
+            _currentPersonaServiceMock.Object,
+            _shareInvitationLauncherMock.Object,
+            _windowManagerMock.Object,
+            new Mock<IWindowHandoffCoordinator>().Object,
+            _navigationService,
+            NullLogger<AccountPopoverViewModel>.Instance);
+
         _transportsSidebar = new TransportsSidebarViewModel(
             _navigationService,
             _relayStateServiceMock.Object,
@@ -102,7 +116,7 @@ public sealed class MainWindowViewModelTests
             _currentPersonaServiceMock.Object,
             _windowManagerMock.Object,
             NullLogger<TransportsSidebarViewModel>.Instance,
-            _shareInvitationLauncherMock.Object,
+            _accountPopover,
             _relayDeletionWorkflowMock.Object);
 
         _chatsSidebar = new ChatsSidebarViewModel(
@@ -155,6 +169,7 @@ public sealed class MainWindowViewModelTests
         _transportsSidebar.Dispose();
         _inspector.Dispose();
         _pendingRequests.Dispose();
+        _accountPopover.Dispose();
         _fakeInboundService.Dispose();
         _fakeConversationService.Dispose();
         _navigationService.Dispose();

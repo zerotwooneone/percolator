@@ -37,7 +37,9 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IWindowManager _windowManager;
     private readonly ILogger<TransportsSidebarViewModel> _logger;
-    private readonly IShareInvitationLauncher _shareInvitationLauncher;
+    /// <summary>Avatar-anchored account flyout VM (persona card, theme, switcher, lock).</summary>
+    public AccountPopoverViewModel AccountPopover { get; }
+
     private readonly IRelayDeletionWorkflow _relayDeletionWorkflow;
 
     public TransportsSidebarViewModel(
@@ -47,7 +49,7 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         ICurrentPersonaService currentPersonaService,
         IWindowManager windowManager,
         ILogger<TransportsSidebarViewModel> logger,
-        IShareInvitationLauncher shareInvitationLauncher,
+        AccountPopoverViewModel accountPopover,
         IRelayDeletionWorkflow relayDeletionWorkflow)
     {
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
@@ -56,7 +58,7 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _shareInvitationLauncher = shareInvitationLauncher ?? throw new ArgumentNullException(nameof(shareInvitationLauncher));
+        AccountPopover = accountPopover ?? throw new ArgumentNullException(nameof(accountPopover));
         _relayDeletionWorkflow = relayDeletionWorkflow ?? throw new ArgumentNullException(nameof(relayDeletionWorkflow));
 
         var view = _relayStateService.Relays;
@@ -110,12 +112,10 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
             .Subscribe(p => CurrentPersona = p)
             .AddTo(ref Bag);
 
-        _activePersonas = _currentPersonaService.ActivePersonas.ToList();
         _currentPersonaService.ActivePersonasChanged
             .ObserveOnCurrentSynchronizationContext()
-            .Subscribe(ApplyActivePersonasSnapshot)
+            .Subscribe(RefreshCurrentPersonaFromSnapshot)
             .AddTo(ref Bag);
-        RefreshPersonaSwitcherState();
     }
 
     /// <summary>
@@ -174,29 +174,8 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     /// <summary>True when a valid persona is currently active.</summary>
     public bool HasCurrentPersona => CurrentPersona != null && CurrentPersona.IdentityId.IsValid;
 
-    partial void OnCurrentPersonaChanged(ActivePersonaModel? value) => RefreshPersonaSwitcherState();
-
-    /// <summary>Snapshot of all launched personas for the multi-persona switcher flyout.</summary>
-    [ObservableProperty]
-    private IReadOnlyList<ActivePersonaModel> _activePersonas = Array.Empty<ActivePersonaModel>();
-
-    /// <summary>True when more than one persona is launched (enables the switcher badge).</summary>
-    [ObservableProperty]
-    private bool _hasMultipleActivePersonas;
-
-    /// <summary>Aggregate unread count across all non-current personas (switcher badge).</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasOtherPersonasUnread))]
-    private int _otherPersonasUnreadCount;
-
-    /// <summary>True when any non-current persona has unread conversations.</summary>
-    public bool HasOtherPersonasUnread => OtherPersonasUnreadCount > 0;
-
-    private void ApplyActivePersonasSnapshot(IReadOnlyList<ActivePersonaModel> snapshot)
+    private void RefreshCurrentPersonaFromSnapshot(IReadOnlyList<ActivePersonaModel> snapshot)
     {
-        ActivePersonas = snapshot;
-        RefreshPersonaSwitcherState();
-
         // Persona field updates (profile publish, unread) do not re-fire CurrentPersonaChanged —
         // re-resolve the current persona from the snapshot.
         if (CurrentPersona is { } current)
@@ -207,14 +186,6 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
                 CurrentPersona = refreshed;
             }
         }
-    }
-
-    private void RefreshPersonaSwitcherState()
-    {
-        HasMultipleActivePersonas = ActivePersonas.Count > 1;
-        OtherPersonasUnreadCount = ActivePersonas
-            .Where(p => p.IdentityId != CurrentPersona?.IdentityId)
-            .Sum(p => p.UnreadCount);
     }
 
     /// <summary>
@@ -422,33 +393,6 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Launches the Share My Invitation dialog.
-    /// </summary>
-    [RelayCommand]
-    public async Task OpenShareInvitationAsync()
-    {
-        await _shareInvitationLauncher.ShowAsync().ConfigureAwait(true);
-    }
-
-    /// <summary>
-    /// Opens the in-shell persona profile drawer (display name, bio, avatar, share invitation).
-    /// </summary>
-    [RelayCommand]
-    public void OpenPersonaProfile()
-    {
-        if (!HasCurrentPersona) return;
-
-        try
-        {
-            _windowManager.Show<Features.Shell.ViewModels.PersonaProfileDrawerViewModel>();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to open persona profile drawer");
-        }
-    }
-
-    /// <summary>
     /// Context-menu [ Remove Relay ] on a Left Rail icon — "Stop using this Exchange?"
     /// confirmation, then the atomic unlink-and-shred teardown. A remote relay with no
     /// remaining bindings is unregistered entirely ([DESK-11]).
@@ -493,16 +437,4 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         }
     }
 
-    /// <summary>
-    /// Switches the active persona — the strict No-Quick-Jump rule clears the open
-    /// conversation before switching ([NAV-03]).
-    /// </summary>
-    [RelayCommand]
-    public void SwitchPersona(PublicIdentityId personaId)
-    {
-        if (!personaId.IsValid || personaId == CurrentPersona?.IdentityId) return;
-
-        _navigationService.SelectConversation(null);
-        _currentPersonaService.SelectPersonaById(personaId);
-    }
 }

@@ -7,20 +7,17 @@
         xmlns:sys="using:System"
         x:Class="Percolator.Desktop.Features.Shell.Views.PersonaProfileDrawerWindow"
         x:DataType="vm:PersonaProfileDrawerViewModel"
-        Title="Persona Profile"
+        Title="Edit Profile"
         Width="420"
         SizeToContent="Height"
         CanResize="False"
         WindowStartupLocation="CenterOwner">
 
-    <StackPanel Margin="24" Spacing="14">
-        <TextBlock Text="Persona Profile"
-                   FontSize="18"
-                   FontWeight="SemiBold" />
-
-        <!-- Avatar preview: custom PNG overlays the identicon tile -->
-        <Border Classes="identicon-tile"
-                Width="80" Height="80"
+    <StackPanel Margin="24" Spacing="10">
+        <!-- Circular avatar preview: custom PNG overlays the identicon tile -->
+        <Border Width="80" Height="80"
+                CornerRadius="40"
+                ClipToBounds="True"
                 HorizontalAlignment="Center">
             <Grid>
                 <ItemsControl DataContext="{Binding IdenticonAvatar}"
@@ -52,9 +49,16 @@
                     IsVisible="{Binding HasCustomAvatar}" />
         </StackPanel>
 
+        <TextBlock Text="Display Name"
+                   Theme="{StaticResource CaptionTextBlockStyle}"
+                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
         <TextBox Watermark="Display name"
                  MaxLength="32"
                  Text="{Binding DisplayName, Mode=TwoWay}" />
+
+        <TextBlock Text="Status Bio"
+                   Theme="{StaticResource CaptionTextBlockStyle}"
+                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
         <TextBox Watermark="Status bio (optional)"
                  MaxLength="512"
                  AcceptsReturn="True"
@@ -62,14 +66,16 @@
                  MinHeight="64"
                  Text="{Binding StatusBio, Mode=TwoWay}" />
 
-        <Button Content="Share My Invitation"
-                Command="{Binding ShareMyInvitationCommand}"
-                HorizontalAlignment="Stretch" />
-
-        <Button Classes="accent"
-                Content="Save Profile"
-                Command="{Binding SaveProfileCommand}"
-                IsEnabled="{Binding !IsSaving}"
-                HorizontalAlignment="Stretch" />
+        <StackPanel Orientation="Horizontal"
+                    Spacing="8"
+                    HorizontalAlignment="Right"
+                    Margin="0,6,0,0">
+            <Button Content="Cancel"
+                    Click="CancelButton_OnClick" />
+            <Button Classes="accent"
+                    Content="Save Profile"
+                    Command="{Binding SaveProfileCommand}"
+                    IsEnabled="{Binding !IsSaving}" />
+        </StackPanel>
     </StackPanel>
 </Window>

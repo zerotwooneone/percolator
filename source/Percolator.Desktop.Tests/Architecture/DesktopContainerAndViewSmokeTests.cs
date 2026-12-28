@@ -110,6 +110,8 @@ public sealed class DesktopContainerAndViewSmokeTests
         sp.GetRequiredService<IConversationMuteStateService>().Should().NotBeNull();
         sp.GetRequiredService<IInspectorActionService>().Should().NotBeNull();
         sp.GetRequiredService<IShareInvitationLauncher>().Should().NotBeNull();
+        sp.GetRequiredService<Percolator.Desktop.Common.Services.IThemeService>().Should().NotBeNull();
+        sp.GetRequiredService<Percolator.Desktop.Features.Transports.Services.IPendingRequestActionService>().Should().NotBeNull();
         sp.GetRequiredService<IIntroductionQueryService>().Should().NotBeNull();
         sp.GetRequiredService<IPeerProfileActionService>().Should().NotBeNull();
         sp.GetRequiredService<IExchangeDirectory>().Should().NotBeNull();

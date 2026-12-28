@@ -23,7 +23,6 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
     private readonly IPersonaDirectory _personaDirectory;
     private readonly IFilePickerService _filePickerService;
     private readonly IDialogService _dialogService;
-    private readonly IShareInvitationLauncher _shareInvitationLauncher;
     private readonly ILogger<PersonaProfileDrawerViewModel> _logger;
 
     public PersonaProfileDrawerViewModel(
@@ -31,7 +30,6 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
         IPersonaDirectory personaDirectory,
         IFilePickerService filePickerService,
         IDialogService dialogService,
-        IShareInvitationLauncher shareInvitationLauncher,
         IIdenticonGenerator identicons,
         ILogger<PersonaProfileDrawerViewModel> logger)
     {
@@ -39,7 +37,6 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
         _personaDirectory = personaDirectory ?? throw new ArgumentNullException(nameof(personaDirectory));
         _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
-        _shareInvitationLauncher = shareInvitationLauncher ?? throw new ArgumentNullException(nameof(shareInvitationLauncher));
         ArgumentNullException.ThrowIfNull(identicons);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
@@ -149,13 +146,6 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
     }
 
     private bool CanSaveProfile() => !IsSaving && !HasErrors;
-
-    /// <summary>Launches the Share My Invitation dialog for the active persona.</summary>
-    [RelayCommand]
-    private async Task ShareMyInvitationAsync()
-    {
-        await _shareInvitationLauncher.ShowAsync().ConfigureAwait(true);
-    }
 
     private static byte[]? LoadDownscaledPngBytes(string path)
     {

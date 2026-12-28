@@ -72,6 +72,9 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<Percolator.Desktop.Features.Transports.Services.IPendingRequestActionService,
             Percolator.Desktop.Features.Transports.Services.PendingRequestActionService>();
         services.AddTransient<Percolator.Desktop.Features.Transports.ViewModels.PendingRequestsPanelViewModel>();
+        services.AddSingleton<Percolator.Desktop.Common.Services.IThemeService,
+            Percolator.Desktop.Common.Services.AvaloniaThemeService>();
+        services.AddTransient<Percolator.Desktop.Features.Transports.ViewModels.AccountPopoverViewModel>();
 
         // Real-time messaging, volatile drafts, and LRU session scope factory (DESK-07)
         services.AddSingleton<IChatDraftStateService, ChatDraftStateService>();
