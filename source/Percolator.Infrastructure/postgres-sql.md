@@ -19,18 +19,40 @@ Completed on `sql-split` (commits `313b9cd2`–`e30a5b7b`): this plan hardened t
   /// </summary>
   ValueTask<int> PruneExpiredEnvelopesAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default);
   ```
-- **Postgres impl** (`PostgresRelayMailboxCapabilityStore.cs`, adjacent to `PurgeMailboxAsync` :898):
+- **Postgres impl** (`PostgresRelayMailboxCapabilityStore.cs`, adjacent to `PurgeMailboxAsync` :898) — **batched**, matching the `SqliteRelayProfileRepository.PruneExpiredAsync` template (:130-160: select-500-keys → `RemoveRange` stubs → `SaveChanges` → loop until short batch), not a single unbounded `ExecuteDeleteAsync` (lock/WAL spike on large backlogs):
   ```csharp
   public async ValueTask<int> PruneExpiredEnvelopesAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default)
   {
-      await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-      return await db.RelayQueuedEnvelopes
-          .Where(e => e.ExpiresAtUtc <= cutoffUtc)
-          .ExecuteDeleteAsync(ct)
-          .ConfigureAwait(false);
+      var totalPurged = 0;
+      while (!ct.IsCancellationRequested)
+      {
+          await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+          var stale = await db.RelayQueuedEnvelopes
+              .Where(e => e.ExpiresAtUtc <= cutoffUtc)
+              .OrderBy(e => e.ExpiresAtUtc)
+              .Select(e => e.QueueId)
+              .Take(500)
+              .ToListAsync(ct)
+              .ConfigureAwait(false);
+          if (stale.Count == 0)
+          {
+              break;
+          }
+
+          var stubs = stale.Select(queueId => new RelayQueuedEnvelopeEntity { QueueId = queueId });
+          db.RelayQueuedEnvelopes.RemoveRange(stubs);
+          await db.SaveChangesAsync(ct).ConfigureAwait(false);
+          totalPurged += stale.Count;
+
+          if (stale.Count < 500)
+          {
+              break;
+          }
+      }
+      return totalPurged;
   }
   ```
-  Identical body in `SqliteRelayMailboxCapabilityStore` (adjacent to its `PurgeMailboxAsync` :878) — `ExpiresAtUtc` is non-nullable `DateTimeOffset` on both entity types.
+  Identical body in `SqliteRelayMailboxCapabilityStore` (adjacent to its `PurgeMailboxAsync` :878) — `ExpiresAtUtc` is non-nullable `DateTimeOffset` and `QueueId` (string) is the PK on both entity types.
 - **Decorator** (`SimulatorNotifyingRelayCapabilityStoreDecorator`): pass-through `public ValueTask<int> PruneExpiredEnvelopesAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default) => _inner.PruneExpiredEnvelopesAsync(cutoffUtc, ct);`
 - **Fakes** (both `Percolator.Infrastructure.Tests/Fakes/` and `Percolator.Infrastructure.Windows.Tests/Fakes/FakeRelayMailboxCapabilityStore.cs`): `MailboxEntry.Envelopes` becomes `List<(RelayQueuedEnvelopeRecord Record, DateTimeOffset ExpiresAtUtc)>` — the fake currently drops `MailboxEnvelope.ExpiresAtUtc` at :170/:199, a latent fidelity bug this ticket fixes. Byte-overload enqueue paths pass `envelope.ExpiresAtUtc`; the record-overload (`EnqueueEnvelopeAsync(account, RelayQueuedEnvelopeRecord, ct)` :137) defaults to `record.EnqueuedAtUtc + RelayMailboxDefaults.DefaultEnvelopeTtl` (matching real stores). Every reader of `entry.Envelopes` iterates `.Record`. `PruneExpiredEnvelopesAsync` removes tuples with `ExpiresAtUtc <= cutoffUtc` under `entry.Lock`, returns the total removed.
 - **Event** (`Percolator.Application/Delivery/Events/RelayQueuedEnvelopesPrunedEvent.cs`), verbatim shape of `RelayProfileSlotsPrunedEvent`:
@@ -73,7 +95,12 @@ Completed on `sql-split` (commits `313b9cd2`–`e30a5b7b`): this plan hardened t
 - **Decorator** (`SimulatorNotifyingRelayCapabilityStoreDecorator` :307-311): delete the `SubscribeMailbox` pass-through — the port no longer has it.
 - **Fakes** (both `FakeRelayMailboxCapabilityStore`): delete `MailboxEntry.Subscribers` (:29), `SubscribeMailbox` (:391-398), `Subscription` (~:437), and the subscriber-snapshot loops at :144 and :308; add ctor param `IMailboxNotificationBroker? broker = null` and call `_broker?.Publish(account, record)` where the snapshot loops pushed envelopes. This keeps endpoint-level live-push coverage honest — the fake publishes through the same port the real stores use.
 - **DI registrations** — `services.TryAddSingleton<IMailboxNotificationBroker, InMemoryMailboxNotificationBroker>();` in exactly two places: (a) `RelayServerServiceCollectionExtensions.AddPercolatorRelayServer` in the `TryAddSingleton` infra block (:37-40, beside `InMemoryTransferPipeBroker` — `TryAdd` so a future `LISTEN/NOTIFY` provider pre-registered by the host wins); (b) `SqliteServiceCollectionExtensions` beside `IRelayMailboxCapabilityStore` (:213) because that composition registers the store but never calls `AddPercolatorRelayServer`. `TestRelayServer` (:166), `SimulatedRelayHost` (:343), and `PostgresRelayCompositionTests.BuildProvider` (:84) all reach the broker free through `AddPercolatorRelayServer` — only add the `IMailboxNotificationBroker` resolve assert to `Composition_AllRelayPorts_Resolve`. `PostgresServiceCollectionExtensions` deliberately does NOT register it (transport-layer infra, not persistence). `LiveMailboxPushTests` (:153, :335) constructs the store manually — it must register `IMailboxNotificationBroker` in its ServiceCollection.
-- **Call-site fixes for `new` stores** (all gain the broker arg): `SqliteRelayMailboxCapabilityStoreTests` :36, :68, :143; `LiveMailboxPushTests` :153, :335 (also register `IMailboxNotificationBroker` in that test's ServiceCollection); `SimulatedRelayHost` :210; both `RelayMailboxCapabilityStoreContractTests` fixtures' `CreateStoreAsync` (:246, :283) — pass `new InMemoryMailboxNotificationBroker(NullLogger<InMemoryMailboxNotificationBroker>.Instance)`.
+- **Call-site fixes for `new` stores** (all gain the broker arg): `SqliteRelayMailboxCapabilityStoreTests` :36, :68, :143; `SimulatedRelayHost` :210; `LiveMailboxPushTests` :153, :335; both `RelayMailboxCapabilityStoreContractTests` fixtures' `CreateStoreAsync` (:246, :283).
+- **Single-broker-instance invariant — found in review**: anywhere the store is `new`'d by hand while `AuthenticatedRelayEndpoint` resolves the broker from DI, passing `new InMemoryMailboxNotificationBroker(...)` into the store creates instance A while DI gives the endpoint instance B — the store publishes to A, the endpoint subscribes to B, live push silently breaks.
+  - `SimulatedRelayHost` (:208-214): construct `var notificationBroker = new InMemoryMailboxNotificationBroker(logger)` **once**, pass it to `new SqliteRelayMailboxCapabilityStore`, and register that exact instance via `builder.Services.AddSingleton<IMailboxNotificationBroker>(notificationBroker)` **before** `AddPercolatorRelayServer` (:343) so the `TryAddSingleton` yields to it.
+  - `LiveMailboxPushTests` (:153, :335): registers the store via a factory lambda — resolve the broker inside it: `sp => new SqliteRelayMailboxCapabilityStore(db.ContextFactory, new SystemDateTimeProvider(), sp.GetRequiredService<IMailboxNotificationBroker>(), NullLogger<…>.Instance)` and register `AddSingleton<IMailboxNotificationBroker, InMemoryMailboxNotificationBroker>()` in the test's ServiceCollection (or rely on `AddPercolatorRelayServer`'s `TryAddSingleton` if that test calls it).
+  - `TestRelayServer` is safe as-is: it registers the store **by type** (:128 `AddSingleton<IRelayMailboxCapabilityStore, SqliteRelayMailboxCapabilityStore>`), so DI hands both the store and the endpoint the same singleton.
+  - Contract fixtures and `SqliteRelayMailboxCapabilityStoreTests` are safe: the test itself holds the broker instance it passes to the store, and no endpoint is in play — pass `new InMemoryMailboxNotificationBroker(NullLogger<InMemoryMailboxNotificationBroker>.Instance)` and keep a field on it where subscribe assertions live.
 - **Endpoint unit tests**: `AuthenticatedRelayEndpointTests.CreateSut` passes `new InMemoryMailboxNotificationBroker(NullLogger<InMemoryMailboxNotificationBroker>.Instance)` as the new second argument.
 - **Subscribe test migration**: `SqliteRelayMailboxCapabilityStoreTests` :168/:174/:334 currently assert `store.SubscribeMailbox` pushes on enqueue. Rewrite as broker-level assertions: hold the `InMemoryMailboxNotificationBroker` instance passed to `new SqliteRelayMailboxCapabilityStore`, call `broker.Subscribe(...)`, enqueue via the store, assert channel receipt — this now also proves the store→broker wiring, not just the machinery.
 - **Verify**: full `dotnet test` on `Percolator.Infrastructure.Postgres.Tests`, `Percolator.Infrastructure.Tests`, `Percolator.Infrastructure.Windows.Tests` green; `PostgresRelayCompositionTests` asserts broker resolves; QMS validator passes.
