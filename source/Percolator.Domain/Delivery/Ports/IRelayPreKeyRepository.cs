@@ -31,4 +31,10 @@ public interface IRelayPreKeyRepository
     Task<Percolator.Domain.Identities.ValueObjects.PreKeyBundle?> ConsumePreKeyBundleAsync(
         RelayDeviceAccountId account,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes hosted pre-key directory entries last updated at or before <paramref name="cutoffUtc"/>.
+    /// Provider implementations batch internally; returns the total number of entries purged.
+    /// </summary>
+    Task<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default);
 }

@@ -439,6 +439,7 @@ internal static class UnauthenticatedDeliveryEndpointTestsFakes
         public ValueTask<RelayHostedProfileSlot?> GetSlotAsync(BlindedProfileLocator locator, CancellationToken ct = default) => ValueTask.FromResult<RelayHostedProfileSlot?>(null);
         public ValueTask<DomainResult> SaveSlotAsync(RelayHostedProfileSlot slot, CancellationToken ct = default) => ValueTask.FromResult(DomainResult.Success());
         public ValueTask<DomainResult> DeleteSlotAsync(BlindedProfileLocator locator, ProfileWriteToken writeToken, CancellationToken ct = default) => ValueTask.FromResult(DomainResult.Success());
+        public ValueTask<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default) => ValueTask.FromResult(0);
     }
 
     public sealed class StubPreKeyRepo : IRelayPreKeyRepository
@@ -449,5 +450,6 @@ internal static class UnauthenticatedDeliveryEndpointTestsFakes
         public Task<bool> HasActivePreKeyAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default) => Task.FromResult(false);
         public Task SaveAsync(RelayHostedPreKeyBundle bundle, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task DeleteAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default) => Task.FromResult(0);
     }
 }

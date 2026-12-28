@@ -361,6 +361,39 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
         }
     }
 
+    public async Task<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default)
+    {
+        int totalPurged = 0;
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            await using var dbContext = await _contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+            var stale = await dbContext.RelayPreKeys
+                .Where(k => k.UpdatedAtUtc <= cutoffUtc)
+                .OrderBy(k => k.UpdatedAtUtc)
+                .Select(k => new { k.RoutingToken, k.DeviceId })
+                .Take(500)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            if (stale.Count == 0)
+            {
+                break;
+            }
+
+            var stubs = stale.Select(k => new RelayPreKeyEntity { RoutingToken = k.RoutingToken, DeviceId = k.DeviceId });
+            dbContext.RelayPreKeys.RemoveRange(stubs);
+            await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            totalPurged += stale.Count;
+
+            if (stale.Count < 500)
+            {
+                break;
+            }
+        }
+
+        return totalPurged;
+    }
+
     private static HostedPqOneTimePreKey MapPqOpk(RelayPqOneTimePreKeyEntity entity) =>
         new(
             new PqPreKeyId(entity.PreKeyId),

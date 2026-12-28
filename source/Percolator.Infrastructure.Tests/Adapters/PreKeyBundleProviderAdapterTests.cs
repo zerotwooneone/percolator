@@ -56,6 +56,9 @@ public sealed class PreKeyBundleProviderAdapterTests
             Bundle = null;
             return Task.CompletedTask;
         }
+
+        public Task<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default) =>
+            Task.FromResult(0);
     }
 
     private sealed class InMemoryRoutingRepo : IPeerMailboxRoutingRepository

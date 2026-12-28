@@ -126,4 +126,37 @@ public sealed class SqliteRelayProfileRepository : IRelayProfileRepository
             return DomainResult.Success();
         });
     }
+
+    public async ValueTask<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default)
+    {
+        int totalPurged = 0;
+        while (!ct.IsCancellationRequested)
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+            var stale = await db.RelayProfileSlots
+                .Where(s => s.ExpiresAtUtc <= cutoffUtc)
+                .OrderBy(s => s.ExpiresAtUtc)
+                .Select(s => s.BlindedLocator)
+                .Take(500)
+                .ToListAsync(ct)
+                .ConfigureAwait(false);
+
+            if (stale.Count == 0)
+            {
+                break;
+            }
+
+            var stubs = stale.Select(locator => new RelayProfileSlotEntity { BlindedLocator = locator });
+            db.RelayProfileSlots.RemoveRange(stubs);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            totalPurged += stale.Count;
+
+            if (stale.Count < 500)
+            {
+                break;
+            }
+        }
+
+        return totalPurged;
+    }
 }

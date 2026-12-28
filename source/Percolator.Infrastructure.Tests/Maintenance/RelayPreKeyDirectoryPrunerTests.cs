@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
 using Percolator.Infrastructure.Maintenance;
 using Percolator.Infrastructure.Persistence.Entities;
+using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
 
 [TestFixture]
@@ -22,7 +23,7 @@ public sealed class RelayPreKeyDirectoryPrunerTests
         using var testDb = new SqliteTestDb();
         var factory = new TestDbContextFactory(testDb);
 
-        var act = () => new RelayPreKeyDirectoryPruner(factory, null!, TimeProvider.System);
+        var act = () => new RelayPreKeyDirectoryPruner(new SqliteRelayPreKeyRepository(factory), null!, TimeProvider.System);
         act.Should().Throw<ArgumentNullException>();
     }
 
@@ -35,7 +36,7 @@ public sealed class RelayPreKeyDirectoryPrunerTests
         var t0 = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var timeProvider = new TestTimeProvider(t0);
         var publisher = new FakeEventPublisher();
-        var pruner = new RelayPreKeyDirectoryPruner(factory, publisher, timeProvider);
+        var pruner = new RelayPreKeyDirectoryPruner(new SqliteRelayPreKeyRepository(factory), publisher, timeProvider);
 
         var staleToken = Guid.NewGuid().ToByteArray();
         var activeToken = Guid.NewGuid().ToByteArray();
@@ -86,7 +87,7 @@ public sealed class RelayPreKeyDirectoryPrunerTests
         var t0 = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var timeProvider = new TestTimeProvider(t0);
         var publisher = new FakeEventPublisher();
-        var pruner = new RelayPreKeyDirectoryPruner(factory, publisher, timeProvider);
+        var pruner = new RelayPreKeyDirectoryPruner(new SqliteRelayPreKeyRepository(factory), publisher, timeProvider);
 
         const int staleCount = 1100;
         const int activeCount = 5;
@@ -147,7 +148,7 @@ public sealed class RelayPreKeyDirectoryPrunerTests
         var t0 = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var timeProvider = new TestTimeProvider(t0);
         var publisher = new FakeEventPublisher();
-        var pruner = new RelayPreKeyDirectoryPruner(factory, publisher, timeProvider);
+        var pruner = new RelayPreKeyDirectoryPruner(new SqliteRelayPreKeyRepository(factory), publisher, timeProvider);
 
         int purgedCount = await pruner.SweepAsync();
 
