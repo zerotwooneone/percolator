@@ -105,3 +105,15 @@ Completed on `sql-split` (commits `313b9cd2`–`e30a5b7b`): this plan hardened t
 - **Subscribe test migration**: `SqliteRelayMailboxCapabilityStoreTests` :168/:174/:334 currently assert `store.SubscribeMailbox` pushes on enqueue. Rewrite as broker-level assertions: hold the `InMemoryMailboxNotificationBroker` instance passed to `new SqliteRelayMailboxCapabilityStore`, call `broker.Subscribe(...)`, enqueue via the store, assert channel receipt — this now also proves the store→broker wiring, not just the machinery.
 - **Verify**: full `dotnet test` on `Percolator.Infrastructure.Postgres.Tests`, `Percolator.Infrastructure.Tests`, `Percolator.Infrastructure.Windows.Tests` green; `PostgresRelayCompositionTests` asserts broker resolves; QMS validator passes.
 - **Explicitly out of scope** (record, don't do): a Postgres `LISTEN/NOTIFY` broker implementation; multi-instance subscriber fanout semantics; `SimulatedRelayHost` chaos-decorator wrapping of the broker port.
+
+---
+
+## Review — implementation commits for D-7 / D-8
+
+| Commit | Ticket | Summary |
+|---|---|---|
+| `e622eec5` | D-7 | `feat(relay): prune expired queued envelopes via hosted sweep` — `PruneExpiredEnvelopesAsync` on the port, batched 500-row deletes on both providers, `RelayQueuedEnvelopesPrunedEvent` + single-ctor `RelayQueuedEnvelopePruner` hosted service registered in both DI compositions, tuple-envelope fakes (fixing the `ExpiresAtUtc`-drop bug), 4 contract cases + 3 pruner tests. |
+| `f99ab3f5` | D-8 | `feat(relay): extract IMailboxNotificationBroker out of capability stores` — new Domain port + `InMemoryMailboxNotificationBroker` adapter, both stores slimmed (~90 lines of pub-sub machinery each) with broker as required ctor dep at all 5 notify sites, endpoint subscribes via broker, `TryAddSingleton` registrations, single-shared-instance wiring in `SimulatedRelayHost`/`LiveMailboxPushTests`, plus fixes to 3 pre-existing Windows.Tests failures (missing `PublicIdentityId`/`IRelaySigningKeyProvider` registrations). |
+| `69d0958e` | docs | `docs(postgres): mark D-7/D-8 implemented in plan summary` — extended the completion range to `f99ab3f5`. |
+
+Verification at `f99ab3f5`: 500 Infrastructure.Tests + 109 Postgres.Tests + 35 Windows.Tests green; line-ending linter reports no new violations (22 pre-existing flags unchanged).
