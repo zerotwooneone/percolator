@@ -63,7 +63,7 @@ public sealed class SimulatorGrpcTelemetryServerInterceptor : Interceptor
                 methodName,
                 request?.GetType().Name ?? "Request",
                 $"Server RPC Failed: {ex.StatusCode}",
-                IsError: !IsExpectedRejection(ex.StatusCode),
+                IsError: !IsExpectedRejection(methodName, ex.StatusCode),
                 elapsedMs));
             throw;
         }
@@ -86,13 +86,11 @@ public sealed class SimulatorGrpcTelemetryServerInterceptor : Interceptor
         }
     }
 
-    // Statuses in the "understood and rejected by policy" family are valid protocol
-    // outcomes (e.g. an evicted member's FetchGroupState probing for eviction), not
-    // malfunctions — they stay recorded but do not count as session errors.
-    private static bool IsExpectedRejection(StatusCode statusCode) => statusCode switch
-    {
-        StatusCode.Unauthenticated or StatusCode.PermissionDenied or StatusCode.NotFound
-            or StatusCode.AlreadyExists or StatusCode.FailedPrecondition => true,
-        _ => false,
-    };
+    // Only explicitly documented (method, status) policy rejections are valid protocol
+    // outcomes — an evicted member's FetchGroupState is how eviction is detected —
+    // so they stay recorded but do not count as session errors. Every other RPC
+    // failure (including PermissionDenied elsewhere, Unauthenticated, NotFound,
+    // FailedPrecondition) still trips AssertZeroErrors.
+    private static bool IsExpectedRejection(string methodName, StatusCode statusCode) =>
+        statusCode == StatusCode.PermissionDenied && methodName.EndsWith("/FetchGroupState");
 }
