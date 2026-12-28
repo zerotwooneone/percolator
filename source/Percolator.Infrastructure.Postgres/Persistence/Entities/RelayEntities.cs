@@ -126,21 +126,6 @@ public sealed class RelayAciIdentityKeyPinEntity
     public DateTimeOffset PinnedAtUtc { get; set; }
 }
 
-public sealed class RelayMailboxBindingEntity
-{
-    public Guid RelayIdentityId { get; set; }
-    public Guid OwnerIdentityId { get; set; }
-    public uint DeviceId { get; set; } = 1u;
-    public uint RegistrationId { get; set; } = 1u;
-    public byte[] RoutingToken { get; set; } = Array.Empty<byte>();
-    public byte[] DrainToken { get; set; } = Array.Empty<byte>();
-    public byte[]? PreviousDrainToken { get; set; }
-    public DateTimeOffset LinkedAtUtc { get; set; }
-    public DateTimeOffset? MailboxProvisionedUtc { get; set; }
-    public int Status { get; set; } = 1; // 1 = Enabled, 2 = Disabled
-}
-
-
 public sealed class RelayMailboxCapabilityEntity
 {
     public byte[] RoutingToken { get; set; } = Array.Empty<byte>();   // PK — 20 bytes (16B OwnerIdentityId || 4B DeviceId)

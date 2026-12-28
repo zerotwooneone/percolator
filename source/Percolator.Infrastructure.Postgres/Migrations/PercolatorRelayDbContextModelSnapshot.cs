@@ -209,59 +209,6 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                     b.ToTable("relay_mailbox_authorized_tokens", (string)null);
                 });
 
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayMailboxBindingEntity", b =>
-                {
-                    b.Property<Guid>("RelayIdentityId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("relay_identity_id");
-
-                    b.Property<Guid>("OwnerIdentityId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("owner_identity_id");
-
-                    b.Property<long>("DeviceId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("device_id");
-
-                    b.Property<byte[]>("DrainToken")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("drain_token");
-
-                    b.Property<DateTimeOffset>("LinkedAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("linked_at_utc");
-
-                    b.Property<DateTimeOffset?>("MailboxProvisionedUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("mailbox_provisioned_utc");
-
-                    b.Property<byte[]>("PreviousDrainToken")
-                        .HasColumnType("bytea")
-                        .HasColumnName("previous_drain_token");
-
-                    b.Property<long>("RegistrationId")
-                        .HasColumnType("bigint")
-                        .HasColumnName("registration_id");
-
-                    b.Property<byte[]>("RoutingToken")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("routing_token");
-
-                    b.Property<int>("Status")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("integer")
-                        .HasDefaultValue(1)
-                        .HasColumnName("status");
-
-                    b.HasKey("RelayIdentityId", "OwnerIdentityId", "DeviceId");
-
-                    b.HasIndex("OwnerIdentityId");
-
-                    b.ToTable("relay_mailbox_bindings", (string)null);
-                });
-
             modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayMailboxCapabilityEntity", b =>
                 {
                     b.Property<byte[]>("RoutingToken")

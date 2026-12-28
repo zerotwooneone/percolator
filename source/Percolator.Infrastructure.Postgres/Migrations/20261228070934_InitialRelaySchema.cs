@@ -1,5 +1,6 @@
 ﻿using System;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 
 #nullable disable
 
@@ -67,26 +68,6 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                 constraints: table =>
                 {
                     table.PrimaryKey("PK_relay_ledger_epochs", x => x.channel_id);
-                });
-
-            migrationBuilder.CreateTable(
-                name: "relay_mailbox_bindings",
-                columns: table => new
-                {
-                    relay_identity_id = table.Column<Guid>(type: "uuid", nullable: false),
-                    owner_identity_id = table.Column<Guid>(type: "uuid", nullable: false),
-                    device_id = table.Column<long>(type: "bigint", nullable: false),
-                    registration_id = table.Column<long>(type: "bigint", nullable: false),
-                    routing_token = table.Column<byte[]>(type: "bytea", nullable: false),
-                    drain_token = table.Column<byte[]>(type: "bytea", nullable: false),
-                    previous_drain_token = table.Column<byte[]>(type: "bytea", nullable: true),
-                    linked_at_utc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
-                    mailbox_provisioned_utc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
-                    status = table.Column<int>(type: "integer", nullable: false, defaultValue: 1)
-                },
-                constraints: table =>
-                {
-                    table.PrimaryKey("PK_relay_mailbox_bindings", x => new { x.relay_identity_id, x.owner_identity_id, x.device_id });
                 });
 
             migrationBuilder.CreateTable(
@@ -269,7 +250,8 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                     routing_token = table.Column<byte[]>(type: "bytea", nullable: false),
                     owner_identity_id = table.Column<Guid>(type: "uuid", nullable: false),
                     device_id = table.Column<long>(type: "bigint", nullable: false),
-                    ordinal = table.Column<long>(type: "bigint", nullable: false),
+                    ordinal = table.Column<long>(type: "bigint", nullable: false)
+                        .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn),
                     envelope_payload = table.Column<byte[]>(type: "bytea", nullable: false),
                     envelope_type = table.Column<long>(type: "bigint", nullable: false),
                     enqueued_at_utc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
@@ -290,11 +272,6 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                 name: "ix_relay_ledger_relay",
                 table: "relay_ledger_epochs",
                 column: "relay_identity_id");
-
-            migrationBuilder.CreateIndex(
-                name: "IX_relay_mailbox_bindings_owner_identity_id",
-                table: "relay_mailbox_bindings",
-                column: "owner_identity_id");
 
             migrationBuilder.CreateIndex(
                 name: "IX_relay_mailbox_capabilities_owner_identity_id_device_id",
@@ -348,9 +325,6 @@ namespace Percolator.Infrastructure.Postgres.Migrations
 
             migrationBuilder.DropTable(
                 name: "relay_mailbox_authorized_tokens");
-
-            migrationBuilder.DropTable(
-                name: "relay_mailbox_bindings");
 
             migrationBuilder.DropTable(
                 name: "relay_onetime_prekeys");

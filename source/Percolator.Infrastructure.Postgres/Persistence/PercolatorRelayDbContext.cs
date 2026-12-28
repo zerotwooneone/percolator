@@ -8,7 +8,7 @@ using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Percolator.Infrastructure.Postgres.Persistence.Entities;
 
 /// <summary>
-/// Relay-host persistence on PostgreSQL — the 16-table blind-relay schema. Table and
+/// Relay-host persistence on PostgreSQL — the 15-table blind-relay schema. Table and
 /// column names are verbatim 1:1 with the SQLite model (snake_case, public schema).
 /// Provider deltas: byte[] maps natively to bytea, DateTimeOffset to timestamptz
 /// (no ticks converters), Guid to uuid, and uint properties convert to bigint.
@@ -32,7 +32,6 @@ public class PercolatorRelayDbContext : DbContext
     public DbSet<RelayLedgerPendingMemberEntity> RelayLedgerPendingMembers => Set<RelayLedgerPendingMemberEntity>();
     public DbSet<RelayServerSecretParamsEntity> RelayServerSecretParams => Set<RelayServerSecretParamsEntity>();
     public DbSet<RelayAciIdentityKeyPinEntity> RelayAciIdentityKeyPins => Set<RelayAciIdentityKeyPinEntity>();
-    public DbSet<RelayMailboxBindingEntity> RelayMailboxBindings => Set<RelayMailboxBindingEntity>();
     public DbSet<RelayMailboxCapabilityEntity> RelayMailboxCapabilities => Set<RelayMailboxCapabilityEntity>();
     public DbSet<RelayMailboxAuthorizedTokenEntity> RelayMailboxAuthorizedTokens => Set<RelayMailboxAuthorizedTokenEntity>();
     public DbSet<RelayQueuedEnvelopeEntity> RelayQueuedEnvelopes => Set<RelayQueuedEnvelopeEntity>();
@@ -157,22 +156,6 @@ public class PercolatorRelayDbContext : DbContext
             entity.HasKey(e => e.Aci);
             entity.Property(e => e.Aci).Metadata.SetValueComparer(byteArrayComparer);
             entity.Property(e => e.IdentityKey).IsRequired().Metadata.SetValueComparer(byteArrayComparer);
-        });
-
-        // Relay Mailbox Bindings — no FK to relay_registrations on Postgres: the
-        // registrations table is client-side bookkeeping and is not part of the
-        // relay schema (§2 client/peer-only slices of postgres-sql.md).
-        modelBuilder.Entity<RelayMailboxBindingEntity>(entity =>
-        {
-            entity.ToTable("relay_mailbox_bindings");
-            entity.HasKey(e => new { e.RelayIdentityId, e.OwnerIdentityId, e.DeviceId });
-            entity.HasIndex(e => e.OwnerIdentityId);
-            entity.Property(e => e.DeviceId).HasConversion<long>();
-            entity.Property(e => e.RegistrationId).HasConversion<long>();
-            entity.Property(e => e.RoutingToken).IsRequired().Metadata.SetValueComparer(byteArrayComparer);
-            entity.Property(e => e.DrainToken).IsRequired().Metadata.SetValueComparer(byteArrayComparer);
-            entity.Property(e => e.PreviousDrainToken).Metadata.SetValueComparer(byteArrayComparer);
-            entity.Property(e => e.Status).HasDefaultValue(1);
         });
 
         // Relay Mailbox Capabilities
