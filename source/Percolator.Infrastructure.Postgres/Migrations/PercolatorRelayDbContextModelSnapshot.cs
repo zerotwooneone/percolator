@@ -477,8 +477,11 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                         .HasColumnName("expires_at_utc");
 
                     b.Property<long>("Ordinal")
+                        .ValueGeneratedOnAdd()
                         .HasColumnType("bigint")
                         .HasColumnName("ordinal");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Ordinal"));
 
                     b.Property<Guid>("OwnerIdentityId")
                         .HasColumnType("uuid")

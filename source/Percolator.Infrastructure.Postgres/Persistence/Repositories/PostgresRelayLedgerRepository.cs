@@ -6,7 +6,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -123,7 +125,7 @@ public sealed class PostgresRelayLedgerRepository : IRelayLedgerRepository
         });
     }
 
-    public async Task SaveAsync(RelayGroupLedger ledger, CancellationToken cancellationToken = default)
+    public async Task<DomainResult> SaveAsync(RelayGroupLedger ledger, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(ledger);
 
@@ -141,50 +143,52 @@ public sealed class PostgresRelayLedgerRepository : IRelayLedgerRepository
             .AsNoTracking()
             .FirstOrDefaultAsync(l => l.ChannelId == channelIdGuid, cancellationToken);
 
-        if (existing == null)
+        try
         {
-            dbContext.RelayLedgerEpochs.Add(new RelayLedgerEpochEntity
+            if (existing == null)
             {
-                ChannelId = channelIdGuid,
-                RelayIdentityId = relayGuid,
-                CurrentEpoch = ledger.CurrentEpoch.Value,
-                EncryptedTitle = titleBytes,
-                EncryptedDisappearingTimer = timerBytes,
-                ZkPublicParams = paramsBytes,
-                UpdatedAtUtc = now
-            });
-            try
-            {
+                dbContext.RelayLedgerEpochs.Add(new RelayLedgerEpochEntity
+                {
+                    ChannelId = channelIdGuid,
+                    RelayIdentityId = relayGuid,
+                    CurrentEpoch = ledger.CurrentEpoch.Value,
+                    EncryptedTitle = titleBytes,
+                    EncryptedDisappearingTimer = timerBytes,
+                    ZkPublicParams = paramsBytes,
+                    UpdatedAtUtc = now
+                });
                 await dbContext.SaveChangesAsync(cancellationToken);
             }
-            catch (DbUpdateException ex)
+            else
             {
-                // Concurrent first-commit created the head row — this is a lost
-                // CommitRosterMutation race, not a storage fault (§3.3).
-                throw new DbUpdateConcurrencyException(
-                    $"Concurrent ledger creation for channel {channelIdGuid} — retry against the persisted head.", ex);
+                // Epoch CAS: ledger epochs are strictly advancing (CommitMutation
+                // bumps by +1), so the head-row update is guarded by monotonicity —
+                // a racing or stale commit produces a zero-row write instead of a
+                // silent lost update (§3.3 of postgres-sql.md).
+                var updated = await dbContext.RelayLedgerEpochs
+                    .Where(l => l.ChannelId == channelIdGuid && l.CurrentEpoch < ledger.CurrentEpoch.Value)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(e => e.CurrentEpoch, ledger.CurrentEpoch.Value)
+                        .SetProperty(e => e.EncryptedTitle, titleBytes)
+                        .SetProperty(e => e.EncryptedDisappearingTimer, timerBytes)
+                        .SetProperty(e => e.UpdatedAtUtc, now), cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (updated == 0)
+                {
+                    return DomainResult.Failure(new DomainError(
+                        DomainErrorCodes.EpochConflict,
+                        $"Ledger for channel {channelIdGuid} already at epoch ≥ {ledger.CurrentEpoch.Value} — stale or concurrent commit, retry required."));
+                }
             }
         }
-        else
+        catch (DbUpdateException ex) when (IsConcurrencyConflict(ex))
         {
-            // Epoch CAS: the head-row update carries the previously observed
-            // CurrentEpoch, so a racing CommitRosterMutation produces a zero-row
-            // write instead of a silent lost update (§3.3 of postgres-sql.md).
-            var observedEpoch = existing.CurrentEpoch;
-            var updated = await dbContext.RelayLedgerEpochs
-                .Where(l => l.ChannelId == channelIdGuid && l.CurrentEpoch == observedEpoch)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(e => e.CurrentEpoch, ledger.CurrentEpoch.Value)
-                    .SetProperty(e => e.EncryptedTitle, titleBytes)
-                    .SetProperty(e => e.EncryptedDisappearingTimer, timerBytes)
-                    .SetProperty(e => e.UpdatedAtUtc, now), cancellationToken)
-                .ConfigureAwait(false);
-
-            if (updated == 0)
-            {
-                throw new DbUpdateConcurrencyException(
-                    $"Ledger for channel {channelIdGuid} moved past observed epoch {observedEpoch} — concurrent commit, retry required.");
-            }
+            // 23505 on first-commit insert or 40001 serialization failure — a lost
+            // CommitRosterMutation race, not a storage fault (§3.3).
+            return DomainResult.Failure(new DomainError(
+                DomainErrorCodes.EpochConflict,
+                $"Concurrent ledger commit for channel {channelIdGuid} — retry against the persisted head."));
         }
 
         await dbContext.RelayLedgerActiveMembers
@@ -221,7 +225,32 @@ public sealed class PostgresRelayLedgerRepository : IRelayLedgerRepository
             });
         }
 
-        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateException ex) when (IsConcurrencyConflict(ex))
+        {
+            return DomainResult.Failure(new DomainError(
+                DomainErrorCodes.EpochConflict,
+                $"Concurrent ledger commit for channel {channelIdGuid} — retry against the persisted head."));
+        }
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.UniqueViolation)
+        {
+            // 40001 raised at COMMIT time (S2PL deadlock/serialization) escapes EF's
+            // DbUpdateException wrapping — same retriable conflict surface.
+            return DomainResult.Failure(new DomainError(
+                DomainErrorCodes.EpochConflict,
+                $"Concurrent ledger commit for channel {channelIdGuid} — retry against the persisted head."));
+        }
+
+        return DomainResult.Success();
     }
+
+    private static bool IsConcurrencyConflict(DbUpdateException ex) =>
+        ex.GetBaseException() is PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation or PostgresErrorCodes.SerializationFailure
+        };
 }

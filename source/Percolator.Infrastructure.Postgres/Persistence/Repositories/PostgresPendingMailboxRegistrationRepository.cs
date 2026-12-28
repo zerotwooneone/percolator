@@ -62,45 +62,19 @@ public sealed class PostgresPendingMailboxRegistrationRepository : IPendingMailb
         var identityBytes = registration.ApplicantIdentityId.ToByteArray();
 
         await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        var existing = await db.PendingMailboxRegistrations
-            .FirstOrDefaultAsync(p => p.RelayId == relayIdStr && p.ApplicantRoutingToken == identityBytes, ct)
-            .ConfigureAwait(false);
 
-        if (existing == null)
-        {
-            var entity = new PendingMailboxRegistrationEntity
-            {
-                RelayId = relayIdStr,
-                ApplicantRoutingToken = identityBytes,
-                Status = (int)registration.Status,
-                RequestedAtUtc = registration.RequestedAtUtc,
-                DecidedAtUtc = registration.DecidedAtUtc
-            };
-            await db.PendingMailboxRegistrations.AddAsync(entity, ct).ConfigureAwait(false);
-        }
-        else
-        {
-            existing.Status = (int)registration.Status;
-            existing.DecidedAtUtc = registration.DecidedAtUtc;
-        }
-
-        try
-        {
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
-        }
-        catch (DbUpdateException)
-        {
-            await using var retryDb = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-            var reloaded = await retryDb.PendingMailboxRegistrations
-                .FirstOrDefaultAsync(p => p.RelayId == relayIdStr && p.ApplicantRoutingToken == identityBytes, ct)
-                .ConfigureAwait(false);
-            if (reloaded != null)
-            {
-                reloaded.Status = (int)registration.Status;
-                reloaded.DecidedAtUtc = registration.DecidedAtUtc;
-                await retryDb.SaveChangesAsync(ct).ConfigureAwait(false);
-            }
-        }
+        // Atomic upsert — no check-then-insert window (cross-instance 23505 race,
+        // §3.3). ON CONFLICT preserves the original requested_at_utc; only the
+        // moderation outcome moves.
+        await db.Database.ExecuteSqlAsync(
+            $"""
+            INSERT INTO pending_mailbox_registrations
+                (relay_id, applicant_routing_token, status, requested_at_utc, decided_at_utc)
+            VALUES ({relayIdStr}, {identityBytes}, {(int)registration.Status},
+                    {registration.RequestedAtUtc}, {registration.DecidedAtUtc})
+            ON CONFLICT (relay_id, applicant_routing_token)
+            DO UPDATE SET status = EXCLUDED.status, decided_at_utc = EXCLUDED.decided_at_utc
+            """).ConfigureAwait(false);
     }
 
     public async Task UpdateStatusAsync(

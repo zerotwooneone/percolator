@@ -163,7 +163,14 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
 
         var ledger = createResult.Value!;
-        await _ledgerRepository.SaveAsync(ledger, context.CancellationToken);
+        var createSave = await _ledgerRepository.SaveAsync(ledger, context.CancellationToken);
+        if (createSave.IsFailure)
+        {
+            var statusCode = createSave.Error!.Code == DomainErrorCodes.EpochConflict
+                ? StatusCode.Aborted
+                : StatusCode.Internal;
+            throw new RpcException(new Status(statusCode, createSave.Error!.Code));
+        }
 
         var gseBytes = IssueEndorsements(ledger, serverSecretParams);
         var response = new CreateGroupResponse
@@ -286,9 +293,9 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
                 _timeProvider);
             if (result.IsFailure)
             {
-                if (result.Error!.Code == "EPOCH_CONFLICT")
+                if (result.Error!.Code == DomainErrorCodes.EpochConflict)
                 {
-                    throw new RpcException(new Status(StatusCode.Aborted, "EPOCH_CONFLICT"));
+                    throw new RpcException(new Status(StatusCode.Aborted, DomainErrorCodes.EpochConflict));
                 }
                 if (result.Error.Code is DomainErrorCodes.InvalidZkProof or DomainErrorCodes.UnauthorizedMutation)
                 {
@@ -297,7 +304,16 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
                 throw new RpcException(new Status(StatusCode.InvalidArgument, result.Error.Description));
             }
 
-            await _ledgerRepository.SaveAsync(ledger, context.CancellationToken);
+            var saveResult = await _ledgerRepository.SaveAsync(ledger, context.CancellationToken);
+            if (saveResult.IsFailure)
+            {
+                // Persistence CAS — the relay head moved past the committed epoch
+                // between CommitMutation and SaveAsync (cross-instance race).
+                var statusCode = saveResult.Error!.Code == DomainErrorCodes.EpochConflict
+                    ? StatusCode.Aborted
+                    : StatusCode.Internal;
+                throw new RpcException(new Status(statusCode, saveResult.Error!.Code));
+            }
 
             var applied = result.Value!;
             var changeActions = _wireCodec.SerializeChangeActions(applied).Span.ToArray();

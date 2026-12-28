@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -125,7 +126,7 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
         });
     }
 
-    public Task SaveAsync(RelayGroupLedger ledger, CancellationToken cancellationToken = default)
+    public Task<DomainResult> SaveAsync(RelayGroupLedger ledger, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(ledger);
 
@@ -138,28 +139,59 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
 
         return WithContextAsync(cancellationToken, async dbContext =>
         {
+            await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
             var existing = await dbContext.RelayLedgerEpochs
+                .AsNoTracking()
                 .FirstOrDefaultAsync(l => l.ChannelId == channelIdGuid, cancellationToken);
 
-            if (existing == null)
+            try
             {
-                dbContext.RelayLedgerEpochs.Add(new RelayLedgerEpochEntity
+                if (existing == null)
                 {
-                    ChannelId = channelIdGuid,
-                    RelayIdentityId = relayGuid,
-                    CurrentEpoch = ledger.CurrentEpoch.Value,
-                    EncryptedTitle = titleBytes,
-                    EncryptedDisappearingTimer = timerBytes,
-                    ZkPublicParams = paramsBytes,
-                    UpdatedAtUtc = now
-                });
+                    dbContext.RelayLedgerEpochs.Add(new RelayLedgerEpochEntity
+                    {
+                        ChannelId = channelIdGuid,
+                        RelayIdentityId = relayGuid,
+                        CurrentEpoch = ledger.CurrentEpoch.Value,
+                        EncryptedTitle = titleBytes,
+                        EncryptedDisappearingTimer = timerBytes,
+                        ZkPublicParams = paramsBytes,
+                        UpdatedAtUtc = now
+                    });
+                    await dbContext.SaveChangesAsync(cancellationToken);
+                }
+                else
+                {
+                    // Epoch CAS — parity with the Postgres adapter: ledger epochs are
+                    // strictly advancing, so the head-row update is guarded by
+                    // monotonicity. A racing or stale commit yields a zero-row write
+                    // instead of a silent lost update.
+                    var updated = await dbContext.RelayLedgerEpochs
+                        .Where(l => l.ChannelId == channelIdGuid && l.CurrentEpoch < ledger.CurrentEpoch.Value)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(e => e.CurrentEpoch, ledger.CurrentEpoch.Value)
+                            .SetProperty(e => e.EncryptedTitle, titleBytes)
+                            .SetProperty(e => e.EncryptedDisappearingTimer, timerBytes)
+                            .SetProperty(e => e.UpdatedAtUtc, now), cancellationToken)
+                        .ConfigureAwait(false);
+
+                    if (updated == 0)
+                    {
+                        return DomainResult.Failure(new DomainError(
+                            DomainErrorCodes.EpochConflict,
+                            $"Ledger for channel {channelIdGuid} already at epoch ≥ {ledger.CurrentEpoch.Value} — stale or concurrent commit, retry required."));
+                    }
+                }
             }
-            else
+            catch (DbUpdateException ex) when (ex.GetBaseException() is Microsoft.Data.Sqlite.SqliteException
+                { SqliteErrorCode: 19 or 5 or 6 })
             {
-                existing.CurrentEpoch = ledger.CurrentEpoch.Value;
-                existing.EncryptedTitle = titleBytes;
-                existing.EncryptedDisappearingTimer = timerBytes;
-                existing.UpdatedAtUtc = now;
+                // CONSTRAINT on first-commit insert, or BUSY/LOCKED write contention —
+                // a racing commit won; retriable, not a storage fault.
+                return DomainResult.Failure(new DomainError(
+                    DomainErrorCodes.EpochConflict,
+                    $"Concurrent ledger commit for channel {channelIdGuid} — retry against the persisted head."));
             }
 
             var existingActive = await dbContext.RelayLedgerActiveMembers
@@ -197,8 +229,20 @@ public sealed class SqliteRelayLedgerRepository : IRelayLedgerRepository
                 });
             }
 
-            await dbContext.SaveChangesAsync(cancellationToken);
-            return true;
+            try
+            {
+                await dbContext.SaveChangesAsync(cancellationToken);
+                await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (DbUpdateException ex) when (ex.GetBaseException() is Microsoft.Data.Sqlite.SqliteException
+                { SqliteErrorCode: 19 or 5 or 6 })
+            {
+                return DomainResult.Failure(new DomainError(
+                    DomainErrorCodes.EpochConflict,
+                    $"Concurrent ledger commit for channel {channelIdGuid} — retry against the persisted head."));
+            }
+
+            return DomainResult.Success();
         });
     }
 }

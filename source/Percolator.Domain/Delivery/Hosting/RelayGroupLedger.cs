@@ -244,7 +244,7 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         if (baseEpoch != CurrentEpoch)
         {
             return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
-                "EPOCH_CONFLICT",
+                DomainErrorCodes.EpochConflict,
                 $"Base epoch {baseEpoch.Value} does not match ledger current epoch {CurrentEpoch.Value}. Rebase required."));
         }
 

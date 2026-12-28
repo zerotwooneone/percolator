@@ -27,10 +27,10 @@ public class AnonymousGroupRelayEndpointTests
             Task.FromResult(_store.TryGetValue(channelId, out var l) ? l : null);
         public Task<IReadOnlyList<RelayGroupLedger>> GetAllForRelayAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<RelayGroupLedger>>(_store.Values.Where(l => l.RelayIdentityId == relayIdentityId).ToList());
-        public Task SaveAsync(RelayGroupLedger ledger, CancellationToken ct = default)
+        public Task<DomainResult> SaveAsync(RelayGroupLedger ledger, CancellationToken ct = default)
         {
             _store[ledger.ChannelId] = ledger;
-            return Task.CompletedTask;
+            return Task.FromResult(DomainResult.Success());
         }
     }
 

@@ -117,6 +117,29 @@ public abstract class RelayLedgerRepositoryContractTests
     }
 
     [Test]
+    public async Task Save_StaleObservedEpoch_ConflictsOnDomainResult()
+    {
+        var repo = await CreateRepositoryAsync();
+        var channelId = ChannelId.New();
+        var relayId = PublicIdentityId.New();
+        var adminCipher = RandomBytes(65);
+
+        await repo.SaveAsync(NewLedger(channelId, relayId, epoch: 1, adminCiphertext: adminCipher));
+        await repo.SaveAsync(NewLedger(channelId, relayId, epoch: 2, adminCiphertext: adminCipher));
+
+        // A writer holding a stale head (epoch observed at 1) commits epoch 2 while
+        // the store is already at 2 — the CAS must reject, not lost-update.
+        var stale = NewLedger(channelId, relayId, epoch: 2, adminCiphertext: adminCipher);
+        var conflict = await repo.SaveAsync(stale);
+
+        conflict.IsFailure.Should().BeTrue();
+        conflict.Error!.Code.Should().Be(Percolator.Domain.Common.DomainErrorCodes.EpochConflict);
+
+        var head = await repo.GetByChannelIdAsync(channelId);
+        head!.CurrentEpoch.Value.Should().Be(2u);
+    }
+
+    [Test]
     public async Task GetAllForRelay_ReturnsOnlyOwnChannels()
     {
         var repo = await CreateRepositoryAsync();

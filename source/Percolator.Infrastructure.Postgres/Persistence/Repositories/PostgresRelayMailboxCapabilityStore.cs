@@ -11,6 +11,7 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -106,40 +107,73 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                 .ConfigureAwait(false);
 
             var capability = accountCapabilities.FirstOrDefault(c => c.DeviceId == account.DeviceId.Value);
-            var isNew = capability == null;
-            capability ??= new RelayMailboxCapabilityEntity
+            var uakBytes = accountUak.ToArray();
+            var drainBytes = drainToken.ToArray();
+            var isNew = false;
+
+            if (capability == null)
             {
-                RoutingToken = routing,
-                OwnerIdentityId = ownerGuid,
-                DeviceId = account.DeviceId.Value
-            };
+                // First registration: atomic insert-if-absent — a racing relay
+                // instance can materialize the row between our read and a naive
+                // Add (cross-instance 23505 window, §3.3 of postgres-sql.md).
+                var inserted = await db.Database.ExecuteSqlAsync(
+                    $"""
+                    INSERT INTO relay_mailbox_capabilities
+                        (routing_token, owner_identity_id, device_id, registration_id, delivery_token, drain_token)
+                    VALUES ({routing}, {ownerGuid}, {(long)account.DeviceId.Value}, {(long)registrationId.Value},
+                            {uakBytes}, {drainBytes})
+                    ON CONFLICT (routing_token) DO NOTHING
+                    """).ConfigureAwait(false);
 
-            if (capability.DrainToken.Length > 0)
-            {
-                bool drainTokenMatches = drainToken.Length == capability.DrainToken.Length &&
-                    CryptographicOperations.FixedTimeEquals(capability.DrainToken, drainToken.Span);
-
-                bool existingDrainTokenMatches = existingDrainToken != null &&
-                    existingDrainToken.Length == capability.DrainToken.Length &&
-                    CryptographicOperations.FixedTimeEquals(capability.DrainToken, existingDrainToken.Span);
-
-                if (!drainTokenMatches && !existingDrainTokenMatches)
+                if (inserted > 0)
                 {
-                    return DomainResult.Failure(new DomainError(
-                        "MAILBOX_OWNERSHIP_MISMATCH", "Cannot overwrite existing mailbox without valid drain token."));
+                    isNew = true;
+                    capability = new RelayMailboxCapabilityEntity
+                    {
+                        RoutingToken = routing,
+                        OwnerIdentityId = ownerGuid,
+                        DeviceId = account.DeviceId.Value,
+                        RegistrationId = registrationId.Value,
+                        DeliveryToken = uakBytes,
+                        DrainToken = drainBytes
+                    };
+                    accountCapabilities.Add(capability);
+                }
+                else
+                {
+                    // Lost the first-registration race — the winner's row is now
+                    // persisted; run the ownership check against the stored token
+                    // before overwriting, via a tracked read.
+                    capability = await db.RelayMailboxCapabilities
+                        .FirstAsync(c => c.RoutingToken == routing, ct)
+                        .ConfigureAwait(false);
+                    accountCapabilities.Add(capability);
                 }
             }
 
-            var uakBytes = accountUak.ToArray();
-            capability.OwnerIdentityId = ownerGuid;
-            capability.DeviceId = account.DeviceId.Value;
-            capability.RegistrationId = registrationId.Value;
-            capability.DeliveryToken = uakBytes;
-            capability.DrainToken = drainToken.ToArray();
-            if (isNew)
+            if (!isNew)
             {
-                db.RelayMailboxCapabilities.Add(capability);
-                accountCapabilities.Add(capability);
+                if (capability.DrainToken.Length > 0)
+                {
+                    bool drainTokenMatches = drainToken.Length == capability.DrainToken.Length &&
+                        CryptographicOperations.FixedTimeEquals(capability.DrainToken, drainToken.Span);
+
+                    bool existingDrainTokenMatches = existingDrainToken != null &&
+                        existingDrainToken.Length == capability.DrainToken.Length &&
+                        CryptographicOperations.FixedTimeEquals(capability.DrainToken, existingDrainToken.Span);
+
+                    if (!drainTokenMatches && !existingDrainTokenMatches)
+                    {
+                        return DomainResult.Failure(new DomainError(
+                            "MAILBOX_OWNERSHIP_MISMATCH", "Cannot overwrite existing mailbox without valid drain token."));
+                    }
+                }
+
+                capability.OwnerIdentityId = ownerGuid;
+                capability.DeviceId = account.DeviceId.Value;
+                capability.RegistrationId = registrationId.Value;
+                capability.DeliveryToken = uakBytes;
+                capability.DrainToken = drainBytes;
             }
 
             // Propagate account-wide UAK rotation across all registered device rows for this account.
@@ -194,21 +228,38 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
             var newAccount = new RelayDeviceAccountId(ownerIdentityId, newDeviceId);
             var routing = ToAccountKey(newAccount);
             var uakBytes = primary.DeliveryToken.ToArray();
-            var existing = existingDevices.FirstOrDefault(c => c.DeviceId == newDeviceId.Value);
-            var isNew = existing == null;
-            existing ??= new RelayMailboxCapabilityEntity
-            {
-                RoutingToken = routing,
-                OwnerIdentityId = ownerGuid,
-                DeviceId = newDeviceId.Value
-            };
+            var drainBytes = newDrainToken.ToArray();
 
-            existing.RegistrationId = newRegistrationId.Value;
-            existing.DeliveryToken = uakBytes;
-            existing.DrainToken = newDrainToken.ToArray();
-            if (isNew)
+            var existing = existingDevices.FirstOrDefault(c => c.DeviceId == newDeviceId.Value);
+            if (existing == null)
             {
-                db.RelayMailboxCapabilities.Add(existing);
+                // Atomic insert-if-absent — same cross-instance 23505 window as
+                // RegisterDeviceAsync (§3.3 of postgres-sql.md).
+                var inserted = await db.Database.ExecuteSqlAsync(
+                    $"""
+                    INSERT INTO relay_mailbox_capabilities
+                        (routing_token, owner_identity_id, device_id, registration_id, delivery_token, drain_token)
+                    VALUES ({routing}, {ownerGuid}, {(long)newDeviceId.Value}, {(long)newRegistrationId.Value},
+                            {uakBytes}, {drainBytes})
+                    ON CONFLICT (routing_token) DO NOTHING
+                    """).ConfigureAwait(false);
+
+                if (inserted == 0)
+                {
+                    // Concurrent link won the row — tracked re-read, then update in place.
+                    existing = await db.RelayMailboxCapabilities
+                        .FirstAsync(c => c.RoutingToken == routing, ct)
+                        .ConfigureAwait(false);
+                    existing.RegistrationId = newRegistrationId.Value;
+                    existing.DeliveryToken = uakBytes;
+                    existing.DrainToken = drainBytes;
+                }
+            }
+            else
+            {
+                existing.RegistrationId = newRegistrationId.Value;
+                existing.DeliveryToken = uakBytes;
+                existing.DrainToken = drainBytes;
             }
 
             await AppendAuthorizedTokenAsync(db, routing, uakBytes, ct).ConfigureAwait(false);
@@ -392,12 +443,6 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
         try
         {
             await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-            var maxOrdinal = await db.RelayQueuedEnvelopes
-                .Where(e => e.RoutingToken == routing)
-                .Select(e => (long?)e.Ordinal)
-                .MaxAsync(ct)
-                .ConfigureAwait(false);
-            entity.Ordinal = (maxOrdinal ?? -1) + 1;
             db.RelayQueuedEnvelopes.Add(entity);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
         }
@@ -441,11 +486,6 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                 envelope.EnqueuedAtUtc,
                 1u);
 
-            var maxOrdinal = await db.RelayQueuedEnvelopes
-                .Where(e => e.RoutingToken == routing)
-                .Select(e => (long?)e.Ordinal)
-                .MaxAsync(ct)
-                .ConfigureAwait(false);
 
             db.RelayQueuedEnvelopes.Add(new RelayQueuedEnvelopeEntity
             {
@@ -453,7 +493,6 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                 RoutingToken = routing,
                 OwnerIdentityId = account.OwnerIdentityId.Value,
                 DeviceId = account.DeviceId.Value,
-                Ordinal = (maxOrdinal ?? -1) + 1,
                 EnvelopePayload = record.EnvelopePayload.ToArray(),
                 EnvelopeType = 1u,
                 EnqueuedAtUtc = record.EnqueuedAtUtc,
@@ -546,11 +585,6 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                 envelope.EnqueuedAtUtc,
                 envelopeType);
 
-            var maxOrdinal = await db.RelayQueuedEnvelopes
-                .Where(e => e.RoutingToken == routing)
-                .Select(e => (long?)e.Ordinal)
-                .MaxAsync(ct)
-                .ConfigureAwait(false);
 
             db.RelayQueuedEnvelopes.Add(new RelayQueuedEnvelopeEntity
             {
@@ -558,7 +592,6 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                 RoutingToken = routing,
                 OwnerIdentityId = ownerGuid,
                 DeviceId = account.DeviceId.Value,
-                Ordinal = (maxOrdinal ?? -1) + 1,
                 EnvelopePayload = record.EnvelopePayload.ToArray(),
                 EnvelopeType = envelopeType,
                 EnqueuedAtUtc = record.EnqueuedAtUtc,
@@ -686,11 +719,6 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                         env.EnqueuedAtUtc,
                         envelopeType);
 
-                    var maxOrdinal = await db.RelayQueuedEnvelopes
-                        .Where(e => e.RoutingToken == routing)
-                        .Select(e => (long?)e.Ordinal)
-                        .MaxAsync(ct)
-                        .ConfigureAwait(false);
 
                     db.RelayQueuedEnvelopes.Add(new RelayQueuedEnvelopeEntity
                     {
@@ -698,7 +726,6 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                         RoutingToken = routing,
                         OwnerIdentityId = ownerGuid,
                         DeviceId = deviceId.Value,
-                        Ordinal = (maxOrdinal ?? -1) + 1,
                         EnvelopePayload = record.EnvelopePayload.ToArray(),
                         EnvelopeType = envelopeType,
                         EnqueuedAtUtc = record.EnqueuedAtUtc,
@@ -833,11 +860,6 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                             item.EnqueuedAtUtc,
                             1u);
 
-                        var maxOrdinal = await db.RelayQueuedEnvelopes
-                            .Where(e => e.RoutingToken == routing)
-                            .Select(e => (long?)e.Ordinal)
-                            .MaxAsync(ct)
-                            .ConfigureAwait(false);
 
                         db.RelayQueuedEnvelopes.Add(new RelayQueuedEnvelopeEntity
                         {
@@ -845,7 +867,6 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                             RoutingToken = routing,
                             OwnerIdentityId = item.RecipientId.Value,
                             DeviceId = deviceId.Value,
-                            Ordinal = (maxOrdinal ?? -1) + 1,
                             EnvelopePayload = payloadBytes,
                             EnvelopeType = 1u,
                             EnqueuedAtUtc = record.EnqueuedAtUtc,
@@ -958,13 +979,28 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
             db.RelayMailboxAuthorizedTokens.RemoveRange(authorizedTokens.Take(overflow));
         }
 
-        var nextOrdinal = authorizedTokens.Count > 0 ? authorizedTokens.Max(t => t.Ordinal) + 1 : 0;
-        db.RelayMailboxAuthorizedTokens.Add(new RelayMailboxAuthorizedTokenEntity
+        // Atomic ring-append: the ordinal is computed inside the INSERT statement so
+        // concurrent writers on other relay instances can't both claim the same slot.
+        // A 23505 means a racer landed between our read and insert — retry re-reads the
+        // max under a fresh snapshot (bounded; ring cap is 10).
+        const int maxAttempts = 8;
+        for (var attempt = 1; ; attempt++)
         {
-            RoutingToken = routing,
-            Ordinal = nextOrdinal,
-            DeliveryToken = uakBytes
-        });
+            try
+            {
+                await db.Database.ExecuteSqlAsync(
+                    $"""
+                    INSERT INTO relay_mailbox_authorized_tokens (routing_token, ordinal, delivery_token)
+                    SELECT {routing}, COALESCE(MAX(ordinal), -1) + 1, {uakBytes}
+                    FROM relay_mailbox_authorized_tokens
+                    WHERE routing_token = {routing}
+                    """).ConfigureAwait(false);
+                return;
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation && attempt < maxAttempts)
+            {
+            }
+        }
     }
 
     private static async Task<bool> VerifyUakAgainstCapabilityAsync(

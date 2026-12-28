@@ -111,26 +111,21 @@ public sealed class PostgresConcurrencyHazardTests
 
         // Two contenders both observed epoch 1 and race to commit epoch 2.
         var gate = new Barrier(2);
-        var outcomes = new ConcurrentBag<string>();
+        var outcomes = new ConcurrentBag<Domain.Common.DomainResult>();
         var race = Enumerable.Range(0, 2).Select(i => Task.Run(async () =>
         {
             gate.SignalAndWait();
-            try
-            {
-                await repo.SaveAsync(LedgerAt(2));
-                outcomes.Add("committed");
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                outcomes.Add("conflict");
-            }
+            outcomes.Add(await repo.SaveAsync(LedgerAt(2)));
         })).ToArray();
 
         await Task.WhenAll(race);
 
+        // Port-level conflict channel — one commits, the loser gets EPOCH_CONFLICT
+        // (no provider exception escapes the adapter).
         outcomes.Should().HaveCount(2);
-        outcomes.Count(o => o == "committed").Should().Be(1);
-        outcomes.Count(o => o == "conflict").Should().Be(1);
+        outcomes.Count(o => o.IsSuccess).Should().Be(1);
+        var loser = outcomes.Single(o => o.IsFailure);
+        loser.Error!.Code.Should().Be(Domain.Common.DomainErrorCodes.EpochConflict);
 
         var head = await repo.GetByChannelIdAsync(channelId);
         head!.CurrentEpoch.Value.Should().Be(2u);
