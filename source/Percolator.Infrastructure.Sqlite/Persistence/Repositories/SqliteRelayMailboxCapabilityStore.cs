@@ -22,7 +22,8 @@ using Percolator.Infrastructure.Persistence.Entities;
 /// SQLite-backed relay mailbox capability store and single durable message queue.
 /// Persists account-device registrations (<c>(OwnerIdentityId, DeviceId, RegistrationId)</c>),
 /// the authorized delivery-token ring (cap 10), and queued sealed envelopes in the vault
-/// database. Live stream subscriptions are transient and stay in memory.
+/// database. Live stream subscriptions are transient and delegated to the injected
+/// <see cref="IMailboxNotificationBroker"/>.
 /// Secret-token comparisons always run via <see cref="CryptographicOperations.FixedTimeEquals"/>
 /// after loading rows — never inside SQL.
 /// </summary>
@@ -905,10 +906,10 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
                 break;
             }
 
-            var stubs = stale.Select(queueId => new RelayQueuedEnvelopeEntity { QueueId = queueId });
-            db.RelayQueuedEnvelopes.RemoveRange(stubs);
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
-            totalPurged += stale.Count;
+            totalPurged += await db.RelayQueuedEnvelopes
+                .Where(e => stale.Contains(e.QueueId))
+                .ExecuteDeleteAsync(ct)
+                .ConfigureAwait(false);
 
             if (stale.Count < 500)
             {

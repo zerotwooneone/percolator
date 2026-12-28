@@ -34,7 +34,8 @@ public sealed class RelayQueuedEnvelopePrunerTests
                 NullLogger<InMemoryMailboxNotificationBroker>.Instance),
             NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
 
-        var act = () => new RelayQueuedEnvelopePruner(store, null!, TimeProvider.System);
+        var act = () => new RelayQueuedEnvelopePruner(store, null!, TimeProvider.System,
+            NullLogger<RelayQueuedEnvelopePruner>.Instance);
         act.Should().Throw<ArgumentNullException>();
     }
 
@@ -52,7 +53,8 @@ public sealed class RelayQueuedEnvelopePrunerTests
         var t0 = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var timeProvider = new TestTimeProvider(t0);
         var publisher = new FakeEventPublisher();
-        var pruner = new RelayQueuedEnvelopePruner(store, publisher, timeProvider);
+        var pruner = new RelayQueuedEnvelopePruner(store, publisher, timeProvider,
+            NullLogger<RelayQueuedEnvelopePruner>.Instance);
 
         var account = new RelayDeviceAccountId(PublicIdentityId.New(), DeviceId.Primary);
         var delivery = DeliveryToken.FromSpan(RandomBytes(16));
@@ -125,7 +127,8 @@ public sealed class RelayQueuedEnvelopePrunerTests
 
         var t0 = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var publisher = new FakeEventPublisher();
-        var pruner = new RelayQueuedEnvelopePruner(store, publisher, new TestTimeProvider(t0));
+        var pruner = new RelayQueuedEnvelopePruner(store, publisher, new TestTimeProvider(t0),
+            NullLogger<RelayQueuedEnvelopePruner>.Instance);
 
         int purgedCount = await pruner.SweepAsync();
 

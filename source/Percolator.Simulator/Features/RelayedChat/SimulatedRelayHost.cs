@@ -341,6 +341,10 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         builder.Services.AddSingleton(typeof(PublicIdentityId), RelayIdentityId);
         builder.Services.AddSingleton<IUdpStunEndpointProvider>(new NullUdpStunEndpointProvider());
         builder.Services.AddSingleton<IDbContextFactory<PercolatorDbContext>>(contextFactory);
+        // Pre-register the SAME broker instance the hand-built store uses —
+        // AddPercolatorRelayServer's TryAddSingleton then yields, so the store
+        // and AuthenticatedRelayEndpoint share one fanout (live push would
+        // silently split otherwise).
         builder.Services.AddSingleton<Percolator.Domain.Delivery.Ports.IMailboxNotificationBroker>(notificationBroker);
 
         builder.Services.AddPercolatorRelayServer(RelayIdentityId);

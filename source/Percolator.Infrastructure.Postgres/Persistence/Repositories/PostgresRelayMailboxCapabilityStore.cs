@@ -22,7 +22,8 @@ using Percolator.Infrastructure.Postgres.Persistence.Entities;
 /// PostgreSQL-backed relay mailbox capability store and single durable message queue.
 /// Persists account-device registrations (<c>(OwnerIdentityId, DeviceId, RegistrationId)</c>),
 /// the authorized delivery-token ring (cap 10), and queued sealed envelopes.
-/// Live stream subscriptions are transient and stay in memory.
+/// Live stream subscriptions are transient and delegated to the injected
+/// <see cref="IMailboxNotificationBroker"/>.
 /// Secret-token comparisons always run via <see cref="CryptographicOperations.FixedTimeEquals"/>
 /// after loading rows — never inside SQL. Queued-envelope expiry is enforced on read
 /// (filters <c>expires_at_utc</c>, quota counts unexpired rows only) and physically by
@@ -925,10 +926,10 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                 break;
             }
 
-            var stubs = stale.Select(queueId => new RelayQueuedEnvelopeEntity { QueueId = queueId });
-            db.RelayQueuedEnvelopes.RemoveRange(stubs);
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
-            totalPurged += stale.Count;
+            totalPurged += await db.RelayQueuedEnvelopes
+                .Where(e => stale.Contains(e.QueueId))
+                .ExecuteDeleteAsync(ct)
+                .ConfigureAwait(false);
 
             if (stale.Count < 500)
             {

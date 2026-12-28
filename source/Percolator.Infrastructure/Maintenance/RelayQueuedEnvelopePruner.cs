@@ -7,6 +7,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Percolator.Domain.Delivery.Ports;
 
 public sealed class RelayQueuedEnvelopePruner : BackgroundService
@@ -14,6 +15,7 @@ public sealed class RelayQueuedEnvelopePruner : BackgroundService
     private readonly IRelayMailboxCapabilityStore _store;
     private readonly IEventPublisher _eventPublisher;
     private readonly TimeProvider _timeProvider;
+    private readonly ILogger<RelayQueuedEnvelopePruner> _logger;
     private readonly TimeSpan _pruneInterval;
     private static readonly TimeSpan MinRetryDelay = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromHours(1);
@@ -22,11 +24,13 @@ public sealed class RelayQueuedEnvelopePruner : BackgroundService
         IRelayMailboxCapabilityStore store,
         IEventPublisher eventPublisher,
         TimeProvider timeProvider,
+        ILogger<RelayQueuedEnvelopePruner> logger,
         TimeSpan? pruneInterval = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _pruneInterval = pruneInterval ?? TimeSpan.FromHours(1);
     }
 
@@ -60,8 +64,11 @@ public sealed class RelayQueuedEnvelopePruner : BackgroundService
             {
                 break;
             }
-            catch
+            catch (Exception ex)
             {
+                _logger.LogWarning(ex,
+                    "Queued-envelope sweep failed; retrying in {RetryDelay}",
+                    currentRetryDelay);
                 try
                 {
                     await Task.Delay(currentRetryDelay, _timeProvider, stoppingToken).ConfigureAwait(false);
