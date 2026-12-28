@@ -55,12 +55,19 @@
                         <ui:SymbolIcon Symbol="World" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
 
-                    <!-- Status Dot (Bottom-Right) — color follows live connection health -->
+                    <!-- Status Dot (Bottom-Right) — color follows live connection health;
+                         ActualThemeVariant is bound too so a theme switch re-resolves the brush -->
                     <Ellipse Width="10" Height="10"
                              HorizontalAlignment="Right"
                              VerticalAlignment="Bottom"
-                             Margin="0,0,2,2"
-                             Fill="{Binding Status, Converter={x:Static converters:RelayStatusToBrushConverter.Instance}}" />
+                             Margin="0,0,2,2">
+                        <Ellipse.Fill>
+                            <MultiBinding Converter="{x:Static converters:RelayStatusToBrushConverter.Instance}">
+                                <Binding Path="Status" />
+                                <Binding Path="ActualThemeVariant" RelativeSource="{RelativeSource AncestorType=TopLevel}" />
+                            </MultiBinding>
+                        </Ellipse.Fill>
+                    </Ellipse>
 
                     <!-- Unread Badge (Top-Right) -->
                     <Border Background="{DynamicResource SystemFillColorCriticalBrush}"

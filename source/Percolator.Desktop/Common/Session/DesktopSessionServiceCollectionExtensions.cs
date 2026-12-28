@@ -46,6 +46,12 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<IDesktopSettingsRepository, VaultDesktopSettingsRepository>();
         // WIN-02: shell geometry rides the same store — JSON in the vault's app_settings.
         services.AddSingleton<IShellWindowGeometryStore, VaultShellWindowGeometryStore>();
+        // Single owner of the Gate.SelectedExchangeIds JSON contract + the auto-start
+        // launch planner resolved at the window-handoff composition seam (F50/F51).
+        services.AddSingleton<Features.Startup.Services.IExchangeLaunchSelectionStore,
+            Features.Startup.Services.ExchangeLaunchSelectionStore>();
+        services.AddTransient<Features.Startup.Services.IExchangeLaunchPlanner,
+            Features.Startup.Services.ExchangeLaunchPlanner>();
         services.AddTransient<IdentityGateViewModel>();
         services.AddTransient<MainWindowViewModel>();     // resolved at the WIN-02 seam
         services.AddTransient<PersonaProfileDrawerViewModel>(); // IWindowManager.Show<> resolves via GetRequiredService

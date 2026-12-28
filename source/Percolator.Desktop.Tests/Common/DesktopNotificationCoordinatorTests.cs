@@ -42,6 +42,11 @@ public sealed class DesktopNotificationCoordinatorTests
         public Task<IReadOnlyList<ConversationSummaryReadModel>> GetConversationsAsync(
             PublicIdentityId currentUserId, ulong currentTimestampMs, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<ConversationSummaryReadModel>>(Conversations);
+
+        public Task<ConversationSummaryReadModel?> GetDirectChannelByPeerAsync(
+            PublicIdentityId currentUserId, PublicIdentityId peerId, ulong currentTimestampMs,
+            CancellationToken ct = default) =>
+            Task.FromResult(Conversations.FirstOrDefault(c => c.RemotePeerId == peerId));
     }
 
     private sealed class RecordingNotificationBridge : IPlatformNotificationBridge

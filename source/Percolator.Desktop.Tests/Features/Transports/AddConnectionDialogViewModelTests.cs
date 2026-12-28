@@ -40,7 +40,7 @@ public sealed class AddConnectionDialogViewModelTests
 
     private PublicIdentityId _testPersonaId;
     private PeerInvitationPayload _testInvitationPayload = null!;
-    private Mock<IDialogContext<PublicIdentityId, AddConnectionDialogResult>> _contextMock = null!;
+    private Mock<IDialogContext<AddConnectionDialogParams, AddConnectionDialogResult>> _contextMock = null!;
     private AddConnectionDialogResult? _dialogResult;
 
     [SetUp]
@@ -65,8 +65,8 @@ public sealed class AddConnectionDialogViewModelTests
             IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray()));
 
         _dialogResult = null;
-        _contextMock = new Mock<IDialogContext<PublicIdentityId, AddConnectionDialogResult>>();
-        _contextMock.SetupGet(c => c.Data).Returns(_testPersonaId);
+        _contextMock = new Mock<IDialogContext<AddConnectionDialogParams, AddConnectionDialogResult>>();
+        _contextMock.SetupGet(c => c.Data).Returns(new AddConnectionDialogParams(_testPersonaId));
         _contextMock.Setup(c => c.Close(It.IsAny<AddConnectionDialogResult>()))
             .Callback<AddConnectionDialogResult>(r => _dialogResult = r);
         _contextMock.Setup(c => c.Cancel())
@@ -84,8 +84,8 @@ public sealed class AddConnectionDialogViewModelTests
         _dialogResult = null;
         if (!initializeWithPersona)
         {
-            _contextMock = new Mock<IDialogContext<PublicIdentityId, AddConnectionDialogResult>>();
-            _contextMock.SetupGet(c => c.Data).Returns((PublicIdentityId)default);
+            _contextMock = new Mock<IDialogContext<AddConnectionDialogParams, AddConnectionDialogResult>>();
+            _contextMock.SetupGet(c => c.Data).Returns(new AddConnectionDialogParams(default));
             _contextMock.Setup(c => c.Close(It.IsAny<AddConnectionDialogResult>()))
                 .Callback<AddConnectionDialogResult>(r => _dialogResult = r);
             _contextMock.Setup(c => c.Cancel())
@@ -115,8 +115,8 @@ public sealed class AddConnectionDialogViewModelTests
     {
         var logger = NullLogger<AddConnectionDialogViewModel>.Instance;
         var time = TimeProvider.System;
-        var contextMock = new Mock<IDialogContext<PublicIdentityId, AddConnectionDialogResult>>();
-        contextMock.SetupGet(c => c.Data).Returns(_testPersonaId);
+        var contextMock = new Mock<IDialogContext<AddConnectionDialogParams, AddConnectionDialogResult>>();
+        contextMock.SetupGet(c => c.Data).Returns(new AddConnectionDialogParams(_testPersonaId));
 
         Action act0 = () => new AddConnectionDialogViewModel(
             null!, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,

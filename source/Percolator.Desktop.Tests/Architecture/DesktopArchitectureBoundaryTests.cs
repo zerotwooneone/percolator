@@ -276,6 +276,9 @@ public sealed class DesktopArchitectureBoundaryTests
         "DataTemplate", "TreeDataTemplate", "ControlTemplate", "ItemsPanelTemplate",
         "Flyout", "MenuFlyout", "Popup", "ContextMenu",
     };
+    // WrapPanel is flagged conservatively: Avalonia passes its own constraint to children, so
+    // a bounded WrapPanel is safe — but a virtualized list inside one is suspicious enough to
+    // force an explicit Height/MaxHeight. DockPanel/custom panels remain out of scope.
 
     private static readonly HashSet<string> VirtualizedListElements = new(StringComparer.Ordinal)
     {
@@ -309,11 +312,24 @@ public sealed class DesktopArchitectureBoundaryTests
                         (decl is { IsGenericType: true } && name == "get_Result" &&
                          (decl.GetGenericTypeDefinition() == typeof(Task<>) ||
                           decl.GetGenericTypeDefinition() == typeof(ValueTask<>))) ||
-                        (decl == typeof(Thread) && name == nameof(Thread.Sleep)) ||
+                        (decl == typeof(Thread) && (name == nameof(Thread.Sleep) || name == nameof(Thread.Join))) ||
                         (decl == typeof(SemaphoreSlim) && name == "Wait") ||
+                        (decl == typeof(ManualResetEventSlim) && name == "Wait") ||
+                        (decl == typeof(CountdownEvent) && name == "Wait") ||
+                        (decl == typeof(Barrier) && name == "SignalAndWait") ||
+                        (decl == typeof(SpinWait) && name == "SpinUntil") ||
+                        (decl == typeof(Monitor) && name == "Wait") ||
+                        (decl == typeof(Avalonia.Threading.Dispatcher) && name == "Invoke") ||
+                        (decl is not null && decl.FullName is not null &&
+                         decl.FullName.StartsWith("Avalonia.Threading.DispatcherOperation", StringComparison.Ordinal) &&
+                         name == "Wait") ||
                         (decl is not null && typeof(WaitHandle).IsAssignableFrom(decl) &&
                          (name == nameof(WaitHandle.WaitOne) || name == nameof(WaitHandle.WaitAll) ||
                           name == nameof(WaitHandle.WaitAny)));
+
+                    // Deliberately NOT banned: Monitor.Enter / Monitor.TryEnter (the lock{} idiom is the
+                    // sanctioned short-critical-section pattern across Desktop state services — ~15 files)
+                    // and ReaderWriterLockSlim acquisition. Brief lock holds are not sync-over-async.
 
                     // Synchronous awaiter blocking is banned outside compiler-generated
                     // MoveNext continuations (which legitimately call GetResult on awaited ops).
@@ -334,8 +350,10 @@ public sealed class DesktopArchitectureBoundaryTests
 
         violations.Should().BeEmpty(
             "Percolator.Desktop must never block a thread on tasks or wait primitives — " +
-            "sync-over-async (.Result/.Wait()/GetResult(), Thread.Sleep, WaitHandle.*) freezes or " +
-            "deadlocks the Avalonia UI thread ([VM-011])");
+            "sync-over-async (.Result/.Wait()/GetResult(), Thread.Sleep/Join, WaitHandle.*, " +
+            "ManualResetEventSlim/CountdownEvent/Barrier waits, SpinWait.SpinUntil, Monitor.Wait, " +
+            "synchronous Dispatcher.Invoke/DispatcherOperation.Wait) freezes or deadlocks the " +
+            "Avalonia UI thread ([VM-011])");
     }
 
     [Test]
@@ -482,7 +500,7 @@ public sealed class DesktopArchitectureBoundaryTests
                         ancestorName == "StackPanel" &&
                         !string.Equals(
                             (string?)ancestor.Attribute("Orientation"), "Horizontal", StringComparison.Ordinal);
-                    if (ancestorName == "ScrollViewer" || isUnboundedStackPanel)
+                    if (ancestorName == "ScrollViewer" || ancestorName == "WrapPanel" || isUnboundedStackPanel)
                     {
                         violations.Add($"{Path.GetFileName(file)}: <{localName}> inside <{ancestorName}>");
                         break;
@@ -492,9 +510,9 @@ public sealed class DesktopArchitectureBoundaryTests
         }
 
         violations.Should().BeEmpty(
-            "virtualized list controls measured inside a ScrollViewer or vertical StackPanel get " +
-            "infinite height and silently lose item virtualization — give the list a finite " +
-            "viewport (a *-sized grid row or explicit Height/MaxHeight) ([VM-011])");
+            "virtualized list controls measured inside a ScrollViewer, WrapPanel, or vertical " +
+            "StackPanel get infinite height and silently lose item virtualization — give the " +
+            "list a finite viewport (a *-sized grid row or explicit Height/MaxHeight) ([VM-011])");
     }
 
     private static bool HasFiniteHeight(XElement element)

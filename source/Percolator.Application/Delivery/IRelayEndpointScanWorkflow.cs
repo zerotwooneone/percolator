@@ -20,10 +20,11 @@ public interface IRelayEndpointScanWorkflow
     /// Scans <paramref name="range"/> on <paramref name="host"/>; returns the verified
     /// endpoint or <c>NO_RELAY_FOUND</c> when every open port rejects the PoP probe or
     /// no port accepts TCP. Honors <paramref name="ct"/> at every await.
+    /// <paramref name="progress"/> is optional — pass null for a headless scan.
     /// </summary>
     Task<DomainResult<RelayEndpoint>> ScanAsync(
         RelayHost host,
         PortRange range,
-        IProgress<RelayScanProgress> progress,
+        IProgress<RelayScanProgress>? progress,
         CancellationToken ct);
 }

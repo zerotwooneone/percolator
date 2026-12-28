@@ -47,7 +47,8 @@ public sealed record RelayHost
                 "INVALID_RELAY_HOST", $"'{trimmed}' is not a valid DNS name, IPv4, or IPv6 address."));
         }
 
-        return DomainResult<RelayHost>.Success(new RelayHost(trimmed));
+        // Hosts are canonical lowercase so record equality is a true endpoint comparison.
+        return DomainResult<RelayHost>.Success(new RelayHost(trimmed.ToLowerInvariant()));
     }
 
     /// <summary>Display/interpolation form — re-brackets IPv6 literals.</summary>

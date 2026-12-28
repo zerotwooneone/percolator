@@ -56,6 +56,7 @@ public class AvaloniaToastService : IToastService
             var window = _mainWindowAccessor();
             if (window is null)
             {
+                _logger.LogDebug("Toast dropped — no main window yet: [{Kind}] {Message}", kind, message);
                 return;
             }
 
@@ -67,6 +68,7 @@ public class AvaloniaToastService : IToastService
 
             if (_notificationManager is null)
             {
+                _logger.LogDebug("Toast dropped — notification manager unavailable: [{Kind}] {Message}", kind, message);
                 return;
             }
 

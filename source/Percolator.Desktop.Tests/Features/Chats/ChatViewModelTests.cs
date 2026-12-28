@@ -546,6 +546,26 @@ public sealed class ChatViewModelTests
     }
 
     [Test]
+    public async Task Grouping_PreviousExpired_ShowsHeader()
+    {
+        var now = _timeProvider.GetUtcNow();
+        var peer = PublicIdentityId.New();
+        var expired = BuildMessage(peer, now) with
+        {
+            ExpiresAtUnixMs = (ulong)now.AddSeconds(-1).ToUnixTimeMilliseconds(),
+        };
+        SetupMessages(expired, BuildMessage(peer, now.AddMinutes(1)));
+
+        using var vm = CreateViewModel();
+        await Task.Yield();
+
+        vm.Messages.Should().HaveCount(2);
+        vm.Messages.ElementAt(0).IsExpired.Should().BeTrue();
+        vm.Messages.ElementAt(1).ShowAuthorHeader.Should().BeTrue();
+        vm.Messages.ElementAt(1).IsContinuation.Should().BeFalse();
+    }
+
+    [Test]
     public async Task Grouping_PreviousMessageTombstonesOnReload_SecondGainsHeader()
     {
         var now = _timeProvider.GetUtcNow();

@@ -3,7 +3,9 @@ namespace Percolator.Desktop.Tests.Common.Converters;
 using System;
 using System.Globalization;
 using Avalonia;
+using Avalonia.Data.Converters;
 using Avalonia.Media;
+using Avalonia.Styling;
 using FluentAssertions;
 using NUnit.Framework;
 using Percolator.Desktop.Common.Converters;
@@ -44,6 +46,33 @@ public sealed class DeliveryStatusConvertersTests
             converter.Convert(status, typeof(IBrush), null, CultureInfo.InvariantCulture)
                 .Should().BeAssignableTo<IBrush>($"status {status} must resolve to a brush");
         }
+    }
+
+    [Test]
+    public void BrushConverter_Read_DiffersFromDelivered()
+    {
+        var converter = DeliveryStatusToBrushConverter.Instance;
+        var read = converter.Convert(MessageDeliveryStatus.Read, typeof(IBrush), null, CultureInfo.InvariantCulture)
+            .Should().BeAssignableTo<ISolidColorBrush>().Subject;
+        var delivered = converter.Convert(MessageDeliveryStatus.Delivered, typeof(IBrush), null, CultureInfo.InvariantCulture)
+            .Should().BeAssignableTo<ISolidColorBrush>().Subject;
+
+        (read.Color, read.Opacity).Should().NotBe((delivered.Color, delivered.Opacity),
+            "Read and Delivered receipts must be visually distinct on the accent bubble");
+    }
+
+    [Test]
+    public void BrushConverter_MultiBinding_UsesStatusInput()
+    {
+        var converter = (IMultiValueConverter)DeliveryStatusToBrushConverter.Instance;
+        var viaMulti = converter.Convert(
+            new object?[] { MessageDeliveryStatus.Read, ThemeVariant.Dark },
+            typeof(IBrush), null, CultureInfo.InvariantCulture);
+        var viaSingle = DeliveryStatusToBrushConverter.Instance
+            .Convert(MessageDeliveryStatus.Read, typeof(IBrush), null, CultureInfo.InvariantCulture);
+
+        viaMulti.Should().BeAssignableTo<IBrush>().And.BeSameAs(viaSingle,
+            "the multi-value path must resolve from the status input (values[0]) and ignore the theme trigger");
     }
 
     [Test]

@@ -26,8 +26,9 @@ public sealed class AvaloniaThemeServiceTests
     {
         using var sut = CreateSut();
 
-        await sut.SetThemeAsync(AppTheme.Light);
+        var persisted = await sut.SetThemeAsync(AppTheme.Light);
 
+        persisted.Should().BeTrue();
         sut.Current.CurrentValue.Should().Be(AppTheme.Light);
         _settingsMock.Verify(
             r => r.SetAppSettingAsync(VaultSettingKeys.Theme, "Light", It.IsAny<CancellationToken>()),
@@ -42,9 +43,9 @@ public sealed class AvaloniaThemeServiceTests
             .ThrowsAsync(new InvalidOperationException("vault unavailable"));
         using var sut = CreateSut();
 
-        var act = () => sut.SetThemeAsync(AppTheme.HighContrast);
+        var persisted = await sut.SetThemeAsync(AppTheme.HighContrast);
 
-        await act.Should().NotThrowAsync();
+        persisted.Should().BeFalse("the theme applied in-memory but the persist failed");
         sut.Current.CurrentValue.Should().Be(AppTheme.HighContrast);
     }
 

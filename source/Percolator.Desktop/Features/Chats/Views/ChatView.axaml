@@ -341,9 +341,15 @@
                                                    Foreground="White" />
                                         <common:NerdIcon GlyphType="{Binding DeliveryStatus, Converter={x:Static converters:DeliveryStatusToGlyphConverter.Instance}}"
                                                          FontSize="11"
-                                                         Foreground="White"
                                                          VerticalAlignment="Center"
-                                                         ToolTip.Tip="{Binding DeliveryStatus}" />
+                                                         ToolTip.Tip="{Binding DeliveryStatus}">
+                                            <common:NerdIcon.Foreground>
+                                                <MultiBinding Converter="{x:Static converters:DeliveryStatusToBrushConverter.Instance}">
+                                                    <Binding Path="DeliveryStatus" />
+                                                    <Binding Path="ActualThemeVariant" RelativeSource="{RelativeSource AncestorType=TopLevel}" />
+                                                </MultiBinding>
+                                            </common:NerdIcon.Foreground>
+                                        </common:NerdIcon>
                                     </StackPanel>
                                 </StackPanel>
                             </Border>

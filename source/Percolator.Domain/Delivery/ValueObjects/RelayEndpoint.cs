@@ -50,7 +50,7 @@ public sealed record RelayEndpoint
                     "INVALID_RELAY_SCHEME", $"Invalid scheme '{uri.Scheme}'. Only '{SchemePrefix}' is supported."));
             }
 
-            var host = uri.Host;
+            var host = uri.Host.ToLowerInvariant();
             var port = uri.Port > 0 ? (int?)uri.Port : null;
             var formattedHost = host.Contains(':') && !host.StartsWith('[') ? $"[{host}]" : host;
             var normalizedValue = port.HasValue ? $"{SchemePrefix}{formattedHost}:{port.Value}" : $"{SchemePrefix}{formattedHost}";
@@ -59,7 +59,7 @@ public sealed record RelayEndpoint
 
         if (trimmed.StartsWith('[') && trimmed.IndexOf(']') is var closingBracket && closingBracket > 0)
         {
-            var hostPart = trimmed.Substring(1, closingBracket - 1);
+            var hostPart = trimmed.Substring(1, closingBracket - 1).ToLowerInvariant();
             if (closingBracket + 1 < trimmed.Length && trimmed[closingBracket + 1] == ':')
             {
                 var portPart = trimmed.Substring(closingBracket + 2);
@@ -80,7 +80,7 @@ public sealed record RelayEndpoint
         {
             if (trimmed.IndexOf(':') == colonIndex)
             {
-                var hostPart = trimmed.Substring(0, colonIndex);
+                var hostPart = trimmed.Substring(0, colonIndex).ToLowerInvariant();
                 var portPart = trimmed.Substring(colonIndex + 1);
 
                 if (int.TryParse(portPart, out var port) && port is >= 1 and <= 65535)
@@ -93,7 +93,8 @@ public sealed record RelayEndpoint
             }
         }
 
-        return DomainResult<RelayEndpoint>.Success(new RelayEndpoint($"{SchemePrefix}{trimmed}", trimmed, null));
+        var bareHost = trimmed.ToLowerInvariant();
+        return DomainResult<RelayEndpoint>.Success(new RelayEndpoint($"{SchemePrefix}{bareHost}", bareHost, null));
     }
 
     public static RelayEndpoint Parse(string endpoint)
@@ -119,7 +120,7 @@ public sealed record RelayEndpoint
             throw new ArgumentOutOfRangeException(nameof(port), "Port must be between 1 and 65535.");
         }
 
-        var trimmedHost = host.Trim();
+        var trimmedHost = host.Trim().ToLowerInvariant();
         var formattedHost = trimmedHost.Contains(':') && !trimmedHost.StartsWith('[') ? $"[{trimmedHost}]" : trimmedHost;
         return new RelayEndpoint($"{SchemePrefix}{formattedHost}:{port}", trimmedHost, port);
     }
@@ -128,6 +129,19 @@ public sealed record RelayEndpoint
     {
         ArgumentNullException.ThrowIfNull(uri);
         return Parse(uri.ToString());
+    }
+
+    /// <summary>
+    /// Scheme-less host[:port] rendering — re-brackets IPv6 literals
+    /// (e.g. <c>[::1]:5100</c>). Use this instead of hand-formatting host/port at call sites.
+    /// </summary>
+    public string HostPort
+    {
+        get
+        {
+            var formattedHost = Host.Contains(':') ? $"[{Host}]" : Host;
+            return Port.HasValue ? $"{formattedHost}:{Port.Value}" : formattedHost;
+        }
     }
 
     public Uri ToUri() => new(Value);

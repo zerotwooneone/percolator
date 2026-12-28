@@ -107,6 +107,7 @@ public sealed class MainWindowViewModelTests
             _windowManagerMock.Object,
             new Mock<IWindowHandoffCoordinator>().Object,
             _navigationService,
+            new Mock<Percolator.Desktop.Common.Services.IToastService>().Object,
             NullLogger<AccountPopoverViewModel>.Instance);
 
         _transportsSidebar = new TransportsSidebarViewModel(
@@ -306,8 +307,8 @@ public sealed class MainWindowViewModelTests
         await vm.OpenAddConnectionCommand.ExecuteAsync(null);
 
         _windowManagerMock.Verify(
-            w => w.ShowDialogAsync<AddConnectionDialogViewModel, PublicIdentityId, AddConnectionDialogResult>(
-                _activePersonaId, null),
+            w => w.ShowDialogAsync<AddConnectionDialogViewModel, AddConnectionDialogParams, AddConnectionDialogResult>(
+                It.Is<AddConnectionDialogParams>(d => d.InitialTab == AddConnectionTab.ConnectToPeer), null),
             Times.Once);
     }
 
@@ -319,8 +320,8 @@ public sealed class MainWindowViewModelTests
         await vm.OpenAddRelayCommand.ExecuteAsync(null);
 
         _windowManagerMock.Verify(
-            w => w.ShowDialogAsync<AddConnectionDialogViewModel, PublicIdentityId, AddConnectionDialogResult>(
-                _activePersonaId, null),
+            w => w.ShowDialogAsync<AddConnectionDialogViewModel, AddConnectionDialogParams, AddConnectionDialogResult>(
+                It.Is<AddConnectionDialogParams>(d => d.InitialTab == AddConnectionTab.AddRelay), null),
             Times.Once);
     }
 

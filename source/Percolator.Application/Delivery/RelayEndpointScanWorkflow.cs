@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -16,17 +17,22 @@ public sealed class RelayEndpointScanWorkflow : IRelayEndpointScanWorkflow
 
     private readonly IRelayPortProbe _portProbe;
     private readonly IRelayMailboxProvisioner _mailboxProvisioner;
+    private readonly ILogger<RelayEndpointScanWorkflow> _logger;
 
-    public RelayEndpointScanWorkflow(IRelayPortProbe portProbe, IRelayMailboxProvisioner mailboxProvisioner)
+    public RelayEndpointScanWorkflow(
+        IRelayPortProbe portProbe,
+        IRelayMailboxProvisioner mailboxProvisioner,
+        ILogger<RelayEndpointScanWorkflow> logger)
     {
         _portProbe = portProbe ?? throw new ArgumentNullException(nameof(portProbe));
         _mailboxProvisioner = mailboxProvisioner ?? throw new ArgumentNullException(nameof(mailboxProvisioner));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public async Task<DomainResult<RelayEndpoint>> ScanAsync(
         RelayHost host,
         PortRange range,
-        IProgress<RelayScanProgress> progress,
+        IProgress<RelayScanProgress>? progress,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(host);
@@ -55,10 +61,12 @@ public sealed class RelayEndpointScanWorkflow : IRelayEndpointScanWorkflow
             {
                 throw;
             }
-            catch
+            catch (Exception ex)
             {
                 // A faulting probe (DNS, refused connect raced a close, etc.) must not
-                // abort the sweep — treat the port as closed.
+                // abort the sweep — treat the port as closed, but keep it observable:
+                // a DNS-error storm across the whole range was previously invisible.
+                _logger.LogDebug(ex, "Port probe faulted for {Host}:{Port}; treating as closed", host.Value, port);
                 isOpen = false;
             }
 

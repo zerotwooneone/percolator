@@ -156,7 +156,8 @@ public sealed class DesktopContainerAndViewSmokeTests
 
         ActivatorUtilities
             .CreateInstance<AddConnectionDialogViewModel>(
-                sp, new FakeDialogContext<PublicIdentityId, AddConnectionDialogResult>(PublicIdentityId.New()))
+                sp, new FakeDialogContext<AddConnectionDialogParams, AddConnectionDialogResult>(
+                    new AddConnectionDialogParams(PublicIdentityId.New())))
             .Should().NotBeNull();
 
         ActivatorUtilities

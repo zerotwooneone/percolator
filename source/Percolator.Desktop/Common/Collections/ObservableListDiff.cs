@@ -1,5 +1,7 @@
 namespace Percolator.Desktop.Common.Collections;
 
+using System.Diagnostics;
+
 /// <summary>
 /// Keyed in-place reconciliation for observable lists ([DESK-18]). Mutates an existing
 /// <see cref="IList{T}"/> to match a desired snapshot with the minimal set of
@@ -15,6 +17,11 @@ internal static class ObservableListDiff
     /// surviving items are moved to their desired position and optionally updated via
     /// <paramref name="updateExisting"/>.
     /// </summary>
+    /// <param name="keySelector">
+    /// Keys must be unique within <paramref name="desired"/>; a duplicate throws
+    /// <see cref="ArgumentException"/>. Duplicate keys in <paramref name="target"/> are
+    /// deduplicated keeping the last occurrence.
+    /// </param>
     /// <param name="updateExisting">
     /// For mutable items: invoked as (existing, desired) to copy properties in place.
     /// For immutable record items: pass null — the element is replaced only when record
@@ -49,12 +56,19 @@ internal static class ObservableListDiff
         var desiredKeys = new HashSet<TKey>();
         foreach (var item in desired)
         {
-            desiredKeys.Add(keySelector(item));
+            var key = keySelector(item);
+            if (!desiredKeys.Add(key))
+            {
+                throw new ArgumentException(
+                    $"SyncInPlace requires unique keys; duplicate '{key}'", nameof(desired));
+            }
         }
 
+        var seenKeys = new HashSet<TKey>();
         for (var i = target.Count - 1; i >= 0; i--)
         {
-            if (!desiredKeys.Contains(keySelector(target[i])))
+            var key = keySelector(target[i]);
+            if (!desiredKeys.Contains(key) || !seenKeys.Add(key))
             {
                 target.RemoveAt(i);
             }
@@ -91,5 +105,7 @@ internal static class ObservableListDiff
                 target[i] = existing;
             }
         }
+
+        Debug.Assert(target.Count == desired.Count, "SyncInPlace left target count != desired count — residual key collision");
     }
 }
