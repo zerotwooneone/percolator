@@ -30,5 +30,12 @@ public sealed record DialogRequest(
 public interface IDialogService
 {
     /// <summary>Displays the modal prompt and returns the user's action.</summary>
-    Task<DialogResult> ShowAsync(DialogRequest request, CancellationToken ct = default);
+    /// <param name="request">The prompt descriptor.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <param name="host">
+    /// Optional opaque handle of the window that summoned the prompt — dialog ViewModels
+    /// pass <c>IDialogContext.WindowHandle</c> so the prompt renders on their own window
+    /// rather than heuristically on the topmost active one.
+    /// </param>
+    Task<DialogResult> ShowAsync(DialogRequest request, CancellationToken ct = default, Windowing.IWindowHandle? host = null);
 }

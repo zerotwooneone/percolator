@@ -217,12 +217,18 @@ internal sealed class ScenarioRunnerService
                     throw new ScenarioExecutionException($"Connect with invitation failed: {connectRes.Error.Description}");
                 }
 
-                await WaitForStepAsync(
-                    target,
-                    async c => (await target.GetPendingInboundRequestsAsync(c).ConfigureAwait(false))
-                        .Any(p => p.RequesterId == initiator.PublicIdentityId),
-                    $"inbound handshake request from '{s.InitiatorAlias}' on '{s.TargetAlias}'",
-                    ct).ConfigureAwait(false);
+                // While the target's drain is paused (stealth/muted), the handshake stays
+                // spooled on the relay — the request can only surface after unmuting, and
+                // ApprovePendingHandshakeStep re-awaits it. Only converge-wait when live.
+                if (target.IsDrainActive.CurrentValue)
+                {
+                    await WaitForStepAsync(
+                        target,
+                        async c => (await target.GetPendingInboundRequestsAsync(c).ConfigureAwait(false))
+                            .Any(p => p.RequesterId == initiator.PublicIdentityId),
+                        $"inbound handshake request from '{s.InitiatorAlias}' on '{s.TargetAlias}'",
+                        ct).ConfigureAwait(false);
+                }
                 break;
 
             case ApprovePendingHandshakeStep s:

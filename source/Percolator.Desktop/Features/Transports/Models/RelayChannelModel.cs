@@ -27,6 +27,7 @@ public sealed partial class RelayChannelModel : RelayRailItemModel
     public RelayEndpoint Endpoint { get; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ToolTipText))]
     private string _displayName;
 
     [ObservableProperty]
@@ -51,6 +52,15 @@ public sealed partial class RelayChannelModel : RelayRailItemModel
     /// <summary>True when this relay is the active Left Rail selection (drives the selection pill).</summary>
     [ObservableProperty]
     private bool _isSelected;
+
+    /// <summary>First 8 hex chars of the relay identity — disambiguates same-endpoint registrations.</summary>
+    public string ShortRelayId => RelayIdentityId.Value.ToString("N")[..8];
+
+    /// <summary>
+    /// Tooltip: name + endpoint + short relay id. Two distinct <see cref="RelayIdentityId"/>s
+    /// can legitimately share an endpoint (relay re-key) — the id lets the user tell them apart.
+    /// </summary>
+    public string ToolTipText => $"{DisplayName} ({Endpoint.HostPort}) — relay {ShortRelayId}";
 
     public RelayChannelModel(
         PublicIdentityId relayIdentityId,

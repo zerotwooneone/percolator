@@ -2,6 +2,7 @@
 
 using Percolator.Application.Ports;
 using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Desktop.Features.Startup.Services;
 using R3;
 
 namespace Percolator.Desktop.Common.Windowing;
@@ -45,6 +46,17 @@ public interface IWindowHandoffCoordinator
         IReadOnlyList<PersonaLaunchDescriptor> personas,
         IReadOnlyList<ExchangeLaunchDescriptor> exchanges,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Resolves the single-persona auto-start plan for <paramref name="session"/> — the flagged
+    /// persona plus bound/started exchanges rebuilt from the persisted launch selection.
+    /// Returns <c>null</c> when no persona is flagged; a non-null plan with
+    /// <see cref="AutoStartLaunchPlan.Exchanges"/> <c>null</c> means a selected exchange could
+    /// not bind a port (caller should surface the conflict on the gate). Session-collaborator
+    /// resolution stays at this composition seam ([DEP-DESKTOP-TWO-STAGE-CONTAINER-LIFECYCLE]).
+    /// </summary>
+    Task<AutoStartLaunchPlan?> ResolveAutoStartLaunchAsync(
+        IAuthenticatedSession session, CancellationToken ct = default);
 
     /// <summary>
     /// Securely relocks: stops the authenticated host, zeroizes keys, closes <c>MainWindow</c>,

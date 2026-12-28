@@ -11,10 +11,16 @@ namespace Percolator.Desktop.Common.Converters;
 /// <summary>
 /// Maps <see cref="RelayConnectionStatus"/> to the health-dot brush (green/amber/red/grey).
 /// Brushes resolve through the application theme dictionaries at convert time so the dot
-/// tracks light/dark/high-contrast switches ([UIR-02]).
+/// tracks light/dark/high-contrast switches ([UIR-02]). Implements
+/// <see cref="IMultiValueConverter"/> so views can add the ancestor
+/// <c>TopLevel.ActualThemeVariant</c> as a second binding input — theme switches then
+/// re-run the conversion instead of leaving the dot on the stale palette.
 /// </summary>
-public sealed class RelayStatusToBrushConverter : IValueConverter
+public sealed class RelayStatusToBrushConverter : IValueConverter, IMultiValueConverter
 {
+    public object? Convert(IList<object?> values, Type targetType, object? parameter, CultureInfo culture) =>
+        Convert(values.Count > 0 ? values[0] : null, targetType, parameter, culture);
+
     public static readonly RelayStatusToBrushConverter Instance = new();
 
     public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)

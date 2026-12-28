@@ -12,6 +12,7 @@ using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Desktop.Features.Shell.ViewModels;
 using Percolator.Desktop.Features.Shell.Views;
 using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Desktop.Features.Startup.Services;
 using Percolator.Desktop.Features.Startup.ViewModels;
 using Percolator.Desktop.Features.Startup.Views;
 using R3;
@@ -85,6 +86,18 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
             _logger.LogWarning(
                 "TransitionToGateAsync invoked without an available desktop application lifetime; navigation skipped.");
         }
+    }
+
+    /// <inheritdoc />
+    public Task<AutoStartLaunchPlan?> ResolveAutoStartLaunchAsync(
+        IAuthenticatedSession session, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        // Composition-seam resolution: the planner lives in the Stage-2 session container —
+        // the same seam used for the persona directory / window-geometry resolutions below.
+        return session.Services.GetRequiredService<IExchangeLaunchPlanner>()
+            .ResolveAutoStartAsync(ct);
     }
 
     public async Task TransitionToMainShellAsync(

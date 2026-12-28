@@ -16,7 +16,7 @@ Any file governed by this specification MUST include this header comment on line
 | ID | Category | MUST DO (Mandatory) | MUST NOT DO (Strictly Prohibited) |
 | :-: | :--- | :--- | :--- |
 | **[UISS-001]** | **Multi-ViewModel Justification** | Introduce a stateful UI service **only** when state, cached data, or reactive events are legitimately shared across two or more distinct ViewModels. | MUST NOT create stateful UI services for state consumed by or scoped to a single ViewModel. Single-view state MUST reside directly in that ViewModel. |
-| **[UISS-002]** | **Zero UI Thread Affinity & Dispatcher Prohibition** | Keep services 100% free-threaded and thread-agnostic. Expose observables that run on caller/background execution contexts without UI thread marshaling. | MUST NOT import `Avalonia.Threading`, invoke `Dispatcher.UIThread`, or reference Avalonia UI controls/visuals inside a UI state service. |
+| **[UISS-002]** | **Off-UI Fetch → On-UI Commit** | Fetch, query, and project on background contexts; commit **every** mutation to bound `ObservableList<T>` collections and `[ObservableProperty]` model state exclusively on the UI thread via `OnUiThread.RunAsync` (see §2.2). | MUST NOT mutate bound `ObservableList<T>` or observable model state directly on ThreadPool/event-bus threads — `SynchronizationContextCollectionEventDispatcher` mutates the view eagerly and only *posts* the notification, so bound controls double-apply queued deltas. MUST NOT import `Avalonia.*` types or invoke `Dispatcher.UIThread` directly inside a state service — `OnUiThread` (Common.Threading) is the sanctioned marshal point and runs inline under headless tests. |
 | **[UISS-003]** | **Thread-Safe Encapsulated Mutations** | Synchronize all reads and writes to internal mutable state using explicit lock synchronization primitives (`lock (_lock)`). | MUST NOT expose mutable collections or fields directly to external callers, allowing race conditions or bypassing service invariants. |
 | **[UISS-004]** | **Out-of-Lock Event Publication** | Emit reactive notifications (`Subject.OnNext`, `Observable.Emit`) strictly **outside** internal synchronization locks to prevent lock-inversion deadlocks with observers. | MUST NOT invoke `OnNext()` or fire external callbacks while holding internal state locks. |
 | **[UISS-005]** | **Read-Only Public Projections** | Expose public collections as read-only synchronized views (`ISynchronizedView<TSource, TView>`) or read-only collections (`IReadOnlyList<T>`). All mutations MUST happen via explicit semantic methods on the service. | MUST NOT expose raw mutable `ObservableList<T>`, `List<T>`, or `IList<T>` properties that allow external callers to mutate collection state directly. |
@@ -51,34 +51,54 @@ Stateful UI services exist to solve a specific problem in responsive desktop app
 * **Valid Scenario**: Staged outbound peer connections are displayed in the Left Sidebar (badge count), the Right Sidebar (conversation item with *"Pending..."* badge), and the Content Area (`ChatView` shows *"Waiting for peer to come online"* banner and disables composer). `PeerConnectionStateService` owns this shared transient presentation state.
 * **Invalid Scenario**: A search filter text box and search results list in a single dialog window. This state belongs strictly inside the dialog's ViewModel. Introducing a state service for single-view state violates **[UISS-001]** and **[META-014]** (YAGNI).
 
-### 2.2 Threading & Dispatcher Rules ([UISS-002])
+### 2.2 Threading & Commit Rules ([UISS-002])
 
 UI State Services are shared singletons or session-scoped services. They receive signals from multiple sources:
 - Background transport retry workers (Thread Pool)
 - Domain event handlers (Network IO threads)
 - User commands invoked from ViewModels (UI Thread)
 
+**The `SynchronizationContextCollectionEventDispatcher` trap.** It is *not* safe to mutate an `ObservableList<T>` from a ThreadPool thread merely because its synchronized view posts change notifications to the UI `SynchronizationContext`. `FiltableSynchronizedViewList` applies the mutation to its internal list **synchronously on the calling thread** and only **posts `CollectionChanged` asynchronously**. A UI consumer that re-enumerates while handling a posted event observes the post-mutation ("future") state and then replays the queued deltas on top of it:
+
+- `Clear()` + `Add(r1)` + `Add(r2)` on a background thread → a `Reset` handler reads `[r1, r2]`, then the queued `Add`s replay → bound copy becomes `[r1, r2, r1, r2]` (the observed duplicate-rail-tiles defect).
+- `Add(x)` + `Remove(x)` on a background thread → the `Add` handler runs when the view is already empty → index corruption.
+- Multi-step `ObservableListDiff.SyncInPlace` (`Remove` + `Insert` moves) → UI reads indices torn relative to the posted deltas.
+
+**The invariant: Off-UI Fetch → On-UI Commit.** Every service method is two phases:
+
+1. **Fetch / compute (background):** `var data = await OffUiThread.RunAsync(t => QueryAsync(t), ct).ConfigureAwait(false);` — returns immutable DTOs/read models and touches zero observable state.
+2. **Commit (UI thread):** `await OnUiThread.RunAsync(() => { lock (_lock) { /* mutate lists + model props */ } }, ct)` — mutates `ObservableList<T>` (via `ObservableListDiff.SyncInPlace` or explicit ops) and `[ObservableProperty]` model state on the UI thread.
+
+When the mutation happens on the UI thread, the collection event dispatcher fires notifications **synchronously inline**, so the backing list and the notification are always observed atomically.
+
 ```csharp
-// ❌ BAD: Service assumes UI thread or dispatches to Avalonia UI thread
-using Avalonia.Threading; // VIOLATION: UI framework dependency in state service!
+// ❌ BAD: observable-state mutation on the calling thread — a posted Reset replays
+// queued Adds on top of the already-mutated view
+var data = await FetchAsync(ct).ConfigureAwait(false);
+lock (_lock) { _items.Clear(); foreach (var m in data) _items.Add(m); }
 
-public void AddItem(PendingItem item)
-{
-    Dispatcher.UIThread.Post(() => _items.Add(item)); // VIOLATION: [UISS-002]
-}
+// ❌ BAD: relying on ConfigureAwait(true) — methods invoked from background
+// event-bus subscribers have no UI context to resume on
+var data = await FetchAsync(ct); // resumes on caller thread, not necessarily UI
 
-// ✅ GOOD: Service is completely thread-agnostic with explicit lock synchronization
-public void AddItem(PendingItem item)
+// ❌ BAD: direct Avalonia dispatch inside the service — couples the service to the
+// framework and breaks headless testability [UISS-010]
+using Avalonia.Threading;
+Dispatcher.UIThread.Post(() => _items.Add(item));
+
+// ✅ GOOD: fetch off-thread; commit observable state through OnUiThread
+var data = await OffUiThread.RunAsync(t => FetchAsync(t), ct).ConfigureAwait(false);
+await OnUiThread.RunAsync(() =>
 {
-    ArgumentNullException.ThrowIfNull(item);
-    lock (_gate)
-    {
-        _items.Add(item);
-    }
-}
+    lock (_lock) { _items.Clear(); foreach (var m in data) _items.Add(m); }
+}, ct).ConfigureAwait(false);
 ```
 
-Consuming ViewModels are **solely responsible** for observing on or marshaling to the UI thread:
+`OnUiThread.RunAsync` (Common.Threading) executes inline when the caller is already on the UI thread and when no Avalonia desktop lifetime exists, so services remain 100% testable in standard unit-test runners ([UISS-010]) and never reference `Avalonia.*` namespaces directly.
+
+Non-collection reactive streams (`Subject<T>`, `ReactiveProperty<T>.Value` writes) are thread-agnostic by design — R3 subscribers marshal through `.ObserveOnUI()` themselves and may continue to fire on caller threads. The On-UI Commit rule governs state that synchronized views materialize for bound controls: `ObservableList<T>` mutations and `[ObservableProperty]` model writes.
+
+Consuming ViewModels remain responsible for marshaling the streams they subscribe to:
 ```csharp
 // ✅ GOOD: ViewModel marshals reactive events to UI thread before updating properties
 stateService.ConnectionSucceeded
@@ -233,7 +253,8 @@ public void Dispose()
 
 | Trap | Root Cause | Preventive Rule |
 | :--- | :--- | :--- |
-| **Injecting Dispatcher in Service** | AI assumes UI events must be marshaled inside the service before firing `OnNext`. | **[UISS-002]**: Services MUST NOT touch UI threads. ViewModels marshal with `.ObserveOnUI()`. |
+| **Background Observable-List Mutation** | AI assumes `SynchronizationContextCollectionEventDispatcher` makes mutating `ObservableList<T>` from any thread safe for bound controls. | **[UISS-002]**: Commit every bound `ObservableList<T>` / `[ObservableProperty]` mutation inside `OnUiThread.RunAsync` — the dispatcher posts notifications while the view is already mutated, so controls replay stale deltas. |
+| **Injecting Dispatcher in Service** | AI assumes UI events must be marshaled inside the service before firing `OnNext`. | **[UISS-002]**: Services never import `Avalonia.*` or call `Dispatcher.UIThread` directly — use `OnUiThread` for commits; non-collection streams fire on caller threads and ViewModels marshal with `.ObserveOnUI()`. |
 | **Single-VM State Service** | AI extracts ViewModel properties into a "service" to reduce ViewModel line count. | **[UISS-001]**: Reject state services that serve only one ViewModel. |
 | **Exposing Mutable Collections** | AI returns the backing `ObservableList<T>` directly for convenience. | **[UISS-005]**: Expose `ISynchronizedView` or `IReadOnlyList<T>`. |
 | **Lock-Inversion Deadlock** | AI places `_subject.OnNext(...)` inside `lock (_lock)`. | **[UISS-004]**: Always publish reactive events *after* exiting the lock block. |

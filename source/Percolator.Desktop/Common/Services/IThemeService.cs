@@ -18,7 +18,11 @@ public interface IThemeService : IDisposable
     ReadOnlyReactiveProperty<AppTheme> Current { get; }
 
     /// <summary>Applies the theme and persists it. Persistence failures are logged, not thrown.</summary>
-    Task SetThemeAsync(AppTheme theme, CancellationToken ct = default);
+    /// <returns>
+    /// True when the selection also persisted; false when it applied in-memory only —
+    /// callers surface that to the user since the choice silently resets next session.
+    /// </returns>
+    Task<bool> SetThemeAsync(AppTheme theme, CancellationToken ct = default);
 
     /// <summary>Reads the persisted key and applies it; unknown or missing values fall back to Dark.</summary>
     Task RestoreAsync(CancellationToken ct = default);

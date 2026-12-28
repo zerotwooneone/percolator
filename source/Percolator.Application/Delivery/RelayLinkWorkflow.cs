@@ -2,6 +2,7 @@ namespace Percolator.Application.Delivery;
 
 using System;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Percolator.Application.Delivery.Ports;
@@ -31,6 +32,7 @@ public sealed class RelayLinkWorkflow : IRelayLinkWorkflow
         DeviceId deviceId,
         RelayEndpoint endpoint,
         uint initialOneTimePreKeyCount = 20u,
+        IdentityKey? expectedRelaySigningKey = null,
         CancellationToken ct = default)
     {
         var existing = (await _relayDirectory.ListAsync(ct).ConfigureAwait(false))
@@ -40,6 +42,10 @@ public sealed class RelayLinkWorkflow : IRelayLinkWorkflow
         if (existing != null && existing.RelaySigningPublicKey != null)
         {
             relaySigningKey = existing.RelaySigningPublicKey;
+            if (!MatchesExpected(relaySigningKey, expectedRelaySigningKey))
+            {
+                return SigningKeyMismatch(endpoint);
+            }
         }
         else
         {
@@ -47,6 +53,14 @@ public sealed class RelayLinkWorkflow : IRelayLinkWorkflow
             if (probe.IsFailure)
             {
                 return DomainResult<RelayDirectoryEntry>.Failure(probe.Error!);
+            }
+
+            // Fail closed before the relay is even registered locally — a key that
+            // doesn't match the invitation's claim must not trigger mailbox
+            // registration, pre-key upload, or profile publish on a spoofed relay.
+            if (!MatchesExpected(probe.Value!, expectedRelaySigningKey))
+            {
+                return SigningKeyMismatch(endpoint);
             }
 
             var reg = await _relayDirectory
@@ -111,4 +125,12 @@ public sealed class RelayLinkWorkflow : IRelayLinkWorkflow
 
         return DomainResult<RelayDirectoryEntry>.Success(entry);
     }
+
+    private static bool MatchesExpected(IdentityKey proved, IdentityKey? expected) =>
+        expected is null || CryptographicOperations.FixedTimeEquals(proved.Span, expected.Span);
+
+    private static DomainResult<RelayDirectoryEntry> SigningKeyMismatch(RelayEndpoint endpoint) =>
+        DomainResult<RelayDirectoryEntry>.Failure(new DomainError(
+            "RELAY_SIGNING_KEY_MISMATCH",
+            $"Relay '{endpoint.Value}' proved a signing key that does not match the expected key."));
 }

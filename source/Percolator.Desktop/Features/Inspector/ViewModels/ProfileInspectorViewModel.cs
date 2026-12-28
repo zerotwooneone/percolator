@@ -467,14 +467,8 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         }
     }
 
-    private static string FormatHostPort(Domain.Delivery.ValueObjects.RelayEndpoint? endpoint)
-    {
-        if (endpoint is null) return string.Empty;
-        var host = endpoint.Host.Contains(':') && !endpoint.Host.StartsWith('[')
-            ? $"[{endpoint.Host}]"
-            : endpoint.Host;
-        return endpoint.Port is { } port ? $"{host}:{port}" : host;
-    }
+    private static string FormatHostPort(Domain.Delivery.ValueObjects.RelayEndpoint? endpoint) =>
+        endpoint?.HostPort ?? string.Empty;
 
     [RelayCommand]
     private async Task AcknowledgeKeyChangeAsync(CancellationToken ct)

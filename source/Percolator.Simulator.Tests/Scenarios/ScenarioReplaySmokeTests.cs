@@ -38,7 +38,7 @@ public sealed class ScenarioReplaySmokeTests
 
     [TestCase("02-relayed-stealth-and-chat.json")]
     [TestCase("06-group-chat-and-epochs.json")]
-    [Timeout(300_000)]
+    [CancelAfter(300_000)]
     public async Task ShippedScenario_ReplaysEndToEnd(string fileName)
     {
         var path = ResolveScenarioPath(fileName);
@@ -52,7 +52,7 @@ public sealed class ScenarioReplaySmokeTests
         var runner = provider.GetRequiredService<ScenarioRunnerService>();
 
         Assert.DoesNotThrowAsync(
-            () => runner.RunScenarioAsync(scenario!),
+            () => runner.RunScenarioAsync(scenario!, TestContext.CurrentContext.CancellationToken),
             $"scenario '{scenario!.Name}' ({fileName}) failed during replay");
     }
 

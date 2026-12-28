@@ -29,8 +29,10 @@ using Percolator.PluginSdk.Events;
 using R3;
 
 /// <summary>
-/// Free-threaded UI state service managing the quarantined inbound contact requests queue
-/// and driving the Left Rail indicator light ([UISS-001], [UISS-002], [DEC-PULL-BASED-CONSENT-STAGING]).
+/// UI state service managing the quarantined inbound contact requests queue and
+/// driving the Left Rail indicator light ([UISS-001], [UISS-002],
+/// [DEC-PULL-BASED-CONSENT-STAGING]). Queries run off the UI thread; all
+/// ObservableList/[ObservableProperty] commits run on the UI thread [UISS-002].
 /// </summary>
 public sealed class InboundRequestStateService : IInboundRequestStateService
 {
@@ -212,6 +214,7 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
         CancellationTokenSource? oldCts = null;
         CancellationTokenSource linkedCts;
         long generation;
+        var clearForPersonaSwitch = false;
 
         lock (_lock)
         {
@@ -224,8 +227,7 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
 
             if (_activePersonaId.HasValue && _activePersonaId.Value != personaId)
             {
-                _requestsList.Clear();
-                _groupInvitesList.Clear();
+                clearForPersonaSwitch = true;
                 oldCts = _personaCts;
                 _personaCts = new CancellationTokenSource();
             }
@@ -233,6 +235,20 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
             _activePersonaId = personaId;
             generation = ++_loadGeneration;
             linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token, _personaCts.Token);
+        }
+
+        // ObservableList commits run on the UI thread — the caller may be an event-bus
+        // thread with no UI context to resume on.
+        if (clearForPersonaSwitch)
+        {
+            await OnUiThread.RunAsync(() =>
+            {
+                lock (_lock)
+                {
+                    _requestsList.Clear();
+                    _groupInvitesList.Clear();
+                }
+            }, linkedCts.Token).ConfigureAwait(false);
         }
 
         if (oldCts != null)
@@ -253,51 +269,56 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
                     await OffUiThread.RunAsync(t => FetchInboundRequestsAsync(personaId, t), linkedCts.Token)
                         .ConfigureAwait(false);
 
-                lock (_lock)
+                // Commit phase: SyncInPlace writes run on the UI thread so notifications
+                // stay in lockstep with the mutation.
+                await OnUiThread.RunAsync(() =>
                 {
-                    if (_disposed || linkedCts.IsCancellationRequested || _loadGeneration != generation || _activePersonaId != personaId)
+                    lock (_lock)
                     {
-                        return;
-                    }
+                        if (_disposed || linkedCts.IsCancellationRequested || _loadGeneration != generation || _activePersonaId != personaId)
+                        {
+                            return;
+                        }
 
-                    var desiredRequests = new List<InboundPendingRequestModel>(pending.Count);
-                    foreach (var item in pending)
-                    {
-                        var hex = item.IdentityId.Value.ToString("N");
-                        var preview = hex.Length >= 8 ? $"{hex[..4]}...{hex[^4..]}" : hex;
-                        desiredRequests.Add(new InboundPendingRequestModel(
-                            item.IdentityId,
-                            string.IsNullOrWhiteSpace(item.DisplayName) ? $"Peer {preview}" : item.DisplayName,
-                            preview,
-                            item.AddedAtUtc,
-                            avatars.GetValueOrDefault(item.IdentityId)));
+                        var desiredRequests = new List<InboundPendingRequestModel>(pending.Count);
+                        foreach (var item in pending)
+                        {
+                            var hex = item.IdentityId.Value.ToString("N");
+                            var preview = hex.Length >= 8 ? $"{hex[..4]}...{hex[^4..]}" : hex;
+                            desiredRequests.Add(new InboundPendingRequestModel(
+                                item.IdentityId,
+                                string.IsNullOrWhiteSpace(item.DisplayName) ? $"Peer {preview}" : item.DisplayName,
+                                preview,
+                                item.AddedAtUtc,
+                                avatars.GetValueOrDefault(item.IdentityId)));
+                        }
+                        ObservableListDiff.SyncInPlace(_requestsList, desiredRequests, m => m.RequesterId);
+    
+                        var desiredInvites = new List<PendingGroupInviteModel>(pendingInvites.Count);
+                        foreach (var invite in pendingInvites)
+                        {
+                            var inviterHex = invite.InviterId.Value.ToString("N");
+                            var inviterPreview = inviterHex.Length >= 8 ? $"{inviterHex[..4]}...{inviterHex[^4..]}" : inviterHex;
+                            var relayEntry = string.IsNullOrWhiteSpace(invite.RelayEndpoint)
+                                ? null
+                                : relayEntries.FirstOrDefault(r => string.Equals(
+                                    r.Endpoint.Value, invite.RelayEndpoint, StringComparison.OrdinalIgnoreCase));
+    
+                            inviterProfiles.TryGetValue(invite.InviterId, out var profile);
+                            desiredInvites.Add(new PendingGroupInviteModel(
+                                invite.InvitationId,
+                                invite.TargetGroupChannelId,
+                                invite.GroupName,
+                                invite.InviterId,
+                                string.IsNullOrWhiteSpace(profile?.DisplayName) ? $"Peer {inviterPreview}" : profile!.DisplayName,
+                                inviterAvatars.GetValueOrDefault(invite.InviterId),
+                                invite.RelayEndpoint,
+                                relayEntry?.RelayIdentityId,
+                                DateTimeOffset.FromUnixTimeMilliseconds((long)invite.ExpiresAtUnixMs)));
+                        }
+                        ObservableListDiff.SyncInPlace(_groupInvitesList, desiredInvites, m => m.InvitationId);
                     }
-                    ObservableListDiff.SyncInPlace(_requestsList, desiredRequests, m => m.RequesterId);
-
-                    var desiredInvites = new List<PendingGroupInviteModel>(pendingInvites.Count);
-                    foreach (var invite in pendingInvites)
-                    {
-                        var inviterHex = invite.InviterId.Value.ToString("N");
-                        var inviterPreview = inviterHex.Length >= 8 ? $"{inviterHex[..4]}...{inviterHex[^4..]}" : inviterHex;
-                        var relayEntry = string.IsNullOrWhiteSpace(invite.RelayEndpoint)
-                            ? null
-                            : relayEntries.FirstOrDefault(r => string.Equals(
-                                r.Endpoint.Value, invite.RelayEndpoint, StringComparison.OrdinalIgnoreCase));
-
-                        inviterProfiles.TryGetValue(invite.InviterId, out var profile);
-                        desiredInvites.Add(new PendingGroupInviteModel(
-                            invite.InvitationId,
-                            invite.TargetGroupChannelId,
-                            invite.GroupName,
-                            invite.InviterId,
-                            string.IsNullOrWhiteSpace(profile?.DisplayName) ? $"Peer {inviterPreview}" : profile!.DisplayName,
-                            inviterAvatars.GetValueOrDefault(invite.InviterId),
-                            invite.RelayEndpoint,
-                            relayEntry?.RelayIdentityId,
-                            DateTimeOffset.FromUnixTimeMilliseconds((long)invite.ExpiresAtUnixMs)));
-                    }
-                    ObservableListDiff.SyncInPlace(_groupInvitesList, desiredInvites, m => m.InvitationId);
-                }
+                }, linkedCts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -365,30 +386,33 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
 
     private void HandleRequestRemovedEvent(PublicIdentityId ownerIdentityId, PublicIdentityId remotePeerId)
     {
-        PublicIdentityId? reloadPersonaId = null;
-
-        lock (_lock)
+        OnUiThread.Post(() =>
         {
-            if (_disposed || !_activePersonaId.HasValue || ownerIdentityId != _activePersonaId.Value)
+            PublicIdentityId? reloadPersonaId = null;
+
+            lock (_lock)
             {
-                return;
+                if (_disposed || !_activePersonaId.HasValue || ownerIdentityId != _activePersonaId.Value)
+                {
+                    return;
+                }
+
+                var existing = _requestsList.FirstOrDefault(r => r.RequesterId == remotePeerId);
+                if (existing != null)
+                {
+                    _requestsList.Remove(existing);
+                }
+                else
+                {
+                    reloadPersonaId = _activePersonaId.Value;
+                }
             }
 
-            var existing = _requestsList.FirstOrDefault(r => r.RequesterId == remotePeerId);
-            if (existing != null)
+            if (reloadPersonaId.HasValue)
             {
-                _requestsList.Remove(existing);
+                TriggerReload(reloadPersonaId.Value);
             }
-            else
-            {
-                reloadPersonaId = _activePersonaId.Value;
-            }
-        }
-
-        if (reloadPersonaId.HasValue)
-        {
-            TriggerReload(reloadPersonaId.Value);
-        }
+        });
     }
 
     private void TriggerReload(PublicIdentityId personaId)
@@ -408,11 +432,18 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
             if (_disposed) return;
             _activePersonaId = null;
             _loadGeneration++;
-            _requestsList.Clear();
-            _groupInvitesList.Clear();
             oldCts = _personaCts;
             _personaCts = new CancellationTokenSource();
         }
+
+        OnUiThread.Post(() =>
+        {
+            lock (_lock)
+            {
+                _requestsList.Clear();
+                _groupInvitesList.Clear();
+            }
+        });
 
         oldCts.Cancel();
         oldCts.Dispose();
@@ -432,14 +463,17 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
             return;
         }
 
-        lock (_lock)
+        await OnUiThread.RunAsync(() =>
         {
-            var existing = _requestsList.FirstOrDefault(r => r.RequesterId == requesterId);
-            if (existing != null)
+            lock (_lock)
             {
-                _requestsList.Remove(existing);
+                var existing = _requestsList.FirstOrDefault(r => r.RequesterId == requesterId);
+                if (existing != null)
+                {
+                    _requestsList.Remove(existing);
+                }
             }
-        }
+        }, ct).ConfigureAwait(false);
     }
 
     public async Task RejectRequestAsync(PublicIdentityId personaId, PublicIdentityId requesterId, CancellationToken ct = default)
@@ -456,14 +490,17 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
             return;
         }
 
-        lock (_lock)
+        await OnUiThread.RunAsync(() =>
         {
-            var existing = _requestsList.FirstOrDefault(r => r.RequesterId == requesterId);
-            if (existing != null)
+            lock (_lock)
             {
-                _requestsList.Remove(existing);
+                var existing = _requestsList.FirstOrDefault(r => r.RequesterId == requesterId);
+                if (existing != null)
+                {
+                    _requestsList.Remove(existing);
+                }
             }
-        }
+        }, ct).ConfigureAwait(false);
     }
 
     public async Task BlockRequestAsync(PublicIdentityId personaId, PublicIdentityId requesterId, CancellationToken ct = default)
@@ -480,14 +517,17 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
             return;
         }
 
-        lock (_lock)
+        await OnUiThread.RunAsync(() =>
         {
-            var existing = _requestsList.FirstOrDefault(r => r.RequesterId == requesterId);
-            if (existing != null)
+            lock (_lock)
             {
-                _requestsList.Remove(existing);
+                var existing = _requestsList.FirstOrDefault(r => r.RequesterId == requesterId);
+                if (existing != null)
+                {
+                    _requestsList.Remove(existing);
+                }
             }
-        }
+        }, ct).ConfigureAwait(false);
     }
 
     public async Task<DomainResult<ChannelId>> AcceptGroupInviteAsync(
@@ -528,14 +568,17 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
             return DomainResult<ChannelId>.Failure(result.Error);
         }
 
-        lock (_lock)
+        await OnUiThread.RunAsync(() =>
         {
-            var existing = _groupInvitesList.FirstOrDefault(i => i.InvitationId == invitationId);
-            if (existing != null)
+            lock (_lock)
             {
-                _groupInvitesList.Remove(existing);
+                var existing = _groupInvitesList.FirstOrDefault(i => i.InvitationId == invitationId);
+                if (existing != null)
+                {
+                    _groupInvitesList.Remove(existing);
+                }
             }
-        }
+        }, ct).ConfigureAwait(false);
 
         return DomainResult<ChannelId>.Success(invite.TargetGroupChannelId);
     }
@@ -567,14 +610,17 @@ public sealed class InboundRequestStateService : IInboundRequestStateService
             return result;
         }
 
-        lock (_lock)
+        await OnUiThread.RunAsync(() =>
         {
-            var existing = _groupInvitesList.FirstOrDefault(i => i.InvitationId == invitationId);
-            if (existing != null)
+            lock (_lock)
             {
-                _groupInvitesList.Remove(existing);
+                var existing = _groupInvitesList.FirstOrDefault(i => i.InvitationId == invitationId);
+                if (existing != null)
+                {
+                    _groupInvitesList.Remove(existing);
+                }
             }
-        }
+        }, ct).ConfigureAwait(false);
 
         return result;
     }

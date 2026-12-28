@@ -192,7 +192,8 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         try
         {
             var result = await _windowManager
-                .ShowDialogAsync<AddConnectionDialogViewModel, PublicIdentityId, AddConnectionDialogResult>(persona.IdentityId)
+                .ShowDialogAsync<AddConnectionDialogViewModel, Percolator.Desktop.Features.Transports.Models.AddConnectionDialogParams, AddConnectionDialogResult>(
+                    new Percolator.Desktop.Features.Transports.Models.AddConnectionDialogParams(persona.IdentityId))
                 .ConfigureAwait(true);
             if (result != null && result.Status == Percolator.Desktop.Features.Transports.Models.OutboundConnectionStatus.RelayAdded)
             {

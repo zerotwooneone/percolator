@@ -15,7 +15,6 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
 using Percolator.Application.Connections;
@@ -159,8 +158,8 @@ public sealed class DesktopSimulatorParityFlowTests
         {
             var addConnection = ActivatorUtilities.CreateInstance<AddConnectionDialogViewModel>(
                 scope.ServiceProvider,
-                new FakeDialogContext<PublicIdentityId, AddConnectionDialogResult>(bob.PersonaId));
-            addConnection.Initialize(bob.PersonaId);
+                new FakeDialogContext<AddConnectionDialogParams, AddConnectionDialogResult>(new AddConnectionDialogParams(bob.PersonaId)));
+            addConnection.Initialize(new AddConnectionDialogParams(bob.PersonaId));
 
             // Link Bob's persona to Alice's exchange endpoint.
             addConnection.RelayEndpointInput = aliceExchange.Endpoint;
@@ -169,7 +168,7 @@ public sealed class DesktopSimulatorParityFlowTests
 
             // Connect to Alice via her v3 invitation URI.
             addConnection.PeerInvitationInput = inviteUri;
-            var peerContext = new FakeDialogContext<PublicIdentityId, AddConnectionDialogResult>(bob.PersonaId);
+            var peerContext = new FakeDialogContext<AddConnectionDialogParams, AddConnectionDialogResult>(new AddConnectionDialogParams(bob.PersonaId));
             await addConnection.SubmitPeerConnectionCommand.ExecuteAsync(null).ConfigureAwait(false);
             addConnection.ErrorMessage.Should().BeNull("invitation connect must be accepted for dispatch");
         }
@@ -576,6 +575,7 @@ public sealed class DesktopSimulatorParityFlowTests
     {
         public FakeDialogContext(TData data) => Data = data;
         public TData Data { get; }
+        public global::Percolator.Desktop.Common.Windowing.IWindowHandle? WindowHandle => null;
         public void Close() { }
         public void Cancel() { }
     }
@@ -585,6 +585,7 @@ public sealed class DesktopSimulatorParityFlowTests
         public FakeDialogContext(TData data) => Data = data;
         public TData Data { get; }
         public TResult? Result { get; private set; }
+        public global::Percolator.Desktop.Common.Windowing.IWindowHandle? WindowHandle => null;
         public void Close(TResult result) => Result = result;
         public void Cancel() { }
     }

@@ -28,8 +28,6 @@ public sealed class SqlGroupMemberQueryService : IGroupMemberQueryService
         ChannelId channelId,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(channelId);
-
         await using var db = await _dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
         var memberEntities = await db.ChatChannelMembers

@@ -12,6 +12,7 @@ using Percolator.Domain.Security.Model;
 using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk;
+using Percolator.PluginSdk.Events;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Application.Services;
@@ -33,6 +34,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
     private readonly IRelayAnonymousPreKeyClient _anonymousPreKeyClient;
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
+    private readonly IEventPublisher _eventPublisher;
     private readonly ILogger<GroupKeyDistributionService> _logger;
 
     public GroupKeyDistributionService(
@@ -51,6 +53,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         IRelayAnonymousPreKeyClient anonymousPreKeyClient,
         GroupSendEndorsementCoordinator endorsementCoordinator,
         IPeerIdentityKeyPinStore identityKeyPinStore,
+        IEventPublisher eventPublisher,
         ILogger<GroupKeyDistributionService> logger)
     {
         _signalGroupCipher = signalGroupCipher ?? throw new ArgumentNullException(nameof(signalGroupCipher));
@@ -69,6 +72,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         _anonymousPreKeyClient = anonymousPreKeyClient ?? throw new ArgumentNullException(nameof(anonymousPreKeyClient));
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
+        _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -362,12 +366,26 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
                 "INVALID_SENDER_KEY_DISTRIBUTION", $"Invalid native sender key distribution message: {ex.Message}"));
         }
 
-        return await _signalGroupCipher.ProcessDistributionMessageAsync(
+        var result = await _signalGroupCipher.ProcessDistributionMessageAsync(
             channelId,
             context.SenderIdentityId,
             context.SenderDeviceId,
             distributionMessage,
             ct).ConfigureAwait(false);
+        if (result.IsSuccess)
+        {
+            // A landed sender key unblocks spooled envelopes that raced ahead of the SKDM
+            // (SENDER_KEY_MISSING) — notify the drain scheduler to replay the spool.
+            await _eventPublisher.PublishAsync(
+                new SenderKeyInstalledApplicationEvent(
+                    channelId,
+                    context.RecipientIdentityId,
+                    context.SenderIdentityId,
+                    _timeProvider.UtcNow),
+                ct).ConfigureAwait(false);
+        }
+
+        return result;
     }
 
     private async Task<DomainResult<DeviceId>> EnsureGroupCoMemberSessionAsync(

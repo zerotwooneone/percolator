@@ -1,6 +1,5 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/ViewModel.spec.md before modifying this file.
 
-using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
@@ -10,6 +9,7 @@ using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Desktop.Features.Startup.Services;
 using Percolator.Desktop.ViewModels;
 using R3;
 using IPortReservationService = Percolator.Application.Ports.IPortReservationService;
@@ -29,6 +29,7 @@ public partial class IdentityGateViewModel : ViewModelBase
     private readonly IExchangeDirectory _exchanges;
     private readonly IPortReservationService _ports;
     private readonly IDesktopSettingsRepository _settings;
+    private readonly IExchangeLaunchSelectionStore _selectionStore;
     private readonly IIdenticonGenerator _identicons;
     private readonly IWindowHandoffCoordinator _handoff;
     private readonly IWindowManager _windows;
@@ -80,6 +81,7 @@ public partial class IdentityGateViewModel : ViewModelBase
         IExchangeDirectory exchanges,
         IPortReservationService ports,
         IDesktopSettingsRepository settings,
+        IExchangeLaunchSelectionStore selectionStore,
         IIdenticonGenerator identicons,
         IWindowHandoffCoordinator handoff,
         IWindowManager windows,
@@ -89,6 +91,7 @@ public partial class IdentityGateViewModel : ViewModelBase
         _exchanges = exchanges ?? throw new ArgumentNullException(nameof(exchanges));
         _ports = ports ?? throw new ArgumentNullException(nameof(ports));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _selectionStore = selectionStore ?? throw new ArgumentNullException(nameof(selectionStore));
         _identicons = identicons ?? throw new ArgumentNullException(nameof(identicons));
         _handoff = handoff ?? throw new ArgumentNullException(nameof(handoff));
         _windows = windows ?? throw new ArgumentNullException(nameof(windows));
@@ -176,7 +179,7 @@ public partial class IdentityGateViewModel : ViewModelBase
 
             _exchangeList.Clear();
             var exchangeEntries = await _exchanges.ListAsync(ct).ConfigureAwait(true);
-            var persistedSelection = await ReadSelectedExchangeIdsAsync(ct).ConfigureAwait(true);
+            var persistedSelection = await _selectionStore.LoadAsync(ct).ConfigureAwait(true);
             foreach (var exchangeEntry in exchangeEntries.Where(e => e.IsSelfHosted))
             {
                 var tile = BuildExchangeTile(exchangeEntry);
@@ -590,38 +593,14 @@ public partial class IdentityGateViewModel : ViewModelBase
         }
     }
 
-    /// <summary>Reads the persisted exchange launch selection; a missing/corrupt value yields an empty set.</summary>
-    private async Task<HashSet<Guid>> ReadSelectedExchangeIdsAsync(CancellationToken ct)
-    {
-        var raw = await _settings
-            .GetAppSettingAsync(VaultSettingKeys.SelectedExchangeIds, ct)
-            .ConfigureAwait(true);
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            return new HashSet<Guid>();
-        }
-
-        try
-        {
-            return JsonSerializer.Deserialize<Guid[]>(raw)?.ToHashSet() ?? new HashSet<Guid>();
-        }
-        catch (JsonException ex)
-        {
-            _logger.LogWarning(ex, "Ignoring corrupt {Key} value; no exchange launch selection restored.", VaultSettingKeys.SelectedExchangeIds);
-            return new HashSet<Guid>();
-        }
-    }
-
     /// <summary>Remembers the exchange launch selection across gate visits ([DESK-GATE-EXCHANGE-SELECTION]).</summary>
-    private async Task PersistSelectedExchangeIdsAsync(CancellationToken ct)
+    private Task PersistSelectedExchangeIdsAsync(CancellationToken ct)
     {
         var ids = _exchangeList
             .Where(e => e.IsSelectedForLaunch)
             .Select(e => e.RelayIdentityId)
             .ToArray();
-        await _settings
-            .SetAppSettingAsync(VaultSettingKeys.SelectedExchangeIds, JsonSerializer.Serialize(ids), ct)
-            .ConfigureAwait(true);
+        return _selectionStore.SaveAsync(ids, ct);
     }
 
     private async Task PersistBoundPortAsync(Guid identityId, int port, CancellationToken ct)

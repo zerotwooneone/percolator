@@ -349,14 +349,20 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     /// Launches the Add Connection dialog and registers any added relay into the Left Rail ([DESK-05], Flow A).
     /// </summary>
     [RelayCommand]
-    public async Task OpenAddConnectionAsync()
+    public Task OpenAddConnectionAsync() => OpenAddConnectionAsync(AddConnectionTab.ConnectToPeer);
+
+    /// <summary>
+    /// Launches the Add Connection dialog preselected on <paramref name="initialTab"/>
+    /// (welcome-screen "Add Relay" vs "Connect to Peer" surface distinct intents).
+    /// </summary>
+    public async Task OpenAddConnectionAsync(AddConnectionTab initialTab)
     {
         var persona = _currentPersonaService.CurrentPersona;
         if (persona == null || !persona.IdentityId.IsValid) return;
 
         try
         {
-            var result = await _windowManager.ShowDialogAsync<AddConnectionDialogViewModel, PublicIdentityId, AddConnectionDialogResult>(persona.IdentityId);
+            var result = await _windowManager.ShowDialogAsync<AddConnectionDialogViewModel, AddConnectionDialogParams, AddConnectionDialogResult>(new AddConnectionDialogParams(persona.IdentityId, initialTab));
             if (result != null && result.Status == OutboundConnectionStatus.RelayAdded)
             {
                 // The dialog already ran the full link workflow — just reload the rail.

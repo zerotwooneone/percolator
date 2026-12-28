@@ -600,7 +600,9 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                     return appendResult;
                 }
 
-                await _channelRepo.SaveGroupAsync(groupChannel, ct).ConfigureAwait(false);
+                // groupChannel is non-null here: a null membership-refetch leaves
+                // appendResult in its failure state and returns above.
+                await _channelRepo.SaveGroupAsync(groupChannel!, ct).ConfigureAwait(false);
                 await _eventPublisher.PublishAsync(
                     new ChannelPayloadAppendedEvent(
                         context.ChannelId,

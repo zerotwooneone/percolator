@@ -201,7 +201,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         // Arrange: User accepts disclosure
         DialogRequest? capturedRequest = null;
         _dialogServiceMock.Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
-            .Callback<DialogRequest, CancellationToken>((req, _) => capturedRequest = req)
+            .Callback<DialogRequest, CancellationToken, global::Percolator.Desktop.Common.Windowing.IWindowHandle?>((req, _, _) => capturedRequest = req)
             .ReturnsAsync(DialogResult.Primary);
 
         var testFile = Path.Combine(_tempDir, "document.pdf");

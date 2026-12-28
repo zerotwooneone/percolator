@@ -80,6 +80,7 @@ public sealed class WindowManager : IWindowManager
 
         using var viewModel = ActivatorUtilities.CreateInstance<TViewModel>(scope.ServiceProvider, context);
         window = GeneratedDialogRegistry.CreateDialog(viewModel);
+        context.WindowHandle = new WindowHandle(window);
         window.DataContext = viewModel;
 
         window.Closed += (_, _) => context.Cancel();
@@ -101,6 +102,7 @@ public sealed class WindowManager : IWindowManager
 
         using var viewModel = ActivatorUtilities.CreateInstance<TViewModel>(scope.ServiceProvider, context);
         window = GeneratedDialogRegistry.CreateDialog(viewModel);
+        context.WindowHandle = new WindowHandle(window);
         window.DataContext = viewModel;
 
         window.Closed += (_, _) => context.Cancel();
@@ -122,6 +124,7 @@ public sealed class WindowManager : IWindowManager
 
         using var viewModel = ActivatorUtilities.CreateInstance<TViewModel>(scope.ServiceProvider, context);
         window = GeneratedDialogRegistry.CreateDialog(viewModel);
+        context.WindowHandle = new WindowHandle(window);
         window.DataContext = viewModel;
 
         window.Closed += (_, _) => context.Cancel();
@@ -144,6 +147,7 @@ public sealed class WindowManager : IWindowManager
 
         using var viewModel = ActivatorUtilities.CreateInstance<TViewModel>(scope.ServiceProvider, context);
         window = GeneratedDialogRegistry.CreateDialog(viewModel);
+        context.WindowHandle = new WindowHandle(window);
         window.DataContext = viewModel;
 
         window.Closed += (_, _) => context.Cancel();

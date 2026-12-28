@@ -167,8 +167,12 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
             .Where(e => e.OwnerIdentityId == ownerGuid && e.RelayIdentityId == relayGuid && e.QueueId == queueId.Value)
             .ExecuteUpdateAsync(s => s.SetProperty(e => e.Ciphertext, new byte[0]), ct)
             .ConfigureAwait(false);
-        db.OpsPendingIngressEnvelopes.Remove(entity);
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        // ExecuteDelete: a concurrent drain may have already removed the row — a tracked
+        // Remove+SaveChanges would fault on 0 affected rows and abort the drain loop.
+        await db.OpsPendingIngressEnvelopes
+            .Where(e => e.OwnerIdentityId == ownerGuid && e.RelayIdentityId == relayGuid && e.QueueId == queueId.Value)
+            .ExecuteDeleteAsync(ct)
+            .ConfigureAwait(false);
     }
 
     public async Task RecordTransientFailureAsync(
@@ -193,18 +197,15 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
 
         var ownerGuid = ownerId.Value;
         var relayGuid = relayIdentityId.Value;
-        var entity = await db.OpsPendingIngressEnvelopes
-            .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.RelayIdentityId == relayGuid && e.QueueId == queueId.Value, ct)
+        // ExecuteUpdate: the row may be deleted by a concurrent drain between read and
+        // write — a tracked update would fault on 0 affected rows. Missing row = no-op.
+        await db.OpsPendingIngressEnvelopes
+            .Where(e => e.OwnerIdentityId == ownerGuid && e.RelayIdentityId == relayGuid && e.QueueId == queueId.Value)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(e => e.Attempts, e => e.Attempts + 1)
+                .SetProperty(e => e.LastErrorCode, error.Code)
+                .SetProperty(e => e.LastErrorDescription, error.Description), ct)
             .ConfigureAwait(false);
-        if (entity == null)
-        {
-            return;
-        }
-
-        entity.Attempts += 1;
-        entity.LastErrorCode = error.Code;
-        entity.LastErrorDescription = error.Description;
-        await db.SaveChangesAsync(ct).ConfigureAwait(false);
     }
 
     private static PendingIngressRecord ToRecord(OpsPendingIngressEnvelopeEntity entity)

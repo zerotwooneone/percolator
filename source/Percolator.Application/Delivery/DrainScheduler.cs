@@ -40,6 +40,8 @@ public sealed class DrainScheduler
     private readonly Dictionary<MailboxDrainTarget, int> _failureCounts = new();
     private readonly HashSet<MailboxDrainTarget> _firstActivationSeen = new();
     private readonly HashSet<MailboxDrainTarget> _establishedSessions = new();
+    private readonly HashSet<MailboxDrainTarget> _replayRequested = new();
+    private readonly Queue<RelayConnectionStatusChangedEvent> _pendingStatusEvents = new();
 
     // Bounded wake-up channel: any number of pending signals collapses to one
     // reconcile iteration (DropWrite when a signal is already queued).
@@ -100,48 +102,45 @@ public sealed class DrainScheduler
             Wake();
             return ValueTask.CompletedTask;
         });
-        using var rosterSynced = _events.Subscribe<GroupRosterSynchronizedApplicationEvent>(async (ev, _) =>
+        using var rosterSynced = _events.Subscribe<GroupRosterSynchronizedApplicationEvent>((ev, _) =>
         {
             // A roster advance can unblock spooled group envelopes that failed with
-            // retriable lag errors (member not yet active / sender key not yet landed);
-            // replay the affected owner's pending spool without tearing down the stream.
-            MailboxDrainTarget[] targets;
+            // retriable lag errors (member not yet active / sender key not yet landed).
+            // PublishAsync awaits subscribers inline, so the replay must NOT run here —
+            // re-entering the ingress pipeline on the publisher's stack stalls event
+            // dispatch and raced the live stream on the same spool records. Mark the
+            // affected owner's targets and let the scheduler loop replay serially.
             lock (_gate)
             {
-                targets = _supervisors.Keys
-                    .Where(t => t.OwnerIdentityId == ev.LocalOwnerId)
-                    .ToArray();
-            }
-
-            if (targets.Length == 0)
-            {
-                return;
-            }
-
-            try
-            {
-                using var scope = _scopeFactory.CreateScope();
-                var drainService = scope.ServiceProvider.GetRequiredService<MailboxDrainService>();
-                foreach (var target in targets)
+                foreach (var target in _supervisors.Keys)
                 {
-                    var replayed = await drainService.ReplayPendingAsync(target, stoppingToken).ConfigureAwait(false);
-                    if (replayed.IsSuccess && replayed.Value > 0)
+                    if (target.OwnerIdentityId == ev.LocalOwnerId)
                     {
-                        _logger.LogInformation(
-                            "Roster sync for owner {OwnerId} on relay {RelayId} replayed {Count} spooled envelope(s)",
-                            target.OwnerIdentityId.Value, target.RelayIdentityId.Value, replayed.Value);
+                        _replayRequested.Add(target);
                     }
                 }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+
+            Wake();
+            return ValueTask.CompletedTask;
+        });
+        using var senderKeyInstalled = _events.Subscribe<SenderKeyInstalledApplicationEvent>((ev, _) =>
+        {
+            // A landed SKDM unblocks group envelopes spooled with SENDER_KEY_MISSING —
+            // same deferred replay as roster sync: mark targets, run on the loop.
+            lock (_gate)
             {
+                foreach (var target in _supervisors.Keys)
+                {
+                    if (target.OwnerIdentityId == ev.LocalOwnerId)
+                    {
+                        _replayRequested.Add(target);
+                    }
+                }
             }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex,
-                    "Pending-ingress replay on roster sync failed for owner {OwnerId}",
-                    ev.LocalOwnerId.Value);
-            }
+
+            Wake();
+            return ValueTask.CompletedTask;
         });
         using var reconcileTimer = new PeriodicTimer(_options.ReconcileInterval);
         _ = Task.Run(async () =>
@@ -161,6 +160,8 @@ public sealed class DrainScheduler
         {
             await ReconcileAsync(stoppingToken).ConfigureAwait(false);
             AdmitReadyTargets(stoppingToken);
+            await DrainReplayRequestsAsync(stoppingToken).ConfigureAwait(false);
+            await DrainStatusEventsAsync(stoppingToken).ConfigureAwait(false);
 
             var delay = NextDelay();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -188,6 +189,95 @@ public sealed class DrainScheduler
         foreach (var target in toCancel)
         {
             await CancelSupervisorAsync(target).ConfigureAwait(false);
+        }
+
+        // Flush teardown statuses the cancel pass queued — the loop is done accepting
+        // work, but Disconnected transitions still reach subscribers.
+        await DrainStatusEventsAsync(CancellationToken.None).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Replays the pending-ingress spool for targets a roster sync marked. Runs on the
+    /// scheduler loop — serialized and off the event-bus publish path.
+    /// </summary>
+    private async Task DrainReplayRequestsAsync(CancellationToken ct)
+    {
+        MailboxDrainTarget[] targets;
+        lock (_gate)
+        {
+            targets = _replayRequested.ToArray();
+            _replayRequested.Clear();
+        }
+
+        if (targets.Length == 0)
+        {
+            return;
+        }
+
+        using var scope = _scopeFactory.CreateScope();
+        var drainService = scope.ServiceProvider.GetRequiredService<MailboxDrainService>();
+        foreach (var target in targets)
+        {
+            try
+            {
+                var replayed = await drainService.ReplayPendingAsync(target, ct).ConfigureAwait(false);
+                if (replayed.IsSuccess && replayed.Value > 0)
+                {
+                    _logger.LogInformation(
+                        "Roster sync for owner {OwnerId} on relay {RelayId} replayed {Count} spooled envelope(s)",
+                        target.OwnerIdentityId.Value, target.RelayIdentityId.Value, replayed.Value);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Pending-ingress replay on roster sync failed for owner {OwnerId} on relay {RelayId}",
+                    target.OwnerIdentityId.Value, target.RelayIdentityId.Value);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Publishes queued <see cref="RelayConnectionStatusChangedEvent"/>s serially on the
+    /// scheduler loop. Publishing happens here — never inside a supervisor's call stack —
+    /// because <see cref="IEventPublisher.PublishAsync"/> awaits subscribers inline: a
+    /// synchronous subscriber running inside <see cref="SuperviseTargetAsync"/> re-enters
+    /// drain code on its own stack (the REV-13 replay fault was this exact class of bug).
+    /// </summary>
+    private async Task DrainStatusEventsAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            RelayConnectionStatusChangedEvent? evt;
+            lock (_gate)
+            {
+                evt = _pendingStatusEvents.Count > 0 ? _pendingStatusEvents.Dequeue() : null;
+            }
+
+            if (evt is null)
+            {
+                return;
+            }
+
+            try
+            {
+                await _eventPublisher.PublishAsync(evt, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                // A faulting subscriber must not starve the remaining queued transitions.
+                _logger.LogWarning(ex,
+                    "Relay status event publish failed for owner {OwnerId} on relay {RelayId}",
+                    evt.OwnerIdentityId.Value, evt.RelayIdentityId.Value);
+            }
         }
     }
 
@@ -421,6 +511,7 @@ public sealed class DrainScheduler
 
             using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             sessionCts.CancelAfter(_options.MaxSessionAge);
+            QueueStatus(target, MailboxConnectionStatus.Connecting, 0);
             var openStart = _timeProvider.UtcNow;
             var opened = await mailboxClient.OpenMailboxStreamAsync(
                 target.Endpoint, tokens.Value, sessionCts.Token).ConfigureAwait(false);
@@ -440,8 +531,7 @@ public sealed class DrainScheduler
             _logger.LogInformation(
                 "Mailbox stream opened for owner {OwnerId} on relay {RelayId}",
                 target.OwnerIdentityId.Value, target.RelayIdentityId.Value);
-            await PublishStatusAsync(target, MailboxConnectionStatus.Connected, openLatencyMs, ct)
-                .ConfigureAwait(false);
+            QueueStatus(target, MailboxConnectionStatus.Connected, openLatencyMs);
             await foreach (var queued in session.Envelopes.WithCancellation(sessionCts.Token).ConfigureAwait(false))
             {
                 // Per-envelope scope so scoped stores/pipeline see a fresh ambient context.
@@ -468,8 +558,7 @@ public sealed class DrainScheduler
             _logger.LogWarning(ex,
                 "Mailbox drain for owner {OwnerId} on relay {RelayId} faulted",
                 target.OwnerIdentityId.Value, target.RelayIdentityId.Value);
-            await PublishStatusAsync(target, MailboxConnectionStatus.Failed, 0, ct)
-                .ConfigureAwait(false);
+            QueueStatus(target, MailboxConnectionStatus.Failed, 0);
         }
         finally
         {
@@ -510,8 +599,7 @@ public sealed class DrainScheduler
 
             if (!normalEnd)
             {
-                await PublishStatusAsync(target, MailboxConnectionStatus.Reconnecting, 0, ct)
-                    .ConfigureAwait(false);
+                QueueStatus(target, MailboxConnectionStatus.Reconnecting, 0);
             }
         }
 
@@ -548,14 +636,22 @@ public sealed class DrainScheduler
             supervisor.Cts.Dispose();
         }
 
-        await PublishStatusAsync(target, MailboxConnectionStatus.Disconnected, 0, CancellationToken.None)
-            .ConfigureAwait(false);
+        QueueStatus(target, MailboxConnectionStatus.Disconnected, 0);
     }
 
-    private ValueTask PublishStatusAsync(
-        MailboxDrainTarget target, MailboxConnectionStatus status, int latencyMs, CancellationToken ct) =>
-        _eventPublisher.PublishAsync(
-            new RelayConnectionStatusChangedEvent(
-                target.RelayIdentityId, target.OwnerIdentityId, status, latencyMs),
-            ct);
+    /// <summary>
+    /// Marks a connection-status transition for publication on the scheduler loop and wakes
+    /// it. Signal-only: supervisors never await the event bus themselves (see
+    /// <see cref="DrainStatusEventsAsync"/> for why publishing must stay off this stack).
+    /// </summary>
+    private void QueueStatus(MailboxDrainTarget target, MailboxConnectionStatus status, int latencyMs)
+    {
+        lock (_gate)
+        {
+            _pendingStatusEvents.Enqueue(new RelayConnectionStatusChangedEvent(
+                target.RelayIdentityId, target.OwnerIdentityId, status, latencyMs));
+        }
+
+        Wake();
+    }
 }

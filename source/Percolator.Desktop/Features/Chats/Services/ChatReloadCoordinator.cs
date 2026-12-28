@@ -15,8 +15,9 @@ using R3;
 /// <summary>
 /// Debounced conversation reload coordinator implementing <c>DEC-DEBOUNCED-DROP-RELOAD</c>.
 /// Inbound database update triggers arriving in bursts (such as swarm payload flushes)
-/// are debounced by 50ms and executed with <see cref="AwaitOperation.Drop"/> to eliminate
-/// SQLite lock contention and prevent UI frame rate stutter.
+/// are debounced by 50ms and executed sequentially (<see cref="AwaitOperation.Sequential"/>)
+/// so no appended payload is silently dropped, eliminating
+/// SQLite lock contention and preventing UI frame rate stutter.
 /// </summary>
 public sealed class ChatReloadCoordinator : IDisposable
 {
@@ -93,8 +94,9 @@ public sealed class ChatReloadCoordinator : IDisposable
     public Observable<IReadOnlyList<ChatMessageReadModel>> MessagesLoaded => _messagesLoaded;
 
     /// <summary>
-    /// Signals a reload trigger into the debounced pipeline. Redundant signals arriving
-    /// within 50ms or while a query is in-flight will be safely dropped.
+    /// Signals a reload trigger into the debounced pipeline. Signals are debounced to at
+    /// most one query per 50ms window; post-debounce reloads execute sequentially — every
+    /// trigger is eventually reflected.
     /// </summary>
     public void TriggerReload()
     {

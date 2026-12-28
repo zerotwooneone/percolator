@@ -36,7 +36,9 @@ public sealed partial class AccountPopoverViewModel : ViewModelBase
     private readonly IWindowManager _windowManager;
     private readonly IWindowHandoffCoordinator _handoffCoordinator;
     private readonly IShellNavigationStateService _navigationService;
+    private readonly IToastService _toastService;
     private readonly ILogger<AccountPopoverViewModel> _logger;
+    private CancellationTokenSource? _themeChangeCts;
 
     public AccountPopoverViewModel(
         IThemeService themeService,
@@ -45,6 +47,7 @@ public sealed partial class AccountPopoverViewModel : ViewModelBase
         IWindowManager windowManager,
         IWindowHandoffCoordinator handoffCoordinator,
         IShellNavigationStateService navigationService,
+        IToastService toastService,
         ILogger<AccountPopoverViewModel> logger)
     {
         _themeService = themeService ?? throw new ArgumentNullException(nameof(themeService));
@@ -53,6 +56,7 @@ public sealed partial class AccountPopoverViewModel : ViewModelBase
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
         _handoffCoordinator = handoffCoordinator ?? throw new ArgumentNullException(nameof(handoffCoordinator));
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
+        _toastService = toastService ?? throw new ArgumentNullException(nameof(toastService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         Themes =
@@ -107,7 +111,35 @@ public sealed partial class AccountPopoverViewModel : ViewModelBase
     partial void OnSelectedThemeChanged(ThemeOption value)
     {
         if (value is null || value.Theme == _themeService.Current.CurrentValue) return;
-        _ = _themeService.SetThemeAsync(value.Theme);
+
+        // Latest-wins serialization: a rapid theme flip cancels the in-flight persist
+        // so toggles cannot complete out of order.
+        _themeChangeCts?.Cancel();
+        _themeChangeCts?.Dispose();
+        _themeChangeCts = new CancellationTokenSource();
+        _ = ApplyThemeSelectionAsync(value.Theme, _themeChangeCts.Token);
+    }
+
+    private async Task ApplyThemeSelectionAsync(AppTheme theme, CancellationToken ct)
+    {
+        try
+        {
+            var persisted = await _themeService.SetThemeAsync(theme, ct).ConfigureAwait(false);
+            if (!persisted)
+            {
+                _toastService.Show(
+                    "Theme applied but could not be saved — it will reset next session",
+                    ToastKind.Warning);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer selection.
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to apply theme {Theme}", theme);
+        }
     }
 
     private void ApplyActivePersonasSnapshot(IReadOnlyList<ActivePersonaModel> snapshot)

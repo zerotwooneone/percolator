@@ -37,8 +37,7 @@ public sealed class PendingRequestActionService : IPendingRequestActionService
     {
         var entries = await OffUiThread.RunAsync(t => _relayDirectory.ListAsync(t), ct)
             .ConfigureAwait(false);
-        var entry = entries.FirstOrDefault(r => string.Equals(
-            r.Endpoint.Value, endpoint.Value, StringComparison.OrdinalIgnoreCase));
+        var entry = entries.FirstOrDefault(r => r.Endpoint == endpoint);
         return entry != null && entry.LinkedOwnerIdentityIds.Contains(personaId);
     }
 
@@ -55,9 +54,8 @@ public sealed class PendingRequestActionService : IPendingRequestActionService
     public async Task<ConversationSummaryReadModel?> FindDirectChannelForPeerAsync(
         PublicIdentityId personaId, PublicIdentityId peerId, ulong timestampMs, CancellationToken ct = default)
     {
-        var conversations = await OffUiThread.RunAsync(
-            t => _conversationQuery.GetConversationsAsync(personaId, timestampMs, t), ct)
+        return await OffUiThread.RunAsync(
+            t => _conversationQuery.GetDirectChannelByPeerAsync(personaId, peerId, timestampMs, t), ct)
             .ConfigureAwait(false);
-        return conversations.FirstOrDefault(c => c.RemotePeerId == peerId);
     }
 }

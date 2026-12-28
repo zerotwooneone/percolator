@@ -13,6 +13,7 @@ using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Desktop.Features.Transports.Models;
+using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.Features.Transports.ViewModels;
 using Percolator.Desktop.Tests.Features.Chats;
 using Percolator.Domain.Common;
@@ -37,10 +38,11 @@ public sealed class AddConnectionDialogViewModelTests
     private FakeClipboardService _fakeClipboardService = null!;
     private Mock<IPersonaDirectory> _mockPersonaDirectory = null!;
     private FakeConversationStateService _fakeConversationService = null!;
+    private Mock<IRelayStateService> _mockRelayStateService = null!;
 
     private PublicIdentityId _testPersonaId;
     private PeerInvitationPayload _testInvitationPayload = null!;
-    private Mock<IDialogContext<PublicIdentityId, AddConnectionDialogResult>> _contextMock = null!;
+    private Mock<IDialogContext<AddConnectionDialogParams, AddConnectionDialogResult>> _contextMock = null!;
     private AddConnectionDialogResult? _dialogResult;
 
     [SetUp]
@@ -56,6 +58,7 @@ public sealed class AddConnectionDialogViewModelTests
         _fakeClipboardService = new FakeClipboardService();
         _mockPersonaDirectory = new Mock<IPersonaDirectory>(MockBehavior.Strict);
         _fakeConversationService = new FakeConversationStateService();
+        _mockRelayStateService = new Mock<IRelayStateService>(MockBehavior.Strict);
 
         _testPersonaId = PublicIdentityId.New();
         _testInvitationPayload = new PeerInvitationPayload(
@@ -64,9 +67,24 @@ public sealed class AddConnectionDialogViewModelTests
             RelayEndpoint.Parse("127.0.0.1:5100"),
             IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray()));
 
+        // Default: the persona is already linked to the invitation's relay, so
+        // peer-connect tests skip the join-relay prompt. Tests that exercise the
+        // join-first path re-setup ListAsync.
+        _mockRelayDirectory
+            .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new RelayDirectoryEntry(
+                    _testInvitationPayload.RelayIdentityId,
+                    "Peer Relay",
+                    _testInvitationPayload.RelayEndpoint,
+                    false,
+                    new List<PublicIdentityId> { _testPersonaId })
+            });
+
         _dialogResult = null;
-        _contextMock = new Mock<IDialogContext<PublicIdentityId, AddConnectionDialogResult>>();
-        _contextMock.SetupGet(c => c.Data).Returns(_testPersonaId);
+        _contextMock = new Mock<IDialogContext<AddConnectionDialogParams, AddConnectionDialogResult>>();
+        _contextMock.SetupGet(c => c.Data).Returns(new AddConnectionDialogParams(_testPersonaId));
         _contextMock.Setup(c => c.Close(It.IsAny<AddConnectionDialogResult>()))
             .Callback<AddConnectionDialogResult>(r => _dialogResult = r);
         _contextMock.Setup(c => c.Cancel())
@@ -84,8 +102,8 @@ public sealed class AddConnectionDialogViewModelTests
         _dialogResult = null;
         if (!initializeWithPersona)
         {
-            _contextMock = new Mock<IDialogContext<PublicIdentityId, AddConnectionDialogResult>>();
-            _contextMock.SetupGet(c => c.Data).Returns((PublicIdentityId)default);
+            _contextMock = new Mock<IDialogContext<AddConnectionDialogParams, AddConnectionDialogResult>>();
+            _contextMock.SetupGet(c => c.Data).Returns(new AddConnectionDialogParams(default));
             _contextMock.Setup(c => c.Close(It.IsAny<AddConnectionDialogResult>()))
                 .Callback<AddConnectionDialogResult>(r => _dialogResult = r);
             _contextMock.Setup(c => c.Cancel())
@@ -104,6 +122,7 @@ public sealed class AddConnectionDialogViewModelTests
             _fakeClipboardService,
             _mockPersonaDirectory.Object,
             _fakeConversationService,
+            _mockRelayStateService.Object,
             NullLogger<AddConnectionDialogViewModel>.Instance,
             TimeProvider.System);
 
@@ -115,61 +134,65 @@ public sealed class AddConnectionDialogViewModelTests
     {
         var logger = NullLogger<AddConnectionDialogViewModel>.Instance;
         var time = TimeProvider.System;
-        var contextMock = new Mock<IDialogContext<PublicIdentityId, AddConnectionDialogResult>>();
-        contextMock.SetupGet(c => c.Data).Returns(_testPersonaId);
+        var contextMock = new Mock<IDialogContext<AddConnectionDialogParams, AddConnectionDialogResult>>();
+        contextMock.SetupGet(c => c.Data).Returns(new AddConnectionDialogParams(_testPersonaId));
 
         Action act0 = () => new AddConnectionDialogViewModel(
             null!, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
         Action act1 = () => new AddConnectionDialogViewModel(
             contextMock.Object, null!, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
         Action act2 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, null!, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
         Action act3 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, null!,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
         Action act4 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             null!, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
         Action act4b = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, null!, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
         Action act5 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, null!, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
         Action act6 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, null!,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
         Action act7 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            null!, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+            null!, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, time);
         Action act8 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, null!, _fakeConversationService, logger, time);
+            _fakeClipboardService, null!, _fakeConversationService, _mockRelayStateService.Object, logger, time);
         Action act9 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, null!, logger, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, null!, _mockRelayStateService.Object, logger, time);
         Action act10 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, null!, time);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, null!, time);
         Action act11 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
-            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, null!);
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, _mockRelayStateService.Object, logger, null!);
+        Action act12 = () => new AddConnectionDialogViewModel(
+            contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
+            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, null!, logger, time);
 
         act0.Should().Throw<ArgumentNullException>();
         act1.Should().Throw<ArgumentNullException>();
@@ -184,6 +207,7 @@ public sealed class AddConnectionDialogViewModelTests
         act9.Should().Throw<ArgumentNullException>();
         act10.Should().Throw<ArgumentNullException>();
         act11.Should().Throw<ArgumentNullException>();
+        act12.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
@@ -356,6 +380,154 @@ public sealed class AddConnectionDialogViewModelTests
     }
 
     [Test]
+    public async Task SubmitPeerConnectionAsync_UnlinkedRelay_PromptsJoin_LinksWithExpectedKey_ThenConnects()
+    {
+        _mockCodec
+            .Setup(c => c.Decode("peer-on-new-relay"))
+            .Returns(DomainResult<PeerInvitationPayload>.Success(_testInvitationPayload));
+
+        // Persona has NOT linked the invitation's relay.
+        _mockRelayDirectory
+            .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<RelayDirectoryEntry>());
+
+        var windowHandle = new Mock<global::Percolator.Desktop.Common.Windowing.IWindowHandle>();
+        _contextMock.SetupGet(c => c.WindowHandle).Returns(windowHandle.Object);
+
+        DialogRequest? capturedRequest = null;
+        global::Percolator.Desktop.Common.Windowing.IWindowHandle? capturedHost = null;
+        _mockDialogService
+            .Setup(d => d.ShowAsync(
+                It.IsAny<DialogRequest>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<global::Percolator.Desktop.Common.Windowing.IWindowHandle?>()))
+            .Callback<DialogRequest, CancellationToken, global::Percolator.Desktop.Common.Windowing.IWindowHandle?>(
+                (r, _, h) => { capturedRequest = r; capturedHost = h; })
+            .ReturnsAsync(DialogResult.Primary);
+
+        _mockRelayLinkWorkflow
+            .Setup(w => w.LinkAndBootstrapRemoteRelayAsync(
+                _testPersonaId,
+                DeviceId.Primary,
+                _testInvitationPayload.RelayEndpoint,
+                20u,
+                _testInvitationPayload.RelaySigningPublicKey,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(
+                new RelayDirectoryEntry(_testInvitationPayload.RelayIdentityId, "Peer Relay",
+                    _testInvitationPayload.RelayEndpoint, false,
+                    new List<PublicIdentityId> { _testPersonaId })));
+
+        _mockRelayStateService
+            .Setup(s => s.LoadRelaysForPersonaAsync(_testPersonaId, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var workflowResult = new OutboundConnectionResult(
+            AppOutboundStatus.Connected,
+            _testInvitationPayload.IdentityId,
+            _testInvitationPayload,
+            new Uri("https://127.0.0.1:5100"));
+        _mockOutboundWorkflow
+            .Setup(p => p.ConnectAsync(
+                _testPersonaId, _testInvitationPayload, TimeSpan.FromSeconds(3), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<OutboundConnectionResult>.Success(workflowResult));
+
+        var vm = CreateViewModel();
+        vm.PeerInvitationInput = "peer-on-new-relay";
+        await vm.SubmitPeerConnectionCommand.ExecuteAsync(null);
+
+        capturedRequest.Should().NotBeNull("an unlinked relay must ask before joining");
+        capturedHost.Should().BeSameAs(windowHandle.Object,
+            "the prompt must render on the dialog that summoned it");
+        _mockRelayLinkWorkflow.Verify(
+            w => w.LinkAndBootstrapRemoteRelayAsync(
+                _testPersonaId, DeviceId.Primary, _testInvitationPayload.RelayEndpoint, 20u,
+                _testInvitationPayload.RelaySigningPublicKey, It.IsAny<CancellationToken>()),
+            Times.Once);
+        _mockRelayStateService.Verify(
+            s => s.LoadRelaysForPersonaAsync(_testPersonaId, It.IsAny<CancellationToken>()),
+            Times.Once,
+            "the Left Rail must refresh so the newly linked relay is reachable");
+        _dialogResult!.Status.Should().Be(OutboundConnectionStatus.Connected);
+    }
+
+    [Test]
+    public async Task SubmitPeerConnectionAsync_UnlinkedRelay_JoinDeclined_AbortsWithoutLinkOrConnect()
+    {
+        _mockCodec
+            .Setup(c => c.Decode("peer-on-new-relay"))
+            .Returns(DomainResult<PeerInvitationPayload>.Success(_testInvitationPayload));
+
+        _mockRelayDirectory
+            .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<RelayDirectoryEntry>());
+
+        _mockDialogService
+            .Setup(d => d.ShowAsync(
+                It.IsAny<DialogRequest>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<global::Percolator.Desktop.Common.Windowing.IWindowHandle?>()))
+            .ReturnsAsync(DialogResult.None);
+
+        var vm = CreateViewModel();
+        vm.PeerInvitationInput = "peer-on-new-relay";
+        await vm.SubmitPeerConnectionCommand.ExecuteAsync(null);
+
+        _mockRelayLinkWorkflow.Verify(
+            w => w.LinkAndBootstrapRemoteRelayAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<DeviceId>(), It.IsAny<RelayEndpoint>(),
+                It.IsAny<uint>(), It.IsAny<IdentityKey?>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        _mockOutboundWorkflow.Verify(
+            p => p.ConnectAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<PeerInvitationPayload>(),
+                It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        _dialogResult.Should().BeNull();
+    }
+
+    [Test]
+    public async Task SubmitPeerConnectionAsync_UnlinkedRelay_LinkFails_SurfacesErrorWithoutConnect()
+    {
+        _mockCodec
+            .Setup(c => c.Decode("peer-on-new-relay"))
+            .Returns(DomainResult<PeerInvitationPayload>.Success(_testInvitationPayload));
+
+        _mockRelayDirectory
+            .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<RelayDirectoryEntry>());
+
+        _mockDialogService
+            .Setup(d => d.ShowAsync(
+                It.IsAny<DialogRequest>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<global::Percolator.Desktop.Common.Windowing.IWindowHandle?>()))
+            .ReturnsAsync(DialogResult.Primary);
+
+        _mockRelayLinkWorkflow
+            .Setup(w => w.LinkAndBootstrapRemoteRelayAsync(
+                _testPersonaId, DeviceId.Primary, _testInvitationPayload.RelayEndpoint, 20u,
+                It.IsAny<IdentityKey?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Failure(
+                new DomainError("RELAY_SIGNING_KEY_MISMATCH", "proved key does not match the invitation")));
+
+        var vm = CreateViewModel();
+        vm.PeerInvitationInput = "peer-on-new-relay";
+        await vm.SubmitPeerConnectionCommand.ExecuteAsync(null);
+
+        vm.ErrorMessage.Should().Be("proved key does not match the invitation");
+        _mockRelayStateService.Verify(
+            s => s.LoadRelaysForPersonaAsync(It.IsAny<PublicIdentityId>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        _mockOutboundWorkflow.Verify(
+            p => p.ConnectAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<PeerInvitationPayload>(),
+                It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        _dialogResult.Should().BeNull();
+    }
+
+    [Test]
     public async Task SubmitRelayConnectionAsync_WhenEndpointEmpty_SetsErrorMessage()
     {
         var vm = CreateViewModel();
@@ -405,6 +577,7 @@ public sealed class AddConnectionDialogViewModelTests
                 DeviceId.Primary,
                 expectedEndpoint,
                 20u,
+                It.IsAny<IdentityKey?>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(
                 new RelayDirectoryEntry(PublicIdentityId.New(), "Relay", expectedEndpoint, false,
@@ -452,7 +625,8 @@ public sealed class AddConnectionDialogViewModelTests
 
         _mockRelayLinkWorkflow.Verify(
             w => w.LinkAndBootstrapRemoteRelayAsync(
-                _testPersonaId, DeviceId.Primary, expectedEndpoint, 20u, It.IsAny<CancellationToken>()),
+                _testPersonaId, DeviceId.Primary, expectedEndpoint, 20u,
+                It.IsAny<IdentityKey?>(), It.IsAny<CancellationToken>()),
             Times.Once);
         _mockProfileSyncWorkflow.Verify(
             w => w.PublishOwnProfileAsync(
@@ -490,7 +664,8 @@ public sealed class AddConnectionDialogViewModelTests
 
         _mockRelayLinkWorkflow
             .Setup(w => w.LinkAndBootstrapRemoteRelayAsync(
-                It.IsAny<PublicIdentityId>(), It.IsAny<DeviceId>(), expectedEndpoint, It.IsAny<uint>(), It.IsAny<CancellationToken>()))
+                It.IsAny<PublicIdentityId>(), It.IsAny<DeviceId>(), expectedEndpoint, It.IsAny<uint>(),
+                It.IsAny<IdentityKey?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Failure(new DomainError("TLS_FAULT", "Remote host rejected TLS handshake.")));
 
         var vm = CreateViewModel();
@@ -514,15 +689,24 @@ public sealed class AddConnectionDialogViewModelTests
             .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { linkedEntry });
 
+        var windowHandle = new Mock<global::Percolator.Desktop.Common.Windowing.IWindowHandle>();
+        _contextMock.SetupGet(c => c.WindowHandle).Returns(windowHandle.Object);
+
         DialogRequest? capturedRequest = null;
+        global::Percolator.Desktop.Common.Windowing.IWindowHandle? capturedHost = null;
         _mockDialogService
-            .Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
-            .Callback<DialogRequest, CancellationToken>((r, _) => capturedRequest = r)
+            .Setup(d => d.ShowAsync(
+                It.IsAny<DialogRequest>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<global::Percolator.Desktop.Common.Windowing.IWindowHandle?>()))
+            .Callback<DialogRequest, CancellationToken, global::Percolator.Desktop.Common.Windowing.IWindowHandle?>(
+                (r, _, h) => { capturedRequest = r; capturedHost = h; })
             .ReturnsAsync(DialogResult.Primary);
 
         _mockRelayLinkWorkflow
             .Setup(w => w.LinkAndBootstrapRemoteRelayAsync(
-                _testPersonaId, DeviceId.Primary, expectedEndpoint, 20u, It.IsAny<CancellationToken>()))
+                _testPersonaId, DeviceId.Primary, expectedEndpoint, 20u,
+                It.IsAny<IdentityKey?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(
                 new RelayDirectoryEntry(PublicIdentityId.New(), "Relay", expectedEndpoint, false,
                     new List<PublicIdentityId> { _testPersonaId })));
@@ -541,6 +725,8 @@ public sealed class AddConnectionDialogViewModelTests
 
         capturedRequest.Should().NotBeNull("HAZ-CROSS-RELAY-IDENTITY-CORRELATION requires a confirmation prompt");
         capturedRequest!.Title.Should().Be("Cross-Relay Identity Correlation");
+        capturedHost.Should().BeSameAs(windowHandle.Object,
+            "the prompt must render on the dialog that summoned it, not heuristically on MainWindow");
         _dialogResult.Should().NotBeNull();
         _dialogResult!.Status.Should().Be(OutboundConnectionStatus.RelayAdded);
     }
@@ -558,7 +744,10 @@ public sealed class AddConnectionDialogViewModelTests
             .ReturnsAsync(new[] { linkedEntry });
 
         _mockDialogService
-            .Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
+            .Setup(d => d.ShowAsync(
+                It.IsAny<DialogRequest>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<global::Percolator.Desktop.Common.Windowing.IWindowHandle?>()))
             .ReturnsAsync(DialogResult.None);
 
         var vm = CreateViewModel();
@@ -569,7 +758,8 @@ public sealed class AddConnectionDialogViewModelTests
         _dialogResult.Should().BeNull();
         _mockRelayLinkWorkflow.Verify(
             w => w.LinkAndBootstrapRemoteRelayAsync(
-                It.IsAny<PublicIdentityId>(), It.IsAny<DeviceId>(), It.IsAny<RelayEndpoint>(), It.IsAny<uint>(), It.IsAny<CancellationToken>()),
+                It.IsAny<PublicIdentityId>(), It.IsAny<DeviceId>(), It.IsAny<RelayEndpoint>(), It.IsAny<uint>(),
+                It.IsAny<IdentityKey?>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -605,7 +795,7 @@ public sealed class AddConnectionDialogViewModelTests
     [Test]
     public async Task CancelScan_ReturnsToEditing()
     {
-        var scanGate = new TaskCompletionSource<DomainResult<RelayEndpoint>>();
+        var scanGate = new TaskCompletionSource<DomainResult<IReadOnlyList<RelayScanCandidate>>>();
         _mockScanWorkflow
             .Setup(w => w.ScanAsync(
                 It.IsAny<RelayHost>(), It.IsAny<PortRange>(),
@@ -624,11 +814,11 @@ public sealed class AddConnectionDialogViewModelTests
 
         await scanTask;
         vm.IsScanning.Should().BeFalse();
-        vm.DiscoveredEndpointText.Should().BeNull();
+        vm.ScanResultsText.Should().BeNull();
     }
 
     [Test]
-    public async Task ConfirmScan_VerifiedEndpoint_FillsInputAndContinuesLinkFlow()
+    public async Task ConfirmScan_SingleCandidate_PreSelectsButWaitsForAddRelay()
     {
         var endpoint = RelayEndpoint.FromHostAndPort("10.0.217.7", 5144);
         SetupSuccessfulLinkPath(endpoint);
@@ -636,15 +826,60 @@ public sealed class AddConnectionDialogViewModelTests
             .Setup(w => w.ScanAsync(
                 It.IsAny<RelayHost>(), It.IsAny<PortRange>(),
                 It.IsAny<IProgress<RelayScanProgress>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<RelayEndpoint>.Success(endpoint));
+            .ReturnsAsync(DomainResult<IReadOnlyList<RelayScanCandidate>>.Success(
+                new[] { new RelayScanCandidate(endpoint, PublicIdentityId.New()) }));
 
         var vm = CreateViewModel();
         vm.RelayEndpointInput = "10.0.217.7";
         await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
         await vm.ConfirmScanCommand.ExecuteAsync(null);
 
+        // Single candidate pre-selects and fills the input, but the dialog must NOT
+        // submit until the user clicks Add Relay.
+        vm.ScanCandidates.Should().ContainSingle();
+        vm.SelectedScanCandidate.Should().NotBeNull();
+        vm.IsScanResultsVisible.Should().BeTrue();
         vm.RelayEndpointInput.Should().Be("10.0.217.7:5144");
+        _dialogResult.Should().BeNull("the scan never submits on the user's behalf");
+
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
+
         _dialogResult.Should().NotBeNull();
+        _dialogResult!.Status.Should().Be(OutboundConnectionStatus.RelayAdded);
+    }
+
+    [Test]
+    public async Task ConfirmScan_MultipleCandidates_NoPreSelection_SubmitBlockedUntilPicked()
+    {
+        var ep1 = RelayEndpoint.FromHostAndPort("10.0.217.7", 5100);
+        var ep2 = RelayEndpoint.FromHostAndPort("10.0.217.7", 5144);
+        SetupSuccessfulLinkPath(ep2);
+        _mockScanWorkflow
+            .Setup(w => w.ScanAsync(
+                It.IsAny<RelayHost>(), It.IsAny<PortRange>(),
+                It.IsAny<IProgress<RelayScanProgress>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<IReadOnlyList<RelayScanCandidate>>.Success(
+                new[]
+                {
+                    new RelayScanCandidate(ep1, PublicIdentityId.New()),
+                    new RelayScanCandidate(ep2, PublicIdentityId.New())
+                }));
+
+        var vm = CreateViewModel();
+        vm.RelayEndpointInput = "10.0.217.7";
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
+        await vm.ConfirmScanCommand.ExecuteAsync(null);
+
+        vm.ScanCandidates.Should().HaveCount(2);
+        vm.SelectedScanCandidate.Should().BeNull();
+        vm.SubmitRelayConnectionCommand.CanExecute(null).Should().BeFalse(
+            "a bare host while results are showing must not resubmit into the scan loop");
+
+        vm.SelectedScanCandidate = ((IList<RelayScanCandidateItem>)vm.ScanCandidates)[1];
+        vm.RelayEndpointInput.Should().Be("10.0.217.7:5144");
+        vm.SubmitRelayConnectionCommand.CanExecute(null).Should().BeTrue();
+
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
         _dialogResult!.Status.Should().Be(OutboundConnectionStatus.RelayAdded);
     }
 
@@ -655,7 +890,7 @@ public sealed class AddConnectionDialogViewModelTests
             .Setup(w => w.ScanAsync(
                 It.IsAny<RelayHost>(), It.IsAny<PortRange>(),
                 It.IsAny<IProgress<RelayScanProgress>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<RelayEndpoint>.Failure(
+            .ReturnsAsync(DomainResult<IReadOnlyList<RelayScanCandidate>>.Failure(
                 new DomainError("NO_RELAY_FOUND", "no relay")));
 
         var vm = CreateViewModel();

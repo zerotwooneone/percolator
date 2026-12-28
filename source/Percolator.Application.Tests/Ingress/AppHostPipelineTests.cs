@@ -96,6 +96,7 @@ public sealed class AppHostPipelineTests
             new FakeRelayAnonymousPreKeyClient(),
             endorsementCoordinator,
             pinStore,
+            _eventPublisher,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupKeyDistributionService>.Instance);
 
         var pendingMembershipConfirmer = new Percolator.Application.Groups.PendingGroupMembershipConfirmer(

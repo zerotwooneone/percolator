@@ -185,6 +185,52 @@ public sealed class RelayStateServiceTests
     }
 
     [Test]
+    public async Task LoadRelaysForPersonaAsync_DuplicateLinkRowsForOneRelay_ProduceSingleTile()
+    {
+        var relayId = PublicIdentityId.New();
+        var ep = RelayEndpoint.Parse("percolator://relay.dup.test");
+        // Two binding rows for the same RelayIdentityId (e.g. duplicate device bindings) —
+        // the Inactive row is listed first to prove Active is preferred.
+        _queryServiceMock
+            .Setup(q => q.GetRelayLinksForPersonaAsync(_personaId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<PersonaRelayLinkReadModel>
+            {
+                new(relayId, "Dup Relay", ep, false, RelayBindingStatus.Inactive),
+                new(relayId, "Dup Relay", ep, false, RelayBindingStatus.Active)
+            });
+
+        using var service = CreateService();
+        await service.LoadRelaysForPersonaAsync(_personaId);
+
+        service.Relays.Should().ContainSingle();
+        service.Relays.First().RelayIdentityId.Should().Be(relayId);
+        service.Relays.First().Status.Should().Be(RelayConnectionStatus.Connected);
+    }
+
+    [Test]
+    public async Task LoadRelaysForPersonaAsync_TwoDistinctRelayIdsAtSameEndpoint_ShowBothTiles()
+    {
+        // A re-keyed relay registers a second RelayIdentityId at the same host:port.
+        // Both tiles must render so the user can identify and remove the stale registration.
+        var idA = PublicIdentityId.New();
+        var idB = PublicIdentityId.New();
+        var ep = RelayEndpoint.Parse("percolator://rekeyed.relay.test");
+        _queryServiceMock
+            .Setup(q => q.GetRelayLinksForPersonaAsync(_personaId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<PersonaRelayLinkReadModel>
+            {
+                new(idA, "Relay Old Key", ep, false, RelayBindingStatus.Active),
+                new(idB, "Relay New Key", ep, false, RelayBindingStatus.Active)
+            });
+
+        using var service = CreateService();
+        await service.LoadRelaysForPersonaAsync(_personaId);
+
+        service.Relays.Should().HaveCount(2);
+        service.Relays.Select(r => r.RelayIdentityId).Should().BeEquivalentTo(new[] { idA, idB });
+    }
+
+    [Test]
     public async Task AddRelayAsync_RegistersRelayAndAddsToCollectionImmediately()
     {
         using var service = CreateService();

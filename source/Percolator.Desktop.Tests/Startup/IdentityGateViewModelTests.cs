@@ -7,6 +7,7 @@ using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Desktop.Features.Startup.Services;
 using Percolator.Desktop.Features.Startup.ViewModels;
 using Percolator.Domain.Common;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -22,6 +23,7 @@ public sealed class IdentityGateViewModelTests
     private Mock<IExchangeDirectory> _exchanges = null!;
     private Mock<IPortReservationService> _ports = null!;
     private Mock<IDesktopSettingsRepository> _settings = null!;
+    private Mock<IExchangeLaunchSelectionStore> _selectionStore = null!;
     private readonly IIdenticonGenerator _identicons = new IdenticonGenerator();
     private Mock<IWindowHandoffCoordinator> _handoff = null!;
     private Mock<IWindowManager> _windows = null!;
@@ -35,6 +37,13 @@ public sealed class IdentityGateViewModelTests
         _exchanges = new Mock<IExchangeDirectory>(MockBehavior.Strict);
         _ports = new Mock<IPortReservationService>(MockBehavior.Strict);
         _settings = new Mock<IDesktopSettingsRepository>(MockBehavior.Strict);
+        _selectionStore = new Mock<IExchangeLaunchSelectionStore>(MockBehavior.Strict);
+        _selectionStore
+            .Setup(s => s.LoadAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid>());
+        _selectionStore
+            .Setup(s => s.SaveAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
         _handoff = new Mock<IWindowHandoffCoordinator>(MockBehavior.Strict);
         _windows = new Mock<IWindowManager>(MockBehavior.Strict);
 
@@ -65,6 +74,7 @@ public sealed class IdentityGateViewModelTests
             _exchanges.Object,
             _ports.Object,
             _settings.Object,
+            _selectionStore.Object,
             _identicons,
             _handoff.Object,
             _windows.Object,
@@ -561,9 +571,9 @@ public sealed class IdentityGateViewModelTests
         _ports
             .Setup(p => p.ProbeAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((int port, CancellationToken _) => new PortProbeResult(PortProbeStatus.Ready, port));
-        _settings
-            .Setup(s => s.GetAppSettingAsync(VaultSettingKeys.SelectedExchangeIds, It.IsAny<CancellationToken>()))
-            .ReturnsAsync($"[\"{selectedId}\"]");
+        _selectionStore
+            .Setup(s => s.LoadAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid> { selectedId });
 
         await _vm.LoadAsync(_session);
 
@@ -583,9 +593,9 @@ public sealed class IdentityGateViewModelTests
         _ports
             .Setup(p => p.ProbeAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((int port, CancellationToken _) => new PortProbeResult(PortProbeStatus.Ready, port));
-        _settings
-            .Setup(s => s.GetAppSettingAsync(VaultSettingKeys.SelectedExchangeIds, It.IsAny<CancellationToken>()))
-            .ReturnsAsync($"[\"{Guid.NewGuid()}\"]");
+        _selectionStore
+            .Setup(s => s.LoadAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HashSet<Guid> { Guid.NewGuid() });
 
         await _vm.LoadAsync(_session);
 
@@ -634,10 +644,9 @@ public sealed class IdentityGateViewModelTests
         Exchanges[0].IsSelectedForLaunch = true;
         await _vm.LaunchPersonasCommand.ExecuteAsync(null);
 
-        _settings.Verify(
-            s => s.SetAppSettingAsync(
-                VaultSettingKeys.SelectedExchangeIds,
-                It.Is<string>(json => json.Contains(selectedId.ToString())),
+        _selectionStore.Verify(
+            s => s.SaveAsync(
+                It.Is<IReadOnlyCollection<Guid>>(ids => ids.Contains(selectedId)),
                 It.IsAny<CancellationToken>()),
             Times.Once,
             "the launch selection must persist so the next gate visit restores it");
@@ -669,11 +678,8 @@ public sealed class IdentityGateViewModelTests
                 () => _settings.Invocations.Any(i => i.Method.Name == nameof(IDesktopSettingsRepository.SaveAsync)),
                 TimeSpan.FromSeconds(5))
             .Should().BeTrue("the auto-start write must still persist the persona row");
-        _settings.Verify(
-            s => s.SetAppSettingAsync(
-                VaultSettingKeys.SelectedExchangeIds,
-                It.IsAny<string>(),
-                It.IsAny<CancellationToken>()),
+        _selectionStore.Verify(
+            s => s.SaveAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()),
             Times.Never,
             "the auto-start write path must not clobber the exchange selection key");
     }
