@@ -51,11 +51,13 @@ public sealed class InMemoryOutboxRepository : IOutboxRepository
 
     public Task<bool> HasPendingPairwiseJobsForChannelAsync(PublicIdentityId ownerId, Percolator.Domain.Channels.ValueObjects.ChannelId channelId, CancellationToken ct = default)
     {
+        var now = DateTimeOffset.UtcNow;
         var pending = _jobs.Values.Any(j =>
             j.OwnerIdentityId == ownerId &&
             j.ChannelId == channelId &&
-            (j.Status == OutboxStatus.Pending || j.Status == OutboxStatus.InFlight) &&
-            j.Route.Type == DeliveryRouteType.RelayedOneToOne);
+            j.Route.Type == DeliveryRouteType.RelayedOneToOne &&
+            ((j.Status == OutboxStatus.InFlight && j.NextAttemptAtUtc > now)
+             || (j.RetryCount == 0 && (j.Status == OutboxStatus.Pending || j.Status == OutboxStatus.InFlight))));
         return Task.FromResult(pending);
     }
 

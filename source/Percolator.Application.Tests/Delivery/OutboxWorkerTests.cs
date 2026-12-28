@@ -247,6 +247,37 @@ public sealed class OutboxWorkerTests
     }
 
     [Test]
+    public async Task ProcessBatchAsync_GroupJobProceedsWhilePairwiseJobSitsInRetryBackoff()
+    {
+        // Regression: an SKDM that already failed once and is waiting out its retry
+        // backoff (e.g. a deleted member's mailbox) must not hold the group fanout
+        // hostage — the receiver-side pending-ingress spool/replay recovers late keys.
+        var pairwiseRoute = DeliveryRoute.RelayedOneToOne(
+            _bobId, RelayEndpoint.Create("percolator://relay.example.com").Value, PublicIdentityId.New());
+        var retryingSkdmJob = OutboxJob.Create(
+            _channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary,
+            pairwiseRoute, "SKDM"u8.ToArray(), _timeProvider,
+            payloadKind: OutboxPayloadKind.PairwisePlaintext).Value!;
+        retryingSkdmJob.MarkInFlight();
+        retryingSkdmJob.RecordFailure(DateTimeOffset.UtcNow.AddMinutes(5));
+        await _outboxRepo.SaveAsync(retryingSkdmJob);
+
+        var groupRoute = DeliveryRoute.RelayedGroup(
+            _channelId, RelayEndpoint.Create("percolator://relay2.example.com").Value, PublicIdentityId.New());
+        var groupJob = OutboxJob.Create(
+            _channelId, _aliceId, DeviceId.Primary, null, null,
+            groupRoute, "group-ciphertext"u8.ToArray(), _timeProvider).Value!;
+        await _outboxRepo.SaveAsync(groupJob);
+
+        int processed = await _worker.ProcessBatchAsync();
+
+        processed.Should().Be(1);
+        groupJob.Status.Should().Be(OutboxStatus.Delivered, "a pairwise job in retry backoff must not block the fanout");
+        _dispatcher.DispatchedJobs.Should().Contain(j => j.Id == groupJob.Id);
+        retryingSkdmJob.Status.Should().Be(OutboxStatus.Pending, "the retrying SKDM keeps its own retry schedule");
+    }
+
+    [Test]
     public async Task ProcessBatchAsync_GroupJobDrainsAfterPairwiseInSameBatch()
     {
         // Same-batch ordering: the pairwise SKDM drains before the group job's

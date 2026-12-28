@@ -215,8 +215,10 @@ public sealed class OutboxWorker
     private async Task ProcessGroupMrmJobAsync(OutboxJob job, CancellationToken ct)
     {
         // Pairwise jobs on a group channel are group control traffic (SKDMs). A
-        // RelayedGroup fanout must not overtake pending/in-flight SKDMs or recipients
+        // RelayedGroup fanout must not overtake in-flight SKDMs or recipients
         // see the ciphertext before the key — Signal's pre-fanout delivery guarantee.
+        // Bounded: jobs already in retry backoff no longer block (the member may be
+        // permanently unreachable) — a late key is recovered by ingress spool/replay.
         if (await _repository.HasPendingPairwiseJobsForChannelAsync(job.OwnerIdentityId, job.ChannelId, ct).ConfigureAwait(false))
         {
             job.Defer(_timeProvider.UtcNow.AddMilliseconds(GroupJobDeferDelayMs));
