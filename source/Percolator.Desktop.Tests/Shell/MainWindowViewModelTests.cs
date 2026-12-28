@@ -269,6 +269,32 @@ public sealed class MainWindowViewModelTests
     }
 
     [Test]
+    public async Task OpenAddConnectionCommand_ForwardsToTransportsSidebar()
+    {
+        using var vm = CreateViewModel();
+
+        await vm.OpenAddConnectionCommand.ExecuteAsync(null);
+
+        _windowManagerMock.Verify(
+            w => w.ShowDialogAsync<AddConnectionDialogViewModel, PublicIdentityId, AddConnectionDialogResult>(
+                _activePersonaId, null),
+            Times.Once);
+    }
+
+    [Test]
+    public async Task OpenAddRelayCommand_ForwardsToTransportsSidebar()
+    {
+        using var vm = CreateViewModel();
+
+        await vm.OpenAddRelayCommand.ExecuteAsync(null);
+
+        _windowManagerMock.Verify(
+            w => w.ShowDialogAsync<AddConnectionDialogViewModel, PublicIdentityId, AddConnectionDialogResult>(
+                _activePersonaId, null),
+            Times.Once);
+    }
+
+    [Test]
     public void CurrentPersonaChanged_ResetsCurrentChatToNull()
     {
         using var vm = CreateViewModel();

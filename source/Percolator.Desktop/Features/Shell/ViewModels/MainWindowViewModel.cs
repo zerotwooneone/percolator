@@ -241,6 +241,14 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         }
     }
 
+    /// <summary>Welcome action — opens the Add Connection dialog (Connect to Peer).</summary>
+    [RelayCommand]
+    private Task OpenAddConnectionAsync() => TransportsSidebar.OpenAddConnectionAsync();
+
+    /// <summary>Welcome action — opens the Add Connection dialog (Add Relay).</summary>
+    [RelayCommand]
+    private Task OpenAddRelayAsync() => TransportsSidebar.OpenAddConnectionAsync();
+
     /// <summary>Ctrl+Shift+L — secure relock back to the vault gate.</summary>
     [RelayCommand]
     private async Task LockSessionAsync(CancellationToken ct)

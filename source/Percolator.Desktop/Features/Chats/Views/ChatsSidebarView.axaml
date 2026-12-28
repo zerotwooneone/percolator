@@ -2,6 +2,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Percolator.Desktop.Features.Chats.ViewModels"
+             xmlns:shell="using:Percolator.Desktop.Features.Shell.ViewModels"
              xmlns:m="using:Percolator.Desktop.Features.Chats.Models"
              xmlns:ui="using:FluentAvalonia.UI.Controls"
              xmlns:controls="using:Percolator.Desktop.Common.Controls"
@@ -14,14 +15,30 @@
             BorderThickness="0,0,1,0">
         <Grid RowDefinitions="Auto,*">
 
-            <!-- Section Header: relay name or shell title -->
+            <!-- Section Header: relay name or shell title; Quick-Switcher entry when idle -->
             <Border Grid.Row="0"
                     Padding="{StaticResource CardPadding}"
                     BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                     BorderThickness="0,0,0,1">
-                <TextBlock Text="{Binding HeaderTitle}"
-                           Theme="{StaticResource SubtitleTextBlockStyle}"
-                           TextTrimming="CharacterEllipsis" />
+                <Grid>
+                    <TextBlock Text="{Binding HeaderTitle}"
+                               Theme="{StaticResource SubtitleTextBlockStyle}"
+                               TextTrimming="CharacterEllipsis"
+                               IsVisible="{Binding HasSelectedRelay}" />
+                    <Button HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left"
+                            IsVisible="{Binding HasNoRelaySelected}"
+                            Command="{Binding $parent[Window].((shell:MainWindowViewModel)DataContext).OpenQuickSwitcherCommand}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <controls:NerdIcon GlyphType="Magnify" FontSize="14" />
+                            <TextBlock Text="Search / Jump…" VerticalAlignment="Center" />
+                            <TextBlock Text="Ctrl+K"
+                                       Theme="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{DynamicResource TextFillColorTertiaryBrush}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
             </Border>
 
             <Grid Grid.Row="1" RowDefinitions="Auto,*,Auto,4,Auto,*,Auto"
