@@ -11,6 +11,18 @@ public enum OutboundConnectionStatus
     Cancelled = 3
 }
 
+/// <summary>Which tab the Add Connection dialog opens on — mirrors the TabControl order.</summary>
+public enum AddConnectionTab
+{
+    ConnectToPeer = 0,
+    AddRelay = 1,
+}
+
+/// <summary>Launch parameters for the Add Connection dialog.</summary>
+public sealed record AddConnectionDialogParams(
+    PublicIdentityId ActivePersonaId,
+    AddConnectionTab InitialTab = AddConnectionTab.ConnectToPeer);
+
 public sealed record AddConnectionDialogResult(
     OutboundConnectionStatus Status,
     PeerInvitationPayload? Invitation = null,

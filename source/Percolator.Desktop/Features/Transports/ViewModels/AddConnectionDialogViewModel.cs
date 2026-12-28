@@ -24,7 +24,7 @@ namespace Percolator.Desktop.Features.Transports.ViewModels;
 
 public sealed partial class AddConnectionDialogViewModel : ViewModelBase
 {
-    private readonly IDialogContext<PublicIdentityId, AddConnectionDialogResult> _dialogContext;
+    private readonly IDialogContext<AddConnectionDialogParams, AddConnectionDialogResult> _dialogContext;
     private readonly IPeerInvitationCodec _invitationCodec;
     private readonly IOutboundConnectionWorkflow _outboundWorkflow;
     private readonly IRelayDirectory _relayDirectory;
@@ -43,7 +43,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     private CancellationTokenSource? _scanCts;
 
     public AddConnectionDialogViewModel(
-        IDialogContext<PublicIdentityId, AddConnectionDialogResult> dialogContext,
+        IDialogContext<AddConnectionDialogParams, AddConnectionDialogResult> dialogContext,
         IPeerInvitationCodec invitationCodec,
         IOutboundConnectionWorkflow outboundWorkflow,
         IRelayDirectory relayDirectory,
@@ -71,7 +71,8 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
 
-        _activePersonaId = dialogContext.Data;
+        _activePersonaId = dialogContext.Data.ActivePersonaId;
+        _selectedTabIndex = (int)dialogContext.Data.InitialTab;
     }
 
 
@@ -113,9 +114,10 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     [ObservableProperty]
     private string? _errorMessage;
 
-    public void Initialize(PublicIdentityId activePersonaId)
+    public void Initialize(AddConnectionDialogParams parameters)
     {
-        _activePersonaId = activePersonaId;
+        _activePersonaId = parameters.ActivePersonaId;
+        SelectedTabIndex = (int)parameters.InitialTab;
     }
 
     partial void OnPeerInvitationInputChanged(string value)
@@ -303,9 +305,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
             {
                 var endpoint = result.Value!;
                 DiscoveredEndpointText = $"Found relay on port {endpoint.Port} — connecting…";
-                RelayEndpointInput = endpoint.Host.Contains(':')
-                    ? $"[{endpoint.Host}]:{endpoint.Port}"
-                    : $"{endpoint.Host}:{endpoint.Port}";
+                RelayEndpointInput = endpoint.HostPort;
                 await SubmitRelayConnectionAsync().ConfigureAwait(true);
                 return;
             }
@@ -351,7 +351,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
             if (RelayHost.Create(hostCandidate) is { IsSuccess: true } hostResult)
             {
                 _pendingScanHost = hostResult.Value;
-                ScanPromptText = $"No port specified — scan {hostResult.Value} for a relay on ports 5100–5199?";
+                ScanPromptText = $"No port specified — scan {hostResult.Value} for a relay on ports {PortRange.DefaultDynamicRange.MinPort}–{PortRange.DefaultDynamicRange.MaxPort}?";
                 IsScanPromptVisible = true;
                 return;
             }

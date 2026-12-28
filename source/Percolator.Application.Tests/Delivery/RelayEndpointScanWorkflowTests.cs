@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Domain.Common;
@@ -19,7 +20,7 @@ public sealed class RelayEndpointScanWorkflowTests
     {
         var probe = new FakePortProbe(openPorts: new HashSet<int> { 5100 });
         var provisioner = new FakeProvisioner(verifiedPorts: new HashSet<int> { 5100 });
-        var sut = new RelayEndpointScanWorkflow(probe, provisioner);
+        var sut = new RelayEndpointScanWorkflow(probe, provisioner, NullLogger<RelayEndpointScanWorkflow>.Instance);
 
         var result = await sut.ScanAsync(Host, Range, progress: null!, CancellationToken.None);
 
@@ -34,7 +35,7 @@ public sealed class RelayEndpointScanWorkflowTests
     {
         var probe = new FakePortProbe(openPorts: new HashSet<int> { 5107, 5144 });
         var provisioner = new FakeProvisioner(verifiedPorts: new HashSet<int> { 5144 });
-        var sut = new RelayEndpointScanWorkflow(probe, provisioner);
+        var sut = new RelayEndpointScanWorkflow(probe, provisioner, NullLogger<RelayEndpointScanWorkflow>.Instance);
 
         var result = await sut.ScanAsync(Host, Range, progress: null!, CancellationToken.None);
 
@@ -48,7 +49,7 @@ public sealed class RelayEndpointScanWorkflowTests
     {
         var probe = new FakePortProbe(openPorts: new HashSet<int> { 5100, 5120 });
         var provisioner = new FakeProvisioner(verifiedPorts: new HashSet<int>());
-        var sut = new RelayEndpointScanWorkflow(probe, provisioner);
+        var sut = new RelayEndpointScanWorkflow(probe, provisioner, NullLogger<RelayEndpointScanWorkflow>.Instance);
 
         var result = await sut.ScanAsync(Host, Range, progress: null!, CancellationToken.None);
 
@@ -62,7 +63,7 @@ public sealed class RelayEndpointScanWorkflowTests
     {
         var probe = new FakePortProbe(openPorts: new HashSet<int>());
         var provisioner = new FakeProvisioner(verifiedPorts: new HashSet<int>());
-        var sut = new RelayEndpointScanWorkflow(probe, provisioner);
+        var sut = new RelayEndpointScanWorkflow(probe, provisioner, NullLogger<RelayEndpointScanWorkflow>.Instance);
 
         var result = await sut.ScanAsync(Host, Range, progress: null!, CancellationToken.None);
 
@@ -78,7 +79,7 @@ public sealed class RelayEndpointScanWorkflowTests
             FaultingPorts = new HashSet<int> { 5123, 5150 }
         };
         var provisioner = new FakeProvisioner(verifiedPorts: new HashSet<int> { 5100 });
-        var sut = new RelayEndpointScanWorkflow(probe, provisioner);
+        var sut = new RelayEndpointScanWorkflow(probe, provisioner, NullLogger<RelayEndpointScanWorkflow>.Instance);
 
         var result = await sut.ScanAsync(Host, Range, progress: null!, CancellationToken.None);
 
@@ -95,7 +96,7 @@ public sealed class RelayEndpointScanWorkflowTests
             OnProbed = t => Task.Delay(Timeout.Infinite, t) // hang — only ct can release
         };
         var provisioner = new FakeProvisioner(verifiedPorts: new HashSet<int> { 5100 });
-        var sut = new RelayEndpointScanWorkflow(probe, provisioner);
+        var sut = new RelayEndpointScanWorkflow(probe, provisioner, NullLogger<RelayEndpointScanWorkflow>.Instance);
         using var cts = new CancellationTokenSource();
 
         var scan = sut.ScanAsync(Host, Range, progress: null!, cts.Token);
@@ -110,7 +111,7 @@ public sealed class RelayEndpointScanWorkflowTests
     {
         var probe = new FakePortProbe(openPorts: new HashSet<int> { 5100 });
         var provisioner = new FakeProvisioner(verifiedPorts: new HashSet<int> { 5100 });
-        var sut = new RelayEndpointScanWorkflow(probe, provisioner);
+        var sut = new RelayEndpointScanWorkflow(probe, provisioner, NullLogger<RelayEndpointScanWorkflow>.Instance);
         var progress = new SyncProgress();
 
         var result = await sut.ScanAsync(Host, Range, progress, CancellationToken.None);
