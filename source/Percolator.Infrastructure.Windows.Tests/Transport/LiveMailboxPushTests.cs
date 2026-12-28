@@ -160,6 +160,7 @@ public sealed class LiveMailboxPushTests
         services.AddSingleton<IRelayServerSecretParamsProvider, StubRelayServerSecretParamsProvider>();
         services.AddSingleton<IRelayProfileRepository, StubRelayProfileRepository>();
         services.AddSingleton<ILocalChunkStore, StubLocalChunkStore>();
+        services.AddSingleton(typeof(PublicIdentityId), PublicIdentityId.New());
         services.AddSingleton<AuthenticatedRelayEndpoint>();
         services.AddSingleton<UnauthenticatedDeliveryEndpoint>();
 
@@ -342,6 +343,7 @@ public sealed class LiveMailboxPushTests
         services.AddSingleton<IRelayServerSecretParamsProvider, StubRelayServerSecretParamsProvider>();
         services.AddSingleton<IRelayProfileRepository, StubRelayProfileRepository>();
         services.AddSingleton<ILocalChunkStore, StubLocalChunkStore>();
+        services.AddSingleton(typeof(PublicIdentityId), PublicIdentityId.New());
         services.AddSingleton<AuthenticatedRelayEndpoint>();
         services.AddSingleton<UnauthenticatedDeliveryEndpoint>();
         return services;

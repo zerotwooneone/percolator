@@ -114,6 +114,7 @@ public sealed class HandshakeServiceTests
             new FakeRelayAnonymousPreKeyClient(),
             new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), _channelRepo, _timeProvider),
             _identityKeyPinStore,
+            _eventPublisher,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupKeyDistributionService>.Instance);
 
         _handshakeResponder = new HandshakeResponder(

@@ -124,6 +124,24 @@ public sealed class DrainScheduler
             Wake();
             return ValueTask.CompletedTask;
         });
+        using var senderKeyInstalled = _events.Subscribe<SenderKeyInstalledApplicationEvent>((ev, _) =>
+        {
+            // A landed SKDM unblocks group envelopes spooled with SENDER_KEY_MISSING —
+            // same deferred replay as roster sync: mark targets, run on the loop.
+            lock (_gate)
+            {
+                foreach (var target in _supervisors.Keys)
+                {
+                    if (target.OwnerIdentityId == ev.LocalOwnerId)
+                    {
+                        _replayRequested.Add(target);
+                    }
+                }
+            }
+
+            Wake();
+            return ValueTask.CompletedTask;
+        });
         using var reconcileTimer = new PeriodicTimer(_options.ReconcileInterval);
         _ = Task.Run(async () =>
         {
