@@ -361,6 +361,16 @@ public sealed class SqliteRelayPreKeyRepository : IRelayPreKeyRepository
         }
     }
 
+    public Task<bool> IsIdentityKeyHostedAsync(IdentityKey identityKey, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(identityKey);
+        var keyBytes = identityKey.Span.ToArray();
+        return WithContextAsync(dbContext =>
+            dbContext.RelayPreKeys
+                .AsNoTracking()
+                .AnyAsync(k => k.IdentityKey == keyBytes, cancellationToken));
+    }
+
     public async Task<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default)
     {
         int totalPurged = 0;

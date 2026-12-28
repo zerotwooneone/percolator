@@ -121,7 +121,9 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddSingleton<ICryptoEngine, SignalCryptoEngine>();
         services.AddSingleton<IGroupWireCodec, Percolator.Infrastructure.Serialization.ProtobufGroupWireCodec>();
         services.AddSingleton<IRelayServerSecretParamsProvider, RelayServerSecretParamsProvider>();
-        services.AddSingleton<RelayAciIdentityKeyPinStore>();
+        services.AddSingleton<IRelayAciIdentityKeyPinRepository>(sp =>
+            new SqliteRelayAciIdentityKeyPinRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
+        services.AddScoped<RelayAciProofOfPossessionService>();
         var relayKeyStore = new InMemoryRelayIdentityKeyStore(relayIdentityId, relayPriv, IdentityKey.FromSpan(relayPub.Span));
         services.AddSingleton<ILocalIdentityKeyStore>(relayKeyStore);
         services.AddSingleton(typeof(PublicIdentityId), relayIdentityId);

@@ -81,6 +81,8 @@ public sealed class LiveMailboxPushTests
             => Task.CompletedTask;
         public Task<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default)
             => Task.FromResult(0);
+        public Task<bool> IsIdentityKeyHostedAsync(Percolator.Domain.Identities.ValueObjects.IdentityKey identityKey, CancellationToken cancellationToken = default)
+            => Task.FromResult(false);
     }
 
     private sealed class StubLocalRelayAssociationRepository : ILocalRelayAssociationRepository

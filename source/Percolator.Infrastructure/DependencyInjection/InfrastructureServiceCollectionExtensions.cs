@@ -286,7 +286,9 @@ public static class InfrastructureServiceCollectionExtensions
         // identity and persisted in the encrypted vault; ACI pins are blind TOFU bindings.
         services.AddSingleton<RelayServerSecretParamsProvider>();
         services.AddSingleton<IRelayServerSecretParamsProvider>(sp => sp.GetRequiredService<RelayServerSecretParamsProvider>());
-        services.AddSingleton<RelayAciIdentityKeyPinStore>();
+        services.AddSingleton<IRelayAciIdentityKeyPinRepository>(sp =>
+            new SqliteRelayAciIdentityKeyPinRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
+        services.AddScoped<RelayAciProofOfPossessionService>();
 
         // Transport & ingress scoped services
         services.AddSingleton<NativeSealedSenderAdapter>();

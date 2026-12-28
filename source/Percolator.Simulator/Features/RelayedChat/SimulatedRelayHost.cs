@@ -225,7 +225,8 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         var cryptoEngine = new SignalCryptoEngine(new CryptographyOptions());
         var zkEngine = new ZkgroupCryptographyService();
         var serverSecretParamsProvider = new RelayServerSecretParamsProvider(contextFactory, zkEngine);
-        var aciPinStore = new RelayAciIdentityKeyPinStore(contextFactory);
+        var aciPinRepository = new SqliteRelayAciIdentityKeyPinRepository(contextFactory);
+        var aciPopService = new RelayAciProofOfPossessionService(aciPinRepository, _preKeyRepository, TimeProvider.System);
 
         // The group relay endpoint signs commit/read responses with the relay identity
         // key. The signing-key row is keyed under the node's stable storage identity so
@@ -331,7 +332,8 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         builder.Services.AddSingleton<ILocalChunkStore>(chunkStore);
         builder.Services.AddSingleton<Percolator.Domain.Security.Ports.ICryptoEngine>(cryptoEngine);
         builder.Services.AddSingleton<IRelayServerSecretParamsProvider>(serverSecretParamsProvider);
-        builder.Services.AddSingleton(aciPinStore);
+        builder.Services.AddSingleton<IRelayAciIdentityKeyPinRepository>(aciPinRepository);
+        builder.Services.AddSingleton(aciPopService);
         builder.Services.AddSingleton<Percolator.Domain.Identities.Ports.ILocalIdentityKeyStore>(identityKeyStore);
         builder.Services.AddSingleton(typeof(PublicIdentityId), RelayIdentityId);
         builder.Services.AddSingleton<IUdpStunEndpointProvider>(new NullUdpStunEndpointProvider());

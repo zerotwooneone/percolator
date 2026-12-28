@@ -93,6 +93,13 @@ internal sealed class SimulatorNotifyingRelayPreKeyRepositoryDecorator : IRelayP
         return _inner.PruneExpiredAsync(cutoffUtc, cancellationToken);
     }
 
+    public Task<bool> IsIdentityKeyHostedAsync(
+        IdentityKey identityKey,
+        CancellationToken cancellationToken = default)
+    {
+        return _inner.IsIdentityKeyHostedAsync(identityKey, cancellationToken);
+    }
+
     public int GetAvailableOpkCount(RelayDeviceAccountId account)
     {
         if (_availableOpkCounts.TryGetValue(account, out var count))

@@ -37,4 +37,12 @@ public interface IRelayPreKeyRepository
     /// Provider implementations batch internally; returns the total number of entries purged.
     /// </summary>
     Task<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns <c>true</c> when any hosted pre-key bundle on this relay publishes the given
+    /// identity key. Implementations must resolve server-side (EXISTS), never by loading rows.
+    /// </summary>
+    Task<bool> IsIdentityKeyHostedAsync(
+        Percolator.Domain.Identities.ValueObjects.IdentityKey identityKey,
+        CancellationToken cancellationToken = default);
 }
