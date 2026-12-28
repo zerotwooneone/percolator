@@ -4,10 +4,11 @@ namespace Percolator.Desktop.Features.Transports.Models;
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
-using ObservableCollections;
 
 /// <summary>
 /// Base type for Left-Rail slots: a concrete <see cref="RelayChannelModel"/> relay tile or a
@@ -28,8 +29,14 @@ public sealed partial class RelayFolderModel : RelayRailItemModel
     /// <summary>Stable folder identity used by the persisted layout DTO.</summary>
     public RelayFolderId FolderId { get; }
 
-    /// <summary>Member relays in display order. Mutated only by <c>RelayStateService</c>.</summary>
-    public ObservableList<RelayChannelModel> Relays { get; }
+    /// <summary>
+    /// Member relays in display order, bound directly by the folder member
+    /// <c>ItemsControl</c>. <c>ObservableCollection</c> (not <c>ObservableList</c>) because
+    /// the latter does not implement <c>INotifyCollectionChanged</c> — Avalonia would render
+    /// only the bind-time snapshot and never see member adds/removes. Mutated only by
+    /// <c>RelayStateService</c>, exclusively on the UI thread [UISS-002].
+    /// </summary>
+    public ObservableCollection<RelayChannelModel> Relays { get; }
 
     [ObservableProperty]
     private string _name;
@@ -57,14 +64,14 @@ public sealed partial class RelayFolderModel : RelayRailItemModel
         _name = name;
         _isExpanded = isExpanded;
         _editName = name;
-        Relays = new ObservableList<RelayChannelModel>();
+        Relays = new ObservableCollection<RelayChannelModel>();
         Relays.CollectionChanged += OnMembersChanged;
     }
 
-    private void OnMembersChanged(in NotifyCollectionChangedEventArgs<RelayChannelModel> _)
+    private void OnMembersChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        // Rewire member subscriptions from scratch — spans in the event args cannot be
-        // captured, and a full rebind stays correct under add/remove/move/reset alike.
+        // Rewire member subscriptions from scratch — a full rebind stays correct
+        // under add/remove/move/reset alike.
         foreach (var member in _subscribedMembers)
         {
             member.PropertyChanged -= OnMemberPropertyChanged;
