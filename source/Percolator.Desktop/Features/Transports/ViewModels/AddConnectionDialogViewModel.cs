@@ -135,9 +135,9 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         if (!string.IsNullOrWhiteSpace(value))
         {
             var trimmed = value.Trim();
-            if (trimmed.StartsWith("percolator://", StringComparison.OrdinalIgnoreCase))
+            if (trimmed.StartsWith(RelayEndpoint.SchemePrefix, StringComparison.OrdinalIgnoreCase))
             {
-                var stripped = trimmed["percolator://".Length..].Trim();
+                var stripped = trimmed[RelayEndpoint.SchemePrefix.Length..].Trim();
                 if (stripped != value)
                 {
                     RelayEndpointInput = stripped;
@@ -238,9 +238,9 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     private static string StripEndpointScheme(string? input)
     {
         var clean = (input ?? string.Empty).Trim();
-        if (clean.StartsWith("percolator://", StringComparison.OrdinalIgnoreCase))
+        if (clean.StartsWith(RelayEndpoint.SchemePrefix, StringComparison.OrdinalIgnoreCase))
         {
-            clean = clean["percolator://".Length..].Trim();
+            clean = clean[RelayEndpoint.SchemePrefix.Length..].Trim();
         }
 
         return clean.TrimEnd('/');

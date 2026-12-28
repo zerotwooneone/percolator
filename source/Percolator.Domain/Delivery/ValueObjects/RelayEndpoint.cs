@@ -9,6 +9,12 @@ namespace Percolator.Domain.Delivery.ValueObjects;
 /// </summary>
 public sealed record RelayEndpoint
 {
+    /// <summary>The URI scheme required for Percolator relay endpoints.</summary>
+    public const string Scheme = "percolator";
+
+    /// <summary>The scheme prefix including the URI authority separator (<c>percolator://</c>).</summary>
+    public const string SchemePrefix = Scheme + "://";
+
     public string Value { get; }
     public string Host { get; }
     public int? Port { get; }
@@ -38,16 +44,16 @@ public sealed record RelayEndpoint
                     "INVALID_RELAY_ENDPOINT", "Relay endpoint is not a valid URI."));
             }
 
-            if (!uri.Scheme.Equals("percolator", StringComparison.OrdinalIgnoreCase))
+            if (!uri.Scheme.Equals(Scheme, StringComparison.OrdinalIgnoreCase))
             {
                 return DomainResult<RelayEndpoint>.Failure(new DomainError(
-                    "INVALID_RELAY_SCHEME", $"Invalid scheme '{uri.Scheme}'. Only 'percolator://' is supported."));
+                    "INVALID_RELAY_SCHEME", $"Invalid scheme '{uri.Scheme}'. Only '{SchemePrefix}' is supported."));
             }
 
             var host = uri.Host;
             var port = uri.Port > 0 ? (int?)uri.Port : null;
             var formattedHost = host.Contains(':') && !host.StartsWith('[') ? $"[{host}]" : host;
-            var normalizedValue = port.HasValue ? $"percolator://{formattedHost}:{port.Value}" : $"percolator://{formattedHost}";
+            var normalizedValue = port.HasValue ? $"{SchemePrefix}{formattedHost}:{port.Value}" : $"{SchemePrefix}{formattedHost}";
             return DomainResult<RelayEndpoint>.Success(new RelayEndpoint(normalizedValue, host, port));
         }
 
@@ -59,14 +65,14 @@ public sealed record RelayEndpoint
                 var portPart = trimmed.Substring(closingBracket + 2);
                 if (int.TryParse(portPart, out var port) && port is >= 1 and <= 65535)
                 {
-                    return DomainResult<RelayEndpoint>.Success(new RelayEndpoint($"percolator://[{hostPart}]:{port}", hostPart, port));
+                    return DomainResult<RelayEndpoint>.Success(new RelayEndpoint($"{SchemePrefix}[{hostPart}]:{port}", hostPart, port));
                 }
 
                 return DomainResult<RelayEndpoint>.Failure(new DomainError(
                     "INVALID_RELAY_PORT", $"Port '{portPart}' in relay endpoint must be an integer between 1 and 65535."));
             }
 
-            return DomainResult<RelayEndpoint>.Success(new RelayEndpoint($"percolator://[{hostPart}]", hostPart, null));
+            return DomainResult<RelayEndpoint>.Success(new RelayEndpoint($"{SchemePrefix}[{hostPart}]", hostPart, null));
         }
 
         var colonIndex = trimmed.LastIndexOf(':');
@@ -79,7 +85,7 @@ public sealed record RelayEndpoint
 
                 if (int.TryParse(portPart, out var port) && port is >= 1 and <= 65535)
                 {
-                    return DomainResult<RelayEndpoint>.Success(new RelayEndpoint($"percolator://{hostPart}:{port}", hostPart, port));
+                    return DomainResult<RelayEndpoint>.Success(new RelayEndpoint($"{SchemePrefix}{hostPart}:{port}", hostPart, port));
                 }
 
                 return DomainResult<RelayEndpoint>.Failure(new DomainError(
@@ -87,7 +93,7 @@ public sealed record RelayEndpoint
             }
         }
 
-        return DomainResult<RelayEndpoint>.Success(new RelayEndpoint($"percolator://{trimmed}", trimmed, null));
+        return DomainResult<RelayEndpoint>.Success(new RelayEndpoint($"{SchemePrefix}{trimmed}", trimmed, null));
     }
 
     public static RelayEndpoint Parse(string endpoint)
@@ -115,7 +121,7 @@ public sealed record RelayEndpoint
 
         var trimmedHost = host.Trim();
         var formattedHost = trimmedHost.Contains(':') && !trimmedHost.StartsWith('[') ? $"[{trimmedHost}]" : trimmedHost;
-        return new RelayEndpoint($"percolator://{formattedHost}:{port}", trimmedHost, port);
+        return new RelayEndpoint($"{SchemePrefix}{formattedHost}:{port}", trimmedHost, port);
     }
 
     public static RelayEndpoint FromUri(Uri uri)
