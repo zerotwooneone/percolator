@@ -15,6 +15,7 @@ using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Transports.Models;
+using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -36,6 +37,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     private readonly IClipboardService _clipboardService;
     private readonly IPersonaDirectory _personaDirectory;
     private readonly IConversationStateService _conversationStateService;
+    private readonly IRelayStateService _relayStateService;
     private readonly ILogger<AddConnectionDialogViewModel> _logger;
     private readonly TimeProvider _timeProvider;
 
@@ -55,6 +57,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         IClipboardService clipboardService,
         IPersonaDirectory personaDirectory,
         IConversationStateService conversationStateService,
+        IRelayStateService relayStateService,
         ILogger<AddConnectionDialogViewModel> logger,
         TimeProvider timeProvider)
     {
@@ -69,6 +72,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         _clipboardService = clipboardService ?? throw new ArgumentNullException(nameof(clipboardService));
         _personaDirectory = personaDirectory ?? throw new ArgumentNullException(nameof(personaDirectory));
         _conversationStateService = conversationStateService ?? throw new ArgumentNullException(nameof(conversationStateService));
+        _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
 
@@ -210,6 +214,52 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
 
         try
         {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30), _timeProvider);
+
+            // Peer on an unlinked relay: offer to join it first. The link workflow
+            // verifies the relay's proved signing key against the invitation BEFORE
+            // any mailbox registration / pre-key upload (fails closed on mismatch).
+            var directoryEntries = await _relayDirectory.ListAsync(cts.Token).ConfigureAwait(true);
+            var alreadyLinked = directoryEntries.Any(e =>
+                e.RelayIdentityId == payload.RelayIdentityId &&
+                e.LinkedOwnerIdentityIds.Contains(_activePersonaId.Value));
+            if (!alreadyLinked)
+            {
+                var confirm = await _dialogService.ShowAsync(new DialogRequest(
+                    "Join Relay to Reach Peer?",
+                    $"This peer is reachable on '{payload.RelayEndpoint.Value}', a Relay your persona has not linked. Linking lets that Relay's operator correlate your PublicIdentityId with other Relays you use. Link this Relay and connect?",
+                    "Link && Connect",
+                    "Cancel"), cts.Token, host: _dialogContext.WindowHandle).ConfigureAwait(true);
+                if (confirm != DialogResult.Primary)
+                {
+                    return;
+                }
+
+                ProbeStatusText = "Linking persona to the peer's relay...";
+                var linkResult = await OffUiThread.RunAsync(t =>
+                    _relayLinkWorkflow.LinkAndBootstrapRemoteRelayAsync(
+                        _activePersonaId.Value,
+                        DeviceId.Primary,
+                        payload.RelayEndpoint,
+                        initialOneTimePreKeyCount: 20u,
+                        expectedRelaySigningKey: payload.RelaySigningPublicKey,
+                        ct: t),
+                    cts.Token)
+                    .ConfigureAwait(true);
+                if (linkResult.IsFailure)
+                {
+                    _logger.LogWarning("Join-relay bootstrap failed for {Endpoint}: {Error}",
+                        payload.RelayEndpoint, linkResult.Error.Description);
+                    ErrorMessage = linkResult.Error.Description;
+                    return;
+                }
+
+                // Refresh the Left Rail so the newly linked relay renders immediately.
+                await _relayStateService.LoadRelaysForPersonaAsync(_activePersonaId.Value, cts.Token)
+                    .ConfigureAwait(true);
+                ProbeStatusText = "Probing network route...";
+            }
+
             var workflowResult = await OffUiThread.RunAsync(t =>
                 _outboundWorkflow.ConnectAsync(
                     _activePersonaId.Value,
@@ -456,7 +506,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
                     DeviceId.Primary,
                     relayEndpoint,
                     initialOneTimePreKeyCount: 20u,
-                    t),
+                    ct: t),
                 cts.Token)
                 .ConfigureAwait(true);
 
