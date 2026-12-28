@@ -307,13 +307,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
     public ValueTask<int> PruneExpiredEnvelopesAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default) =>
         _inner.PruneExpiredEnvelopesAsync(cutoffUtc, ct);
 
-    public IDisposable SubscribeMailbox(
-        RelayDeviceAccountId account,
-        ChannelWriter<RelayQueuedEnvelopeRecord> writer)
-    {
-        return _inner.SubscribeMailbox(account, writer);
-    }
-
     public async ValueTask<bool> AcknowledgeEnvelopeAsync(
         RelayDeviceAccountId account,
         MailboxQueueId queueId,

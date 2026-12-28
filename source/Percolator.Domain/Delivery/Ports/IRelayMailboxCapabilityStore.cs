@@ -3,7 +3,6 @@ namespace Percolator.Domain.Delivery.Ports;
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -124,16 +123,6 @@ public interface IRelayMailboxCapabilityStore
     /// physically, not only on read.
     /// </summary>
     ValueTask<int> PruneExpiredEnvelopesAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default);
-
-    /// <summary>
-    /// Registers a live-envelope subscriber for a connected mailbox stream.
-    /// Notification is best-effort: implementations persist before notifying and
-    /// push via <c>TryWrite</c>, so a full channel drops only the live copy — the
-    /// envelope still arrives on the next connect's initial replay.
-    /// </summary>
-    IDisposable SubscribeMailbox(
-        RelayDeviceAccountId account,
-        ChannelWriter<RelayQueuedEnvelopeRecord> writer);
 
     ValueTask<bool> AcknowledgeEnvelopeAsync(
         RelayDeviceAccountId account,

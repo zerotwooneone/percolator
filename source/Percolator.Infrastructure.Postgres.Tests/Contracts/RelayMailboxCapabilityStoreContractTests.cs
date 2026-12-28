@@ -282,6 +282,8 @@ public sealed class SqliteRelayMailboxCapabilityStoreContractTests : RelayMailbo
             new Percolator.Infrastructure.Persistence.Repositories.SqliteRelayMailboxCapabilityStore(
                 _factory,
                 new SystemDateTimeProvider(),
+                new Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker(
+                    Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker>.Instance),
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Infrastructure.Persistence.Repositories.SqliteRelayMailboxCapabilityStore>.Instance));
 
     protected override async Task<byte[]?> ReadStoredDrainTokenAsync(RelayDeviceAccountId account)
@@ -327,6 +329,8 @@ public sealed class PostgresRelayMailboxCapabilityStoreContractTests : RelayMail
             new Infrastructure.Postgres.Persistence.Repositories.PostgresRelayMailboxCapabilityStore(
                 PostgresFixture.ContextFactory,
                 new SystemDateTimeProvider(),
+                new Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker(
+                    Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker>.Instance),
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<Infrastructure.Postgres.Persistence.Repositories.PostgresRelayMailboxCapabilityStore>.Instance));
 
     protected override async Task<byte[]?> ReadStoredDrainTokenAsync(RelayDeviceAccountId account)

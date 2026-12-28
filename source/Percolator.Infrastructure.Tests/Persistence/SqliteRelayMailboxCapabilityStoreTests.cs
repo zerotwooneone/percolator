@@ -15,6 +15,7 @@ using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
+using Percolator.Infrastructure.Transport;
 
 [TestFixture]
 public sealed class SqliteRelayMailboxCapabilityStoreTests
@@ -26,6 +27,7 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
 
     private SqliteTestDb _testDb = null!;
     private MutableDateTimeProvider _timeProvider = null!;
+    private InMemoryMailboxNotificationBroker _broker = null!;
     private SqliteRelayMailboxCapabilityStore _store = null!;
 
     [SetUp]
@@ -33,7 +35,9 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
     {
         _testDb = new SqliteTestDb();
         _timeProvider = new MutableDateTimeProvider();
-        _store = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider,
+        _broker = new InMemoryMailboxNotificationBroker(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<InMemoryMailboxNotificationBroker>.Instance);
+        _store = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider, _broker,
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
     }
 
@@ -65,7 +69,7 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
         await _store.RegisterVerifiedAsync(routingToken, deliveryToken, drainToken);
 
         // A new store instance over a fresh DbContext simulates a process restart.
-        var restartedStore = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider,
+        var restartedStore = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider, _broker,
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
 
         (await restartedStore.VerifyDrainTokenAsync(routingToken, drainToken)).Should().BeTrue();
@@ -140,7 +144,7 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
         await _store.EnqueueEnvelopeAsync(routingToken, first);
         await _store.EnqueueEnvelopeAsync(routingToken, second);
 
-        var restartedStore = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider,
+        var restartedStore = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider, _broker,
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
         var held = await restartedStore.GetEnvelopesAsync(routingToken);
         held.Select(e => e.QueueId.Value).Should().Equal("q-1", "q-2");
@@ -171,7 +175,7 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
         await _store.RegisterAsync(routingToken, DeliveryToken.FromSpan(RandomBytes(16)), DrainToken.GenerateRandom());
 
         var channel = Channel.CreateUnbounded<RelayQueuedEnvelopeRecord>();
-        using var subscription = _store.SubscribeMailbox(routingToken, channel.Writer);
+        using var subscription = _broker.Subscribe(routingToken, channel.Writer);
 
         var envelope = Envelope("q-live", 0x33);
         await _store.EnqueueEnvelopeAsync(routingToken, envelope);
@@ -331,7 +335,7 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
         (await _store.GetEnvelopesAsync(d1)).Should().BeEmpty();
 
         var channel = Channel.CreateUnbounded<RelayQueuedEnvelopeRecord>();
-        using var sub = _store.SubscribeMailbox(d1, channel.Writer);
+        using var sub = _broker.Subscribe(d1, channel.Writer);
         var onlineEnv = new MailboxEnvelope(EnvelopeId.New(), d1, new byte[] { 2 }, _timeProvider.UtcNow, _timeProvider.UtcNow.AddMinutes(5));
         (await _store.EnqueueMultiDeviceAsync(
             owner, uak, false,

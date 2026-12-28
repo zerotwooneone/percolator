@@ -2,12 +2,10 @@ namespace Percolator.Infrastructure.Postgres.Persistence.Repositories;
 
 using System;
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -26,9 +24,9 @@ using Percolator.Infrastructure.Postgres.Persistence.Entities;
 /// the authorized delivery-token ring (cap 10), and queued sealed envelopes.
 /// Live stream subscriptions are transient and stay in memory.
 /// Secret-token comparisons always run via <see cref="CryptographicOperations.FixedTimeEquals"/>
-/// after loading rows — never inside SQL. Queued-envelope expiry is lazy: read paths
-/// filter <c>expires_at_utc</c> and quota accounting counts only unexpired rows —
-/// no background sweep (§5.7 of postgres-sql.md).
+/// after loading rows — never inside SQL. Queued-envelope expiry is enforced on read
+/// (filters <c>expires_at_utc</c>, quota counts unexpired rows only) and physically by
+/// the hosted <c>RelayQueuedEnvelopePruner</c> sweep.
 /// </summary>
 public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilityStore
 {
@@ -36,18 +34,20 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
 
     private readonly IDbContextFactory<PercolatorRelayDbContext> _contextFactory;
     private readonly IDateTimeProvider _timeProvider;
+    private readonly IMailboxNotificationBroker _broker;
     private readonly ILogger<PostgresRelayMailboxCapabilityStore> _logger;
-    private readonly ConcurrentDictionary<RelayDeviceAccountId, List<ChannelWriter<RelayQueuedEnvelopeRecord>>> _subscribers = new();
     private readonly SemaphoreSlim _enqueueLock = new(1, 1);
     private readonly SemaphoreSlim _registerLock = new(1, 1);
 
     public PostgresRelayMailboxCapabilityStore(
         IDbContextFactory<PercolatorRelayDbContext> contextFactory,
         IDateTimeProvider timeProvider,
+        IMailboxNotificationBroker broker,
         ILogger<PostgresRelayMailboxCapabilityStore> logger)
     {
         _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _broker = broker ?? throw new ArgumentNullException(nameof(broker));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -434,7 +434,7 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
             _enqueueLock.Release();
         }
 
-        NotifySubscribers(account, envelope);
+        _broker.Publish(account, envelope);
     }
 
     public async ValueTask<DomainResult> EnqueueEnvelopeAsync(
@@ -489,7 +489,7 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
             _enqueueLock.Release();
         }
 
-        NotifySubscribers(account, record);
+        _broker.Publish(account, record);
         return DomainResult.Success();
     }
 
@@ -589,7 +589,7 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
             _enqueueLock.Release();
         }
 
-        NotifySubscribers(account, record);
+        _broker.Publish(account, record);
         return DomainResult<MismatchedDeviceSet?>.Success(null);
     }
 
@@ -729,7 +729,7 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
 
         foreach (var (account, record) in toNotify)
         {
-            NotifySubscribers(account, record);
+            _broker.Publish(account, record);
         }
 
         return DomainResult<MismatchedDeviceSet?>.Success(null);
@@ -871,7 +871,7 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
 
         foreach (var (account, record) in toNotify)
         {
-            NotifySubscribers(account, record);
+            _broker.Publish(account, record);
         }
 
         return DomainResult<MultiRecipientEnqueueOutcome>.Success(
@@ -937,29 +937,6 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
         }
 
         return totalPurged;
-    }
-
-    public IDisposable SubscribeMailbox(
-        RelayDeviceAccountId account,
-        ChannelWriter<RelayQueuedEnvelopeRecord> writer)
-    {
-        ArgumentNullException.ThrowIfNull(writer);
-        var writers = _subscribers.GetOrAdd(account, _ => new List<ChannelWriter<RelayQueuedEnvelopeRecord>>());
-        lock (writers)
-        {
-            writers.Add(writer);
-            _logger.LogDebug(
-                "Mailbox subscriber added for owner {OwnerId} device {DeviceId} (total {Count})",
-                account.OwnerIdentityId.Value, account.DeviceId.Value, writers.Count);
-        }
-
-        return new Subscription(() =>
-        {
-            lock (writers)
-            {
-                writers.Remove(writer);
-            }
-        });
     }
 
     public async ValueTask<bool> AcknowledgeEnvelopeAsync(
@@ -1103,57 +1080,9 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
         return lengths.Sum(len => (long)len);
     }
 
-    private void NotifySubscribers(RelayDeviceAccountId account, RelayQueuedEnvelopeRecord envelope)
-    {
-        if (!_subscribers.TryGetValue(account, out var writers))
-        {
-            // The subscriber-list join runs on every missed lookup — only pay for it
-            // when a Debug sink is actually attached.
-            if (_logger.IsEnabled(LogLevel.Debug))
-            {
-                _logger.LogDebug(
-                    "No live mailbox subscribers for owner {OwnerId} device {DeviceId}; envelope {QueueId} waits for next session drain (subscribed devices: {SubscribedAccounts})",
-                    account.OwnerIdentityId.Value, account.DeviceId.Value, envelope.QueueId.Value,
-                    string.Join(",", _subscribers.Keys.Select(k => $"{k.OwnerIdentityId.Value:N}/{k.DeviceId.Value}")));
-            }
-            return;
-        }
-
-        ChannelWriter<RelayQueuedEnvelopeRecord>[] snapshot;
-        lock (writers)
-        {
-            snapshot = writers.ToArray();
-        }
-
-        foreach (var writer in snapshot)
-        {
-            var accepted = writer.TryWrite(envelope);
-            _logger.LogDebug(
-                "Live push of envelope {QueueId} to subscriber of owner {OwnerId} device {DeviceId}: {Result}",
-                envelope.QueueId.Value, account.OwnerIdentityId.Value, account.DeviceId.Value,
-                accepted ? "accepted" : "channel-full");
-        }
-    }
-
     private static RelayQueuedEnvelopeRecord ToRecord(RelayQueuedEnvelopeEntity entity) => new(
         MailboxQueueId.Parse(entity.QueueId),
         entity.EnvelopePayload,
         entity.EnqueuedAtUtc,
         entity.EnvelopeType == 0u ? 1u : entity.EnvelopeType);
-
-    private sealed class Subscription : IDisposable
-    {
-        private readonly Action _unsubscribe;
-        private int _disposed;
-
-        public Subscription(Action unsubscribe) => _unsubscribe = unsubscribe;
-
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0)
-            {
-                _unsubscribe();
-            }
-        }
-    }
 }

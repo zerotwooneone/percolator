@@ -38,6 +38,7 @@ public static class RelayServerServiceCollectionExtensions
         services.TryAddSingleton<NativeSealedSenderAdapter>();
         services.TryAddSingleton<InMemorySwarmTrackerRegistry>();
         services.TryAddSingleton<InMemoryTransferPipeBroker>();
+        services.TryAddSingleton<IMailboxNotificationBroker, InMemoryMailboxNotificationBroker>();
 
         services.TryAddSingleton<ZkgroupCryptographyService>();
         services.TryAddSingleton<IZkGroupVerifier>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());

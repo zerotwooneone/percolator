@@ -37,6 +37,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
     private static readonly TimeSpan SenderCertificateTtl = TimeSpan.FromHours(24);
 
     private readonly IRelayMailboxCapabilityStore _capabilityStore;
+    private readonly IMailboxNotificationBroker _notificationBroker;
     private readonly IRelayPreKeyRepository _preKeyRepository;
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IRelayHostingPolicyProvider _policyProvider;
@@ -54,6 +55,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
     public AuthenticatedRelayEndpoint(
         IRelayMailboxCapabilityStore capabilityStore,
+        IMailboxNotificationBroker notificationBroker,
         IRelayPreKeyRepository preKeyRepository,
         ICryptoEngine cryptoEngine,
         IRelayHostingPolicyProvider policyProvider,
@@ -70,6 +72,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         ZkgroupCryptographyService? zkgroupCrypto = null)
     {
         _capabilityStore = capabilityStore ?? throw new ArgumentNullException(nameof(capabilityStore));
+        _notificationBroker = notificationBroker ?? throw new ArgumentNullException(nameof(notificationBroker));
         _preKeyRepository = preKeyRepository ?? throw new ArgumentNullException(nameof(preKeyRepository));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _policyProvider = policyProvider ?? throw new ArgumentNullException(nameof(policyProvider));
@@ -319,7 +322,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
                 FullMode = BoundedChannelFullMode.Wait
             });
 
-        using var subscription = _capabilityStore.SubscribeMailbox(account, liveChannel.Writer);
+        using var subscription = _notificationBroker.Subscribe(account, liveChannel.Writer);
         _logger.LogDebug(
             "Mailbox stream authenticated for owner {OwnerId} device {DeviceId}",
             account.OwnerIdentityId.Value, account.DeviceId.Value);

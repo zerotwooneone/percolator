@@ -211,6 +211,7 @@ public static class SqliteInfrastructureServiceCollectionExtensions
         services.AddSingleton<IRelayRegistrationRepository, SqliteRelayRegistrationRepository>();
         services.AddSingleton<IRelayDirectory, RelayDirectoryService>();
         services.AddSingleton<IRelayMailboxCapabilityStore, SqliteRelayMailboxCapabilityStore>();
+        services.TryAddSingleton<IMailboxNotificationBroker, InMemoryMailboxNotificationBroker>();
         services.AddSingleton<IVaultSettingsStore, SqliteVaultSettingsStore>();
 
         // Handler repositories & CQRS query services — singleton consumers of the pooled context factory.

@@ -5,7 +5,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery;
@@ -27,11 +26,16 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         public List<byte[]> AuthorizedDeliveryTokens { get; } = new();
         public byte[] DrainToken { get; set; } = Array.Empty<byte>();
         public List<(RelayQueuedEnvelopeRecord Record, DateTimeOffset ExpiresAtUtc)> Envelopes { get; } = new();
-        public List<ChannelWriter<RelayQueuedEnvelopeRecord>> Subscribers { get; } = new();
         public object Lock { get; } = new();
     }
 
     private readonly ConcurrentDictionary<RelayDeviceAccountId, MailboxEntry> _mailboxes = new();
+    private readonly IMailboxNotificationBroker? _broker;
+
+    public FakeRelayMailboxCapabilityStore(IMailboxNotificationBroker? broker = null)
+    {
+        _broker = broker;
+    }
 
     public ValueTask RegisterAsync(
         RelayDeviceAccountId account,
@@ -144,17 +148,12 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
     private void EnqueueRecord(RelayDeviceAccountId account, RelayQueuedEnvelopeRecord envelope, DateTimeOffset expiresAtUtc)
     {
         var entry = _mailboxes.GetOrAdd(account, _ => new MailboxEntry());
-        List<ChannelWriter<RelayQueuedEnvelopeRecord>> subscribers;
         lock (entry.Lock)
         {
             entry.Envelopes.Add((envelope, expiresAtUtc));
-            subscribers = new List<ChannelWriter<RelayQueuedEnvelopeRecord>>(entry.Subscribers);
         }
 
-        foreach (var sub in subscribers)
-        {
-            sub.TryWrite(envelope);
-        }
+        _broker?.Publish(account, envelope);
     }
 
     public async ValueTask<DomainResult> EnqueueEnvelopeAsync(
@@ -307,11 +306,9 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
             {
                 EnqueueRecord(account, record, env.ExpiresAtUtc);
             }
-            else if (_mailboxes.TryGetValue(account, out var entry))
+            else if (_mailboxes.ContainsKey(account))
             {
-                List<ChannelWriter<RelayQueuedEnvelopeRecord>> subs;
-                lock (entry.Lock) { subs = new List<ChannelWriter<RelayQueuedEnvelopeRecord>>(entry.Subscribers); }
-                foreach (var s in subs) s.TryWrite(record);
+                _broker?.Publish(account, record);
             }
         }
 
@@ -407,17 +404,6 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         return ValueTask.FromResult(total);
     }
 
-    public IDisposable SubscribeMailbox(RelayDeviceAccountId account, ChannelWriter<RelayQueuedEnvelopeRecord> writer)
-    {
-        var entry = _mailboxes.GetOrAdd(account, _ => new MailboxEntry());
-        lock (entry.Lock)
-        {
-            entry.Subscribers.Add(writer);
-        }
-
-        return new Subscription(entry, writer);
-    }
-
     public ValueTask<bool> AcknowledgeEnvelopeAsync(RelayDeviceAccountId account, MailboxQueueId queueId, CancellationToken ct = default)
     {
         if (!_mailboxes.TryGetValue(account, out var entry))
@@ -435,26 +421,6 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
 
             entry.Envelopes.RemoveAt(idx);
             return ValueTask.FromResult(true);
-        }
-    }
-
-    private sealed class Subscription : IDisposable
-    {
-        private readonly MailboxEntry _entry;
-        private readonly ChannelWriter<RelayQueuedEnvelopeRecord> _writer;
-
-        public Subscription(MailboxEntry entry, ChannelWriter<RelayQueuedEnvelopeRecord> writer)
-        {
-            _entry = entry;
-            _writer = writer;
-        }
-
-        public void Dispose()
-        {
-            lock (_entry.Lock)
-            {
-                _entry.Subscribers.Remove(_writer);
-            }
         }
     }
 }

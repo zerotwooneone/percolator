@@ -18,6 +18,7 @@ using Percolator.Infrastructure.Maintenance;
 using Percolator.Infrastructure.Persistence.Entities;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
+using Percolator.Infrastructure.Transport;
 
 [TestFixture]
 public sealed class RelayQueuedEnvelopePrunerTests
@@ -29,6 +30,8 @@ public sealed class RelayQueuedEnvelopePrunerTests
         var store = new SqliteRelayMailboxCapabilityStore(
             testDb.ContextFactory,
             new SystemDateTimeProvider(),
+            new InMemoryMailboxNotificationBroker(
+                NullLogger<InMemoryMailboxNotificationBroker>.Instance),
             NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
 
         var act = () => new RelayQueuedEnvelopePruner(store, null!, TimeProvider.System);
@@ -42,6 +45,8 @@ public sealed class RelayQueuedEnvelopePrunerTests
         var store = new SqliteRelayMailboxCapabilityStore(
             testDb.ContextFactory,
             new SystemDateTimeProvider(),
+            new InMemoryMailboxNotificationBroker(
+                NullLogger<InMemoryMailboxNotificationBroker>.Instance),
             NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
 
         var t0 = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
@@ -114,6 +119,8 @@ public sealed class RelayQueuedEnvelopePrunerTests
         var store = new SqliteRelayMailboxCapabilityStore(
             testDb.ContextFactory,
             new SystemDateTimeProvider(),
+            new InMemoryMailboxNotificationBroker(
+                NullLogger<InMemoryMailboxNotificationBroker>.Instance),
             NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
 
         var t0 = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);

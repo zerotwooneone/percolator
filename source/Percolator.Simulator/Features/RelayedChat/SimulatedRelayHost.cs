@@ -205,9 +205,11 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
             }
         }
 
+        var notificationBroker = new Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker>.Instance);
         _capabilityStore = new SimulatorNotifyingRelayCapabilityStoreDecorator(
             Id,
-            new SqliteRelayMailboxCapabilityStore(contextFactory, _virtualClock,
+            new SqliteRelayMailboxCapabilityStore(contextFactory, _virtualClock, notificationBroker,
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance),
             contextFactory,
             evt => _events.OnNext(evt));
@@ -339,6 +341,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         builder.Services.AddSingleton(typeof(PublicIdentityId), RelayIdentityId);
         builder.Services.AddSingleton<IUdpStunEndpointProvider>(new NullUdpStunEndpointProvider());
         builder.Services.AddSingleton<IDbContextFactory<PercolatorDbContext>>(contextFactory);
+        builder.Services.AddSingleton<Percolator.Domain.Delivery.Ports.IMailboxNotificationBroker>(notificationBroker);
 
         builder.Services.AddPercolatorRelayServer(RelayIdentityId);
 

@@ -98,8 +98,11 @@ public sealed class AuthenticatedRelayEndpointTests
     {
         var time = new FixedTime();
         var engine = new SignalCryptoEngine(new CryptographyOptions());
+        var broker = new Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker>.Instance);
         return new AuthenticatedRelayEndpoint(
-            new FakeRelayMailboxCapabilityStore(),
+            new FakeRelayMailboxCapabilityStore(broker),
+            broker,
             new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
             engine,
             new StubPolicyProvider(policy ?? RelayHostingPolicy.Default),

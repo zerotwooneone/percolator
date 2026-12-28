@@ -128,6 +128,7 @@ public sealed class PostgresRelayCompositionTests
         provider.GetRequiredService<IRelayProfileRepository>().Should().NotBeNull();
         provider.GetRequiredService<IRelayLedgerRepository>().Should().NotBeNull();
         provider.GetRequiredService<IRelayMailboxCapabilityStore>().Should().NotBeNull();
+        provider.GetRequiredService<IMailboxNotificationBroker>().Should().NotBeNull();
     }
 
     [Test]

@@ -108,6 +108,7 @@ public sealed class WindowsPeerGrpcTofuRoundTripTests
         services.AddSingleton<Percolator.Infrastructure.Transport.Relay.RelayEphemeralTokenStore>();
         services.AddSingleton<Percolator.Domain.Delivery.Ports.IZkGroupVerifier, Percolator.Infrastructure.Security.ZkgroupCryptographyService>();
         services.AddSingleton<Percolator.Infrastructure.Security.IRelayServerSecretParamsProvider, StubRelayServerSecretParamsProvider>();
+        services.AddSingleton(typeof(Percolator.Domain.Identities.PublicIdentityId), Percolator.Domain.Identities.PublicIdentityId.New());
         services.AddSingleton<UnauthenticatedDeliveryEndpoint>();
 
         var serviceProvider = services.BuildServiceProvider();
