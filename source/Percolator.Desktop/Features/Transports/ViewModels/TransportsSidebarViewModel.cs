@@ -88,21 +88,9 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
             .ObserveOnCurrentSynchronizationContext()
             .Subscribe(target =>
             {
-                if (target is LeftRailTarget.RelayTarget relayTarget)
-                {
-                    var match = Relays.FirstOrDefault(r => r.RelayIdentityId == relayTarget.RelayIdentityId);
-                    if (!ReferenceEquals(_selectedRelay, match))
-                    {
-                        SetSelectedRelay(match);
-                    }
-                }
-                else
-                {
-                    if (_selectedRelay != null)
-                    {
-                        SetSelectedRelay(null);
-                    }
-                }
+                SelectedRelay = target is LeftRailTarget.RelayTarget relayTarget
+                    ? Relays.FirstOrDefault(r => r.RelayIdentityId == relayTarget.RelayIdentityId)
+                    : null;
             })
             .AddTo(ref Bag);
 
@@ -148,6 +136,14 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     [ObservableProperty]
     private RelayChannelModel? _selectedRelay;
 
+    partial void OnSelectedRelayChanging(RelayChannelModel? oldValue, RelayChannelModel? newValue)
+    {
+        // Keeps RelayChannelModel.IsSelected consistent whether the change came from a rail
+        // click or an external nav-target sync; drives the selection-pill visual.
+        if (oldValue != null) oldValue.IsSelected = false;
+        if (newValue != null) newValue.IsSelected = true;
+    }
+
     partial void OnSelectedRelayChanged(RelayChannelModel? value)
     {
         if (value != null)
@@ -156,16 +152,6 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         }
     }
 
-    /// <summary>Single funnel for selection changes — keeps <see cref="RelayChannelModel.IsSelected"/>
-    /// consistent whether the change came from a rail click or an external nav-target sync.</summary>
-    private void SetSelectedRelay(RelayChannelModel? value)
-    {
-        if (ReferenceEquals(_selectedRelay, value)) return;
-        if (_selectedRelay != null) _selectedRelay.IsSelected = false;
-        _selectedRelay = value;
-        if (value != null) value.IsSelected = true;
-        OnPropertyChanged(nameof(SelectedRelay));
-    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasCurrentPersona))]

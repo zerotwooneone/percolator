@@ -392,11 +392,37 @@ public sealed partial class ChatViewModel : ViewModelBase
                     _messagesList.Add(vm);
                 }
             }
+
+            RecomputeAuthorHeaders();
         }
 
         if (incomingAuthorIds.Count > 0 && myId.IsValid)
         {
             _ = EnrichAuthorProfilesAsync(myId, incomingAuthorIds);
+        }
+    }
+
+    /// <summary>
+    /// Recomputes the 5-minute sender-group headers in a single pass. Runs after every
+    /// reload because in-place tombstoning/eviction can force a later message to grow a header.
+    /// Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    private void RecomputeAuthorHeaders()
+    {
+        for (var i = 0; i < _messagesList.Count; i++)
+        {
+            var model = _messagesList[i].Model;
+            var showHeader = true;
+            if (i > 0)
+            {
+                var prev = _messagesList[i - 1].Model;
+                showHeader = !(prev.AuthorId == model.AuthorId
+                    && prev.IsOutgoing == model.IsOutgoing
+                    && model.TimestampUtc - prev.TimestampUtc <= TimeSpan.FromMinutes(5)
+                    && !prev.IsTombstone);
+            }
+
+            model.ShowAuthorHeader = showHeader;
         }
     }
 
