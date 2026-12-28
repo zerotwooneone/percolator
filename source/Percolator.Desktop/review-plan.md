@@ -45,8 +45,13 @@
 | R28 | — | `e3034b51` | Fix `peer_profiles` dropped at every unlock (snake_case vs PascalCase column check) |
 | R29 | — | `4ad662b9` | Add copy host:port button to relay inspector |
 | R30 | — | `a0ffc60f` | Rewrite ui-refresh plan: 10 ordered tickets with verified contracts (third merge `569058fb`) |
+| R31 | UIR-01 | `be25b41d` | Fix 6 misrendered NerdGlyph codepoints, add 11 verified glyphs |
+| R32 | UIR-02 | `a3844efe` | Left rail polish — selection pill, health-dot binding, 44px targets |
+| R33 | UIR-03 | `465d77a6` | Shell chrome — quick-switcher header, welcome actions, dead composer (fourth merge `a87274b9`) |
 
 Second merge (`ce9d4e93`): one conflict in `SqlCipherSchemaMigrator` — resolved to desktop-impl's side (ctor now takes `ILogger<SqliteDatabaseMigrator>` and passes it through; supersedes the REV-09 `NullLogger` adapter at that call site). Post-merge build + all unit suites green (Desktop 328/329, Infra 481, App 276, Chat 195).
+
+Fourth merge (`a87274b9`): clean, no conflicts — 3 UIR commits (10 files, +218/-55, incl. new `RelayStatusToBrushConverter`). Post-merge build clean; Desktop tests green both TFMs (334/335). New `MVVMTK0034` warnings on `TransportsSidebarViewModel._selectedRelay` came from upstream UIR-02.
 
 ---
 
