@@ -427,7 +427,8 @@ public sealed partial class ChatViewModel : ViewModelBase
                 showHeader = !(prev.AuthorId == model.AuthorId
                     && prev.IsOutgoing == model.IsOutgoing
                     && model.TimestampUtc - prev.TimestampUtc <= TimeSpan.FromMinutes(5)
-                    && !prev.IsTombstone);
+                    && !prev.IsTombstone
+                    && !prev.IsExpired);
             }
 
             model.ShowAuthorHeader = showHeader;

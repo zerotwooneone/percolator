@@ -30,18 +30,31 @@ public sealed class DeliveryStatusToGlyphConverter : IValueConverter
         throw new NotSupportedException();
 }
 
-/// <summary>Maps <see cref="MessageDeliveryStatus"/> onto a theme brush.</summary>
-public sealed class DeliveryStatusToBrushConverter : IValueConverter
+/// <summary>
+/// Maps <see cref="MessageDeliveryStatus"/> onto an on-accent receipt brush — the receipt
+/// renders inside the outgoing bubble, whose background is the accent fill, so palette
+/// keys must be the on-accent text set: Read is the primary (bright) tone, everything
+/// pending is the dimmed secondary tone, Failed stays critical. Implements
+/// <see cref="IMultiValueConverter"/> so views can add the ancestor
+/// <c>TopLevel.ActualThemeVariant</c> as a second binding input — theme switches then
+/// re-run the conversion instead of leaving the receipt on the stale palette.
+/// </summary>
+public sealed class DeliveryStatusToBrushConverter : IValueConverter, IMultiValueConverter
 {
     public static readonly DeliveryStatusToBrushConverter Instance = new();
+
+    private static readonly IBrush DimmedOnAccent = new SolidColorBrush(Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF));
+
+    public object? Convert(IList<object?> values, Type targetType, object? parameter, CultureInfo culture) =>
+        Convert(values.Count > 0 ? values[0] : null, targetType, parameter, culture);
 
     public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
     {
         var key = value switch
         {
-            MessageDeliveryStatus.Read => "AccentFillColorDefaultBrush",
+            MessageDeliveryStatus.Read => "TextOnAccentFillColorPrimaryBrush",
             MessageDeliveryStatus.Failed => "SystemFillColorCriticalBrush",
-            _ => "TextFillColorSecondaryBrush",
+            _ => "TextOnAccentFillColorSecondaryBrush",
         };
 
         if (Avalonia.Application.Current?.TryFindResource(
@@ -51,7 +64,12 @@ public sealed class DeliveryStatusToBrushConverter : IValueConverter
             return brush;
         }
 
-        return Avalonia.Media.Brushes.Gray;
+        return key switch
+        {
+            "TextOnAccentFillColorPrimaryBrush" => Avalonia.Media.Brushes.White,
+            "SystemFillColorCriticalBrush" => Avalonia.Media.Brushes.Red,
+            _ => DimmedOnAccent,
+        };
     }
 
     public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
