@@ -16,7 +16,7 @@ public sealed class RelayEndpointScanWorkflowTests
     private static readonly PortRange Range = PortRange.DefaultDynamicRange;
 
     [Test]
-    public async Task Scan_CanonicalPortVerified_ReturnsItsEndpoint()
+    public async Task Scan_CanonicalPortVerified_ReturnsSingleCandidate()
     {
         var probe = new FakePortProbe(openPorts: new HashSet<int> { 5100 });
         var provisioner = new FakeProvisioner(verifiedPorts: new HashSet<int> { 5100 });
@@ -25,13 +25,13 @@ public sealed class RelayEndpointScanWorkflowTests
         var result = await sut.ScanAsync(Host, Range, progress: null!, CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
-        result.Value!.Port.Should().Be(5100);
+        result.Value!.Should().ContainSingle().Which.Endpoint.Port.Should().Be(5100);
         provisioner.ProbeCalls.Should().ContainSingle().Which.Port.Should().Be(5100,
             "Phase B only runs PoP verification on TCP-open ports");
     }
 
     [Test]
-    public async Task Scan_OnlyLaterPortVerified_ReturnsThatEndpoint()
+    public async Task Scan_OnlyLaterPortVerified_ReturnsOnlyThatCandidate()
     {
         var probe = new FakePortProbe(openPorts: new HashSet<int> { 5107, 5144 });
         var provisioner = new FakeProvisioner(verifiedPorts: new HashSet<int> { 5144 });
@@ -40,8 +40,24 @@ public sealed class RelayEndpointScanWorkflowTests
         var result = await sut.ScanAsync(Host, Range, progress: null!, CancellationToken.None);
 
         result.IsSuccess.Should().BeTrue();
-        result.Value!.Port.Should().Be(5144);
+        result.Value!.Should().ContainSingle().Which.Endpoint.Port.Should().Be(5144);
         provisioner.ProbeCalls.Should().HaveCount(2);
+    }
+
+    [Test]
+    public async Task Scan_MultipleVerifiedPorts_ReturnsAllCandidatesAscending()
+    {
+        var probe = new FakePortProbe(openPorts: new HashSet<int> { 5100, 5123, 5144 });
+        var provisioner = new FakeProvisioner(verifiedPorts: new HashSet<int> { 5100, 5123, 5144 });
+        var sut = new RelayEndpointScanWorkflow(probe, provisioner, NullLogger<RelayEndpointScanWorkflow>.Instance);
+
+        var result = await sut.ScanAsync(Host, Range, progress: null!, CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value!.Select(c => c.Endpoint.Port).Should().Equal(
+            new int?[] { 5100, 5123, 5144 },
+            "every verified port is returned — the user picks, the scan must not pick the first win");
+        result.Value!.Select(c => c.RelayIdentityId).Should().OnlyHaveUniqueItems();
     }
 
     [Test]
@@ -174,8 +190,11 @@ public sealed class RelayEndpointScanWorkflowTests
             ProbeCalls.Add(endpoint);
             if (endpoint.Port.HasValue && _verifiedPorts.Contains(endpoint.Port.Value))
             {
+                // Distinct key per port so each candidate derives a distinct RelayIdentityId.
+                var keyBytes = new byte[32];
+                BitConverter.GetBytes(endpoint.Port.Value).CopyTo(keyBytes, 0);
                 return Task.FromResult(DomainResult<IdentityKey>.Success(
-                    IdentityKey.FromBytes(new byte[32])));
+                    IdentityKey.FromBytes(keyBytes)));
             }
 
             return Task.FromResult(DomainResult<IdentityKey>.Failure(

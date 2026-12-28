@@ -119,10 +119,15 @@
                                 HorizontalAlignment="Center" />
                     </StackPanel>
 
-                    <TextBlock Text="{Binding DiscoveredEndpointText}"
-                               Foreground="{DynamicResource SystemFillColorSuccessBrush}"
-                               TextWrapping="Wrap"
-                               IsVisible="{Binding DiscoveredEndpointText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                    <!-- Scan results: every verified relay is a candidate — user picks one, then Add Relay -->
+                    <StackPanel Spacing="8" IsVisible="{Binding IsScanResultsVisible}">
+                        <TextBlock Text="{Binding ScanResultsText}"
+                                   Foreground="{DynamicResource SystemFillColorSuccessBrush}"
+                                   TextWrapping="Wrap" />
+                        <ListBox ItemsSource="{Binding ScanCandidates}"
+                                 SelectedItem="{Binding SelectedScanCandidate, Mode=TwoWay}"
+                                 MaxHeight="160" />
+                    </StackPanel>
 
                     <!-- Progressive Feedback during probing -->
                     <StackPanel Spacing="8" IsVisible="{Binding IsProbing}">

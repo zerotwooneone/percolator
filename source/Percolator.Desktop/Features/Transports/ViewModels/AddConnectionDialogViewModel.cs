@@ -3,6 +3,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
+using ObservableCollections;
 using Percolator.Application.Delivery;
 using IOutboundConnectionWorkflow = Percolator.Application.Connections.IOutboundConnectionWorkflow;
 using AppOutboundStatus = Percolator.Application.Connections.OutboundConnectionStatus;
@@ -101,8 +102,19 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     [ObservableProperty]
     private string _scanProgressText = string.Empty;
 
+    /// <summary>All relays that verified during the scan — the user picks one, then clicks Add Relay.</summary>
+    public ObservableList<RelayScanCandidateItem> ScanCandidates { get; } = new();
+
     [ObservableProperty]
-    private string? _discoveredEndpointText;
+    [NotifyCanExecuteChangedFor(nameof(SubmitRelayConnectionCommand))]
+    private bool _isScanResultsVisible;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SubmitRelayConnectionCommand))]
+    private RelayScanCandidateItem? _selectedScanCandidate;
+
+    [ObservableProperty]
+    private string? _scanResultsText;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SubmitPeerConnectionCommand))]
@@ -129,6 +141,14 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
             {
                 PeerInvitationInput = trimmed;
             }
+        }
+    }
+
+    partial void OnSelectedScanCandidateChanged(RelayScanCandidateItem? value)
+    {
+        if (value is not null)
+        {
+            RelayEndpointInput = value.Endpoint.HostPort;
         }
     }
 
@@ -235,7 +255,15 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     }
 
     private bool CanSubmitRelayConnection() =>
-        !IsProbing && !IsScanning && !IsScanPromptVisible && IsRelayInputRecognized(RelayEndpointInput);
+        !IsProbing && !IsScanning && !IsScanPromptVisible && IsRelayInputRecognized(RelayEndpointInput)
+        && (!IsScanResultsVisible || HasExplicitPort(RelayEndpointInput));
+
+    /// <summary>
+    /// While scan results are showing, submission requires a port in the input —
+    /// otherwise a bare host would resubmit and loop back into the scan prompt.
+    /// </summary>
+    private static bool HasExplicitPort(string? input) =>
+        RelayEndpoint.Create(StripEndpointScheme(input)) is { IsSuccess: true } r && r.Value!.Port.HasValue;
 
     private static string StripEndpointScheme(string? input)
     {
@@ -284,7 +312,10 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         IsScanPromptVisible = false;
         IsScanning = true;
         ErrorMessage = null;
-        DiscoveredEndpointText = null;
+        ScanCandidates.Clear();
+        SelectedScanCandidate = null;
+        ScanResultsText = null;
+        IsScanResultsVisible = false;
         ScanProgressText = $"Probing {host}…";
         _scanCts = new CancellationTokenSource();
 
@@ -303,10 +334,22 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
 
             if (result.IsSuccess)
             {
-                var endpoint = result.Value!;
-                DiscoveredEndpointText = $"Found relay on port {endpoint.Port} — connecting…";
-                RelayEndpointInput = endpoint.HostPort;
-                await SubmitRelayConnectionAsync().ConfigureAwait(true);
+                // Every verified port is a candidate — the user picks one and clicks
+                // Add Relay; the scan never submits on their behalf.
+                foreach (var candidate in result.Value!)
+                {
+                    ScanCandidates.Add(new RelayScanCandidateItem(candidate.Endpoint, candidate.RelayIdentityId));
+                }
+
+                ScanResultsText = ScanCandidates.Count == 1
+                    ? $"Found 1 relay on {host} — confirm, then Add Relay:"
+                    : $"Found {ScanCandidates.Count} relays on {host} — pick one, then Add Relay:";
+                IsScanResultsVisible = true;
+                if (ScanCandidates.Count == 1)
+                {
+                    SelectedScanCandidate = ScanCandidates[0];
+                }
+
                 return;
             }
 
@@ -352,6 +395,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
             {
                 _pendingScanHost = hostResult.Value;
                 ScanPromptText = $"No port specified — scan {hostResult.Value} for a relay on ports {PortRange.DefaultDynamicRange.MinPort}–{PortRange.DefaultDynamicRange.MaxPort}?";
+                IsScanResultsVisible = false;
                 IsScanPromptVisible = true;
                 return;
             }

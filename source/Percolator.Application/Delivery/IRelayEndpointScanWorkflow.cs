@@ -1,5 +1,6 @@
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Application.Delivery;
@@ -9,20 +10,28 @@ namespace Percolator.Application.Delivery;
 public sealed record RelayScanProgress(int PortsProbed, int PortsTotal, int? OpenPort, int? VerifiedPort);
 
 /// <summary>
-/// Consent-gated canonical-port scan: sweeps <see cref="PortRange.DefaultDynamicRange"/>
+/// A relay verified during a scan: the endpoint it answered on plus the
+/// <see cref="PublicIdentityId"/> derived from its proved signing key — the same
+/// identity a subsequent link would pin, so the user picks a verifiable target.
+/// </summary>
+public sealed record RelayScanCandidate(RelayEndpoint Endpoint, PublicIdentityId RelayIdentityId);
+
+/// <summary>
+/// Consent-gated endpoint scan: sweeps <see cref="PortRange.DefaultDynamicRange"/>
 /// on a portless relay host, TCP-probing first and running the gRPC PoP identity check
 /// (<see cref="Ports.IRelayMailboxProvisioner.ProbeRelayIdentityAsync"/>) only on ports
-/// that accept connections. The first verified relay wins.
+/// that accept connections. Returns every verified relay — the caller presents the
+/// candidates and the user picks; the scan never picks for them.
 /// </summary>
 public interface IRelayEndpointScanWorkflow
 {
     /// <summary>
-    /// Scans <paramref name="range"/> on <paramref name="host"/>; returns the verified
-    /// endpoint or <c>NO_RELAY_FOUND</c> when every open port rejects the PoP probe or
-    /// no port accepts TCP. Honors <paramref name="ct"/> at every await.
-    /// <paramref name="progress"/> is optional — pass null for a headless scan.
+    /// Scans <paramref name="range"/> on <paramref name="host"/>; returns all verified
+    /// candidates (ascending port order) or <c>NO_RELAY_FOUND</c> when every open port
+    /// rejects the PoP probe or no port accepts TCP. Honors <paramref name="ct"/> at
+    /// every await. <paramref name="progress"/> is optional — pass null for a headless scan.
     /// </summary>
-    Task<DomainResult<RelayEndpoint>> ScanAsync(
+    Task<DomainResult<IReadOnlyList<RelayScanCandidate>>> ScanAsync(
         RelayHost host,
         PortRange range,
         IProgress<RelayScanProgress>? progress,

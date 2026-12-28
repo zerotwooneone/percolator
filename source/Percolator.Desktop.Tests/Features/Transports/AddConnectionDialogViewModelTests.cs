@@ -615,7 +615,7 @@ public sealed class AddConnectionDialogViewModelTests
     [Test]
     public async Task CancelScan_ReturnsToEditing()
     {
-        var scanGate = new TaskCompletionSource<DomainResult<RelayEndpoint>>();
+        var scanGate = new TaskCompletionSource<DomainResult<IReadOnlyList<RelayScanCandidate>>>();
         _mockScanWorkflow
             .Setup(w => w.ScanAsync(
                 It.IsAny<RelayHost>(), It.IsAny<PortRange>(),
@@ -634,11 +634,11 @@ public sealed class AddConnectionDialogViewModelTests
 
         await scanTask;
         vm.IsScanning.Should().BeFalse();
-        vm.DiscoveredEndpointText.Should().BeNull();
+        vm.ScanResultsText.Should().BeNull();
     }
 
     [Test]
-    public async Task ConfirmScan_VerifiedEndpoint_FillsInputAndContinuesLinkFlow()
+    public async Task ConfirmScan_SingleCandidate_PreSelectsButWaitsForAddRelay()
     {
         var endpoint = RelayEndpoint.FromHostAndPort("10.0.217.7", 5144);
         SetupSuccessfulLinkPath(endpoint);
@@ -646,15 +646,60 @@ public sealed class AddConnectionDialogViewModelTests
             .Setup(w => w.ScanAsync(
                 It.IsAny<RelayHost>(), It.IsAny<PortRange>(),
                 It.IsAny<IProgress<RelayScanProgress>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<RelayEndpoint>.Success(endpoint));
+            .ReturnsAsync(DomainResult<IReadOnlyList<RelayScanCandidate>>.Success(
+                new[] { new RelayScanCandidate(endpoint, PublicIdentityId.New()) }));
 
         var vm = CreateViewModel();
         vm.RelayEndpointInput = "10.0.217.7";
         await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
         await vm.ConfirmScanCommand.ExecuteAsync(null);
 
+        // Single candidate pre-selects and fills the input, but the dialog must NOT
+        // submit until the user clicks Add Relay.
+        vm.ScanCandidates.Should().ContainSingle();
+        vm.SelectedScanCandidate.Should().NotBeNull();
+        vm.IsScanResultsVisible.Should().BeTrue();
         vm.RelayEndpointInput.Should().Be("10.0.217.7:5144");
+        _dialogResult.Should().BeNull("the scan never submits on the user's behalf");
+
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
+
         _dialogResult.Should().NotBeNull();
+        _dialogResult!.Status.Should().Be(OutboundConnectionStatus.RelayAdded);
+    }
+
+    [Test]
+    public async Task ConfirmScan_MultipleCandidates_NoPreSelection_SubmitBlockedUntilPicked()
+    {
+        var ep1 = RelayEndpoint.FromHostAndPort("10.0.217.7", 5100);
+        var ep2 = RelayEndpoint.FromHostAndPort("10.0.217.7", 5144);
+        SetupSuccessfulLinkPath(ep2);
+        _mockScanWorkflow
+            .Setup(w => w.ScanAsync(
+                It.IsAny<RelayHost>(), It.IsAny<PortRange>(),
+                It.IsAny<IProgress<RelayScanProgress>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<IReadOnlyList<RelayScanCandidate>>.Success(
+                new[]
+                {
+                    new RelayScanCandidate(ep1, PublicIdentityId.New()),
+                    new RelayScanCandidate(ep2, PublicIdentityId.New())
+                }));
+
+        var vm = CreateViewModel();
+        vm.RelayEndpointInput = "10.0.217.7";
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
+        await vm.ConfirmScanCommand.ExecuteAsync(null);
+
+        vm.ScanCandidates.Should().HaveCount(2);
+        vm.SelectedScanCandidate.Should().BeNull();
+        vm.SubmitRelayConnectionCommand.CanExecute(null).Should().BeFalse(
+            "a bare host while results are showing must not resubmit into the scan loop");
+
+        vm.SelectedScanCandidate = vm.ScanCandidates[1];
+        vm.RelayEndpointInput.Should().Be("10.0.217.7:5144");
+        vm.SubmitRelayConnectionCommand.CanExecute(null).Should().BeTrue();
+
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
         _dialogResult!.Status.Should().Be(OutboundConnectionStatus.RelayAdded);
     }
 
@@ -665,7 +710,7 @@ public sealed class AddConnectionDialogViewModelTests
             .Setup(w => w.ScanAsync(
                 It.IsAny<RelayHost>(), It.IsAny<PortRange>(),
                 It.IsAny<IProgress<RelayScanProgress>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<RelayEndpoint>.Failure(
+            .ReturnsAsync(DomainResult<IReadOnlyList<RelayScanCandidate>>.Failure(
                 new DomainError("NO_RELAY_FOUND", "no relay")));
 
         var vm = CreateViewModel();
