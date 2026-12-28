@@ -1,8 +1,10 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/ViewModel.spec.md before modifying this file.
 
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Percolator.Application.Ports;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Startup.Models;
 using Percolator.Desktop.Features.Startup.ViewModels;
@@ -17,6 +19,9 @@ public sealed class VaultUnlockViewModelTests
     private Mock<IDatabaseUnlockCoordinator> _unlockCoordinator = null!;
     private Mock<IWindowHandoffCoordinator> _handoff = null!;
     private Mock<IPersonaDirectory> _personas = null!;
+    private Mock<IDesktopSettingsRepository> _settings = null!;
+    private Mock<IExchangeDirectory> _exchanges = null!;
+    private Mock<IPortReservationService> _ports = null!;
     private VaultUnlockViewModel _vm = null!;
 
     [SetUp]
@@ -25,8 +30,14 @@ public sealed class VaultUnlockViewModelTests
         _unlockCoordinator = new Mock<IDatabaseUnlockCoordinator>(MockBehavior.Strict);
         _handoff = new Mock<IWindowHandoffCoordinator>(MockBehavior.Strict);
         _personas = new Mock<IPersonaDirectory>(MockBehavior.Strict);
+        _settings = new Mock<IDesktopSettingsRepository>(MockBehavior.Strict);
+        _exchanges = new Mock<IExchangeDirectory>(MockBehavior.Strict);
+        _ports = new Mock<IPortReservationService>(MockBehavior.Strict);
+        _settings
+            .Setup(s => s.GetAppSettingAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string?)null);
         _vm = new VaultUnlockViewModel(
-            _unlockCoordinator.Object, _handoff.Object);
+            _unlockCoordinator.Object, _handoff.Object, NullLogger<VaultUnlockViewModel>.Instance);
     }
 
     /// <summary>
@@ -39,6 +50,15 @@ public sealed class VaultUnlockViewModelTests
         services
             .Setup(p => p.GetService(typeof(IPersonaDirectory)))
             .Returns(_personas.Object);
+        services
+            .Setup(p => p.GetService(typeof(IDesktopSettingsRepository)))
+            .Returns(_settings.Object);
+        services
+            .Setup(p => p.GetService(typeof(IExchangeDirectory)))
+            .Returns(_exchanges.Object);
+        services
+            .Setup(p => p.GetService(typeof(IPortReservationService)))
+            .Returns(_ports.Object);
         var session = new Mock<IAuthenticatedSession>();
         session.SetupGet(s => s.Services).Returns(services.Object);
         return session;
@@ -274,6 +294,114 @@ public sealed class VaultUnlockViewModelTests
             h => h.TransitionToGateAsync(session.Object, It.IsAny<CancellationToken>()),
             Times.Once,
             "auto-start requires exactly one flagged persona — two must surface the gate");
+    }
+
+    [Test]
+    public async Task Unlock_AutoStart_WithPersistedExchange_YieldsExchangeDescriptors()
+    {
+        var session = CreateSession();
+        var persona = new PersonaDirectoryEntry(PublicIdentityId.New(), "Alice", true, 0);
+        var relayId = Guid.NewGuid();
+        var exchangeEntry = new ExchangeDirectoryEntry(
+            relayId, "Local Relay", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
+
+        _unlockCoordinator
+            .Setup(c => c.UnlockAsync(It.IsAny<VaultPassphrase>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UnlockResult.Success(session.Object));
+        _personas
+            .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<PersonaDirectoryEntry> { persona });
+        _settings
+            .Setup(s => s.GetAppSettingAsync(VaultSettingKeys.SelectedExchangeIds, It.IsAny<CancellationToken>()))
+            .ReturnsAsync($"[\"{relayId}\"]");
+        _settings
+            .Setup(s => s.GetAsync(relayId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IdentityLaunchSettings?)null);
+        _settings
+            .Setup(s => s.SaveAsync(
+                It.IsAny<Guid>(), It.IsAny<IdentityLaunchSettings>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _exchanges
+            .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { exchangeEntry });
+        _exchanges
+            .Setup(e => e.StartSelfHostedEndpointAsync(
+                It.IsAny<ExchangeLaunchDescriptor>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((int?)5102);
+        var lease = new Mock<IPortLease>();
+        lease.SetupGet(l => l.Port).Returns(5102);
+        _ports
+            .Setup(p => p.AcquireAsync(5102, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(lease.Object);
+        _handoff
+            .Setup(h => h.TransitionToMainShellAsync(
+                session.Object,
+                It.IsAny<IReadOnlyList<PersonaLaunchDescriptor>>(),
+                It.IsAny<IReadOnlyList<ExchangeLaunchDescriptor>>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        _vm.Password = "correct";
+        await _vm.UnlockCommand.ExecuteAsync(null);
+
+        _handoff.Verify(
+            h => h.TransitionToMainShellAsync(
+                session.Object,
+                It.IsAny<IReadOnlyList<PersonaLaunchDescriptor>>(),
+                It.Is<IReadOnlyList<ExchangeLaunchDescriptor>>(l =>
+                    l.Count == 1 && l[0].RelayIdentityId == relayId && l[0].RequestedPort == 5102),
+                It.IsAny<CancellationToken>()),
+            Times.Once,
+            "the persisted exchange selection must auto-launch alongside the persona");
+        _handoff.Verify(
+            h => h.TransitionToGateAsync(It.IsAny<IAuthenticatedSession>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        lease.Verify(l => l.Dispose(), Times.Never,
+            "a successfully handed-off lease is owned by the handoff, not the VM");
+    }
+
+    [Test]
+    public async Task Unlock_AutoStart_WhenExchangePortUnavailable_FallsBackToGate()
+    {
+        var session = CreateSession();
+        var persona = new PersonaDirectoryEntry(PublicIdentityId.New(), "Alice", true, 0);
+        var relayId = Guid.NewGuid();
+        var exchangeEntry = new ExchangeDirectoryEntry(
+            relayId, "Local Relay", "percolator://127.0.0.1:5102", 5102, IsSelfHosted: true, Array.Empty<Guid>());
+
+        _unlockCoordinator
+            .Setup(c => c.UnlockAsync(It.IsAny<VaultPassphrase>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UnlockResult.Success(session.Object));
+        _personas
+            .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<PersonaDirectoryEntry> { persona });
+        _settings
+            .Setup(s => s.GetAppSettingAsync(VaultSettingKeys.SelectedExchangeIds, It.IsAny<CancellationToken>()))
+            .ReturnsAsync($"[\"{relayId}\"]");
+        _exchanges
+            .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { exchangeEntry });
+        _ports
+            .Setup(p => p.AcquireAsync(5102, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IPortLease?)null);
+        _handoff
+            .Setup(h => h.TransitionToGateAsync(session.Object, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        _vm.Password = "correct";
+        await _vm.UnlockCommand.ExecuteAsync(null);
+
+        _handoff.Verify(
+            h => h.TransitionToGateAsync(session.Object, It.IsAny<CancellationToken>()),
+            Times.Once,
+            "an exchange that cannot bind any port surfaces on the gate, not a silent drop");
+        _handoff.Verify(
+            h => h.TransitionToMainShellAsync(
+                It.IsAny<IAuthenticatedSession>(),
+                It.IsAny<IReadOnlyList<PersonaLaunchDescriptor>>(),
+                It.IsAny<IReadOnlyList<ExchangeLaunchDescriptor>>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
     }
 
 }

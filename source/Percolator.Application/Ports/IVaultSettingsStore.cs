@@ -37,6 +37,9 @@ public static class VaultSettingKeys
 
     /// <summary>Persisted shell theme — serialized <c>AppTheme</c> name (Dark/Light/HighContrast).</summary>
     public const string Theme = "Shell.Theme";
+
+    /// <summary>JSON <c>Guid[]</c> of relay identity ids whose exchange tiles were selected at the last launch.</summary>
+    public const string SelectedExchangeIds = "Gate.SelectedExchangeIds";
 }
 
 /// <summary>

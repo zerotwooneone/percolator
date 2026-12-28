@@ -543,4 +543,144 @@ public sealed class IdentityGateViewModelTests
         Exchanges[0].DisplayName.Should().Be("Local Relay");
         Exchanges[0].IsSelfHosted.Should().BeTrue();
     }
+
+    [Test]
+    public async Task LoadAsync_RestoresPersistedExchangeSelection()
+    {
+        ArrangeDirectory(Entry("Alice"));
+
+        var selectedId = Guid.NewGuid();
+        var otherId = Guid.NewGuid();
+        _exchanges
+            .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                GateExchangeFixtures.SelfHosted(selectedId),
+                GateExchangeFixtures.SelfHosted(otherId, 5104, "Relay Two")
+            });
+        _ports
+            .Setup(p => p.ProbeAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((int port, CancellationToken _) => new PortProbeResult(PortProbeStatus.Ready, port));
+        _settings
+            .Setup(s => s.GetAppSettingAsync(VaultSettingKeys.SelectedExchangeIds, It.IsAny<CancellationToken>()))
+            .ReturnsAsync($"[\"{selectedId}\"]");
+
+        await _vm.LoadAsync(_session);
+
+        Exchanges.Count.Should().Be(2);
+        Exchanges[0].IsSelectedForLaunch.Should().BeTrue("the persisted relay id restores its launch selection");
+        Exchanges[1].IsSelectedForLaunch.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task LoadAsync_StalePersistedExchangeId_IsSkipped()
+    {
+        ArrangeDirectory(Entry("Alice"));
+
+        _exchanges
+            .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { GateExchangeFixtures.SelfHosted(Guid.NewGuid()) });
+        _ports
+            .Setup(p => p.ProbeAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((int port, CancellationToken _) => new PortProbeResult(PortProbeStatus.Ready, port));
+        _settings
+            .Setup(s => s.GetAppSettingAsync(VaultSettingKeys.SelectedExchangeIds, It.IsAny<CancellationToken>()))
+            .ReturnsAsync($"[\"{Guid.NewGuid()}\"]");
+
+        await _vm.LoadAsync(_session);
+
+        Exchanges[0].IsSelectedForLaunch.Should().BeFalse(
+            "a persisted id with no matching exchange in the directory must be ignored");
+    }
+
+    [Test]
+    public async Task LaunchPersonas_PersistsSelectedExchangeIds()
+    {
+        ArrangeDirectory(Entry("Alice"));
+
+        var selectedId = Guid.NewGuid();
+        _exchanges
+            .Setup(e => e.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                GateExchangeFixtures.SelfHosted(selectedId),
+                GateExchangeFixtures.SelfHosted(Guid.NewGuid(), 5104, "Relay Two")
+            });
+        _ports
+            .Setup(p => p.ProbeAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((int port, CancellationToken _) => new PortProbeResult(PortProbeStatus.Ready, port));
+        await _vm.LoadAsync(_session);
+
+        var lease = new Mock<IPortLease>();
+        lease.SetupGet(l => l.Port).Returns(5102);
+        _ports
+            .Setup(p => p.AcquireAsync(5102, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(lease.Object);
+        _settings
+            .Setup(s => s.GetAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IdentityLaunchSettings?)null);
+        _settings
+            .Setup(s => s.SaveAsync(
+                It.IsAny<Guid>(), It.IsAny<IdentityLaunchSettings>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _handoff
+            .Setup(h => h.TransitionToMainShellAsync(
+                _session,
+                It.IsAny<IReadOnlyList<PersonaLaunchDescriptor>>(),
+                It.IsAny<IReadOnlyList<ExchangeLaunchDescriptor>>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        Exchanges[0].IsSelectedForLaunch = true;
+        await _vm.LaunchPersonasCommand.ExecuteAsync(null);
+
+        _settings.Verify(
+            s => s.SetAppSettingAsync(
+                VaultSettingKeys.SelectedExchangeIds,
+                It.Is<string>(json => json.Contains(selectedId.ToString())),
+                It.IsAny<CancellationToken>()),
+            Times.Once,
+            "the launch selection must persist so the next gate visit restores it");
+    }
+
+    [Test]
+    public async Task AutoStartToggle_LeavesPersistedExchangeSelectionUntouched()
+    {
+        var entry = Entry("Alice");
+        ArrangeDirectory(entry);
+        _settings
+            .Setup(s => s.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<(PublicIdentityId IdentityId, IdentityLaunchSettings Settings)>
+            {
+                (entry.IdentityId, new IdentityLaunchSettings(5100, null, false, 0))
+            });
+        _settings
+            .Setup(s => s.SaveAsync(
+                It.IsAny<Guid>(), It.IsAny<IdentityLaunchSettings>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        await _vm.LoadAsync(_session);
+
+        Personas[0].IsSelected = true;
+        _vm.AutoStartRequested = true;
+
+        // The persist pipeline is async — give it a window to run before asserting it
+        // never touched the exchange selection key.
+        SpinWait.SpinUntil(
+                () => _settings.Invocations.Any(i => i.Method.Name == nameof(IDesktopSettingsRepository.SaveAsync)),
+                TimeSpan.FromSeconds(5))
+            .Should().BeTrue("the auto-start write must still persist the persona row");
+        _settings.Verify(
+            s => s.SetAppSettingAsync(
+                VaultSettingKeys.SelectedExchangeIds,
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never,
+            "the auto-start write path must not clobber the exchange selection key");
+    }
+}
+
+internal static class GateExchangeFixtures
+{
+    public static ExchangeDirectoryEntry SelfHosted(Guid relayId, int port = 5102, string name = "Local Relay") =>
+        new(relayId, name, $"percolator://127.0.0.1:{port}", port, IsSelfHosted: true, Array.Empty<Guid>());
 }
