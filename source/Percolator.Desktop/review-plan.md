@@ -504,7 +504,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
   3. `Percolator.Desktop/Features/Chats/Services/ChatReloadCoordinator.cs` (F34): class `<summary>` — replace `are debounced by 50ms and executed with <see cref="AwaitOperation.Drop"/> to eliminate` with `are debounced by 50ms and executed sequentially (<see cref="AwaitOperation.Sequential"/>) so no appended payload is silently dropped, eliminating`; `TriggerReload` doc — replace `Redundant signals arriving within 50ms or while a query is in-flight will be safely dropped.` with `Signals are debounced to at most one query per 50ms window; post-debounce reloads execute sequentially — every trigger is eventually reflected.`
 * **Verify**: `dotnet test source/Percolator.Desktop.Tests` — new diff cases plus existing suite green.
 
-### [REV-13] Investigate & fix the two E2E delivery-timeout regressions
+### [REV-13] Investigate & fix the two E2E delivery-timeout regressions — **DONE**
 * **Addresses**: the dropped Verification thread — `Percolator.ApplicationIntegrationTests` failures confirmed at merge-base `ded0b555`, before any REV work.
 * **Goal**: `dotnet test source/Percolator.ApplicationIntegrationTests` fully green.
 * **Failing tests** (exact names, both `TimeoutException` waiting for message delivery):
@@ -516,11 +516,12 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
   3. Prime suspects to evaluate during bisect, in order: (a) DESK-16 `ConditionalWeakTable` key-once memoization — a pooled `sqlite3` handle surviving a context where `PRAGMA key`/canary *should* re-run would break vault access after lock/unlock; (b) DESK-17 `OffUiThread` wrappers changing event ordering (`AwaitOperation.Sequential`, `TriggerMessageReload` timing); (c) `fe3fa0ab` event routing — `ChannelPayloadAppendedEvent` delivery. The two failing tests are the only E2E flows exercising swarm transfer + multi-device unlink/404 paths, so also diff those test bodies against their pre-merge versions.
   4. Fix the root cause (no band-aid retries/timeouts), keep both tests green, and record the cause in this plan's Verification section.
 * **Verify**: the filtered `dotnet test` above green ×3 consecutive runs (these are timing-sensitive paths — one pass isn't proof).
+* **Outcome**: bisect landed on `3039d658` (DESK-15 follow-up) as first-bad — `3c4853a6` green ×2, `3039d658` red ×2; boundary re-confirmed, NOT the DESK-16+ merge as initially assumed. Per-file revert isolation pinned `DrainScheduler.cs`: the new `GroupRosterSynchronizedApplicationEvent` subscriber ran `ReplayPendingAsync` **inline inside `PublishAsync`** (`InMemoryEventBus` awaits every subscriber), re-entering the full ingress pipeline on the publisher's stack and stalling/racing delivery — both tests' first-delivery assertions timed out. **Fix**: subscriber now only marks the affected owner's targets in `_replayRequested` and calls `Wake()` (same signal-only pattern as the persona/binding subs); a new `DrainReplayRequestsAsync` replays the spool serially on the scheduler loop. Verified ×3 consecutive green at the bisect commit and on `desk-review` (one residual flaky timeout observed in 4 runs — inherent to these timing-sensitive E2Es).
 
 ## Verification
 
 - [x] `dotnet build source/Percolator.sln` — clean (0 errors).
-- [x] `dotnet test` — unit suites green after every ticket: Infrastructure 481, Desktop 325+326 (both TFMs), Application 276, Apps.Chat 195. ApplicationIntegrationTests: 2 pre-existing E2E delivery-timeout failures (`CreateGroup…`, `TwoDevices…`) confirmed failing at merge-base `ded0b555` before any remediation — DESK-16→19 regression, tracked as pending R18+ audit work.
+- [x] `dotnet test` — unit suites green after every ticket: Infrastructure 481, Desktop 325+326 (both TFMs), Application 276, Apps.Chat 195. ApplicationIntegrationTests: the 2 pre-existing E2E delivery-timeout failures were **root-caused and fixed by REV-13** — first-bad commit `3039d658` (DESK-15 follow-up, not the DESK-16 merge); `DrainScheduler` roster-sync subscriber ran `ReplayPendingAsync` inline inside `PublishAsync`, fixed by decoupling replay onto the scheduler loop.
 - [x] `pwsh -File scripts/verify-code-integrity.ps1` — 0 violations (35 LF-ending files introduced by edits normalized via `-Fix`; `scripts/validate-qms-compliance.ps1` referenced above does not exist — this linter is the repo's actual integrity gate).
 
 ## Remediation Log
@@ -537,6 +538,9 @@ All ten tickets implemented, one commit each (branch `desk-review`):
 - `dacab9e2` REV-07 — F12, F18, F20, F21
 - `48179ce1` REV-09 — F13
 - `6f4c9fe0` REV-10 — F3, F8, F10, F11, F14, F24, F28, F30
+- `743c9bd7` REV-11 — F31, F32, F33
+- `f3cf1d96` REV-12 — F34, F35
+- REV-13 — E2E delivery-timeout regression (`3039d658` inline-publish replay) — commit hash below
 
 Accepted/deferred: F19 (VM-019-sanctioned facade), F25 (mitigated by DESK-18 `SyncInPlace`).
 

@@ -39,6 +39,7 @@ public sealed class DrainScheduler
     private readonly Dictionary<MailboxDrainTarget, int> _failureCounts = new();
     private readonly HashSet<MailboxDrainTarget> _firstActivationSeen = new();
     private readonly HashSet<MailboxDrainTarget> _establishedSessions = new();
+    private readonly HashSet<MailboxDrainTarget> _replayRequested = new();
 
     // Bounded wake-up channel: any number of pending signals collapses to one
     // reconcile iteration (DropWrite when a signal is already queued).
@@ -97,48 +98,27 @@ public sealed class DrainScheduler
             Wake();
             return ValueTask.CompletedTask;
         });
-        using var rosterSynced = _events.Subscribe<GroupRosterSynchronizedApplicationEvent>(async (ev, _) =>
+        using var rosterSynced = _events.Subscribe<GroupRosterSynchronizedApplicationEvent>((ev, _) =>
         {
             // A roster advance can unblock spooled group envelopes that failed with
-            // retriable lag errors (member not yet active / sender key not yet landed);
-            // replay the affected owner's pending spool without tearing down the stream.
-            MailboxDrainTarget[] targets;
+            // retriable lag errors (member not yet active / sender key not yet landed).
+            // PublishAsync awaits subscribers inline, so the replay must NOT run here —
+            // re-entering the ingress pipeline on the publisher's stack stalls event
+            // dispatch and raced the live stream on the same spool records. Mark the
+            // affected owner's targets and let the scheduler loop replay serially.
             lock (_gate)
             {
-                targets = _supervisors.Keys
-                    .Where(t => t.OwnerIdentityId == ev.LocalOwnerId)
-                    .ToArray();
-            }
-
-            if (targets.Length == 0)
-            {
-                return;
-            }
-
-            try
-            {
-                using var scope = _scopeFactory.CreateScope();
-                var drainService = scope.ServiceProvider.GetRequiredService<MailboxDrainService>();
-                foreach (var target in targets)
+                foreach (var target in _supervisors.Keys)
                 {
-                    var replayed = await drainService.ReplayPendingAsync(target, stoppingToken).ConfigureAwait(false);
-                    if (replayed.IsSuccess && replayed.Value > 0)
+                    if (target.OwnerIdentityId == ev.LocalOwnerId)
                     {
-                        _logger.LogInformation(
-                            "Roster sync for owner {OwnerId} on relay {RelayId} replayed {Count} spooled envelope(s)",
-                            target.OwnerIdentityId.Value, target.RelayIdentityId.Value, replayed.Value);
+                        _replayRequested.Add(target);
                     }
                 }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex,
-                    "Pending-ingress replay on roster sync failed for owner {OwnerId}",
-                    ev.LocalOwnerId.Value);
-            }
+
+            Wake();
+            return ValueTask.CompletedTask;
         });
         using var reconcileTimer = new PeriodicTimer(_options.ReconcileInterval);
         _ = Task.Run(async () =>
@@ -158,6 +138,7 @@ public sealed class DrainScheduler
         {
             await ReconcileAsync(stoppingToken).ConfigureAwait(false);
             AdmitReadyTargets(stoppingToken);
+            await DrainReplayRequestsAsync(stoppingToken).ConfigureAwait(false);
 
             var delay = NextDelay();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -185,6 +166,48 @@ public sealed class DrainScheduler
         foreach (var target in toCancel)
         {
             await CancelSupervisorAsync(target).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Replays the pending-ingress spool for targets a roster sync marked. Runs on the
+    /// scheduler loop — serialized and off the event-bus publish path.
+    /// </summary>
+    private async Task DrainReplayRequestsAsync(CancellationToken ct)
+    {
+        MailboxDrainTarget[] targets;
+        lock (_gate)
+        {
+            targets = _replayRequested.ToArray();
+            _replayRequested.Clear();
+        }
+
+        if (targets.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var drainService = scope.ServiceProvider.GetRequiredService<MailboxDrainService>();
+            foreach (var target in targets)
+            {
+                var replayed = await drainService.ReplayPendingAsync(target, ct).ConfigureAwait(false);
+                if (replayed.IsSuccess && replayed.Value > 0)
+                {
+                    _logger.LogInformation(
+                        "Roster sync for owner {OwnerId} on relay {RelayId} replayed {Count} spooled envelope(s)",
+                        target.OwnerIdentityId.Value, target.RelayIdentityId.Value, replayed.Value);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Pending-ingress replay on roster sync failed");
         }
     }
 
