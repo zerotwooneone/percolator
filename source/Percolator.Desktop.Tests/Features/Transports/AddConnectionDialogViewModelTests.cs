@@ -514,10 +514,18 @@ public sealed class AddConnectionDialogViewModelTests
             .Setup(r => r.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { linkedEntry });
 
+        var windowHandle = new Mock<global::Percolator.Desktop.Common.Windowing.IWindowHandle>();
+        _contextMock.SetupGet(c => c.WindowHandle).Returns(windowHandle.Object);
+
         DialogRequest? capturedRequest = null;
+        global::Percolator.Desktop.Common.Windowing.IWindowHandle? capturedHost = null;
         _mockDialogService
-            .Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
-            .Callback<DialogRequest, CancellationToken>((r, _) => capturedRequest = r)
+            .Setup(d => d.ShowAsync(
+                It.IsAny<DialogRequest>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<global::Percolator.Desktop.Common.Windowing.IWindowHandle?>()))
+            .Callback<DialogRequest, CancellationToken, global::Percolator.Desktop.Common.Windowing.IWindowHandle?>(
+                (r, _, h) => { capturedRequest = r; capturedHost = h; })
             .ReturnsAsync(DialogResult.Primary);
 
         _mockRelayLinkWorkflow
@@ -541,6 +549,8 @@ public sealed class AddConnectionDialogViewModelTests
 
         capturedRequest.Should().NotBeNull("HAZ-CROSS-RELAY-IDENTITY-CORRELATION requires a confirmation prompt");
         capturedRequest!.Title.Should().Be("Cross-Relay Identity Correlation");
+        capturedHost.Should().BeSameAs(windowHandle.Object,
+            "the prompt must render on the dialog that summoned it, not heuristically on MainWindow");
         _dialogResult.Should().NotBeNull();
         _dialogResult!.Status.Should().Be(OutboundConnectionStatus.RelayAdded);
     }

@@ -194,6 +194,7 @@ public sealed class DesktopContainerAndViewSmokeTests
         public TData Data { get; }
         public bool Closed { get; private set; }
         public bool Cancelled { get; private set; }
+        public global::Percolator.Desktop.Common.Windowing.IWindowHandle? WindowHandle => null;
 
         public void Close() => Closed = true;
         public void Cancel() => Cancelled = true;
@@ -208,6 +209,7 @@ public sealed class DesktopContainerAndViewSmokeTests
         public TResult? Result { get; private set; }
         public bool Closed { get; private set; }
         public bool Cancelled { get; private set; }
+        public global::Percolator.Desktop.Common.Windowing.IWindowHandle? WindowHandle => null;
 
         public void Close(TResult result)
         {

@@ -33,6 +33,8 @@ public sealed class CreatePersonaDialogViewModelTests
         _filePicker = new Mock<IFilePickerService>(MockBehavior.Strict);
 
         _dialogContext.SetupGet(d => d.Data).Returns(PersonaEditorInput.ForCreate(5100));
+        _dialogContext.SetupGet(d => d.WindowHandle)
+            .Returns((global::Percolator.Desktop.Common.Windowing.IWindowHandle?)null);
     }
 
 
@@ -177,7 +179,7 @@ public sealed class CreatePersonaDialogViewModelTests
         DialogRequest? capturedRequest = null;
         _dialogService
             .Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
-            .Callback<DialogRequest, CancellationToken>((r, _) => capturedRequest = r)
+            .Callback<DialogRequest, CancellationToken, global::Percolator.Desktop.Common.Windowing.IWindowHandle?>((r, _, _) => capturedRequest = r)
             .ReturnsAsync(DialogResult.Primary);
 
         PersonaEditorResult? savedResult = null;

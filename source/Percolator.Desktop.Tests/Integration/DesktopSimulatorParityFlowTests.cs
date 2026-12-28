@@ -576,6 +576,7 @@ public sealed class DesktopSimulatorParityFlowTests
     {
         public FakeDialogContext(TData data) => Data = data;
         public TData Data { get; }
+        public global::Percolator.Desktop.Common.Windowing.IWindowHandle? WindowHandle => null;
         public void Close() { }
         public void Cancel() { }
     }
@@ -585,6 +586,7 @@ public sealed class DesktopSimulatorParityFlowTests
         public FakeDialogContext(TData data) => Data = data;
         public TData Data { get; }
         public TResult? Result { get; private set; }
+        public global::Percolator.Desktop.Common.Windowing.IWindowHandle? WindowHandle => null;
         public void Close(TResult result) => Result = result;
         public void Cancel() { }
     }

@@ -140,7 +140,7 @@ public sealed class StartupHostViewModelTests
         var shownRequest = (DialogRequest?)null;
         _dialogs
             .Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
-            .Callback<DialogRequest, CancellationToken>((r, _) => shownRequest = r)
+            .Callback<DialogRequest, CancellationToken, global::Percolator.Desktop.Common.Windowing.IWindowHandle?>((r, _, _) => shownRequest = r)
             .ReturnsAsync(DialogResult.None);
 
         var vm = CreateVm();
@@ -164,7 +164,7 @@ public sealed class StartupHostViewModelTests
         var shownRequest = (DialogRequest?)null;
         _dialogs
             .Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
-            .Callback<DialogRequest, CancellationToken>((r, _) => shownRequest = r)
+            .Callback<DialogRequest, CancellationToken, global::Percolator.Desktop.Common.Windowing.IWindowHandle?>((r, _, _) => shownRequest = r)
             .ReturnsAsync(DialogResult.Primary);
         _launcher
             .Setup(l => l.OpenDirectoryAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))

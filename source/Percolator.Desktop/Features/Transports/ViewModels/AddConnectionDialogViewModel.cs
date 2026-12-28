@@ -398,7 +398,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
                     "Cross-Relay Identity Correlation",
                     "This persona is already linked to another Relay. Linking the same persona across multiple Relays lets peers or operators across those Relays correlate your PublicIdentityId. Link anyway?",
                     "Link Anyway",
-                    "Cancel"), cts.Token).ConfigureAwait(true);
+                    "Cancel"), cts.Token, host: _dialogContext.WindowHandle).ConfigureAwait(true);
                 if (confirm != DialogResult.Primary)
                 {
                     return;

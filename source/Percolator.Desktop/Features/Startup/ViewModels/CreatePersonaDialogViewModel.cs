@@ -242,7 +242,7 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
                 "Invalid Avatar",
                 "The selected file could not be loaded as an image, or exceeds 512 KiB after downscaling.",
                 "OK",
-                "Cancel"), ct).ConfigureAwait(true);
+                "Cancel"), ct, host: _dialogContext.WindowHandle).ConfigureAwait(true);
             return;
         }
 
@@ -311,7 +311,7 @@ public partial class CreatePersonaDialogViewModel : ViewModelBase
                         "Cross-Relay Identity Correlation",
                         "This persona is already linked to another Relay. Linking the same persona across multiple Relays lets peers or operators across those Relays correlate your PublicIdentityId. Link anyway?",
                         "Link Anyway",
-                        "Cancel"), ct).ConfigureAwait(true);
+                        "Cancel"), ct, host: _dialogContext.WindowHandle).ConfigureAwait(true);
                     if (confirm != DialogResult.Primary)
                     {
                         return;

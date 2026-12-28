@@ -15,7 +15,7 @@ namespace Percolator.Desktop.Common.Services;
 public sealed class DialogService : IDialogService
 {
     /// <inheritdoc />
-    public async Task<DialogResult> ShowAsync(DialogRequest request, CancellationToken ct = default)
+    public async Task<DialogResult> ShowAsync(DialogRequest request, CancellationToken ct = default, Windowing.IWindowHandle? host = null)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -25,13 +25,25 @@ public sealed class DialogService : IDialogService
                 as IClassicDesktopStyleApplicationLifetime)
                 ?? throw new InvalidOperationException("Cannot display a modal dialog without an active main window.");
 
-            // Host on the topmost active window — prompts raised from modal dialogs
-            // (e.g. Add Connection's cross-relay warning) must render in that dialog's
-            // overlay, not behind it on MainWindow where they are unreachable.
-            var states = desktop.Windows.Select(w => (w.IsVisible, w.IsActive)).ToList();
-            var hostIndex = SelectHostIndex(states);
-            var host = (hostIndex >= 0 ? desktop.Windows[hostIndex] : desktop.MainWindow)
-                ?? throw new InvalidOperationException("Cannot display a modal dialog without an active main window.");
+            // Explicit host wins: the summoner threads its own window via
+            // IDialogContext.WindowHandle. Otherwise prefer the topmost active window —
+            // prompts raised from modal dialogs (e.g. Add Connection's cross-relay
+            // warning) must render in that dialog's overlay, not behind it on
+            // MainWindow where they are unreachable.
+            var hostWindow = host is Windowing.WindowHandle handle && handle.Window.IsVisible
+                ? handle.Window
+                : null;
+            if (hostWindow is null)
+            {
+                var states = desktop.Windows.Select(w => (w.IsVisible, w.IsActive)).ToList();
+                var hostIndex = SelectHostIndex(states);
+                hostWindow = hostIndex >= 0 ? desktop.Windows[hostIndex] : desktop.MainWindow;
+            }
+
+            if (hostWindow is null)
+            {
+                throw new InvalidOperationException("Cannot display a modal dialog without an active main window.");
+            }
 
             var dialog = new ContentDialog
             {
@@ -42,7 +54,7 @@ public sealed class DialogService : IDialogService
                 DefaultButton = ContentDialogButton.Close
             };
 
-            var result = await dialog.ShowAsync(host);
+            var result = await dialog.ShowAsync(hostWindow);
             return result == ContentDialogResult.Primary ? DialogResult.Primary : DialogResult.None;
         });
     }
