@@ -18,7 +18,7 @@
                     HorizontalAlignment="Center"
                     Margin="0,4"
                     MinWidth="44" MinHeight="44"
-                    ToolTip.Tip="{Binding DisplayName}"
+                    ToolTip.Tip="{Binding ToolTipText}"
                     Command="{Binding $parent[UserControl].((vm:TransportsSidebarViewModel)DataContext).SelectRelayCommand}"
                     CommandParameter="{Binding RelayIdentityId}"
                     behaviors:SidebarDragDropBehavior.IsDragSource="True"

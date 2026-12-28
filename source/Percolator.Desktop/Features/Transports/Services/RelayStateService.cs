@@ -164,6 +164,29 @@ public sealed class RelayStateService : IRelayStateService
             return;
         }
 
+        // Duplicate link rows for one RelayIdentityId (multiple device bindings)
+        // must collapse to a single tile — prefer the Active binding's status.
+        if (links.Select(l => l.RelayIdentityId).Distinct().Count() != links.Count)
+        {
+            _logger.LogWarning(
+                "Persona {PersonaId} has duplicate relay link rows — collapsing to one tile per RelayIdentityId",
+                personaId);
+            links = links
+                .GroupBy(l => l.RelayIdentityId)
+                .Select(g => g.FirstOrDefault(l => l.Status == RelayBindingStatus.Active) ?? g.First())
+                .ToList();
+        }
+
+        // Distinct RelayIdentityIds sharing an endpoint mean the same host:port was
+        // registered under two signing keys (relay re-key / impersonation). Both tiles
+        // must stay visible so the user can remove the stale one — log for diagnosis.
+        foreach (var endpointGroup in links.GroupBy(l => l.Endpoint).Where(g => g.Count() > 1))
+        {
+            _logger.LogWarning(
+                "Endpoint {Endpoint} is registered under {Count} distinct RelayIdentityIds — possible relay re-key; both tiles shown",
+                endpointGroup.Key, endpointGroup.Count());
+        }
+
         lock (_lock)
         {
             _activePersonaId = personaId;
@@ -238,9 +261,9 @@ public sealed class RelayStateService : IRelayStateService
             // Newly linked relays with no persisted slot append at the end, in link order.
             foreach (var model in pool)
             {
-                if (unplaced.ContainsKey(model.RelayIdentityId))
+                if (unplaced.Remove(model.RelayIdentityId, out var placed))
                 {
-                    _railItems.Add(model);
+                    _railItems.Add(placed);
                 }
             }
 
