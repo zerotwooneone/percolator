@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
@@ -367,7 +368,8 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
             DeviceId = account.DeviceId.Value,
             EnvelopePayload = envelope.EnvelopePayload.ToArray(),
             EnvelopeType = envelope.EnvelopeType,
-            EnqueuedAtUtc = envelope.EnqueuedAtUtc
+            EnqueuedAtUtc = envelope.EnqueuedAtUtc,
+            ExpiresAtUtc = envelope.EnqueuedAtUtc + RelayMailboxDefaults.DefaultEnvelopeTtl
         };
 
         await _enqueueLock.WaitAsync(ct).ConfigureAwait(false);
@@ -865,7 +867,7 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
         var now = _timeProvider.UtcNow;
         var rows = await db.RelayQueuedEnvelopes
             .AsNoTracking()
-            .Where(e => e.RoutingToken == routing && (e.ExpiresAtUtc == null || e.ExpiresAtUtc > now))
+            .Where(e => e.RoutingToken == routing && e.ExpiresAtUtc > now)
             .OrderBy(e => e.Ordinal)
             .ToListAsync(ct)
             .ConfigureAwait(false);
@@ -1026,7 +1028,7 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
     {
         var lengths = await db.RelayQueuedEnvelopes
             .AsNoTracking()
-            .Where(e => e.RoutingToken == routing && (e.ExpiresAtUtc == null || e.ExpiresAtUtc > now))
+            .Where(e => e.RoutingToken == routing && e.ExpiresAtUtc > now)
             .Select(e => e.EnvelopePayload.Length)
             .ToListAsync(ct)
             .ConfigureAwait(false);

@@ -186,6 +186,7 @@ public class PercolatorRelayDbContext : DbContext
             entity.ToTable("relay_queued_envelopes");
             entity.HasKey(e => e.QueueId);
             entity.HasIndex(e => new { e.OwnerIdentityId, e.DeviceId });
+            entity.HasIndex(e => e.ExpiresAtUtc);
             entity.Property(e => e.RoutingToken).Metadata.SetValueComparer(byteArrayComparer);
             entity.Property(e => e.DeviceId).HasConversion<long>();
             entity.Property(e => e.EnvelopeType).HasConversion<long>();

@@ -255,7 +255,7 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                     envelope_payload = table.Column<byte[]>(type: "bytea", nullable: false),
                     envelope_type = table.Column<long>(type: "bigint", nullable: false),
                     enqueued_at_utc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
-                    expires_at_utc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true)
+                    expires_at_utc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
                 },
                 constraints: table =>
                 {
@@ -291,6 +291,11 @@ namespace Percolator.Infrastructure.Postgres.Migrations
             migrationBuilder.CreateIndex(
                 name: "ix_relay_profile_expiry",
                 table: "relay_profile_slots",
+                column: "expires_at_utc");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_relay_queued_envelopes_expires_at_utc",
+                table: "relay_queued_envelopes",
                 column: "expires_at_utc");
 
             migrationBuilder.CreateIndex(

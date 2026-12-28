@@ -12,7 +12,7 @@ using Percolator.Infrastructure.Postgres.Persistence;
 namespace Percolator.Infrastructure.Postgres.Migrations
 {
     [DbContext(typeof(PercolatorRelayDbContext))]
-    [Migration("20261228070934_InitialRelaySchema")]
+    [Migration("20261228073454_InitialRelaySchema")]
     partial class InitialRelaySchema
     {
         /// <inheritdoc />
@@ -422,7 +422,7 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("envelope_type");
 
-                    b.Property<DateTimeOffset?>("ExpiresAtUtc")
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("expires_at_utc");
 
@@ -443,6 +443,8 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                         .HasColumnName("routing_token");
 
                     b.HasKey("QueueId");
+
+                    b.HasIndex("ExpiresAtUtc");
 
                     b.HasIndex("OwnerIdentityId", "DeviceId");
 

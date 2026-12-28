@@ -419,7 +419,7 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("envelope_type");
 
-                    b.Property<DateTimeOffset?>("ExpiresAtUtc")
+                    b.Property<DateTimeOffset>("ExpiresAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("expires_at_utc");
 
@@ -440,6 +440,8 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                         .HasColumnName("routing_token");
 
                     b.HasKey("QueueId");
+
+                    b.HasIndex("ExpiresAtUtc");
 
                     b.HasIndex("OwnerIdentityId", "DeviceId");
 

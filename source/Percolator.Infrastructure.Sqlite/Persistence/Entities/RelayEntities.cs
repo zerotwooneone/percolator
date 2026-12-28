@@ -185,5 +185,5 @@ public sealed class RelayQueuedEnvelopeEntity
     public byte[] EnvelopePayload { get; set; } = Array.Empty<byte>();
     public uint EnvelopeType { get; set; } = 1u;
     public DateTimeOffset EnqueuedAtUtc { get; set; }
-    public DateTimeOffset? ExpiresAtUtc { get; set; }
+    public DateTimeOffset ExpiresAtUtc { get; set; }
 }

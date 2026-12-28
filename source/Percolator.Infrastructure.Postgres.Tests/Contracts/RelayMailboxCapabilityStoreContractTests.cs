@@ -22,6 +22,7 @@ public abstract class RelayMailboxCapabilityStoreContractTests
     protected abstract Task<IRelayMailboxCapabilityStore> CreateStoreAsync();
     protected abstract Task ResetAsync();
     protected abstract Task<byte[]?> ReadStoredDrainTokenAsync(RelayDeviceAccountId account);
+    protected abstract Task<DateTimeOffset?> ReadStoredEnvelopeExpiryAsync(string queueId);
 
     [SetUp]
     public Task SetUp() => ResetAsync();
@@ -180,6 +181,42 @@ public abstract class RelayMailboxCapabilityStoreContractTests
     }
 
     [Test]
+    public async Task Enqueue_RecordOverload_AppliesDefaultTtl()
+    {
+        var store = await CreateStoreAsync();
+        var account = NewAccount();
+        var delivery = DeliveryToken.FromSpan(RandomBytes(16));
+        await store.RegisterVerifiedAsync(account, delivery, DrainToken.GenerateRandom());
+        var record = new RelayQueuedEnvelopeRecord(
+            MailboxQueueId.Parse("q-ttl"), RandomBytes(4), DateTimeOffset.UtcNow);
+
+        await store.EnqueueEnvelopeAsync(account, record);
+
+        var expiry = await ReadStoredEnvelopeExpiryAsync(record.QueueId.Value);
+        expiry.Should().NotBeNull();
+        expiry!.Value.Should().BeCloseTo(
+            record.EnqueuedAtUtc + Percolator.Domain.Delivery.RelayMailboxDefaults.DefaultEnvelopeTtl,
+            TimeSpan.FromSeconds(5));
+    }
+
+    [Test]
+    public async Task Enqueue_ExpiredEnvelope_IsFiltered()
+    {
+        var store = await CreateStoreAsync();
+        var account = NewAccount();
+        var delivery = DeliveryToken.FromSpan(RandomBytes(16));
+        await store.RegisterVerifiedAsync(account, delivery, DrainToken.GenerateRandom());
+
+        var expired = new MailboxEnvelope(
+            EnvelopeId.New(), account, RandomBytes(4),
+            DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(-1));
+        var result = await store.EnqueueEnvelopeAsync(account, delivery, expired, maxMailboxBytes: 64 * 1024);
+
+        result.IsSuccess.Should().BeTrue();
+        (await store.GetEnvelopesAsync(account)).Should().BeEmpty();
+    }
+
+    [Test]
     public async Task PurgeMailbox_RemovesAllQueued()
     {
         var store = await CreateStoreAsync();
@@ -223,6 +260,15 @@ public sealed class SqliteRelayMailboxCapabilityStoreContractTests : RelayMailbo
         return row?.DrainToken;
     }
 
+    protected override async Task<DateTimeOffset?> ReadStoredEnvelopeExpiryAsync(string queueId)
+    {
+        await using var db = _factory.CreateDbContext();
+        var row = await db.RelayQueuedEnvelopes
+            .AsNoTracking()
+            .FirstOrDefaultAsync(e => e.QueueId == queueId);
+        return row?.ExpiresAtUtc;
+    }
+
     protected override Task ResetAsync()
     {
         _factory?.Dispose();
@@ -249,6 +295,15 @@ public sealed class PostgresRelayMailboxCapabilityStoreContractTests : RelayMail
             .FirstOrDefaultAsync(c => c.OwnerIdentityId == account.OwnerIdentityId.Value
                 && c.DeviceId == account.DeviceId.Value);
         return row?.DrainToken;
+    }
+
+    protected override async Task<DateTimeOffset?> ReadStoredEnvelopeExpiryAsync(string queueId)
+    {
+        await using var db = await PostgresFixture.ContextFactory.CreateDbContextAsync();
+        var row = await db.RelayQueuedEnvelopes
+            .AsNoTracking()
+            .FirstOrDefaultAsync(e => e.QueueId == queueId);
+        return row?.ExpiresAtUtc;
     }
 
     protected override Task ResetAsync() => PostgresFixture.ResetAsync();
