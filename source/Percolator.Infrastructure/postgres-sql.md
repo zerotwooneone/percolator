@@ -220,6 +220,18 @@ Decisions are pinned so implementation is mechanical; where a choice existed it 
 been made and recorded. Line numbers are at `2e28a686` — they will drift; anchor on
 symbol names.
 
+### D-0 — QMS spec sync (spec-first, before any code)
+**Why**: QMS Workflow A Principle 1 — design inputs precede outputs. D-3/D-4/D-5/D-6
+introduce a new DEP-level port and new security invariants.
+- Brief entries in `Percolator.Infrastructure/Requirements.md` and
+  `Percolator.Infrastructure/Design.md`, plus `Percolator.Domain/Design.md` for the
+  port, covering: `IRelaySigningKeyProvider` (narrow relay-signing port),
+  `DrainToken` stored as `SHA-256` digest at rest, mandatory envelope TTL (30-day
+  default, `expires_at_utc` non-null + indexed), and config-file relay root secrets
+  (`ZkConfig` parity — no private key material in the operational DB).
+- No `SYS-*` changes — no new black-box capability; this is hardening + port surgery
+  on existing capabilities.
+
 ### D-1 — Drop `relay_mailbox_bindings` from Postgres
 **Why**: dead client-side table; verified zero repository references
 (`grep -rn "RelayMailboxBinding" Percolator.Infrastructure.Postgres/` hits only
@@ -328,6 +340,11 @@ port unblocks dropping `vault_identity_keys` from Postgres.
   stay (provider returning null for an unprovisioned identity is still valid).
   `AnonymousGroupRelayEndpoint`: field/param → `IRelaySigningKeyProvider` (required,
   :33/:60); call site :567.
+- **Out of scope (decision)**: `AuthenticatedRelayEndpoint`'s optional
+  `IRelayServerSecretParamsProvider?`/`ZkgroupCryptographyService?` (:69-70, gated to
+  `Unimplemented` at :703) stay optional — every relay must answer `GetRelayIdentity`
+  PoP so the signing provider is truly mandatory, whereas zkgroup credential
+  issuance is a legitimate optional capability in unit fixtures.
 - Registrations:
   - `SqliteServiceCollectionExtensions` (beside :208 `ILocalIdentityKeyStore`) — add
     `services.AddSingleton<IRelaySigningKeyProvider, LocalIdentityStoreRelaySigningKeyProvider>()`.
@@ -411,6 +428,9 @@ operational DB.
   `PostgresRelayCompositionTests.BuildProvider` registers the doubles — assert
   `ILocalIdentityKeyStore` is **unresolvable** while
   `IRelaySigningKeyProvider`/`IRelayServerSecretParamsProvider` resolve.
+  `PostgresRelayCompositionTests` also exercises `AddConfigFileRelaySecrets`
+  end-to-end against temp key/params files — the extension is library-only until a
+  standalone host exists (§1.2) but must not be dead code.
 - **Verify**: `psql \dt` shows exactly the 13 tables; full suite green; Tier-1
   options/provider tests (missing file, wrong length, `ToString` paths-only,
   mismatched-pair probe rejection, identity mismatch) pass;
@@ -420,7 +440,7 @@ operational DB.
 
 ## 6. Sequencing & Blast Radius
 
-Order: **D-1 → D-2 → D-3 → D-4 → D-5 → D-6** — schema cleanup first, behavioral
+Order: **D-0 → D-1 → D-2 → D-3 → D-4 → D-5 → D-6** — spec sync first, schema cleanup next, behavioral
 hardening middle, port/secret surgery last (D-5 keeps `PostgresLocalIdentityKeyStore`
 alive so D-6 is a pure deletion+registration swap).
 
@@ -444,5 +464,5 @@ caller-zeroized per the existing port contract.
 
 ## Implementation Gate
 **LOCKED** — do not implement until reviewed. Approving this document authorizes
-tickets D-1 through D-6 in order, one commit per ticket, with a critical-review
+tickets D-0 through D-6 in order, one commit per ticket, with a critical-review
 findings section recorded per commit (continuing the Phase 0–C convention).
