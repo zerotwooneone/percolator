@@ -62,6 +62,7 @@ public sealed class DesktopContainerAndViewSmokeTests
         stage1Services.AddSingleton(Mock.Of<IIdenticonGenerator>());
         stage1Services.AddSingleton(Mock.Of<IPortReservationService>());
         stage1Services.AddSingleton(Mock.Of<IClipboardService>());
+        stage1Services.AddSingleton(Mock.Of<Percolator.Desktop.Common.Services.IToastService>());
         stage1Services.AddSingleton(Mock.Of<IDialogService>());
         stage1Services.AddSingleton(Mock.Of<IFilePickerService>());
         stage1Services.AddSingleton(Mock.Of<IPlatformNotificationBridge>());
@@ -110,6 +111,8 @@ public sealed class DesktopContainerAndViewSmokeTests
         sp.GetRequiredService<IConversationMuteStateService>().Should().NotBeNull();
         sp.GetRequiredService<IInspectorActionService>().Should().NotBeNull();
         sp.GetRequiredService<IShareInvitationLauncher>().Should().NotBeNull();
+        sp.GetRequiredService<Percolator.Desktop.Common.Services.IThemeService>().Should().NotBeNull();
+        sp.GetRequiredService<Percolator.Desktop.Features.Transports.Services.IPendingRequestActionService>().Should().NotBeNull();
         sp.GetRequiredService<IIntroductionQueryService>().Should().NotBeNull();
         sp.GetRequiredService<IPeerProfileActionService>().Should().NotBeNull();
         sp.GetRequiredService<IExchangeDirectory>().Should().NotBeNull();
@@ -178,10 +181,8 @@ public sealed class DesktopContainerAndViewSmokeTests
                 sp, new FakeDialogContext<Unit, QuickSwitcherItemModel?>(Unit.Default))
             .Should().NotBeNull();
 
-        ActivatorUtilities
-            .CreateInstance<PendingRequestsPanelViewModel>(
-                sp, new FakeDialogContext<PublicIdentityId>(PublicIdentityId.New()))
-            .Should().NotBeNull();
+        // DI-registered since UIR-04 (no dialog context) — resolves like a normal shell VM.
+        sp.GetRequiredService<PendingRequestsPanelViewModel>().Should().NotBeNull();
     }
 
     /// <summary>Void-returning <see cref="IDialogContext{TData}"/> test double.</summary>

@@ -95,7 +95,7 @@ public sealed class StartupHostViewModelTests
         _cryptoProbe.Object,
         _storageOptions,
         () => new VaultSetupViewModel(_unlockCoordinator.Object, _handoff.Object, _dialogs.Object),
-        () => new VaultUnlockViewModel(_unlockCoordinator.Object, _handoff.Object),
+        () => new VaultUnlockViewModel(_unlockCoordinator.Object, _handoff.Object, NullLogger<VaultUnlockViewModel>.Instance),
         _appLifetime.Object,
         _dialogs.Object,
         _launcher.Object,

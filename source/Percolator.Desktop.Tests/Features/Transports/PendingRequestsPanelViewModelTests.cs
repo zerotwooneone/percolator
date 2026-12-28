@@ -5,10 +5,10 @@ using Moq;
 using ObservableCollections;
 using Percolator.Apps.Chat.Features.GroupInvitations;
 using Percolator.Apps.Chat.Features.Messaging;
-using Percolator.Application.Delivery;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
+using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.Features.Transports.ViewModels;
@@ -26,51 +26,67 @@ namespace Percolator.Desktop.Tests.Features.Transports;
 public sealed class PendingRequestsPanelViewModelTests
 {
     private FakeInboundRequestStateService _fakeInboundService = null!;
-    private Mock<IRelayDirectory> _relayDirectoryMock = null!;
-    private Mock<IRelayLinkWorkflow> _relayLinkWorkflowMock = null!;
+    private Mock<IPendingRequestActionService> _pendingRequestActionsMock = null!;
+    private Mock<ICurrentPersonaService> _currentPersonaServiceMock = null!;
     private Mock<IDialogService> _dialogServiceMock = null!;
     private Mock<IShellNavigationStateService> _navigationStateMock = null!;
-    private Mock<IConversationListQueryService> _conversationQueryMock = null!;
+    private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
+    private SynchronizationContext? _previousSyncContext;
     private PublicIdentityId _ownerId;
     private PublicIdentityId _requesterId;
+
+    private sealed class ImmediateSynchronizationContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) => d(state);
+        public override void Send(SendOrPostCallback d, object? state) => d(state);
+    }
 
     [SetUp]
     public void SetUp()
     {
-        _fakeInboundService = new FakeInboundRequestStateService();
-        _relayDirectoryMock = new Mock<IRelayDirectory>();
-        _relayDirectoryMock.Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<RelayDirectoryEntry>());
-        _relayLinkWorkflowMock = new Mock<IRelayLinkWorkflow>();
-        _dialogServiceMock = new Mock<IDialogService>();
-        _navigationStateMock = new Mock<IShellNavigationStateService>();
-        _conversationQueryMock = new Mock<IConversationListQueryService>();
-        _conversationQueryMock
-            .Setup(q => q.GetConversationsAsync(It.IsAny<PublicIdentityId>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<ConversationSummaryReadModel>());
+        _previousSyncContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new ImmediateSynchronizationContext());
+
         _ownerId = PublicIdentityId.New();
         _requesterId = PublicIdentityId.New();
+        _fakeInboundService = new FakeInboundRequestStateService();
+        _pendingRequestActionsMock = new Mock<IPendingRequestActionService>();
+        _pendingRequestActionsMock
+            .Setup(a => a.IsRelayLinkedForPersonaAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<RelayEndpoint>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        _pendingRequestActionsMock
+            .Setup(a => a.FindDirectChannelForPeerAsync(
+                It.IsAny<PublicIdentityId>(), It.IsAny<PublicIdentityId>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ConversationSummaryReadModel?)null);
+        _currentPersonaChanged = new Subject<ActivePersonaModel?>();
+        _currentPersonaServiceMock = new Mock<ICurrentPersonaService>();
+        _currentPersonaServiceMock
+            .SetupGet(c => c.CurrentPersonaChanged).Returns(_currentPersonaChanged);
+        _dialogServiceMock = new Mock<IDialogService>();
+        _navigationStateMock = new Mock<IShellNavigationStateService>();
     }
 
     [TearDown]
     public void TearDown()
     {
+        SynchronizationContext.SetSynchronizationContext(_previousSyncContext);
+        _currentPersonaChanged.Dispose();
         _fakeInboundService.Dispose();
     }
 
     private PendingRequestsPanelViewModel CreateViewModel(PublicIdentityId? identityId = null)
     {
-        var contextMock = new Mock<IDialogContext<PublicIdentityId>>();
-        contextMock.SetupGet(c => c.Data).Returns(identityId ?? _ownerId);
+        _currentPersonaServiceMock
+            .SetupGet(c => c.CurrentPersona)
+            .Returns(new ActivePersonaModel(identityId ?? _ownerId, "Alice"));
 
         return new PendingRequestsPanelViewModel(
-            contextMock.Object,
             _fakeInboundService,
-            _relayDirectoryMock.Object,
-            _relayLinkWorkflowMock.Object,
+            _pendingRequestActionsMock.Object,
+            _currentPersonaServiceMock.Object,
             _dialogServiceMock.Object,
             _navigationStateMock.Object,
-            _conversationQueryMock.Object,
             TimeProvider.System,
             NullLogger<PendingRequestsPanelViewModel>.Instance);
     }
@@ -79,22 +95,24 @@ public sealed class PendingRequestsPanelViewModelTests
     public void Constructor_WithNullDependencies_ThrowsArgumentNullException()
     {
         var logger = NullLogger<PendingRequestsPanelViewModel>.Instance;
-        var contextMock = new Mock<IDialogContext<PublicIdentityId>>();
-        contextMock.SetupGet(c => c.Data).Returns(_ownerId);
 
-        Action act0 = () => new PendingRequestsPanelViewModel(null!, _fakeInboundService,
-            _relayDirectoryMock.Object, _relayLinkWorkflowMock.Object, _dialogServiceMock.Object,
-            _navigationStateMock.Object, _conversationQueryMock.Object, TimeProvider.System, logger);
-        Action act1 = () => new PendingRequestsPanelViewModel(contextMock.Object, null!,
-            _relayDirectoryMock.Object, _relayLinkWorkflowMock.Object, _dialogServiceMock.Object,
-            _navigationStateMock.Object, _conversationQueryMock.Object, TimeProvider.System, logger);
-        Action act2 = () => new PendingRequestsPanelViewModel(contextMock.Object, _fakeInboundService,
-            _relayDirectoryMock.Object, _relayLinkWorkflowMock.Object, _dialogServiceMock.Object,
-            _navigationStateMock.Object, _conversationQueryMock.Object, TimeProvider.System, null!);
+        Action act0 = () => new PendingRequestsPanelViewModel(null!,
+            _pendingRequestActionsMock.Object, _currentPersonaServiceMock.Object, _dialogServiceMock.Object,
+            _navigationStateMock.Object, TimeProvider.System, logger);
+        Action act1 = () => new PendingRequestsPanelViewModel(_fakeInboundService,
+            null!, _currentPersonaServiceMock.Object, _dialogServiceMock.Object,
+            _navigationStateMock.Object, TimeProvider.System, logger);
+        Action act2 = () => new PendingRequestsPanelViewModel(_fakeInboundService,
+            _pendingRequestActionsMock.Object, null!, _dialogServiceMock.Object,
+            _navigationStateMock.Object, TimeProvider.System, logger);
+        Action act3 = () => new PendingRequestsPanelViewModel(_fakeInboundService,
+            _pendingRequestActionsMock.Object, _currentPersonaServiceMock.Object, _dialogServiceMock.Object,
+            _navigationStateMock.Object, TimeProvider.System, null!);
 
         act0.Should().Throw<ArgumentNullException>();
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
+        act3.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
@@ -203,11 +221,10 @@ public sealed class PendingRequestsPanelViewModelTests
             "percolator://relay.example.test:5001", relayIdentityId, DateTimeOffset.UtcNow.AddHours(1));
         _fakeInboundService.GroupBackingList.Add(invite);
 
-        _relayDirectoryMock.Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<RelayDirectoryEntry>
-            {
-                new(relayIdentityId, "Relay", RelayEndpoint.Parse("percolator://relay.example.test:5001"), false, new[] { _ownerId })
-            });
+        _pendingRequestActionsMock
+            .Setup(a => a.IsRelayLinkedForPersonaAsync(
+                _ownerId, It.IsAny<RelayEndpoint>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
 
         using var vm = CreateViewModel();
         await vm.InitializeAsync(_ownerId);
@@ -236,9 +253,9 @@ public sealed class PendingRequestsPanelViewModelTests
 
         _dialogServiceMock.Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DialogResult.Primary);
-        _relayLinkWorkflowMock
-            .Setup(w => w.LinkAndBootstrapRemoteRelayAsync(
-                _ownerId, It.IsAny<DeviceId>(), It.IsAny<RelayEndpoint>(), It.IsAny<uint>(), It.IsAny<CancellationToken>()))
+        _pendingRequestActionsMock
+            .Setup(a => a.LinkRemoteRelayAsync(
+                _ownerId, It.IsAny<RelayEndpoint>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(
                 new RelayDirectoryEntry(relayIdentityId, "New Relay", RelayEndpoint.Parse("percolator://new-relay.example.test:5002"), false, new[] { _ownerId })));
 
@@ -249,8 +266,8 @@ public sealed class PendingRequestsPanelViewModelTests
 
         _dialogServiceMock.Verify(d => d.ShowAsync(
             It.Is<DialogRequest>(r => r.Title == "Link Group Relay"), It.IsAny<CancellationToken>()), Times.Once);
-        _relayLinkWorkflowMock.Verify(w => w.LinkAndBootstrapRemoteRelayAsync(
-            _ownerId, It.IsAny<DeviceId>(), It.IsAny<RelayEndpoint>(), It.IsAny<uint>(), It.IsAny<CancellationToken>()), Times.Once);
+        _pendingRequestActionsMock.Verify(a => a.LinkRemoteRelayAsync(
+            _ownerId, It.IsAny<RelayEndpoint>(), It.IsAny<CancellationToken>()), Times.Once);
         _fakeInboundService.AcceptedGroupInvites.Should().ContainSingle();
         _navigationStateMock.Verify(n => n.NavigateToRelay(relayIdentityId), Times.Once);
     }
@@ -273,8 +290,8 @@ public sealed class PendingRequestsPanelViewModelTests
         await vm.AcceptGroupInviteAsync(item);
 
         _fakeInboundService.AcceptedGroupInvites.Should().BeEmpty();
-        _relayLinkWorkflowMock.Verify(w => w.LinkAndBootstrapRemoteRelayAsync(
-            It.IsAny<PublicIdentityId>(), It.IsAny<DeviceId>(), It.IsAny<RelayEndpoint>(), It.IsAny<uint>(), It.IsAny<CancellationToken>()), Times.Never);
+        _pendingRequestActionsMock.Verify(a => a.LinkRemoteRelayAsync(
+            It.IsAny<PublicIdentityId>(), It.IsAny<RelayEndpoint>(), It.IsAny<CancellationToken>()), Times.Never);
         vm.GroupInvites.Should().ContainSingle("the invite stays staged when the user cancels consent");
     }
 

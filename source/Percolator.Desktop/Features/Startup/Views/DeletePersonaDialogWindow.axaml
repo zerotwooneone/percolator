@@ -9,6 +9,11 @@
         SizeToContent="Height"
         CanResize="False"
         WindowStartupLocation="CenterOwner">
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Escape" Command="{Binding CancelCommand}" />
+        <KeyBinding Gesture="Enter" Command="{Binding ConfirmDeleteCommand}" />
+    </Window.KeyBindings>
+
 
     <StackPanel Margin="24" Spacing="16">
         <TextBlock Text="Delete persona"

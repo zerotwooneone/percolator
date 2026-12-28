@@ -54,6 +54,18 @@ public sealed partial class ChatMessageModel : ObservableObject
     [ObservableProperty]
     private IReadOnlyList<string> _attachmentFileNames = Array.Empty<string>();
 
+    /// <summary>
+    /// True when this message opens a sender group (shows avatar + author name). Mutable —
+    /// recomputed at the end of every message-list reload because in-place tombstoning can
+    /// force a later message to grow a header.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsContinuation))]
+    private bool _showAuthorHeader = true;
+
+    /// <summary>True when this message continues the previous sender's group (tight row margin).</summary>
+    public bool IsContinuation => !ShowAuthorHeader;
+
     public string DisplayContent => IsTombstone || IsExpired
         ? "This message was deleted"
         : Content;

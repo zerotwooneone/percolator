@@ -1,0 +1,127 @@
+using Percolator.Application.Delivery.Ports;
+using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities.ValueObjects;
+
+namespace Percolator.Application.Delivery;
+
+/// <summary>
+/// Two-phase scan: Phase A TCP-probes the range (canonical <see cref="PortRange.MinPort"/>
+/// first, remaining ports throttled to 16 concurrent connects); Phase B runs the gRPC
+/// PoP identity probe on each open port in order — first verified relay wins.
+/// </summary>
+public sealed class RelayEndpointScanWorkflow : IRelayEndpointScanWorkflow
+{
+    private const int MaxConcurrentProbes = 16;
+
+    private readonly IRelayPortProbe _portProbe;
+    private readonly IRelayMailboxProvisioner _mailboxProvisioner;
+
+    public RelayEndpointScanWorkflow(IRelayPortProbe portProbe, IRelayMailboxProvisioner mailboxProvisioner)
+    {
+        _portProbe = portProbe ?? throw new ArgumentNullException(nameof(portProbe));
+        _mailboxProvisioner = mailboxProvisioner ?? throw new ArgumentNullException(nameof(mailboxProvisioner));
+    }
+
+    public async Task<DomainResult<RelayEndpoint>> ScanAsync(
+        RelayHost host,
+        PortRange range,
+        IProgress<RelayScanProgress> progress,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(range);
+
+        var total = range.MaxPort - range.MinPort + 1;
+        var probed = 0;
+        int? lastOpen = null;
+        int? lastVerified = null;
+        var openPorts = new List<int>();
+        var gate = new object();
+
+        void Report()
+        {
+            progress?.Report(new RelayScanProgress(probed, total, lastOpen, lastVerified));
+        }
+
+        async Task ProbePortAsync(int port)
+        {
+            bool isOpen;
+            try
+            {
+                isOpen = await _portProbe.IsOpenAsync(host, port, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // A faulting probe (DNS, refused connect raced a close, etc.) must not
+                // abort the sweep — treat the port as closed.
+                isOpen = false;
+            }
+
+            lock (gate)
+            {
+                probed++;
+                if (isOpen)
+                {
+                    openPorts.Add(port);
+                    lastOpen = port;
+                }
+
+                Report();
+            }
+        }
+
+        // Phase A — canonical port first so the common case resolves without a sweep.
+        ct.ThrowIfCancellationRequested();
+        await ProbePortAsync(range.MinPort).ConfigureAwait(false);
+
+        using var throttle = new SemaphoreSlim(MaxConcurrentProbes);
+        var pending = new List<Task>();
+        for (var port = range.MinPort + 1; port <= range.MaxPort; port++)
+        {
+            await throttle.WaitAsync(ct).ConfigureAwait(false);
+            var candidate = port;
+            pending.Add(Task.Run(async () =>
+            {
+                try
+                {
+                    await ProbePortAsync(candidate).ConfigureAwait(false);
+                }
+                finally
+                {
+                    throttle.Release();
+                }
+            }));
+        }
+
+        await Task.WhenAll(pending).ConfigureAwait(false);
+
+        // Phase B — PoP verification on open ports only, ascending; first win returns.
+        foreach (var port in openPorts.OrderBy(p => p))
+        {
+            ct.ThrowIfCancellationRequested();
+            var endpoint = RelayEndpoint.FromHostAndPort(host.Value, port);
+            var probeResult = await _mailboxProvisioner
+                .ProbeRelayIdentityAsync(endpoint, ct)
+                .ConfigureAwait(false);
+            if (probeResult.IsSuccess)
+            {
+                lock (gate)
+                {
+                    lastVerified = port;
+                    Report();
+                }
+
+                return DomainResult<RelayEndpoint>.Success(endpoint);
+            }
+        }
+
+        return DomainResult<RelayEndpoint>.Failure(new DomainError(
+            "NO_RELAY_FOUND",
+            $"No Percolator relay found on {host} ports {range.MinPort}-{range.MaxPort}."));
+    }
+}

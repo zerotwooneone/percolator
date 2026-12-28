@@ -26,6 +26,7 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
     private readonly IDialogContext<ShareInvitationDialogParams> _dialogContext;
     private readonly IPeerInvitationCodec _invitationCodec;
     private readonly IClipboardService _clipboardService;
+    private readonly IToastService _toastService;
     private readonly IQrCodeGenerator _qrCodeGenerator;
     private readonly ILogger<ShareInvitationDialogViewModel> _logger;
 
@@ -38,12 +39,14 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
         IDialogContext<ShareInvitationDialogParams> dialogContext,
         IPeerInvitationCodec invitationCodec,
         IClipboardService clipboardService,
+        IToastService toastService,
         IQrCodeGenerator qrCodeGenerator,
         ILogger<ShareInvitationDialogViewModel> logger)
     {
         _dialogContext = dialogContext ?? throw new ArgumentNullException(nameof(dialogContext));
         _invitationCodec = invitationCodec ?? throw new ArgumentNullException(nameof(invitationCodec));
         _clipboardService = clipboardService ?? throw new ArgumentNullException(nameof(clipboardService));
+        _toastService = toastService ?? throw new ArgumentNullException(nameof(toastService));
         _qrCodeGenerator = qrCodeGenerator ?? throw new ArgumentNullException(nameof(qrCodeGenerator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
@@ -148,6 +151,7 @@ public sealed partial class ShareInvitationDialogViewModel : ViewModelBase
         {
             await _clipboardService.SetTextAsync(InvitationUrl).ConfigureAwait(true);
             StatusMessage = "Invitation link copied to clipboard!";
+            _toastService.Show("Invitation link copied to clipboard", ToastKind.Success);
         }
         catch (Exception ex)
         {

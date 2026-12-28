@@ -5,6 +5,7 @@
              xmlns:models="using:Percolator.Desktop.Features.Chats.Models"
              xmlns:controls="using:Percolator.Desktop.Features.Chats.Controls"
              xmlns:common="using:Percolator.Desktop.Common.Controls"
+             xmlns:converters="using:Percolator.Desktop.Common.Converters"
              x:Class="Percolator.Desktop.Features.Chats.Views.ChatView"
              x:DataType="vm:ChatViewModel">
 
@@ -298,7 +299,7 @@
             </ListBox.ItemsPanel>
             <ListBox.ItemTemplate>
                 <DataTemplate x:DataType="vm:ChatMessageViewModel">
-                    <Grid Margin="0,4">
+                    <Grid Margin="{Binding IsContinuation, Converter={x:Static converters:ContinuationMarginConverter.Instance}}">
                         <!-- Outgoing Message Bubble (Right-aligned) -->
                         <StackPanel IsVisible="{Binding IsOutgoing}"
                                     HorizontalAlignment="Right"
@@ -338,9 +339,11 @@
                                         <TextBlock Text="{Binding FormattedTime}"
                                                    FontSize="10"
                                                    Foreground="White" />
-                                        <TextBlock Text="{Binding DeliveryStatus}"
-                                                   FontSize="10"
-                                                   Foreground="White" />
+                                        <common:NerdIcon GlyphType="{Binding DeliveryStatus, Converter={x:Static converters:DeliveryStatusToGlyphConverter.Instance}}"
+                                                         FontSize="11"
+                                                         Foreground="White"
+                                                         VerticalAlignment="Center"
+                                                         ToolTip.Tip="{Binding DeliveryStatus}" />
                                     </StackPanel>
                                 </StackPanel>
                             </Border>
@@ -376,11 +379,10 @@
                                 </ItemsControl>
 
                                 <!-- Add Reaction Flyout Button -->
-                                <Button Content="😀"
-                                        Classes="plain"
-                                        FontSize="12"
+                                <Button Classes="plain"
                                         Padding="3,1"
                                         ToolTip.Tip="Add Reaction">
+                                    <common:NerdIcon GlyphType="AddReaction" FontSize="14" />
                                     <Button.Flyout>
                                         <Flyout Placement="Top">
                                             <controls:ReactionPickerFlyout DataContext="{Binding}" />
@@ -403,20 +405,24 @@
                                     IsVisible="{Binding !IsOutgoing}"
                                     HorizontalAlignment="Left"
                                     MaxWidth="500">
-                            <common:PeerAvatar DisplayName="{Binding AuthorDisplayName}"
-                                               IdentityKeyHex="{Binding AuthorId.Value}"
-                                               AvatarBytes="{Binding AvatarBytes}"
-                                               AvatarSize="28"
-                                               ShowPresence="False"
-                                               VerticalAlignment="Bottom"
-                                               Margin="0,0,8,0" />
+                            <Grid Width="36" VerticalAlignment="Bottom">
+                                <common:PeerAvatar DisplayName="{Binding AuthorDisplayName}"
+                                                   IdentityKeyHex="{Binding AuthorId.Value}"
+                                                   AvatarBytes="{Binding AvatarBytes}"
+                                                   AvatarSize="28"
+                                                   ShowPresence="False"
+                                                   VerticalAlignment="Bottom"
+                                                   Margin="0,0,8,0"
+                                                   IsVisible="{Binding ShowAuthorHeader}" />
+                            </Grid>
                             <StackPanel>
                             <!-- Sender Name -->
                             <TextBlock Text="{Binding AuthorDisplayName}"
                                        FontSize="11"
                                        FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                       Margin="4,0,0,2" />
+                                       Margin="4,0,0,2"
+                                       IsVisible="{Binding ShowAuthorHeader}" />
 
                             <Border Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
                                     BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
@@ -487,11 +493,10 @@
                                 </ItemsControl>
 
                                 <!-- Add Reaction Flyout Button -->
-                                <Button Content="😀"
-                                        Classes="plain"
-                                        FontSize="12"
+                                <Button Classes="plain"
                                         Padding="3,1"
                                         ToolTip.Tip="Add Reaction">
+                                    <common:NerdIcon GlyphType="AddReaction" FontSize="14" />
                                     <Button.Flyout>
                                         <Flyout Placement="Top">
                                             <controls:ReactionPickerFlyout DataContext="{Binding}" />

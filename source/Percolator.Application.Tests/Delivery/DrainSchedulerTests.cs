@@ -83,7 +83,7 @@ public sealed class DrainSchedulerTests
         });
 
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
     }
 
     [TearDown]
@@ -239,7 +239,7 @@ public sealed class DrainSchedulerTests
     {
         _options = _options with { MaxConcurrentSessions = 1 };
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
         _active.Add(OwnerA);
         _active.Add(OwnerB);
         _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
@@ -266,7 +266,7 @@ public sealed class DrainSchedulerTests
     {
         _options = _options with { MaxSessionAge = TimeSpan.FromMilliseconds(60) };
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
         _store.UpsertGate = new TaskCompletionSource<PendingIngressRecord>(
             TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -305,7 +305,7 @@ public sealed class DrainSchedulerTests
         // Live clock: backoff requeue times must elapse in real time (the frozen
         // TestDateTimeProvider would leave dueAt permanently in the future).
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, new LiveDateTimeProvider(), new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _bus, _scopeProvider, new LiveDateTimeProvider(), new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
         _active.Add(OwnerA);
         _active.Add(OwnerB);
         _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
@@ -338,11 +338,80 @@ public sealed class DrainSchedulerTests
     }
 
     [Test]
+    public async Task StreamLifecycle_PublishesConnectionStatusChanges()
+    {
+        _options = _options with { InitialBackoff = TimeSpan.FromMilliseconds(40) };
+        _scheduler = new DrainScheduler(
+            _active, _bus, _bus, _scopeProvider, new LiveDateTimeProvider(), new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
+        _active.Add(OwnerA);
+        _active.Add(OwnerB);
+        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay2, 5002, OwnerB));
+
+        _mailboxClient.Override = endpoint => endpoint.Port == 5002
+            ? DomainResult<IMailboxStreamSession>.Failure(new DomainError("STREAM", "refused"))
+            : null;
+
+        var published = new List<RelayConnectionStatusChangedEvent>();
+        using var sub = _bus.Subscribe<RelayConnectionStatusChangedEvent>((evt, _) =>
+        {
+            lock (published) { published.Add(evt); }
+            return ValueTask.CompletedTask;
+        });
+
+        using var cts = new CancellationTokenSource();
+        var run = _scheduler.RunAsync(cts.Token);
+
+        await WaitForAsync(
+            () =>
+            {
+                lock (published)
+                {
+                    return published.Any(e =>
+                        e.RelayIdentityId == Relay1 && e.Status == MailboxConnectionStatus.Connected);
+                }
+            },
+            "Connected published for the healthy relay");
+        await WaitForAsync(
+            () =>
+            {
+                lock (published)
+                {
+                    return published.Any(e =>
+                        e.RelayIdentityId == Relay2 && e.Status == MailboxConnectionStatus.Failed)
+                        && published.Any(e =>
+                        e.RelayIdentityId == Relay2 && e.Status == MailboxConnectionStatus.Reconnecting);
+                }
+            },
+            "faulted relay publishes Failed then Reconnecting");
+
+        List<RelayConnectionStatusChangedEvent> snapshot;
+        lock (published) { snapshot = published.ToList(); }
+        snapshot.Single(e => e.RelayIdentityId == Relay1 && e.Status == MailboxConnectionStatus.Connected)
+            .OwnerIdentityId.Should().Be(OwnerA);
+        snapshot.Where(e => e.RelayIdentityId == Relay2).Should().OnlyContain(e => e.OwnerIdentityId == OwnerB);
+
+        cts.Cancel();
+        await run;
+
+        await WaitForAsync(
+            () =>
+            {
+                lock (published)
+                {
+                    return published.Any(e =>
+                        e.Status == MailboxConnectionStatus.Disconnected);
+                }
+            },
+            "teardown publishes Disconnected");
+    }
+
+    [Test]
     public async Task PeriodicTimer_Reconciles_WhenBindingAppearsWithoutEvent()
     {
         _options = _options with { ReconcileInterval = TimeSpan.FromMilliseconds(60) };
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
         _active.Add(OwnerA);
 
         using var cts = new CancellationTokenSource();
@@ -384,7 +453,7 @@ public sealed class DrainSchedulerTests
         _options = _options with { InitialBackoff = TimeSpan.FromMilliseconds(40) };
         // Live clock: backoff requeue times must elapse in real time.
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, new LiveDateTimeProvider(), new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _bus, _scopeProvider, new LiveDateTimeProvider(), new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
 
         var calls = 0;
         _directory.EnsureOverride = _ => Interlocked.Increment(ref calls) <= 2
@@ -414,7 +483,7 @@ public sealed class DrainSchedulerTests
     {
         _options = _options with { MaxSessionAge = TimeSpan.FromMilliseconds(60) };
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
 
         _active.Add(OwnerA);
         _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
@@ -495,7 +564,7 @@ public sealed class DrainSchedulerTests
     {
         _options = _options with { MaxSessionAge = TimeSpan.FromMilliseconds(60) };
         _scheduler = new DrainScheduler(
-            _active, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
+            _active, _bus, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
 
         _active.Add(OwnerA);
         _directory.AddEntry(Entry(Relay1, 5001, OwnerA));

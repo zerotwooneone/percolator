@@ -69,6 +69,12 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<IConversationListQueryService, SqlConversationListQueryService>();
         services.AddSingleton<IConversationStateService, ConversationStateService>();
         services.AddTransient<ChatsSidebarViewModel>();
+        services.AddSingleton<Percolator.Desktop.Features.Transports.Services.IPendingRequestActionService,
+            Percolator.Desktop.Features.Transports.Services.PendingRequestActionService>();
+        services.AddTransient<Percolator.Desktop.Features.Transports.ViewModels.PendingRequestsPanelViewModel>();
+        services.AddSingleton<Percolator.Desktop.Common.Services.IThemeService,
+            Percolator.Desktop.Common.Services.AvaloniaThemeService>();
+        services.AddTransient<Percolator.Desktop.Features.Transports.ViewModels.AccountPopoverViewModel>();
 
         // Real-time messaging, volatile drafts, and LRU session scope factory (DESK-07)
         services.AddSingleton<IChatDraftStateService, ChatDraftStateService>();
@@ -80,6 +86,7 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<IInboundConnectionWorkflow, DesktopInboundConnectionWorkflow>();
         services.AddScoped<Percolator.Application.Identities.IPersonaProvisioningService, Percolator.Application.Identities.PersonaProvisioningService>();
         services.AddScoped<Percolator.Application.Delivery.IRelayLinkWorkflow, Percolator.Application.Delivery.RelayLinkWorkflow>();
+        services.AddScoped<Percolator.Application.Delivery.IRelayEndpointScanWorkflow, Percolator.Application.Delivery.RelayEndpointScanWorkflow>();
 
         // Inbound contact query service (CONN-11) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IPeerContactQueryService, SqlPeerContactQueryService>();
@@ -138,6 +145,7 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton(_ => stage1.GetRequiredService<IIdenticonGenerator>());
         services.AddSingleton(_ => stage1.GetRequiredService<Percolator.Application.Ports.IPortReservationService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IClipboardService>());
+        services.AddSingleton(_ => stage1.GetRequiredService<IToastService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IDialogService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IFilePickerService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IPlatformNotificationBridge>());

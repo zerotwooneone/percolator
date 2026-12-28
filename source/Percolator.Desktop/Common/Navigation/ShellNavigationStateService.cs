@@ -23,6 +23,7 @@ public sealed class ShellNavigationStateService : IShellNavigationStateService
 
     private readonly ReactiveProperty<LeftRailTarget> _activeLeftRailTarget = new(LeftRailTarget.None);
     private readonly ReactiveProperty<ChannelId?> _selectedConversationId = new(null);
+    private readonly ReactiveProperty<MainPaneKind> _activeMainPane = new(MainPaneKind.Conversation);
     private readonly ReactiveProperty<bool> _isInspectorOpen = new(false);
     private readonly ReactiveProperty<InspectorTarget?> _activeInspectorTarget = new(null);
 
@@ -68,6 +69,7 @@ public sealed class ShellNavigationStateService : IShellNavigationStateService
 
     public ReadOnlyReactiveProperty<LeftRailTarget> ActiveLeftRailTarget => _activeLeftRailTarget;
     public ReadOnlyReactiveProperty<ChannelId?> SelectedConversationId => _selectedConversationId;
+    public ReadOnlyReactiveProperty<MainPaneKind> ActiveMainPane => _activeMainPane;
     public ReadOnlyReactiveProperty<bool> IsInspectorOpen => _isInspectorOpen;
     public ReadOnlyReactiveProperty<InspectorTarget?> ActiveInspectorTarget => _activeInspectorTarget;
 
@@ -121,6 +123,21 @@ public sealed class ShellNavigationStateService : IShellNavigationStateService
         {
             _selectedConversationId.Value = conversationId;
         }
+
+        _activeMainPane.Value = MainPaneKind.Conversation;
+    }
+
+    public void OpenPendingRequests()
+    {
+        if (_disposed) return;
+
+        lock (_gate)
+        {
+            _logger.LogInformation("Opening Pending Requests pane");
+        }
+
+        _selectedConversationId.Value = null;
+        _activeMainPane.Value = MainPaneKind.PendingRequests;
     }
 
     public void OpenInspector(InspectorTarget target)
@@ -170,6 +187,7 @@ public sealed class ShellNavigationStateService : IShellNavigationStateService
         _eventBag.Dispose();
         _activeLeftRailTarget.Dispose();
         _selectedConversationId.Dispose();
+        _activeMainPane.Dispose();
         _isInspectorOpen.Dispose();
         _activeInspectorTarget.Dispose();
     }

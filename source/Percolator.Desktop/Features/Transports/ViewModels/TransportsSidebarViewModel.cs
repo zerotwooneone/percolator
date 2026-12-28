@@ -37,7 +37,9 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IWindowManager _windowManager;
     private readonly ILogger<TransportsSidebarViewModel> _logger;
-    private readonly IShareInvitationLauncher _shareInvitationLauncher;
+    /// <summary>Avatar-anchored account flyout VM (persona card, theme, switcher, lock).</summary>
+    public AccountPopoverViewModel AccountPopover { get; }
+
     private readonly IRelayDeletionWorkflow _relayDeletionWorkflow;
 
     public TransportsSidebarViewModel(
@@ -47,7 +49,7 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         ICurrentPersonaService currentPersonaService,
         IWindowManager windowManager,
         ILogger<TransportsSidebarViewModel> logger,
-        IShareInvitationLauncher shareInvitationLauncher,
+        AccountPopoverViewModel accountPopover,
         IRelayDeletionWorkflow relayDeletionWorkflow)
     {
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
@@ -56,7 +58,7 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _shareInvitationLauncher = shareInvitationLauncher ?? throw new ArgumentNullException(nameof(shareInvitationLauncher));
+        AccountPopover = accountPopover ?? throw new ArgumentNullException(nameof(accountPopover));
         _relayDeletionWorkflow = relayDeletionWorkflow ?? throw new ArgumentNullException(nameof(relayDeletionWorkflow));
 
         var view = _relayStateService.Relays;
@@ -86,21 +88,9 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
             .ObserveOnCurrentSynchronizationContext()
             .Subscribe(target =>
             {
-                if (target is LeftRailTarget.RelayTarget relayTarget)
-                {
-                    var match = Relays.FirstOrDefault(r => r.RelayIdentityId == relayTarget.RelayIdentityId);
-                    if (!ReferenceEquals(_selectedRelay, match))
-                    {
-                        SetSelectedRelay(match);
-                    }
-                }
-                else
-                {
-                    if (_selectedRelay != null)
-                    {
-                        SetSelectedRelay(null);
-                    }
-                }
+                SelectedRelay = target is LeftRailTarget.RelayTarget relayTarget
+                    ? Relays.FirstOrDefault(r => r.RelayIdentityId == relayTarget.RelayIdentityId)
+                    : null;
             })
             .AddTo(ref Bag);
 
@@ -110,12 +100,10 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
             .Subscribe(p => CurrentPersona = p)
             .AddTo(ref Bag);
 
-        _activePersonas = _currentPersonaService.ActivePersonas.ToList();
         _currentPersonaService.ActivePersonasChanged
             .ObserveOnCurrentSynchronizationContext()
-            .Subscribe(ApplyActivePersonasSnapshot)
+            .Subscribe(RefreshCurrentPersonaFromSnapshot)
             .AddTo(ref Bag);
-        RefreshPersonaSwitcherState();
     }
 
     /// <summary>
@@ -148,6 +136,14 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     [ObservableProperty]
     private RelayChannelModel? _selectedRelay;
 
+    partial void OnSelectedRelayChanging(RelayChannelModel? oldValue, RelayChannelModel? newValue)
+    {
+        // Keeps RelayChannelModel.IsSelected consistent whether the change came from a rail
+        // click or an external nav-target sync; drives the selection-pill visual.
+        if (oldValue != null) oldValue.IsSelected = false;
+        if (newValue != null) newValue.IsSelected = true;
+    }
+
     partial void OnSelectedRelayChanged(RelayChannelModel? value)
     {
         if (value != null)
@@ -156,16 +152,6 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         }
     }
 
-    /// <summary>Single funnel for selection changes — keeps <see cref="RelayChannelModel.IsSelected"/>
-    /// consistent whether the change came from a rail click or an external nav-target sync.</summary>
-    private void SetSelectedRelay(RelayChannelModel? value)
-    {
-        if (ReferenceEquals(_selectedRelay, value)) return;
-        if (_selectedRelay != null) _selectedRelay.IsSelected = false;
-        _selectedRelay = value;
-        if (value != null) value.IsSelected = true;
-        OnPropertyChanged(nameof(SelectedRelay));
-    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasCurrentPersona))]
@@ -174,29 +160,8 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     /// <summary>True when a valid persona is currently active.</summary>
     public bool HasCurrentPersona => CurrentPersona != null && CurrentPersona.IdentityId.IsValid;
 
-    partial void OnCurrentPersonaChanged(ActivePersonaModel? value) => RefreshPersonaSwitcherState();
-
-    /// <summary>Snapshot of all launched personas for the multi-persona switcher flyout.</summary>
-    [ObservableProperty]
-    private IReadOnlyList<ActivePersonaModel> _activePersonas = Array.Empty<ActivePersonaModel>();
-
-    /// <summary>True when more than one persona is launched (enables the switcher badge).</summary>
-    [ObservableProperty]
-    private bool _hasMultipleActivePersonas;
-
-    /// <summary>Aggregate unread count across all non-current personas (switcher badge).</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasOtherPersonasUnread))]
-    private int _otherPersonasUnreadCount;
-
-    /// <summary>True when any non-current persona has unread conversations.</summary>
-    public bool HasOtherPersonasUnread => OtherPersonasUnreadCount > 0;
-
-    private void ApplyActivePersonasSnapshot(IReadOnlyList<ActivePersonaModel> snapshot)
+    private void RefreshCurrentPersonaFromSnapshot(IReadOnlyList<ActivePersonaModel> snapshot)
     {
-        ActivePersonas = snapshot;
-        RefreshPersonaSwitcherState();
-
         // Persona field updates (profile publish, unread) do not re-fire CurrentPersonaChanged —
         // re-resolve the current persona from the snapshot.
         if (CurrentPersona is { } current)
@@ -207,14 +172,6 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
                 CurrentPersona = refreshed;
             }
         }
-    }
-
-    private void RefreshPersonaSwitcherState()
-    {
-        HasMultipleActivePersonas = ActivePersonas.Count > 1;
-        OtherPersonasUnreadCount = ActivePersonas
-            .Where(p => p.IdentityId != CurrentPersona?.IdentityId)
-            .Sum(p => p.UnreadCount);
     }
 
     /// <summary>
@@ -413,49 +370,12 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Launches the Pending Requests review panel ([SYS-CONTACT-CONSENT-GATE]).
+    /// Switches the main pane to the Pending Requests review surface ([SYS-CONTACT-CONSENT-GATE]).
     /// </summary>
     [RelayCommand]
-    public async Task OpenPendingRequestsAsync()
+    public void OpenPendingRequests()
     {
-        var persona = _currentPersonaService.CurrentPersona;
-        if (persona == null || !persona.IdentityId.IsValid) return;
-
-        try
-        {
-            await _windowManager.ShowDialogAsync<PendingRequestsPanelViewModel, PublicIdentityId>(persona.IdentityId);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to open Pending Requests panel");
-        }
-    }
-
-    /// <summary>
-    /// Launches the Share My Invitation dialog.
-    /// </summary>
-    [RelayCommand]
-    public async Task OpenShareInvitationAsync()
-    {
-        await _shareInvitationLauncher.ShowAsync().ConfigureAwait(true);
-    }
-
-    /// <summary>
-    /// Opens the in-shell persona profile drawer (display name, bio, avatar, share invitation).
-    /// </summary>
-    [RelayCommand]
-    public void OpenPersonaProfile()
-    {
-        if (!HasCurrentPersona) return;
-
-        try
-        {
-            _windowManager.Show<Features.Shell.ViewModels.PersonaProfileDrawerViewModel>();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to open persona profile drawer");
-        }
+        _navigationService.OpenPendingRequests();
     }
 
     /// <summary>
@@ -503,16 +423,4 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
         }
     }
 
-    /// <summary>
-    /// Switches the active persona — the strict No-Quick-Jump rule clears the open
-    /// conversation before switching ([NAV-03]).
-    /// </summary>
-    [RelayCommand]
-    public void SwitchPersona(PublicIdentityId personaId)
-    {
-        if (!personaId.IsValid || personaId == CurrentPersona?.IdentityId) return;
-
-        _navigationService.SelectConversation(null);
-        _currentPersonaService.SelectPersonaById(personaId);
-    }
 }

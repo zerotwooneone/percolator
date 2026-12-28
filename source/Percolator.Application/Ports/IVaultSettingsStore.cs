@@ -34,6 +34,12 @@ public static class VaultSettingKeys
 
     /// <summary>"1" hides the shell to the system tray on user window close instead of closing (DESK-14).</summary>
     public const string MinimizeToTray = "Shell.MinimizeToTray";
+
+    /// <summary>Persisted shell theme — serialized <c>AppTheme</c> name (Dark/Light/HighContrast).</summary>
+    public const string Theme = "Shell.Theme";
+
+    /// <summary>JSON <c>Guid[]</c> of relay identity ids whose exchange tiles were selected at the last launch.</summary>
+    public const string SelectedExchangeIds = "Gate.SelectedExchangeIds";
 }
 
 /// <summary>

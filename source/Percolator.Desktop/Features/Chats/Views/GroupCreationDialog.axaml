@@ -11,6 +11,11 @@
         Height="540"
         CanResize="False"
         WindowStartupLocation="CenterOwner">
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Escape" Command="{Binding CancelCommand}" />
+        <KeyBinding Gesture="Enter" Command="{Binding CreateGroupCommand}" />
+    </Window.KeyBindings>
+
 
     <Grid RowDefinitions="Auto,*,Auto" Margin="24">
         <!-- Header & Inputs -->

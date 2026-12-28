@@ -32,6 +32,8 @@ using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
+using Percolator.Desktop.Features.Transports.Models;
+using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
@@ -63,6 +65,8 @@ public sealed partial class ChatViewModel : ViewModelBase
     private readonly IPersonaAvatarCache _avatarCache;
     private readonly IShellNavigationStateService _navigationService;
     private readonly IPeerContactQueryService _peerContactQuery;
+    private readonly IToastService _toastService;
+    private readonly IRelayStateService _relayStateService;
     private PublicIdentityId? _remotePeerId;
 
     /// <summary>
@@ -168,6 +172,8 @@ public sealed partial class ChatViewModel : ViewModelBase
         IPersonaAvatarCache avatarCache,
         IShellNavigationStateService navigationService,
         IPeerContactQueryService peerContactQuery,
+        IToastService toastService,
+        IRelayStateService relayStateService,
         IEventSubscriber eventSubscriber)
     {
         _channelId = channelId;
@@ -189,6 +195,8 @@ public sealed partial class ChatViewModel : ViewModelBase
         _avatarCache = avatarCache ?? throw new ArgumentNullException(nameof(avatarCache));
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
         _peerContactQuery = peerContactQuery ?? throw new ArgumentNullException(nameof(peerContactQuery));
+        _toastService = toastService ?? throw new ArgumentNullException(nameof(toastService));
+        _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
 
         var view = _messagesList.CreateView(x => x);
@@ -392,11 +400,37 @@ public sealed partial class ChatViewModel : ViewModelBase
                     _messagesList.Add(vm);
                 }
             }
+
+            RecomputeAuthorHeaders();
         }
 
         if (incomingAuthorIds.Count > 0 && myId.IsValid)
         {
             _ = EnrichAuthorProfilesAsync(myId, incomingAuthorIds);
+        }
+    }
+
+    /// <summary>
+    /// Recomputes the 5-minute sender-group headers in a single pass. Runs after every
+    /// reload because in-place tombstoning/eviction can force a later message to grow a header.
+    /// Callers must hold <see cref="_lock"/>.
+    /// </summary>
+    private void RecomputeAuthorHeaders()
+    {
+        for (var i = 0; i < _messagesList.Count; i++)
+        {
+            var model = _messagesList[i].Model;
+            var showHeader = true;
+            if (i > 0)
+            {
+                var prev = _messagesList[i - 1].Model;
+                showHeader = !(prev.AuthorId == model.AuthorId
+                    && prev.IsOutgoing == model.IsOutgoing
+                    && model.TimestampUtc - prev.TimestampUtc <= TimeSpan.FromMinutes(5)
+                    && !prev.IsTombstone);
+            }
+
+            model.ShowAuthorHeader = showHeader;
         }
     }
 
@@ -676,15 +710,27 @@ public sealed partial class ChatViewModel : ViewModelBase
 
                 // Optimistically request reload to pick up saved message
                 _reloadCoordinator.TriggerReload();
+
+                // The outbox job is durably pending regardless — surface the queue when
+                // no relay is reachable so the user isn't surprised by a quiet send.
+                if (_relayStateService.Relays.Any()
+                    && _relayStateService.Relays.All(r => r.Status != RelayConnectionStatus.Connected))
+                {
+                    _toastService.Show(
+                        "No relay connected — message queued and will send when the connection returns",
+                        ToastKind.Warning);
+                }
             }
             else
             {
                 _logger.LogWarning("Failed to send message: {Error}", result.Error.Description);
+                _toastService.Show($"Message could not be sent — {result.Error.Description}", ToastKind.Error);
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error sending message on channel {ChannelId}", _channelId);
+            _toastService.Show("Message could not be sent — an unexpected error occurred", ToastKind.Error);
         }
     }
 

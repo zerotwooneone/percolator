@@ -11,6 +11,10 @@
         SizeToContent="Height"
         CanResize="False"
         WindowStartupLocation="CenterOwner">
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Escape" Command="{Binding DoneCommand}" />
+    </Window.KeyBindings>
+
 
     <StackPanel Margin="24" Spacing="16">
         <StackPanel Orientation="Horizontal" Spacing="8">

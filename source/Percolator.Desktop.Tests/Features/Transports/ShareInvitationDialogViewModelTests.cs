@@ -19,6 +19,7 @@ public sealed class ShareInvitationDialogViewModelTests
 {
     private FakePeerInvitationCodec _fakeCodec = null!;
     private FakeClipboardService _fakeClipboard = null!;
+    private Mock<Percolator.Desktop.Common.Services.IToastService> _toastServiceMock = null!;
     private FakeQrCodeGenerator _fakeQrGenerator = null!;
     private PublicIdentityId _testIdentityId;
     private IdentityKey _testIdentityKey = null!;
@@ -32,6 +33,7 @@ public sealed class ShareInvitationDialogViewModelTests
     {
         _fakeCodec = new FakePeerInvitationCodec();
         _fakeClipboard = new FakeClipboardService();
+        _toastServiceMock = new Mock<Percolator.Desktop.Common.Services.IToastService>();
         _fakeQrGenerator = new FakeQrCodeGenerator();
         _testIdentityId = PublicIdentityId.New();
         _testIdentityKey = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x42, 32).ToArray());
@@ -60,6 +62,7 @@ public sealed class ShareInvitationDialogViewModelTests
             contextMock.Object,
             _fakeCodec,
             _fakeClipboard,
+            _toastServiceMock.Object,
             _fakeQrGenerator,
             NullLogger<ShareInvitationDialogViewModel>.Instance);
         return (vm, contextMock);
@@ -72,17 +75,19 @@ public sealed class ShareInvitationDialogViewModelTests
         var contextMock = new Mock<IDialogContext<ShareInvitationDialogParams>>();
         contextMock.SetupGet(c => c.Data).Returns(CreateParams());
 
-        Action act0 = () => new ShareInvitationDialogViewModel(null!, _fakeCodec, _fakeClipboard, _fakeQrGenerator, logger);
-        Action act1 = () => new ShareInvitationDialogViewModel(contextMock.Object, null!, _fakeClipboard, _fakeQrGenerator, logger);
-        Action act2 = () => new ShareInvitationDialogViewModel(contextMock.Object, _fakeCodec, null!, _fakeQrGenerator, logger);
-        Action act3 = () => new ShareInvitationDialogViewModel(contextMock.Object, _fakeCodec, _fakeClipboard, null!, logger);
-        Action act4 = () => new ShareInvitationDialogViewModel(contextMock.Object, _fakeCodec, _fakeClipboard, _fakeQrGenerator, null!);
+        Action act0 = () => new ShareInvitationDialogViewModel(null!, _fakeCodec, _fakeClipboard, _toastServiceMock.Object, _fakeQrGenerator, logger);
+        Action act1 = () => new ShareInvitationDialogViewModel(contextMock.Object, null!, _fakeClipboard, _toastServiceMock.Object, _fakeQrGenerator, logger);
+        Action act2 = () => new ShareInvitationDialogViewModel(contextMock.Object, _fakeCodec, null!, _toastServiceMock.Object, _fakeQrGenerator, logger);
+        Action act3 = () => new ShareInvitationDialogViewModel(contextMock.Object, _fakeCodec, _fakeClipboard, null!, _fakeQrGenerator, logger);
+        Action act4 = () => new ShareInvitationDialogViewModel(contextMock.Object, _fakeCodec, _fakeClipboard, _toastServiceMock.Object, null!, logger);
+        Action act5 = () => new ShareInvitationDialogViewModel(contextMock.Object, _fakeCodec, _fakeClipboard, _toastServiceMock.Object, _fakeQrGenerator, null!);
 
         act0.Should().Throw<ArgumentNullException>();
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
         act3.Should().Throw<ArgumentNullException>();
         act4.Should().Throw<ArgumentNullException>();
+        act5.Should().Throw<ArgumentNullException>();
     }
 
     [Test]

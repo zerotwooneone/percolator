@@ -85,6 +85,7 @@ public sealed class DesktopSimulatorParityFlowTests
         stage1Services.AddSingleton<IIdenticonGenerator>(new IdenticonGenerator());
         stage1Services.AddSingleton<IPortReservationService>(_ports);
         stage1Services.AddSingleton(Mock.Of<IClipboardService>());
+        stage1Services.AddSingleton(Mock.Of<Percolator.Desktop.Common.Services.IToastService>());
         stage1Services.AddSingleton(Mock.Of<IDialogService>());
         stage1Services.AddSingleton(Mock.Of<IFilePickerService>());
         stage1Services.AddSingleton(Mock.Of<IPlatformNotificationBridge>());
@@ -184,7 +185,7 @@ public sealed class DesktopSimulatorParityFlowTests
         using (var scope = alice.Session.Services.CreateScope())
         {
             var panel = ActivatorUtilities.CreateInstance<PendingRequestsPanelViewModel>(
-                scope.ServiceProvider, new FakeDialogContext<PublicIdentityId>(alice.PersonaId));
+                scope.ServiceProvider);
             await panel.InitializeAsync(alice.PersonaId).ConfigureAwait(false);
 
             var bobRequest = panel.Requests.FirstOrDefault(r => r.RequesterId == bob.PersonaId);
@@ -331,7 +332,7 @@ public sealed class DesktopSimulatorParityFlowTests
         using (var scope = bob.Session.Services.CreateScope())
         {
             var bobPanel = ActivatorUtilities.CreateInstance<PendingRequestsPanelViewModel>(
-                scope.ServiceProvider, new FakeDialogContext<PublicIdentityId>(bob.PersonaId));
+                scope.ServiceProvider);
             await bobPanel.InitializeAsync(bob.PersonaId).ConfigureAwait(false);
             var invite = bobPanel.GroupInvites.FirstOrDefault(i => i.GroupName == "Parity Group");
             invite.Should().NotBeNull();

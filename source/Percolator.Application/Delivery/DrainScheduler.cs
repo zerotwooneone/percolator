@@ -27,6 +27,7 @@ public sealed class DrainScheduler
 {
     private readonly IActiveIdentitySet _activeIdentities;
     private readonly IEventSubscriber _events;
+    private readonly IEventPublisher _eventPublisher;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IDateTimeProvider _timeProvider;
     private readonly ILocalDeviceContext _localDeviceContext;
@@ -66,6 +67,7 @@ public sealed class DrainScheduler
     public DrainScheduler(
         IActiveIdentitySet activeIdentities,
         IEventSubscriber events,
+        IEventPublisher eventPublisher,
         IServiceScopeFactory scopeFactory,
         IDateTimeProvider timeProvider,
         ILocalDeviceContext localDeviceContext,
@@ -74,6 +76,7 @@ public sealed class DrainScheduler
     {
         _activeIdentities = activeIdentities ?? throw new ArgumentNullException(nameof(activeIdentities));
         _events = events ?? throw new ArgumentNullException(nameof(events));
+        _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _localDeviceContext = localDeviceContext ?? throw new ArgumentNullException(nameof(localDeviceContext));
@@ -444,6 +447,7 @@ public sealed class DrainScheduler
 
             using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             sessionCts.CancelAfter(_options.MaxSessionAge);
+            var openStart = _timeProvider.UtcNow;
             var opened = await mailboxClient.OpenMailboxStreamAsync(
                 target.Endpoint, tokens.Value, sessionCts.Token).ConfigureAwait(false);
             if (opened.IsFailure)
@@ -452,6 +456,7 @@ public sealed class DrainScheduler
                     $"Mailbox stream open failed for {target.RelayIdentityId.Value}: {opened.Error.Code} {opened.Error.Description}");
             }
 
+            var openLatencyMs = (int)Math.Max(0, (_timeProvider.UtcNow - openStart).TotalMilliseconds);
             await using var session = opened.Value;
             lock (_gate)
             {
@@ -461,6 +466,8 @@ public sealed class DrainScheduler
             _logger.LogInformation(
                 "Mailbox stream opened for owner {OwnerId} on relay {RelayId}",
                 target.OwnerIdentityId.Value, target.RelayIdentityId.Value);
+            await PublishStatusAsync(target, MailboxConnectionStatus.Connected, openLatencyMs, ct)
+                .ConfigureAwait(false);
             await foreach (var queued in session.Envelopes.WithCancellation(sessionCts.Token).ConfigureAwait(false))
             {
                 // Per-envelope scope so scoped stores/pipeline see a fresh ambient context.
@@ -487,6 +494,8 @@ public sealed class DrainScheduler
             _logger.LogWarning(ex,
                 "Mailbox drain for owner {OwnerId} on relay {RelayId} faulted",
                 target.OwnerIdentityId.Value, target.RelayIdentityId.Value);
+            await PublishStatusAsync(target, MailboxConnectionStatus.Failed, 0, ct)
+                .ConfigureAwait(false);
         }
         finally
         {
@@ -524,6 +533,12 @@ public sealed class DrainScheduler
                         (long)backoff.TotalMilliseconds, failures);
                 }
             }
+
+            if (!normalEnd)
+            {
+                await PublishStatusAsync(target, MailboxConnectionStatus.Reconnecting, 0, ct)
+                    .ConfigureAwait(false);
+            }
         }
 
         // Wake after the requeue: the due entry must be visible before the admission
@@ -558,5 +573,15 @@ public sealed class DrainScheduler
         {
             supervisor.Cts.Dispose();
         }
+
+        await PublishStatusAsync(target, MailboxConnectionStatus.Disconnected, 0, CancellationToken.None)
+            .ConfigureAwait(false);
     }
+
+    private ValueTask PublishStatusAsync(
+        MailboxDrainTarget target, MailboxConnectionStatus status, int latencyMs, CancellationToken ct) =>
+        _eventPublisher.PublishAsync(
+            new RelayConnectionStatusChangedEvent(
+                target.RelayIdentityId, target.OwnerIdentityId, status, latencyMs),
+            ct);
 }

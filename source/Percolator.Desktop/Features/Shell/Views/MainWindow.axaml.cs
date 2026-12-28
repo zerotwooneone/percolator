@@ -79,7 +79,6 @@ public partial class MainWindow : Window
     private void OnLoaded(object? sender, RoutedEventArgs e)
     {
         ApplyResponsiveLayout(Bounds.Width);
-        SyncThemeComboBox();
     }
 
     // [CB-004] — the debounce subscription lives for the window's lifetime; teardown pairs
@@ -315,30 +314,4 @@ public partial class MainWindow : Window
         }
     }
 
-    // Complies with [CB-001] (theme switching is a pure view mechanic)
-    private void ThemeComboBox_OnSelectionChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (Avalonia.Application.Current is null || ThemeComboBox.SelectedIndex < 0)
-        {
-            return;
-        }
-
-        Avalonia.Application.Current.RequestedThemeVariant = ThemeComboBox.SelectedIndex switch
-        {
-            1 => ThemeVariant.Light,
-            2 => FluentAvaloniaTheme.HighContrastTheme,
-            _ => ThemeVariant.Dark
-        };
-    }
-
-    private void SyncThemeComboBox()
-    {
-        var actual = Avalonia.Application.Current?.ActualThemeVariant;
-        ThemeComboBox.SelectedIndex = actual switch
-        {
-            _ when actual == ThemeVariant.Light => 1,
-            _ when actual == FluentAvaloniaTheme.HighContrastTheme => 2,
-            _ => 0
-        };
-    }
 }

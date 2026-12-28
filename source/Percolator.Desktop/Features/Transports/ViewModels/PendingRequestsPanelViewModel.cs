@@ -5,14 +5,12 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
 using Percolator.Apps.Chat.Features.Messaging;
-using Percolator.Application.Delivery;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
-using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using R3;
@@ -26,36 +24,30 @@ namespace Percolator.Desktop.Features.Transports.ViewModels;
 /// </summary>
 public sealed partial class PendingRequestsPanelViewModel : ViewModelBase
 {
-    private readonly IDialogContext<PublicIdentityId> _dialogContext;
     private readonly IInboundRequestStateService _inboundRequestService;
-    private readonly IRelayDirectory _relayDirectory;
-    private readonly IRelayLinkWorkflow _relayLinkWorkflow;
+    private readonly IPendingRequestActionService _pendingRequestActions;
+    private readonly ICurrentPersonaService _currentPersonaService;
     private readonly IDialogService _dialogService;
     private readonly IShellNavigationStateService _navigationState;
-    private readonly IConversationListQueryService _conversationQuery;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<PendingRequestsPanelViewModel> _logger;
 
     private PublicIdentityId? _activePersonaId;
 
     public PendingRequestsPanelViewModel(
-        IDialogContext<PublicIdentityId> dialogContext,
         IInboundRequestStateService inboundRequestService,
-        IRelayDirectory relayDirectory,
-        IRelayLinkWorkflow relayLinkWorkflow,
+        IPendingRequestActionService pendingRequestActions,
+        ICurrentPersonaService currentPersonaService,
         IDialogService dialogService,
         IShellNavigationStateService navigationState,
-        IConversationListQueryService conversationQuery,
         TimeProvider timeProvider,
         ILogger<PendingRequestsPanelViewModel> logger)
     {
-        _dialogContext = dialogContext ?? throw new ArgumentNullException(nameof(dialogContext));
         _inboundRequestService = inboundRequestService ?? throw new ArgumentNullException(nameof(inboundRequestService));
-        _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
-        _relayLinkWorkflow = relayLinkWorkflow ?? throw new ArgumentNullException(nameof(relayLinkWorkflow));
+        _pendingRequestActions = pendingRequestActions ?? throw new ArgumentNullException(nameof(pendingRequestActions));
+        _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _navigationState = navigationState ?? throw new ArgumentNullException(nameof(navigationState));
-        _conversationQuery = conversationQuery ?? throw new ArgumentNullException(nameof(conversationQuery));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
@@ -85,11 +77,22 @@ public sealed partial class PendingRequestsPanelViewModel : ViewModelBase
             .Subscribe(count => RequestCount = count)
             .AddTo(ref Bag);
 
-        if (dialogContext.Data != default)
+        _activePersonaId = _currentPersonaService.CurrentPersona?.IdentityId;
+        if (_activePersonaId.HasValue)
         {
-            _activePersonaId = dialogContext.Data;
-            _ = InitializeAsync(dialogContext.Data);
+            _ = InitializeAsync(_activePersonaId.Value);
         }
+
+        _currentPersonaService.CurrentPersonaChanged
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(persona =>
+            {
+                if (persona is { IdentityId.IsValid: true })
+                {
+                    _ = InitializeAsync(persona.IdentityId);
+                }
+            })
+            .AddTo(ref Bag);
     }
 
     /// <summary>
@@ -266,11 +269,21 @@ public sealed partial class PendingRequestsPanelViewModel : ViewModelBase
 
             if (!string.IsNullOrWhiteSpace(invite.RelayEndpoint))
             {
-                var entries = await _relayDirectory.ListAsync(ct).ConfigureAwait(true);
-                var entry = entries.FirstOrDefault(r => string.Equals(
-                    r.Endpoint.Value, invite.RelayEndpoint, StringComparison.OrdinalIgnoreCase));
+                RelayEndpoint endpoint;
+                try
+                {
+                    endpoint = RelayEndpoint.Parse(invite.RelayEndpoint);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not parse group relay endpoint '{Endpoint}'", invite.RelayEndpoint);
+                    ErrorMessage = "The group relay endpoint is not valid.";
+                    return;
+                }
 
-                var isLinked = entry != null && entry.LinkedOwnerIdentityIds.Contains(_activePersonaId.Value);
+                var isLinked = await _pendingRequestActions
+                    .IsRelayLinkedForPersonaAsync(_activePersonaId.Value, endpoint, ct)
+                    .ConfigureAwait(true);
                 if (!isLinked)
                 {
                     var dialogResult = await _dialogService.ShowAsync(new DialogRequest(
@@ -284,23 +297,10 @@ public sealed partial class PendingRequestsPanelViewModel : ViewModelBase
                         return;
                     }
 
-                    RelayEndpoint endpoint;
-                    try
-                    {
-                        endpoint = RelayEndpoint.Parse(invite.RelayEndpoint);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Could not parse group relay endpoint '{Endpoint}'", invite.RelayEndpoint);
-                        ErrorMessage = "The group relay endpoint is not valid.";
-                        return;
-                    }
-
-                    var linkResult = await _relayLinkWorkflow.LinkAndBootstrapRemoteRelayAsync(
+                    var linkResult = await _pendingRequestActions.LinkRemoteRelayAsync(
                         _activePersonaId.Value,
-                        Percolator.Domain.Identities.ValueObjects.DeviceId.Primary,
                         endpoint,
-                        ct: ct).ConfigureAwait(true);
+                        ct).ConfigureAwait(true);
 
                     if (!linkResult.IsSuccess)
                     {
@@ -370,10 +370,9 @@ public sealed partial class PendingRequestsPanelViewModel : ViewModelBase
     private async Task NavigateToPeerChannelAsync(PublicIdentityId peerId, CancellationToken ct)
     {
         var timestampMs = (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        var conversations = await _conversationQuery
-            .GetConversationsAsync(_activePersonaId!.Value, timestampMs, ct)
+        var channel = await _pendingRequestActions
+            .FindDirectChannelForPeerAsync(_activePersonaId!.Value, peerId, timestampMs, ct)
             .ConfigureAwait(true);
-        var channel = conversations.FirstOrDefault(c => c.RemotePeerId == peerId);
         if (channel == null)
         {
             return;

@@ -156,6 +156,10 @@ public sealed class WindowHandoffCoordinator : IWindowHandoffCoordinator
                 var geometry = await geometryStore.LoadAsync(ct).ConfigureAwait(true);
                 mainWindow.ApplyGeometry(geometry);
 
+                // Theme restore happens before Show so the shell never flashes the default theme.
+                await session.Services.GetRequiredService<Common.Services.IThemeService>()
+                    .RestoreAsync(ct).ConfigureAwait(true);
+
                 _shellClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 mainWindow.Closed += (_, _) => _shellClosed.TrySetResult();
 

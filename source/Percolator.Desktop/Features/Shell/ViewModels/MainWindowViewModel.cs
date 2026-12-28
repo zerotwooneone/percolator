@@ -47,12 +47,24 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     /// <summary>Right-anchored 3-variant inspector drawer ([DESK-12]).</summary>
     public Percolator.Desktop.Features.Inspector.ViewModels.ProfileInspectorViewModel Inspector { get; }
 
+    /// <summary>In-window Pending Requests review pane ([SYS-CONTACT-CONSENT-GATE]).</summary>
+    public Percolator.Desktop.Features.Transports.ViewModels.PendingRequestsPanelViewModel PendingRequests { get; }
+
     /// <summary>
     /// Active conversation ViewModel resolved from the LRU session scope factory ([DEC-LRU-SESSION-SCOPES], [DESK-07]).
     /// Null when no conversation is currently selected.
     /// </summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsWelcomeVisible))]
     private ChatViewModel? _currentChat;
+
+    /// <summary>True when the main pane shows the Pending Requests surface.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsWelcomeVisible))]
+    private bool _isPendingRequestsVisible;
+
+    /// <summary>True when neither a conversation nor the Pending Requests pane is active.</summary>
+    public bool IsWelcomeVisible => CurrentChat == null && !IsPendingRequestsVisible;
 
     /// <summary>
     /// Two-way bound to the right-anchored inspector <c>SplitView.IsPaneOpen</c>.
@@ -89,6 +101,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         TransportsSidebarViewModel transportsSidebar,
         ChatsSidebarViewModel chatsSidebar,
         Percolator.Desktop.Features.Inspector.ViewModels.ProfileInspectorViewModel inspector,
+        Percolator.Desktop.Features.Transports.ViewModels.PendingRequestsPanelViewModel pendingRequests,
         IWindowManager windowManager,
         IWindowHandoffCoordinator handoffCoordinator,
         IRelayStateService relayStateService,
@@ -101,6 +114,7 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         TransportsSidebar = transportsSidebar ?? throw new ArgumentNullException(nameof(transportsSidebar));
         ChatsSidebar = chatsSidebar ?? throw new ArgumentNullException(nameof(chatsSidebar));
         Inspector = inspector ?? throw new ArgumentNullException(nameof(inspector));
+        PendingRequests = pendingRequests ?? throw new ArgumentNullException(nameof(pendingRequests));
         _windowManager = windowManager ?? throw new ArgumentNullException(nameof(windowManager));
         _handoffCoordinator = handoffCoordinator ?? throw new ArgumentNullException(nameof(handoffCoordinator));
         _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
@@ -114,9 +128,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
             .Subscribe(p =>
             {
                 CurrentPersona = p;
+                // Resets the main pane back to Conversation alongside the chat swap.
+                _navigationService.SelectConversation(null);
                 CurrentChat = null;
                 ActiveConversationTitle = string.Empty;
             })
+            .AddTo(ref Bag);
+
+        _navigationService.ActiveMainPane
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(pane => IsPendingRequestsVisible = pane == MainPaneKind.PendingRequests)
             .AddTo(ref Bag);
 
         _navigationService.IsInspectorOpen
