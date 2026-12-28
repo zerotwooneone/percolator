@@ -660,7 +660,7 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 ## Verification
 
 - [x] `dotnet build source/Percolator.sln` — clean (0 errors).
-- [x] `dotnet test` — unit suites green after every ticket: Infrastructure 481, Desktop 325+326 (both TFMs), Application 276, Apps.Chat 195. ApplicationIntegrationTests: the 2 pre-existing E2E delivery-timeout failures were **root-caused and fixed by REV-13** — first-bad commit `3039d658` (DESK-15 follow-up, not the DESK-16 merge); `DrainScheduler` roster-sync subscriber ran `ReplayPendingAsync` inline inside `PublishAsync`, fixed by decoupling replay onto the scheduler loop.
+- [x] `dotnet test` — unit suites green after every ticket: Infrastructure 483, Desktop 389+390 (both TFMs), Application 284, Apps.Chat 195, Domain 339. ApplicationIntegrationTests: the 2 pre-existing E2E delivery-timeout failures were **root-caused and fixed by REV-13** — first-bad commit `3039d658` (DESK-15 follow-up, not the DESK-16 merge); `DrainScheduler` roster-sync subscriber ran `ReplayPendingAsync` inline inside `PublishAsync`, fixed by decoupling replay onto the scheduler loop.
 - [x] `pwsh -File scripts/verify-code-integrity.ps1` — 0 violations (35 LF-ending files introduced by edits normalized via `-Fix`; `scripts/validate-qms-compliance.ps1` referenced above does not exist — this linter is the repo's actual integrity gate).
 
 ## Remediation Log
