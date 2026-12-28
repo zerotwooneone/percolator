@@ -84,6 +84,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Percolator.Desktop.Generato
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Percolator.Infrastructure.Sqlite", "Percolator.Infrastructure.Sqlite\Percolator.Infrastructure.Sqlite.csproj", "{9D53F771-BD1E-404C-8F9E-51BA9714455C}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Percolator.Infrastructure.Postgres", "Percolator.Infrastructure.Postgres\Percolator.Infrastructure.Postgres.csproj", "{1682466A-9C0D-4F1C-9277-8D018698B826}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -430,6 +432,18 @@ Global
 		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Release|x64.Build.0 = Release|Any CPU
 		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Release|x86.ActiveCfg = Release|Any CPU
 		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Release|x86.Build.0 = Release|Any CPU
+		{1682466A-9C0D-4F1C-9277-8D018698B826}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1682466A-9C0D-4F1C-9277-8D018698B826}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1682466A-9C0D-4F1C-9277-8D018698B826}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{1682466A-9C0D-4F1C-9277-8D018698B826}.Debug|x64.Build.0 = Debug|Any CPU
+		{1682466A-9C0D-4F1C-9277-8D018698B826}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{1682466A-9C0D-4F1C-9277-8D018698B826}.Debug|x86.Build.0 = Debug|Any CPU
+		{1682466A-9C0D-4F1C-9277-8D018698B826}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1682466A-9C0D-4F1C-9277-8D018698B826}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1682466A-9C0D-4F1C-9277-8D018698B826}.Release|x64.ActiveCfg = Release|Any CPU
+		{1682466A-9C0D-4F1C-9277-8D018698B826}.Release|x64.Build.0 = Release|Any CPU
+		{1682466A-9C0D-4F1C-9277-8D018698B826}.Release|x86.ActiveCfg = Release|Any CPU
+		{1682466A-9C0D-4F1C-9277-8D018698B826}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
