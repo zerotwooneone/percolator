@@ -40,6 +40,10 @@ public static class PostgresServiceCollectionExtensions
         services.AddSingleton<IRelayServerSecretParamsProvider>(sp => sp.GetRequiredService<PostgresRelayServerSecretParamsProvider>());
         services.AddSingleton<ILocalRelayAssociationRepository, PostgresLocalRelayAssociationRepository>();
         services.AddSingleton<IPendingMailboxRegistrationRepository, PostgresPendingMailboxRegistrationRepository>();
+        services.AddSingleton<IRelayPreKeyRepository, PostgresRelayPreKeyRepository>();
+        services.AddSingleton<IRelayProfileRepository, PostgresRelayProfileRepository>();
+        services.AddSingleton<IRelayLedgerRepository, PostgresRelayLedgerRepository>();
+        services.AddSingleton<IRelayMailboxCapabilityStore, PostgresRelayMailboxCapabilityStore>();
 
         return services;
     }
