@@ -48,10 +48,20 @@
 | R31 | UIR-01 | `be25b41d` | Fix 6 misrendered NerdGlyph codepoints, add 11 verified glyphs |
 | R32 | UIR-02 | `a3844efe` | Left rail polish — selection pill, health-dot binding, 44px targets |
 | R33 | UIR-03 | `465d77a6` | Shell chrome — quick-switcher header, welcome actions, dead composer (fourth merge `a87274b9`) |
+| R34 | UIR-04 | `c6ecce38` | Pending Requests as in-window main pane |
+| R35 | UIR-05 | `945e743c` | Account popover, edit-profile modal, persisted theme service |
+| R36 | UIR-06 | `d5ad6cda` | Message grouping, icon receipts, reaction glyph |
+| R37 | UIR-07 | `bb1f3676` | `IToastService` + keyboard ergonomics |
+| R38 | UIR-08 | `c83d87c6` | Consent-gated canonical port scan for portless relay input (`RelayHost` VO, `TcpRelayPortProbe`) |
+| R39 | UIR-09 | `ce1ee045` | Persist exchange launch selection across gate visits |
+| R40 | UIR-10 | `36487481` | Live relay-health telemetry on the rail dot |
+| R41 | — | `fd2005d0` | Toast on unexpected send failure (fifth merge `38442c36`) |
 
 Second merge (`ce9d4e93`): one conflict in `SqlCipherSchemaMigrator` — resolved to desktop-impl's side (ctor now takes `ILogger<SqliteDatabaseMigrator>` and passes it through; supersedes the REV-09 `NullLogger` adapter at that call site). Post-merge build + all unit suites green (Desktop 328/329, Infra 481, App 276, Chat 195).
 
 Fourth merge (`a87274b9`): clean, no conflicts — 3 UIR commits (10 files, +218/-55, incl. new `RelayStatusToBrushConverter`). Post-merge build clean; Desktop tests green both TFMs (334/335). New `MVVMTK0034` warnings on `TransportsSidebarViewModel._selectedRelay` came from upstream UIR-02.
+
+Fifth merge (`38442c36`): clean, no conflicts — 8 UIR commits (77 files, +3221/-506). Notable new surface: `AccountPopoverViewModel`, `IThemeService`/`AvaloniaThemeService`, `IToastService`/`AvaloniaToastService`, `RelayHost` domain VO + tests, `TcpRelayPortProbe` (Infra), `PendingRequestActionService`, `MainPaneKind` nav, `DeliveryStatusConverters`; `PendingRequestsPanelWindow` deleted (in-window pane now). UIR-02's `_selectedRelay` field-reference was refactored to `OnSelectedRelayChanging` — MVVMTK0034 warnings gone. Post-merge build clean; all unit suites green (Domain 339, Desktop 377/378, Infra 481, App 284, Chat 195).
 
 ---
 
