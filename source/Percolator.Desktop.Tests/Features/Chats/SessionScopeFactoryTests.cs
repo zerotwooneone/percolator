@@ -66,6 +66,8 @@ public sealed class SessionScopeFactoryTests
         services.AddSingleton(Mock.Of<IPersonaAvatarCache>());
         services.AddSingleton(Mock.Of<Percolator.Desktop.Common.Navigation.IShellNavigationStateService>());
         services.AddSingleton(Mock.Of<IPeerContactQueryService>());
+        services.AddSingleton(Mock.Of<Percolator.Desktop.Common.Services.IToastService>());
+        services.AddSingleton(Mock.Of<Percolator.Desktop.Features.Transports.Services.IRelayStateService>());
         services.AddSingleton<Percolator.PluginSdk.Events.IEventSubscriber>(new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance));
 
         _serviceProvider = services.BuildServiceProvider();

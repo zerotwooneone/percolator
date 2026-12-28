@@ -52,9 +52,14 @@
         <TextBlock Text="Display Name"
                    Theme="{StaticResource CaptionTextBlockStyle}"
                    Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-        <TextBox Watermark="Display name"
+        <TextBox x:Name="DisplayNameInput"
+                 Watermark="Display name"
                  MaxLength="32"
-                 Text="{Binding DisplayName, Mode=TwoWay}" />
+                 Text="{Binding DisplayName, Mode=TwoWay}">
+            <TextBox.KeyBindings>
+                <KeyBinding Gesture="Enter" Command="{Binding SaveProfileCommand}" />
+            </TextBox.KeyBindings>
+        </TextBox>
 
         <TextBlock Text="Status Bio"
                    Theme="{StaticResource CaptionTextBlockStyle}"

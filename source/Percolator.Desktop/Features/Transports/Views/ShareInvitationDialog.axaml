@@ -10,6 +10,10 @@
         SizeToContent="Height"
         CanResize="False"
         WindowStartupLocation="CenterOwner">
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Escape" Command="{Binding CloseCommand}" />
+    </Window.KeyBindings>
+
 
     <Grid RowDefinitions="*,Auto" Margin="24">
         <StackPanel Grid.Row="0" Spacing="16">

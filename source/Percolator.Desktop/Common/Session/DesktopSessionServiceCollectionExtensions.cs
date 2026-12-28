@@ -144,6 +144,7 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton(_ => stage1.GetRequiredService<IIdenticonGenerator>());
         services.AddSingleton(_ => stage1.GetRequiredService<Percolator.Application.Ports.IPortReservationService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IClipboardService>());
+        services.AddSingleton(_ => stage1.GetRequiredService<IToastService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IDialogService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IFilePickerService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IPlatformNotificationBridge>());

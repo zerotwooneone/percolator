@@ -48,6 +48,8 @@ public sealed class ChatViewModelTests
     private Mock<IPeerProfileActionService> _peerProfileActionsMock = null!;
     private Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService> _navigationServiceMock = null!;
     private Mock<Percolator.Application.Ports.IPeerContactQueryService> _peerContactQueryMock = null!;
+    private Mock<Percolator.Desktop.Common.Services.IToastService> _toastServiceMock = null!;
+    private Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService> _relayStateServiceMock = null!;
     private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
     private SynchronizationContext? _previousSyncContext;
 
@@ -94,6 +96,8 @@ public sealed class ChatViewModelTests
             .ReturnsAsync(new Dictionary<PublicIdentityId, PeerProfileReadModel>());
         _navigationServiceMock = new Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService>();
         _peerContactQueryMock = new Mock<Percolator.Application.Ports.IPeerContactQueryService>();
+        _toastServiceMock = new Mock<Percolator.Desktop.Common.Services.IToastService>();
+        _relayStateServiceMock = new Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService>();
         _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
@@ -138,6 +142,8 @@ public sealed class ChatViewModelTests
             _avatarCacheMock.Object,
             _navigationServiceMock.Object,
             _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
             _eventBus);
     }
 
@@ -163,6 +169,8 @@ public sealed class ChatViewModelTests
             _avatarCacheMock.Object,
             _navigationServiceMock.Object,
             _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
             _eventBus);
         act1.Should().Throw<ArgumentNullException>().WithParameterName("chatService");
 
@@ -185,6 +193,8 @@ public sealed class ChatViewModelTests
             _avatarCacheMock.Object,
             _navigationServiceMock.Object,
             _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
             _eventBus);
         act2.Should().Throw<ArgumentNullException>().WithParameterName("queryService");
 
@@ -207,6 +217,8 @@ public sealed class ChatViewModelTests
             _avatarCacheMock.Object,
             _navigationServiceMock.Object,
             _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
             _eventBus);
         act3.Should().Throw<ArgumentNullException>().WithParameterName("fileTransferActionHandler");
 
@@ -229,6 +241,8 @@ public sealed class ChatViewModelTests
             _avatarCacheMock.Object,
             _navigationServiceMock.Object,
             _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
             _eventBus);
         act4.Should().Throw<ArgumentNullException>().WithParameterName("fileTransferQueryService");
 
@@ -251,6 +265,8 @@ public sealed class ChatViewModelTests
             _avatarCacheMock.Object,
             _navigationServiceMock.Object,
             _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
             _eventBus);
         act5.Should().Throw<ArgumentNullException>().WithParameterName("dialogService");
 
@@ -273,6 +289,8 @@ public sealed class ChatViewModelTests
             _avatarCacheMock.Object,
             _navigationServiceMock.Object,
             _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
             _eventBus);
         act6.Should().Throw<ArgumentNullException>().WithParameterName("filePickerService");
 
@@ -295,6 +313,8 @@ public sealed class ChatViewModelTests
             _avatarCacheMock.Object,
             _navigationServiceMock.Object,
             _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
             _eventBus);
         act7.Should().Throw<ArgumentNullException>().WithParameterName("introductionQueryService");
     }

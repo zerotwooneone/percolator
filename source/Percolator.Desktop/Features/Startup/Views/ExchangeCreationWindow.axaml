@@ -11,6 +11,10 @@
         SizeToContent="Height"
         CanResize="False"
         WindowStartupLocation="CenterOwner">
+    <Window.KeyBindings>
+        <KeyBinding Gesture="Escape" Command="{Binding CancelCommand}" />
+    </Window.KeyBindings>
+
 
     <StackPanel Margin="24" Spacing="16">
         <TextBlock Text="{Binding CurrentStepLabel}"

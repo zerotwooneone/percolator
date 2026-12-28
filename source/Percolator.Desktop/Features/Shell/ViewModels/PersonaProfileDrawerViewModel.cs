@@ -23,6 +23,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
     private readonly IPersonaDirectory _personaDirectory;
     private readonly IFilePickerService _filePickerService;
     private readonly IDialogService _dialogService;
+    private readonly IToastService _toastService;
     private readonly ILogger<PersonaProfileDrawerViewModel> _logger;
 
     public PersonaProfileDrawerViewModel(
@@ -30,6 +31,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
         IPersonaDirectory personaDirectory,
         IFilePickerService filePickerService,
         IDialogService dialogService,
+        IToastService toastService,
         IIdenticonGenerator identicons,
         ILogger<PersonaProfileDrawerViewModel> logger)
     {
@@ -37,6 +39,7 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
         _personaDirectory = personaDirectory ?? throw new ArgumentNullException(nameof(personaDirectory));
         _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
+        _toastService = toastService ?? throw new ArgumentNullException(nameof(toastService));
         ArgumentNullException.ThrowIfNull(identicons);
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
@@ -129,6 +132,8 @@ public sealed partial class PersonaProfileDrawerViewModel : ViewModelBase
                 string.IsNullOrWhiteSpace(StatusBio) ? null : StatusBio.Trim(),
                 CustomAvatarPng,
                 ct).ConfigureAwait(true);
+
+            _toastService.Show("Profile saved", ToastKind.Success);
         }
         catch (Exception ex)
         {

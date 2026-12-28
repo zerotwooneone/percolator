@@ -53,6 +53,8 @@ public sealed class ChatViewModelFileTransferAndIntroTests
     private Mock<IPeerProfileActionService> _peerProfileActionsMock = null!;
     private Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService> _navigationServiceMock = null!;
     private Mock<Percolator.Application.Ports.IPeerContactQueryService> _peerContactQueryMock = null!;
+    private Mock<Percolator.Desktop.Common.Services.IToastService> _toastServiceMock = null!;
+    private Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService> _relayStateServiceMock = null!;
     private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
     private SynchronizationContext? _previousSyncContext;
     private string _tempDir = null!;
@@ -103,6 +105,8 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             .ReturnsAsync(new Dictionary<PublicIdentityId, PeerProfileReadModel>());
         _navigationServiceMock = new Mock<Percolator.Desktop.Common.Navigation.IShellNavigationStateService>();
         _peerContactQueryMock = new Mock<Percolator.Application.Ports.IPeerContactQueryService>();
+        _toastServiceMock = new Mock<Percolator.Desktop.Common.Services.IToastService>();
+        _relayStateServiceMock = new Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService>();
         _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
@@ -154,6 +158,8 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             _avatarCacheMock.Object,
             _navigationServiceMock.Object,
             _peerContactQueryMock.Object,
+            _toastServiceMock.Object,
+            _relayStateServiceMock.Object,
             _eventBus);
     }
 
