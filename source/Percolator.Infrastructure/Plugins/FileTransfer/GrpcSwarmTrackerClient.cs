@@ -6,34 +6,33 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
-using Microsoft.EntityFrameworkCore;
 using Percolator.Apps.FileTransfer.Domain.SwarmCoordination;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
-using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Transport;
 
 /// <summary>
 /// Pure binary gRPC client for the blinded Exchange SwarmTrackerService over
 /// ChannelPoolKind.Unauthenticated. Resolves default Exchange URI via
-/// IDbContextFactory&lt;PercolatorDbContext&gt; when not explicitly supplied.
+/// <see cref="IRelayRegistrationRepository"/> when not explicitly supplied.
 /// Thread-safe Singleton; zero local JSON, zero Persona IDs.
 /// </summary>
 public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
 {
     private readonly IPeerGrpcChannelFactory _channelFactory;
-    private readonly IDbContextFactory<PercolatorDbContext> _dbContextFactory;
+    private readonly IRelayRegistrationRepository _registrationRepository;
     private readonly IRelayTransferCredentialClient _transferCredentialClient;
 
     public GrpcSwarmTrackerClient(
         IPeerGrpcChannelFactory channelFactory,
-        IDbContextFactory<PercolatorDbContext> dbContextFactory,
+        IRelayRegistrationRepository registrationRepository,
         IRelayTransferCredentialClient transferCredentialClient)
     {
         _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
-        _dbContextFactory = dbContextFactory ?? throw new ArgumentNullException(nameof(dbContextFactory));
+        _registrationRepository = registrationRepository ?? throw new ArgumentNullException(nameof(registrationRepository));
         _transferCredentialClient = transferCredentialClient ?? throw new ArgumentNullException(nameof(transferCredentialClient));
     }
 
@@ -56,14 +55,14 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
 
         if (credential == null)
         {
-            await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-            var binding = await db.RelayMailboxBindings.AsNoTracking().FirstOrDefaultAsync(ct).ConfigureAwait(false);
+            var registrations = await _registrationRepository.GetAllAsync(ct).ConfigureAwait(false);
+            var binding = registrations.SelectMany(r => r.Bindings).FirstOrDefault();
             if (binding != null)
             {
                 var credEndpoint = relayEndpoint ?? RelayEndpoint.FromUri(exchangeUri);
                 var credResult = await _transferCredentialClient.GetTransferCredentialAsync(
                     credEndpoint,
-                    new Percolator.Domain.Identities.PublicIdentityId(binding.OwnerIdentityId),
+                    binding.OwnerIdentityId,
                     ct).ConfigureAwait(false);
                 if (credResult.IsSuccess)
                 {
@@ -147,18 +146,8 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
             return explicitEndpoint.ToUri();
         }
 
-        await using PercolatorDbContext db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        string? endpointString = await db.RelayRegistrations
-            .AsNoTracking()
-            .Select(r => r.Endpoint)
-            .FirstOrDefaultAsync(ct)
-            .ConfigureAwait(false);
-
-        if (string.IsNullOrWhiteSpace(endpointString))
-        {
-            return null;
-        }
-
-        return RelayEndpoint.Parse(endpointString).ToUri();
+        var registrations = await _registrationRepository.GetAllAsync(ct).ConfigureAwait(false);
+        var registration = registrations.FirstOrDefault();
+        return registration?.Endpoint.ToUri();
     }
 }
