@@ -1,10 +1,10 @@
 # Percolator.Desktop Retrospective Review Plan — DESK-08 → DESK-19+
 
-**Worktree/branch**: `desk-review` @ `ce9d4e93` (merged `desktop-impl@4ad662b9` on 2026-12-27, second merge)
-**Audit range**: `b75a4a48..3039d658` (R1–R17 reviewed); merges added `3039d658..4ad662b9` (DESK-16→19 + 4 loose commits — R18–R29 below)
+**Worktree/branch**: `desk-review` @ `38442c36` (merged `desktop-impl@fd2005d0` on 2026-12-28, fifth merge)
+**Audit range**: `b75a4a48..3039d658` (R1–R17 reviewed); merges added `3039d658..4ad662b9` (DESK-16→19 + 4 loose commits — R18–R29); further merges added `a0ffc60f..fd2005d0` (UIR-01→10 + toast fix — R30–R41)
 **Authoritative spec**: [`implementation-plan.md`](implementation-plan.md) tickets `[DESK-08]`–`[DESK-19]`, [`spec/Design.md`](spec/Design.md), [`shell-flow.md`](shell-flow.md)
 **Method**: QMS Workflow B — Retrospective Code & Integrity Audit (`qms-implementation-review-cycle`), audited against the 16 invariants in `anti-shortcut-discipline`.
-**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation complete — **0 open, 28 fixed + 1 accepted-as-designed (F19) (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05; F22, F23 → REV-06; F12, F18, F20, F21 → REV-07; F13 → REV-09; F3, F8, F10, F11, F14, F24, F28, F30 → REV-10), F25 mitigated/accepted, F19 accepted-as-designed**. R18–R29 audited (5 new findings F31–F35 — 2 low, 3 nits — all documentation/hardening grade, no functional defects; remediation drafted as REV-11/REV-12 below). Remediation tickets `REV-01`–`REV-10` implemented, committed (one commit per ticket), and removed from this document — see Remediation Log for the commit map.
+**Status**: R1–R17 reviewed (30 findings); post-merge re-verification complete. Remediation complete — **0 open, 28 fixed + 1 accepted-as-designed (F19) (F15 → REV-08; F26, F27 → REV-04; F1, F2, F4 → REV-01; F5, F6, F9 → REV-02; F7, F16, F17 → REV-03; F29 → REV-05; F22, F23 → REV-06; F12, F18, F20, F21 → REV-07; F13 → REV-09; F3, F8, F10, F11, F14, F24, F28, F30 → REV-10), F25 mitigated/accepted, F19 accepted-as-designed**. R18–R29 audited (5 new findings F31–F35 — 2 low, 3 nits — all documentation/hardening grade, no functional defects; remediation drafted as REV-11/REV-12 below). Remediation tickets `REV-01`–`REV-10` implemented, committed (one commit per ticket), and removed from this document — see Remediation Log for the commit map. R30–R41 (UIR-01→10) audited — 19 new findings F36–F54: **1 medium** (F50 service-locator in `VaultUnlockViewModel`, violates `Design.md:61`), 7 low, 11 nits; no functional defects. Architecture improvement notes A1–A5 recorded for later review. Remediation not yet drafted.
 
 ## Commit Inventory
 
@@ -28,7 +28,7 @@
 | R16 | DESK-15 rev | `3c4853a6` | keep the probe scope alive for the roster query | 1 file, +4/−3 |
 | R17 | DESK-15 fup | `3039d658` | mailbox latency diagnosis, roster-lag recovery, reconcile failure logging | 16 files, +718/−20 |
 
-### Merged since audit — audit steps R18–R29
+### Merged since audit — audit steps R18–R41
 
 | Step | Ticket | Commit | Subject |
 | :--- | :--- | :--- | :--- |
@@ -278,6 +278,97 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 - None — `FormatHostPort` brackets IPv6 literals and guards already-bracketed hosts; clipboard goes through the injected `IClipboardService` abstraction (layer-clean, mockable — test verifies `SetTextAsync`); source is the configured directory/channel endpoint, which is the right value for a share-the-address button.
 
 
+### [x] R30 — `a0ffc60f` rewrite ui-refresh plan: 10 ordered tickets with verified contracts
+**Layers**: docs only (`ui-refresh.md`).
+**Findings**:
+- None — unusually disciplined spec: TTF-parsed glyph table, Avalonia 11.2.5 API-reality notes, declared global constraints (DESK-19, VM-010, VM-003, presentation-model brush rule, real-token XAML keys) that double as the audit checklist for UIR-01..10. Ticket ordering respects dependencies.
+
+
+### [x] R31 — `be25b41d` UIR-01 NerdGlyph codepoints
+**Layers**: `Percolator.Desktop` (Common/Controls).
+**Findings**:
+- None — codepoints verified against the bundled TTF cmap, every member annotated with its glyph name so future audits diff comments. Correct fix method, not a guess.
+
+
+### [x] R32 — `a3844efe` UIR-02 left rail polish
+**Layers**: `Percolator.Desktop` (Converters, Models, Transports VM/View, Styles).
+**Findings**:
+- **F36 (low)** `RelayStatusToBrushConverter` resolves `TryFindResource(key, ActualThemeVariant)` *at convert time* — the binding only re-executes when `Status` changes, so a theme switch leaves the health dot on the stale palette until the next status transition. Same latent gap in R36's `DeliveryStatusToBrushConverter` (see architecture note A1).
+- **F37 (nit)** `SetSelectedRelay` mutated the `[ObservableProperty]` backing field `_selectedRelay` directly — the commit shipped *new* `MVVMTK0034` analyzer warnings. Self-corrected in UIR-06 via `OnSelectedRelayChanging`, but warnings should not be introduced green-field.
+- Verified: `SystemFillColorSuccessBrush`/`Caution`/`Critical` keys are real FluentAvalonia tokens; test-path fallback brushes are a reasonable seam.
+
+
+### [x] R33 — `465d77a6` UIR-03 shell chrome
+**Layers**: `Percolator.Desktop` (Shell VM/View, Chats view), Desktop.Tests.
+**Findings**:
+- **F38 (nit)** `OpenAddConnectionCommand` and `OpenAddRelayCommand` are byte-identical forwarders to `TransportsSidebar.OpenAddConnectionAsync()` — the "Add Relay" and "Connect to Peer" welcome buttons do the same thing. Commit message is honest (dialog has no tab parameter; preselection deferred), but the UI promises two distinct actions it doesn't deliver.
+- Otherwise clean: dead composer removed, quick-switcher entry correctly gated to the no-relay-selected header state.
+
+
+### [x] R34 — `c6ecce38` UIR-04 Pending Requests as in-window main pane
+**Layers**: `Percolator.Desktop` (Navigation, Transports services/VMs/views), Desktop.Tests.
+**Findings**:
+- **F39 (low)** `PendingRequestActionService.FindDirectChannelForPeerAsync` materializes the *entire* conversation list (`GetConversationsAsync`) then `FirstOrDefault`s in memory to answer "does a direct channel to peer X exist" — O(all conversations) per pending-request action. CQRS gap: needs a dedicated `GetDirectChannelByPeerAsync` read query.
+- **F40 (nit)** `IsRelayLinkedForPersonaAsync` string-compares `r.Endpoint.Value` OrdinalIgnoreCase — endpoint equality reimplemented stringly instead of using `RelayEndpoint` value equality; normalization differences (IPv6 bracketing, case) can silently miss a match.
+- `MainPaneKind`/`ActiveMainPane` on the nav-state service is clean; facade pattern for scoped `IRelayLinkWorkflow` follows the sanctioned `DesktopInspectorActionService` shape (architecture note A2 on the coupled pane/conversation state).
+
+
+### [x] R35 — `945e743c` UIR-05 account popover, edit-profile modal, persisted theme service
+**Layers**: `Percolator.Desktop` (Common/Services, Transports VM/View, Shell views, Windowing), `Percolator.Application` (Ports), Desktop.Tests.
+**Findings**:
+- **F41 (low)** `OnSelectedThemeChanged` does `_ = _themeService.SetThemeAsync(...)` — fire-and-forget discard. Works only because `SetThemeAsync` catches internally; any throw before the inner try becomes an unobserved task exception. No cancellation either — a rapid theme toggle can complete out of order.
+- **F42 (low)** persistence-failure invisibility: `SetThemeAsync` applies the theme *before* persisting and `RestoreAsync` silently falls back to Dark on read failure/corrupt value (warning log only). Cosmetic state so fail-open is defensible, but the user gets zero indication their selection wasn't saved — combined with F41 there is no surfacing path at all.
+- `Avalonia.Application.Current` static access inside the service is ambient-global; matches the `PlatformNotificationBridge` precedent, noted not flagged. Reentrancy guard (`value.Theme == Current.CurrentValue`) correctly prevents the subscribe→set→subscribe loop.
+
+
+### [x] R36 — `d5ad6cda` UIR-06 message grouping, icon receipts, reaction glyph
+**Layers**: `Percolator.Desktop` (Converters, Chats models/VMs/views, Transports VM refactor), Desktop.Tests.
+**Findings**:
+- **F43 (low)** Read vs Delivered receipts are visually identical in the shipped UI: both map to `CheckAll` and the receipt `Foreground` is hardcoded `White` on the accent bubble. `DeliveryStatusToBrushConverter` — the differentiator — ships + is tested but is *not wired* to the receipt. Spec-documented forward-wiring, but the observable behavior is incomplete.
+- **F44 (nit)** sender grouping breaks on `prev.IsTombstone` but not on `prev.IsExpired` — an expired message (same "deleted" display) still chains the next row into a continuation. Inconsistent with the tombstone rule.
+- `RecomputeAuthorHeaders` is a correct single O(n) pass under `_lock`; relies on upstream timestamp ordering (a negative gap would group wrongly — reasonable assumption at this layer).
+
+
+### [x] R37 — `bb1f3676` UIR-07 IToastService + keyboard ergonomics
+**Layers**: `Percolator.Desktop` (Common/Services, Chats VM, dialogs/views), Desktop.Tests.
+**Findings**:
+- **F45 (nit)** `AvaloniaToastService` silently returns when the main window is null — pre-shell toasts vanish with no log and no queue. Deliberate ("null-window suppression" is tested), but it is a swallowed-failure surface; a `LogDebug` or short deferred queue preserves observability.
+- **F46 (nit)** send-failure toast interpolates raw `result.Error.Description` into user-facing text — the F13 pattern (internal error strings to UI). R41's generic message shows the opposite policy was chosen for unexpected errors; the two paths are inconsistent — pick one convention.
+- Good: VM-010 honored (manager lifetime expiry, zero timers); `Dispatcher.UIThread.Post` marshal; one lazy manager per host window with host-swap detection.
+
+
+### [x] R38 — `c83d87c6` UIR-08 consent-gated canonical port scan
+**Layers**: `Percolator.Domain` (`RelayHost` VO), `Percolator.Application` (`IRelayPortProbe` port, `IRelayEndpointScanWorkflow`), `Percolator.Infrastructure` (`TcpRelayPortProbe`), `Percolator.Desktop` (AddConnection VM/view), all test layers.
+**Findings**:
+- **F47 (nit)** scan prompt copy hardcodes `"ports 5100–5199"` while the call passes `PortRange.DefaultDynamicRange` — the range is duplicated as a string literal and will drift from the constant (Lesson 1 stringly contract).
+- **F48 (nit)** the VM manually re-brackets IPv6 (`endpoint.Host.Contains(':') ? "[{h}]:{p}" : "{h}:{p}"`) — duplicates `RelayHost.ToString()`'s normalization logic in the presentation layer.
+- **F49 (nit)** a faulting probe is caught bare → `isOpen=false` with zero observability (the workflow injects no `ILogger`) — a DNS-error storm across 100 ports is invisible. Also `IProgress<RelayScanProgress> progress` is non-nullable in the signature yet tolerated-null in the body — signature/doc mismatch.
+- Layering is otherwise exemplary — the cleanest hexagonal slice in the batch (Domain VO → Application port+workflow → Infra adapter); consent gate before the sweep is the right security posture; two-phase TCP-prefilter→PoP ordering is sound; per-port throttle with `finally`-released semaphore is correct.
+
+
+### [x] R39 — `ce1ee045` UIR-09 persist exchange launch selection
+**Layers**: `Percolator.Application` (`VaultSettingKeys`), `Percolator.Desktop` (Startup VMs), Desktop.Tests.
+**Findings**:
+- **F50 (med)** `VaultUnlockViewModel.ResolvePersistedExchangeLaunchesAsync` resolves `IDesktopSettingsRepository`, `IExchangeDirectory`, and `IPortReservationService` via `session.Services.GetRequiredService<>` — service-locator inside a ViewModel. `spec/Design.md:61` restricts `session.Services.GetRequiredService` to *composition seams* (e.g. `StartupHostViewModel` resolving the VM root); collaborator resolution mid-method is exactly the lazy pattern it prohibits (anti-shortcut rule 9). Needs a session-scoped facade (see A3) or ctor-injected deps.
+- **F51 (low)** the `SelectedExchangeIds` JSON `Guid[]` read/parse/corrupt-fallback contract is duplicated verbatim across `IdentityGateViewModel.ReadSelectedExchangeIdsAsync` and `VaultUnlockViewModel` — two copies of one serialization contract; drift risk (Lesson 1/5). Extract a shared `IExchangeLaunchSelectionStore`.
+- **F52 (nit)** `new IdentityLaunchSettings(entry.PreferredPort, entry.PreferredPort, false, 0)` fabricates a default entity when none is persisted — mild fail-open defaulting (Lesson 2); consistent with the gate path but worth a look.
+- Good: leases disposed on the conflict path; persist-before-launch ordering deliberately preserves the attempted selection; corrupt JSON is logged, not crashed.
+
+
+### [x] R40 — `36487481` UIR-10 live relay-health telemetry
+**Layers**: `Percolator.Application` (DrainScheduler, new event), `Percolator.Desktop` (RelayStateService), App/Desktop tests.
+**Findings**:
+- **F53 (low)** `DrainScheduler.PublishStatusAsync` is *awaited inside the supervisor's catch/finally* — `InMemoryEventBus.PublishAsync` awaits subscribers inline, so any synchronous subscriber now executes inside the drain supervisor's stack. This is the same reentrancy class REV-13 just fixed for `ReplayPendingAsync`; safe today only because `RelayStateService` defers via `ObserveOnCurrentSynchronizationContext`. Either publish via the Wake/signal idiom or document the subscriber-must-defer contract before a second subscriber lands.
+- **F54 (nit)** `MailboxConnectionStatus.Connecting` is declared and mapped but never published — dead enum member.
+- `OccurredOnUtc = DateTimeOffset.UtcNow` matches the established event idiom (`MailboxBindingChangedEvent` et al.) — not flagged. Owner-scoped filtering in `RelayStateService` is genuinely correct for shared-relay multi-persona; teardown publish correctly uses `CancellationToken.None`.
+
+
+### [x] R41 — `fd2005d0` toast on unexpected send failure
+**Layers**: `Percolator.Desktop` (ChatViewModel, 1 line).
+**Findings**:
+- None — correct observable-failure-signaling fix; generic text deliberately avoids leaking internals (contrast F46's inconsistent policy).
+
+
 ## Findings Summary
 
 | # | Step | Severity | Finding | Ticket |
@@ -322,6 +413,38 @@ Every finding was re-checked against the post-merge tree. The merge changed 32 f
 | F33 | R25 | Nit | ~~XAML unbounded-container check misses `WrapPanel` et al~~ **FIXED (REV-11)** | REV-11 |
 | F34 | R26 | Nit | `ChatReloadCoordinator` docs still describe `AwaitOperation.Drop` after `Sequential` switch | — |
 | F35 | R23 | Nit | `SyncInPlace` assumes unique keys; duplicates silently corrupt (wrong `IndexOf`, count drift) | — |
+
+### Third audit — UIR merges (R30–R41)
+
+| # | Step | Severity | Finding | Ticket |
+| :-: | :-: | :-: | :--- | :-: |
+| F50 | R39 | Med | `VaultUnlockViewModel` resolves collaborators via `session.Services` mid-method — service locator violating `Design.md:61` composition-seam rule | — |
+| F36 | R32/R36 | Low | Convert-time `TryFindResource` brush resolution doesn't track theme switches (health dot, receipt brush) | — |
+| F39 | R34 | Low | `FindDirectChannelForPeerAsync` scans full conversation list for a single-peer lookup — missing dedicated read query | — |
+| F41 | R35 | Low | `_ = SetThemeAsync(...)` fire-and-forget — unobserved-exception surface, unordered theme toggles | — |
+| F42 | R35 | Low | Theme persistence failure invisible — apply-before-persist + silent Dark fallback, no user signal | — |
+| F43 | R36 | Low | Read/Delivered receipts visually identical — brush differentiator shipped but unwired (White foreground) | — |
+| F51 | R39 | Low | `SelectedExchangeIds` JSON contract duplicated across two VMs — needs shared selection store | — |
+| F53 | R40 | Low | `PublishStatusAsync` awaited inside drain supervisor catch/finally — REV-13-class publish-path reentrancy | — |
+| F37 | R32 | Nit | `_selectedRelay` field mutation shipped new MVVMTK0034 warnings (self-fixed in UIR-06) | — |
+| F38 | R33 | Nit | `OpenAddConnection`/`OpenAddRelay` commands identical — two buttons, one behavior (deferred tab param) | — |
+| F40 | R34 | Nit | Stringly endpoint equality in `IsRelayLinkedForPersonaAsync` | — |
+| F44 | R36 | Nit | `IsExpired` doesn't break sender grouping (only `IsTombstone` does) | — |
+| F45 | R37 | Nit | Toasts silently dropped when main window is null — no log/queue | — |
+| F46 | R37 | Nit | Send-failure toast leaks raw `Error.Description` to UI; inconsistent with R41's generic text | — |
+| F47 | R38 | Nit | Port range `5100–5199` hardcoded in prompt copy vs `PortRange.DefaultDynamicRange` | — |
+| F48 | R38 | Nit | Manual IPv6 re-bracketing in VM duplicates `RelayHost.ToString()` | — |
+| F49 | R38 | Nit | Probe faults silently → `isOpen=false`; no `ILogger` in workflow; null-tolerant `progress` vs non-null signature | — |
+| F52 | R39 | Nit | Fabricated `IdentityLaunchSettings` defaults when entity missing | — |
+| F54 | R40 | Nit | `MailboxConnectionStatus.Connecting` declared/mapped but never published | — |
+
+### Architecture improvement notes (for later review)
+
+- **A1 — theme-reactive resource converters**: `RelayStatusToBrushConverter` and `DeliveryStatusToBrushConverter` resolve palette brushes at convert time; a `ThemeVariant` change never re-triggers the binding. Options: converters emit resource *keys* consumed by `{DynamicResource}`, bind an additional `ActualThemeVariant` trigger, or a small `ThemeAwareBrush` markup helper. Systemic fix beats per-converter patches.
+- **A2 — coupled nav state**: `ActiveMainPane` + `SelectedConversationId` are one logical state mutated in two places (`OpenPendingRequests` sets both; `SelectConversation` resets the pane). A single `ActiveMainContent` discriminated model (Conversation(id) | PendingRequests | Welcome) would make illegal states unrepresentable.
+- **A3 — pre-shell session collaborator access**: `VaultUnlockViewModel` needed session-container services before the shell VM root exists, and reached for `session.Services` directly (F50/F51). The codebase lacks a sanctioned pattern for session-collaborator access outside the composition root — a narrow session facade (e.g. `IExchangeLaunchPlanner` owning directory+ports+settings) would remove the locator *and* the duplicated selection-JSON contract.
+- **A4 — publish-path coupling on the drain scheduler**: REV-13 fixed `ReplayPendingAsync`-in-publish; UIR-10 adds status publishes awaited in supervisor catch/finally (F53). The bus's inline-await dispatch means hot-path publishers inherit every subscriber's cost and reentrancy. Either document "subscribers must defer" as a bus contract, or give `DrainScheduler` a deferred dispatch channel.
+- **A5 — endpoint equality/normalization**: `RelayEndpoint`/`RelayHost` string-compare `.Value` at call sites (R34 link check) while bracketing/casing rules live in scattered formatters (R38's manual re-bracket, `FormatHostPort`). Centralize host:port rendering+equality on the VOs.
 
 ---
 
