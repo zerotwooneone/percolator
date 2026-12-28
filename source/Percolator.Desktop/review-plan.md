@@ -44,6 +44,7 @@
 | R27 | — | `092df022` | Fix unresolvable brush keys leaving chat surfaces unthemed |
 | R28 | — | `e3034b51` | Fix `peer_profiles` dropped at every unlock (snake_case vs PascalCase column check) |
 | R29 | — | `4ad662b9` | Add copy host:port button to relay inspector |
+| R30 | — | `a0ffc60f` | Rewrite ui-refresh plan: 10 ordered tickets with verified contracts (third merge `569058fb`) |
 
 Second merge (`ce9d4e93`): one conflict in `SqlCipherSchemaMigrator` — resolved to desktop-impl's side (ctor now takes `ILogger<SqliteDatabaseMigrator>` and passes it through; supersedes the REV-09 `NullLogger` adapter at that call site). Post-merge build + all unit suites green (Desktop 328/329, Infra 481, App 276, Chat 195).
 
