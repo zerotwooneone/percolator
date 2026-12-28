@@ -153,6 +153,96 @@ public sealed class SignalInteropGroupCipherTests
     }
 
     [Test]
+    public async Task ReinstallingDuplicateSkdm_PreservesDecryptionOfNewMessages()
+    {
+        var senderCipher = CreateCipher(new InMemorySenderKeyRecordStore());
+        var receiverCipher = CreateCipher(new InMemorySenderKeyRecordStore());
+        var channelId = ChannelId.New();
+        var senderId = PublicIdentityId.New();
+
+        var d1 = (await senderCipher.CreateDistributionMessageAsync(channelId, senderId, PrimaryDevice)).Value!;
+        (await receiverCipher.ProcessDistributionMessageAsync(channelId, senderId, PrimaryDevice, d1.Message))
+            .IsSuccess.Should().BeTrue();
+
+        var enc1 = (await senderCipher.EncryptGroupMessageAsync(channelId, senderId, PrimaryDevice, new byte[] { 1 })).Value!;
+        (await receiverCipher.DecryptGroupMessageAsync(channelId, senderId, PrimaryDevice, enc1))
+            .IsSuccess.Should().BeTrue();
+
+        // Re-processing the identical SKDM merges into the existing record —
+        // decryption of subsequently-encrypted messages must keep working.
+        (await receiverCipher.ProcessDistributionMessageAsync(channelId, senderId, PrimaryDevice, d1.Message))
+            .IsSuccess.Should().BeTrue();
+        var enc2 = (await senderCipher.EncryptGroupMessageAsync(channelId, senderId, PrimaryDevice, new byte[] { 2 })).Value!;
+        (await receiverCipher.DecryptGroupMessageAsync(channelId, senderId, PrimaryDevice, enc2))
+            .IsSuccess.Should().BeTrue("reinstalling a duplicate SKDM must not clobber the sender-key record");
+
+        // Re-decrypting the SAME ciphertext fails with a duplicate-message guard —
+        // that failure is not evidence of record corruption.
+        var replay = await receiverCipher.DecryptGroupMessageAsync(channelId, senderId, PrimaryDevice, enc1);
+        replay.IsFailure.Should().BeTrue();
+        replay.Error.Code.Should().Be("GROUP_DECRYPT_FAILED");
+    }
+
+    [Test]
+    public async Task SkdmCreatedAfterEncrypt_CannotDecryptEarlierIterationMessages()
+    {
+        var senderCipher = CreateCipher(new InMemorySenderKeyRecordStore());
+        var channelId = ChannelId.New();
+        var senderId = PublicIdentityId.New();
+
+        var d1 = (await senderCipher.CreateDistributionMessageAsync(channelId, senderId, PrimaryDevice)).Value!;
+        var enc1 = (await senderCipher.EncryptGroupMessageAsync(channelId, senderId, PrimaryDevice, new byte[] { 1 })).Value!;
+        var d2 = (await senderCipher.CreateDistributionMessageAsync(channelId, senderId, PrimaryDevice)).Value!;
+
+        d2.ChainId.Value.Should().Be(d1.ChainId.Value, "creating again does not rotate the chain");
+        d2.Message.Span.SequenceEqual(d1.Message.Span).Should().BeFalse(
+            "a post-encrypt SKDM serializes the ratcheted chain key — different bytes for the same chain");
+
+        // A receiver that only installs the iterated SKDM cannot ratchet backwards
+        // to the iteration-0 message — the original SKDM bytes must be re-sent.
+        var receiverCipher = CreateCipher(new InMemorySenderKeyRecordStore());
+        (await receiverCipher.ProcessDistributionMessageAsync(channelId, senderId, PrimaryDevice, d2.Message))
+            .IsSuccess.Should().BeTrue();
+        var dec = await receiverCipher.DecryptGroupMessageAsync(channelId, senderId, PrimaryDevice, enc1);
+        dec.IsFailure.Should().BeTrue();
+        dec.Error.Code.Should().Be("GROUP_DECRYPT_FAILED");
+
+        // A late-arriving iteration-0 SKDM is ignored once the chain exists at a
+        // newer iteration — the message is permanently unrecoverable.
+        (await receiverCipher.ProcessDistributionMessageAsync(channelId, senderId, PrimaryDevice, d1.Message))
+            .IsSuccess.Should().BeTrue();
+        (await receiverCipher.DecryptGroupMessageAsync(channelId, senderId, PrimaryDevice, enc1))
+            .IsFailure.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task InstallingStaleChainSkdm_DoesNotBreakNewerChainDecryption()
+    {
+        var senderStore = new InMemorySenderKeyRecordStore();
+        var senderCipher = CreateCipher(senderStore);
+        var receiverCipher = CreateCipher(new InMemorySenderKeyRecordStore());
+        var channelId = ChannelId.New();
+        var senderId = PublicIdentityId.New();
+
+        var dA = (await senderCipher.CreateDistributionMessageAsync(channelId, senderId, PrimaryDevice)).Value!;
+        await senderCipher.InvalidateSenderKeyAsync(channelId, senderId, PrimaryDevice);
+        var dB = (await senderCipher.CreateDistributionMessageAsync(channelId, senderId, PrimaryDevice)).Value!;
+        dB.ChainId.Value.Should().NotBe(dA.ChainId.Value, "invalidation rotates the chain");
+
+        // Installing a stale chain's SKDM alongside the newer chain must not
+        // disturb decryption under the newer chain (libsignal merges up to
+        // MAX_SENDER_KEY_STATES states per record).
+        (await receiverCipher.ProcessDistributionMessageAsync(channelId, senderId, PrimaryDevice, dB.Message))
+            .IsSuccess.Should().BeTrue();
+        (await receiverCipher.ProcessDistributionMessageAsync(channelId, senderId, PrimaryDevice, dA.Message))
+            .IsSuccess.Should().BeTrue();
+
+        var enc = (await senderCipher.EncryptGroupMessageAsync(channelId, senderId, PrimaryDevice, new byte[] { 7 })).Value!;
+        (await receiverCipher.DecryptGroupMessageAsync(channelId, senderId, PrimaryDevice, enc))
+            .IsSuccess.Should().BeTrue("a stale-chain SKDM install must not clobber the newer chain's state");
+    }
+
+    [Test]
     public async Task DecryptWithWrongReceiverRecord_Fails()
     {
         var senderStore = new InMemorySenderKeyRecordStore();
