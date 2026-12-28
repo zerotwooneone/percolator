@@ -63,7 +63,7 @@ public sealed class SimulatorGrpcTelemetryServerInterceptor : Interceptor
                 methodName,
                 request?.GetType().Name ?? "Request",
                 $"Server RPC Failed: {ex.StatusCode}",
-                IsError: true,
+                IsError: !IsExpectedRejection(ex.StatusCode),
                 elapsedMs));
             throw;
         }
@@ -85,4 +85,14 @@ public sealed class SimulatorGrpcTelemetryServerInterceptor : Interceptor
             throw;
         }
     }
+
+    // Statuses in the "understood and rejected by policy" family are valid protocol
+    // outcomes (e.g. an evicted member's FetchGroupState probing for eviction), not
+    // malfunctions — they stay recorded but do not count as session errors.
+    private static bool IsExpectedRejection(StatusCode statusCode) => statusCode switch
+    {
+        StatusCode.Unauthenticated or StatusCode.PermissionDenied or StatusCode.NotFound
+            or StatusCode.AlreadyExists or StatusCode.FailedPrecondition => true,
+        _ => false,
+    };
 }
