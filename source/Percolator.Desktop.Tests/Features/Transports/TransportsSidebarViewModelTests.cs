@@ -211,8 +211,8 @@ public sealed class TransportsSidebarViewModelTests
         using var vm = CreateViewModel();
 
         _windowManagerMock
-            .Setup(w => w.ShowDialogAsync<AddConnectionDialogViewModel, PublicIdentityId, AddConnectionDialogResult>(
-                _personaId, null))
+            .Setup(w => w.ShowDialogAsync<AddConnectionDialogViewModel, AddConnectionDialogParams, AddConnectionDialogResult>(
+                It.Is<AddConnectionDialogParams>(d => d.ActivePersonaId == _personaId), null))
             .ReturnsAsync(new AddConnectionDialogResult(OutboundConnectionStatus.RelayAdded, RelayEndpoint: "percolator://relay.org"));
 
         await vm.OpenAddConnectionCommand.ExecuteAsync(null);

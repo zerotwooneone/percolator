@@ -136,10 +136,14 @@ public sealed class AccountPopoverViewModelTests
         _themeServiceMock
             .Setup(t => t.SetThemeAsync(AppTheme.Light, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
+        var toastShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _toastServiceMock
+            .Setup(t => t.Show(It.Is<string>(m => m.Contains("could not be saved")), ToastKind.Warning))
+            .Callback(() => toastShown.TrySetResult());
         using var vm = CreateViewModel();
 
         vm.SelectedTheme = vm.Themes.First(o => o.Theme == AppTheme.Light);
-        await Task.Delay(50); // let the observed async apply complete
+        await toastShown.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         _toastServiceMock.Verify(
             t => t.Show(It.Is<string>(m => m.Contains("could not be saved")), ToastKind.Warning),
