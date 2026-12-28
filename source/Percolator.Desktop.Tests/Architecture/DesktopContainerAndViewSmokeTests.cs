@@ -178,10 +178,8 @@ public sealed class DesktopContainerAndViewSmokeTests
                 sp, new FakeDialogContext<Unit, QuickSwitcherItemModel?>(Unit.Default))
             .Should().NotBeNull();
 
-        ActivatorUtilities
-            .CreateInstance<PendingRequestsPanelViewModel>(
-                sp, new FakeDialogContext<PublicIdentityId>(PublicIdentityId.New()))
-            .Should().NotBeNull();
+        // DI-registered since UIR-04 (no dialog context) — resolves like a normal shell VM.
+        sp.GetRequiredService<PendingRequestsPanelViewModel>().Should().NotBeNull();
     }
 
     /// <summary>Void-returning <see cref="IDialogContext{TData}"/> test double.</summary>

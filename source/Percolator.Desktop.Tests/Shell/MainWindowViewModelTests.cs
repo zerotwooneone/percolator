@@ -47,6 +47,7 @@ public sealed class MainWindowViewModelTests
     private TransportsSidebarViewModel _transportsSidebar = null!;
     private ProfileInspectorViewModel _inspector = null!;
     private ChatsSidebarViewModel _chatsSidebar = null!;
+    private PendingRequestsPanelViewModel _pendingRequests = null!;
     private Subject<ActivePersonaModel?> _currentPersonaChanged = null!;
     private PublicIdentityId _activePersonaId;
     private ActivePersonaModel _testPersonaModel = null!;
@@ -134,6 +135,15 @@ public sealed class MainWindowViewModelTests
             eventBus,
             TimeProvider.System,
             NullLogger<ProfileInspectorViewModel>.Instance);
+
+        _pendingRequests = new PendingRequestsPanelViewModel(
+            _fakeInboundService,
+            new Mock<Percolator.Desktop.Features.Transports.Services.IPendingRequestActionService>().Object,
+            _currentPersonaServiceMock.Object,
+            _dialogServiceMock.Object,
+            _navigationService,
+            TimeProvider.System,
+            NullLogger<PendingRequestsPanelViewModel>.Instance);
     }
 
     [TearDown]
@@ -144,6 +154,7 @@ public sealed class MainWindowViewModelTests
         _chatsSidebar.Dispose();
         _transportsSidebar.Dispose();
         _inspector.Dispose();
+        _pendingRequests.Dispose();
         _fakeInboundService.Dispose();
         _fakeConversationService.Dispose();
         _navigationService.Dispose();
@@ -158,6 +169,7 @@ public sealed class MainWindowViewModelTests
             _transportsSidebar,
             _chatsSidebar,
             _inspector,
+            _pendingRequests,
             _windowManagerMock.Object,
             CreateHandoffCoordinatorMock().Object,
             _relayStateServiceMock.Object,
@@ -179,31 +191,34 @@ public sealed class MainWindowViewModelTests
         var launcher = new Mock<Percolator.Desktop.Features.Shell.Services.IShareInvitationLauncher>().Object;
         var logger = NullLogger<MainWindowViewModel>.Instance;
 
-        var act1 = () => new MainWindowViewModel(null!, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, launcher, logger);
+        var act1 = () => new MainWindowViewModel(null!, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, _pendingRequests, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, launcher, logger);
         act1.Should().Throw<ArgumentNullException>().WithParameterName("currentPersonaService");
 
-        var act2 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, null!, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, launcher, logger);
+        var act2 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, null!, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, _pendingRequests, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, launcher, logger);
         act2.Should().Throw<ArgumentNullException>().WithParameterName("navigationService");
 
-        var act3 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, null!, _transportsSidebar, _chatsSidebar, _inspector, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, launcher, logger);
+        var act3 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, null!, _transportsSidebar, _chatsSidebar, _inspector, _pendingRequests, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, launcher, logger);
         act3.Should().Throw<ArgumentNullException>().WithParameterName("sessionScopeFactory");
 
-        var act4 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, null!, _chatsSidebar, _inspector, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, launcher, logger);
+        var act4 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, null!, _chatsSidebar, _inspector, _pendingRequests, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, launcher, logger);
         act4.Should().Throw<ArgumentNullException>().WithParameterName("transportsSidebar");
 
-        var act5 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, null!, _inspector, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, launcher, logger);
+        var act5 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, null!, _inspector, _pendingRequests, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, launcher, logger);
         act5.Should().Throw<ArgumentNullException>().WithParameterName("chatsSidebar");
 
-        var act6 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, null!, handoff, _relayStateServiceMock.Object, launcher, logger);
+        var act6 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, _pendingRequests, null!, handoff, _relayStateServiceMock.Object, launcher, logger);
         act6.Should().Throw<ArgumentNullException>().WithParameterName("windowManager");
 
-        var act7 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, _windowManagerMock.Object, null!, _relayStateServiceMock.Object, launcher, logger);
+        var act6b = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, null!, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, launcher, logger);
+        act6b.Should().Throw<ArgumentNullException>().WithParameterName("pendingRequests");
+
+        var act7 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, _pendingRequests, _windowManagerMock.Object, null!, _relayStateServiceMock.Object, launcher, logger);
         act7.Should().Throw<ArgumentNullException>().WithParameterName("handoffCoordinator");
 
-        var act8 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, _windowManagerMock.Object, handoff, null!, launcher, logger);
+        var act8 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, _pendingRequests, _windowManagerMock.Object, handoff, null!, launcher, logger);
         act8.Should().Throw<ArgumentNullException>().WithParameterName("relayStateService");
 
-        var act9 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, null!, logger);
+        var act9 = () => new MainWindowViewModel(_currentPersonaServiceMock.Object, _navigationService, _sessionScopeFactoryMock.Object, _transportsSidebar, _chatsSidebar, _inspector, _pendingRequests, _windowManagerMock.Object, handoff, _relayStateServiceMock.Object, null!, logger);
         act9.Should().Throw<ArgumentNullException>().WithParameterName("shareInvitationLauncher");
     }
 

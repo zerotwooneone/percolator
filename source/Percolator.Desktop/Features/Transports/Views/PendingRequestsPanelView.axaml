@@ -47,7 +47,7 @@
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center"
                         MaxWidth="360">
-                <controls:NerdIcon GlyphType="Shield"
+                <controls:NerdIcon GlyphType="Inbox"
                                    FontSize="48"
                                    Foreground="{DynamicResource TextFillColorTertiaryBrush}"
                                    HorizontalAlignment="Center" />

@@ -24,6 +24,11 @@ public interface IShellNavigationStateService : IDisposable
     ReadOnlyReactiveProperty<ChannelId?> SelectedConversationId { get; }
 
     /// <summary>
+    /// Which surface occupies the main content area (conversation/Welcome vs. Pending Requests).
+    /// </summary>
+    ReadOnlyReactiveProperty<MainPaneKind> ActiveMainPane { get; }
+
+    /// <summary>
     /// True when the right-anchored inspector slide-over panel is open.
     /// </summary>
     ReadOnlyReactiveProperty<bool> IsInspectorOpen { get; }
@@ -37,6 +42,7 @@ public interface IShellNavigationStateService : IDisposable
     void ClearLeftRailSelection();
     void NavigateToRelay(PublicIdentityId relayId);
     void SelectConversation(ChannelId? conversationId);
+    void OpenPendingRequests();
     void OpenInspector(InspectorTarget target);
     void CloseInspector();
     void ToggleInspector();

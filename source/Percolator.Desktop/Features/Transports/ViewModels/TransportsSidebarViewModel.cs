@@ -413,22 +413,12 @@ public sealed partial class TransportsSidebarViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Launches the Pending Requests review panel ([SYS-CONTACT-CONSENT-GATE]).
+    /// Switches the main pane to the Pending Requests review surface ([SYS-CONTACT-CONSENT-GATE]).
     /// </summary>
     [RelayCommand]
-    public async Task OpenPendingRequestsAsync()
+    public void OpenPendingRequests()
     {
-        var persona = _currentPersonaService.CurrentPersona;
-        if (persona == null || !persona.IdentityId.IsValid) return;
-
-        try
-        {
-            await _windowManager.ShowDialogAsync<PendingRequestsPanelViewModel, PublicIdentityId>(persona.IdentityId);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to open Pending Requests panel");
-        }
+        _navigationService.OpenPendingRequests();
     }
 
     /// <summary>

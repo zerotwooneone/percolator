@@ -205,20 +205,19 @@ public sealed class TransportsSidebarViewModelTests
     }
 
     [Test]
-    public async Task OpenPendingRequestsCommand_OpensDialogViaWindowManager()
+    public void OpenPendingRequestsCommand_SwitchesMainPaneToPendingRequests()
     {
         using var vm = CreateViewModel();
-        PublicIdentityId dialogPersonaId = default;
 
-        _windowManagerMock
-            .Setup(w => w.ShowDialogAsync<PendingRequestsPanelViewModel, PublicIdentityId>(
-                _personaId, null))
-            .Callback<PublicIdentityId, Avalonia.Controls.Window?>((id, _) => dialogPersonaId = id)
-            .Returns(Task.CompletedTask);
+        vm.OpenPendingRequestsCommand.Execute(null);
 
-        await vm.OpenPendingRequestsCommand.ExecuteAsync(null);
-
-        dialogPersonaId.Should().Be(_personaId);
+        _navigationService.ActiveMainPane.CurrentValue.Should().Be(MainPaneKind.PendingRequests);
+        _navigationService.SelectedConversationId.CurrentValue.Should().BeNull();
+        _windowManagerMock.Verify(
+            w => w.ShowDialogAsync<PendingRequestsPanelViewModel, PublicIdentityId>(
+                It.IsAny<PublicIdentityId>(), It.IsAny<Avalonia.Controls.Window?>()),
+            Times.Never,
+            "pending requests are an in-window pane now, not a dialog");
     }
 
     [Test]

@@ -104,11 +104,18 @@
                         <chats:ChatView DataContext="{Binding CurrentChat}" />
                     </Panel>
 
+                    <!-- Pending Requests in-window pane -->
+                    <Panel Grid.Row="1"
+                           Grid.RowSpan="2"
+                           IsVisible="{Binding IsPendingRequestsVisible}">
+                        <transports:PendingRequestsPanelView DataContext="{Binding PendingRequests}" />
+                    </Panel>
+
                     <!-- Message list placeholder / welcome empty state -->
                     <Grid Grid.Row="1"
                           HorizontalAlignment="Center"
                           VerticalAlignment="Center"
-                          IsVisible="{Binding CurrentChat, Converter={x:Static ObjectConverters.IsNull}}">
+                          IsVisible="{Binding IsWelcomeVisible}">
                         <StackPanel Spacing="12" HorizontalAlignment="Center" MaxWidth="420">
                             <controls:NerdIcon GlyphType="MeshNetwork"
                                                FontSize="48"
