@@ -86,6 +86,8 @@ public sealed class AvaloniaThemeService : IThemeService
 
     private void ApplyCore(AppTheme theme)
     {
+        if (_disposed) return;
+
         var variant = theme switch
         {
             AppTheme.Light => ThemeVariant.Light,
