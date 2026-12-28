@@ -730,6 +730,7 @@ public sealed partial class ChatViewModel : ViewModelBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error sending message on channel {ChannelId}", _channelId);
+            _toastService.Show("Message could not be sent — an unexpected error occurred", ToastKind.Error);
         }
     }
 
