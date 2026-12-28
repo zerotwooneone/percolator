@@ -187,11 +187,11 @@ public sealed class DrainScheduler
             return;
         }
 
-        try
+        using var scope = _scopeFactory.CreateScope();
+        var drainService = scope.ServiceProvider.GetRequiredService<MailboxDrainService>();
+        foreach (var target in targets)
         {
-            using var scope = _scopeFactory.CreateScope();
-            var drainService = scope.ServiceProvider.GetRequiredService<MailboxDrainService>();
-            foreach (var target in targets)
+            try
             {
                 var replayed = await drainService.ReplayPendingAsync(target, ct).ConfigureAwait(false);
                 if (replayed.IsSuccess && replayed.Value > 0)
@@ -201,13 +201,16 @@ public sealed class DrainScheduler
                         target.OwnerIdentityId.Value, target.RelayIdentityId.Value, replayed.Value);
                 }
             }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Pending-ingress replay on roster sync failed");
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Pending-ingress replay on roster sync failed for owner {OwnerId} on relay {RelayId}",
+                    target.OwnerIdentityId.Value, target.RelayIdentityId.Value);
+            }
         }
     }
 
