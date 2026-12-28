@@ -27,6 +27,8 @@ using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Security.Ports;
 using Percolator.Infrastructure.Maintenance;
+using Percolator.Infrastructure.Persistence.Maintenance;
+using Percolator.Infrastructure.Persistence.Workers;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Plugins.BlobStorage;
 using Percolator.Infrastructure.Plugins.FileTransfer;

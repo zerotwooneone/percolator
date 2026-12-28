@@ -173,13 +173,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         return _inner.VerifyDrainTokenAsync(account, drainToken, ct);
     }
 
-    public ValueTask<DrainToken?> GetDrainTokenAsync(
-        RelayDeviceAccountId account,
-        CancellationToken ct = default)
-    {
-        return _inner.GetDrainTokenAsync(account, ct);
-    }
-
     public async ValueTask EnqueueEnvelopeAsync(
         RelayDeviceAccountId account,
         RelayQueuedEnvelopeRecord envelope,
@@ -311,12 +304,8 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         return purged;
     }
 
-    public IDisposable SubscribeMailbox(
-        RelayDeviceAccountId account,
-        ChannelWriter<RelayQueuedEnvelopeRecord> writer)
-    {
-        return _inner.SubscribeMailbox(account, writer);
-    }
+    public ValueTask<int> PruneExpiredEnvelopesAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default) =>
+        _inner.PruneExpiredEnvelopesAsync(cutoffUtc, ct);
 
     public async ValueTask<bool> AcknowledgeEnvelopeAsync(
         RelayDeviceAccountId account,

@@ -34,4 +34,7 @@ public static class DomainErrorCodes
 
     /// <summary>Raised when group credentials or the relay endpoint are missing; reconcile-terminal.</summary>
     public const string CredentialsNotFound = "CREDENTIALS_NOT_FOUND";
+
+    /// <summary>Raised by the relay group ledger (and ledger persistence CAS) when a commit targets a stale epoch; retriable — client re-reads head and retries.</summary>
+    public const string EpochConflict = "EPOCH_CONFLICT";
 }

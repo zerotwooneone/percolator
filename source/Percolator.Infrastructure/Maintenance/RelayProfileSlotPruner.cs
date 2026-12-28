@@ -4,17 +4,16 @@ using Percolator.PluginSdk.Events;
 namespace Percolator.Infrastructure.Maintenance;
 
 using System;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Percolator.Infrastructure.Persistence;
-using Percolator.Infrastructure.Persistence.Entities;
+using Percolator.Domain.Delivery.Ports;
 
 public sealed class RelayProfileSlotPruner : BackgroundService
 {
-    private readonly IDbContextFactory<PercolatorDbContext> _contextFactory;
+    private readonly IServiceScopeFactory? _scopeFactory;
+    private readonly IRelayProfileRepository? _repository;
     private readonly IEventPublisher _eventPublisher;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _pruneInterval;
@@ -22,12 +21,24 @@ public sealed class RelayProfileSlotPruner : BackgroundService
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromHours(1);
 
     public RelayProfileSlotPruner(
-        IDbContextFactory<PercolatorDbContext> contextFactory,
+        IServiceScopeFactory scopeFactory,
         IEventPublisher eventPublisher,
         TimeProvider timeProvider,
         TimeSpan? pruneInterval = null)
     {
-        _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
+        _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _pruneInterval = pruneInterval ?? TimeSpan.FromHours(1);
+    }
+
+    internal RelayProfileSlotPruner(
+        IRelayProfileRepository repository,
+        IEventPublisher eventPublisher,
+        TimeProvider timeProvider,
+        TimeSpan? pruneInterval = null)
+    {
+        _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _pruneInterval = pruneInterval ?? TimeSpan.FromHours(1);
@@ -36,33 +47,17 @@ public sealed class RelayProfileSlotPruner : BackgroundService
     public async Task<int> SweepAsync(CancellationToken ct = default)
     {
         DateTimeOffset cutoffTime = _timeProvider.GetUtcNow();
-        int totalPurged = 0;
+        int totalPurged;
 
-        while (!ct.IsCancellationRequested)
+        if (_repository is not null)
         {
-            await using var context = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-            var expiredLocators = await context.RelayProfileSlots
-                .Where(s => s.ExpiresAtUtc <= cutoffTime)
-                .OrderBy(s => s.ExpiresAtUtc)
-                .Select(s => s.BlindedLocator)
-                .Take(500)
-                .ToListAsync(ct)
-                .ConfigureAwait(false);
-
-            if (expiredLocators.Count == 0)
-            {
-                break;
-            }
-
-            var stubs = expiredLocators.Select(loc => new RelayProfileSlotEntity { BlindedLocator = loc });
-            context.RelayProfileSlots.RemoveRange(stubs);
-            await context.SaveChangesAsync(ct).ConfigureAwait(false);
-
-            totalPurged += expiredLocators.Count;
-            if (expiredLocators.Count < 500)
-            {
-                break;
-            }
+            totalPurged = await _repository.PruneExpiredAsync(cutoffTime, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            await using var scope = _scopeFactory!.CreateAsyncScope();
+            var repository = scope.ServiceProvider.GetRequiredService<IRelayProfileRepository>();
+            totalPurged = await repository.PruneExpiredAsync(cutoffTime, ct).ConfigureAwait(false);
         }
 
         if (totalPurged > 0)

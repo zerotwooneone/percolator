@@ -79,6 +79,10 @@ public sealed class LiveMailboxPushTests
             => Task.CompletedTask;
         public Task DeleteAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default)
             => Task.CompletedTask;
+        public Task<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult(0);
+        public Task<bool> IsIdentityKeyHostedAsync(Percolator.Domain.Identities.ValueObjects.IdentityKey identityKey, CancellationToken cancellationToken = default)
+            => Task.FromResult(false);
     }
 
     private sealed class StubLocalRelayAssociationRepository : ILocalRelayAssociationRepository
@@ -113,6 +117,26 @@ public sealed class LiveMailboxPushTests
             => throw new NotSupportedException("Not used by the delivery-token mailbox path.");
     }
 
+    private sealed class StubSigningKeyProvider : Percolator.Domain.Identities.Ports.IRelaySigningKeyProvider
+    {
+        private readonly byte[] _priv;
+        private readonly IdentityKey _pub;
+
+        public StubSigningKeyProvider(SignalCryptoEngine engine)
+        {
+            var (p, pub) = engine.GenerateEphemeralKeyPair();
+            _priv = p.Span.ToArray();
+            p.Zeroize();
+            _pub = IdentityKey.FromSpan(pub.Span);
+        }
+
+        public Task<Percolator.Domain.Security.ValueObjects.EphemeralPrivateKey?> GetSigningPrivateKeyAsync(PublicIdentityId id, CancellationToken ct = default) =>
+            Task.FromResult<Percolator.Domain.Security.ValueObjects.EphemeralPrivateKey?>(
+                Percolator.Domain.Security.ValueObjects.EphemeralPrivateKey.FromSpan(_priv));
+        public Task<IdentityKey?> GetSigningPublicKeyAsync(PublicIdentityId id, CancellationToken ct = default) =>
+            Task.FromResult<IdentityKey?>(_pub);
+    }
+
     private sealed class StubRelayProfileRepository : IRelayProfileRepository
     {
         public ValueTask<RelayHostedProfileSlot?> GetSlotAsync(BlindedProfileLocator locator, CancellationToken ct = default)
@@ -121,6 +145,8 @@ public sealed class LiveMailboxPushTests
             => ValueTask.FromResult(DomainResult.Success());
         public ValueTask<DomainResult> DeleteSlotAsync(BlindedProfileLocator locator, ProfileWriteToken writeToken, CancellationToken ct = default)
             => ValueTask.FromResult(DomainResult.Success());
+        public ValueTask<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default)
+            => ValueTask.FromResult(0);
     }
 
     private sealed class StubLocalChunkStore : ILocalChunkStore
@@ -144,9 +170,11 @@ public sealed class LiveMailboxPushTests
         services.AddLogging();
         services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
         services.AddSingleton<ITransportCertificateProvider, WindowsSChannelCertificateProvider>();
-        services.AddSingleton<IRelayMailboxCapabilityStore>(_ => new SqliteRelayMailboxCapabilityStore(
+        services.AddSingleton<IMailboxNotificationBroker, InMemoryMailboxNotificationBroker>();
+        services.AddSingleton<IRelayMailboxCapabilityStore>(sp => new SqliteRelayMailboxCapabilityStore(
             db.ContextFactory,
             new SystemDateTimeProvider(),
+            sp.GetRequiredService<IMailboxNotificationBroker>(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance));
         services.AddSingleton<IRelayHostingPolicyProvider>(new RelayHostingPolicyHolder(RelayHostingPolicy.Default));
         services.AddSingleton<IRelayPreKeyRepository, StubRelayPreKeyRepository>();
@@ -161,6 +189,8 @@ public sealed class LiveMailboxPushTests
         services.AddSingleton<IRelayProfileRepository, StubRelayProfileRepository>();
         services.AddSingleton<ILocalChunkStore, StubLocalChunkStore>();
         services.AddSingleton(typeof(PublicIdentityId), PublicIdentityId.New());
+        services.AddSingleton<Percolator.Domain.Identities.Ports.IRelaySigningKeyProvider>(
+            new StubSigningKeyProvider(new SignalCryptoEngine(new CryptographyOptions())));
         services.AddSingleton<AuthenticatedRelayEndpoint>();
         services.AddSingleton<UnauthenticatedDeliveryEndpoint>();
 
@@ -327,9 +357,11 @@ public sealed class LiveMailboxPushTests
         services.AddLogging();
         services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
         services.AddSingleton<ITransportCertificateProvider, WindowsSChannelCertificateProvider>();
-        services.AddSingleton<IRelayMailboxCapabilityStore>(_ => new SqliteRelayMailboxCapabilityStore(
+        services.AddSingleton<IMailboxNotificationBroker, InMemoryMailboxNotificationBroker>();
+        services.AddSingleton<IRelayMailboxCapabilityStore>(sp => new SqliteRelayMailboxCapabilityStore(
             db.ContextFactory,
             new SystemDateTimeProvider(),
+            sp.GetRequiredService<IMailboxNotificationBroker>(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance));
         services.AddSingleton<IRelayHostingPolicyProvider>(new RelayHostingPolicyHolder(RelayHostingPolicy.Default));
         services.AddSingleton<IRelayPreKeyRepository, StubRelayPreKeyRepository>();
@@ -344,6 +376,8 @@ public sealed class LiveMailboxPushTests
         services.AddSingleton<IRelayProfileRepository, StubRelayProfileRepository>();
         services.AddSingleton<ILocalChunkStore, StubLocalChunkStore>();
         services.AddSingleton(typeof(PublicIdentityId), PublicIdentityId.New());
+        services.AddSingleton<Percolator.Domain.Identities.Ports.IRelaySigningKeyProvider>(
+            new StubSigningKeyProvider(new SignalCryptoEngine(new CryptographyOptions())));
         services.AddSingleton<AuthenticatedRelayEndpoint>();
         services.AddSingleton<UnauthenticatedDeliveryEndpoint>();
         return services;

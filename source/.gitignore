@@ -385,3 +385,6 @@ $RECYCLE.BIN/
 # Ignore SQLite databases
 *.sqlite
 *.sqlite-journal
+# The *.sqlite rule above also matches the Percolator.Infrastructure.Sqlite
+# project directory; re-include it so its sources stay versioned.
+!Percolator.Infrastructure.Sqlite/

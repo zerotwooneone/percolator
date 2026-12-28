@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
-using Percolator.Infrastructure.Maintenance;
+using Percolator.Infrastructure.Persistence.Maintenance;
 using Percolator.Infrastructure.Persistence.Entities;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
 

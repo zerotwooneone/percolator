@@ -1,0 +1,227 @@
+namespace Percolator.Infrastructure.Security;
+
+using System;
+using System.Buffers;
+using System.Buffers.Text;
+using System.IO;
+using System.Security.Cryptography;
+using Percolator.Domain.Delivery.Model;
+using Percolator.Domain.Identities.ValueObjects;
+using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
+using Signal.Interop;
+
+/// <summary>
+/// File paths for the relay's deployment-supplied root secrets (§3.2 of
+/// postgres-sql.md): the Ed25519 signing pair and the zkgroup
+/// <c>ServerSecretParams</c>. Root secrets come from deployment config, not the
+/// operational database — after D-6 Postgres holds zero private key material.
+/// </summary>
+public sealed class RelaySecretsOptions
+{
+    internal const int Ed25519KeyLength = 32;
+
+    /// <summary>Path to the relay's 32-byte Ed25519 signing private key (raw or UTF-8 base64).</summary>
+    public string SigningPrivateKeyFile { get; set; } = string.Empty;
+
+    /// <summary>Path to the relay's 32-byte Ed25519 signing public key (raw or UTF-8 base64).</summary>
+    public string SigningPublicKeyFile { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Path to the serialized zkgroup ServerSecretParams (raw or UTF-8 base64). The
+    /// content is validated structurally — it must deserialize via
+    /// <c>SignalCrypto.DeserializeServerSecretParams</c> — because raw-vs-base64
+    /// cannot be disambiguated by length (a base64 params file fits the 1–4096 raw
+    /// window and would silently decode to garbage).
+    /// </summary>
+    public string ServerSecretParamsFile { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Optional pin: when set, the public key file must derive
+    /// (<see cref="RelayRegistration.DeriveRelayIdentityId"/>) to this relay identity.
+    /// </summary>
+    public PublicIdentityId? ExpectedRelayIdentityId { get; set; }
+
+    /// <summary>
+    /// Eagerly verifies every path exists and decodes to a valid secret, and that
+    /// the public key derives to <see cref="ExpectedRelayIdentityId"/> when set.
+    /// </summary>
+    public void Validate()
+    {
+        var privateKey = ReadSecretFile(SigningPrivateKeyFile, Ed25519KeyLength, Ed25519KeyLength,
+            nameof(SigningPrivateKeyFile));
+        try
+        {
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(privateKey);
+        }
+
+        var publicKeyBytes = ReadSecretFile(SigningPublicKeyFile, Ed25519KeyLength, Ed25519KeyLength,
+            nameof(SigningPublicKeyFile));
+        try
+        {
+            if (ExpectedRelayIdentityId is { } expected &&
+                RelayRegistration.DeriveRelayIdentityId(IdentityKey.FromSpan(publicKeyBytes)) != expected)
+            {
+                throw new InvalidOperationException(
+                    "RelaySecretsOptions.SigningPublicKeyFile does not derive to ExpectedRelayIdentityId.");
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(publicKeyBytes);
+        }
+
+        var serverParams = ReadSecretParamsFile(ServerSecretParamsFile, nameof(ServerSecretParamsFile));
+        try
+        {
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(serverParams);
+        }
+    }
+
+    /// <summary>Paths only — secret contents are never rendered.</summary>
+    public override string ToString() =>
+        $"{nameof(SigningPrivateKeyFile)}={SigningPrivateKeyFile}; " +
+        $"{nameof(SigningPublicKeyFile)}={SigningPublicKeyFile}; " +
+        $"{nameof(ServerSecretParamsFile)}={ServerSecretParamsFile}; " +
+        $"{nameof(ExpectedRelayIdentityId)}={ExpectedRelayIdentityId?.ToString() ?? "<unset>"}";
+
+    /// <summary>
+    /// Reads a strict-length secret file and returns caller-owned decoded bytes:
+    /// raw when the file length is already within bounds, otherwise UTF-8 base64.
+    /// All intermediate buffers are zeroized; the caller must zeroize the result
+    /// after constructing a value object from it.
+    /// </summary>
+    internal static byte[] ReadSecretFile(string path, int minLength, int maxLength, string propertyName)
+    {
+        var fileBytes = ReadFileBytes(path, propertyName);
+        try
+        {
+            if (fileBytes.Length >= minLength && fileBytes.Length <= maxLength)
+            {
+                return fileBytes.ToArray();
+            }
+
+            var decoded = TryDecodeBase64Utf8(fileBytes);
+            try
+            {
+                if (decoded != null && decoded.Length >= minLength && decoded.Length <= maxLength)
+                {
+                    var result = decoded;
+                    decoded = null;
+                    return result;
+                }
+            }
+            finally
+            {
+                if (decoded != null)
+                {
+                    CryptographicOperations.ZeroMemory(decoded);
+                }
+            }
+
+            throw new InvalidOperationException(
+                $"RelaySecretsOptions.{propertyName} must decode to {minLength}–{maxLength} bytes " +
+                $"(raw or UTF-8 base64); got a {fileBytes.Length}-byte file.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(fileBytes);
+        }
+    }
+
+    /// <summary>
+    /// Reads the ServerSecretParams file and returns caller-owned decoded bytes.
+    /// Candidates are validated <em>structurally</em> (raw first, then UTF-8
+    /// base64): the blob must parse via <c>SignalCrypto.DeserializeServerSecretParams</c>,
+    /// which also rejects corrupted-but-length-plausible raw content.
+    /// </summary>
+    internal static byte[] ReadSecretParamsFile(string path, string propertyName)
+    {
+        var fileBytes = ReadFileBytes(path, propertyName);
+        try
+        {
+            if (IsValidServerSecretParams(fileBytes))
+            {
+                return fileBytes.ToArray();
+            }
+
+            var decoded = TryDecodeBase64Utf8(fileBytes);
+            try
+            {
+                if (decoded != null && IsValidServerSecretParams(decoded))
+                {
+                    var result = decoded;
+                    decoded = null;
+                    return result;
+                }
+            }
+            finally
+            {
+                if (decoded != null)
+                {
+                    CryptographicOperations.ZeroMemory(decoded);
+                }
+            }
+
+            throw new InvalidOperationException(
+                $"RelaySecretsOptions.{propertyName} is not a valid ServerSecretParams blob " +
+                "(raw serialized or UTF-8 base64-encoded).");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(fileBytes);
+        }
+    }
+
+    private static byte[] ReadFileBytes(string path, string propertyName)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            throw new InvalidOperationException($"RelaySecretsOptions.{propertyName} must be set.");
+        }
+
+        try
+        {
+            return File.ReadAllBytes(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            throw new InvalidOperationException(
+                $"RelaySecretsOptions.{propertyName} file is missing or unreadable.", ex);
+        }
+    }
+
+    /// <summary>Decodes UTF-8 base64 without a string intermediate; null when not base64.</summary>
+    private static byte[]? TryDecodeBase64Utf8(byte[] utf8)
+    {
+        var buffer = new byte[utf8.Length];
+        var status = Base64.DecodeFromUtf8(utf8, buffer, out var consumed, out var written);
+        if (status != OperationStatus.Done || consumed != utf8.Length || written == 0)
+        {
+            CryptographicOperations.ZeroMemory(buffer);
+            return null;
+        }
+
+        var result = buffer[..written];
+        CryptographicOperations.ZeroMemory(buffer);
+        return result;
+    }
+
+    private static bool IsValidServerSecretParams(ReadOnlySpan<byte> bytes)
+    {
+        try
+        {
+            using var handle = SignalCrypto.DeserializeServerSecretParams(bytes);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+}

@@ -1,4 +1,5 @@
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input.Platform;
 
 namespace Percolator.Desktop.Common.Services;
 
@@ -11,7 +12,7 @@ public sealed class AvaloniaClipboardService : IClipboardService
             var topLevel = desktop.Windows.FirstOrDefault(w => w.IsActive) ?? desktop.MainWindow;
             if (topLevel?.Clipboard is { } clipboard)
             {
-                return await clipboard.GetTextAsync().ConfigureAwait(false);
+                return await clipboard.TryGetTextAsync().ConfigureAwait(false);
             }
         }
         return null;

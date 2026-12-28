@@ -30,7 +30,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
     private readonly IRelayLedgerRepository _ledgerRepository;
     private readonly IZkGroupVerifier _zkGroupVerifier;
     private readonly IGroupWireCodec _wireCodec;
-    private readonly ILocalIdentityKeyStore _identityKeyStore;
+    private readonly IRelaySigningKeyProvider _signingKeyProvider;
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IRelayServerSecretParamsProvider _serverSecretParamsProvider;
@@ -57,7 +57,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         IRelayLedgerRepository ledgerRepository,
         IZkGroupVerifier zkGroupVerifier,
         IGroupWireCodec wireCodec,
-        ILocalIdentityKeyStore identityKeyStore,
+        IRelaySigningKeyProvider signingKeyProvider,
         ICryptoEngine cryptoEngine,
         IDateTimeProvider timeProvider,
         IRelayServerSecretParamsProvider serverSecretParamsProvider,
@@ -66,7 +66,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         _ledgerRepository = ledgerRepository ?? throw new ArgumentNullException(nameof(ledgerRepository));
         _zkGroupVerifier = zkGroupVerifier ?? throw new ArgumentNullException(nameof(zkGroupVerifier));
         _wireCodec = wireCodec ?? throw new ArgumentNullException(nameof(wireCodec));
-        _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
+        _signingKeyProvider = signingKeyProvider ?? throw new ArgumentNullException(nameof(signingKeyProvider));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _serverSecretParamsProvider = serverSecretParamsProvider ?? throw new ArgumentNullException(nameof(serverSecretParamsProvider));
@@ -163,7 +163,14 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         }
 
         var ledger = createResult.Value!;
-        await _ledgerRepository.SaveAsync(ledger, context.CancellationToken);
+        var createSave = await _ledgerRepository.SaveAsync(ledger, context.CancellationToken);
+        if (createSave.IsFailure)
+        {
+            var statusCode = createSave.Error!.Code == DomainErrorCodes.EpochConflict
+                ? StatusCode.Aborted
+                : StatusCode.Internal;
+            throw new RpcException(new Status(statusCode, createSave.Error!.Code));
+        }
 
         var gseBytes = IssueEndorsements(ledger, serverSecretParams);
         var response = new CreateGroupResponse
@@ -286,9 +293,9 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
                 _timeProvider);
             if (result.IsFailure)
             {
-                if (result.Error!.Code == "EPOCH_CONFLICT")
+                if (result.Error!.Code == DomainErrorCodes.EpochConflict)
                 {
-                    throw new RpcException(new Status(StatusCode.Aborted, "EPOCH_CONFLICT"));
+                    throw new RpcException(new Status(StatusCode.Aborted, DomainErrorCodes.EpochConflict));
                 }
                 if (result.Error.Code is DomainErrorCodes.InvalidZkProof or DomainErrorCodes.UnauthorizedMutation)
                 {
@@ -297,7 +304,16 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
                 throw new RpcException(new Status(StatusCode.InvalidArgument, result.Error.Description));
             }
 
-            await _ledgerRepository.SaveAsync(ledger, context.CancellationToken);
+            var saveResult = await _ledgerRepository.SaveAsync(ledger, context.CancellationToken);
+            if (saveResult.IsFailure)
+            {
+                // Persistence CAS — the relay head moved past the committed epoch
+                // between CommitMutation and SaveAsync (cross-instance race).
+                var statusCode = saveResult.Error!.Code == DomainErrorCodes.EpochConflict
+                    ? StatusCode.Aborted
+                    : StatusCode.Internal;
+                throw new RpcException(new Status(statusCode, saveResult.Error!.Code));
+            }
 
             var applied = result.Value!;
             var changeActions = _wireCodec.SerializeChangeActions(applied).Span.ToArray();
@@ -548,7 +564,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         byte[] changeActions,
         CancellationToken cancellationToken)
     {
-        var privateKey = await _identityKeyStore.GetIdentityPrivateKeyAsync(_relayIdentityId, cancellationToken);
+        var privateKey = await _signingKeyProvider.GetSigningPrivateKeyAsync(_relayIdentityId, cancellationToken);
         if (privateKey == null)
         {
             throw new RpcException(new Status(StatusCode.Internal, "Relay identity signing key is unavailable."));

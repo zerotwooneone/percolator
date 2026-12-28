@@ -27,10 +27,10 @@ public class AnonymousGroupRelayEndpointTests
             Task.FromResult(_store.TryGetValue(channelId, out var l) ? l : null);
         public Task<IReadOnlyList<RelayGroupLedger>> GetAllForRelayAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<RelayGroupLedger>>(_store.Values.Where(l => l.RelayIdentityId == relayIdentityId).ToList());
-        public Task SaveAsync(RelayGroupLedger ledger, CancellationToken ct = default)
+        public Task<DomainResult> SaveAsync(RelayGroupLedger ledger, CancellationToken ct = default)
         {
             _store[ledger.ChannelId] = ledger;
-            return Task.CompletedTask;
+            return Task.FromResult(DomainResult.Success());
         }
     }
 
@@ -57,7 +57,7 @@ public class AnonymousGroupRelayEndpointTests
             Task.FromResult(ServerPublicParamsBytes.FromSpan(new byte[64]));
     }
 
-    private sealed class StubKeyStore : Domain.Identities.Ports.ILocalIdentityKeyStore
+    private sealed class StubKeyStore : Domain.Identities.Ports.IRelaySigningKeyProvider
     {
         private readonly byte[] _priv;
         public IdentityKey Pub { get; }
@@ -68,13 +68,9 @@ public class AnonymousGroupRelayEndpointTests
             p.Zeroize();
             Pub = IdentityKey.FromSpan(pub.Span);
         }
-        public Task SaveIdentityKeysAsync(PublicIdentityId id, EphemeralPrivateKey p, IdentityKey pub, ProfileKey pk, CancellationToken ct = default) => Task.CompletedTask;
-        public Task<EphemeralPrivateKey?> GetIdentityPrivateKeyAsync(PublicIdentityId id, CancellationToken ct = default) =>
+        public Task<EphemeralPrivateKey?> GetSigningPrivateKeyAsync(PublicIdentityId id, CancellationToken ct = default) =>
             Task.FromResult<EphemeralPrivateKey?>(EphemeralPrivateKey.FromSpan(_priv));
-        public Task<IdentityKey?> GetIdentityPublicKeyAsync(PublicIdentityId id, CancellationToken ct = default) => Task.FromResult<IdentityKey?>(Pub);
-        public Task<ProfileKey?> GetProfileKeyAsync(PublicIdentityId id, CancellationToken ct = default) => Task.FromResult<ProfileKey?>(null);
-        public Task<ProfileKey> RotateProfileKeyAsync(PublicIdentityId id, CancellationToken ct = default) => throw new NotImplementedException();
-        public Task DeleteIdentityKeysAsync(PublicIdentityId id, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<IdentityKey?> GetSigningPublicKeyAsync(PublicIdentityId id, CancellationToken ct = default) => Task.FromResult<IdentityKey?>(Pub);
     }
 
     private sealed class StubTimeProvider : IDateTimeProvider

@@ -52,7 +52,7 @@
                             CornerRadius="20"
                             HorizontalAlignment="Stretch"
                             VerticalAlignment="Stretch">
-                        <ui:SymbolIcon Symbol="World" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <ui:FASymbolIcon Symbol="World" FontSize="18" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
 
                     <!-- Status Dot (Bottom-Right) — color follows live connection health;
@@ -203,7 +203,7 @@
                     MinWidth="44" MinHeight="44"
                     ToolTip.Tip="Add Connection"
                     Command="{Binding OpenAddConnectionCommand}">
-                <ui:SymbolIcon Symbol="AddFriend" FontSize="20" />
+                <ui:FASymbolIcon Symbol="AddFriend" FontSize="20" />
             </Button>
 
             <!-- Row 3: Pending Requests button with pull-based silent indicator light -->
@@ -215,7 +215,7 @@
                     ToolTip.Tip="Pending Requests"
                     Command="{Binding OpenPendingRequestsCommand}">
                 <Grid Width="40" Height="40">
-                    <ui:SymbolIcon Symbol="People" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <ui:FASymbolIcon Symbol="People" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     <Ellipse Width="10" Height="10"
                              Fill="{DynamicResource SystemFillColorCriticalBrush}"
                              HorizontalAlignment="Right"

@@ -12,4 +12,10 @@ public interface IRelayProfileRepository
     ValueTask<RelayHostedProfileSlot?> GetSlotAsync(BlindedProfileLocator locator, CancellationToken ct = default);
     ValueTask<DomainResult> SaveSlotAsync(RelayHostedProfileSlot slot, CancellationToken ct = default);
     ValueTask<DomainResult> DeleteSlotAsync(BlindedProfileLocator locator, ProfileWriteToken writeToken, CancellationToken ct = default);
+
+    /// <summary>
+    /// Deletes profile slots expiring at or before <paramref name="cutoffUtc"/>.
+    /// Provider implementations batch internally; returns the total number of slots purged.
+    /// </summary>
+    ValueTask<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default);
 }

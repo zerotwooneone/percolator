@@ -3,7 +3,6 @@ namespace Percolator.Domain.Delivery.Ports;
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
@@ -39,10 +38,6 @@ public interface IRelayMailboxCapabilityStore
     ValueTask<bool> VerifyDrainTokenAsync(
         RelayDeviceAccountId account,
         DrainToken drainToken,
-        CancellationToken ct = default);
-
-    ValueTask<DrainToken?> GetDrainTokenAsync(
-        RelayDeviceAccountId account,
         CancellationToken ct = default);
 
     ValueTask EnqueueEnvelopeAsync(
@@ -122,14 +117,12 @@ public interface IRelayMailboxCapabilityStore
         CancellationToken ct = default);
 
     /// <summary>
-    /// Registers a live-envelope subscriber for a connected mailbox stream.
-    /// Notification is best-effort: implementations persist before notifying and
-    /// push via <c>TryWrite</c>, so a full channel drops only the live copy — the
-    /// envelope still arrives on the next connect's initial replay.
+    /// Destructively removes every queued envelope whose ExpiresAtUtc is at or before
+    /// <paramref name="cutoffUtc"/>. Returns the number of rows removed. Periodic
+    /// sweep counterpart to <see cref="PurgeMailboxAsync"/> — the TTL is enforced
+    /// physically, not only on read.
     /// </summary>
-    IDisposable SubscribeMailbox(
-        RelayDeviceAccountId account,
-        ChannelWriter<RelayQueuedEnvelopeRecord> writer);
+    ValueTask<int> PruneExpiredEnvelopesAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default);
 
     ValueTask<bool> AcknowledgeEnvelopeAsync(
         RelayDeviceAccountId account,

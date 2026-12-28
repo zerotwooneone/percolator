@@ -37,6 +37,9 @@ public sealed class PeerGrpcTofuRoundTripTests
 
         public ValueTask<DomainResult> DeleteSlotAsync(BlindedProfileLocator locator, ProfileWriteToken writeToken, CancellationToken ct = default)
             => ValueTask.FromResult(DomainResult.Success());
+
+        public ValueTask<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default)
+            => ValueTask.FromResult(0);
     }
 
     private sealed class StubRelayPreKeyRepository : IRelayPreKeyRepository
@@ -58,6 +61,12 @@ public sealed class PeerGrpcTofuRoundTripTests
 
         public Task DeleteAsync(RelayDeviceAccountId account, CancellationToken cancellationToken = default)
             => Task.CompletedTask;
+
+        public Task<int> PruneExpiredAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult(0);
+
+        public Task<bool> IsIdentityKeyHostedAsync(Percolator.Domain.Identities.ValueObjects.IdentityKey identityKey, CancellationToken cancellationToken = default)
+            => Task.FromResult(false);
     }
 
     private sealed class StubLocalChunkStore : ILocalChunkStore

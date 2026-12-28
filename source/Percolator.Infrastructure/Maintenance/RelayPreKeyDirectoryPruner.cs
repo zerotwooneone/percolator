@@ -4,17 +4,16 @@ using Percolator.PluginSdk.Events;
 namespace Percolator.Infrastructure.Maintenance;
 
 using System;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Percolator.Infrastructure.Persistence;
-using Percolator.Infrastructure.Persistence.Entities;
+using Percolator.Domain.Delivery.Ports;
 
 public sealed class RelayPreKeyDirectoryPruner : BackgroundService
 {
-    private readonly IDbContextFactory<PercolatorDbContext> _contextFactory;
+    private readonly IServiceScopeFactory? _scopeFactory;
+    private readonly IRelayPreKeyRepository? _repository;
     private readonly IEventPublisher _eventPublisher;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _pruneInterval;
@@ -23,13 +22,27 @@ public sealed class RelayPreKeyDirectoryPruner : BackgroundService
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromHours(1);
 
     public RelayPreKeyDirectoryPruner(
-        IDbContextFactory<PercolatorDbContext> contextFactory,
+        IServiceScopeFactory scopeFactory,
         IEventPublisher eventPublisher,
         TimeProvider timeProvider,
         TimeSpan? pruneInterval = null,
         TimeSpan? retentionWindow = null)
     {
-        _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
+        _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _pruneInterval = pruneInterval ?? TimeSpan.FromHours(24);
+        _retentionWindow = retentionWindow ?? TimeSpan.FromDays(30);
+    }
+
+    internal RelayPreKeyDirectoryPruner(
+        IRelayPreKeyRepository repository,
+        IEventPublisher eventPublisher,
+        TimeProvider timeProvider,
+        TimeSpan? pruneInterval = null,
+        TimeSpan? retentionWindow = null)
+    {
+        _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _pruneInterval = pruneInterval ?? TimeSpan.FromHours(24);
@@ -39,37 +52,17 @@ public sealed class RelayPreKeyDirectoryPruner : BackgroundService
     public async Task<int> SweepAsync(CancellationToken ct = default)
     {
         DateTimeOffset cutoffTime = _timeProvider.GetUtcNow() - _retentionWindow;
-        int totalPurged = 0;
+        int totalPurged;
 
-        while (!ct.IsCancellationRequested)
+        if (_repository is not null)
         {
-            await using var context = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-            var staleKeys = await context.RelayPreKeys
-                .Where(k => k.UpdatedAtUtc <= cutoffTime)
-                .OrderBy(k => k.UpdatedAtUtc)
-                .Select(k => new { k.RoutingToken, k.DeviceId })
-                .Take(500)
-                .ToListAsync(ct)
-                .ConfigureAwait(false);
-
-            if (staleKeys.Count == 0)
-            {
-                break;
-            }
-
-            var stubs = staleKeys.Select(k => new RelayPreKeyEntity
-            {
-                RoutingToken = k.RoutingToken,
-                DeviceId = k.DeviceId
-            });
-            context.RelayPreKeys.RemoveRange(stubs);
-            await context.SaveChangesAsync(ct).ConfigureAwait(false);
-
-            totalPurged += staleKeys.Count;
-            if (staleKeys.Count < 500)
-            {
-                break;
-            }
+            totalPurged = await _repository.PruneExpiredAsync(cutoffTime, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            await using var scope = _scopeFactory!.CreateAsyncScope();
+            var repository = scope.ServiceProvider.GetRequiredService<IRelayPreKeyRepository>();
+            totalPurged = await repository.PruneExpiredAsync(cutoffTime, ct).ConfigureAwait(false);
         }
 
         if (totalPurged > 0)
