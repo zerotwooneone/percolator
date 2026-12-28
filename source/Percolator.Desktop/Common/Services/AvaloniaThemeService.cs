@@ -6,6 +6,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using FluentAvalonia.Styling;
 using Microsoft.Extensions.Logging;
 using Percolator.Application.Ports;
@@ -31,7 +32,7 @@ public sealed class AvaloniaThemeService : IThemeService
 
     public async Task<bool> SetThemeAsync(AppTheme theme, CancellationToken ct = default)
     {
-        Apply(theme);
+        await ApplyAsync(theme).ConfigureAwait(false);
         try
         {
             await _settings.SetAppSettingAsync(VaultSettingKeys.Theme, theme.ToString(), ct)
@@ -61,13 +62,30 @@ public sealed class AvaloniaThemeService : IThemeService
             _logger.LogWarning(ex, "Failed to read persisted theme; falling back to Dark");
         }
 
-        Apply(Enum.TryParse<AppTheme>(raw, ignoreCase: true, out var theme) ? theme : AppTheme.Dark);
+        await ApplyAsync(Enum.TryParse<AppTheme>(raw, ignoreCase: true, out var theme) ? theme : AppTheme.Dark)
+            .ConfigureAwait(false);
     }
 
-    private void Apply(AppTheme theme)
+    /// <summary>
+    /// Both callers reach here off-UI (the settings reads above are <c>ConfigureAwait(false)</c>),
+    /// so the Avalonia property write marshals to the dispatcher — VerifyAccess throws otherwise.
+    /// </summary>
+    private async Task ApplyAsync(AppTheme theme)
     {
         if (_disposed) return;
 
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            ApplyCore(theme);
+        }
+        else
+        {
+            await Dispatcher.UIThread.InvokeAsync(() => ApplyCore(theme));
+        }
+    }
+
+    private void ApplyCore(AppTheme theme)
+    {
         var variant = theme switch
         {
             AppTheme.Light => ThemeVariant.Light,
