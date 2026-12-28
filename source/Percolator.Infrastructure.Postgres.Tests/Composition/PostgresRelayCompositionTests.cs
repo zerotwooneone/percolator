@@ -1,8 +1,10 @@
 namespace Percolator.Infrastructure.Postgres.Tests.Composition;
 
 using System;
+using System.IO;
 using System.Linq;
 using System.Net;
+using System.Security.Cryptography;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -15,6 +17,7 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Ports;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.Ports;
 using Percolator.Infrastructure.Common;
 using Percolator.Infrastructure.DependencyInjection;
@@ -22,6 +25,7 @@ using Percolator.Infrastructure.Plugins.BlobStorage;
 using Percolator.Infrastructure.Events;
 using Percolator.Infrastructure.Postgres;
 using Percolator.Infrastructure.Postgres.DependencyInjection;
+using Percolator.Infrastructure.Postgres.Tests.TestSupport;
 using Percolator.Infrastructure.Security;
 using Percolator.Infrastructure.Transport;
 using Percolator.Infrastructure.Transport.Endpoints;
@@ -80,6 +84,11 @@ public sealed class PostgresRelayCompositionTests
         services.AddPercolatorRelayServer(relayIdentityId);
         services.AddPercolatorRelayPostgresPersistence(TestOptions());
 
+        // Root secrets are not part of the Postgres surface (D-6): the composition
+        // root supplies them — AddConfigFileRelaySecrets in production, doubles here.
+        services.AddSingleton<IRelaySigningKeyProvider>(_ => new InMemoryRelaySigningKeyProvider());
+        services.AddSingleton<IRelayServerSecretParamsProvider>(_ => new InMemoryRelayServerSecretParamsProvider());
+
         return services.BuildServiceProvider(new ServiceProviderOptions
         {
             ValidateScopes = true,
@@ -108,7 +117,8 @@ public sealed class PostgresRelayCompositionTests
 
         provider.GetRequiredService<IRelayDatabaseMigrator>().Should()
             .BeOfType<Percolator.Infrastructure.Postgres.Persistence.PostgresRelayDatabaseMigrator>();
-        provider.GetRequiredService<ILocalIdentityKeyStore>().Should().NotBeNull();
+        provider.GetService<ILocalIdentityKeyStore>().Should().BeNull(
+            "Postgres relays hold zero private key material — the vault identity-key store is Sqlite-only");
         provider.GetRequiredService<IRelaySigningKeyProvider>().Should().NotBeNull();
         provider.GetRequiredService<IRelayAciIdentityKeyPinRepository>().Should().NotBeNull();
         provider.GetRequiredService<IRelayServerSecretParamsProvider>().Should().NotBeNull();
@@ -152,5 +162,55 @@ public sealed class PostgresRelayCompositionTests
 
         Assert.Throws<InvalidOperationException>(
             () => services.AddPercolatorRelayPostgresPersistence(bad));
+    }
+
+    [Test]
+    public async Task AddConfigFileRelaySecrets_EndToEnd_ResolvesProviders()
+    {
+        // The extension is the production root-secret path (§3.2): exercise it
+        // against real temp files so it is not dead code.
+        var dir = Path.Combine(Path.GetTempPath(), "perc-relay-secrets-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var engine = new SignalCryptoEngine(new CryptographyOptions());
+            var (priv, pub) = engine.GenerateEphemeralKeyPair();
+            var privPath = Path.Combine(dir, "relay-signing.key");
+            var pubPath = Path.Combine(dir, "relay-signing.pub");
+            var paramsPath = Path.Combine(dir, "server-secret-params.bin");
+            await File.WriteAllBytesAsync(privPath, priv.Span.ToArray());
+            priv.Dispose();
+            var pubBytes = pub.Span.ToArray();
+            await File.WriteAllBytesAsync(pubPath, pubBytes);
+            await File.WriteAllBytesAsync(paramsPath, RandomNumberGenerator.GetBytes(64));
+
+            var identityKey = IdentityKey.FromSpan(pubBytes);
+            var expectedId = Percolator.Domain.Delivery.Model.RelayRegistration.DeriveRelayIdentityId(identityKey);
+            var services = new ServiceCollection();
+            services.AddConfigFileRelaySecrets(new RelaySecretsOptions
+            {
+                SigningPrivateKeyFile = privPath,
+                SigningPublicKeyFile = pubPath,
+                ServerSecretParamsFile = paramsPath,
+                ExpectedRelayIdentityId = expectedId,
+            });
+
+            await using var provider = services.BuildServiceProvider();
+            var keys = provider.GetRequiredService<IRelaySigningKeyProvider>();
+            var returnedPub = await keys.GetSigningPublicKeyAsync(expectedId);
+            returnedPub!.Span.ToArray().Should().Equal(pubBytes);
+            using var returnedPriv = await keys.GetSigningPrivateKeyAsync(expectedId);
+            returnedPriv.Should().NotBeNull();
+            (await keys.GetSigningPublicKeyAsync(PublicIdentityId.New())).Should().BeNull(
+                "a different relay identity must not receive key material");
+
+            var serverParams = provider.GetRequiredService<IRelayServerSecretParamsProvider>();
+            var paramsBytes = await serverParams.GetOrCreateAsync(expectedId);
+            paramsBytes.Span.Length.Should().Be(64);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 }

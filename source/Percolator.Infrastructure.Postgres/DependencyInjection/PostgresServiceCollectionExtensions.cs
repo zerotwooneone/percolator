@@ -4,10 +4,8 @@ using System;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Percolator.Domain.Delivery.Ports;
-using Percolator.Domain.Identities.Ports;
 using Percolator.Infrastructure.Postgres.Persistence;
 using Percolator.Infrastructure.Postgres.Persistence.Repositories;
-using Percolator.Infrastructure.Security;
 
 public static class PostgresServiceCollectionExtensions
 {
@@ -34,11 +32,12 @@ public static class PostgresServiceCollectionExtensions
 
         // Relay persistence adapters — stateless over the pooled context factory, so
         // singletons (REPO-001: no captive scoped DbContext anywhere on this path).
-        services.AddSingleton<ILocalIdentityKeyStore, PostgresLocalIdentityKeyStore>();
-        services.AddSingleton<IRelaySigningKeyProvider, LocalIdentityStoreRelaySigningKeyProvider>();
+        // Root secrets (IRelaySigningKeyProvider, IRelayServerSecretParamsProvider,
+        // ILocalIdentityKeyStore) are intentionally NOT registered here — a Postgres
+        // relay stores zero private key material (§3.2). The composition root supplies
+        // them: AddConfigFileRelaySecrets in production, doubles in tests. Missing
+        // registrations fail at endpoint resolve — fail-fast by design.
         services.AddSingleton<IRelayAciIdentityKeyPinRepository, PostgresRelayAciIdentityKeyPinRepository>();
-        services.AddSingleton<PostgresRelayServerSecretParamsProvider>();
-        services.AddSingleton<IRelayServerSecretParamsProvider>(sp => sp.GetRequiredService<PostgresRelayServerSecretParamsProvider>());
         services.AddSingleton<ILocalRelayAssociationRepository, PostgresLocalRelayAssociationRepository>();
         services.AddSingleton<IPendingMailboxRegistrationRepository, PostgresPendingMailboxRegistrationRepository>();
         services.AddSingleton<IRelayPreKeyRepository, PostgresRelayPreKeyRepository>();

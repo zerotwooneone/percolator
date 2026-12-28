@@ -102,18 +102,6 @@ public sealed class RelayLedgerPendingMemberEntity
 }
 
 /// <summary>
-/// The relay host's zkgroup <c>ServerSecretParams</c>, generated once per relay identity.
-/// Root secret — loses SQLCipher on Postgres; deployment must supply disk/TDE encryption
-/// (§3.2 of postgres-sql.md).
-/// </summary>
-public sealed class RelayServerSecretParamsEntity
-{
-    public Guid RelayIdentityId { get; set; }
-    public byte[] SecretParams { get; set; } = Array.Empty<byte>();
-    public DateTimeOffset CreatedAtUtc { get; set; }
-}
-
-/// <summary>
 /// Blind trust-on-first-use pin binding an ACI (<c>PublicIdentityId</c>) to the Ed25519
 /// identity key that first proved possession of it during credential issuance. Independent of
 /// mailbox routing tokens — no mailbox-to-identity link is persisted. Subsequent issuance

@@ -6,9 +6,10 @@ using Percolator.Domain.Security.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 /// <summary>
-/// Relay-host port for the persisted zkgroup <c>ServerSecretParams</c> of the hosted relay
-/// identity. Implemented by the SQLite-backed provider in production; test doubles may return
-/// canned parameters.
+/// Relay-host port for the zkgroup <c>ServerSecretParams</c> of the hosted relay
+/// identity. Supplied by the composition root — SQLite-backed on embedded nodes,
+/// config-file backed on Postgres relay deployments (§3.2: root secrets never live
+/// in the operational database).
 /// </summary>
 public interface IRelayServerSecretParamsProvider
 {

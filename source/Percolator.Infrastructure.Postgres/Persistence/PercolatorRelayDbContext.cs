@@ -20,7 +20,6 @@ public class PercolatorRelayDbContext : DbContext
     {
     }
 
-    public DbSet<VaultIdentityKeyEntity> VaultIdentityKeys => Set<VaultIdentityKeyEntity>();
     public DbSet<RelayPreKeyEntity> RelayPreKeys => Set<RelayPreKeyEntity>();
     public DbSet<RelayOneTimePreKeyEntity> RelayOneTimePreKeys => Set<RelayOneTimePreKeyEntity>();
     public DbSet<RelayPqOneTimePreKeyEntity> RelayPqOneTimePreKeys => Set<RelayPqOneTimePreKeyEntity>();
@@ -30,7 +29,6 @@ public class PercolatorRelayDbContext : DbContext
     public DbSet<RelayLedgerEpochEntity> RelayLedgerEpochs => Set<RelayLedgerEpochEntity>();
     public DbSet<RelayLedgerActiveMemberEntity> RelayLedgerActiveMembers => Set<RelayLedgerActiveMemberEntity>();
     public DbSet<RelayLedgerPendingMemberEntity> RelayLedgerPendingMembers => Set<RelayLedgerPendingMemberEntity>();
-    public DbSet<RelayServerSecretParamsEntity> RelayServerSecretParams => Set<RelayServerSecretParamsEntity>();
     public DbSet<RelayAciIdentityKeyPinEntity> RelayAciIdentityKeyPins => Set<RelayAciIdentityKeyPinEntity>();
     public DbSet<RelayMailboxCapabilityEntity> RelayMailboxCapabilities => Set<RelayMailboxCapabilityEntity>();
     public DbSet<RelayMailboxAuthorizedTokenEntity> RelayMailboxAuthorizedTokens => Set<RelayMailboxAuthorizedTokenEntity>();
@@ -43,14 +41,6 @@ public class PercolatorRelayDbContext : DbContext
             (c1, c2) => c1 == null ? c2 == null : c2 != null && c1.SequenceEqual(c2),
             c => c.Aggregate(0, (a, v) => HashCode.Combine(a, v.GetHashCode())),
             c => c == null ? Array.Empty<byte>() : c.ToArray());
-
-        // Vault Identity Keys (relay signing keys only — persona vault stays on SQLite)
-        modelBuilder.Entity<VaultIdentityKeyEntity>(entity =>
-        {
-            entity.ToTable("vault_identity_keys");
-            entity.HasKey(e => e.Id);
-            entity.Property(e => e.ProfileKey).IsRequired().Metadata.SetValueComparer(byteArrayComparer);
-        });
 
         // Relay Prekeys
         modelBuilder.Entity<RelayPreKeyEntity>(entity =>
@@ -139,13 +129,6 @@ public class PercolatorRelayDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(e => e.ChannelId)
                 .OnDelete(DeleteBehavior.Cascade);
-        });
-
-        // Relay Server Secret Params (zkgroup issuance/verification root)
-        modelBuilder.Entity<RelayServerSecretParamsEntity>(entity =>
-        {
-            entity.ToTable("relay_server_secret_params");
-            entity.HasKey(e => e.RelayIdentityId);
         });
 
         // Relay ACI Identity Key Pins (blind TOFU pins, zero mailbox linkage).

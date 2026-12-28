@@ -138,6 +138,10 @@ public sealed class TestRelayServer : IAsyncDisposable
         else
         {
             services.AddPercolatorRelayPostgresPersistence(postgresOptions);
+            // Postgres persistence no longer supplies root secrets (D-6) — the
+            // composition root provides them; in-memory doubles here.
+            services.AddSingleton<IRelayServerSecretParamsProvider>(
+                new InMemoryRelayServerSecretParamsProvider());
         }
 
         services.AddSingleton(rateLimiterOptions ?? new AuthenticatedMemberRateLimiterOptions());
@@ -290,6 +294,24 @@ public sealed class TestRelayServer : IAsyncDisposable
 
         public Task DeleteIdentityKeysAsync(PublicIdentityId identityId, CancellationToken ct = default)
             => Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// In-memory ServerSecretParams for the Postgres test relay path — real zkgroup
+    /// params generated once (the relay boots real sealed-sender verification), held
+    /// outside the database per the D-6 root-secret externalization.
+    /// </summary>
+    private sealed class InMemoryRelayServerSecretParamsProvider : IRelayServerSecretParamsProvider
+    {
+        private readonly ServerSecretParamsBytes _params;
+
+        public InMemoryRelayServerSecretParamsProvider()
+        {
+            _params = new ZkgroupCryptographyService().GenerateServerSecretParams();
+        }
+
+        public Task<ServerSecretParamsBytes> GetOrCreateAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default)
+            => Task.FromResult(_params);
     }
 
     public async ValueTask DisposeAsync()

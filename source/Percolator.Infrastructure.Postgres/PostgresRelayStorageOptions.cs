@@ -6,8 +6,8 @@ using Npgsql;
 /// <summary>
 /// Strongly-typed connection options for <see cref="Persistence.PercolatorRelayDbContext"/>.
 /// <para>
-/// TLS is mandatory: the relay↔database link carries private key material (relay
-/// signing keys, zkgroup secret params), so <see cref="SslMode.Disable"/> is rejected
+/// TLS is mandatory: the relay↔database link carries sensitive operational data
+/// (queued envelopes, routing tokens), so <see cref="SslMode.Disable"/> is rejected
 /// outright. <see cref="AllowInsecureLoopback"/> is the escape hatch for local
 /// containers (e.g. stock Testcontainers images with ssl=off) and fails closed on
 /// any non-loopback host.
@@ -68,7 +68,7 @@ public sealed class PostgresRelayStorageOptions
             {
                 throw new InvalidOperationException(
                     "PostgresRelayStorageOptions.SslMode=Disable is rejected: the relay↔database link " +
-                    "carries private key material. Set AllowInsecureLoopback=true with a loopback host " +
+                    "carries sensitive operational data. Set AllowInsecureLoopback=true with a loopback host " +
                     "(127.0.0.1/::1/localhost) for local containers, or mount a server certificate.");
             }
         }

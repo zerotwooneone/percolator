@@ -10,7 +10,7 @@ using Testcontainers.PostgreSql;
 
 /// <summary>
 /// One shared Postgres container per test assembly (§4.1 Tier 2/3). The schema is
-/// applied once via the real migrator; each Postgres fixture truncates all 15 relay
+/// applied once via the real migrator; each Postgres fixture truncates all 13 relay
 /// tables in per-test isolation — never a container per fixture.
 /// Missing-Docker policy: fail loudly on CI, skip with a clear message locally.
 /// </summary>
@@ -69,17 +69,17 @@ public sealed class PostgresFixture
             .ConfigureAwait(false);
     }
 
-    /// <summary>Per-test isolation: wipes all 15 relay tables, preserving schema.</summary>
+    /// <summary>Per-test isolation: wipes all 13 relay tables, preserving schema.</summary>
     public static async Task ResetAsync()
     {
         await using var connection = new NpgsqlConnection(Options.BuildConnectionString());
         await connection.OpenAsync().ConfigureAwait(false);
         await using var command = connection.CreateCommand();
         command.CommandText =
-            "TRUNCATE TABLE vault_identity_keys, relay_prekeys, relay_onetime_prekeys, " +
+            "TRUNCATE TABLE relay_prekeys, relay_onetime_prekeys, " +
             "relay_pq_onetime_prekeys, pending_mailbox_registrations, local_relay_associations, " +
             "relay_profile_slots, relay_ledger_epochs, relay_ledger_active_members, " +
-            "relay_ledger_pending_members, relay_server_secret_params, relay_aci_identity_key_pins, " +
+            "relay_ledger_pending_members, relay_aci_identity_key_pins, " +
             "relay_mailbox_capabilities, relay_mailbox_authorized_tokens, " +
             "relay_queued_envelopes CASCADE";
         await command.ExecuteNonQueryAsync().ConfigureAwait(false);

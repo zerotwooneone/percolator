@@ -153,34 +153,6 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                 });
 
             migrationBuilder.CreateTable(
-                name: "relay_server_secret_params",
-                columns: table => new
-                {
-                    relay_identity_id = table.Column<Guid>(type: "uuid", nullable: false),
-                    secret_params = table.Column<byte[]>(type: "bytea", nullable: false),
-                    created_at_utc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
-                },
-                constraints: table =>
-                {
-                    table.PrimaryKey("PK_relay_server_secret_params", x => x.relay_identity_id);
-                });
-
-            migrationBuilder.CreateTable(
-                name: "vault_identity_keys",
-                columns: table => new
-                {
-                    id = table.Column<Guid>(type: "uuid", nullable: false),
-                    private_key = table.Column<byte[]>(type: "bytea", nullable: false),
-                    public_key = table.Column<byte[]>(type: "bytea", nullable: false),
-                    profile_key = table.Column<byte[]>(type: "bytea", nullable: false),
-                    created_at_utc = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
-                },
-                constraints: table =>
-                {
-                    table.PrimaryKey("PK_vault_identity_keys", x => x.id);
-                });
-
-            migrationBuilder.CreateTable(
                 name: "relay_ledger_active_members",
                 columns: table => new
                 {
@@ -345,12 +317,6 @@ namespace Percolator.Infrastructure.Postgres.Migrations
 
             migrationBuilder.DropTable(
                 name: "relay_queued_envelopes");
-
-            migrationBuilder.DropTable(
-                name: "relay_server_secret_params");
-
-            migrationBuilder.DropTable(
-                name: "vault_identity_keys");
 
             migrationBuilder.DropTable(
                 name: "relay_ledger_epochs");

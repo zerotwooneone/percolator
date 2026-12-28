@@ -107,12 +107,5 @@ public sealed class SqliteLocalIdentityKeyStoreContractTests : LocalIdentityKeyS
     }
 }
 
-[TestFixture]
-public sealed class PostgresLocalIdentityKeyStoreContractTests : LocalIdentityKeyStoreContractTests
-{
-    protected override Task<ILocalIdentityKeyStore> CreateStoreAsync() =>
-        Task.FromResult<ILocalIdentityKeyStore>(
-            new Infrastructure.Postgres.Persistence.Repositories.PostgresLocalIdentityKeyStore(PostgresFixture.ContextFactory));
-
-    protected override Task ResetAsync() => PostgresFixture.ResetAsync();
-}
+// D-6: no PostgresLocalIdentityKeyStoreContractTests — Postgres holds zero
+// private key material; the vault identity-key store is Sqlite-only.

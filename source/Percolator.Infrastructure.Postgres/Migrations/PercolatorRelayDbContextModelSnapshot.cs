@@ -451,58 +451,6 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                     b.ToTable("relay_queued_envelopes", (string)null);
                 });
 
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayServerSecretParamsEntity", b =>
-                {
-                    b.Property<Guid>("RelayIdentityId")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid")
-                        .HasColumnName("relay_identity_id");
-
-                    b.Property<DateTimeOffset>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("created_at_utc");
-
-                    b.Property<byte[]>("SecretParams")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("secret_params");
-
-                    b.HasKey("RelayIdentityId");
-
-                    b.ToTable("relay_server_secret_params", (string)null);
-                });
-
-            modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.VaultIdentityKeyEntity", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid")
-                        .HasColumnName("id");
-
-                    b.Property<DateTimeOffset>("CreatedAtUtc")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("created_at_utc");
-
-                    b.Property<byte[]>("PrivateKey")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("private_key");
-
-                    b.Property<byte[]>("ProfileKey")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("profile_key");
-
-                    b.Property<byte[]>("PublicKey")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("public_key");
-
-                    b.HasKey("Id");
-
-                    b.ToTable("vault_identity_keys", (string)null);
-                });
-
             modelBuilder.Entity("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerActiveMemberEntity", b =>
                 {
                     b.HasOne("Percolator.Infrastructure.Postgres.Persistence.Entities.RelayLedgerEpochEntity", null)
