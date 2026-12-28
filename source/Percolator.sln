@@ -1,4 +1,4 @@
-
+﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "SolutionFolder", "SolutionFolder", "{D7D1220C-3D34-48E0-BDAE-00BCD95649B5}"
 	ProjectSection(SolutionItems) = preProject
@@ -81,6 +81,8 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Percolator.Desktop.Generators", "Percolator.Desktop.Generators\Percolator.Desktop.Generators.csproj", "{A97B99E5-95A8-4037-BA26-27AB1B2C6416}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Percolator.Desktop.Generators.Tests", "Percolator.Desktop.Generators.Tests\Percolator.Desktop.Generators.Tests.csproj", "{4E80160A-0693-4DD6-8B84-BFB9A19D50A6}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Percolator.Infrastructure.Sqlite", "Percolator.Infrastructure.Sqlite\Percolator.Infrastructure.Sqlite.csproj", "{9D53F771-BD1E-404C-8F9E-51BA9714455C}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -416,6 +418,18 @@ Global
 		{4E80160A-0693-4DD6-8B84-BFB9A19D50A6}.Release|x64.Build.0 = Release|Any CPU
 		{4E80160A-0693-4DD6-8B84-BFB9A19D50A6}.Release|x86.ActiveCfg = Release|Any CPU
 		{4E80160A-0693-4DD6-8B84-BFB9A19D50A6}.Release|x86.Build.0 = Release|Any CPU
+		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Debug|x64.Build.0 = Debug|Any CPU
+		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Debug|x86.Build.0 = Debug|Any CPU
+		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Release|x64.ActiveCfg = Release|Any CPU
+		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Release|x64.Build.0 = Release|Any CPU
+		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Release|x86.ActiveCfg = Release|Any CPU
+		{9D53F771-BD1E-404C-8F9E-51BA9714455C}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

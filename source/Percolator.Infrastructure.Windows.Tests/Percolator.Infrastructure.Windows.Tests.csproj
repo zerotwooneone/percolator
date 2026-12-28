@@ -27,6 +27,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Percolator.Infrastructure.Windows\Percolator.Infrastructure.Windows.csproj" />
     <ProjectReference Include="..\Percolator.Infrastructure\Percolator.Infrastructure.csproj" />
+    <ProjectReference Include="..\Percolator.Infrastructure.Sqlite\Percolator.Infrastructure.Sqlite.csproj" />
+
   </ItemGroup>
 
 </Project>
