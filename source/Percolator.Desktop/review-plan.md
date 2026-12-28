@@ -540,7 +540,7 @@ All ten tickets implemented, one commit each (branch `desk-review`):
 - `6f4c9fe0` REV-10 — F3, F8, F10, F11, F14, F24, F28, F30
 - `743c9bd7` REV-11 — F31, F32, F33
 - `f3cf1d96` REV-12 — F34, F35
-- REV-13 — E2E delivery-timeout regression (`3039d658` inline-publish replay) — commit hash below
+- `58b5f66f` REV-13 — E2E delivery-timeout regression (`3039d658` inline-publish replay → decoupled onto scheduler loop)
 
 Accepted/deferred: F19 (VM-019-sanctioned facade), F25 (mitigated by DESK-18 `SyncInPlace`).
 
