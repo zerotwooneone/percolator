@@ -29,13 +29,15 @@ using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Entities;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Plugins.BlobStorage;
+using Percolator.Infrastructure.Postgres;
+using Percolator.Infrastructure.Postgres.DependencyInjection;
 using Percolator.Infrastructure.Transport;
 using Percolator.Infrastructure.Transport.Endpoints;
 using Percolator.PluginSdk.Events;
 
 public sealed class TestRelayServer : IAsyncDisposable
 {
-    private readonly SqliteConnection _keeperConnection;
+    private readonly SqliteConnection? _keeperConnection;
     private readonly ServiceProvider _serviceProvider;
     private readonly KestrelPeerTransportServer _server;
     private readonly RelayHostingPolicyHolder _policyHolder;
@@ -52,7 +54,7 @@ public sealed class TestRelayServer : IAsyncDisposable
     public IServiceProvider Services => _serviceProvider;
 
     private TestRelayServer(
-        SqliteConnection keeperConnection,
+        SqliteConnection? keeperConnection,
         ServiceProvider serviceProvider,
         KestrelPeerTransportServer server,
         RelayHostingPolicyHolder policyHolder,
@@ -69,23 +71,35 @@ public sealed class TestRelayServer : IAsyncDisposable
         RelaySigningPublicKey = relaySigningPublicKey;
     }
 
+    /// <summary>
+    /// Starts a test relay. When <paramref name="postgresOptions"/> is supplied the
+    /// relay's persistence runs on Postgres (<see cref="PostgresServiceCollectionExtensions.AddPercolatorRelayPostgresPersistence"/>);
+    /// otherwise it uses the default in-memory Sqlite provider. Provider parity for
+    /// integration suites is selected purely through this parameter (§5.5 Phase C).
+    /// </summary>
     public static async Task<TestRelayServer> StartAsync(
         RelayHostingPolicy? initialPolicy = null,
-        AuthenticatedMemberRateLimiterOptions? rateLimiterOptions = null)
+        AuthenticatedMemberRateLimiterOptions? rateLimiterOptions = null,
+        PostgresRelayStorageOptions? postgresOptions = null)
     {
-        SQLitePCL.Batteries_V2.Init();
-
-        var connectionString = $"DataSource=file:relay_{Guid.NewGuid():N}?mode=memory&cache=shared";
-        var keeperConnection = new SqliteConnection(connectionString);
-        await keeperConnection.OpenAsync().ConfigureAwait(false);
-
-        var dbOptions = new DbContextOptionsBuilder<PercolatorDbContext>()
-            .UseSqlite(connectionString)
-            .Options;
-
-        await using (var initDb = new PercolatorDbContext(dbOptions))
+        SqliteConnection? keeperConnection = null;
+        string? sqliteConnectionString = null;
+        if (postgresOptions is null)
         {
-            await initDb.Database.EnsureCreatedAsync().ConfigureAwait(false);
+            SQLitePCL.Batteries_V2.Init();
+
+            sqliteConnectionString = $"DataSource=file:relay_{Guid.NewGuid():N}?mode=memory&cache=shared";
+            keeperConnection = new SqliteConnection(sqliteConnectionString);
+            await keeperConnection.OpenAsync().ConfigureAwait(false);
+
+            var dbOptions = new DbContextOptionsBuilder<PercolatorDbContext>()
+                .UseSqlite(sqliteConnectionString)
+                .Options;
+
+            await using (var initDb = new PercolatorDbContext(dbOptions))
+            {
+                await initDb.Database.EnsureCreatedAsync().ConfigureAwait(false);
+            }
         }
         var policyHolder = new RelayHostingPolicyHolder(initialPolicy ?? RelayHostingPolicy.Default);
         var blobDir = Path.Combine(
@@ -106,23 +120,31 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddSingleton<ITransportCertificateProvider, InMemoryTransportCertificateProvider>();
         services.AddSingleton<IRelayHostingPolicyProvider>(policyHolder);
 
-        services.AddDbContextFactory<PercolatorDbContext>(b => b.UseSqlite(connectionString));
-        services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>().CreateDbContext());
+        if (postgresOptions is null)
+        {
+            services.AddDbContextFactory<PercolatorDbContext>(b => b.UseSqlite(sqliteConnectionString));
+            services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>().CreateDbContext());
 
-        services.AddSingleton<IRelayMailboxCapabilityStore, SqliteRelayMailboxCapabilityStore>();
-        services.AddScoped<IRelayPreKeyRepository>(sp => new SqliteRelayPreKeyRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
-        services.AddScoped<IRelayProfileRepository>(sp => new SqliteRelayProfileRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
-        services.AddScoped<IRelayLedgerRepository>(sp => new SqliteRelayLedgerRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
-        services.AddScoped<ILocalRelayAssociationRepository, SqliteLocalRelayAssociationRepository>();
-        services.AddScoped<IPendingMailboxRegistrationRepository, SqlitePendingMailboxRegistrationRepository>();
+            services.AddSingleton<IRelayMailboxCapabilityStore, SqliteRelayMailboxCapabilityStore>();
+            services.AddScoped<IRelayPreKeyRepository>(sp => new SqliteRelayPreKeyRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
+            services.AddScoped<IRelayProfileRepository>(sp => new SqliteRelayProfileRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
+            services.AddScoped<IRelayLedgerRepository>(sp => new SqliteRelayLedgerRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
+            services.AddScoped<ILocalRelayAssociationRepository, SqliteLocalRelayAssociationRepository>();
+            services.AddScoped<IPendingMailboxRegistrationRepository, SqlitePendingMailboxRegistrationRepository>();
+            services.AddSingleton<IRelayServerSecretParamsProvider, SqliteRelayServerSecretParamsProvider>();
+            services.AddSingleton<IRelayAciIdentityKeyPinRepository>(sp =>
+                new SqliteRelayAciIdentityKeyPinRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
+        }
+        else
+        {
+            services.AddPercolatorRelayPostgresPersistence(postgresOptions);
+        }
+
         services.AddSingleton(rateLimiterOptions ?? new AuthenticatedMemberRateLimiterOptions());
         services.AddSingleton<IAuthenticatedMemberRateLimiter, InMemoryAuthenticatedMemberRateLimiter>();
         services.AddSingleton(new CryptographyOptions());
         services.AddSingleton<ICryptoEngine, SignalCryptoEngine>();
         services.AddSingleton<IGroupWireCodec, Percolator.Infrastructure.Serialization.ProtobufGroupWireCodec>();
-        services.AddSingleton<IRelayServerSecretParamsProvider, SqliteRelayServerSecretParamsProvider>();
-        services.AddSingleton<IRelayAciIdentityKeyPinRepository>(sp =>
-            new SqliteRelayAciIdentityKeyPinRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
         services.AddScoped<RelayAciProofOfPossessionService>();
         var relayKeyStore = new InMemoryRelayIdentityKeyStore(relayIdentityId, relayPriv, IdentityKey.FromSpan(relayPub.Span));
         services.AddSingleton<ILocalIdentityKeyStore>(relayKeyStore);
@@ -143,6 +165,12 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddSingleton<IUdpStunEndpointProvider>(sp => sp.GetRequiredService<UdpStunResponderService>());
 
         var serviceProvider = services.BuildServiceProvider();
+        if (postgresOptions is not null)
+        {
+            await serviceProvider.GetRequiredService<IRelayDatabaseMigrator>()
+                .MigrateAsync()
+                .ConfigureAwait(false);
+        }
         await serviceProvider.GetRequiredService<IRelayServerSecretParamsProvider>()
             .GetOrCreateAsync(relayIdentityId)
             .ConfigureAwait(false);
@@ -194,15 +222,30 @@ public sealed class TestRelayServer : IAsyncDisposable
 
     public async Task<int> GetAvailableOneTimePreKeyCountAsync(PublicIdentityId ownerId)
     {
-        var factory = _serviceProvider.GetRequiredService<IDbContextFactory<PercolatorDbContext>>();
+        var factory = _serviceProvider.GetService<IDbContextFactory<PercolatorDbContext>>();
+        if (factory is null)
+        {
+            // Postgres path: no Sqlite context — answer through the port instead.
+            var repo = _serviceProvider.GetRequiredService<IRelayPreKeyRepository>();
+            var bundles = await repo.GetAllForAccountAsync(ownerId).ConfigureAwait(false);
+            return bundles.Sum(b => b.AvailableOneTimePreKeyCount);
+        }
+
         await using var db = await factory.CreateDbContextAsync().ConfigureAwait(false);
         var bytes = ownerId.ToByteArray();
         return await db.RelayOneTimePreKeys.CountAsync(k => k.OwnerRoutingToken == bytes).ConfigureAwait(false);
     }
 
+    /// <summary>Sqlite-only entity probe — throws on the Postgres persistence path.</summary>
     public async Task<IReadOnlyList<RelayOneTimePreKeyEntity>> GetStoredOneTimePreKeysAsync(PublicIdentityId ownerId)
     {
-        var factory = _serviceProvider.GetRequiredService<IDbContextFactory<PercolatorDbContext>>();
+        var factory = _serviceProvider.GetService<IDbContextFactory<PercolatorDbContext>>();
+        if (factory is null)
+        {
+            throw new NotSupportedException(
+                "GetStoredOneTimePreKeysAsync is a Sqlite-only probe; assert through IRelayPreKeyRepository on the Postgres path.");
+        }
+
         await using var db = await factory.CreateDbContextAsync().ConfigureAwait(false);
         var bytes = ownerId.ToByteArray();
         return await db.RelayOneTimePreKeys.Where(k => k.OwnerRoutingToken == bytes).ToListAsync().ConfigureAwait(false);
@@ -257,7 +300,10 @@ public sealed class TestRelayServer : IAsyncDisposable
             await stunService.DisposeAsync().ConfigureAwait(false);
         }
         await _serviceProvider.DisposeAsync().ConfigureAwait(false);
-        await _keeperConnection.DisposeAsync().ConfigureAwait(false);
+        if (_keeperConnection is not null)
+        {
+            await _keeperConnection.DisposeAsync().ConfigureAwait(false);
+        }
 
         if (Directory.Exists(_blobStorageDir))
         {

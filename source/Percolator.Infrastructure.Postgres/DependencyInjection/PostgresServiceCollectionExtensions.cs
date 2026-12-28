@@ -45,6 +45,11 @@ public static class PostgresServiceCollectionExtensions
         services.AddSingleton<IRelayLedgerRepository, PostgresRelayLedgerRepository>();
         services.AddSingleton<IRelayMailboxCapabilityStore, PostgresRelayMailboxCapabilityStore>();
 
+        // Relay-side pruners — hosted in the vault slice on Sqlite compositions; a
+        // Postgres relay has no vault slice, so they register here for parity.
+        services.AddHostedService<Maintenance.RelayPreKeyDirectoryPruner>();
+        services.AddHostedService<Maintenance.RelayProfileSlotPruner>();
+
         return services;
     }
 }
