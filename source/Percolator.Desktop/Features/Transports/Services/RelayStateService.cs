@@ -14,14 +14,17 @@ using Microsoft.Extensions.Logging;
 using ObservableCollections;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
+using Percolator.Desktop.Common;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Application.Delivery.Events;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.PluginSdk.Events;
 using R3;
 
 /// <summary>
@@ -58,6 +61,7 @@ public sealed class RelayStateService : IRelayStateService
         IRelayMailboxProvisioner relayProvisioner,
         ICurrentPersonaService currentPersonaService,
         IShellNavigationStateService navigationService,
+        IEventSubscriber eventSubscriber,
         IDesktopSettingsRepository settings,
         ILogger<RelayStateService> logger)
     {
@@ -66,6 +70,7 @@ public sealed class RelayStateService : IRelayStateService
         _relayProvisioner = relayProvisioner ?? throw new ArgumentNullException(nameof(relayProvisioner));
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
+        ArgumentNullException.ThrowIfNull(eventSubscriber);
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
@@ -97,7 +102,38 @@ public sealed class RelayStateService : IRelayStateService
                 }
             })
             .AddTo(ref _bag);
+
+        // Live drain telemetry upgrades the rail dot from persisted binding state to
+        // stream health. Owner-scoped so a second launched persona's churn on the same
+        // relay can't overwrite the active persona's dot; UI marshal keeps INPC on-thread.
+        eventSubscriber.ObserveEvent<RelayConnectionStatusChangedEvent>()
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(evt =>
+            {
+                PublicIdentityId? active;
+                lock (_lock)
+                {
+                    active = _activePersonaId;
+                }
+
+                if (active is null || evt.OwnerIdentityId != active)
+                {
+                    return;
+                }
+
+                UpdateRelayStatus(evt.RelayIdentityId, MapStatus(evt.Status), evt.LatencyMs);
+            })
+            .AddTo(ref _bag);
     }
+
+    private static RelayConnectionStatus MapStatus(MailboxConnectionStatus status) => status switch
+    {
+        MailboxConnectionStatus.Connecting => RelayConnectionStatus.Connecting,
+        MailboxConnectionStatus.Connected => RelayConnectionStatus.Connected,
+        MailboxConnectionStatus.Reconnecting => RelayConnectionStatus.Reconnecting,
+        MailboxConnectionStatus.Failed => RelayConnectionStatus.Failed,
+        _ => RelayConnectionStatus.Disconnected
+    };
 
     public ISynchronizedView<RelayChannelModel, RelayChannelModel> Relays => _relaysView;
 

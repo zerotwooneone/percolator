@@ -82,7 +82,9 @@ public sealed class RelayStateServiceTests
         _navigationService.Dispose();
     }
 
-    private RelayStateService CreateService(IDesktopSettingsRepository? settings = null)
+    private RelayStateService CreateService(
+        IDesktopSettingsRepository? settings = null,
+        Percolator.PluginSdk.Events.IEventSubscriber? eventSubscriber = null)
     {
         return new RelayStateService(
             _queryServiceMock.Object,
@@ -90,6 +92,7 @@ public sealed class RelayStateServiceTests
             _provisionerMock.Object,
             _currentPersonaMock.Object,
             _navigationService,
+            eventSubscriber ?? Mock.Of<Percolator.PluginSdk.Events.IEventSubscriber>(),
             settings ?? Mock.Of<IDesktopSettingsRepository>(),
             NullLogger<RelayStateService>.Instance);
     }
@@ -140,13 +143,14 @@ public sealed class RelayStateServiceTests
         var logger = NullLogger<RelayStateService>.Instance;
 
         var settings = Mock.Of<IDesktopSettingsRepository>();
-        Action act1 = () => new RelayStateService(null!, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, settings, logger);
-        Action act2 = () => new RelayStateService(_queryServiceMock.Object, null!, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, settings, logger);
-        Action act3 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, null!, _currentPersonaMock.Object, _navigationService, settings, logger);
-        Action act4 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, null!, _navigationService, settings, logger);
-        Action act5 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, null!, settings, logger);
-        Action act6 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, null!, logger);
-        Action act7 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, settings, null!);
+        Action act1 = () => new RelayStateService(null!, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, Mock.Of<Percolator.PluginSdk.Events.IEventSubscriber>(), settings, logger);
+        Action act2 = () => new RelayStateService(_queryServiceMock.Object, null!, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, Mock.Of<Percolator.PluginSdk.Events.IEventSubscriber>(), settings, logger);
+        Action act3 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, null!, _currentPersonaMock.Object, _navigationService, Mock.Of<Percolator.PluginSdk.Events.IEventSubscriber>(), settings, logger);
+        Action act4 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, null!, _navigationService, Mock.Of<Percolator.PluginSdk.Events.IEventSubscriber>(), settings, logger);
+        Action act5 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, null!, Mock.Of<Percolator.PluginSdk.Events.IEventSubscriber>(), settings, logger);
+        Action act6 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, null!, settings, logger);
+        Action act7 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, Mock.Of<Percolator.PluginSdk.Events.IEventSubscriber>(), settings, null!);
+        Action act8 = () => new RelayStateService(_queryServiceMock.Object, _directoryMock.Object, _provisionerMock.Object, _currentPersonaMock.Object, _navigationService, null!, settings, logger);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -155,6 +159,7 @@ public sealed class RelayStateServiceTests
         act5.Should().Throw<ArgumentNullException>();
         act6.Should().Throw<ArgumentNullException>();
         act7.Should().Throw<ArgumentNullException>();
+        act8.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
@@ -513,5 +518,60 @@ public sealed class RelayStateServiceTests
         folder.Relays.Select(r => r.RelayIdentityId).Should().Equal(b);
         var persisted = ReadLayout(settings, _personaId);
         persisted!.Slots[0].MemberRelayIds.Should().Equal(b.Value);
+    }
+
+    [Test]
+    public async Task RelayConnectionStatusChangedEvent_UpdatesLiveStatusAndLatency()
+    {
+        var bus = new Percolator.Infrastructure.Events.InMemoryEventBus(
+            NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
+        var relayId = PublicIdentityId.New();
+        SeedLinks((relayId, "Relay"));
+        using var service = CreateService(eventSubscriber: bus);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+        service.Relays.First(r => r.RelayIdentityId == relayId).Status
+            .Should().Be(RelayConnectionStatus.Connected, "persisted binding state seeds the dot");
+
+        var item = service.Relays.First(r => r.RelayIdentityId == relayId);
+
+        await bus.PublishAsync(new Percolator.Application.Delivery.Events.RelayConnectionStatusChangedEvent(
+            relayId, _personaId, Percolator.Application.Delivery.Events.MailboxConnectionStatus.Failed, 0));
+
+        // The subscription marshals via ObserveOnCurrentSynchronizationContext — await the
+        // condition rather than assuming inline delivery on a context-less test thread.
+        SpinWait.SpinUntil(
+                () => item.Status == RelayConnectionStatus.Failed, TimeSpan.FromSeconds(5))
+            .Should().BeTrue("drain telemetry must overwrite the persisted binding seed");
+
+        await bus.PublishAsync(new Percolator.Application.Delivery.Events.RelayConnectionStatusChangedEvent(
+            relayId, _personaId, Percolator.Application.Delivery.Events.MailboxConnectionStatus.Connected, 37));
+
+        SpinWait.SpinUntil(
+                () => item.Status == RelayConnectionStatus.Connected && item.LatencyMs == 37,
+                TimeSpan.FromSeconds(5))
+            .Should().BeTrue("a recovered stream must restore Connected with measured latency");
+    }
+
+    [Test]
+    public async Task RelayConnectionStatusChangedEvent_FromOtherPersona_IsIgnored()
+    {
+        var bus = new Percolator.Infrastructure.Events.InMemoryEventBus(
+            NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
+        var relayId = PublicIdentityId.New();
+        SeedLinks((relayId, "Relay"));
+        using var service = CreateService(eventSubscriber: bus);
+        await service.LoadRelaysForPersonaAsync(_personaId);
+        var before = service.Relays.First(r => r.RelayIdentityId == relayId).Status;
+
+        await bus.PublishAsync(new Percolator.Application.Delivery.Events.RelayConnectionStatusChangedEvent(
+            relayId, PublicIdentityId.New(), Percolator.Application.Delivery.Events.MailboxConnectionStatus.Failed, 0));
+
+        var item = service.Relays.First(r => r.RelayIdentityId == relayId);
+
+        // Give the marshalled delivery a window to run before asserting it was filtered.
+        SpinWait.SpinUntil(
+                () => item.Status != before, TimeSpan.FromMilliseconds(250))
+            .Should().BeFalse(
+                "a second persona's disconnect on the same relay must not overwrite the active persona's dot");
     }
 }
