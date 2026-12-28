@@ -266,18 +266,27 @@ public sealed class OutboxWorker
 
                 foreach (var addedDevice in mismatch.MissingDevices.Concat(mismatch.StaleDevices))
                 {
-                    await _groupKeyDistributionService.RedistributeSenderKeyAsync(
+                    var redistribute = await _groupKeyDistributionService.RedistributeSenderKeyAsync(
                         job.ChannelId,
                         job.OwnerIdentityId,
                         mismatch.TargetIdentityId,
                         addedDevice,
                         ct).ConfigureAwait(false);
-                    redistributed = true;
+                    if (redistribute.IsSuccess)
+                    {
+                        // SKDM was enqueued — defer so it drains before the resend,
+                        // otherwise the retried fanout races the key it depends on.
+                        redistributed = true;
+                    }
+                    else
+                    {
+                        _logger.LogWarning(
+                            "Sender-key redistribution for group job {JobId} to peer {PeerId} device {DeviceId} failed: {Error}",
+                            job.Id, mismatch.TargetIdentityId, addedDevice, redistribute.Error);
+                    }
                 }
             }
 
-            // Heal SKDMs were just enqueued — defer so they drain before the resend,
-            // otherwise the retried fanout races the very keys it depends on.
             if (redistributed)
             {
                 break;
