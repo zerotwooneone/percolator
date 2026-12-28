@@ -86,6 +86,7 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<IInboundConnectionWorkflow, DesktopInboundConnectionWorkflow>();
         services.AddScoped<Percolator.Application.Identities.IPersonaProvisioningService, Percolator.Application.Identities.PersonaProvisioningService>();
         services.AddScoped<Percolator.Application.Delivery.IRelayLinkWorkflow, Percolator.Application.Delivery.RelayLinkWorkflow>();
+        services.AddScoped<Percolator.Application.Delivery.IRelayEndpointScanWorkflow, Percolator.Application.Delivery.RelayEndpointScanWorkflow>();
 
         // Inbound contact query service (CONN-11) - thread-safe singleton over IDbContextFactory
         services.AddSingleton<IPeerContactQueryService, SqlPeerContactQueryService>();

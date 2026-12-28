@@ -31,6 +31,7 @@ public sealed class AddConnectionDialogViewModelTests
     private Mock<IOutboundConnectionWorkflow> _mockOutboundWorkflow = null!;
     private Mock<IRelayDirectory> _mockRelayDirectory = null!;
     private Mock<IRelayLinkWorkflow> _mockRelayLinkWorkflow = null!;
+    private Mock<IRelayEndpointScanWorkflow> _mockScanWorkflow = null!;
     private Mock<IProfileSyncWorkflow> _mockProfileSyncWorkflow = null!;
     private Mock<IDialogService> _mockDialogService = null!;
     private FakeClipboardService _fakeClipboardService = null!;
@@ -49,6 +50,7 @@ public sealed class AddConnectionDialogViewModelTests
         _mockOutboundWorkflow = new Mock<IOutboundConnectionWorkflow>(MockBehavior.Strict);
         _mockRelayDirectory = new Mock<IRelayDirectory>(MockBehavior.Strict);
         _mockRelayLinkWorkflow = new Mock<IRelayLinkWorkflow>(MockBehavior.Strict);
+        _mockScanWorkflow = new Mock<IRelayEndpointScanWorkflow>(MockBehavior.Strict);
         _mockProfileSyncWorkflow = new Mock<IProfileSyncWorkflow>(MockBehavior.Strict);
         _mockDialogService = new Mock<IDialogService>(MockBehavior.Strict);
         _fakeClipboardService = new FakeClipboardService();
@@ -96,6 +98,7 @@ public sealed class AddConnectionDialogViewModelTests
             _mockOutboundWorkflow.Object,
             _mockRelayDirectory.Object,
             _mockRelayLinkWorkflow.Object,
+            _mockScanWorkflow.Object,
             _mockProfileSyncWorkflow.Object,
             _mockDialogService.Object,
             _fakeClipboardService,
@@ -117,51 +120,55 @@ public sealed class AddConnectionDialogViewModelTests
 
         Action act0 = () => new AddConnectionDialogViewModel(
             null!, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
             _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act1 = () => new AddConnectionDialogViewModel(
             contextMock.Object, null!, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
             _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act2 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, null!, _mockRelayDirectory.Object,
-            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
             _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act3 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, null!,
-            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
             _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act4 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            null!, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            null!, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
+        Action act4b = () => new AddConnectionDialogViewModel(
+            contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
+            _mockRelayLinkWorkflow.Object, null!, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
             _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act5 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _mockRelayLinkWorkflow.Object, null!, _mockDialogService.Object,
+            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, null!, _mockDialogService.Object,
             _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act6 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, null!,
+            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, null!,
             _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act7 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
             null!, _mockPersonaDirectory.Object, _fakeConversationService, logger, time);
         Action act8 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
             _fakeClipboardService, null!, _fakeConversationService, logger, time);
         Action act9 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
             _fakeClipboardService, _mockPersonaDirectory.Object, null!, logger, time);
         Action act10 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
             _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, null!, time);
         Action act11 = () => new AddConnectionDialogViewModel(
             contextMock.Object, _mockCodec.Object, _mockOutboundWorkflow.Object, _mockRelayDirectory.Object,
-            _mockRelayLinkWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
+            _mockRelayLinkWorkflow.Object, _mockScanWorkflow.Object, _mockProfileSyncWorkflow.Object, _mockDialogService.Object,
             _fakeClipboardService, _mockPersonaDirectory.Object, _fakeConversationService, logger, null!);
 
         act0.Should().Throw<ArgumentNullException>();
@@ -169,6 +176,7 @@ public sealed class AddConnectionDialogViewModelTests
         act2.Should().Throw<ArgumentNullException>();
         act3.Should().Throw<ArgumentNullException>();
         act4.Should().Throw<ArgumentNullException>();
+        act4b.Should().Throw<ArgumentNullException>();
         act5.Should().Throw<ArgumentNullException>();
         act6.Should().Throw<ArgumentNullException>();
         act7.Should().Throw<ArgumentNullException>();
@@ -359,7 +367,6 @@ public sealed class AddConnectionDialogViewModelTests
         _dialogResult.Should().BeNull();
     }
 
-    [TestCase("not-a-port")]
     [TestCase("127.0.0.1:")]
     [TestCase("127.0.0.1:99999")]
     [TestCase("127.0.0.1:0")]
@@ -564,6 +571,100 @@ public sealed class AddConnectionDialogViewModelTests
             w => w.LinkAndBootstrapRemoteRelayAsync(
                 It.IsAny<PublicIdentityId>(), It.IsAny<DeviceId>(), It.IsAny<RelayEndpoint>(), It.IsAny<uint>(), It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    [TestCase("::1")]
+    [TestCase("10.0.217.7")]
+    [TestCase("relay.example.com")]
+    [TestCase("percolator://10.0.217.7")]
+    public async Task SubmitRelayConnectionAsync_PortlessInput_ShowsScanPrompt(string input)
+    {
+        var vm = CreateViewModel();
+        vm.RelayEndpointInput = input;
+
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
+
+        vm.IsScanPromptVisible.Should().BeTrue();
+        vm.ErrorMessage.Should().BeNull();
+        _dialogResult.Should().BeNull();
+    }
+
+    [Test]
+    public async Task EnterPortManually_DismissesScanPrompt()
+    {
+        var vm = CreateViewModel();
+        vm.RelayEndpointInput = "::1";
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
+        vm.IsScanPromptVisible.Should().BeTrue();
+
+        vm.EnterPortManuallyCommand.Execute(null);
+
+        vm.IsScanPromptVisible.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task CancelScan_ReturnsToEditing()
+    {
+        var scanGate = new TaskCompletionSource<DomainResult<RelayEndpoint>>();
+        _mockScanWorkflow
+            .Setup(w => w.ScanAsync(
+                It.IsAny<RelayHost>(), It.IsAny<PortRange>(),
+                It.IsAny<IProgress<RelayScanProgress>>(), It.IsAny<CancellationToken>()))
+            .Returns(scanGate.Task);
+
+        var vm = CreateViewModel();
+        vm.RelayEndpointInput = "10.0.217.7";
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
+
+        var scanTask = vm.ConfirmScanCommand.ExecuteAsync(null);
+        vm.IsScanning.Should().BeTrue();
+
+        vm.CancelScanCommand.Execute(null);
+        scanGate.SetCanceled();
+
+        await scanTask;
+        vm.IsScanning.Should().BeFalse();
+        vm.DiscoveredEndpointText.Should().BeNull();
+    }
+
+    [Test]
+    public async Task ConfirmScan_VerifiedEndpoint_FillsInputAndContinuesLinkFlow()
+    {
+        var endpoint = RelayEndpoint.FromHostAndPort("10.0.217.7", 5144);
+        SetupSuccessfulLinkPath(endpoint);
+        _mockScanWorkflow
+            .Setup(w => w.ScanAsync(
+                It.IsAny<RelayHost>(), It.IsAny<PortRange>(),
+                It.IsAny<IProgress<RelayScanProgress>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<RelayEndpoint>.Success(endpoint));
+
+        var vm = CreateViewModel();
+        vm.RelayEndpointInput = "10.0.217.7";
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
+        await vm.ConfirmScanCommand.ExecuteAsync(null);
+
+        vm.RelayEndpointInput.Should().Be("10.0.217.7:5144");
+        _dialogResult.Should().NotBeNull();
+        _dialogResult!.Status.Should().Be(OutboundConnectionStatus.RelayAdded);
+    }
+
+    [Test]
+    public async Task ConfirmScan_NoRelayFound_SetsErrorAndKeepsEditing()
+    {
+        _mockScanWorkflow
+            .Setup(w => w.ScanAsync(
+                It.IsAny<RelayHost>(), It.IsAny<PortRange>(),
+                It.IsAny<IProgress<RelayScanProgress>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult<RelayEndpoint>.Failure(
+                new DomainError("NO_RELAY_FOUND", "no relay")));
+
+        var vm = CreateViewModel();
+        vm.RelayEndpointInput = "10.0.217.7";
+        await vm.SubmitRelayConnectionCommand.ExecuteAsync(null);
+        await vm.ConfirmScanCommand.ExecuteAsync(null);
+
+        vm.IsScanning.Should().BeFalse();
+        vm.ErrorMessage.Should().NotBeNullOrEmpty();
     }
 
     [Test]

@@ -277,6 +277,7 @@ public static class InfrastructureServiceCollectionExtensions
         // Session-bound: opens one scope per mailbox drain to resolve the per-node
         // ISealedEnvelopeUnwrapper/IInboundIngressPipeline (CTX-02 lifetime audit).
         services.AddSingleton<IRelayMailboxProvisioner, GrpcRelayMailboxProvisioner>();
+        services.AddSingleton<IRelayPortProbe, TcpRelayPortProbe>();
         services.AddSingleton<IRelayMailboxClient, GrpcRelayMailboxClient>();
         services.AddSingleton<IAnonymousGroupRelayClient, GrpcAnonymousGroupRelayClient>();
         services.AddSingleton<IRelayAuthCredentialClient, GrpcRelayAuthCredentialClient>();

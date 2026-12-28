@@ -29,6 +29,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     private readonly IOutboundConnectionWorkflow _outboundWorkflow;
     private readonly IRelayDirectory _relayDirectory;
     private readonly IRelayLinkWorkflow _relayLinkWorkflow;
+    private readonly IRelayEndpointScanWorkflow _scanWorkflow;
     private readonly IProfileSyncWorkflow _profileSyncWorkflow;
     private readonly IDialogService _dialogService;
     private readonly IClipboardService _clipboardService;
@@ -38,6 +39,8 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     private readonly TimeProvider _timeProvider;
 
     private PublicIdentityId? _activePersonaId;
+    private RelayHost? _pendingScanHost;
+    private CancellationTokenSource? _scanCts;
 
     public AddConnectionDialogViewModel(
         IDialogContext<PublicIdentityId, AddConnectionDialogResult> dialogContext,
@@ -45,6 +48,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         IOutboundConnectionWorkflow outboundWorkflow,
         IRelayDirectory relayDirectory,
         IRelayLinkWorkflow relayLinkWorkflow,
+        IRelayEndpointScanWorkflow scanWorkflow,
         IProfileSyncWorkflow profileSyncWorkflow,
         IDialogService dialogService,
         IClipboardService clipboardService,
@@ -58,6 +62,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         _outboundWorkflow = outboundWorkflow ?? throw new ArgumentNullException(nameof(outboundWorkflow));
         _relayDirectory = relayDirectory ?? throw new ArgumentNullException(nameof(relayDirectory));
         _relayLinkWorkflow = relayLinkWorkflow ?? throw new ArgumentNullException(nameof(relayLinkWorkflow));
+        _scanWorkflow = scanWorkflow ?? throw new ArgumentNullException(nameof(scanWorkflow));
         _profileSyncWorkflow = profileSyncWorkflow ?? throw new ArgumentNullException(nameof(profileSyncWorkflow));
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _clipboardService = clipboardService ?? throw new ArgumentNullException(nameof(clipboardService));
@@ -78,7 +83,25 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     private string _peerInvitationInput = string.Empty;
 
     [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SubmitRelayConnectionCommand))]
     private string _relayEndpointInput = string.Empty;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SubmitRelayConnectionCommand))]
+    private bool _isScanPromptVisible;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SubmitRelayConnectionCommand))]
+    private bool _isScanning;
+
+    [ObservableProperty]
+    private string _scanPromptText = string.Empty;
+
+    [ObservableProperty]
+    private string _scanProgressText = string.Empty;
+
+    [ObservableProperty]
+    private string? _discoveredEndpointText;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SubmitPeerConnectionCommand))]
@@ -209,17 +232,109 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         }
     }
 
+    private bool CanSubmitRelayConnection() =>
+        !IsProbing && !IsScanning && !IsScanPromptVisible && IsRelayInputRecognized(RelayEndpointInput);
+
+    private static string StripEndpointScheme(string? input)
+    {
+        var clean = (input ?? string.Empty).Trim();
+        if (clean.StartsWith("percolator://", StringComparison.OrdinalIgnoreCase))
+        {
+            clean = clean["percolator://".Length..].Trim();
+        }
+
+        return clean.TrimEnd('/');
+    }
+
+    private static bool IsRelayInputRecognized(string? input)
+    {
+        var clean = StripEndpointScheme(input);
+        if (clean.Length == 0)
+        {
+            return false;
+        }
+
+        return RelayEndpoint.Create(clean).IsSuccess || RelayHost.Create(clean).IsSuccess;
+    }
+
+    /// <summary>Dismisses the scan prompt without scanning — the user enters a port by hand.</summary>
     [RelayCommand]
+    private void EnterPortManually()
+    {
+        IsScanPromptVisible = false;
+        _pendingScanHost = null;
+    }
+
+    [RelayCommand]
+    private void CancelScan() => _scanCts?.Cancel();
+
+    /// <summary>Consent-gated canonical-port scan — runs only after the user confirms the prompt.</summary>
+    [RelayCommand]
+    private async Task ConfirmScanAsync()
+    {
+        if (_pendingScanHost is null || IsScanning)
+        {
+            IsScanPromptVisible = false;
+            return;
+        }
+
+        var host = _pendingScanHost;
+        IsScanPromptVisible = false;
+        IsScanning = true;
+        ErrorMessage = null;
+        DiscoveredEndpointText = null;
+        ScanProgressText = $"Probing {host}…";
+        _scanCts = new CancellationTokenSource();
+
+        try
+        {
+            var progress = new Progress<RelayScanProgress>(p =>
+                ScanProgressText = p.VerifiedPort.HasValue
+                    ? $"Verified relay on port {p.VerifiedPort}"
+                    : $"Probing {host} — {p.PortsProbed}/{p.PortsTotal} ports"
+                        + (p.OpenPort.HasValue ? $" — open port {p.OpenPort}" : string.Empty));
+
+            var result = await OffUiThread.RunAsync(
+                    t => _scanWorkflow.ScanAsync(host, PortRange.DefaultDynamicRange, progress, t),
+                    _scanCts.Token)
+                .ConfigureAwait(true);
+
+            if (result.IsSuccess)
+            {
+                var endpoint = result.Value!;
+                DiscoveredEndpointText = $"Found relay on port {endpoint.Port} — connecting…";
+                RelayEndpointInput = endpoint.Host.Contains(':')
+                    ? $"[{endpoint.Host}]:{endpoint.Port}"
+                    : $"{endpoint.Host}:{endpoint.Port}";
+                await SubmitRelayConnectionAsync().ConfigureAwait(true);
+                return;
+            }
+
+            ErrorMessage = result.Error.Description;
+        }
+        catch (OperationCanceledException)
+        {
+            ScanProgressText = "Scan cancelled.";
+        }
+        finally
+        {
+            IsScanning = false;
+            _scanCts?.Dispose();
+            _scanCts = null;
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSubmitRelayConnection))]
     private async Task SubmitRelayConnectionAsync()
     {
         ErrorMessage = null;
-        if (string.IsNullOrWhiteSpace(RelayEndpointInput))
+        var clean = StripEndpointScheme(RelayEndpointInput);
+        if (clean.Length == 0)
         {
             ErrorMessage = "Please enter a relay endpoint (host:port).";
             return;
         }
 
-        var clean = RelayEndpointInput.Trim();
         if (clean.StartsWith("relay://", StringComparison.OrdinalIgnoreCase) ||
             clean.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
             clean.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
@@ -228,25 +343,25 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
             return;
         }
 
-        if (clean.StartsWith("percolator://", StringComparison.OrdinalIgnoreCase))
+        var endpointResult = RelayEndpoint.Create(clean);
+        if (endpointResult.IsFailure || !endpointResult.Value!.Port.HasValue)
         {
-            clean = clean["percolator://".Length..];
-        }
+            // Portless input — a bare host gets the consent-gated scan prompt.
+            var hostCandidate = endpointResult.IsSuccess ? endpointResult.Value!.Host : clean;
+            if (RelayHost.Create(hostCandidate) is { IsSuccess: true } hostResult)
+            {
+                _pendingScanHost = hostResult.Value;
+                ScanPromptText = $"No port specified — scan {hostResult.Value} for a relay on ports 5100–5199?";
+                IsScanPromptVisible = true;
+                return;
+            }
 
-        clean = clean.TrimEnd('/');
-        var colonIndex = clean.LastIndexOf(':');
-        if (colonIndex <= 0 || !int.TryParse(clean[(colonIndex + 1)..], out var port) || port < 1 || port > 65535)
-        {
             ErrorMessage = "Invalid relay endpoint format. Expected percolator://host:port or host:port (e.g. 127.0.0.1:5100).";
             return;
         }
 
-        var host = clean[..colonIndex].Trim();
-        if (string.IsNullOrWhiteSpace(host))
-        {
-            ErrorMessage = "Invalid host specified for relay endpoint.";
-            return;
-        }
+        var host = endpointResult.Value!.Host;
+        var port = endpointResult.Value.Port!.Value;
 
         PublicIdentityId activePersonaId;
         if (_activePersonaId.HasValue && _activePersonaId.Value.IsValid)

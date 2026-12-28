@@ -41,7 +41,7 @@
                         <TextBox Grid.Column="1"
                                  x:Name="PeerInvitationInputBox"
                                  Text="{Binding PeerInvitationInput, Mode=TwoWay}"
-                                 Watermark="invite?id=... or base64 token"
+                                 Watermark="percolator://invite/..."
                                  CornerRadius="0"
                                  VerticalAlignment="Stretch">
                             <TextBox.KeyBindings>
@@ -81,36 +81,48 @@
             <!-- Tab 2: Add Relay -->
             <TabItem Header="Add Relay">
                 <StackPanel Spacing="16" Margin="0,16,0,0">
-                    <TextBlock Text="Add a relay endpoint to bind to your persona for store-and-forward delivery."
+                    <TextBlock Text="Enter a relay endpoint to establish an encrypted relayed connection for store-and-forward delivery."
                                TextWrapping="Wrap"
                                Opacity="0.8" />
 
-                    <!-- UI Prefix Affordance -->
-                    <Grid ColumnDefinitions="Auto,*">
-                        <Border Grid.Column="0"
-                                Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
-                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1,1,0,1"
-                                CornerRadius="4,0,0,4"
-                                Padding="10,0"
-                                VerticalAlignment="Stretch">
-                            <TextBlock Text="percolator://"
-                                       VerticalAlignment="Center"
-                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                       FontFamily="Consolas,Menlo,monospace" />
-                        </Border>
+                    <TextBox x:Name="RelayEndpointInputBox"
+                             Text="{Binding RelayEndpointInput, Mode=TwoWay}"
+                             Watermark="host:port — or a bare host to scan ports 5100–5199"
+                             VerticalAlignment="Stretch">
+                        <TextBox.KeyBindings>
+                            <KeyBinding Gesture="Enter" Command="{Binding SubmitRelayConnectionCommand}" />
+                        </TextBox.KeyBindings>
+                    </TextBox>
 
-                        <TextBox Grid.Column="1"
-                                 x:Name="RelayEndpointInputBox"
-                                 Text="{Binding RelayEndpointInput, Mode=TwoWay}"
-                                 Watermark="host:port (e.g. 127.0.0.1:5100)"
-                                 CornerRadius="0,4,4,0"
-                                 VerticalAlignment="Stretch">
-                            <TextBox.KeyBindings>
-                                <KeyBinding Gesture="Enter" Command="{Binding SubmitRelayConnectionCommand}" />
-                            </TextBox.KeyBindings>
-                        </TextBox>
-                    </Grid>
+                    <!-- Consent-gated port scan: prompt -->
+                    <StackPanel Spacing="10" IsVisible="{Binding IsScanPromptVisible}">
+                        <TextBlock Text="{Binding ScanPromptText}"
+                                   TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                            <Button Content="Enter port manually"
+                                    Command="{Binding EnterPortManuallyCommand}" />
+                            <Button Content="Scan"
+                                    Command="{Binding ConfirmScanCommand}"
+                                    Classes="accent" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- Scan in progress -->
+                    <StackPanel Spacing="8" IsVisible="{Binding IsScanning}">
+                        <ProgressBar IsIndeterminate="True" Height="4" />
+                        <TextBlock Text="{Binding ScanProgressText}"
+                                   HorizontalAlignment="Center"
+                                   FontStyle="Italic"
+                                   Opacity="0.8" />
+                        <Button Content="Cancel"
+                                Command="{Binding CancelScanCommand}"
+                                HorizontalAlignment="Center" />
+                    </StackPanel>
+
+                    <TextBlock Text="{Binding DiscoveredEndpointText}"
+                               Foreground="{DynamicResource SystemFillColorSuccessBrush}"
+                               TextWrapping="Wrap"
+                               IsVisible="{Binding DiscoveredEndpointText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
 
                     <!-- Progressive Feedback during probing -->
                     <StackPanel Spacing="8" IsVisible="{Binding IsProbing}">
@@ -130,8 +142,7 @@
                     <Button Content="Add Relay"
                             Command="{Binding SubmitRelayConnectionCommand}"
                             Classes="accent"
-                            HorizontalAlignment="Stretch"
-                            IsEnabled="{Binding !IsProbing}" />
+                            HorizontalAlignment="Stretch" />
                 </StackPanel>
             </TabItem>
         </TabControl>
