@@ -224,7 +224,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         var ledgerRepo = new SqliteRelayLedgerRepository(contextFactory);
         var cryptoEngine = new SignalCryptoEngine(new CryptographyOptions());
         var zkEngine = new ZkgroupCryptographyService();
-        var serverSecretParamsProvider = new RelayServerSecretParamsProvider(contextFactory, zkEngine);
+        var serverSecretParamsProvider = new SqliteRelayServerSecretParamsProvider(contextFactory, zkEngine);
         var aciPinRepository = new SqliteRelayAciIdentityKeyPinRepository(contextFactory);
         var aciPopService = new RelayAciProofOfPossessionService(aciPinRepository, _preKeyRepository, TimeProvider.System);
 

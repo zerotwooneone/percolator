@@ -12,7 +12,7 @@ using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
-using Percolator.Infrastructure.Maintenance;
+using Percolator.Infrastructure.Persistence.Maintenance;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Entities;
 

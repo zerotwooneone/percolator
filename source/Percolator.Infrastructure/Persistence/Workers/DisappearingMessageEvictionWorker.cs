@@ -1,6 +1,6 @@
 using Percolator.Application.Ports;
 
-namespace Percolator.Infrastructure.Transport.Workers;
+namespace Percolator.Infrastructure.Persistence.Workers;
 
 using System;
 using System.Linq;

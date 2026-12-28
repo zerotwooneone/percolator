@@ -20,6 +20,7 @@ using Percolator.Domain.Security.Ports;
 using Percolator.Infrastructure.Common;
 using Percolator.Infrastructure.Events;
 using Percolator.Infrastructure.Maintenance;
+using Percolator.Infrastructure.Persistence.Maintenance;
 using Percolator.Infrastructure.Security;
 using Percolator.Infrastructure.Persistence.Queries;
 using Percolator.Infrastructure.Persistence.Repositories;

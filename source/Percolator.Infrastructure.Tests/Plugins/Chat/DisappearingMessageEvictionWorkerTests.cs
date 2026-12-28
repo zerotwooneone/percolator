@@ -16,7 +16,7 @@ using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Infrastructure.Persistence.Entities;
 using Percolator.Infrastructure.Persistence.Repositories;
 using Percolator.Infrastructure.Tests.Persistence.TestSupport;
-using Percolator.Infrastructure.Transport.Workers;
+using Percolator.Infrastructure.Persistence.Workers;
 using Percolator.PluginSdk;
 
 [TestFixture]

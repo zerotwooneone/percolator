@@ -2,7 +2,7 @@ using Percolator.Application.Delivery;
 using Percolator.Application.Delivery.Events;
 using Percolator.PluginSdk.Events;
 
-namespace Percolator.Infrastructure.Maintenance;
+namespace Percolator.Infrastructure.Persistence.Maintenance;
 
 using System;
 using System.Linq;

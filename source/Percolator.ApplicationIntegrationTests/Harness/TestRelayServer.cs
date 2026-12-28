@@ -120,7 +120,7 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddSingleton(new CryptographyOptions());
         services.AddSingleton<ICryptoEngine, SignalCryptoEngine>();
         services.AddSingleton<IGroupWireCodec, Percolator.Infrastructure.Serialization.ProtobufGroupWireCodec>();
-        services.AddSingleton<IRelayServerSecretParamsProvider, RelayServerSecretParamsProvider>();
+        services.AddSingleton<IRelayServerSecretParamsProvider, SqliteRelayServerSecretParamsProvider>();
         services.AddSingleton<IRelayAciIdentityKeyPinRepository>(sp =>
             new SqliteRelayAciIdentityKeyPinRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
         services.AddScoped<RelayAciProofOfPossessionService>();

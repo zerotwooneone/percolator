@@ -1,4 +1,4 @@
-namespace Percolator.Infrastructure.Security;
+namespace Percolator.Infrastructure.Persistence.Repositories;
 
 using System;
 using System.Threading;
@@ -7,32 +7,21 @@ using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Persistence;
 using Percolator.Infrastructure.Persistence.Entities;
+using Percolator.Infrastructure.Security;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
-
-/// <summary>
-/// Relay-host port for the persisted zkgroup <c>ServerSecretParams</c> of the hosted relay
-/// identity. Implemented by the SQLite-backed provider in production; test doubles may return
-/// canned parameters.
-/// </summary>
-public interface IRelayServerSecretParamsProvider
-{
-    Task<ServerSecretParamsBytes> GetOrCreateAsync(
-        PublicIdentityId relayIdentityId,
-        CancellationToken ct = default);
-}
 
 /// <summary>
 /// Relay-host service providing the persisted zkgroup <c>ServerSecretParams</c> for the hosted
 /// relay identity. Generated exactly once on first use and persisted in the encrypted vault;
 /// never leaves the relay host process.
 /// </summary>
-public sealed class RelayServerSecretParamsProvider : IRelayServerSecretParamsProvider
+public sealed class SqliteRelayServerSecretParamsProvider : IRelayServerSecretParamsProvider
 {
     private readonly SemaphoreSlim _generationGate = new(1, 1);
     private readonly IDbContextFactory<PercolatorDbContext> _contextFactory;
     private readonly ZkgroupCryptographyService _zkgroupCrypto;
 
-    public RelayServerSecretParamsProvider(
+    public SqliteRelayServerSecretParamsProvider(
         IDbContextFactory<PercolatorDbContext> contextFactory,
         ZkgroupCryptographyService zkgroupCrypto)
     {

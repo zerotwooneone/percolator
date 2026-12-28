@@ -43,6 +43,7 @@ using Percolator.Infrastructure.Adapters;
 using Percolator.Infrastructure.Common;
 using Percolator.Infrastructure.Events;
 using Percolator.Infrastructure.Maintenance;
+using Percolator.Infrastructure.Persistence.Maintenance;
 using Percolator.Application.Connections;
 using Percolator.Application.Identities;
 using Percolator.Infrastructure.Persistence;
@@ -55,6 +56,7 @@ using Percolator.Infrastructure.Security;
 using Percolator.Infrastructure.Serialization;
 using Percolator.Infrastructure.Transport;
 using Percolator.Infrastructure.Transport.Endpoints;
+using Percolator.Infrastructure.Persistence.Workers;
 using Percolator.Infrastructure.Transport.Workers;
 using Percolator.Infrastructure.Vault;
 using Percolator.PluginSdk;
@@ -284,8 +286,8 @@ public static class InfrastructureServiceCollectionExtensions
 
         // Relay-host zkgroup services: server secret params are generated once per relay
         // identity and persisted in the encrypted vault; ACI pins are blind TOFU bindings.
-        services.AddSingleton<RelayServerSecretParamsProvider>();
-        services.AddSingleton<IRelayServerSecretParamsProvider>(sp => sp.GetRequiredService<RelayServerSecretParamsProvider>());
+        services.AddSingleton<SqliteRelayServerSecretParamsProvider>();
+        services.AddSingleton<IRelayServerSecretParamsProvider>(sp => sp.GetRequiredService<SqliteRelayServerSecretParamsProvider>());
         services.AddSingleton<IRelayAciIdentityKeyPinRepository>(sp =>
             new SqliteRelayAciIdentityKeyPinRepository(sp.GetRequiredService<IDbContextFactory<PercolatorDbContext>>()));
         services.AddScoped<RelayAciProofOfPossessionService>();
