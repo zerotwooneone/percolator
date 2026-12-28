@@ -64,3 +64,12 @@ Spec: [deployable-requirements-spec](../spec/deployable-requirements-spec.md)
 
 4. **`DEP-INFRA-VOLATILE-ZEROIZATION` (Memory-Barrier Sensitive Buffer Erasure):** `[Verify: Unit]`
    All ephemeral stack buffers and pinned arrays containing private keys or decrypted secrets must be explicitly overwritten with zeros via `CryptographicOperations.ZeroMemory` immediately upon completion of the operation (realizing [`SYS-DETERMINISTIC-ZEROIZATION`](../SystemRequirements.md#2-security-privacy-and-risk-control-invariants); constrained by [`FACT-DEAD-STORE-ELIMINATION`](../facts/platform-runtime.md#2-axioms-and-platform-invariants)).
+
+5. **`DEP-INFRA-RELAY-DRAIN-TOKEN-DIGEST` (Mailbox Drain Credential Hash-at-Rest):** `[Verify: Integration]`
+   Relay mailbox capability stores on every persistence provider must persist only `SHA-256` digests of drain tokens, verifying presented tokens by hashing the presentation and comparing digests via `CryptographicOperations.FixedTimeEquals`. The raw 32-byte CSPRNG bearer credential must never be written to storage or exposed through a read-back port member, so a read-only database dump yields no usable drain credential (realizes [`SYS-SEALED-SENDER-CAPABILITY-GATING`](../SystemRequirements.md#2-security-privacy-and-risk-control-invariants)).
+
+6. **`DEP-INFRA-RELAY-ENVELOPE-TTL` (Mandatory Queued-Envelope Expiry):** `[Verify: Integration]`
+   Every relay queued-envelope row must carry a non-null `expires_at_utc`; callers that omit an expiry receive the `RelayMailboxDefaults.DefaultEnvelopeTtl` (30-day) default. Lazy pruning and quota accounting filter on this column, which must be indexed (realizes [`SYS-RETENTION-PURGE`](../SystemRequirements.md#1-functional-system-capabilities) and [`SYS-BOUNDED-RELAY-QUOTAS`](../SystemRequirements.md#3-external-interfaces-and-resource-boundaries)).
+
+7. **`DEP-INFRA-RELAY-ROOT-SECRET-EXCLUSION` (Zero Private Key Material in the Operational Relay Database):** `[Verify: Integration]`
+   The dedicated Postgres relay's operational schema must contain no private key material: the relay Ed25519 signing pair and zkgroup server secret parameters are supplied from mounted deployment secret files loaded once at host startup (Signal `ZkConfig` parity), while hosted pre-key tables store public halves and signatures only (realizes [`SYS-AUTHENTIC-CRYPTO-PROVENANCE`](../SystemRequirements.md#2-security-privacy-and-risk-control-invariants) and [`SYS-BLINDED-RELAY-ENVELOPES`](../SystemRequirements.md#2-security-privacy-and-risk-control-invariants)).
