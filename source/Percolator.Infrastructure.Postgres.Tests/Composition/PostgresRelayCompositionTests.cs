@@ -109,6 +109,7 @@ public sealed class PostgresRelayCompositionTests
         provider.GetRequiredService<IRelayDatabaseMigrator>().Should()
             .BeOfType<Percolator.Infrastructure.Postgres.Persistence.PostgresRelayDatabaseMigrator>();
         provider.GetRequiredService<ILocalIdentityKeyStore>().Should().NotBeNull();
+        provider.GetRequiredService<IRelaySigningKeyProvider>().Should().NotBeNull();
         provider.GetRequiredService<IRelayAciIdentityKeyPinRepository>().Should().NotBeNull();
         provider.GetRequiredService<IRelayServerSecretParamsProvider>().Should().NotBeNull();
         provider.GetRequiredService<ILocalRelayAssociationRepository>().Should().NotBeNull();

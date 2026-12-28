@@ -148,6 +148,7 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddScoped<RelayAciProofOfPossessionService>();
         var relayKeyStore = new InMemoryRelayIdentityKeyStore(relayIdentityId, relayPriv, IdentityKey.FromSpan(relayPub.Span));
         services.AddSingleton<ILocalIdentityKeyStore>(relayKeyStore);
+        services.AddSingleton<IRelaySigningKeyProvider>(new LocalIdentityStoreRelaySigningKeyProvider(relayKeyStore));
         services.AddSingleton(typeof(PublicIdentityId), relayIdentityId);
 
         services.AddSingleton<InMemoryEventBus>();

@@ -13,6 +13,8 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Security;
 using Percolator.Infrastructure.Tests.Fakes;
@@ -73,13 +75,33 @@ public sealed class AuthenticatedRelayEndpointTests
         public DateTimeOffset UtcNow => new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     }
 
+    private sealed class StubSigningKeyProvider : Domain.Identities.Ports.IRelaySigningKeyProvider
+    {
+        private readonly byte[] _priv;
+        private readonly IdentityKey _pub;
+
+        public StubSigningKeyProvider(SignalCryptoEngine engine)
+        {
+            var (p, pub) = engine.GenerateEphemeralKeyPair();
+            _priv = p.Span.ToArray();
+            p.Zeroize();
+            _pub = IdentityKey.FromSpan(pub.Span);
+        }
+
+        public Task<EphemeralPrivateKey?> GetSigningPrivateKeyAsync(PublicIdentityId id, CancellationToken ct = default) =>
+            Task.FromResult<EphemeralPrivateKey?>(EphemeralPrivateKey.FromSpan(_priv));
+        public Task<IdentityKey?> GetSigningPublicKeyAsync(PublicIdentityId id, CancellationToken ct = default) =>
+            Task.FromResult<IdentityKey?>(_pub);
+    }
+
     private static AuthenticatedRelayEndpoint CreateSut(RelayHostingPolicy? policy = null)
     {
         var time = new FixedTime();
+        var engine = new SignalCryptoEngine(new CryptographyOptions());
         return new AuthenticatedRelayEndpoint(
             new FakeRelayMailboxCapabilityStore(),
             new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
-            new SignalCryptoEngine(new CryptographyOptions()),
+            engine,
             new StubPolicyProvider(policy ?? RelayHostingPolicy.Default),
             new StubLocalAssociationRepo(),
             new StubPendingRegRepo(),
@@ -88,7 +110,8 @@ public sealed class AuthenticatedRelayEndpointTests
             new NativeSealedSenderAdapter(),
             time,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<AuthenticatedRelayEndpoint>.Instance,
-            PublicIdentityId.New());
+            PublicIdentityId.New(),
+            new StubSigningKeyProvider(engine));
     }
 
     [Test]

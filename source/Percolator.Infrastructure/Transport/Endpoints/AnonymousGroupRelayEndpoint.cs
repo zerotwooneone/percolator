@@ -30,7 +30,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
     private readonly IRelayLedgerRepository _ledgerRepository;
     private readonly IZkGroupVerifier _zkGroupVerifier;
     private readonly IGroupWireCodec _wireCodec;
-    private readonly ILocalIdentityKeyStore _identityKeyStore;
+    private readonly IRelaySigningKeyProvider _signingKeyProvider;
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IRelayServerSecretParamsProvider _serverSecretParamsProvider;
@@ -57,7 +57,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         IRelayLedgerRepository ledgerRepository,
         IZkGroupVerifier zkGroupVerifier,
         IGroupWireCodec wireCodec,
-        ILocalIdentityKeyStore identityKeyStore,
+        IRelaySigningKeyProvider signingKeyProvider,
         ICryptoEngine cryptoEngine,
         IDateTimeProvider timeProvider,
         IRelayServerSecretParamsProvider serverSecretParamsProvider,
@@ -66,7 +66,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         _ledgerRepository = ledgerRepository ?? throw new ArgumentNullException(nameof(ledgerRepository));
         _zkGroupVerifier = zkGroupVerifier ?? throw new ArgumentNullException(nameof(zkGroupVerifier));
         _wireCodec = wireCodec ?? throw new ArgumentNullException(nameof(wireCodec));
-        _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
+        _signingKeyProvider = signingKeyProvider ?? throw new ArgumentNullException(nameof(signingKeyProvider));
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _serverSecretParamsProvider = serverSecretParamsProvider ?? throw new ArgumentNullException(nameof(serverSecretParamsProvider));
@@ -564,7 +564,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         byte[] changeActions,
         CancellationToken cancellationToken)
     {
-        var privateKey = await _identityKeyStore.GetIdentityPrivateKeyAsync(_relayIdentityId, cancellationToken);
+        var privateKey = await _signingKeyProvider.GetSigningPrivateKeyAsync(_relayIdentityId, cancellationToken);
         if (privateKey == null)
         {
             throw new RpcException(new Status(StatusCode.Internal, "Relay identity signing key is unavailable."));

@@ -35,6 +35,7 @@ public static class PostgresServiceCollectionExtensions
         // Relay persistence adapters — stateless over the pooled context factory, so
         // singletons (REPO-001: no captive scoped DbContext anywhere on this path).
         services.AddSingleton<ILocalIdentityKeyStore, PostgresLocalIdentityKeyStore>();
+        services.AddSingleton<IRelaySigningKeyProvider, LocalIdentityStoreRelaySigningKeyProvider>();
         services.AddSingleton<IRelayAciIdentityKeyPinRepository, PostgresRelayAciIdentityKeyPinRepository>();
         services.AddSingleton<PostgresRelayServerSecretParamsProvider>();
         services.AddSingleton<IRelayServerSecretParamsProvider>(sp => sp.GetRequiredService<PostgresRelayServerSecretParamsProvider>());

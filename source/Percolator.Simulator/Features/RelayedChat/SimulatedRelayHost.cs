@@ -335,6 +335,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         builder.Services.AddSingleton<IRelayAciIdentityKeyPinRepository>(aciPinRepository);
         builder.Services.AddSingleton(aciPopService);
         builder.Services.AddSingleton<Percolator.Domain.Identities.Ports.ILocalIdentityKeyStore>(identityKeyStore);
+        builder.Services.AddSingleton<Percolator.Domain.Identities.Ports.IRelaySigningKeyProvider>(new LocalIdentityStoreRelaySigningKeyProvider(identityKeyStore));
         builder.Services.AddSingleton(typeof(PublicIdentityId), RelayIdentityId);
         builder.Services.AddSingleton<IUdpStunEndpointProvider>(new NullUdpStunEndpointProvider());
         builder.Services.AddSingleton<IDbContextFactory<PercolatorDbContext>>(contextFactory);

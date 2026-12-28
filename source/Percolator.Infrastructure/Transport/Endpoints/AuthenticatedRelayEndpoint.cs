@@ -46,7 +46,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
     private readonly RelayEphemeralTokenStore _ephemeralTokenStore;
     private readonly NativeSealedSenderAdapter _sealedSenderAdapter;
     private readonly IDateTimeProvider _timeProvider;
-    private readonly ILocalIdentityKeyStore? _identityKeyStore;
+    private readonly IRelaySigningKeyProvider _signingKeyProvider;
     private readonly IRelayServerSecretParamsProvider? _serverSecretParamsProvider;
     private readonly ZkgroupCryptographyService? _zkgroupCrypto;
     private readonly PublicIdentityId _relayIdentityId;
@@ -65,7 +65,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         IDateTimeProvider timeProvider,
         ILogger<AuthenticatedRelayEndpoint> logger,
         PublicIdentityId relayIdentityId,
-        ILocalIdentityKeyStore? identityKeyStore = null,
+        IRelaySigningKeyProvider signingKeyProvider,
         IRelayServerSecretParamsProvider? serverSecretParamsProvider = null,
         ZkgroupCryptographyService? zkgroupCrypto = null)
     {
@@ -83,7 +83,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         _relayIdentityId = relayIdentityId.IsValid
             ? relayIdentityId
             : throw new ArgumentException("Relay identity must be a valid PublicIdentityId — the hosting exchange must set it before endpoints are constructed.", nameof(relayIdentityId));
-        _identityKeyStore = identityKeyStore;
+        _signingKeyProvider = signingKeyProvider ?? throw new ArgumentNullException(nameof(signingKeyProvider));
         _serverSecretParamsProvider = serverSecretParamsProvider;
         _zkgroupCrypto = zkgroupCrypto;
     }
@@ -95,12 +95,8 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.InvalidArgument, "challenge_nonce must be 32 bytes."));
         }
 
-        var relayPublicKey = _identityKeyStore is null
-            ? null
-            : await _identityKeyStore.GetIdentityPublicKeyAsync(_relayIdentityId, context.CancellationToken);
-        var relayPrivateKey = _identityKeyStore is null
-            ? null
-            : await _identityKeyStore.GetIdentityPrivateKeyAsync(_relayIdentityId, context.CancellationToken);
+        var relayPublicKey = await _signingKeyProvider.GetSigningPublicKeyAsync(_relayIdentityId, context.CancellationToken);
+        var relayPrivateKey = await _signingKeyProvider.GetSigningPrivateKeyAsync(_relayIdentityId, context.CancellationToken);
         try
         {
             if (relayPublicKey is null || relayPrivateKey is null)
@@ -240,9 +236,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.PermissionDenied, regResult.Error!.Description));
         }
 
-        var relayPublicKey = _identityKeyStore is null
-            ? null
-            : await _identityKeyStore.GetIdentityPublicKeyAsync(_relayIdentityId, context.CancellationToken);
+        var relayPublicKey = await _signingKeyProvider.GetSigningPublicKeyAsync(_relayIdentityId, context.CancellationToken);
 
         return new RegisterMailboxResponse
         {
@@ -730,11 +724,6 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
     public override async Task<GetDeliveryCertificateResponse> GetDeliveryCertificate(GetDeliveryCertificateRequest request, ServerCallContext context)
     {
-        if (_identityKeyStore == null)
-        {
-            throw new RpcException(new Status(StatusCode.Unimplemented, "Delivery certificate issuance is not configured on this relay."));
-        }
-
         var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context.CancellationToken);
 
         var hostedBundle = await _preKeyRepository.GetAsync(callerAccount, context.CancellationToken);
@@ -743,7 +732,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.FailedPrecondition, "Caller device has no hosted identity key bundle."));
         }
 
-        var relayPrivateKey = await _identityKeyStore.GetIdentityPrivateKeyAsync(_relayIdentityId, context.CancellationToken);
+        var relayPrivateKey = await _signingKeyProvider.GetSigningPrivateKeyAsync(_relayIdentityId, context.CancellationToken);
         if (relayPrivateKey == null)
         {
             throw new RpcException(new Status(StatusCode.Internal, "Relay signing key pair is unavailable."));
@@ -751,7 +740,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
         try
         {
-            var relayPublicKey = await _identityKeyStore.GetIdentityPublicKeyAsync(_relayIdentityId, context.CancellationToken);
+            var relayPublicKey = await _signingKeyProvider.GetSigningPublicKeyAsync(_relayIdentityId, context.CancellationToken);
             if (relayPublicKey == null)
             {
                 throw new RpcException(new Status(StatusCode.Internal, "Relay signing public key is unavailable."));

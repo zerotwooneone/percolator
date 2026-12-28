@@ -206,6 +206,7 @@ public static class SqliteInfrastructureServiceCollectionExtensions
         // over the pooled context factory (never an ambient scoped context).
         services.AddSingleton<IIdentityProfileRepository, SqliteIdentityProfileRepository>();
         services.AddSingleton<ILocalIdentityKeyStore, SqliteLocalIdentityKeyStore>();
+        services.AddSingleton<IRelaySigningKeyProvider, LocalIdentityStoreRelaySigningKeyProvider>();
         services.AddSingleton<IPrivatePreKeyStore, SqlitePrivatePreKeyStore>();
         services.AddSingleton<IRelayRegistrationRepository, SqliteRelayRegistrationRepository>();
         services.AddSingleton<IRelayDirectory, RelayDirectoryService>();
