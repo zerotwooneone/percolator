@@ -113,14 +113,17 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
                 DeviceId = account.DeviceId.Value
             };
 
+            // Drain tokens persist only as SHA-256 digests — a read-only dump must
+            // not yield a usable drain credential (§3.1 of postgres-sql.md).
+            var drainBytes = SHA256.HashData(drainToken.Span);
+
             if (capability.DrainToken.Length > 0)
             {
-                bool drainTokenMatches = drainToken.Length == capability.DrainToken.Length &&
-                    CryptographicOperations.FixedTimeEquals(capability.DrainToken, drainToken.Span);
+                bool drainTokenMatches =
+                    CryptographicOperations.FixedTimeEquals(capability.DrainToken, drainBytes);
 
                 bool existingDrainTokenMatches = existingDrainToken != null &&
-                    existingDrainToken.Length == capability.DrainToken.Length &&
-                    CryptographicOperations.FixedTimeEquals(capability.DrainToken, existingDrainToken.Span);
+                    CryptographicOperations.FixedTimeEquals(capability.DrainToken, SHA256.HashData(existingDrainToken.Span));
 
                 if (!drainTokenMatches && !existingDrainTokenMatches)
                 {
@@ -134,7 +137,7 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
             capability.DeviceId = account.DeviceId.Value;
             capability.RegistrationId = registrationId.Value;
             capability.DeliveryToken = uakBytes;
-            capability.DrainToken = drainToken.ToArray();
+            capability.DrainToken = drainBytes;
             if (isNew)
             {
                 db.RelayMailboxCapabilities.Add(capability);
@@ -204,7 +207,7 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
 
             existing.RegistrationId = newRegistrationId.Value;
             existing.DeliveryToken = uakBytes;
-            existing.DrainToken = newDrainToken.ToArray();
+            existing.DrainToken = SHA256.HashData(newDrainToken.Span);
             if (isNew)
             {
                 db.RelayMailboxCapabilities.Add(existing);
@@ -346,27 +349,7 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
         }
 
         return capability.DrainToken.Length > 0 &&
-            capability.DrainToken.Length == drainToken.Length &&
-            CryptographicOperations.FixedTimeEquals(capability.DrainToken, drainToken.Span);
-    }
-
-    public async ValueTask<DrainToken?> GetDrainTokenAsync(
-        RelayDeviceAccountId account,
-        CancellationToken ct = default)
-    {
-        await using var db = _contextFactory.CreateDbContext();
-        var routing = ToAccountKey(account);
-        var capability = await db.RelayMailboxCapabilities
-            .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.RoutingToken == routing, ct)
-            .ConfigureAwait(false);
-
-        if (capability == null || capability.DrainToken.Length == 0)
-        {
-            return null;
-        }
-
-        return DrainToken.FromSpan(capability.DrainToken);
+            CryptographicOperations.FixedTimeEquals(capability.DrainToken, SHA256.HashData(drainToken.Span));
     }
 
     public async ValueTask EnqueueEnvelopeAsync(

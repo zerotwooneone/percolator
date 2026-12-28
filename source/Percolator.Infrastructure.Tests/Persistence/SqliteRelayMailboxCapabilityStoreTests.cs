@@ -70,10 +70,6 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
 
         (await restartedStore.VerifyDrainTokenAsync(routingToken, drainToken)).Should().BeTrue();
         (await restartedStore.VerifyDeliveryTokenAsync(routingToken, deliveryToken)).Should().BeTrue();
-
-        var stored = await restartedStore.GetDrainTokenAsync(routingToken);
-        stored.Should().NotBeNull();
-        stored!.Span.ToArray().Should().Equal(drainToken.Span.ToArray());
     }
 
     [Test]
@@ -183,21 +179,6 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var received = await channel.Reader.ReadAsync(timeout.Token);
         received.QueueId.Value.Should().Be("q-live");
-    }
-
-    [Test]
-    public async Task GetDrainTokenAsync_ReturnsPersistedToken()
-    {
-        var routingToken = new RelayDeviceAccountId(Percolator.Domain.Identities.PublicIdentityId.New(), Percolator.Domain.Identities.ValueObjects.DeviceId.Primary);
-        var drainToken = DrainToken.GenerateRandom();
-        await _store.RegisterAsync(routingToken, DeliveryToken.FromSpan(RandomBytes(16)), drainToken);
-
-        var restartedStore = new SqliteRelayMailboxCapabilityStore(_testDb.ContextFactory, _timeProvider,
-                Microsoft.Extensions.Logging.Abstractions.NullLogger<SqliteRelayMailboxCapabilityStore>.Instance);
-        var stored = await restartedStore.GetDrainTokenAsync(routingToken);
-
-        stored.Should().NotBeNull();
-        stored!.Span.ToArray().Should().Equal(drainToken.Span.ToArray());
     }
 
     [Test]

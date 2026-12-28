@@ -4,6 +4,7 @@ using System;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
@@ -20,6 +21,7 @@ public abstract class RelayMailboxCapabilityStoreContractTests
 {
     protected abstract Task<IRelayMailboxCapabilityStore> CreateStoreAsync();
     protected abstract Task ResetAsync();
+    protected abstract Task<byte[]?> ReadStoredDrainTokenAsync(RelayDeviceAccountId account);
 
     [SetUp]
     public Task SetUp() => ResetAsync();
@@ -51,6 +53,21 @@ public abstract class RelayMailboxCapabilityStoreContractTests
         (await store.VerifyDeliveryTokenAsync(account, delivery)).Should().BeTrue();
         (await store.VerifyDrainTokenAsync(account, drain)).Should().BeTrue();
         (await store.VerifyDeliveryTokenAsync(account, DeliveryToken.FromSpan(RandomBytes(16)))).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task Register_PersistsDrainTokenDigest_NotRawToken()
+    {
+        var store = await CreateStoreAsync();
+        var account = NewAccount();
+        var drain = DrainToken.GenerateRandom();
+
+        await store.RegisterVerifiedAsync(account, DeliveryToken.FromSpan(RandomBytes(16)), drain);
+
+        var stored = await ReadStoredDrainTokenAsync(account);
+        stored.Should().NotBeNull();
+        stored.Should().Equal(SHA256.HashData(drain.Span));
+        stored.Should().NotEqual(drain.ToArray());
     }
 
     [Test]
@@ -196,6 +213,16 @@ public sealed class SqliteRelayMailboxCapabilityStoreContractTests : RelayMailbo
                 new SystemDateTimeProvider(),
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Infrastructure.Persistence.Repositories.SqliteRelayMailboxCapabilityStore>.Instance));
 
+    protected override async Task<byte[]?> ReadStoredDrainTokenAsync(RelayDeviceAccountId account)
+    {
+        await using var db = _factory.CreateDbContext();
+        var row = await db.RelayMailboxCapabilities
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.OwnerIdentityId == account.OwnerIdentityId.Value
+                && c.DeviceId == account.DeviceId.Value);
+        return row?.DrainToken;
+    }
+
     protected override Task ResetAsync()
     {
         _factory?.Dispose();
@@ -213,6 +240,16 @@ public sealed class PostgresRelayMailboxCapabilityStoreContractTests : RelayMail
                 PostgresFixture.ContextFactory,
                 new SystemDateTimeProvider(),
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<Infrastructure.Postgres.Persistence.Repositories.PostgresRelayMailboxCapabilityStore>.Instance));
+
+    protected override async Task<byte[]?> ReadStoredDrainTokenAsync(RelayDeviceAccountId account)
+    {
+        await using var db = await PostgresFixture.ContextFactory.CreateDbContextAsync();
+        var row = await db.RelayMailboxCapabilities
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.OwnerIdentityId == account.OwnerIdentityId.Value
+                && c.DeviceId == account.DeviceId.Value);
+        return row?.DrainToken;
+    }
 
     protected override Task ResetAsync() => PostgresFixture.ResetAsync();
 }

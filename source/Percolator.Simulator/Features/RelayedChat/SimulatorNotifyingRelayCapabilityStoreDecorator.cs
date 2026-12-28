@@ -173,13 +173,6 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         return _inner.VerifyDrainTokenAsync(account, drainToken, ct);
     }
 
-    public ValueTask<DrainToken?> GetDrainTokenAsync(
-        RelayDeviceAccountId account,
-        CancellationToken ct = default)
-    {
-        return _inner.GetDrainTokenAsync(account, ct);
-    }
-
     public async ValueTask EnqueueEnvelopeAsync(
         RelayDeviceAccountId account,
         RelayQueuedEnvelopeRecord envelope,

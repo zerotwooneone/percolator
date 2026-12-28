@@ -41,10 +41,6 @@ public interface IRelayMailboxCapabilityStore
         DrainToken drainToken,
         CancellationToken ct = default);
 
-    ValueTask<DrainToken?> GetDrainTokenAsync(
-        RelayDeviceAccountId account,
-        CancellationToken ct = default);
-
     ValueTask EnqueueEnvelopeAsync(
         RelayDeviceAccountId account,
         RelayQueuedEnvelopeRecord envelope,

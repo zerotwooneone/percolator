@@ -108,7 +108,9 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
 
             var capability = accountCapabilities.FirstOrDefault(c => c.DeviceId == account.DeviceId.Value);
             var uakBytes = accountUak.ToArray();
-            var drainBytes = drainToken.ToArray();
+            // Drain tokens persist only as SHA-256 digests — a read-only dump must
+            // not yield a usable drain credential (§3.1 of postgres-sql.md).
+            var drainBytes = SHA256.HashData(drainToken.Span);
             var isNew = false;
 
             if (capability == null)
@@ -155,12 +157,11 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
             {
                 if (capability.DrainToken.Length > 0)
                 {
-                    bool drainTokenMatches = drainToken.Length == capability.DrainToken.Length &&
-                        CryptographicOperations.FixedTimeEquals(capability.DrainToken, drainToken.Span);
+                    bool drainTokenMatches =
+                        CryptographicOperations.FixedTimeEquals(capability.DrainToken, drainBytes);
 
                     bool existingDrainTokenMatches = existingDrainToken != null &&
-                        existingDrainToken.Length == capability.DrainToken.Length &&
-                        CryptographicOperations.FixedTimeEquals(capability.DrainToken, existingDrainToken.Span);
+                        CryptographicOperations.FixedTimeEquals(capability.DrainToken, SHA256.HashData(existingDrainToken.Span));
 
                     if (!drainTokenMatches && !existingDrainTokenMatches)
                     {
@@ -228,7 +229,7 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
             var newAccount = new RelayDeviceAccountId(ownerIdentityId, newDeviceId);
             var routing = ToAccountKey(newAccount);
             var uakBytes = primary.DeliveryToken.ToArray();
-            var drainBytes = newDrainToken.ToArray();
+            var drainBytes = SHA256.HashData(newDrainToken.Span);
 
             var existing = existingDevices.FirstOrDefault(c => c.DeviceId == newDeviceId.Value);
             if (existing == null)
@@ -398,27 +399,7 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
         }
 
         return capability.DrainToken.Length > 0 &&
-            capability.DrainToken.Length == drainToken.Length &&
-            CryptographicOperations.FixedTimeEquals(capability.DrainToken, drainToken.Span);
-    }
-
-    public async ValueTask<DrainToken?> GetDrainTokenAsync(
-        RelayDeviceAccountId account,
-        CancellationToken ct = default)
-    {
-        await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        var routing = ToAccountKey(account);
-        var capability = await db.RelayMailboxCapabilities
-            .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.RoutingToken == routing, ct)
-            .ConfigureAwait(false);
-
-        if (capability == null || capability.DrainToken.Length == 0)
-        {
-            return null;
-        }
-
-        return DrainToken.FromSpan(capability.DrainToken);
+            CryptographicOperations.FixedTimeEquals(capability.DrainToken, SHA256.HashData(drainToken.Span));
     }
 
     public async ValueTask EnqueueEnvelopeAsync(

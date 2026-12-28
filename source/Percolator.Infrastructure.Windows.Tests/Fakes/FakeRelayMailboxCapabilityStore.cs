@@ -134,22 +134,6 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         }
     }
 
-    public ValueTask<DrainToken?> GetDrainTokenAsync(RelayDeviceAccountId account, CancellationToken ct = default)
-    {
-        if (_mailboxes.TryGetValue(account, out var entry))
-        {
-            lock (entry.Lock)
-            {
-                if (entry.DrainToken.Length > 0)
-                {
-                    return ValueTask.FromResult<DrainToken?>(DrainToken.FromSpan(entry.DrainToken));
-                }
-            }
-        }
-
-        return ValueTask.FromResult<DrainToken?>(null);
-    }
-
     public ValueTask EnqueueEnvelopeAsync(RelayDeviceAccountId account, RelayQueuedEnvelopeRecord envelope, CancellationToken ct = default)
     {
         var entry = _mailboxes.GetOrAdd(account, _ => new MailboxEntry());
