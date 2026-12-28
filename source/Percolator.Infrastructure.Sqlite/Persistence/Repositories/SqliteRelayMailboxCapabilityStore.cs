@@ -887,6 +887,38 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
             .ConfigureAwait(false);
     }
 
+    public async ValueTask<int> PruneExpiredEnvelopesAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default)
+    {
+        var totalPurged = 0;
+        while (!ct.IsCancellationRequested)
+        {
+            await using var db = _contextFactory.CreateDbContext();
+            var stale = await db.RelayQueuedEnvelopes
+                .Where(e => e.ExpiresAtUtc <= cutoffUtc)
+                .OrderBy(e => e.ExpiresAtUtc)
+                .Select(e => e.QueueId)
+                .Take(500)
+                .ToListAsync(ct)
+                .ConfigureAwait(false);
+            if (stale.Count == 0)
+            {
+                break;
+            }
+
+            var stubs = stale.Select(queueId => new RelayQueuedEnvelopeEntity { QueueId = queueId });
+            db.RelayQueuedEnvelopes.RemoveRange(stubs);
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            totalPurged += stale.Count;
+
+            if (stale.Count < 500)
+            {
+                break;
+            }
+        }
+
+        return totalPurged;
+    }
+
     public IDisposable SubscribeMailbox(
         RelayDeviceAccountId account,
         ChannelWriter<RelayQueuedEnvelopeRecord> writer)

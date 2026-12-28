@@ -49,6 +49,7 @@ public static class PostgresServiceCollectionExtensions
         // Postgres relay has no vault slice, so they register here for parity.
         services.AddHostedService<Maintenance.RelayPreKeyDirectoryPruner>();
         services.AddHostedService<Maintenance.RelayProfileSlotPruner>();
+        services.AddHostedService<Maintenance.RelayQueuedEnvelopePruner>();
 
         return services;
     }

@@ -23,6 +23,7 @@ public abstract class RelayMailboxCapabilityStoreContractTests
     protected abstract Task ResetAsync();
     protected abstract Task<byte[]?> ReadStoredDrainTokenAsync(RelayDeviceAccountId account);
     protected abstract Task<DateTimeOffset?> ReadStoredEnvelopeExpiryAsync(string queueId);
+    protected abstract Task SetStoredEnvelopeExpiryAsync(string queueId, DateTimeOffset expiry);
 
     [SetUp]
     public Task SetUp() => ResetAsync();
@@ -229,6 +230,39 @@ public abstract class RelayMailboxCapabilityStoreContractTests
         (await store.PurgeMailboxAsync(account)).Should().Be(2);
         (await store.GetEnvelopesAsync(account)).Should().BeEmpty();
     }
+
+    [Test]
+    public async Task PruneExpiredEnvelopes_RemovesExpiredOnly()
+    {
+        var store = await CreateStoreAsync();
+        var account = NewAccount();
+        var delivery = DeliveryToken.FromSpan(RandomBytes(16));
+        await store.RegisterVerifiedAsync(account, delivery, DrainToken.GenerateRandom());
+        var stale = new RelayQueuedEnvelopeRecord(
+            MailboxQueueId.Parse("q-prune-stale"), RandomBytes(4), DateTimeOffset.UtcNow);
+        var live = new RelayQueuedEnvelopeRecord(
+            MailboxQueueId.Parse("q-prune-live"), RandomBytes(4), DateTimeOffset.UtcNow);
+        await store.EnqueueEnvelopeAsync(account, stale);
+        await store.EnqueueEnvelopeAsync(account, live);
+        await SetStoredEnvelopeExpiryAsync(stale.QueueId.Value, DateTimeOffset.UtcNow.AddDays(-1));
+
+        (await store.PruneExpiredEnvelopesAsync(DateTimeOffset.UtcNow)).Should().Be(1);
+        var remaining = await store.GetEnvelopesAsync(account);
+        remaining.Select(e => e.QueueId).Should().BeEquivalentTo(new[] { live.QueueId });
+    }
+
+    [Test]
+    public async Task PruneExpiredEnvelopes_NoExpired_ReturnsZero()
+    {
+        var store = await CreateStoreAsync();
+        var account = NewAccount();
+        var delivery = DeliveryToken.FromSpan(RandomBytes(16));
+        await store.RegisterVerifiedAsync(account, delivery, DrainToken.GenerateRandom());
+        await store.EnqueueEnvelopeAsync(account, delivery, NewEnvelope(account), maxMailboxBytes: 64 * 1024);
+
+        (await store.PruneExpiredEnvelopesAsync(DateTimeOffset.UtcNow)).Should().Be(0);
+        (await store.GetEnvelopesAsync(account)).Should().HaveCount(1);
+    }
 }
 
 [TestFixture]
@@ -269,6 +303,14 @@ public sealed class SqliteRelayMailboxCapabilityStoreContractTests : RelayMailbo
         return row?.ExpiresAtUtc;
     }
 
+    protected override async Task SetStoredEnvelopeExpiryAsync(string queueId, DateTimeOffset expiry)
+    {
+        await using var db = _factory.CreateDbContext();
+        await db.RelayQueuedEnvelopes
+            .Where(e => e.QueueId == queueId)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.ExpiresAtUtc, expiry));
+    }
+
     protected override Task ResetAsync()
     {
         _factory?.Dispose();
@@ -304,6 +346,14 @@ public sealed class PostgresRelayMailboxCapabilityStoreContractTests : RelayMail
             .AsNoTracking()
             .FirstOrDefaultAsync(e => e.QueueId == queueId);
         return row?.ExpiresAtUtc;
+    }
+
+    protected override async Task SetStoredEnvelopeExpiryAsync(string queueId, DateTimeOffset expiry)
+    {
+        await using var db = await PostgresFixture.ContextFactory.CreateDbContextAsync();
+        await db.RelayQueuedEnvelopes
+            .Where(e => e.QueueId == queueId)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.ExpiresAtUtc, expiry));
     }
 
     protected override Task ResetAsync() => PostgresFixture.ResetAsync();

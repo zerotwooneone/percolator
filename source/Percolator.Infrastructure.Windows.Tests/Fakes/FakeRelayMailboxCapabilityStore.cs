@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
@@ -25,7 +26,7 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         public byte[] DeliveryToken { get; set; } = Array.Empty<byte>();
         public List<byte[]> AuthorizedDeliveryTokens { get; } = new();
         public byte[] DrainToken { get; set; } = Array.Empty<byte>();
-        public List<RelayQueuedEnvelopeRecord> Envelopes { get; } = new();
+        public List<(RelayQueuedEnvelopeRecord Record, DateTimeOffset ExpiresAtUtc)> Envelopes { get; } = new();
         public List<ChannelWriter<RelayQueuedEnvelopeRecord>> Subscribers { get; } = new();
         public object Lock { get; } = new();
     }
@@ -136,11 +137,17 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
 
     public ValueTask EnqueueEnvelopeAsync(RelayDeviceAccountId account, RelayQueuedEnvelopeRecord envelope, CancellationToken ct = default)
     {
+        EnqueueRecord(account, envelope, envelope.EnqueuedAtUtc + RelayMailboxDefaults.DefaultEnvelopeTtl);
+        return ValueTask.CompletedTask;
+    }
+
+    private void EnqueueRecord(RelayDeviceAccountId account, RelayQueuedEnvelopeRecord envelope, DateTimeOffset expiresAtUtc)
+    {
         var entry = _mailboxes.GetOrAdd(account, _ => new MailboxEntry());
         List<ChannelWriter<RelayQueuedEnvelopeRecord>> subscribers;
         lock (entry.Lock)
         {
-            entry.Envelopes.Add(envelope);
+            entry.Envelopes.Add((envelope, expiresAtUtc));
             subscribers = new List<ChannelWriter<RelayQueuedEnvelopeRecord>>(entry.Subscribers);
         }
 
@@ -148,8 +155,6 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         {
             sub.TryWrite(envelope);
         }
-
-        return ValueTask.CompletedTask;
     }
 
     public async ValueTask<DomainResult> EnqueueEnvelopeAsync(
@@ -168,7 +173,7 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
             MailboxQueueId.Parse(Guid.NewGuid().ToString("N")),
             envelope.Ciphertext.ToArray(),
             envelope.EnqueuedAtUtc);
-        await EnqueueEnvelopeAsync(account, record, ct).ConfigureAwait(false);
+        EnqueueRecord(account, record, envelope.ExpiresAtUtc);
         return DomainResult.Success();
     }
 
@@ -196,7 +201,7 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
             envelope.Ciphertext.ToArray(),
             envelope.EnqueuedAtUtc,
             envelopeType);
-        await EnqueueEnvelopeAsync(account, record, ct).ConfigureAwait(false);
+        EnqueueRecord(account, record, envelope.ExpiresAtUtc);
         return DomainResult<MismatchedDeviceSet?>.Success(null);
     }
 
@@ -300,7 +305,7 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
             var record = new RelayQueuedEnvelopeRecord(MailboxQueueId.Parse(env.Id.Value.ToString("N")), env.Ciphertext.ToArray(), env.EnqueuedAtUtc, envelopeType);
             if (!ephemeral)
             {
-                await EnqueueEnvelopeAsync(account, record, ct).ConfigureAwait(false);
+                EnqueueRecord(account, record, env.ExpiresAtUtc);
             }
             else if (_mailboxes.TryGetValue(account, out var entry))
             {
@@ -352,7 +357,7 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
                 var record = new RelayQueuedEnvelopeRecord(MailboxQueueId.Parse(Guid.NewGuid().ToString("N")), item.ReceivedMessageBytes.ToArray(), item.EnqueuedAtUtc, 1u);
                 if (!ephemeral)
                 {
-                    await EnqueueEnvelopeAsync(account, record, ct).ConfigureAwait(false);
+                    EnqueueRecord(account, record, item.ExpiresAtUtc);
                 }
             }
         }
@@ -369,7 +374,7 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
 
         lock (entry.Lock)
         {
-            return ValueTask.FromResult<IReadOnlyList<RelayQueuedEnvelopeRecord>>(entry.Envelopes.ToArray());
+            return ValueTask.FromResult<IReadOnlyList<RelayQueuedEnvelopeRecord>>(entry.Envelopes.Select(e => e.Record).ToArray());
         }
     }
 
@@ -386,6 +391,20 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
             entry.Envelopes.Clear();
             return ValueTask.FromResult(count);
         }
+    }
+
+    public ValueTask<int> PruneExpiredEnvelopesAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default)
+    {
+        var total = 0;
+        foreach (var entry in _mailboxes.Values)
+        {
+            lock (entry.Lock)
+            {
+                total += entry.Envelopes.RemoveAll(e => e.ExpiresAtUtc <= cutoffUtc);
+            }
+        }
+
+        return ValueTask.FromResult(total);
     }
 
     public IDisposable SubscribeMailbox(RelayDeviceAccountId account, ChannelWriter<RelayQueuedEnvelopeRecord> writer)
@@ -408,7 +427,7 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
 
         lock (entry.Lock)
         {
-            int idx = entry.Envelopes.FindIndex(e => e.QueueId == queueId);
+            int idx = entry.Envelopes.FindIndex(e => e.Record.QueueId == queueId);
             if (idx < 0)
             {
                 return ValueTask.FromResult(false);

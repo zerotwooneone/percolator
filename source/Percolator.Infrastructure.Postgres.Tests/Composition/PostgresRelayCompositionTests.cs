@@ -131,13 +131,14 @@ public sealed class PostgresRelayCompositionTests
     }
 
     [Test]
-    public async Task Composition_BothRelayPruners_RegisteredAsHostedServices()
+    public async Task Composition_RelayPruners_RegisteredAsHostedServices()
     {
         await using var provider = BuildProvider();
         var hosted = provider.GetServices<IHostedService>().ToArray();
 
         hosted.Should().Contain(h => h is Maintenance.RelayPreKeyDirectoryPruner);
         hosted.Should().Contain(h => h is Maintenance.RelayProfileSlotPruner);
+        hosted.Should().Contain(h => h is Maintenance.RelayQueuedEnvelopePruner);
     }
 
     [Test]

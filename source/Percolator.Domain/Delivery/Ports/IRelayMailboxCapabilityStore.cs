@@ -118,6 +118,14 @@ public interface IRelayMailboxCapabilityStore
         CancellationToken ct = default);
 
     /// <summary>
+    /// Destructively removes every queued envelope whose ExpiresAtUtc is at or before
+    /// <paramref name="cutoffUtc"/>. Returns the number of rows removed. Periodic
+    /// sweep counterpart to <see cref="PurgeMailboxAsync"/> — the TTL is enforced
+    /// physically, not only on read.
+    /// </summary>
+    ValueTask<int> PruneExpiredEnvelopesAsync(DateTimeOffset cutoffUtc, CancellationToken ct = default);
+
+    /// <summary>
     /// Registers a live-envelope subscriber for a connected mailbox stream.
     /// Notification is best-effort: implementations persist before notifying and
     /// push via <c>TryWrite</c>, so a full channel drops only the live copy — the

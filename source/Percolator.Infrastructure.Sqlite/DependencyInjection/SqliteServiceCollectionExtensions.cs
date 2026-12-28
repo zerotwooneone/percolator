@@ -270,6 +270,7 @@ public static class SqliteInfrastructureServiceCollectionExtensions
         services.AddHostedService<OutboxRetentionPruner>();
         services.AddHostedService<RelayPreKeyDirectoryPruner>();
         services.AddHostedService<RelayProfileSlotPruner>();
+        services.AddHostedService<RelayQueuedEnvelopePruner>();
 
         return services;
     }
