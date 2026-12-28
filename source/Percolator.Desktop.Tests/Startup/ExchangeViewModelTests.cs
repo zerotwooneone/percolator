@@ -7,6 +7,7 @@ using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Startup.Models;
+using Percolator.Desktop.Features.Startup.Services;
 using Percolator.Desktop.Features.Startup.ViewModels;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
@@ -394,6 +395,8 @@ public sealed class ExchangeViewModelTests
                 exchanges.Object,
                 ports.Object,
                 settings.Object,
+                new ExchangeLaunchSelectionStore(settings.Object,
+                    NullLogger<ExchangeLaunchSelectionStore>.Instance),
                 new IdenticonGenerator(),
                 handoff.Object,
                 windows.Object,
