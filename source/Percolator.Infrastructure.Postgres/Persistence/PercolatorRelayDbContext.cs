@@ -8,7 +8,7 @@ using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Percolator.Infrastructure.Postgres.Persistence.Entities;
 
 /// <summary>
-/// Relay-host persistence on PostgreSQL — the 15-table blind-relay schema. Table and
+/// Relay-host persistence on PostgreSQL — the 13-table blind-relay schema. Table and
 /// column names are verbatim 1:1 with the SQLite model (snake_case, public schema).
 /// Provider deltas: byte[] maps natively to bytea, DateTimeOffset to timestamptz
 /// (no ticks converters), Guid to uuid, and uint properties convert to bigint.
