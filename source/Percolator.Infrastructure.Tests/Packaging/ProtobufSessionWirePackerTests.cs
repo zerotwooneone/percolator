@@ -87,7 +87,7 @@ public sealed class ProtobufSessionWirePackerTests
     private static HandshakeHeader BuildHandshakeHeader(byte[]? kemCiphertext = null, uint pqKeyId = 7u)
     {
         var ct = kemCiphertext ?? new byte[1569];
-        new System.Security.Cryptography.RNGCryptoServiceProvider().GetBytes(ct);
+        System.Security.Cryptography.RandomNumberGenerator.Fill(ct);
         return new HandshakeHeader(
             IdentityKey.FromSpan(new byte[32]),
             DhPublicKey.FromSpan(new byte[32]),

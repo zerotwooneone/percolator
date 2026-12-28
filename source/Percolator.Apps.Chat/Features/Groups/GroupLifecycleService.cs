@@ -363,6 +363,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         GroupChannel? committedGroup = null;
         GroupStateRelaySnapshot? committedSnapshot = null;
         GroupSendEndorsementsResponseBytes? committedEndorsements = null;
+        GroupChangeRelayResult? applyOutcome = null;
 
         for (var attempt = 0; attempt < MaxEpochConflictRetries; attempt++)
         {
@@ -450,16 +451,18 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return DomainResult.Failure(applyResult.Error);
             }
 
-            signedChange = applyResult.Value!.SignedGroupChange;
-            committedEndorsements = applyResult.Value!.GroupSendEndorsements;
+            applyOutcome = applyResult.Value;
             committedGroup = group;
             break;
         }
 
-        if (committedGroup is null || signedChange is null)
+        if (committedGroup is null || applyOutcome?.SignedGroupChange is null)
         {
             return DomainResult.Failure(new DomainError("EPOCH_CONFLICT", "Failed to commit self-promotion after epoch conflict retries."));
         }
+
+        signedChange = applyOutcome.SignedGroupChange;
+        committedEndorsements = applyOutcome.GroupSendEndorsements;
 
         // Only after relay commit succeeds: mark accepted, persist local state.
         var acceptResult = invitation.Accept(nowMs);
@@ -850,8 +853,10 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var invitationId = InvitationId.New();
         ulong expiresAtUnixMs = (ulong)(_timeProvider.UtcNow + InvitationTtl).ToUnixTimeMilliseconds();
         var directoryEntries = await _relayDirectory.ListAsync(ct).ConfigureAwait(false);
+        // committedGroup is non-null in both branches (existing group or successful commit).
+        var group = committedGroup!;
         var relaySigningKey = directoryEntries
-            .FirstOrDefault(e => e.Endpoint == committedGroup.RelayEndpoint)?.RelaySigningPublicKey;
+            .FirstOrDefault(e => e.Endpoint == group.RelayEndpoint)?.RelaySigningPublicKey;
         if (relaySigningKey is null)
         {
             return DomainResult<InvitationId>.Failure(new DomainError(
@@ -861,13 +866,13 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         var dto = new GroupInvitationDto(
             invitationId,
             command.ChannelId,
-            committedGroup!.Name,
-            committedGroup.RelayEndpoint!.Value,
+            group.Name,
+            group.RelayEndpoint!.Value,
             expiresAtUnixMs,
-            Members: committedGroup.Members.Where(m => m.IsActive || m.IsInvited).Select(m => m.Id).ToArray(),
+            Members: group.Members.Where(m => m.IsActive || m.IsInvited).Select(m => m.Id).ToArray(),
             GroupMasterKey: credentials.MasterKey.Span.ToArray(),
             ZkGroupPublicParams: credentials.PublicParams.Span.ToArray(),
-            Revision: committedGroup.CurrentEpoch.Value,
+            Revision: group.CurrentEpoch.Value,
             RelaySigningPublicKey: relaySigningKey);
 
         var sendResult = await SendGroupInvitationPairwiseAsync(directChannel, command.ActorId, command.InviteeId, dto, ct).ConfigureAwait(false);
