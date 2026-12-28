@@ -153,6 +153,21 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                 return ValueTask.CompletedTask;
             });
 
+            eventSubscriber.Subscribe<GroupRosterSynchronizedApplicationEvent>((evt, ct) =>
+            {
+                if (evt.LocalOwnerId == PublicIdentityId)
+                {
+                    _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, evt.ChannelId, evt.OccurredOnUtc));
+                }
+                return ValueTask.CompletedTask;
+            });
+
+            eventSubscriber.Subscribe<GroupMemberRemovedApplicationEvent>((evt, ct) =>
+            {
+                _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, evt.ChannelId, evt.OccurredOnUtc));
+                return ValueTask.CompletedTask;
+            });
+
             eventSubscriber.Subscribe<IntroductionConsentRequestedApplicationEvent>((evt, ct) =>
             {
                 _events.OnNext(new PersonaIntroductionConsentRequestedEvent(PublicIdentityId, evt.ChannelId, evt.CandidatePeerId, evt.CandidateDisplayName, evt.OccurredOnUtc));
