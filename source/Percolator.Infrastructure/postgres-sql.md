@@ -117,3 +117,28 @@ Completed on `sql-split` (commits `313b9cd2`–`e30a5b7b`): this plan hardened t
 | `69d0958e` | docs | `docs(postgres): mark D-7/D-8 implemented in plan summary` — extended the completion range to `f99ab3f5`. |
 
 Verification at `f99ab3f5`: 500 Infrastructure.Tests + 109 Postgres.Tests + 35 Windows.Tests green; line-ending linter reports no new violations (22 pre-existing flags unchanged).
+
+### `e622eec5` (D-7) — findings
+
+- **[bug-adjacent] Cancel-mid-loop returns partial count as success**: `while (!ct.IsCancellationRequested)` exits on cancellation and returns the rows purged so far — `SweepAsync` then publishes a `RelayQueuedEnvelopesPrunedEvent` with a partial count indistinguishable from a completed sweep. Matches the sibling `PruneExpiredAsync` convention (consistent), but the caller cannot observe the abort; throwing `OperationCanceledException` after the in-flight batch commits would be more honest.
+- **[perf, inherited template] Per-row DELETEs via `RemoveRange` stubs**: matches `SqliteRelayProfileRepository.PruneExpiredAsync`, but on Postgres each 500-row batch issues ~500 round-tripped DELETE statements (EF may batch them) where `ExecuteDeleteAsync(e => stale.Contains(e.QueueId))` is one statement. Acceptable while backlogs stay small; revisit if the sweep ever lags.
+- **[fake fidelity gap] `GetEnvelopesAsync` does not filter `ExpiresAtUtc <= now`**: the real stores exclude expired envelopes on read; the fake now stores expiry (fixing the D-7 tuple bug) but still returns expired rows. Fake-based tests can observe state the real store would hide — fix by injecting a time provider into the fake.
+- **[lazy pattern, inherited] Bare `catch` in `ExecuteAsync`**: swallows every exception class (including non-transient bug-class errors) and retries forever with backoff — copied verbatim from `RelayProfileSlotPruner`. Constrain to transient persistence exceptions (`DbUpdateException`, `NpgsqlException`, timeout) or at least log the swallowed failure; today it retries silently.
+- **[cosmetic] `SweepAsync` reads `_timeProvider.GetUtcNow()` twice**: cutoff and event `OccurredOnUtc` can drift apart by microseconds — harmless but reads sloppy; capture once.
+- **[test-shape] `HaveCount(1)` assertions**: usually flagged as rigid, but here exact counts are the behavior under test (purge deleted exactly the expired rows) — acceptable.
+- **[convention split] New files CRLF, touched stores stay LF**: preserves each file's existing endings but the repo now provably mixes standards within the same directory; the linter's 22 pre-existing flags keep growing without a normalization pass.
+
+### `f99ab3f5` (D-8) — findings
+
+- **[stale doc, mine] Both store docstrings still claim "Live stream subscriptions are transient and stay in memory"** — false after extraction; subscriptions now live in `IMailboxNotificationBroker`. Direct consequence of the lift — should read "live push is delegated to the injected `IMailboxNotificationBroker`." Trivial follow-up fix.
+- **[nullable evasion, ticket-sanctioned] `IMailboxNotificationBroker? broker = null` on the fakes**: soft violation of the no-nullable-required-deps rule — a fake built without a broker silently drops live push, exactly the split-brain failure mode D-8 guards in production. Making it required and fixing the ~5 default-arg sites would close the gap.
+- **[port robustness] Stores call `Publish` synchronously on the persistence path**: `InMemory` can't throw (`TryWrite`), but a future LISTEN/NOTIFY broker that throws would break enqueue — the port contract should formally require `Publish` to be non-throwing/best-effort (currently only implied by the doc) or the call sites should isolate faults.
+- **[leaky abstraction, carried over] `ChannelWriter<T>` in a Domain port**: BCL concurrency primitive in a Domain interface — inherited from `SubscribeMailbox`, consistent with codebase streaming vocabulary, but a purist hexagonal read prefers `IAsyncEnumerable`/domain-owned subscription types.
+- **[duplication, pre-existing] `LiveMailboxPushTests` repeats its ~30-line `ServiceCollection` block twice**: the broker + missing-dep registrations had to be applied identically at :153 and :335 — the same drift that left `PublicIdentityId`/`IRelaySigningKeyProvider` unregistered since D-5. A shared `AddRelayInfra(services)` helper prevents recurrence.
+- **[scope bundling] Pre-existing Windows.Tests fixes rode inside the feature commit**: defensible (ticket gate demands a green suite) but muddies `git blame` — a separate `fix(tests): register required endpoint deps` commit would have been cleaner history.
+- **[invariant discoverability] The SimulatedRelayHost shared-instance trick is load-bearing but invisible**: `AddSingleton<IMailboxNotificationBroker>(notificationBroker)` before `AddPercolatorRelayServer` only works because `TryAddSingleton` yields — nothing in the code says why the instance must be pre-registered; a one-line comment at the registration site would protect it.
+- **[verified clean] Endpoints beyond Authenticated**: `Anonymous`/`UnauthenticatedDelivery` never touched subscribe — confirmed; decorator and both fakes fully removed subscriber machinery with no orphans.
+
+### `69d0958e` / `9d9d494d` (docs) — findings
+
+- Docs-only commits; no findings beyond the trivial: the review table itself duplicates information recoverable from `git log` (maintenance cost if the plan file drifts again).
