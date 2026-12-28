@@ -423,7 +423,7 @@ public sealed class IdentityGateViewModelTests
 
         Exchanges[0].IsSelectedForLaunch = true;
 
-        Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAsync<InvalidOperationException>(
             () => _vm.LaunchPersonasCommand.ExecuteAsync(null));
         lease.Verify(l => l.Dispose(), Times.Once,
             "a failed handoff must release leases so no bound socket lingers (stealth invariant)");

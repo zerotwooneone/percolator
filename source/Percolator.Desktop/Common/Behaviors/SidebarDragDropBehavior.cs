@@ -39,7 +39,8 @@ public sealed record SidebarDropCommandArgs(object Source, object Target, Sideba
 public static class SidebarDragDropBehavior
 {
     /// <summary>Data format carrying the dragged item's <c>DataContext</c> object reference.</summary>
-    public const string ItemDataFormat = "application/x-percolator-sidebar-item";
+    public static readonly DataFormat<object> ItemDataFormat =
+        DataFormat.CreateInProcessFormat<object>("percolator-sidebar-item");
 
     private const double DragThresholdPixels = 4.0;
 
@@ -55,8 +56,8 @@ public static class SidebarDragDropBehavior
     public static readonly AttachedProperty<ICommand?> DropCommandProperty =
         AvaloniaProperty.RegisterAttached<Control, ICommand?>("DropCommand", typeof(SidebarDragDropBehavior));
 
-    private static readonly AttachedProperty<Point?> PressedAtProperty =
-        AvaloniaProperty.RegisterAttached<Control, Point?>("PressedAt", typeof(SidebarDragDropBehavior));
+    private static readonly AttachedProperty<PointerPressedEventArgs?> PressedArgsProperty =
+        AvaloniaProperty.RegisterAttached<Control, PointerPressedEventArgs?>("PressedArgs", typeof(SidebarDragDropBehavior));
 
     static SidebarDragDropBehavior()
     {
@@ -111,13 +112,13 @@ public static class SidebarDragDropBehavior
     {
         if (sender is Control control && e.GetCurrentPoint(control).Properties.IsLeftButtonPressed)
         {
-            control.SetValue(PressedAtProperty, e.GetPosition(control));
+            control.SetValue(PressedArgsProperty, e);
         }
     }
 
     private static void OnDragSourcePointerMoved(object? sender, PointerEventArgs e)
     {
-        if (sender is not Control control || control.GetValue(PressedAtProperty) is not { } start)
+        if (sender is not Control control || control.GetValue(PressedArgsProperty) is not { } pressedArgs)
         {
             return;
         }
@@ -125,35 +126,35 @@ public static class SidebarDragDropBehavior
         var point = e.GetCurrentPoint(control);
         if (!point.Properties.IsLeftButtonPressed || control.DataContext is null)
         {
-            control.SetValue(PressedAtProperty, null);
+            control.SetValue(PressedArgsProperty, null);
             return;
         }
 
-        var delta = point.Position - start;
+        var delta = point.Position - pressedArgs.GetPosition(control);
         if (Math.Abs(delta.X) < DragThresholdPixels && Math.Abs(delta.Y) < DragThresholdPixels)
         {
             return;
         }
 
-        control.SetValue(PressedAtProperty, null);
-        var data = new DataObject();
-        data.Set(ItemDataFormat, control.DataContext);
-        _ = DragDrop.DoDragDrop(e, data, DragDropEffects.Move);
+        control.SetValue(PressedArgsProperty, null);
+        var data = new DataTransfer();
+        data.Add(DataTransferItem.Create(ItemDataFormat, control.DataContext));
+        _ = DragDrop.DoDragDropAsync(pressedArgs, data, DragDropEffects.Move);
     }
 
     private static void OnDragSourcePointerReleased(object? sender, PointerReleasedEventArgs e)
     {
         if (sender is Control control)
         {
-            control.SetValue(PressedAtProperty, null);
+            control.SetValue(PressedArgsProperty, null);
         }
     }
 
     private static void OnTargetDragOver(object? sender, DragEventArgs e)
     {
         var control = (Control)sender!;
-        if (!e.Data.Contains(ItemDataFormat)
-            || e.Data.Get(ItemDataFormat) is not { } source
+        if (!e.DataTransfer.Contains(ItemDataFormat)
+            || e.DataTransfer.TryGetValue(ItemDataFormat) is not { } source
             || control.DataContext is not { } target
             || ReferenceEquals(source, target))
         {
@@ -168,7 +169,7 @@ public static class SidebarDragDropBehavior
     private static void OnTargetDrop(object? sender, DragEventArgs e)
     {
         var control = (Control)sender!;
-        var source = e.Data.Get(ItemDataFormat);
+        var source = e.DataTransfer.TryGetValue(ItemDataFormat);
         var target = control.DataContext;
         var command = GetDropCommand(control);
         e.Handled = true;

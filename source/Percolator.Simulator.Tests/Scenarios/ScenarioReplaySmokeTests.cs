@@ -51,7 +51,7 @@ public sealed class ScenarioReplaySmokeTests
         await using var provider = BuildProvider();
         var runner = provider.GetRequiredService<ScenarioRunnerService>();
 
-        Assert.DoesNotThrowAsync(
+        await Assert.DoesNotThrowAsync(
             () => runner.RunScenarioAsync(scenario!, TestContext.CurrentContext.CancellationToken),
             $"scenario '{scenario!.Name}' ({fileName}) failed during replay");
     }

@@ -8,7 +8,7 @@ namespace Percolator.Desktop.Common.Controls;
 /// A specialized FontIconSource for use in NavigationViewItem, CommandBarButton, etc.,
 /// rendering Nerd Font glyphs with strongly typed NerdGlyph.
 /// </summary>
-public class NerdIconSource : FontIconSource
+public class NerdIconSource : FAFontIconSource
 {
     public static readonly StyledProperty<NerdGlyph> GlyphTypeProperty =
         AvaloniaProperty.Register<NerdIconSource, NerdGlyph>(nameof(GlyphType), NerdGlyph.None);

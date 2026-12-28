@@ -20,7 +20,7 @@
             <!-- Header -->
             <StackPanel Spacing="4">
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                    <ui:SymbolIcon Symbol="Share" FontSize="20" Foreground="{DynamicResource AccentFillColorDefaultBrush}" />
+                    <ui:FASymbolIcon Symbol="Share" FontSize="20" Foreground="{DynamicResource AccentFillColorDefaultBrush}" />
                     <TextBlock Text="Share My Invitation"
                                Theme="{StaticResource SubtitleTextBlockStyle}"
                                VerticalAlignment="Center" />

@@ -90,11 +90,11 @@ public sealed class MailboxDrainServiceTests
     }
 
     [Test]
-    public void ReceiveAsync_UpsertThrows_DoesNotAck()
+    public async Task ReceiveAsync_UpsertThrows_DoesNotAck()
     {
         _store.UpsertFault = new InvalidOperationException("db gone");
 
-        var ex = Assert.ThrowsAsync<InvalidOperationException>(
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
             () => _service.ReceiveAsync(_target, Queued("q-1"), _session));
 
         ex!.Message.Should().Be("db gone");
