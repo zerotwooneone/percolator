@@ -94,6 +94,23 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
 
         return entities.Select(MapEntityToDomain).ToList();
     }
+    public async Task<bool> HasPendingPairwiseJobsForChannelAsync(Domain.Identities.PublicIdentityId ownerId, Domain.Channels.ValueObjects.ChannelId channelId, CancellationToken ct = default)
+    {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var ownerGuid = ownerId.Value;
+        var channelGuid = channelId.Value;
+        var pendingStatus = (int)OutboxStatus.Pending;
+        var inFlightStatus = (int)OutboxStatus.InFlight;
+        var pairwiseRouteType = (int)DeliveryRouteType.RelayedOneToOne;
+        return await db.OpsOutboxJobs
+            .AsNoTracking()
+            .AnyAsync(j => j.OwnerIdentityId == ownerGuid
+                        && j.ChannelId == channelGuid
+                        && (j.Status == pendingStatus || j.Status == inFlightStatus)
+                        && j.DeliveryRouteType == pairwiseRouteType, ct)
+            .ConfigureAwait(false);
+    }
+
     public async Task SaveAsync(OutboxJob job, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(job);

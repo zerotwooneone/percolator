@@ -49,6 +49,16 @@ public sealed class InMemoryOutboxRepository : IOutboxRepository
         return Task.FromResult<IReadOnlyList<OutboxJob>>(due);
     }
 
+    public Task<bool> HasPendingPairwiseJobsForChannelAsync(PublicIdentityId ownerId, Percolator.Domain.Channels.ValueObjects.ChannelId channelId, CancellationToken ct = default)
+    {
+        var pending = _jobs.Values.Any(j =>
+            j.OwnerIdentityId == ownerId &&
+            j.ChannelId == channelId &&
+            (j.Status == OutboxStatus.Pending || j.Status == OutboxStatus.InFlight) &&
+            j.Route.Type == DeliveryRouteType.RelayedOneToOne);
+        return Task.FromResult(pending);
+    }
+
     public Task SaveAsync(OutboxJob job, CancellationToken ct = default)
     {
         _jobs[job.Id] = job;

@@ -46,6 +46,7 @@ public sealed class OutboxDispatchHostTests
 
         public Task<OutboxJob?> GetByIdAsync(Guid id, CancellationToken ct = default) => Task.FromResult<OutboxJob?>(null);
         public Task<IReadOnlyList<OutboxJob>> GetPendingJobsForOwnerAsync(PublicIdentityId ownerId, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<OutboxJob>>(Array.Empty<OutboxJob>());
+        public Task<bool> HasPendingPairwiseJobsForChannelAsync(PublicIdentityId ownerId, Percolator.Domain.Channels.ValueObjects.ChannelId channelId, CancellationToken ct = default) => Task.FromResult(false);
         public Task SaveAsync(OutboxJob job, CancellationToken ct = default) => Task.CompletedTask;
     }
 
@@ -133,7 +134,8 @@ public sealed class OutboxDispatchHostTests
             healer,
             new NoOpPairwiseDeviceEncryptor(),
             peerDevices,
-            new NoOpGroupKeyDistributionService()));
+            new NoOpGroupKeyDistributionService(),
+            NullLogger<OutboxWorker>.Instance));
 
         var sp = services.BuildServiceProvider();
         var scopeFactory = sp.GetRequiredService<IServiceScopeFactory>();
