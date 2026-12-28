@@ -202,7 +202,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         {
             var linkWorkflow = ports.Resolve<Percolator.Application.Delivery.IRelayLinkWorkflow>();
             var linkResult = await linkWorkflow
-                .LinkAndBootstrapRemoteRelayAsync(PublicIdentityId, DeviceId.Primary, endpoint, 20u, ct)
+                .LinkAndBootstrapRemoteRelayAsync(PublicIdentityId, DeviceId.Primary, endpoint, 20u, ct: ct)
                 .ConfigureAwait(false);
             if (linkResult.IsFailure)
             {

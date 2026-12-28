@@ -875,7 +875,7 @@ public sealed class AddConnectionDialogViewModelTests
         vm.SubmitRelayConnectionCommand.CanExecute(null).Should().BeFalse(
             "a bare host while results are showing must not resubmit into the scan loop");
 
-        vm.SelectedScanCandidate = vm.ScanCandidates[1];
+        vm.SelectedScanCandidate = ((IList<RelayScanCandidateItem>)vm.ScanCandidates)[1];
         vm.RelayEndpointInput.Should().Be("10.0.217.7:5144");
         vm.SubmitRelayConnectionCommand.CanExecute(null).Should().BeTrue();
 

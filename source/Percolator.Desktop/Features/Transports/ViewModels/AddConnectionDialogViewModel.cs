@@ -21,6 +21,7 @@ using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
+using R3;
 
 namespace Percolator.Desktop.Features.Transports.ViewModels;
 
@@ -78,6 +79,13 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
 
         _activePersonaId = dialogContext.Data.ActivePersonaId;
         _selectedTabIndex = (int)dialogContext.Data.InitialTab;
+
+        var scanView = _scanCandidates.CreateView(x => x);
+        ScanCandidates = SynchronizationContext.Current != null
+            ? scanView.ToNotifyCollectionChanged(SynchronizationContextCollectionEventDispatcher.Current)
+            : scanView.ToNotifyCollectionChanged();
+        ScanCandidates.AddTo(ref Bag);
+        scanView.AddTo(ref Bag);
     }
 
 
@@ -106,8 +114,10 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
     [ObservableProperty]
     private string _scanProgressText = string.Empty;
 
+    private readonly ObservableList<RelayScanCandidateItem> _scanCandidates = new();
+
     /// <summary>All relays that verified during the scan — the user picks one, then clicks Add Relay.</summary>
-    public ObservableList<RelayScanCandidateItem> ScanCandidates { get; } = new();
+    public INotifyCollectionChangedSynchronizedViewList<RelayScanCandidateItem> ScanCandidates { get; }
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SubmitRelayConnectionCommand))]
@@ -362,7 +372,7 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
         IsScanPromptVisible = false;
         IsScanning = true;
         ErrorMessage = null;
-        ScanCandidates.Clear();
+        _scanCandidates.Clear();
         SelectedScanCandidate = null;
         ScanResultsText = null;
         IsScanResultsVisible = false;
@@ -388,16 +398,16 @@ public sealed partial class AddConnectionDialogViewModel : ViewModelBase
                 // Add Relay; the scan never submits on their behalf.
                 foreach (var candidate in result.Value!)
                 {
-                    ScanCandidates.Add(new RelayScanCandidateItem(candidate.Endpoint, candidate.RelayIdentityId));
+                    _scanCandidates.Add(new RelayScanCandidateItem(candidate.Endpoint, candidate.RelayIdentityId));
                 }
 
-                ScanResultsText = ScanCandidates.Count == 1
+                ScanResultsText = _scanCandidates.Count == 1
                     ? $"Found 1 relay on {host} — confirm, then Add Relay:"
-                    : $"Found {ScanCandidates.Count} relays on {host} — pick one, then Add Relay:";
+                    : $"Found {_scanCandidates.Count} relays on {host} — pick one, then Add Relay:";
                 IsScanResultsVisible = true;
-                if (ScanCandidates.Count == 1)
+                if (_scanCandidates.Count == 1)
                 {
-                    SelectedScanCandidate = ScanCandidates[0];
+                    SelectedScanCandidate = _scanCandidates[0];
                 }
 
                 return;
