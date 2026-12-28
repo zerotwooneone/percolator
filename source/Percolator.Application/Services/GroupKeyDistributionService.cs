@@ -35,6 +35,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IPeerIdentityKeyPinStore _identityKeyPinStore;
     private readonly IEventPublisher _eventPublisher;
+    private readonly IChannelLockService _channelLockService;
     private readonly ILogger<GroupKeyDistributionService> _logger;
 
     public GroupKeyDistributionService(
@@ -54,6 +55,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         GroupSendEndorsementCoordinator endorsementCoordinator,
         IPeerIdentityKeyPinStore identityKeyPinStore,
         IEventPublisher eventPublisher,
+        IChannelLockService channelLockService,
         ILogger<GroupKeyDistributionService> logger)
     {
         _signalGroupCipher = signalGroupCipher ?? throw new ArgumentNullException(nameof(signalGroupCipher));
@@ -73,6 +75,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _identityKeyPinStore = identityKeyPinStore ?? throw new ArgumentNullException(nameof(identityKeyPinStore));
         _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
+        _channelLockService = channelLockService ?? throw new ArgumentNullException(nameof(channelLockService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -243,6 +246,7 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         PublicIdentityId senderId,
         CancellationToken ct = default)
     {
+        using var gate = await _channelLockService.AcquireLockAsync(channelId, ct).ConfigureAwait(false);
         await _signalGroupCipher.InvalidateSenderKeyAsync(
             channelId, senderId, _localDeviceContext.LocalDeviceId, ct).ConfigureAwait(false);
         await _distributionRepo.ClearForChannelAsync(channelId, ct).ConfigureAwait(false);
@@ -256,6 +260,8 @@ public sealed class GroupKeyDistributionService : IGroupKeyDistributionService
         DeviceId requestingDeviceId,
         CancellationToken ct = default)
     {
+        using var gate = await _channelLockService.AcquireLockAsync(channelId, ct).ConfigureAwait(false);
+
         var group = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
         if (group == null)
         {

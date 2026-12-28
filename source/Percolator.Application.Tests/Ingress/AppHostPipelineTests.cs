@@ -97,6 +97,7 @@ public sealed class AppHostPipelineTests
             endorsementCoordinator,
             pinStore,
             _eventPublisher,
+            _channelLockService,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupKeyDistributionService>.Instance);
 
         var pendingMembershipConfirmer = new Percolator.Application.Groups.PendingGroupMembershipConfirmer(
