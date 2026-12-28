@@ -52,6 +52,9 @@ public sealed class ConfigFileRelaySecretsTests
         return pair;
     }
 
+    private static byte[] GenerateServerSecretParams() =>
+        new ZkgroupCryptographyService().GenerateServerSecretParams().Span.ToArray();
+
     private RelaySecretsOptions ValidOptions()
     {
         var (priv, pub) = GeneratePair();
@@ -59,7 +62,7 @@ public sealed class ConfigFileRelaySecretsTests
         {
             SigningPrivateKeyFile = WriteFile("relay-signing.key", priv),
             SigningPublicKeyFile = WriteFile("relay-signing.pub", pub),
-            ServerSecretParamsFile = WriteFile("server-secret-params.bin", RandomNumberGenerator.GetBytes(64)),
+            ServerSecretParamsFile = WriteFile("server-secret-params.bin", GenerateServerSecretParams()),
         };
     }
 
@@ -176,16 +179,44 @@ public sealed class ConfigFileRelaySecretsTests
     public async Task ParamsProvider_Unpinned_ServesAnyIdentity_Pinned_ThrowsOnMismatch()
     {
         var options = ValidOptions();
+        var expectedParams = File.ReadAllBytes(options.ServerSecretParamsFile);
         var provider = new ConfigFileRelayServerSecretParamsProvider(options);
 
         var paramsBytes = await provider.GetOrCreateAsync(PublicIdentityId.New());
-        paramsBytes.Span.Length.Should().Be(64);
+        paramsBytes.Span.ToArray().Should().Equal(expectedParams);
 
         options.ExpectedRelayIdentityId = PublicIdentityId.New();
         var pinned = new ConfigFileRelayServerSecretParamsProvider(options);
 
-        (await pinned.GetOrCreateAsync(options.ExpectedRelayIdentityId.Value)).Span.Length.Should().Be(64);
+        (await pinned.GetOrCreateAsync(options.ExpectedRelayIdentityId.Value)).Span.ToArray().Should().Equal(expectedParams);
         var act = () => pinned.GetOrCreateAsync(PublicIdentityId.New());
         await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task ParamsProvider_Base64EncodedFile_DecodesAndServes()
+    {
+        // Regression: a base64 params file fits the raw 1–4096 length window, so
+        // sniffing by length misreads it — validation must be structural.
+        var options = ValidOptions();
+        var rawParams = GenerateServerSecretParams();
+        options.ServerSecretParamsFile = WriteFile(
+            "params.b64", System.Text.Encoding.UTF8.GetBytes(Convert.ToBase64String(rawParams)));
+
+        var provider = new ConfigFileRelayServerSecretParamsProvider(options);
+
+        var served = await provider.GetOrCreateAsync(PublicIdentityId.New());
+        served.Span.ToArray().Should().Equal(rawParams);
+    }
+
+    [Test]
+    public void Validate_GarbageParamsFile_Throws()
+    {
+        var options = ValidOptions();
+        options.ServerSecretParamsFile = WriteFile("garbage-params.bin", RandomNumberGenerator.GetBytes(64));
+
+        var act = () => options.Validate();
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*ServerSecretParams*");
     }
 }

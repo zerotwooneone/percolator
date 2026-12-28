@@ -1,6 +1,7 @@
 namespace Percolator.Infrastructure.Security;
 
 using System;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Percolator.Domain.Security.ValueObjects;
@@ -22,9 +23,17 @@ public sealed class ConfigFileRelayServerSecretParamsProvider : IRelayServerSecr
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        _params = ServerSecretParamsBytes.FromSpan(RelaySecretsOptions.ReadSecretFile(
-            options.ServerSecretParamsFile, RelaySecretsOptions.ServerSecretParamsMinLength,
-            RelaySecretsOptions.ServerSecretParamsMaxLength, nameof(RelaySecretsOptions.ServerSecretParamsFile)));
+        var paramsBytes = RelaySecretsOptions.ReadSecretParamsFile(
+            options.ServerSecretParamsFile, nameof(RelaySecretsOptions.ServerSecretParamsFile));
+        try
+        {
+            _params = ServerSecretParamsBytes.FromSpan(paramsBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(paramsBytes);
+        }
+
         _expectedRelayIdentityId = options.ExpectedRelayIdentityId;
     }
 

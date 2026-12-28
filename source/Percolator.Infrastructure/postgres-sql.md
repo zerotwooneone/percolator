@@ -369,8 +369,12 @@ operational DB.
   `SigningPrivateKeyFile`, `SigningPublicKeyFile`, `ServerSecretParamsFile`
   (string paths), optional `ExpectedRelayIdentityId` (`PublicIdentityId?`).
   `Validate()` eagerly: files exist/readable; contents sniffed — try raw bytes
-  first, then UTF-8 base64; decoded lengths strict (each key file exactly 32 bytes;
-  params 1–4096 per `ServerSecretParamsBytes` bounds); when
+  first, then UTF-8 base64; keys strict at exactly 32 bytes (raw-vs-base64 is
+  unambiguous by length); params validated **structurally** via
+  `SignalCrypto.DeserializeServerSecretParams` under each encoding rather than
+  by length (a base64 params blob fits the raw 1–4096 window, so length sniffing
+  would misdecode it — found in D-6 review); all read buffers zeroized after VO
+  construction; when
   `ExpectedRelayIdentityId` is set, `RelayRegistration.DeriveRelayIdentityId(pub)`
   must equal it. `ToString()` emits **paths only** — never contents (paths are not
   secrets).

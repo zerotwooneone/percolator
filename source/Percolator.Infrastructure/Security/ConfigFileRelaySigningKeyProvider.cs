@@ -1,6 +1,7 @@
 namespace Percolator.Infrastructure.Security;
 
 using System;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Percolator.Domain.Delivery.Model;
@@ -30,12 +31,32 @@ public sealed class ConfigFileRelaySigningKeyProvider : IRelaySigningKeyProvider
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        _privateKey = EphemeralPrivateKey.FromSpan(RelaySecretsOptions.ReadSecretFile(
+        // Read buffers hold secret material — zeroize each after the VO copies it
+        // (FromSpan defensively copies; §3.2 read-buffer zeroization contract).
+        var privateKeyBytes = RelaySecretsOptions.ReadSecretFile(
             options.SigningPrivateKeyFile, RelaySecretsOptions.Ed25519KeyLength,
-            RelaySecretsOptions.Ed25519KeyLength, nameof(RelaySecretsOptions.SigningPrivateKeyFile)));
-        _publicKey = IdentityKey.FromSpan(RelaySecretsOptions.ReadSecretFile(
+            RelaySecretsOptions.Ed25519KeyLength, nameof(RelaySecretsOptions.SigningPrivateKeyFile));
+        try
+        {
+            _privateKey = EphemeralPrivateKey.FromSpan(privateKeyBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(privateKeyBytes);
+        }
+
+        var publicKeyBytes = RelaySecretsOptions.ReadSecretFile(
             options.SigningPublicKeyFile, RelaySecretsOptions.Ed25519KeyLength,
-            RelaySecretsOptions.Ed25519KeyLength, nameof(RelaySecretsOptions.SigningPublicKeyFile)));
+            RelaySecretsOptions.Ed25519KeyLength, nameof(RelaySecretsOptions.SigningPublicKeyFile));
+        try
+        {
+            _publicKey = IdentityKey.FromSpan(publicKeyBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(publicKeyBytes);
+        }
+
         _relayIdentityId = RelayRegistration.DeriveRelayIdentityId(_publicKey);
 
         try

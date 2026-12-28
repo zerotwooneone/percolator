@@ -182,7 +182,11 @@ public sealed class PostgresRelayCompositionTests
             priv.Dispose();
             var pubBytes = pub.Span.ToArray();
             await File.WriteAllBytesAsync(pubPath, pubBytes);
-            await File.WriteAllBytesAsync(paramsPath, RandomNumberGenerator.GetBytes(64));
+            // Base64-encoded params — exercises the structural decode path (a
+            // base64 blob fits the raw 1–4096 window, so length alone is ambiguous).
+            var realParams = new ZkgroupCryptographyService().GenerateServerSecretParams();
+            await File.WriteAllBytesAsync(paramsPath,
+                System.Text.Encoding.UTF8.GetBytes(Convert.ToBase64String(realParams.Span.ToArray())));
 
             var identityKey = IdentityKey.FromSpan(pubBytes);
             var expectedId = Percolator.Domain.Delivery.Model.RelayRegistration.DeriveRelayIdentityId(identityKey);
@@ -206,7 +210,7 @@ public sealed class PostgresRelayCompositionTests
 
             var serverParams = provider.GetRequiredService<IRelayServerSecretParamsProvider>();
             var paramsBytes = await serverParams.GetOrCreateAsync(expectedId);
-            paramsBytes.Span.Length.Should().Be(64);
+            paramsBytes.Span.ToArray().Should().Equal(realParams.Span.ToArray());
         }
         finally
         {
