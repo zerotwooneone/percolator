@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
@@ -207,7 +208,11 @@ public sealed class TestRelayServer : IAsyncDisposable
                 SigningPrivateKeyFile = privateKeyFile,
                 SigningPublicKeyFile = publicKeyFile,
                 ServerSecretParamsFile = paramsFile,
-                ExpectedRelayIdentityId = relayIdentityId,
+                // ServeEnvBinder parity: the file-validation pin is set only when
+                // the caller supplied one (RELAYIDENTITYID equivalent).
+                ExpectedRelayIdentityId = identityPin is RelayIdentityPin.Pinned pinned
+                    ? pinned.IdentityId
+                    : null,
             });
         }
 
@@ -240,6 +245,10 @@ public sealed class TestRelayServer : IAsyncDisposable
             services.AddSingleton<IRelaySigningKeyProvider>(new LocalIdentityStoreRelaySigningKeyProvider(relayKeyStore));
         }
         services.AddSingleton(typeof(PublicIdentityId), relayIdentityId);
+
+        // Both legs consumed the generator's buffer (key-store wrap or secret
+        // file write) — it is done.
+        CryptographicOperations.ZeroMemory(material.SigningPrivateKey);
 
         services.AddSingleton<InMemoryEventBus>();
         services.AddSingleton<IEventBus>(sp => sp.GetRequiredService<InMemoryEventBus>());

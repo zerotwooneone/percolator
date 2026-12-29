@@ -9,12 +9,23 @@ using Percolator.ApplicationIntegrationTests.Harness;
 [TestFixture]
 public sealed class MultiRelayIsolationAndOfflineRecoveryIntegrationTests
 {
+    /// <summary>
+    /// Heterogeneous topology (the dominant real-world deployment): relayA is the
+    /// embedded Desktop exchange (Sqlite), relayB is a standalone community relay
+    /// on Postgres — including StopAsync/RestartAsync outage recovery. One
+    /// Postgres database models exactly one relay (unpartitioned capability/
+    /// envelope/envelope-PK schema), so relayB gets the shared fixture DB and
+    /// relayA stays on Sqlite.
+    /// </summary>
     [Test]
     public async Task MultiRelay_Option3AChannelAndRatchetIsolation_OfflineBuffering_And_OutboxOutageRetry()
     {
+        var postgresOptions = await TestRelayServerBootstrap
+            .ResolvePostgresOptionsAsync(RelayPersistenceProvider.Postgres)
+            .ConfigureAwait(false);
         await using var topology = new TestNetworkTopology();
         var relayA = await topology.CreateRelayAsync().ConfigureAwait(false);
-        var relayB = await topology.CreateRelayAsync().ConfigureAwait(false);
+        var relayB = await topology.CreateRelayAsync(postgresOptions: postgresOptions).ConfigureAwait(false);
 
         var alice = await topology.Persona("Alice").LinkedTo(relayA, relayB).BuildAsync().ConfigureAwait(false);
         var bob = await topology.Persona("Bob").LinkedTo(relayA, relayB).BuildAsync().ConfigureAwait(false);

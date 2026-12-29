@@ -51,15 +51,18 @@ public sealed class FullSystemGroupAndSwarmLifecycleIntegrationTests
         }
     }
 
-    [Test]
-    public async Task FullSystem_FivePeer_Profiles_RichChat_Introductions_GroupAdmin_PostGenesisInvite_CreatorEviction_And_LateSwarmFileTransfer()
+    [TestCase(RelayPersistenceProvider.Sqlite)]
+    [TestCase(RelayPersistenceProvider.Postgres)]
+    public async Task FullSystem_FivePeer_Profiles_RichChat_Introductions_GroupAdmin_PostGenesisInvite_CreatorEviction_And_LateSwarmFileTransfer(
+        RelayPersistenceProvider provider)
     {
         // =====================================================================
         // Phase 1: Relay creation, Peer1 onboarding, PreKeyBundle & Avatar Profile
         // =====================================================================
+        var postgresOptions = await TestRelayServerBootstrap.ResolvePostgresOptionsAsync(provider).ConfigureAwait(false);
         var relayPolicy = new RelayHostingPolicy(
             enabledFeatures: RelayFeatureFlags.DefaultCore | RelayFeatureFlags.SwarmTracker);
-        var relay1 = await _topology.CreateRelayAsync(relayPolicy).ConfigureAwait(false);
+        var relay1 = await _topology.CreateRelayAsync(relayPolicy, postgresOptions: postgresOptions).ConfigureAwait(false);
         relay1.StunEndpoint.Should().NotBeNull("UDP STUN responder must be active when SwarmTracker is enabled");
 
         var peer1 = await _topology.Persona("Peer1")

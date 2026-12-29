@@ -22,12 +22,6 @@ using Percolator.Domain.Identities;
 [TestFixture]
 public sealed class ExchangeRegistrationModerationServiceIntegrationTests
 {
-    public enum RelayPersistenceProvider
-    {
-        Sqlite,
-        Postgres,
-    }
-
     [TestCase(RelayPersistenceProvider.Sqlite, RegistrationModerationStatus.Approved)]
     [TestCase(RelayPersistenceProvider.Sqlite, RegistrationModerationStatus.Rejected)]
     [TestCase(RelayPersistenceProvider.Sqlite, RegistrationModerationStatus.Blocked)]
@@ -99,17 +93,8 @@ public sealed class ExchangeRegistrationModerationServiceIntegrationTests
         };
 
     private static async Task<TestRelayServer> StartRelayAsync(RelayPersistenceProvider provider) =>
-        provider switch
-        {
-            RelayPersistenceProvider.Sqlite => await TestRelayServer.StartAsync().ConfigureAwait(false),
-            RelayPersistenceProvider.Postgres => await StartPostgresRelayAsync().ConfigureAwait(false),
-            _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null),
-        };
-
-    private static async Task<TestRelayServer> StartPostgresRelayAsync()
-    {
-        var options = PostgresIntegrationFixture.RequirePostgres();
-        await PostgresIntegrationFixture.ResetAsync().ConfigureAwait(false);
-        return await TestRelayServer.StartAsync(postgresOptions: options).ConfigureAwait(false);
-    }
+        await TestRelayServer.StartAsync(
+                postgresOptions: await TestRelayServerBootstrap.ResolvePostgresOptionsAsync(provider)
+                    .ConfigureAwait(false))
+            .ConfigureAwait(false);
 }

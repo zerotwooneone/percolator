@@ -23,11 +23,14 @@ using Percolator.Infrastructure.Transport;
 [TestFixture]
 public sealed class MultiDeviceAndAccountLifecycleIntegrationTests
 {
-    [Test]
-    public async Task MultiDevice_Provisioning_ZeroRttPreKeySelfHealing_1To1AndGroupMrm_Unlink_And_DeleteAccountUuids404()
+    [TestCase(RelayPersistenceProvider.Sqlite)]
+    [TestCase(RelayPersistenceProvider.Postgres)]
+    public async Task MultiDevice_Provisioning_ZeroRttPreKeySelfHealing_1To1AndGroupMrm_Unlink_And_DeleteAccountUuids404(
+        RelayPersistenceProvider provider)
     {
+        var postgresOptions = await TestRelayServerBootstrap.ResolvePostgresOptionsAsync(provider).ConfigureAwait(false);
         await using var topology = new TestNetworkTopology();
-        var relay = await topology.CreateRelayAsync().ConfigureAwait(false);
+        var relay = await topology.CreateRelayAsync(postgresOptions: postgresOptions).ConfigureAwait(false);
 
         var alice = await topology.Persona("Alice").LinkedTo(relay).BuildAsync().ConfigureAwait(false);
         var bob = await topology.Persona("Bob").LinkedTo(relay).BuildAsync().ConfigureAwait(false);

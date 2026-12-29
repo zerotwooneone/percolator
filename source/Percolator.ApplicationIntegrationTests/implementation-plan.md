@@ -45,20 +45,14 @@ leg also keeps `ILocalIdentityKeyStore` + in-memory secrets
 `ILocalIdentityKeyStore` and `ServeComposition` loads secrets via
 `AddConfigFileRelaySecrets` (`ServeComposition.cs:136`).
 
-## Known defect — already fixed upstream at `8b3b5a5f`
+## Upstream fix in place — `8b3b5a5f` merged
 
-Research surfaced that `GrpcRelayMailboxProvisioner` ignored
-`RegisterMailboxResponse.RegistrationStatus`, treating `PendingApproval` as
-provisioned — with the 24h `ProvisioningFreshnessWindow` then suppressing all
-re-registration, so an approved applicant could never obtain a mailbox.
-**`origin/main @ 8b3b5a5f` (`fix(relay): treat pending mailbox registration as a
-recoverable status`) already landed the fix**: `IRelayMailboxProvisioner`/
-`GrpcRelayMailboxProvisioner` now return
-`DomainResult<MailboxProvisioningStatus>` (`Provisioned` vs `PendingApproval`),
-and `RelayDirectoryService.EnsureMailboxProvisionedAsync` leaves
-`MailboxProvisionedUtc` **unset** on `PendingApproval` while returning failure
-code `RELAY_REGISTRATION_PENDING_APPROVAL`. Merge `origin/main` before S6 to
-pick it up — no new fix to author.
+`fix(relay): treat pending mailbox registration as a recoverable status` is on
+this branch: `IRelayMailboxProvisioner`/`GrpcRelayMailboxProvisioner` return
+`DomainResult<MailboxProvisioningStatus>` (`Provisioned` vs `PendingApproval`);
+`RelayDirectoryService.EnsureMailboxProvisionedAsync` leaves
+`MailboxProvisionedUtc` **unset** on pending and fails with
+`RELAY_REGISTRATION_PENDING_APPROVAL`. S6/S7 assert on that contract.
 
 ## 1. Work Slices
 
@@ -152,9 +146,10 @@ var relayIdentityId = RelayRegistration.DeriveRelayIdentityId(relayPub);
 (`RelayKeyMaterial` = `(byte[] SigningPrivateKey, byte[] SigningPublicKey,
 byte[] ServerSecretParams)`.)
 
-- **Sqlite leg** keeps in-memory stores: feed `material` into
-  `new InMemoryRelayIdentityKeyStore(relayIdentityId, material.SigningPrivateKey, relayPub)`
-  (lines 206-208 unchanged in shape).
+- **Sqlite leg** keeps in-memory stores — the key store ctor takes
+  `EphemeralPrivateKey`, not `byte[]`, so wrap first:
+  `new InMemoryRelayIdentityKeyStore(relayIdentityId,
+  EphemeralPrivateKey.FromSpan(material.SigningPrivateKey), relayPub)`.
 - **Postgres leg** (`:185-192`): after `AddPercolatorRelayPostgresPersistence`,
   write the three secret files into a per-relay secrets dir and register the
   real file boundary — **omit `ILocalIdentityKeyStore` and the manual
@@ -162,18 +157,25 @@ byte[] ServerSecretParams)`.)
 
 ```csharp
 services.AddPercolatorRelayPostgresPersistence(postgresOptions);
-var secretsDir = Path.Combine(blobDir + "-secrets");
-File.WriteAllBytes(Path.Combine(secretsDir, "relay_signing_private_key"), material.SigningPrivateKey);
-File.WriteAllBytes(Path.Combine(secretsDir, "relay_signing_public_key"), material.SigningPublicKey);
-File.WriteAllBytes(Path.Combine(secretsDir, "relay_server_secret_params"), material.ServerSecretParams);
+var secretsDir = blobDir + "-secrets";
+Directory.CreateDirectory(secretsDir);
+await File.WriteAllBytesAsync(Path.Combine(secretsDir, "relay_signing_private_key"), material.SigningPrivateKey);
+await File.WriteAllBytesAsync(Path.Combine(secretsDir, "relay_signing_public_key"), material.SigningPublicKey);
+await File.WriteAllBytesAsync(Path.Combine(secretsDir, "relay_server_secret_params"), material.ServerSecretParams);
 services.AddConfigFileRelaySecrets(new RelaySecretsOptions
 {
     SigningPrivateKeyFile = Path.Combine(secretsDir, "relay_signing_private_key"),
     SigningPublicKeyFile = Path.Combine(secretsDir, "relay_signing_public_key"),
     ServerSecretParamsFile = Path.Combine(secretsDir, "relay_server_secret_params"),
-    ExpectedRelayIdentityId = relayIdentityId,
+    // ServeEnvBinder parity: set only when the caller pinned an identity
+    // (RELAYIDENTITYID equivalent) — null when Unpinned, so mismatched
+    // pins still fail closed at file validation on this leg too.
+    ExpectedRelayIdentityId = identityPin is RelayIdentityPin.Pinned p ? p.IdentityId : null,
 });
 ```
+
+After both legs consume `material.SigningPrivateKey` (key-store wrap or file
+write): `CryptographicOperations.ZeroMemory(material.SigningPrivateKey);`
 
 `AddConfigFileRelaySecrets` (`Infrastructure/Security/
 RelaySecretsServiceCollectionExtensions.cs:22`) validates eagerly and registers
@@ -257,12 +259,24 @@ New test file `Hosting/RelayOpsSnapshotIntegrationTests.cs`. Resolve
   `IRelayDirectory.GetMailboxTokensAsync`, channel from
   `persona.Services.GetRequiredService<IPeerGrpcChannelFactory>()
   .GetOrCreateChannel(uri)` + generated
-  `AuthenticatedRelayService.AuthenticatedRelayServiceClient`). ≥3 calls → later
-  calls get `RpcException` `ResourceExhausted` and `RateLimitedDropCount` rises.
-- **`ActiveSwarmCount` / `ActivePipeCount`**: assert during an in-flight
-  FileTransfer bundle (from `FullSystem`'s `FileTransferBundleBuilder`) or reuse
-  the `StrictNatTransferPipeAndVaultLock` pipe leg — capture mid-transfer, not
-  after completion.
+  `AuthenticatedRelayService.AuthenticatedRelayServiceClient`).
+  **Required:** `TargetIdentityId` must be a valid 16-byte id (e.g. the
+  caller's own `IdentityId`) — the endpoint validates its length *before*
+  `TryConsumeAsync` (`AuthenticatedRelayEndpoint.cs:579-586`), so a malformed
+  target gets `InvalidArgument`, not a counted drop. ≥3 calls → later calls get
+  `RpcException` `ResourceExhausted` and `RateLimitedDropCount` rises.
+- **`ActiveSwarmCount` / `ActivePipeCount`** — prerequisites the naive approach
+  misses: `FullSystem` uses direct WebRTC ICE, so `ActivePipeCount` is always 0
+  unless the relay boots with `RelayFeatureFlags.TransferPipe` (add
+  `enabledFeatures: DefaultCore | SwarmTracker | TransferPipe` to the relay
+  policy) **and** personas are built `.WithBlockedDirectIce()` so transfers take
+  the relayed pipe path. Do NOT race a mid-transfer capture — the deterministic
+  point is *after* `AcceptAndAwaitVerifiedSeedingAsync(...)` returns:
+  participants remain in `TransferSessionState.Seeding` with swarm registrations
+  and mTLS `OpenTransferPipe` duplex streams still held open
+  (`InMemoryTransferPipeBroker`, `FileTransferBundleBuilder`). Assert
+  `ActiveSwarmCount > 0 && ActivePipeCount > 0` there, then call
+  `StopSeedingAndAssertCleanTeardownAsync` and assert both return to 0.
 
 **Acceptance:**
 - [ ] All four counters observed moving under real traffic — zero synthetic pokes.
@@ -275,12 +289,13 @@ MaxReceiveMessageSize = 128 })`. Assert:
 
 - A small RPC still succeeds: `IRelayMailboxProvisioner.ProbeRelayIdentityAsync`
   (32B nonce request, well under 128B).
-- An oversized request is rejected on the wire: persona `LinkRelayAsync` →
-  `RegisterMailbox` request (~200B: 16B owner + 4B device + 4B reg-id + 16B
-  delivery + 32B drain + 32B identity key + 64B PoP + framing) → client-side
-  `DomainResult` failure `RELAY_REGISTER_FAILED` with `ResourceExhausted` in the
-  detail (`GrpcRelayMailboxProvisioner.cs:102-107` formats
-  `[{StatusCode}]: {Detail}`).
+- An oversized request is rejected on the wire: `RegisterMailbox` (~200B: 16B
+  owner + 4B device + 4B reg-id + 16B delivery + 32B drain + 32B identity key +
+  64B PoP + framing). Assert on the `DomainResult` — `persona.LinkRelayAsync`
+  **throws** `InvalidOperationException` on failure, so drive the S6
+  `ApplyForMailboxAsync`/`EnsureMailboxProvisionedAsync` helper instead and
+  assert `RELAY_REGISTER_FAILED` with `ResourceExhausted` in the detail
+  (`GrpcRelayMailboxProvisioner` formats `[{StatusCode}]: {Detail}`).
 
 **Acceptance:**
 - [ ] Rejection is observed client-side as `ResourceExhausted` — proving
@@ -296,6 +311,18 @@ New test file `Hosting/PendingRegistrationLifecycleIntegrationTests.cs`,
   `new RelayHostingPolicy(registrationStrategy: RelayRegistrationStrategy.ApprovalRequired,
   autoApproveLocalhost: false, maxPendingRegistrations: 2)`
   (defaults keep `EnabledFeatures=DefaultCore`, TTL 7d — `RelayHostingPolicy.cs:77-103`).
+- **Harness generalization (prerequisite — S6 does it, S7 reuses it):**
+  `LinkRelayAsync`, `CreateInvitationAsync`,
+  `DirectChatScenarioDriver.ConnectViaInviteUrlAsync`, and
+  `TestNetworkTopology.PairPersonasAsync`/`ConnectViaInviteUrlAsync` all take a
+  `TestRelayServer` today — but S7 runs `Percolator.Relay` (Program.RunAsync),
+  not `TestRelayServer`, and `ApplyForMailboxAsync` alone skips the prekey
+  publish (`IPreKeyMaintenanceService.EvaluateAsync(..., forced: true)` in
+  `LinkRelayAsync`) that `ConnectWithInvitationAsync` needs. Generalize each to
+  accept `(RelayEndpoint endpoint, PublicIdentityId relayIdentityId)` /
+  `(RelayEndpoint endpoint, IdentityKey signingKey)` as appropriate, keeping
+  thin `TestRelayServer` overloads that forward `relay.Endpoint`/
+  `relay.RelaySigningPublicKey`/`relay.RelayIdentityId`. Then implement:
 - Persona "apply" = a new `TestPersonaNode` helper
   `ApplyForMailboxAsync(RelayEndpoint endpoint, IdentityKey signingKey)`
   (generalized signature — `TestRelayServer` exposes `Endpoint`/
@@ -304,9 +331,9 @@ New test file `Hosting/PendingRegistrationLifecycleIntegrationTests.cs`,
   `RegisterRemoteRelayAsync` → `LinkIdentityAsync` →
   `EnsureMailboxProvisionedAsync`, returning the `DomainResult` instead of
   throwing (no prekey publish — pending applicants have no capability so publish
-  can't succeed anyway). Post-`8b3b5a5f`, a pending applicant's
-  `EnsureMailboxProvisionedAsync` returns failure
-  `RELAY_REGISTRATION_PENDING_APPROVAL` (binding unmarked — the desired signal).
+  can't succeed anyway). Post-`8b3b5a5f`, assert the pending applicant's result
+  is failure **`RELAY_REGISTRATION_PENDING_APPROVAL`** — binding unmarked,
+  the intended wire-level signal.
 - **DrainScheduler race (required):** `LinkIdentityAsync` publishes
   `MailboxBindingChangedEvent(Linked)` → wakes the persona's background
   `DrainScheduler` loop, which retries `EnsureMailboxProvisionedAsync` with
@@ -375,8 +402,11 @@ AppInt harness.
 | `SECRETS__SIGNINGPRIVATEKEYFILE` | `<secretsDir>/relay_signing_private_key` |
 | `SECRETS__SIGNINGPUBLICKEYFILE` | `<secretsDir>/relay_signing_public_key` |
 | `SECRETS__SERVERSECRETPARAMSFILE` | `<secretsDir>/relay_server_secret_params` |
-| `POSTGRES__HOST/PORT/DATABASE/USERNAME/PASSWORD` | from `PostgresIntegrationFixture.Options` |
+| `POSTGRES__HOST/PORT/DATABASE/USERNAME` | from `PostgresIntegrationFixture.Options` |
+| `POSTGRES__PASSWORD` | **never set** — `PostgresEnvBinder` fails closed (`CONFIG_INVALID`) whenever present; secret material is file-mounted only |
+| `POSTGRES__PASSWORDFILE` | required — write `Options.Password` to a file, then on Linux `File.SetUnixFileMode(pwFile, UnixFileMode.UserRead)` — `SecretFileReader` rejects any secret file with `(mode & 0o077) != 0` (`SECRET_FILE_UNREADABLE`), and `File.WriteAllText` under default umask yields 0644 |
 | `POSTGRES__SSLMODE` | `Disable` — auto-enables `AllowInsecureLoopback` for loopback hosts (`PostgresEnvBinder.cs:122-133`); no separate key |
+| `FEATURES` | `DefaultCore` — unset defaults to `All` (SwarmTracker on), which binds the fixed UDP `STUN__PORT` 3478 (`EnvParsing.Port` rejects 0) and collides across concurrent serves. `DefaultCore` keeps STUN off; S7 only tests 1:1 chat |
 | `TRANSPORT__PORT` | free loopback port (probe `new TcpListener(IPAddress.Loopback, 0)`) |
 | `TRANSPORT__BINDADDRESS` | `127.0.0.1` |
 | `BLOBROOT` | temp dir |
@@ -392,13 +422,18 @@ For `identity`: only `SECRETS__SIGNINGPUBLICKEYFILE`.
 
 **Scenario flow** (single `[Test]`, Postgres-gated):
 1. `RunAsync(["init","--out",dir], env)` → exit `(int)HostExitCode.Success` (0);
-   files exist with `File.GetUnixFileMode() == UnixFileMode.UserRead` (0400) —
-   guard with `if (!OperatingSystem.IsWindows())` so the suite doesn't throw
-   `PlatformNotSupportedException` on Windows hosts.
+   files exist; on Linux assert
+   `File.GetUnixFileMode() == UnixFileMode.UserRead` (0400) — guard **both**
+   `GetUnixFileMode`/`SetUnixFileMode` calls in this test with
+   `if (OperatingSystem.IsLinux())` (mirroring `SecretFileReader`'s gate) so the
+   suite doesn't throw `PlatformNotSupportedException` on Windows hosts.
 2. Capture stdout (`Console.SetOut(new StringWriter())` + restore in `finally` —
-   process-wide, tests are non-parallel) for `identity` → parse
-   `RELAYIDENTITYID=<hex>` (printed via `renderer.RenderKeyValue`,
-   `Program.cs:296-298`); assert equals `DeriveRelayIdentityId(pubkey)`.
+   process-wide, tests are non-parallel) for `identity` → parse the
+   `^RELAYIDENTITYID=` line (printed via `renderer.RenderKeyValue`); assert
+   equals `DeriveRelayIdentityId(pubkey)`. All stdout captures in this test
+   match **line prefixes** (`^RELAYIDENTITYID=`, `^applicant=`), never whole-
+   output equality — `serveTask`'s warning-level logs can interleave while
+   `Console.SetOut` is redirected.
 3. `RunAsync(["migrate"], env)` → 0. (Options: run before `serve` with
    `MIGRATIONPOLICY` unset on serve... simpler: fixture schema already exists;
    spec `migrate` exit-code assert only — DDL idempotent via EF `MigrateAsync`.)
@@ -406,9 +441,11 @@ For `identity`: only `SECRETS__SIGNINGPUBLICKEYFILE`.
    — blocks in `WaitForShutdownAsync(ct)` (`Program.cs:120-131`); cancel `cts` →
    runs `RelayShutdownWorkflow` → returns 0. Assert `serveTask` completes with 0
    within ~15s of cancel.
-5. While serving: `RunAsync(["healthcheck"], env)` → 0
-   (`RunHealthcheckAsync` TCP-connects `127.0.0.1:{TRANSPORT__PORT}` with 3s
-   `CancelAfter`).
+5. **Startup race — poll, don't single-shot:** `Task.Run` returns before Kestrel
+   binds; an immediate `healthcheck` hits `ConnectionRefused` →
+   `HostExitCode.Unhealthy` (8). Loop
+   `RunAsync(["healthcheck"], env)` in a bounded retry (e.g. every 200ms up to
+   ~10s, bail early `if (serveTask.IsCompleted)` → fail) until it returns 0.
 6. Two `TestPersonaNode`s target the relay at `127.0.0.1:{port}` — they apply via
    the S6 `ApplyForMailboxAsync(RelayEndpoint, IdentityKey)` helper (already
    generalized — sign with the relay's public key from step 2's `identity`
@@ -417,9 +454,13 @@ For `identity`: only `SECRETS__SIGNINGPUBLICKEYFILE`.
    32 raw bytes from `init` are usable directly).
 7. `RunAsync(["admin","registrations","list"], env)` → 0, stdout lists both
    applicant ids; `approve <id-hex>` per persona → 0.
-8. Personas re-apply → real provisioning (`pending.Status == Approved` →
-   `ProvisionMailboxAsync` at `AuthenticatedRelayEndpoint.cs:194-197`) →
-   `PairPersonasAsync` → `SendAndAwaitAsync` E2EE message.
+8. Personas re-apply (`ApplyForMailboxAsync` → success) → then run the
+   **generalized** full link (the S6 `LinkRelayAsync` overload — its
+   `EnsureMailboxProvisionedAsync` succeeds now and
+   `IPreKeyMaintenanceService.EvaluateAsync(forced: true)` publishes the
+   PreKeyBundle that `ConnectWithInvitationAsync` fetches) → generalized
+   `CreateInvitationAsync`/`DirectChatScenarioDriver.ConnectViaInviteUrlAsync`
+   → `SendAndAwaitAsync` E2EE message.
 9. Cancel serve token → exit 0.
 
 **Acceptance:**
