@@ -379,7 +379,7 @@ New test file `Hosting/PendingRegistrationLifecycleIntegrationTests.cs`,
 - Freed quota: persona 3 applies after the sweep → lands `PendingApproval`.
 
 **Acceptance:**
-- [ ] Full lifecycle green on both providers; no direct repo calls except the
+- [x] Full lifecycle green on both providers; no direct repo calls except the
       documented `RequestedAtUtc` assertion.
 
 ### S7 — End-to-end `Percolator.Relay` operator + client lifecycle on Postgres

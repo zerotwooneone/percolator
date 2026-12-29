@@ -7,6 +7,8 @@ using Percolator.ApplicationIntegrationTests.Harness.Builders;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 using Percolator.Infrastructure.Postgres;
 using Percolator.Infrastructure.Transport;
 
@@ -26,6 +28,15 @@ public sealed class TestNetworkTopology : IAsyncDisposable
         TestRelayServer relay,
         bool syncProfiles = true) =>
         DirectChatScenarioDriver.ConnectViaInviteUrlAsync(inviter, invitee, relay, syncProfiles);
+
+    /// <summary>Endpoint-form overload — pairs personas against any reachable relay.</summary>
+    public Task<DirectChatScenarioDriver> ConnectViaInviteUrlAsync(
+        TestPersonaNode inviter,
+        TestPersonaNode invitee,
+        RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
+        bool syncProfiles = true) =>
+        DirectChatScenarioDriver.ConnectViaInviteUrlAsync(inviter, invitee, relayEndpoint, relayIdentityId, syncProfiles);
 
     public Task<GroupScenarioDriver> CreateGroupScenarioAsync(
         TestPersonaNode creator,
@@ -67,10 +78,14 @@ public sealed class TestNetworkTopology : IAsyncDisposable
 
     public void TrackPersona(TestPersonaNode persona) => _personas.Add(persona);
 
-    public async Task PairPersonasAsync(TestPersonaNode inviter, TestPersonaNode invitee, TestRelayServer sharedRelay)
+    /// <summary>Thin <see cref="TestRelayServer"/> overload — forwards its endpoint + identity.</summary>
+    public Task PairPersonasAsync(TestPersonaNode inviter, TestPersonaNode invitee, TestRelayServer sharedRelay) =>
+        PairPersonasAsync(inviter, invitee, sharedRelay.Endpoint, sharedRelay.RelayIdentityId);
+
+    public async Task PairPersonasAsync(TestPersonaNode inviter, TestPersonaNode invitee, RelayEndpoint sharedRelayEndpoint, PublicIdentityId sharedRelayIdentityId)
     {
         // 1. Inviter exports invitation
-        var inviteUri = await inviter.CreateInvitationAsync(sharedRelay).ConfigureAwait(false);
+        var inviteUri = await inviter.CreateInvitationAsync(sharedRelayEndpoint).ConfigureAwait(false);
 
         // 2. Invitee connects with invitation (1-RTT fetch PreKeyBundle + verify pinned IdentityKey + send 4-DH PreKeyMessage)
         var inviteeChannelId = await invitee.ConnectWithInvitationAsync(inviteUri).ConfigureAwait(false);
@@ -84,7 +99,7 @@ public sealed class TestNetworkTopology : IAsyncDisposable
         await invitee.SetContactNicknameAsync(inviter.IdentityId, inviter.DisplayName).ConfigureAwait(false);
 
         // 5. Inviter sends profile capability / initial reply to deliver Bob's DeliveryToken to Alice
-        var inviterChannelId = ChannelId.DeterministicForDirect(inviter.IdentityId, invitee.IdentityId, sharedRelay.RelayIdentityId);
+        var inviterChannelId = ChannelId.DeterministicForDirect(inviter.IdentityId, invitee.IdentityId, sharedRelayIdentityId);
         await inviter.SendProfileCapabilityAsync(inviterChannelId, invitee.IdentityId).ConfigureAwait(false);
 
         // 6. Confirm channel activation on both sides

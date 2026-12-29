@@ -36,6 +36,7 @@ using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
+using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
@@ -292,27 +293,65 @@ public sealed class TestPersonaNode : IAsyncDisposable
         }
     }
 
-    public async Task LinkRelayAsync(TestRelayServer relay)
+    /// <summary>Thin <see cref="TestRelayServer"/> overload — forwards its endpoint + signing key.</summary>
+    public Task LinkRelayAsync(TestRelayServer relay) =>
+        LinkRelayAsync(relay.Endpoint, relay.RelaySigningPublicKey);
+
+    public async Task LinkRelayAsync(RelayEndpoint endpoint, IdentityKey relaySigningKey)
     {
+        var relayIdentityId = RelayRegistration.DeriveRelayIdentityId(relaySigningKey);
         var relayDir = Services.GetRequiredService<IRelayDirectory>();
-        var reg = await relayDir.RegisterRemoteRelayAsync(relay.Endpoint, relay.RelaySigningPublicKey).ConfigureAwait(false);
+        var reg = await relayDir.RegisterRemoteRelayAsync(endpoint, relaySigningKey).ConfigureAwait(false);
         if (reg.IsFailure) throw new InvalidOperationException($"RegisterRemoteRelay failed: {reg.Error.Code} {reg.Error.Description}");
 
-        var link = await relayDir.LinkIdentityAsync(relay.RelayIdentityId, IdentityId, DeviceId).ConfigureAwait(false);
+        var link = await relayDir.LinkIdentityAsync(relayIdentityId, IdentityId, DeviceId).ConfigureAwait(false);
         if (link.IsFailure) throw new InvalidOperationException($"LinkIdentity failed: {link.Error.Code} {link.Error.Description}");
 
-        var prov = await relayDir.EnsureMailboxProvisionedAsync(relay.RelayIdentityId, IdentityId, DeviceId).ConfigureAwait(false);
+        var prov = await relayDir.EnsureMailboxProvisionedAsync(relayIdentityId, IdentityId, DeviceId).ConfigureAwait(false);
         if (prov.IsFailure) throw new InvalidOperationException($"EnsureMailboxProvisioned failed: {prov.Error.Code} {prov.Error.Description}");
 
         var preKeyService = Services.GetRequiredService<IPreKeyMaintenanceService>();
-        var target = new MailboxDrainTarget(IdentityId, relay.RelayIdentityId, relay.Endpoint);
+        var target = new MailboxDrainTarget(IdentityId, relayIdentityId, endpoint);
         await preKeyService.EvaluateAsync(target, forced: true).ConfigureAwait(false);
     }
 
-    public async Task<string> CreateInvitationAsync(TestRelayServer relay)
+    /// <summary>
+    /// Mailbox-application subset of <see cref="LinkRelayAsync(RelayEndpoint, IdentityKey)"/>:
+    /// registers the relay, links the identity, and attempts provisioning —
+    /// returning the raw <see cref="DomainResult"/> so approval-gated relays can
+    /// be asserted on (e.g. <c>RELAY_REGISTRATION_PENDING_APPROVAL</c>,
+    /// <c>RELAY_REGISTER_FAILED</c>/ResourceExhausted). Deliberately skips the
+    /// prekey publish — pending applicants hold no capability to publish into.
+    /// </summary>
+    public async Task<DomainResult> ApplyForMailboxAsync(RelayEndpoint endpoint, IdentityKey relaySigningKey)
+    {
+        var relayIdentityId = RelayRegistration.DeriveRelayIdentityId(relaySigningKey);
+        var relayDir = Services.GetRequiredService<IRelayDirectory>();
+        var reg = await relayDir.RegisterRemoteRelayAsync(endpoint, relaySigningKey).ConfigureAwait(false);
+        if (reg.IsFailure)
+        {
+            return DomainResult.Failure(reg.Error);
+        }
+
+        var link = await relayDir.LinkIdentityAsync(relayIdentityId, IdentityId, DeviceId).ConfigureAwait(false);
+        if (link.IsFailure)
+        {
+            return DomainResult.Failure(link.Error);
+        }
+
+        return await relayDir
+            .EnsureMailboxProvisionedAsync(relayIdentityId, IdentityId, DeviceId)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Thin <see cref="TestRelayServer"/> overload — forwards its endpoint.</summary>
+    public Task<string> CreateInvitationAsync(TestRelayServer relay) =>
+        CreateInvitationAsync(relay.Endpoint);
+
+    public async Task<string> CreateInvitationAsync(RelayEndpoint endpoint)
     {
         var invService = Services.GetRequiredService<IPeerInvitationService>();
-        var invResult = await invService.CreatePeerInvitationAsync(IdentityId, relay.Endpoint).ConfigureAwait(false);
+        var invResult = await invService.CreatePeerInvitationAsync(IdentityId, endpoint).ConfigureAwait(false);
         if (invResult.IsFailure)
         {
             throw new InvalidOperationException($"Create invitation failed: {invResult.Error.Code} {invResult.Error.Description}");

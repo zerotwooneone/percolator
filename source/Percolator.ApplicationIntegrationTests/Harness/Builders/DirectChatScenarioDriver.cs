@@ -16,6 +16,7 @@ using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
@@ -26,25 +27,40 @@ public sealed class DirectChatScenarioDriver
 {
     public TestPersonaNode PeerA { get; }
     public TestPersonaNode PeerB { get; }
-    public TestRelayServer Relay { get; }
+    public RelayEndpoint RelayEndpoint { get; }
+    public PublicIdentityId RelayIdentityId { get; }
 
-    public DirectChatScenarioDriver(TestPersonaNode peerA, TestPersonaNode peerB, TestRelayServer relay)
+    public DirectChatScenarioDriver(
+        TestPersonaNode peerA,
+        TestPersonaNode peerB,
+        RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId)
     {
         PeerA = peerA ?? throw new ArgumentNullException(nameof(peerA));
         PeerB = peerB ?? throw new ArgumentNullException(nameof(peerB));
-        Relay = relay ?? throw new ArgumentNullException(nameof(relay));
+        RelayEndpoint = relayEndpoint ?? throw new ArgumentNullException(nameof(relayEndpoint));
+        RelayIdentityId = relayIdentityId;
     }
 
     public TestPersonaNode Other(TestPersonaNode peer) =>
         peer.IdentityId == PeerA.IdentityId ? PeerB : PeerA;
 
     public ChannelId ChannelFor(TestPersonaNode peer) =>
-        ChannelId.DeterministicForDirect(peer.IdentityId, Other(peer).IdentityId, Relay.RelayIdentityId);
+        ChannelId.DeterministicForDirect(peer.IdentityId, Other(peer).IdentityId, RelayIdentityId);
+
+    /// <summary>Thin <see cref="TestRelayServer"/> overload — forwards its endpoint + identity.</summary>
+    public static Task<DirectChatScenarioDriver> ConnectViaInviteUrlAsync(
+        TestPersonaNode inviter,
+        TestPersonaNode invitee,
+        TestRelayServer relay,
+        bool syncProfiles = true) =>
+        ConnectViaInviteUrlAsync(inviter, invitee, relay.Endpoint, relay.RelayIdentityId, syncProfiles);
 
     public static async Task<DirectChatScenarioDriver> ConnectViaInviteUrlAsync(
         TestPersonaNode inviter,
         TestPersonaNode invitee,
-        TestRelayServer relay,
+        RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         bool syncProfiles = true)
     {
         bool alreadyActiveContact;
@@ -55,7 +71,7 @@ public sealed class DirectChatScenarioDriver
             alreadyActiveContact = existingContact?.State == Percolator.Domain.Identities.Model.ContactState.Active;
         }
 
-        var inviteUri = await inviter.CreateInvitationAsync(relay).ConfigureAwait(false);
+        var inviteUri = await inviter.CreateInvitationAsync(relayEndpoint).ConfigureAwait(false);
         var inviteeChannelId = await invitee.ConnectWithInvitationAsync(inviteUri).ConfigureAwait(false);
 
         if (!alreadyActiveContact)
@@ -66,13 +82,13 @@ public sealed class DirectChatScenarioDriver
             await invitee.SetContactNicknameAsync(inviter.IdentityId, inviter.DisplayName).ConfigureAwait(false);
         }
 
-        var inviterChannelId = ChannelId.DeterministicForDirect(inviter.IdentityId, invitee.IdentityId, relay.RelayIdentityId);
+        var inviterChannelId = ChannelId.DeterministicForDirect(inviter.IdentityId, invitee.IdentityId, relayIdentityId);
         if (alreadyActiveContact)
         {
             await inviter.WaitForChannelStatusAsync(inviterChannelId, DirectChannelStatus.Active, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
         }
 
-        await ShareProfileOrCapabilityAsync(inviter, invitee, inviterChannelId, relay.Endpoint).ConfigureAwait(false);
+        await ShareProfileOrCapabilityAsync(inviter, invitee, inviterChannelId, relayEndpoint).ConfigureAwait(false);
 
         await invitee.WaitForChannelStatusAsync(inviteeChannelId, DirectChannelStatus.Active, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
         await inviter.WaitForChannelStatusAsync(inviterChannelId, DirectChannelStatus.Active, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
@@ -89,14 +105,14 @@ public sealed class DirectChatScenarioDriver
             {
                 await WaitForPeerProfileWithAvatarAsync(invitee, inviter, TimeSpan.FromSeconds(15)).ConfigureAwait(false);
             }
-            await ShareProfileOrCapabilityAsync(invitee, inviter, inviteeChannelId, relay.Endpoint).ConfigureAwait(false);
+            await ShareProfileOrCapabilityAsync(invitee, inviter, inviteeChannelId, relayEndpoint).ConfigureAwait(false);
             if (invitee.PublishedProfileRevision > 0)
             {
                 await WaitForPeerProfileWithAvatarAsync(inviter, invitee, TimeSpan.FromSeconds(15)).ConfigureAwait(false);
             }
         }
 
-        return new DirectChatScenarioDriver(inviter, invitee, relay);
+        return new DirectChatScenarioDriver(inviter, invitee, relayEndpoint, relayIdentityId);
     }
 
     public async Task<PayloadId> SendAndAwaitAsync(TestPersonaNode sender, string text, TimeSpan? timeout = null)
@@ -228,16 +244,27 @@ public sealed class DirectChatScenarioDriver
         }
     }
 
-    public static async Task<DirectChatScenarioDriver?> IntroduceAsync(
+    /// <summary>Thin <see cref="TestRelayServer"/> overload — forwards its endpoint + identity.</summary>
+    public static Task<DirectChatScenarioDriver?> IntroduceAsync(
         TestRelayServer relay,
+        TestPersonaNode introducer,
+        TestPersonaNode targetToIntroduce,
+        TestPersonaNode cardRecipient,
+        bool targetApproves,
+        string? note = null) =>
+        IntroduceAsync(relay.Endpoint, relay.RelayIdentityId, introducer, targetToIntroduce, cardRecipient, targetApproves, note);
+
+    public static async Task<DirectChatScenarioDriver?> IntroduceAsync(
+        RelayEndpoint relayEndpoint,
+        PublicIdentityId relayIdentityId,
         TestPersonaNode introducer,
         TestPersonaNode targetToIntroduce,
         TestPersonaNode cardRecipient,
         bool targetApproves,
         string? note = null)
     {
-        var introducerTargetChannelId = ChannelId.DeterministicForDirect(introducer.IdentityId, targetToIntroduce.IdentityId, relay.RelayIdentityId);
-        var introducerRecipientChannelId = ChannelId.DeterministicForDirect(introducer.IdentityId, cardRecipient.IdentityId, relay.RelayIdentityId);
+        var introducerTargetChannelId = ChannelId.DeterministicForDirect(introducer.IdentityId, targetToIntroduce.IdentityId, relayIdentityId);
+        var introducerRecipientChannelId = ChannelId.DeterministicForDirect(introducer.IdentityId, cardRecipient.IdentityId, relayIdentityId);
 
         var requestId = await introducer.RequestIntroductionConsentAsync(
             introducerTargetChannelId,
@@ -286,15 +313,15 @@ public sealed class DirectChatScenarioDriver
         await targetToIntroduce.WaitForInboundContactRequestAsync(TimeSpan.FromSeconds(10), cardRecipient.IdentityId).ConfigureAwait(false);
         await targetToIntroduce.ApproveContactAsync(cardRecipient.IdentityId).ConfigureAwait(false);
 
-        var targetRecipientChannelId = ChannelId.DeterministicForDirect(targetToIntroduce.IdentityId, cardRecipient.IdentityId, relay.RelayIdentityId);
-        var recipientTargetChannelId = ChannelId.DeterministicForDirect(cardRecipient.IdentityId, targetToIntroduce.IdentityId, relay.RelayIdentityId);
+        var targetRecipientChannelId = ChannelId.DeterministicForDirect(targetToIntroduce.IdentityId, cardRecipient.IdentityId, relayIdentityId);
+        var recipientTargetChannelId = ChannelId.DeterministicForDirect(cardRecipient.IdentityId, targetToIntroduce.IdentityId, relayIdentityId);
 
-        await ShareProfileOrCapabilityAsync(targetToIntroduce, cardRecipient, targetRecipientChannelId, relay.Endpoint).ConfigureAwait(false);
+        await ShareProfileOrCapabilityAsync(targetToIntroduce, cardRecipient, targetRecipientChannelId, relayEndpoint).ConfigureAwait(false);
         await cardRecipient.WaitForChannelStatusAsync(recipientTargetChannelId, DirectChannelStatus.Active, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
         await targetToIntroduce.WaitForChannelStatusAsync(targetRecipientChannelId, DirectChannelStatus.Active, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
 
-        await ShareProfileOrCapabilityAsync(cardRecipient, targetToIntroduce, recipientTargetChannelId, relay.Endpoint).ConfigureAwait(false);
-        return new DirectChatScenarioDriver(targetToIntroduce, cardRecipient, relay);
+        await ShareProfileOrCapabilityAsync(cardRecipient, targetToIntroduce, recipientTargetChannelId, relayEndpoint).ConfigureAwait(false);
+        return new DirectChatScenarioDriver(targetToIntroduce, cardRecipient, relayEndpoint, relayIdentityId);
     }
 
     public static async Task WaitForPeerProfileWithAvatarAsync(
