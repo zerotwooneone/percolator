@@ -77,7 +77,7 @@ public sealed class LocalFileChunkStore : ILocalChunkStore
         ArgumentNullException.ThrowIfNull(contentStream);
 
         string targetFilePath = GetBlobPath(blobId);
-        string tempFilePath = Path.Combine(_storageDirectory, $"{GetBlobHex(blobId)}_{Guid.NewGuid():N}.tmp");
+        string tempFilePath = Path.Combine(_storageDirectory, $"{GetBlobHex(blobId)}_{Guid.NewGuid():N}.percolator-part");
 
         // Pre-flight quota check if stream provides length
         if (contentStream.CanSeek && contentStream.Length > _maxBlobSizeBytes)

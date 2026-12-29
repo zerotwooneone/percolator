@@ -20,6 +20,7 @@ public sealed class InMemoryAuthenticatedMemberRateLimiter : IAuthenticatedMembe
     private readonly AuthenticatedMemberRateLimiterOptions _options;
     private readonly IDateTimeProvider _timeProvider;
     private readonly ConcurrentDictionary<string, List<DateTimeOffset>> _requestTimestamps = new();
+    private long _rateLimitedDropCount;
 
     public InMemoryAuthenticatedMemberRateLimiter(
         AuthenticatedMemberRateLimiterOptions? options = null,
@@ -28,6 +29,9 @@ public sealed class InMemoryAuthenticatedMemberRateLimiter : IAuthenticatedMembe
         _options = options ?? new AuthenticatedMemberRateLimiterOptions();
         _timeProvider = timeProvider ?? new Percolator.Infrastructure.Common.SystemDateTimeProvider();
     }
+
+    /// <summary>Requests rejected by the per-member window limit (read-only cumulative counter).</summary>
+    public long RateLimitedDropCount => Interlocked.Read(ref _rateLimitedDropCount);
 
     public Task<bool> TryConsumeAsync(PublicIdentityId memberIdentityId, string operation, CancellationToken ct = default)
     {
@@ -41,6 +45,7 @@ public sealed class InMemoryAuthenticatedMemberRateLimiter : IAuthenticatedMembe
             timestamps.RemoveAll(t => t < cutoff);
             if (timestamps.Count >= _options.MaxRequestsPerMinute)
             {
+                Interlocked.Increment(ref _rateLimitedDropCount);
                 return Task.FromResult(false);
             }
 

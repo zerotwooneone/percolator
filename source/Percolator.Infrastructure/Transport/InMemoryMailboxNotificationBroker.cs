@@ -21,11 +21,19 @@ public sealed class InMemoryMailboxNotificationBroker : IMailboxNotificationBrok
 {
     private readonly ConcurrentDictionary<RelayDeviceAccountId, List<ChannelWriter<RelayQueuedEnvelopeRecord>>> _subscribers = new();
     private readonly ILogger<InMemoryMailboxNotificationBroker> _logger;
+    private int _subscriberCount;
+    private long _droppedLivePushCount;
 
     public InMemoryMailboxNotificationBroker(ILogger<InMemoryMailboxNotificationBroker> logger)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
+
+    /// <summary>Live mailbox-push subscribers currently attached (read-only gauge).</summary>
+    public int SubscriberCount => Volatile.Read(ref _subscriberCount);
+
+    /// <summary>Live pushes dropped on full bounded subscriber channels (read-only cumulative counter).</summary>
+    public long DroppedLivePushCount => Interlocked.Read(ref _droppedLivePushCount);
 
     public IDisposable Subscribe(
         RelayDeviceAccountId account,
@@ -36,6 +44,7 @@ public sealed class InMemoryMailboxNotificationBroker : IMailboxNotificationBrok
         lock (writers)
         {
             writers.Add(writer);
+            Interlocked.Increment(ref _subscriberCount);
             _logger.LogDebug(
                 "Mailbox subscriber added for owner {OwnerId} device {DeviceId} (total {Count})",
                 account.OwnerIdentityId.Value, account.DeviceId.Value, writers.Count);
@@ -46,6 +55,7 @@ public sealed class InMemoryMailboxNotificationBroker : IMailboxNotificationBrok
             lock (writers)
             {
                 writers.Remove(writer);
+                Interlocked.Decrement(ref _subscriberCount);
             }
         });
     }
@@ -75,6 +85,11 @@ public sealed class InMemoryMailboxNotificationBroker : IMailboxNotificationBrok
         foreach (var writer in snapshot)
         {
             var accepted = writer.TryWrite(envelope);
+            if (!accepted)
+            {
+                Interlocked.Increment(ref _droppedLivePushCount);
+            }
+
             _logger.LogDebug(
                 "Live push of envelope {QueueId} to subscriber of owner {OwnerId} device {DeviceId}: {Result}",
                 envelope.QueueId.Value, account.OwnerIdentityId.Value, account.DeviceId.Value,
