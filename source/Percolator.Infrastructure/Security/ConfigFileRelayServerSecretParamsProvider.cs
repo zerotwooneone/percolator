@@ -4,6 +4,7 @@ using System;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using Percolator.Application.Hosting;
 using Percolator.Domain.Security.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -12,9 +13,13 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 /// ServerSecretParams file (<see cref="RelaySecretsOptions"/>). Never generates —
 /// a configured relay must arrive with its zkgroup root. When
 /// <see cref="RelaySecretsOptions.ExpectedRelayIdentityId"/> is set, requests for
-/// any other identity fail loud.
+/// any other identity fail loud. Also realizes the shared Application-side
+/// <see cref="IServerSecretParamsProvider"/> port so the lifecycle engine can
+/// eagerly validate the params before any socket binds.
 /// </summary>
-public sealed class ConfigFileRelayServerSecretParamsProvider : IRelayServerSecretParamsProvider
+public sealed class ConfigFileRelayServerSecretParamsProvider :
+    IRelayServerSecretParamsProvider,
+    IServerSecretParamsProvider
 {
     private readonly ServerSecretParamsBytes _params;
     private readonly PublicIdentityId? _expectedRelayIdentityId;

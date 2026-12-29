@@ -1,0 +1,56 @@
+# =============================================================================
+# .dockerignore for Percolator.Relay image builds.
+#
+# IMPORTANT — how this file is consumed:
+#   The build context is source/ (not this directory), and the Dockerfile is
+#   source/Percolator.Relay/Dockerfile. BuildKit resolves ignore rules in this
+#   order:
+#     1. source/Percolator.Relay/Dockerfile.dockerignore  (adjacent, wins)
+#     2. source/.dockerignore                            (context root)
+#   A bare ".dockerignore" next to a non-root Dockerfile is NOT loaded. This
+#   file therefore applies only when Percolator.Relay/ itself is the context
+#   root; it must stay IN SYNC with Dockerfile.dockerignore.
+# =============================================================================
+
+# Build outputs — always regenerable
+**/bin/
+**/obj/
+**/out/
+
+# Test projects — none are in the Percolator.Relay project graph
+**/*.Tests/
+**/*Tests/
+**/*Test/
+
+# Documentation and non-build artifacts
+**/*.md
+**/docs/
+design/
+Mockup/
+
+# VCS / editor / OS noise
+.git/
+.gitattributes
+.gitignore
+.gitmodules
+**/.vs/
+**/.idea/
+**/.vscode/
+*.user
+*.suo
+*.DS_Store
+Thumbs.db
+
+# Local scripts, logs and diagnostics
+*.ps1
+*.log
+logs/
+diag*.log
+
+# Secret material must NEVER enter the build context or the image (plan §3.6)
+**/Deploy/secrets/
+**/Deploy/postgres/tls/
+*.pfx
+*.pem
+*.key
+*.p12

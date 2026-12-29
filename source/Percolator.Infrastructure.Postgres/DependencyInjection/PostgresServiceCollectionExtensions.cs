@@ -25,7 +25,7 @@ public static class PostgresServiceCollectionExtensions
 
         services.AddSingleton(options);
 
-        services.AddDbContextFactory<PercolatorRelayDbContext>((_, dbOptions) =>
+        services.AddPooledDbContextFactory<PercolatorRelayDbContext>((_, dbOptions) =>
             dbOptions.UseNpgsql(options.BuildConnectionString()));
 
         services.AddSingleton<IRelayDatabaseMigrator, PostgresRelayDatabaseMigrator>();

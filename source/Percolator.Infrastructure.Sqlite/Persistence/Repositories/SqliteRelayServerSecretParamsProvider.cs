@@ -15,7 +15,8 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 /// relay identity. Generated exactly once on first use and persisted in the encrypted vault;
 /// never leaves the relay host process.
 /// </summary>
-public sealed class SqliteRelayServerSecretParamsProvider : IRelayServerSecretParamsProvider
+public sealed class SqliteRelayServerSecretParamsProvider : IRelayServerSecretParamsProvider,
+    Percolator.Application.Hosting.IServerSecretParamsProvider
 {
     private readonly SemaphoreSlim _generationGate = new(1, 1);
     private readonly IDbContextFactory<PercolatorDbContext> _contextFactory;
