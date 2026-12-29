@@ -16,13 +16,14 @@ using Percolator.Domain.Common;
 public sealed class RelayStartupWorkflow
 {
     private readonly IReadOnlyList<IRelayLifecycleStep> _steps;
-    private readonly ILogger<RelayStartupWorkflow>? _logger;
+    private readonly ILogger<RelayStartupWorkflow> _logger;
 
     public RelayStartupWorkflow(
         IReadOnlyList<IRelayLifecycleStep> steps,
-        ILogger<RelayStartupWorkflow>? logger = null)
+        ILogger<RelayStartupWorkflow> logger)
     {
         ArgumentNullException.ThrowIfNull(steps);
+        ArgumentNullException.ThrowIfNull(logger);
         _steps = steps;
         _logger = logger;
     }

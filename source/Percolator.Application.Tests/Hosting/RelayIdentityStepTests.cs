@@ -1,6 +1,7 @@
 namespace Percolator.Application.Tests.Hosting;
 
 using System.Net;
+using Microsoft.Extensions.Logging.Abstractions;
 using Percolator.Application.Hosting;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Identities.ValueObjects;
@@ -156,7 +157,7 @@ public sealed class RelayIdentityStepTests
             new StartTransportStep(transport, IPAddress.Loopback, null),
         ];
 
-        var result = await new RelayStartupWorkflow(steps).RunAsync(new RelayLifecycleContext());
+        var result = await new RelayStartupWorkflow(steps, NullLogger<RelayStartupWorkflow>.Instance).RunAsync(new RelayLifecycleContext());
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be(RelayLifecycleErrorCodes.StartupFailed);

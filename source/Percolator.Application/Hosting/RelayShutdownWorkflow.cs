@@ -12,10 +12,11 @@ using Microsoft.Extensions.Logging;
 /// </summary>
 public sealed class RelayShutdownWorkflow
 {
-    private readonly ILogger<RelayShutdownWorkflow>? _logger;
+    private readonly ILogger<RelayShutdownWorkflow> _logger;
 
-    public RelayShutdownWorkflow(ILogger<RelayShutdownWorkflow>? logger = null)
+    public RelayShutdownWorkflow(ILogger<RelayShutdownWorkflow> logger)
     {
+        ArgumentNullException.ThrowIfNull(logger);
         _logger = logger;
     }
 

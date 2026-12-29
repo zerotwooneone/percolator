@@ -17,10 +17,8 @@ public sealed class RelayOpsSummaryLoggerTests
         nameof(RelayOpsSnapshot.PendingPipeCount),
         nameof(RelayOpsSnapshot.ActiveSwarmCount),
         nameof(RelayOpsSnapshot.NotificationSubscriberCount),
-        nameof(RelayOpsSnapshot.QueuedEnvelopeTotal),
         nameof(RelayOpsSnapshot.DroppedLivePushCount),
         nameof(RelayOpsSnapshot.RateLimitedDropCount),
-        nameof(RelayOpsSnapshot.DbPoolWaitCount),
     ];
 
     [Test]
@@ -31,10 +29,8 @@ public sealed class RelayOpsSummaryLoggerTests
             PendingPipeCount: 2,
             ActiveSwarmCount: 5,
             NotificationSubscriberCount: 11,
-            QueuedEnvelopeTotal: 101L,
             DroppedLivePushCount: 3L,
-            RateLimitedDropCount: 4L,
-            DbPoolWaitCount: 9L);
+            RateLimitedDropCount: 4L);
         var port = new RecordingSnapshotPort(snapshot);
         var logger = new RecordingLogger();
         var sut = new RelayOpsSummaryLogger(port, TimeProvider.System, logger, TimeSpan.FromMinutes(5));
@@ -48,8 +44,6 @@ public sealed class RelayOpsSummaryLoggerTests
         state.Should().HaveCount(WhitelistedAggregateKeys.Length);
         state.Select(kvp => kvp.Key).Should().BeEquivalentTo(WhitelistedAggregateKeys);
         state.Single(kvp => kvp.Key == nameof(RelayOpsSnapshot.ActivePipeCount)).Value.Should().Be(7);
-        state.Single(kvp => kvp.Key == nameof(RelayOpsSnapshot.QueuedEnvelopeTotal)).Value.Should().Be(101L);
-        state.Single(kvp => kvp.Key == nameof(RelayOpsSnapshot.DbPoolWaitCount)).Value.Should().Be(9L);
     }
 
     [Test]

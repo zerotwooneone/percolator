@@ -57,9 +57,7 @@ public sealed class RelayOpsSnapshotProviderTests
         (await rateLimiter.TryConsumeAsync(member, "mailbox.drain")).Should().BeFalse();
 
         var provider = new RelayOpsSnapshotProvider(
-            pipeBroker, swarmRegistry, notificationBroker, rateLimiter,
-            queuedEnvelopeTotal: () => 42L,
-            dbPoolWaitCount: () => 7L);
+            pipeBroker, swarmRegistry, notificationBroker, rateLimiter);
 
         var snapshot = provider.Capture();
 
@@ -67,10 +65,8 @@ public sealed class RelayOpsSnapshotProviderTests
         snapshot.PendingPipeCount.Should().Be(1);
         snapshot.ActiveSwarmCount.Should().Be(1);
         snapshot.NotificationSubscriberCount.Should().Be(1);
-        snapshot.QueuedEnvelopeTotal.Should().Be(42L);
         snapshot.DroppedLivePushCount.Should().Be(1L);
         snapshot.RateLimitedDropCount.Should().Be(1L);
-        snapshot.DbPoolWaitCount.Should().Be(7L);
     }
 
     private sealed class MutableClock : IDateTimeProvider

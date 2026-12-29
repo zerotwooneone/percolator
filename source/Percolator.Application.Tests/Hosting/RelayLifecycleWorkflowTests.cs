@@ -1,6 +1,7 @@
 namespace Percolator.Application.Tests.Hosting;
 
 using System.Net;
+using Microsoft.Extensions.Logging.Abstractions;
 using Percolator.Application.Hosting;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Model;
@@ -39,7 +40,7 @@ public sealed class RelayLifecycleWorkflowTests
         ];
 
         var context = new RelayLifecycleContext();
-        var result = await new RelayStartupWorkflow(steps).RunAsync(context);
+        var result = await new RelayStartupWorkflow(steps, NullLogger<RelayStartupWorkflow>.Instance).RunAsync(context);
 
         result.IsSuccess.Should().BeTrue();
         log.Should().Equal(
@@ -69,7 +70,7 @@ public sealed class RelayLifecycleWorkflowTests
             .ToArray();
 
         var context = new RelayLifecycleContext();
-        var result = await new RelayStartupWorkflow(steps).RunAsync(context);
+        var result = await new RelayStartupWorkflow(steps, NullLogger<RelayStartupWorkflow>.Instance).RunAsync(context);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be(RelayLifecycleErrorCodes.StartupFailed);
@@ -101,7 +102,7 @@ public sealed class RelayLifecycleWorkflowTests
         ];
 
         var context = new RelayLifecycleContext();
-        var result = await new RelayStartupWorkflow(steps).RunAsync(context);
+        var result = await new RelayStartupWorkflow(steps, NullLogger<RelayStartupWorkflow>.Instance).RunAsync(context);
 
         result.IsFailure.Should().BeTrue();
         result.Error.Code.Should().Be(RelayLifecycleErrorCodes.StartupFailed);
@@ -117,7 +118,7 @@ public sealed class RelayLifecycleWorkflowTests
         var migrator = new RecordingMigrator(log);
         IRelayLifecycleStep[] steps = [new RecordingComponentStep("transport", log)];
 
-        var result = await new RelayStartupWorkflow(steps).RunAsync(new RelayLifecycleContext());
+        var result = await new RelayStartupWorkflow(steps, NullLogger<RelayStartupWorkflow>.Instance).RunAsync(new RelayLifecycleContext());
 
         result.IsSuccess.Should().BeTrue();
         migrator.CallCount.Should().Be(0);
@@ -145,7 +146,7 @@ public sealed class RelayLifecycleWorkflowTests
         context.StartedComponents.Push(new RecordingHandle("b", log));
         context.StartedComponents.Push(new RecordingHandle("c", log));
 
-        await new RelayShutdownWorkflow().RunAsync(context);
+        await new RelayShutdownWorkflow(NullLogger<RelayShutdownWorkflow>.Instance).RunAsync(context);
 
         log.Should().Equal("stop:c", "stop:b", "stop:a");
         context.StartedComponents.Should().BeEmpty();
@@ -160,7 +161,7 @@ public sealed class RelayLifecycleWorkflowTests
         context.StartedComponents.Push(new ThrowingHandle("b", log));
         context.StartedComponents.Push(new RecordingHandle("c", log));
 
-        await new RelayShutdownWorkflow().RunAsync(context);
+        await new RelayShutdownWorkflow(NullLogger<RelayShutdownWorkflow>.Instance).RunAsync(context);
 
         log.Should().Equal("stop:c", "stop:b", "stop:a");
         context.StartedComponents.Should().BeEmpty();

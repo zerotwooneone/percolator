@@ -10,16 +10,12 @@ namespace Percolator.Application.Hosting;
 /// <param name="PendingPipeCount">Transfer pipes accepted but not yet streaming (gauge).</param>
 /// <param name="ActiveSwarmCount">Swarms currently tracked (gauge).</param>
 /// <param name="NotificationSubscriberCount">Live mailbox-push subscribers currently attached (gauge).</param>
-/// <param name="QueuedEnvelopeTotal">Envelopes queued across all mailboxes (gauge).</param>
 /// <param name="DroppedLivePushCount">Live pushes dropped on bounded subscriber channels (cumulative).</param>
 /// <param name="RateLimitedDropCount">Requests dropped by the authenticated-member rate limiter (cumulative).</param>
-/// <param name="DbPoolWaitCount">Times a caller had to wait for a pooled database connection (cumulative).</param>
 public sealed record RelayOpsSnapshot(
     int ActivePipeCount,
     int PendingPipeCount,
     int ActiveSwarmCount,
     int NotificationSubscriberCount,
-    long QueuedEnvelopeTotal,
     long DroppedLivePushCount,
-    long RateLimitedDropCount,
-    long DbPoolWaitCount);
+    long RateLimitedDropCount);

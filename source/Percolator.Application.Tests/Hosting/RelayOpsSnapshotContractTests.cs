@@ -14,10 +14,8 @@ public sealed class RelayOpsSnapshotContractTests
         nameof(RelayOpsSnapshot.PendingPipeCount),
         nameof(RelayOpsSnapshot.ActiveSwarmCount),
         nameof(RelayOpsSnapshot.NotificationSubscriberCount),
-        nameof(RelayOpsSnapshot.QueuedEnvelopeTotal),
         nameof(RelayOpsSnapshot.DroppedLivePushCount),
         nameof(RelayOpsSnapshot.RateLimitedDropCount),
-        nameof(RelayOpsSnapshot.DbPoolWaitCount),
     ];
 
     [Test]

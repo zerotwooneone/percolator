@@ -155,15 +155,12 @@ internal static class ServeComposition
         services.AddSingleton<IPeerTransportServer>(sp => sp.GetRequiredService<KestrelPeerTransportServer>());
 
         // Aggregate-only ops telemetry (§3.8 H-6) — the host's sole observability
-        // surface. The two persistence-side gauges have no cheap in-memory source
-        // yet; they are wired to constant-zero samplers until one lands.
+        // surface. Only counters with a real in-memory source are emitted.
         services.AddSingleton<IRelayOpsSnapshot>(sp => new RelayOpsSnapshotProvider(
             sp.GetRequiredService<InMemoryTransferPipeBroker>(),
             sp.GetRequiredService<InMemorySwarmTrackerRegistry>(),
             sp.GetRequiredService<InMemoryMailboxNotificationBroker>(),
-            sp.GetRequiredService<InMemoryAuthenticatedMemberRateLimiter>(),
-            () => 0L, // QueuedEnvelopeTotal — no in-memory sampler exists yet.
-            () => 0L)); // DbPoolWaitCount — no in-memory sampler exists yet.
+            sp.GetRequiredService<InMemoryAuthenticatedMemberRateLimiter>()));
         services.AddHostedService(sp => new RelayOpsSummaryLogger(
             sp.GetRequiredService<IRelayOpsSnapshot>(),
             TimeProvider.System,

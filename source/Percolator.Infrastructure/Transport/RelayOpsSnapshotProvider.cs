@@ -6,10 +6,9 @@ using Percolator.Application.Hosting;
 /// <summary>
 /// <see cref="IRelayOpsSnapshot"/> over the in-memory relay components —
 /// strictly coarse aggregate counters via atomic reads, zero database queries.
-/// The two persistence-side aggregates (<see cref="RelayOpsSnapshot.QueuedEnvelopeTotal"/>
-/// and <see cref="RelayOpsSnapshot.DbPoolWaitCount"/>) arrive as
-/// composition-supplied sample delegates so this provider never reaches into
-/// hot tables or concrete persistence types.
+/// Only counters with a real in-memory source are emitted; persistence-side
+/// aggregates have no cheap atomic sampler and are deliberately absent rather
+/// than faked.
 /// </summary>
 public sealed class RelayOpsSnapshotProvider : IRelayOpsSnapshot
 {
@@ -17,30 +16,22 @@ public sealed class RelayOpsSnapshotProvider : IRelayOpsSnapshot
     private readonly InMemorySwarmTrackerRegistry _swarmRegistry;
     private readonly InMemoryMailboxNotificationBroker _notificationBroker;
     private readonly InMemoryAuthenticatedMemberRateLimiter _rateLimiter;
-    private readonly Func<long> _queuedEnvelopeTotal;
-    private readonly Func<long> _dbPoolWaitCount;
 
     public RelayOpsSnapshotProvider(
         InMemoryTransferPipeBroker pipeBroker,
         InMemorySwarmTrackerRegistry swarmRegistry,
         InMemoryMailboxNotificationBroker notificationBroker,
-        InMemoryAuthenticatedMemberRateLimiter rateLimiter,
-        Func<long> queuedEnvelopeTotal,
-        Func<long> dbPoolWaitCount)
+        InMemoryAuthenticatedMemberRateLimiter rateLimiter)
     {
         ArgumentNullException.ThrowIfNull(pipeBroker);
         ArgumentNullException.ThrowIfNull(swarmRegistry);
         ArgumentNullException.ThrowIfNull(notificationBroker);
         ArgumentNullException.ThrowIfNull(rateLimiter);
-        ArgumentNullException.ThrowIfNull(queuedEnvelopeTotal);
-        ArgumentNullException.ThrowIfNull(dbPoolWaitCount);
 
         _pipeBroker = pipeBroker;
         _swarmRegistry = swarmRegistry;
         _notificationBroker = notificationBroker;
         _rateLimiter = rateLimiter;
-        _queuedEnvelopeTotal = queuedEnvelopeTotal;
-        _dbPoolWaitCount = dbPoolWaitCount;
     }
 
     public RelayOpsSnapshot Capture() => new(
@@ -48,8 +39,6 @@ public sealed class RelayOpsSnapshotProvider : IRelayOpsSnapshot
         PendingPipeCount: _pipeBroker.PendingPipeCount,
         ActiveSwarmCount: _swarmRegistry.ActiveSwarmCount,
         NotificationSubscriberCount: _notificationBroker.SubscriberCount,
-        QueuedEnvelopeTotal: _queuedEnvelopeTotal(),
         DroppedLivePushCount: _notificationBroker.DroppedLivePushCount,
-        RateLimitedDropCount: _rateLimiter.RateLimitedDropCount,
-        DbPoolWaitCount: _dbPoolWaitCount());
+        RateLimitedDropCount: _rateLimiter.RateLimitedDropCount);
 }

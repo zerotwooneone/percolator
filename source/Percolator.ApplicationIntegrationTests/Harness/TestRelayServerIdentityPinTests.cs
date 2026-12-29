@@ -2,6 +2,7 @@ namespace Percolator.ApplicationIntegrationTests.Harness;
 
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using Percolator.Application.Hosting;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Identities;
@@ -36,7 +37,7 @@ public sealed class TestRelayServerIdentityPinTests
         // The real workflow rolls the failure up as STARTUP_FAILED (per its
         // wrapping contract) — and nothing ever reached the socket-binding steps.
         var context = new RelayLifecycleContext();
-        var workflowResult = await new RelayStartupWorkflow(boot.Steps)
+        var workflowResult = await new RelayStartupWorkflow(boot.Steps, NullLogger<RelayStartupWorkflow>.Instance)
             .RunAsync(context)
             .ConfigureAwait(false);
         workflowResult.IsFailure.Should().BeTrue();

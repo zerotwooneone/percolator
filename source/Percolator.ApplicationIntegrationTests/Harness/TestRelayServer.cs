@@ -10,6 +10,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Percolator.Application.Hosting;
 using Percolator.Application.Ports;
 using Percolator.Domain.Common;
@@ -91,7 +92,7 @@ public sealed class TestRelayServer : IAsyncDisposable
         var context = new RelayLifecycleContext();
         var startup = await new RelayStartupWorkflow(
                 boot.Steps,
-                boot.Services.GetService<ILogger<RelayStartupWorkflow>>())
+                boot.Services.GetService<ILogger<RelayStartupWorkflow>>() ?? NullLogger<RelayStartupWorkflow>.Instance)
             .RunAsync(context)
             .ConfigureAwait(false);
 
@@ -467,7 +468,7 @@ public sealed class TestRelayServer : IAsyncDisposable
     {
         // Shared shutdown path — reverse-order, best-effort teardown of whatever the
         // startup workflow pushed (transport → STUN), mirroring the production host.
-        await new RelayShutdownWorkflow(_serviceProvider.GetService<ILogger<RelayShutdownWorkflow>>())
+        await new RelayShutdownWorkflow(_serviceProvider.GetService<ILogger<RelayShutdownWorkflow>>() ?? NullLogger<RelayShutdownWorkflow>.Instance)
             .RunAsync(_lifecycleContext)
             .ConfigureAwait(false);
 

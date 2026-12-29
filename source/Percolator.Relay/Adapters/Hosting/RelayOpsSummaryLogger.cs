@@ -80,10 +80,8 @@ internal sealed class RelayOpsSummaryLogger : BackgroundService
             new(nameof(RelayOpsSnapshot.PendingPipeCount), snapshot.PendingPipeCount),
             new(nameof(RelayOpsSnapshot.ActiveSwarmCount), snapshot.ActiveSwarmCount),
             new(nameof(RelayOpsSnapshot.NotificationSubscriberCount), snapshot.NotificationSubscriberCount),
-            new(nameof(RelayOpsSnapshot.QueuedEnvelopeTotal), snapshot.QueuedEnvelopeTotal),
             new(nameof(RelayOpsSnapshot.DroppedLivePushCount), snapshot.DroppedLivePushCount),
             new(nameof(RelayOpsSnapshot.RateLimitedDropCount), snapshot.RateLimitedDropCount),
-            new(nameof(RelayOpsSnapshot.DbPoolWaitCount), snapshot.DbPoolWaitCount),
         };
 
         _logger.Log(LogLevel.Information, SummaryEventId, state, exception: null, formatter: FormatSummary);
