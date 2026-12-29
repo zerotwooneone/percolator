@@ -8,6 +8,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Pin EF runtime packages at the Design level: Npgsql 11.0.0's floor
+         resolves 11.0.0 while Design 11.0.1 compiles this assembly against
+         11.0.1.0 — a self-contained publish then ships a core assembly older
+         than the compiled references (FileNotFoundException at startup). -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="11.0.1" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="11.0.1" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.1">
       <PrivateAssets>all</PrivateAssets>

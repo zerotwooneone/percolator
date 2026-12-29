@@ -15,21 +15,42 @@
 
 name: percolator-relay-dev
 
-secrets:
-  postgres_password:
-    file: ./Deploy/secrets/postgres_password
-  pg_tls_cert:
-    file: ./Deploy/postgres/tls/server.crt
-  pg_tls_key:
-    file: ./Deploy/postgres/tls/server.key
-  relay_signing_private_key:
-    file: ./Deploy/secrets/relay_signing_private_key
-  relay_signing_public_key:
-    file: ./Deploy/secrets/relay_signing_public_key
-  relay_server_secret_params:
-    file: ./Deploy/secrets/relay_server_secret_params
-
+# ----------------------------------------------------------------------------
+# secrets-init — stages DEV secret material into named volumes with the
+# ownership/mode each consumer enforces. Standalone `docker compose` does NOT
+# honor uid/gid/mode on `secrets:` mounts (swarm-only), so this staging step is
+# what makes SecretFileReader's fail-closed "no group/world bits" gate and
+# Postgres's key-permission check pass in dev:
+#   relay-secrets → /run/secrets in `relay`   (uid 1654 `app`, mode 0400)
+#   pg-secrets    → /run/secrets in `postgres` (uid 999 `postgres`, mode 0400;
+#                   the password file stays root-owned 0400 — docker-entrypoint
+#                   reads POSTGRES_PASSWORD_FILE as root during initdb)
+# Runs once then exits; both services depend on its successful completion.
+# ----------------------------------------------------------------------------
 services:
+
+  secrets-init:
+    image: postgres:17
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        cp /src/postgres_password /src/relay_signing_private_key \
+           /src/relay_signing_public_key /src/relay_server_secret_params /relay/
+        chown -R 1654:1654 /relay
+        chmod 0400 /relay/*
+        cp /src/postgres_password /pg/postgres_password
+        cp /tls-src/server.crt /pg/pg_tls_cert
+        cp /tls-src/server.key /pg/pg_tls_key
+        chown 999:999 /pg/pg_tls_cert /pg/pg_tls_key
+        chmod 0400 /pg/*
+    volumes:
+      - ./Deploy/secrets:/src:ro
+      - ./Deploy/postgres/tls:/tls-src:ro
+      - relay-secrets:/relay
+      - pg-secrets:/pg
+    restart: "no"
 
   # -------------------------------------------------------------------------
   # postgres:17 — dev persistence, TLS ENABLED (self-signed cert) so the
@@ -38,35 +59,32 @@ services:
   # -------------------------------------------------------------------------
   postgres:
     image: postgres:17
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
     environment:
       POSTGRES_DB: percolator_relay
       POSTGRES_USER: percolator_relay
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
-    # ssl=on + cert/key delivered as secrets (uid 999 = `postgres` user in the
-    # official image; key must be owned by postgres or root with <=0600/0640
-    # perms — secrets mounts satisfy that). log_statement/log_min_duration
-    # disabled per Postgres privacy hygiene (plan §3.6).
+    # ssl=on + cert/key staged by secrets-init at uid 999 mode 0400 — Postgres
+    # requires the private key to disallow group/other access. Each `-c` and
+    # its `name=value` are separate argv elements (a single "-c name=value"
+    # token makes the value the parameter name). log_statement/
+    # log_min_duration disabled per Postgres privacy hygiene (plan §3.6).
     command:
       - postgres
-      - -c ssl=on
-      - -c ssl_cert_file=/run/secrets/pg_tls_cert
-      - -c ssl_key_file=/run/secrets/pg_tls_key
-      - -c log_statement=none
-      - -c log_min_duration_statement=-1
-    secrets:
-      - source: postgres_password
-        uid: "0"
-        gid: "0"
-        mode: 0400
-      - source: pg_tls_cert
-        uid: "999"
-        gid: "999"
-        mode: 0444
-      - source: pg_tls_key
-        uid: "999"
-        gid: "999"
-        mode: 0400
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/secrets/pg_tls_cert
+      - -c
+      - ssl_key_file=/run/secrets/pg_tls_key
+      - -c
+      - log_statement=none
+      - -c
+      - log_min_duration_statement=-1
     volumes:
+      - pg-secrets:/run/secrets:ro
       - pgdata:/var/lib/postgresql/data
     ports:
       # OPTIONAL: publish on loopback so the relay binary can run directly on
@@ -91,6 +109,8 @@ services:
       dockerfile: Percolator.Relay/Dockerfile
     image: percolator-relay:dev
     depends_on:
+      secrets-init:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
     environment:
@@ -140,27 +160,12 @@ services:
       # ---- Runtime ----------------------------------------------------------
       # H-3: ~75% of the 512m mem_limit below (384 MiB, hex).
       DOTNET_GCHeapHardLimit: "0x18000000"
-    # All root secrets + the DB password arrive as file mounts. uid/gid 1654 =
-    # the `app` user baked into the dotnet base image; mode 0400 satisfies
-    # SecretFileReader's "no group/world-readable" fail-closed gate (§3.6).
-    secrets:
-      - source: postgres_password
-        uid: "1654"
-        gid: "1654"
-        mode: 0400
-      - source: relay_signing_private_key
-        uid: "1654"
-        gid: "1654"
-        mode: 0400
-      - source: relay_signing_public_key
-        uid: "1654"
-        gid: "1654"
-        mode: 0400
-      - source: relay_server_secret_params
-        uid: "1654"
-        gid: "1654"
-        mode: 0400
+    # All root secrets + the DB password arrive at /run/secrets via the
+    # relay-secrets volume staged by secrets-init at uid 1654 (`app`) mode
+    # 0400 — satisfying SecretFileReader's "no group/world-readable"
+    # fail-closed gate (§3.6) without swarm-only secrets uid/mode support.
     volumes:
+      - relay-secrets:/run/secrets:ro
       - relay-blobs:/var/lib/percolator-relay/blobs
     tmpfs:
       - /tmp
@@ -190,3 +195,5 @@ services:
 volumes:
   pgdata:
   relay-blobs:
+  relay-secrets:
+  pg-secrets:

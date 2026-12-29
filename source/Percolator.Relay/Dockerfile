@@ -18,10 +18,10 @@
 # -----------------------------------------------------------------------------
 # build — full SDK, self-contained publish for linux-x64
 # -----------------------------------------------------------------------------
-# TODO(pin): replace the sha256 below with the current sdk:11.0 manifest digest
-#            at build time (see header). A zero digest can never resolve — that
-#            is intentional fail-closed behaviour.
-FROM mcr.microsoft.com/dotnet/sdk:11.0@sha256:0000000000000000000000000000000000000000000000000000000000000000 AS build
+# Pinned 2026-02-25 (regenerate via the header command when bumping).
+
+
+FROM mcr.microsoft.com/dotnet/sdk:11.0@sha256:d50f6bd1a60bcc7a16eb0ea542e5663a7ddba5308a35f106c53e5c4465873831 AS build
 WORKDIR /src
 
 # Restore layer: copy only the csproj graph so `dotnet restore` stays cached
@@ -53,9 +53,9 @@ RUN dotnet publish Percolator.Relay/Percolator.Relay.csproj \
 # -----------------------------------------------------------------------------
 # runtime — runtime-deps (glibc), self-contained, non-root, read-only root fs
 # -----------------------------------------------------------------------------
-# TODO(pin): replace the sha256 below with the current runtime-deps:11.0
-#            manifest digest at build time (see header).
-FROM mcr.microsoft.com/dotnet/runtime-deps:11.0@sha256:0000000000000000000000000000000000000000000000000000000000000000 AS runtime
+# Pinned 2026-02-25.
+
+FROM mcr.microsoft.com/dotnet/runtime-deps:11.0@sha256:df0ffe61a018c67f82a4e12b9cf7197aa163ec5395e6ed8ecd9d4d6ac3dc3257 AS runtime
 
 # The dotnet base images ship a non-root `app` user (uid 1654, $APP_UID).
 # The blob root is the only durable writable path — compose mounts a named
