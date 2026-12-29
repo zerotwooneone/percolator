@@ -23,6 +23,7 @@ using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Common;
 using Percolator.Infrastructure.DependencyInjection;
 using Percolator.Infrastructure.Events;
+using Percolator.Infrastructure.Maintenance;
 using Percolator.Infrastructure.Plugins.BlobStorage;
 using Percolator.Infrastructure.Postgres.DependencyInjection;
 using Percolator.Infrastructure.Security;
@@ -110,6 +111,16 @@ internal static class ServeComposition
             storageDirectory: bundle.BlobRoot.Path,
             maxCacheQuotaBytes: bundle.BlobLimits.MaxQuotaBytes,
             blobTtl: bundle.BlobLimits.Ttl));
+
+        // Pending-registration TTL prune — expires unreviewed PendingApproval
+        // rows while preserving latched Approved/Rejected/Blocked decisions.
+        services.AddHostedService(sp => new RelayPendingRegistrationPruner(
+            sp.GetRequiredService<IPendingMailboxRegistrationRepository>(),
+            sp.GetRequiredService<IEventPublisher>(),
+            TimeProvider.System,
+            sp.GetRequiredService<ILogger<RelayPendingRegistrationPruner>>(),
+            relayIdentityId,
+            bundle.HostingPolicy.PendingRegistrationTtl));
 
         // One InMemoryEventBus backs all three plugin event ports (§2.6).
         services.AddSingleton<InMemoryEventBus>();

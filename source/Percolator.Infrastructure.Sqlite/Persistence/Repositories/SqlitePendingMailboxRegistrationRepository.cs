@@ -54,6 +54,37 @@ public sealed class SqlitePendingMailboxRegistrationRepository : IPendingMailbox
         return entities.Select(MapEntityToDomain).ToList();
     }
 
+    public async Task<int> CountPendingByRelayIdAsync(
+        PublicIdentityId relayIdentityId,
+        CancellationToken ct = default)
+    {
+        string relayIdStr = relayIdentityId.Value.ToString();
+        int pendingStatus = (int)RegistrationModerationStatus.PendingApproval;
+
+        await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        return await db.PendingMailboxRegistrations
+            .CountAsync(p => p.RelayId == relayIdStr && p.Status == pendingStatus, ct)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<int> PruneStalePendingRegistrationsAsync(
+        PublicIdentityId relayIdentityId,
+        DateTimeOffset requestedBeforeUtc,
+        CancellationToken ct = default)
+    {
+        string relayIdStr = relayIdentityId.Value.ToString();
+        int pendingStatus = (int)RegistrationModerationStatus.PendingApproval;
+
+        await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        // Single-writer embedded store — a bounded row set per sweep is already
+        // enforced by the caller's TTL window; no batching needed here.
+        return await db.PendingMailboxRegistrations
+            .Where(p => p.RelayId == relayIdStr && p.Status == pendingStatus
+                && p.RequestedAtUtc < requestedBeforeUtc)
+            .ExecuteDeleteAsync(ct)
+            .ConfigureAwait(false);
+    }
+
     public async Task SaveAsync(
         PendingMailboxRegistration registration,
         CancellationToken ct = default)

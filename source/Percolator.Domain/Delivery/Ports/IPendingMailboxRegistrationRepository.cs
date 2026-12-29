@@ -1,5 +1,6 @@
 namespace Percolator.Domain.Delivery.Ports;
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,6 +15,15 @@ public interface IPendingMailboxRegistrationRepository
 
     Task<IReadOnlyList<PendingMailboxRegistration>> GetPendingByRelayIdAsync(
         PublicIdentityId relayIdentityId,
+        CancellationToken ct = default);
+
+    Task<int> CountPendingByRelayIdAsync(
+        PublicIdentityId relayIdentityId,
+        CancellationToken ct = default);
+
+    Task<int> PruneStalePendingRegistrationsAsync(
+        PublicIdentityId relayIdentityId,
+        DateTimeOffset requestedBeforeUtc,
         CancellationToken ct = default);
 
     Task SaveAsync(

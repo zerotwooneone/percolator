@@ -53,6 +53,54 @@ public sealed class PostgresPendingMailboxRegistrationRepository : IPendingMailb
         return entities.Select(MapEntityToDomain).ToList();
     }
 
+    public async Task<int> CountPendingByRelayIdAsync(
+        PublicIdentityId relayIdentityId,
+        CancellationToken ct = default)
+    {
+        string relayIdStr = relayIdentityId.Value.ToString();
+        int pendingStatus = (int)RegistrationModerationStatus.PendingApproval;
+
+        await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        return await db.PendingMailboxRegistrations
+            .CountAsync(p => p.RelayId == relayIdStr && p.Status == pendingStatus, ct)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<int> PruneStalePendingRegistrationsAsync(
+        PublicIdentityId relayIdentityId,
+        DateTimeOffset requestedBeforeUtc,
+        CancellationToken ct = default)
+    {
+        const int batchSize = 500;
+        string relayIdStr = relayIdentityId.Value.ToString();
+        int pendingStatus = (int)RegistrationModerationStatus.PendingApproval;
+
+        await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        int total = 0;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            // Bounded batches keep per-statement lock time small on a flooded table.
+            // ctid subquery is the portable way to LIMIT a DELETE on Postgres.
+            int deleted = await db.Database.ExecuteSqlAsync(
+                $"""
+                DELETE FROM pending_mailbox_registrations
+                WHERE ctid IN (
+                    SELECT ctid FROM pending_mailbox_registrations
+                    WHERE relay_id = {relayIdStr}
+                      AND status = {pendingStatus}
+                      AND requested_at_utc < {requestedBeforeUtc}
+                    LIMIT {batchSize})
+                """, ct).ConfigureAwait(false);
+
+            total += deleted;
+            if (deleted < batchSize)
+            {
+                return total;
+            }
+        }
+    }
+
     public async Task SaveAsync(
         PendingMailboxRegistration registration,
         CancellationToken ct = default)

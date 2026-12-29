@@ -99,6 +99,10 @@ public sealed class LiveMailboxPushTests
             => Task.FromResult<PendingMailboxRegistration?>(null);
         public Task<IReadOnlyList<PendingMailboxRegistration>> GetPendingByRelayIdAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<PendingMailboxRegistration>>(Array.Empty<PendingMailboxRegistration>());
+        public Task<int> CountPendingByRelayIdAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default)
+            => Task.FromResult(0);
+        public Task<int> PruneStalePendingRegistrationsAsync(PublicIdentityId relayIdentityId, DateTimeOffset requestedBeforeUtc, CancellationToken ct = default)
+            => Task.FromResult(0);
         public Task SaveAsync(PendingMailboxRegistration registration, CancellationToken ct = default)
             => Task.CompletedTask;
         public Task UpdateStatusAsync(PublicIdentityId relayIdentityId, PublicIdentityId applicantIdentityId, RegistrationModerationStatus status, CancellationToken ct = default)

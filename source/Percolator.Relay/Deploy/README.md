@@ -206,6 +206,8 @@ seconds**; sizes are bytes unless noted.
 | `POLICY__MAXMAILBOXES` | no | `1024` | `RelayHostingPolicy` ceiling |
 | `POLICY__MAXMAILBOXBYTES` | no | `67108864` (64 MiB) | Per-mailbox byte ceiling |
 | `POLICY__ENVELOPETTL` | no | `1209600` (14 d) | Queued-envelope TTL, seconds (physical prune) |
+| `POLICY__MAXPENDINGREGISTRATIONS` | no | `1000` | Pending-approval backlog cap; new submissions get `ResourceExhausted` at limit |
+| `POLICY__PENDINGREGISTRATIONTTL` | no | `604800` (7 d) | Unreviewed `PendingApproval` TTL, seconds; decided rows are never pruned |
 | `RATELIMIT__MAXREQUESTSPERMINUTE` | no | `120` | `AuthenticatedMemberRateLimiterOptions` field |
 | `RATELIMIT__WINDOW` | no | `60` | Rate-limit window, seconds |
 | `BLOBS__MAXQUOTABYTES` | no | `5368709120` (5 GiB) | Blob-root quota (feeds `RelayBlobRetentionPruner`) |
@@ -229,7 +231,8 @@ REGISTRATIONSTRATEGY}`; `LIMITS__*` =
 `{MAXCONCURRENTCONNECTIONS, MAXSTREAMSPERCONNECTION,
 INITIALCONNECTIONWINDOWSIZE, INITIALSTREAMWINDOWSIZE, KEEPALIVEPINGDELAY,
 KEEPALIVEPINGTIMEOUT, MAXRECEIVEMESSAGESIZE}`; `POLICY__*` =
-`{MAXMAILBOXES, MAXMAILBOXBYTES, ENVELOPETTL}`; `BLOBS__*` =
+`{MAXMAILBOXES, MAXMAILBOXBYTES, ENVELOPETTL, MAXPENDINGREGISTRATIONS,
+PENDINGREGISTRATIONTTL}`; `BLOBS__*` =
 `{MAXQUOTABYTES, TTL}`.
 
 **Verb env subsets:** `migrate` reads `POSTGRES__*` only; `identity` reads

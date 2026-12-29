@@ -31,6 +31,9 @@ public sealed record RelayHostingPolicy
     public const long DefaultMaxMailboxBytes = 64L * 1024 * 1024;
     public static readonly TimeSpan DefaultEnvelopeTtl = TimeSpan.FromDays(14);
 
+    public const int DefaultMaxPendingRegistrations = 1000;
+    public static readonly TimeSpan DefaultPendingRegistrationTtl = TimeSpan.FromDays(7);
+
     public const int DefaultMaxActiveSwarms = 256;
     public const int DefaultMaxPeersPerSwarm = 64;
     public static readonly TimeSpan DefaultSwarmPeerEntryTtl = TimeSpan.FromMinutes(5);
@@ -46,6 +49,8 @@ public sealed record RelayHostingPolicy
     public int MaxMailboxes { get; init; }
     public long MaxMailboxBytes { get; init; }
     public TimeSpan EnvelopeTtl { get; init; }
+    public int MaxPendingRegistrations { get; init; }
+    public TimeSpan PendingRegistrationTtl { get; init; }
     public int MaxOneTimePreKeysPerIdentity { get; init; }
     public int MaxActiveSwarms { get; init; }
     public int MaxPeersPerSwarm { get; init; }
@@ -71,6 +76,8 @@ public sealed record RelayHostingPolicy
         int maxMailboxes = DefaultMaxMailboxes,
         long maxMailboxBytes = DefaultMaxMailboxBytes,
         TimeSpan? envelopeTtl = null,
+        int maxPendingRegistrations = DefaultMaxPendingRegistrations,
+        TimeSpan? pendingRegistrationTtl = null,
         int maxOneTimePreKeysPerIdentity = DefaultMaxOneTimePreKeys,
         int maxActiveSwarms = DefaultMaxActiveSwarms,
         int maxPeersPerSwarm = DefaultMaxPeersPerSwarm,
@@ -84,6 +91,9 @@ public sealed record RelayHostingPolicy
         if (maxMailboxBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxMailboxBytes));
         var ttl = envelopeTtl ?? DefaultEnvelopeTtl;
         if (ttl <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(envelopeTtl));
+        if (maxPendingRegistrations <= 0) throw new ArgumentOutOfRangeException(nameof(maxPendingRegistrations));
+        var pendingTtl = pendingRegistrationTtl ?? DefaultPendingRegistrationTtl;
+        if (pendingTtl <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(pendingRegistrationTtl));
         if (maxOneTimePreKeysPerIdentity <= 0) throw new ArgumentOutOfRangeException(nameof(maxOneTimePreKeysPerIdentity));
         if (maxActiveSwarms <= 0) throw new ArgumentOutOfRangeException(nameof(maxActiveSwarms));
         if (maxPeersPerSwarm <= 0) throw new ArgumentOutOfRangeException(nameof(maxPeersPerSwarm));
@@ -101,6 +111,8 @@ public sealed record RelayHostingPolicy
         MaxMailboxes = maxMailboxes;
         MaxMailboxBytes = maxMailboxBytes;
         EnvelopeTtl = ttl;
+        MaxPendingRegistrations = maxPendingRegistrations;
+        PendingRegistrationTtl = pendingTtl;
         MaxOneTimePreKeysPerIdentity = maxOneTimePreKeysPerIdentity;
         MaxActiveSwarms = maxActiveSwarms;
         MaxPeersPerSwarm = maxPeersPerSwarm;

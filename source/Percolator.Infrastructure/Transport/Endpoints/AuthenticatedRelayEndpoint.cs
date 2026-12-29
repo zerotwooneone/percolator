@@ -196,6 +196,16 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
                 return await ProvisionMailboxAsync(request, account, registrationId, context);
             }
 
+            // Pending-backlog bound (P-3): only brand-new rows consume quota —
+            // re-requests from an already-pending applicant hit the upsert
+            // conflict path and keep their original row.
+            if (pending == null
+                && await _pendingRegistrationRepo.CountPendingByRelayIdAsync(_relayIdentityId, context.CancellationToken)
+                        .ConfigureAwait(false) >= policy.MaxPendingRegistrations)
+            {
+                throw new RpcException(new Status(StatusCode.ResourceExhausted, "Registration queue is full."));
+            }
+
             var registration = new PendingMailboxRegistration(
                 _relayIdentityId,
                 ownerIdentityId,

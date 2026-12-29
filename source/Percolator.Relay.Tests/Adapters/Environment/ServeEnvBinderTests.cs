@@ -60,6 +60,8 @@ public class ServeEnvBinderTests
         bundle.HostingPolicy.MaxMailboxes.Should().Be(RelayHostingPolicy.DefaultMaxMailboxes);
         bundle.HostingPolicy.MaxMailboxBytes.Should().Be(RelayHostingPolicy.DefaultMaxMailboxBytes);
         bundle.HostingPolicy.EnvelopeTtl.Should().Be(RelayHostingPolicy.DefaultEnvelopeTtl);
+        bundle.HostingPolicy.MaxPendingRegistrations.Should().Be(RelayHostingPolicy.DefaultMaxPendingRegistrations);
+        bundle.HostingPolicy.PendingRegistrationTtl.Should().Be(RelayHostingPolicy.DefaultPendingRegistrationTtl);
         bundle.RateLimit.MaxRequestsPerMinute.Should().Be(120);
         bundle.RateLimit.Window.Should().Be(TimeSpan.FromMinutes(1));
         bundle.TransportLimits.MaxConcurrentConnections.Should().BeNull();
@@ -238,6 +240,12 @@ public class ServeEnvBinderTests
     [TestCase(ServeEnvBinder.PolicyEnvelopeTtlKey, "0")]
     [TestCase(ServeEnvBinder.PolicyEnvelopeTtlKey, "-86400")]
     [TestCase(ServeEnvBinder.PolicyEnvelopeTtlKey, "abc")]
+    [TestCase(ServeEnvBinder.PolicyMaxPendingRegistrationsKey, "0")]
+    [TestCase(ServeEnvBinder.PolicyMaxPendingRegistrationsKey, "-3")]
+    [TestCase(ServeEnvBinder.PolicyMaxPendingRegistrationsKey, "abc")]
+    [TestCase(ServeEnvBinder.PolicyPendingRegistrationTtlKey, "0")]
+    [TestCase(ServeEnvBinder.PolicyPendingRegistrationTtlKey, "-3600")]
+    [TestCase(ServeEnvBinder.PolicyPendingRegistrationTtlKey, "abc")]
     public void Bind_WhenPolicyBoundMalformed_ReturnsConfigInvalid(string key, string raw)
     {
         var vars = ValidVars();
@@ -255,6 +263,8 @@ public class ServeEnvBinderTests
         vars[ServeEnvBinder.PolicyMaxMailboxesKey] = "4096";
         vars[ServeEnvBinder.PolicyMaxMailboxBytesKey] = "134217728";
         vars[ServeEnvBinder.PolicyEnvelopeTtlKey] = "604800";
+        vars[ServeEnvBinder.PolicyMaxPendingRegistrationsKey] = "250";
+        vars[ServeEnvBinder.PolicyPendingRegistrationTtlKey] = "259200";
 
         var result = ServeEnvBinder.Bind(Env(vars), _secrets);
 
@@ -262,6 +272,8 @@ public class ServeEnvBinderTests
         result.Value.HostingPolicy.MaxMailboxes.Should().Be(4096);
         result.Value.HostingPolicy.MaxMailboxBytes.Should().Be(134217728L);
         result.Value.HostingPolicy.EnvelopeTtl.Should().Be(TimeSpan.FromDays(7));
+        result.Value.HostingPolicy.MaxPendingRegistrations.Should().Be(250);
+        result.Value.HostingPolicy.PendingRegistrationTtl.Should().Be(TimeSpan.FromDays(3));
     }
 
     [TestCase(ServeEnvBinder.RateLimitMaxRequestsPerMinuteKey, "0")]

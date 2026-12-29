@@ -56,6 +56,8 @@ internal static class ServeEnvBinder
     internal const string PolicyMaxMailboxesKey = Prefix + "POLICY__MAXMAILBOXES";
     internal const string PolicyMaxMailboxBytesKey = Prefix + "POLICY__MAXMAILBOXBYTES";
     internal const string PolicyEnvelopeTtlKey = Prefix + "POLICY__ENVELOPETTL";
+    internal const string PolicyMaxPendingRegistrationsKey = Prefix + "POLICY__MAXPENDINGREGISTRATIONS";
+    internal const string PolicyPendingRegistrationTtlKey = Prefix + "POLICY__PENDINGREGISTRATIONTTL";
 
     internal const string RateLimitMaxRequestsPerMinuteKey = Prefix + "RATELIMIT__MAXREQUESTSPERMINUTE";
     internal const string RateLimitWindowKey = Prefix + "RATELIMIT__WINDOW";
@@ -188,6 +190,18 @@ internal static class ServeEnvBinder
             return Fail(envelopeTtl.Error);
         }
 
+        var maxPending = EnvParsing.OptionalPositiveInt(env, PolicyMaxPendingRegistrationsKey, RelayHostingPolicy.DefaultMaxPendingRegistrations);
+        if (maxPending.IsFailure)
+        {
+            return Fail(maxPending.Error);
+        }
+
+        var pendingTtl = EnvParsing.OptionalSeconds(env, PolicyPendingRegistrationTtlKey, RelayHostingPolicy.DefaultPendingRegistrationTtl);
+        if (pendingTtl.IsFailure)
+        {
+            return Fail(pendingTtl.Error);
+        }
+
         // AutoApproveLocalhost is pinned false (§3.4) — never an env toggle.
         var hostingPolicy = new RelayHostingPolicy(
             registrationStrategy: strategy.Value,
@@ -195,7 +209,9 @@ internal static class ServeEnvBinder
             enabledFeatures: features.Value,
             maxMailboxes: maxMailboxes.Value,
             maxMailboxBytes: maxMailboxBytes.Value,
-            envelopeTtl: envelopeTtl.Value);
+            envelopeTtl: envelopeTtl.Value,
+            maxPendingRegistrations: maxPending.Value,
+            pendingRegistrationTtl: pendingTtl.Value);
 
         var maxRequestsPerMinute = EnvParsing.OptionalPositiveInt(env, RateLimitMaxRequestsPerMinuteKey, 120);
         if (maxRequestsPerMinute.IsFailure)

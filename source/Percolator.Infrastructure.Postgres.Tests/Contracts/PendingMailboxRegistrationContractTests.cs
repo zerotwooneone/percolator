@@ -105,6 +105,74 @@ public abstract class PendingMailboxRegistrationRepositoryContractTests
         var pending = await repo.GetPendingByRelayIdAsync(relayId);
         pending.Should().HaveCount(1);
     }
+
+    [Test]
+    public async Task CountPendingByRelayId_CountsOnlyPendingForThatRelay()
+    {
+        var repo = await CreateRepositoryAsync();
+        var relayId = PublicIdentityId.New();
+        var otherRelay = PublicIdentityId.New();
+
+        await repo.SaveAsync(new PendingMailboxRegistration(
+            relayId, PublicIdentityId.New(), RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+        await repo.SaveAsync(new PendingMailboxRegistration(
+            relayId, PublicIdentityId.New(), RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+        await repo.SaveAsync(new PendingMailboxRegistration(
+            relayId, PublicIdentityId.New(), RegistrationModerationStatus.Blocked, DateTimeOffset.UtcNow));
+        await repo.SaveAsync(new PendingMailboxRegistration(
+            otherRelay, PublicIdentityId.New(), RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+
+        var count = await repo.CountPendingByRelayIdAsync(relayId);
+        count.Should().Be(2);
+    }
+
+    [Test]
+    public async Task PruneStalePending_DeletesOnlyStalePendingForThatRelay()
+    {
+        var repo = await CreateRepositoryAsync();
+        var relayId = PublicIdentityId.New();
+        var otherRelay = PublicIdentityId.New();
+        var stale = DateTimeOffset.UtcNow.AddDays(-30);
+        var fresh = DateTimeOffset.UtcNow;
+        var cutoff = DateTimeOffset.UtcNow.AddDays(-7);
+
+        var stalePending = PublicIdentityId.New();
+        var freshPending = PublicIdentityId.New();
+        var staleRejected = PublicIdentityId.New();
+        var staleBlocked = PublicIdentityId.New();
+        var staleApproved = PublicIdentityId.New();
+        var otherRelayStale = PublicIdentityId.New();
+
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, stalePending, RegistrationModerationStatus.PendingApproval, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, freshPending, RegistrationModerationStatus.PendingApproval, fresh));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleRejected, RegistrationModerationStatus.Rejected, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleBlocked, RegistrationModerationStatus.Blocked, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(relayId, staleApproved, RegistrationModerationStatus.Approved, stale));
+        await repo.SaveAsync(new PendingMailboxRegistration(otherRelay, otherRelayStale, RegistrationModerationStatus.PendingApproval, stale));
+
+        var purged = await repo.PruneStalePendingRegistrationsAsync(relayId, cutoff);
+
+        purged.Should().Be(1);
+        (await repo.GetByApplicantIdentityIdAsync(stalePending)).Should().BeNull();
+        (await repo.GetByApplicantIdentityIdAsync(freshPending)).Should().NotBeNull("fresh pending rows are retained");
+        (await repo.GetByApplicantIdentityIdAsync(staleRejected)).Should().NotBeNull("Rejected is a latched anti-abuse decision");
+        (await repo.GetByApplicantIdentityIdAsync(staleBlocked)).Should().NotBeNull("Blocked is a latched anti-abuse decision");
+        (await repo.GetByApplicantIdentityIdAsync(staleApproved)).Should().NotBeNull("Approved decisions are retained");
+        (await repo.GetByApplicantIdentityIdAsync(otherRelayStale)).Should().NotBeNull("prune is scoped to the owning relay");
+    }
+
+    [Test]
+    public async Task PruneStalePending_WhenNothingStale_ReturnsZero()
+    {
+        var repo = await CreateRepositoryAsync();
+        var relayId = PublicIdentityId.New();
+
+        await repo.SaveAsync(new PendingMailboxRegistration(
+            relayId, PublicIdentityId.New(), RegistrationModerationStatus.PendingApproval, DateTimeOffset.UtcNow));
+
+        var purged = await repo.PruneStalePendingRegistrationsAsync(relayId, DateTimeOffset.UtcNow.AddDays(-7));
+        purged.Should().Be(0);
+    }
 }
 
 [TestFixture]

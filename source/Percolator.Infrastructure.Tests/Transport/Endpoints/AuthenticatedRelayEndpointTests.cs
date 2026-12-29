@@ -40,11 +40,21 @@ public sealed class AuthenticatedRelayEndpointTests
 
     private sealed class StubPendingRegRepo : IPendingMailboxRegistrationRepository
     {
+        public int PendingCount { get; set; }
+        public List<PendingMailboxRegistration> Saved { get; } = new();
         public Task<PendingMailboxRegistration?> GetByApplicantIdentityIdAsync(PublicIdentityId applicantIdentityId, CancellationToken ct = default)
             => Task.FromResult<PendingMailboxRegistration?>(null);
         public Task<IReadOnlyList<PendingMailboxRegistration>> GetPendingByRelayIdAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<PendingMailboxRegistration>>(Array.Empty<PendingMailboxRegistration>());
-        public Task SaveAsync(PendingMailboxRegistration registration, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<int> CountPendingByRelayIdAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default)
+            => Task.FromResult(PendingCount);
+        public Task<int> PruneStalePendingRegistrationsAsync(PublicIdentityId relayIdentityId, DateTimeOffset requestedBeforeUtc, CancellationToken ct = default)
+            => Task.FromResult(0);
+        public Task SaveAsync(PendingMailboxRegistration registration, CancellationToken ct = default)
+        {
+            Saved.Add(registration);
+            return Task.CompletedTask;
+        }
         public Task UpdateStatusAsync(PublicIdentityId applicantIdentityId, PublicIdentityId relayIdentityId, RegistrationModerationStatus status, CancellationToken ct = default) => Task.CompletedTask;
         public Task DeleteAsync(PublicIdentityId applicantIdentityId, CancellationToken ct = default) => Task.CompletedTask;
     }
@@ -94,7 +104,7 @@ public sealed class AuthenticatedRelayEndpointTests
             Task.FromResult<IdentityKey?>(_pub);
     }
 
-    private static AuthenticatedRelayEndpoint CreateSut(RelayHostingPolicy? policy = null)
+    private static AuthenticatedRelayEndpoint CreateSut(RelayHostingPolicy? policy = null, StubPendingRegRepo? pendingRepo = null)
     {
         var time = new FixedTime();
         var engine = new SignalCryptoEngine(new CryptographyOptions());
@@ -107,7 +117,7 @@ public sealed class AuthenticatedRelayEndpointTests
             engine,
             new StubPolicyProvider(policy ?? RelayHostingPolicy.Default),
             new StubLocalAssociationRepo(),
-            new StubPendingRegRepo(),
+            pendingRepo ?? new StubPendingRegRepo(),
             new StubRateLimiter(),
             new RelayEphemeralTokenStore(time),
             new NativeSealedSenderAdapter(),
@@ -180,7 +190,8 @@ public sealed class AuthenticatedRelayEndpointTests
     public async Task RegisterMailbox_WhenApprovalRequired_ReturnsPendingApproval()
     {
         var policy = new RelayHostingPolicy(registrationStrategy: RelayRegistrationStrategy.ApprovalRequired);
-        var sut = CreateSut(policy);
+        var pendingRepo = new StubPendingRegRepo();
+        var sut = CreateSut(policy, pendingRepo);
         var request = new RegisterMailboxRequest
         {
             OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
@@ -195,6 +206,57 @@ public sealed class AuthenticatedRelayEndpointTests
 
         response.Success.Should().BeTrue();
         response.RegistrationStatus.Should().Be(RegistrationStatusProto.RegistrationStatusPendingApproval);
+        pendingRepo.Saved.Should().ContainSingle()
+            .Which.Status.Should().Be(RegistrationModerationStatus.PendingApproval);
+    }
+
+    [Test]
+    public async Task RegisterMailbox_WhenPendingQueueAtCap_ThrowsResourceExhausted()
+    {
+        var policy = new RelayHostingPolicy(
+            registrationStrategy: RelayRegistrationStrategy.ApprovalRequired,
+            maxPendingRegistrations: 5);
+        var pendingRepo = new StubPendingRegRepo { PendingCount = 5 };
+        var sut = CreateSut(policy, pendingRepo);
+        var request = new RegisterMailboxRequest
+        {
+            OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
+            DeviceId = 1,
+            RegistrationId = 42,
+            DeliveryToken = ByteString.CopyFrom(new byte[16]),
+            DrainToken = ByteString.CopyFrom(new byte[32]),
+            ExistingDrainToken = ByteString.CopyFrom(new byte[32])
+        };
+
+        Func<Task> act = () => sut.RegisterMailbox(request, new SimpleCallContext());
+
+        await act.Should().ThrowAsync<RpcException>()
+            .Where(ex => ex.StatusCode == StatusCode.ResourceExhausted);
+        pendingRepo.Saved.Should().BeEmpty("a flooded queue must not grow");
+    }
+
+    [Test]
+    public async Task RegisterMailbox_WhenPendingQueueOneBelowCap_AcceptsNewPendingRow()
+    {
+        var policy = new RelayHostingPolicy(
+            registrationStrategy: RelayRegistrationStrategy.ApprovalRequired,
+            maxPendingRegistrations: 5);
+        var pendingRepo = new StubPendingRegRepo { PendingCount = 4 };
+        var sut = CreateSut(policy, pendingRepo);
+        var request = new RegisterMailboxRequest
+        {
+            OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
+            DeviceId = 1,
+            RegistrationId = 42,
+            DeliveryToken = ByteString.CopyFrom(new byte[16]),
+            DrainToken = ByteString.CopyFrom(new byte[32]),
+            ExistingDrainToken = ByteString.CopyFrom(new byte[32])
+        };
+
+        var response = await sut.RegisterMailbox(request, new SimpleCallContext());
+
+        response.RegistrationStatus.Should().Be(RegistrationStatusProto.RegistrationStatusPendingApproval);
+        pendingRepo.Saved.Should().ContainSingle();
     }
 
     [Test]

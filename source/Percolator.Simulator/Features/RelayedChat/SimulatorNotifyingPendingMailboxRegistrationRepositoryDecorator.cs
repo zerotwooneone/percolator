@@ -36,6 +36,21 @@ internal sealed class SimulatorNotifyingPendingMailboxRegistrationRepositoryDeco
         return _inner.GetPendingByRelayIdAsync(relayIdentityId, ct);
     }
 
+    public Task<int> CountPendingByRelayIdAsync(
+        PublicIdentityId relayIdentityId,
+        CancellationToken ct = default)
+    {
+        return _inner.CountPendingByRelayIdAsync(relayIdentityId, ct);
+    }
+
+    public Task<int> PruneStalePendingRegistrationsAsync(
+        PublicIdentityId relayIdentityId,
+        DateTimeOffset requestedBeforeUtc,
+        CancellationToken ct = default)
+    {
+        return _inner.PruneStalePendingRegistrationsAsync(relayIdentityId, requestedBeforeUtc, ct);
+    }
+
     public async Task SaveAsync(
         PendingMailboxRegistration registration,
         CancellationToken ct = default)
