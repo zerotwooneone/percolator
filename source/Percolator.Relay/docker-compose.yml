@@ -1,0 +1,192 @@
+# =============================================================================
+# Percolator.Relay — DEV compose stack (plan §5.4, §3.6).
+#
+#   docker compose -f source/Percolator.Relay/docker-compose.yml up --build
+#
+# DEV ONLY: this stack is a dev convenience. Production Postgres is
+# external/managed; the relay image is the only artifact carried forward.
+#
+# One-time setup (creates Deploy/secrets/* and Deploy/postgres/tls/*):
+#   bash source/Percolator.Relay/Deploy/dev-secrets.sh
+#
+# All secret material arrives via `secrets:` file mounts — zero inline secret
+# env vars (plan §3.6). Secrets are mounted at /run/secrets/<name>.
+# =============================================================================
+
+name: percolator-relay-dev
+
+secrets:
+  postgres_password:
+    file: ./Deploy/secrets/postgres_password
+  pg_tls_cert:
+    file: ./Deploy/postgres/tls/server.crt
+  pg_tls_key:
+    file: ./Deploy/postgres/tls/server.key
+  relay_signing_private_key:
+    file: ./Deploy/secrets/relay_signing_private_key
+  relay_signing_public_key:
+    file: ./Deploy/secrets/relay_signing_public_key
+  relay_server_secret_params:
+    file: ./Deploy/secrets/relay_server_secret_params
+
+services:
+
+  # -------------------------------------------------------------------------
+  # postgres:17 — dev persistence, TLS ENABLED (self-signed cert) so the
+  # relay's SslMode.Require path is exercised end-to-end. SslMode.Disable is
+  # never used (INV-PG-ENCRYPTED-DB-LINK).
+  # -------------------------------------------------------------------------
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: percolator_relay
+      POSTGRES_USER: percolator_relay
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    # ssl=on + cert/key delivered as secrets (uid 999 = `postgres` user in the
+    # official image; key must be owned by postgres or root with <=0600/0640
+    # perms — secrets mounts satisfy that). log_statement/log_min_duration
+    # disabled per Postgres privacy hygiene (plan §3.6).
+    command:
+      - postgres
+      - -c ssl=on
+      - -c ssl_cert_file=/run/secrets/pg_tls_cert
+      - -c ssl_key_file=/run/secrets/pg_tls_key
+      - -c log_statement=none
+      - -c log_min_duration_statement=-1
+    secrets:
+      - source: postgres_password
+        uid: "0"
+        gid: "0"
+        mode: 0400
+      - source: pg_tls_cert
+        uid: "999"
+        gid: "999"
+        mode: 0444
+      - source: pg_tls_key
+        uid: "999"
+        gid: "999"
+        mode: 0400
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # OPTIONAL: publish on loopback so the relay binary can run directly on
+      # the host during dev (AllowInsecureLoopback applies to SslMode only —
+      # TLS is still on). Remove this block for full container-only dev.
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U percolator_relay -d percolator_relay"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  # -------------------------------------------------------------------------
+  # relay — the standalone host under test (hardened container posture §3.6).
+  # -------------------------------------------------------------------------
+  relay:
+    build:
+      # Build context is source/ — the Dockerfile lives at
+      # Percolator.Relay/Dockerfile inside it.
+      context: ..
+      dockerfile: Percolator.Relay/Dockerfile
+    image: percolator-relay:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # ---- Postgres (SslMode.Require — TLS exercised against the dev cert) --
+      PERCOLATOR_RELAY__POSTGRES__HOST: postgres
+      PERCOLATOR_RELAY__POSTGRES__PORT: "5432"
+      PERCOLATOR_RELAY__POSTGRES__DATABASE: percolator_relay
+      PERCOLATOR_RELAY__POSTGRES__USERNAME: percolator_relay
+      PERCOLATOR_RELAY__POSTGRES__PASSWORDFILE: /run/secrets/postgres_password
+      PERCOLATOR_RELAY__POSTGRES__SSLMODE: Require
+      PERCOLATOR_RELAY__POSTGRES__MAXPOOLSIZE: "20"
+      PERCOLATOR_RELAY__POSTGRES__COMMANDTIMEOUT: "30"
+      PERCOLATOR_RELAY__POSTGRES__CONNECTTIMEOUT: "15"
+      # ---- Listeners -------------------------------------------------------
+      PERCOLATOR_RELAY__TRANSPORT__BINDADDRESS: "0.0.0.0"
+      PERCOLATOR_RELAY__TRANSPORT__PORT: "5100"
+      PERCOLATOR_RELAY__STUN__PORT: "3478"
+      # ---- Root secrets (file-mounted; never inline env) --------------------
+      PERCOLATOR_RELAY__SECRETS__SIGNINGPRIVATEKEYFILE: /run/secrets/relay_signing_private_key
+      PERCOLATOR_RELAY__SECRETS__SIGNINGPUBLICKEYFILE: /run/secrets/relay_signing_public_key
+      PERCOLATOR_RELAY__SECRETS__SERVERSECRETPARAMSFILE: /run/secrets/relay_server_secret_params
+      # Optional serve-time identity pin; REQUIRED for the `admin` verb — set
+      # it when invoking admin, e.g. via `docker compose run -e` or an env
+      # override. Left unset here so serve derives the identity from the
+      # signing public key.
+      # PERCOLATOR_RELAY__RELAYIDENTITYID: "<public-identity-id>"
+      # ---- Behaviour / policy ----------------------------------------------
+      PERCOLATOR_RELAY__BLOBROOT: /var/lib/percolator-relay/blobs
+      PERCOLATOR_RELAY__MIGRATIONPOLICY: ApplyMigrations
+      PERCOLATOR_RELAY__REGISTRATIONSTRATEGY: ApprovalRequired
+      PERCOLATOR_RELAY__POLICY__MAXMAILBOXES: "1024"
+      PERCOLATOR_RELAY__POLICY__MAXMAILBOXBYTES: "67108864"          # 64 MiB
+      PERCOLATOR_RELAY__POLICY__ENVELOPETTL: "1209600"             # 14 days, seconds
+      PERCOLATOR_RELAY__RATELIMIT__MAXREQUESTSPERMINUTE: "120"
+      PERCOLATOR_RELAY__RATELIMIT__WINDOW: "60"
+      PERCOLATOR_RELAY__BLOBS__MAXQUOTABYTES: "5368709120"           # 5 GiB root quota
+      PERCOLATOR_RELAY__BLOBS__TTL: "604800"                    # blob retention TTL, seconds
+      PERCOLATOR_RELAY__FEATURES: All
+      # ---- H-1 transport limits — high-volume server profile ---------------
+      PERCOLATOR_RELAY__LIMITS__MAXCONCURRENTCONNECTIONS: "2048"
+      PERCOLATOR_RELAY__LIMITS__MAXSTREAMSPERCONNECTION: "256"
+      PERCOLATOR_RELAY__LIMITS__INITIALCONNECTIONWINDOWSIZE: "1048576"   # 1 MiB
+      PERCOLATOR_RELAY__LIMITS__INITIALSTREAMWINDOWSIZE: "262144"        # 256 KiB
+      PERCOLATOR_RELAY__LIMITS__KEEPALIVEPINGDELAY: "30"
+      PERCOLATOR_RELAY__LIMITS__KEEPALIVEPINGTIMEOUT: "20"
+      PERCOLATOR_RELAY__LIMITS__MAXRECEIVEMESSAGESIZE: "4194304"         # 4 MiB
+      # ---- Runtime ----------------------------------------------------------
+      # H-3: ~75% of the 512m mem_limit below (384 MiB, hex).
+      DOTNET_GCHeapHardLimit: "0x18000000"
+    # All root secrets + the DB password arrive as file mounts. uid/gid 1654 =
+    # the `app` user baked into the dotnet base image; mode 0400 satisfies
+    # SecretFileReader's "no group/world-readable" fail-closed gate (§3.6).
+    secrets:
+      - source: postgres_password
+        uid: "1654"
+        gid: "1654"
+        mode: 0400
+      - source: relay_signing_private_key
+        uid: "1654"
+        gid: "1654"
+        mode: 0400
+      - source: relay_signing_public_key
+        uid: "1654"
+        gid: "1654"
+        mode: 0400
+      - source: relay_server_secret_params
+        uid: "1654"
+        gid: "1654"
+        mode: 0400
+    volumes:
+      - relay-blobs:/var/lib/percolator-relay/blobs
+    tmpfs:
+      - /tmp
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+      core:        # ulimit -c 0 — no core dumps (§3.6)
+        soft: 0
+        hard: 0
+    # No swap: RAM-only state (swarm registry, rate-limit maps, key material)
+    # must never be paged to disk (§3.6). memswap_limit must equal mem_limit.
+    mem_limit: 512m
+    memswap_limit: 512m
+    ports:
+      # Host ports must match TRANSPORT__PORT / STUN__PORT above.
+      - "5100:5100/tcp"
+      - "3478:3478/udp"
+    stop_grace_period: 30s   # let RelayShutdownWorkflow finish on SIGTERM
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  relay-blobs:
