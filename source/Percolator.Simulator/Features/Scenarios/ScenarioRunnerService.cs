@@ -644,7 +644,8 @@ internal sealed class ScenarioRunnerService
                     {
                         if (string.Equals(memberAlias, s.PersonaAlias, StringComparison.OrdinalIgnoreCase) ||
                             ctx.EvictedGroupMembers.Contains((s.GroupName, memberAlias)) ||
-                            !_topology.TryGetPersonaFacade(memberNodeId, out var memberFacade))
+                            !_topology.TryGetPersonaFacade(memberNodeId, out var memberFacade) ||
+                            !memberFacade.IsDrainActive.CurrentValue)
                         {
                             continue;
                         }
