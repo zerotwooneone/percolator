@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -42,6 +43,7 @@ public sealed class TestRelayServer : IAsyncDisposable
     private readonly KestrelPeerTransportServer _server;
     private readonly RelayHostingPolicyHolder _policyHolder;
     private readonly string _blobStorageDir;
+    private readonly RelayLifecycleContext _lifecycleContext;
 
     public PublicIdentityId RelayIdentityId { get; }
     public IdentityKey RelaySigningPublicKey { get; }
@@ -53,27 +55,24 @@ public sealed class TestRelayServer : IAsyncDisposable
     }
     public IServiceProvider Services => _serviceProvider;
 
-    private TestRelayServer(
-        SqliteConnection? keeperConnection,
-        ServiceProvider serviceProvider,
-        KestrelPeerTransportServer server,
-        RelayHostingPolicyHolder policyHolder,
-        string blobStorageDir,
-        PublicIdentityId relayIdentityId,
-        IdentityKey relaySigningPublicKey)
+    private TestRelayServer(BootComposition boot, RelayLifecycleContext lifecycleContext)
     {
-        _keeperConnection = keeperConnection;
-        _serviceProvider = serviceProvider;
-        _server = server;
-        _policyHolder = policyHolder;
-        _blobStorageDir = blobStorageDir;
-        RelayIdentityId = relayIdentityId;
-        RelaySigningPublicKey = relaySigningPublicKey;
+        _keeperConnection = boot.KeeperConnection;
+        _serviceProvider = boot.Services;
+        _server = boot.Transport;
+        _policyHolder = boot.PolicyHolder;
+        _blobStorageDir = boot.BlobStorageDirectory;
+        _lifecycleContext = lifecycleContext;
+        RelayIdentityId = boot.RelayIdentityId;
+        RelaySigningPublicKey = boot.RelaySigningPublicKey;
     }
 
     /// <summary>
-    /// Starts a test relay. When <paramref name="postgresOptions"/> is supplied the
-    /// relay's persistence runs on Postgres (<see cref="PostgresServiceCollectionExtensions.AddPercolatorRelayPostgresPersistence"/>);
+    /// Starts a test relay by composing the shared <see cref="RelayStartupWorkflow"/>
+    /// step list — the same production boot path the standalone relay host and the
+    /// Desktop embedded exchange run: (migrations on Postgres) → identity resolution →
+    /// STUN → transport. When <paramref name="postgresOptions"/> is supplied the relay's
+    /// persistence runs on Postgres (<see cref="PostgresServiceCollectionExtensions.AddPercolatorRelayPostgresPersistence"/>);
     /// otherwise it uses the default in-memory Sqlite provider. Provider parity for
     /// integration suites is selected purely through this parameter (§5.5 Phase C).
     /// </summary>
@@ -82,6 +81,50 @@ public sealed class TestRelayServer : IAsyncDisposable
         AuthenticatedMemberRateLimiterOptions? rateLimiterOptions = null,
         PostgresRelayStorageOptions? postgresOptions = null)
     {
+        var boot = await ComposeAsync(
+                initialPolicy,
+                rateLimiterOptions,
+                postgresOptions,
+                identityPin: new RelayIdentityPin.Unpinned())
+            .ConfigureAwait(false);
+
+        var context = new RelayLifecycleContext();
+        var startup = await new RelayStartupWorkflow(
+                boot.Steps,
+                boot.Services.GetService<ILogger<RelayStartupWorkflow>>())
+            .RunAsync(context)
+            .ConfigureAwait(false);
+
+        if (startup.IsFailure)
+        {
+            var error = startup.Error;
+            await boot.DisposeAsync().ConfigureAwait(false);
+            throw new InvalidOperationException(
+                $"TestRelayServer failed to boot through {nameof(RelayStartupWorkflow)} ({error.Code}): {error.Description}");
+        }
+
+        return new TestRelayServer(boot, context)
+        {
+            Endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", boot.Transport.BoundPort!.Value.Value)
+        };
+    }
+
+    /// <summary>
+    /// Test-side composition seam (T3B): builds the exact service provider, ordered
+    /// lifecycle step list, transport server, and STUN port that <see cref="StartAsync"/>
+    /// feeds to <see cref="RelayStartupWorkflow"/>, without running the workflow.
+    /// Lifecycle tests drive the real workflow over this composition directly so
+    /// failure modes can assert <see cref="DomainResult"/> error codes and
+    /// never-bound socket state.
+    /// </summary>
+    internal static async Task<BootComposition> ComposeAsync(
+        RelayHostingPolicy? initialPolicy,
+        AuthenticatedMemberRateLimiterOptions? rateLimiterOptions,
+        PostgresRelayStorageOptions? postgresOptions,
+        RelayIdentityPin identityPin)
+    {
+        ArgumentNullException.ThrowIfNull(identityPin);
+
         SqliteConnection? keeperConnection = null;
         string? sqliteConnectionString = null;
         if (postgresOptions is null)
@@ -98,6 +141,9 @@ public sealed class TestRelayServer : IAsyncDisposable
 
             await using (var initDb = new PercolatorDbContext(dbOptions))
             {
+                // Sqlite has no IRelayDatabaseMigrator implementation — schema creation
+                // happens here at composition; the Sqlite step list omits ApplyMigrationsStep
+                // (§2.2: SkipMigrations is expressed by omitting the step).
                 await initDb.Database.EnsureCreatedAsync().ConfigureAwait(false);
             }
         }
@@ -144,6 +190,12 @@ public sealed class TestRelayServer : IAsyncDisposable
                 new InMemoryRelayServerSecretParamsProvider());
         }
 
+        // Shared lifecycle port for ResolveRelayIdentityStep: the engine's
+        // IServerSecretParamsProvider surface is satisfied by the harness adapter
+        // over whichever IRelayServerSecretParamsProvider the provider selected.
+        services.AddSingleton<IServerSecretParamsProvider>(sp =>
+            new ServerSecretParamsPortAdapter(sp.GetRequiredService<IRelayServerSecretParamsProvider>()));
+
         services.AddSingleton(rateLimiterOptions ?? new AuthenticatedMemberRateLimiterOptions());
         services.AddSingleton<IAuthenticatedMemberRateLimiter, InMemoryAuthenticatedMemberRateLimiter>();
         services.AddSingleton(new CryptographyOptions());
@@ -162,36 +214,70 @@ public sealed class TestRelayServer : IAsyncDisposable
 
         services.AddScoped<IExchangeRegistrationModerationService, ExchangeRegistrationModerationService>();
         services.AddSingleton<ILocalChunkStore>(new LocalFileChunkStore(blobDir));
+        // Shared blob-root sweep: same .percolator-part orphan cleanup the relay host
+        // and Desktop run at startup (IBlobRootInitializer is invoked during boot below).
+        services.AddSingleton<IBlobRootInitializer>(new FileSystemBlobRootInitializer(blobDir));
 
         services.AddPercolatorRelayServer(relayIdentityId);
 
         services.AddSingleton(new UdpStunResponderOptions { BindAddress = IPAddress.Loopback, Port = 0 });
         services.AddSingleton<UdpStunResponderService>();
         services.AddSingleton<IUdpStunEndpointProvider>(sp => sp.GetRequiredService<UdpStunResponderService>());
+        services.AddSingleton<IStunResponderPort>(sp =>
+            new StunResponderAdapter(sp.GetRequiredService<UdpStunResponderService>()));
 
         var serviceProvider = services.BuildServiceProvider();
-        if (postgresOptions is not null)
-        {
-            await serviceProvider.GetRequiredService<IRelayDatabaseMigrator>()
-                .MigrateAsync()
-                .ConfigureAwait(false);
-        }
-        await serviceProvider.GetRequiredService<IRelayServerSecretParamsProvider>()
-            .GetOrCreateAsync(relayIdentityId)
-            .ConfigureAwait(false);
-        var certProvider = serviceProvider.GetRequiredService<ITransportCertificateProvider>();
-        var stunService = serviceProvider.GetRequiredService<UdpStunResponderService>();
-        await stunService.StartAsync(CancellationToken.None).ConfigureAwait(false);
 
+        var stunPort = serviceProvider.GetRequiredService<IStunResponderPort>();
+        var certProvider = serviceProvider.GetRequiredService<ITransportCertificateProvider>();
         var server = new KestrelPeerTransportServer(certProvider, serviceProvider, new PeerTransportServerOptions());
 
-        await server.StartAsync(IPAddress.Loopback, new PortNumber(0)).ConfigureAwait(false);
-        var boundPort = server.BoundPort!.Value.Value;
-
-        return new TestRelayServer(keeperConnection, serviceProvider, server, policyHolder, blobDir, relayIdentityId, relayKeyStore.PublicKey)
+        // The shared ordered step list (§2.2): Postgres includes ApplyMigrationsStep;
+        // the Sqlite harness omits it (schema is EnsureCreated'd above). preferredPort
+        // stays null/ephemeral — StartTransportStep passes it to
+        // IPeerTransportServer.StartAsync verbatim.
+        var steps = new List<IRelayLifecycleStep>();
+        if (postgresOptions is not null)
         {
-            Endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", boundPort)
+            steps.Add(new ApplyMigrationsStep(
+                serviceProvider.GetRequiredService<IRelayDatabaseMigrator>()));
+        }
+        steps.Add(new ResolveRelayIdentityStep(
+            serviceProvider.GetRequiredService<IRelaySigningKeyProvider>(),
+            serviceProvider.GetRequiredService<IServerSecretParamsProvider>(),
+            relayIdentityId,
+            identityPin));
+        steps.Add(new StartStunResponderStep(stunPort));
+        steps.Add(new StartTransportStep(server, IPAddress.Loopback, preferredPort: null));
+
+        var boot = new BootComposition
+        {
+            KeeperConnection = keeperConnection,
+            Services = serviceProvider,
+            Transport = server,
+            StunResponder = stunPort,
+            PolicyHolder = policyHolder,
+            BlobStorageDirectory = blobDir,
+            RelayIdentityId = relayIdentityId,
+            RelaySigningPublicKey = relayKeyStore.PublicKey,
+            Steps = steps,
         };
+
+        // The shared blob-root initializer runs as part of the boot sequence —
+        // before the transport serves traffic — same posture as the relay host.
+        var blobInit = await serviceProvider
+            .GetRequiredService<IBlobRootInitializer>()
+            .InitializeAsync()
+            .ConfigureAwait(false);
+        if (blobInit.IsFailure)
+        {
+            var error = blobInit.Error;
+            await boot.DisposeAsync().ConfigureAwait(false);
+            throw new InvalidOperationException(
+                $"TestRelayServer blob-root initialization failed ({error.Code}): {error.Description}");
+        }
+
+        return boot;
     }
 
     public IPEndPoint? StunEndpoint => _serviceProvider.GetRequiredService<IUdpStunEndpointProvider>().BoundEndpoint;
@@ -257,6 +343,47 @@ public sealed class TestRelayServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// Everything <see cref="ComposeAsync"/> builds for one test-relay boot: the
+    /// service provider, the ordered lifecycle step list, and the transport/STUN
+    /// components the workflow will start. Disposing an unbooted composition
+    /// releases the provider, keeper connection, and blob directory.
+    /// </summary>
+    internal sealed class BootComposition : IAsyncDisposable
+    {
+        public required SqliteConnection? KeeperConnection { get; init; }
+        public required ServiceProvider Services { get; init; }
+        public required KestrelPeerTransportServer Transport { get; init; }
+        public required IStunResponderPort StunResponder { get; init; }
+        public required RelayHostingPolicyHolder PolicyHolder { get; init; }
+        public required string BlobStorageDirectory { get; init; }
+        public required PublicIdentityId RelayIdentityId { get; init; }
+        public required IdentityKey RelaySigningPublicKey { get; init; }
+        public required IReadOnlyList<IRelayLifecycleStep> Steps { get; init; }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Transport.DisposeAsync().ConfigureAwait(false);
+            await Services.DisposeAsync().ConfigureAwait(false);
+            if (KeeperConnection is not null)
+            {
+                await KeeperConnection.DisposeAsync().ConfigureAwait(false);
+            }
+
+            if (Directory.Exists(BlobStorageDirectory))
+            {
+                try
+                {
+                    Directory.Delete(BlobStorageDirectory, recursive: true);
+                }
+                catch
+                {
+                    // Best-effort directory cleanup
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Minimal in-memory identity key store for the test relay using a real Ed25519/X25519 keypair
     /// so native sealed-sender server/sender certificates verify cleanly against <see cref="PublicKey"/>.
     /// </summary>
@@ -314,8 +441,36 @@ public sealed class TestRelayServer : IAsyncDisposable
             => Task.FromResult(_params);
     }
 
+    /// <summary>
+    /// Harness-local adapter (T3B): bridges the infrastructure
+    /// <see cref="IRelayServerSecretParamsProvider"/> registration to the shared
+    /// lifecycle engine's <see cref="IServerSecretParamsProvider"/> port so
+    /// <see cref="ResolveRelayIdentityStep"/> eagerly validates the same real
+    /// params on every boot. Thin delegation only — no behavior.
+    /// </summary>
+    private sealed class ServerSecretParamsPortAdapter : IServerSecretParamsProvider
+    {
+        private readonly IRelayServerSecretParamsProvider _inner;
+
+        public ServerSecretParamsPortAdapter(IRelayServerSecretParamsProvider inner)
+        {
+            _inner = inner;
+        }
+
+        public Task<ServerSecretParamsBytes> GetOrCreateAsync(
+            PublicIdentityId relayIdentityId,
+            CancellationToken ct = default)
+            => _inner.GetOrCreateAsync(relayIdentityId, ct);
+    }
+
     public async ValueTask DisposeAsync()
     {
+        // Shared shutdown path — reverse-order, best-effort teardown of whatever the
+        // startup workflow pushed (transport → STUN), mirroring the production host.
+        await new RelayShutdownWorkflow(_serviceProvider.GetService<ILogger<RelayShutdownWorkflow>>())
+            .RunAsync(_lifecycleContext)
+            .ConfigureAwait(false);
+
         await _server.DisposeAsync().ConfigureAwait(false);
         var stunService = _serviceProvider.GetService<UdpStunResponderService>();
         if (stunService != null)
