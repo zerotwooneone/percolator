@@ -15,6 +15,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Percolator.Application.Ports;
+using Percolator.Infrastructure.DependencyInjection;
 using Percolator.Infrastructure.Transport.Endpoints;
 
 public sealed class KestrelPeerTransportServer : IPeerTransportServer, IHostedService
@@ -77,8 +78,13 @@ public sealed class KestrelPeerTransportServer : IPeerTransportServer, IHostedSe
             var requestedPort = preferredPort?.Value ?? 0;
             var builder = WebApplication.CreateBuilder();
 
+            // The inner WebApplication owns its own ILoggingBuilder — the outer host's
+            // privacy clamp cannot reach it, so the Warning floor is re-applied here.
+            builder.Logging.AddPrivacyClampedLogging();
+
             builder.WebHost.ConfigureKestrel(options =>
             {
+                ApplyTransportLimits(_options, options.Limits);
                 options.Listen(targetBindAddress, requestedPort, listenOptions =>
                 {
                     listenOptions.Protocols = HttpProtocols.Http2;
@@ -89,7 +95,7 @@ public sealed class KestrelPeerTransportServer : IPeerTransportServer, IHostedSe
                 });
             });
 
-            builder.Services.AddGrpc();
+            builder.Services.AddGrpc(grpcOptions => ApplyGrpcLimits(_options, grpcOptions));
 
             // Bridge endpoint activation to the parent Stage 2 DI container per request
             builder.Services.AddSingleton<IGrpcServiceActivator<UnauthenticatedDeliveryEndpoint>>(
@@ -205,6 +211,57 @@ public sealed class KestrelPeerTransportServer : IPeerTransportServer, IHostedSe
         }
 
         await StopAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Applies the configured H-1 bounds to Kestrel's limits. Every unset
+    /// (<c>null</c>) option field leaves the corresponding framework default untouched.
+    /// </summary>
+    internal static void ApplyTransportLimits(PeerTransportServerOptions options, KestrelServerLimits limits)
+    {
+        if (options.MaxConcurrentConnections is { } maxConcurrentConnections)
+        {
+            limits.MaxConcurrentConnections = maxConcurrentConnections;
+        }
+
+        var http2 = options.Http2;
+        if (http2.MaxStreamsPerConnection is { } maxStreamsPerConnection)
+        {
+            limits.Http2.MaxStreamsPerConnection = maxStreamsPerConnection;
+        }
+
+        if (http2.InitialConnectionWindowSize is { } initialConnectionWindowSize)
+        {
+            limits.Http2.InitialConnectionWindowSize = initialConnectionWindowSize;
+        }
+
+        if (http2.InitialStreamWindowSize is { } initialStreamWindowSize)
+        {
+            limits.Http2.InitialStreamWindowSize = initialStreamWindowSize;
+        }
+
+        if (http2.KeepAlivePingDelay is { } keepAlivePingDelay)
+        {
+            limits.Http2.KeepAlivePingDelay = keepAlivePingDelay;
+        }
+
+        if (http2.KeepAlivePingTimeout is { } keepAlivePingTimeout)
+        {
+            limits.Http2.KeepAlivePingTimeout = keepAlivePingTimeout;
+        }
+    }
+
+    /// <summary>
+    /// Applies the configured gRPC bounds. Unset option fields keep the framework
+    /// defaults (null <c>MaxReceiveMessageSize</c> on the options preserves the
+    /// 4 MiB framework ceiling rather than unbounding it).
+    /// </summary>
+    internal static void ApplyGrpcLimits(PeerTransportServerOptions options, GrpcServiceOptions grpcOptions)
+    {
+        if (options.MaxReceiveMessageSize is { } maxReceiveMessageSize)
+        {
+            grpcOptions.MaxReceiveMessageSize = maxReceiveMessageSize;
+        }
     }
 
     private sealed class ParentContainerServiceActivator<TService> : IGrpcServiceActivator<TService> where TService : class
