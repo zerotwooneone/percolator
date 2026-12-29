@@ -201,7 +201,7 @@ public sealed class RelayEndpointScanWorkflowTests
                 new DomainError("PROBE_FAILED", "not a relay")));
         }
 
-        public Task<DomainResult> ProvisionMailboxAsync(
+        public Task<DomainResult<MailboxProvisioningStatus>> ProvisionMailboxAsync(
             PublicIdentityId ownerIdentityId, PublicIdentityId relayIdentityId,
             RelayEndpoint endpoint, MailboxTokenTriad tokens, CancellationToken ct = default) =>
             throw new NotSupportedException();

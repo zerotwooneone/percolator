@@ -49,7 +49,7 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
     }
 
-    public async Task<DomainResult> ProvisionMailboxAsync(
+    public async Task<DomainResult<MailboxProvisioningStatus>> ProvisionMailboxAsync(
         Domain.Identities.PublicIdentityId ownerIdentityId,
         Domain.Identities.PublicIdentityId relayIdentityId,
         RelayEndpoint endpoint,
@@ -94,20 +94,32 @@ public sealed class GrpcRelayMailboxProvisioner : IRelayMailboxProvisioner
                 var presentedRelayKey = IdentityKey.FromSpan(response.RelaySigningPublicKey.Span);
                 if (RelayRegistration.DeriveRelayIdentityId(presentedRelayKey) != relayIdentityId)
                 {
-                    return DomainResult.Failure(new DomainError(
+                    return DomainResult<MailboxProvisioningStatus>.Failure(new DomainError(
                         "RELAY_SIGNING_KEY_MISMATCH",
                         "Relay signing public key does not match the expected relay identity."));
                 }
             }
 
-            return response.Success
-                ? DomainResult.Success()
-                : DomainResult.Failure(new DomainError(
+            if (!response.Success)
+            {
+                return DomainResult<MailboxProvisioningStatus>.Failure(new DomainError(
                     "RELAY_REGISTER_REJECTED", "Relay rejected mailbox registration."));
+            }
+
+            return response.RegistrationStatus switch
+            {
+                RegistrationStatusProto.RegistrationStatusApproved =>
+                    DomainResult<MailboxProvisioningStatus>.Success(MailboxProvisioningStatus.Provisioned),
+                RegistrationStatusProto.RegistrationStatusPendingApproval =>
+                    DomainResult<MailboxProvisioningStatus>.Success(MailboxProvisioningStatus.PendingApproval),
+                _ => DomainResult<MailboxProvisioningStatus>.Failure(new DomainError(
+                    "RELAY_REGISTER_MALFORMED",
+                    "Relay returned a successful registration without a registration status.")),
+            };
         }
         catch (RpcException ex)
         {
-            return DomainResult.Failure(new DomainError(
+            return DomainResult<MailboxProvisioningStatus>.Failure(new DomainError(
                 "RELAY_REGISTER_FAILED",
                 $"Mailbox registration RPC failed [{ex.StatusCode}]: {ex.Status.Detail ?? ex.Message}"));
         }

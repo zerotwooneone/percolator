@@ -83,10 +83,10 @@ public sealed class RelayDirectoryServiceTests
     {
         public List<(PublicIdentityId OwnerId, PublicIdentityId RelayId, RelayEndpoint Endpoint, MailboxTokenTriad Tokens)> Provisions { get; } = new();
         public List<(PublicIdentityId OwnerId, DeviceId DeviceId, RelayEndpoint Endpoint, MailboxTokenTriad Tokens, uint OpkCount)> Publications { get; } = new();
-        public DomainResult? ProvisionResult { get; set; }
+        public DomainResult<MailboxProvisioningStatus>? ProvisionResult { get; set; }
         public DomainResult? PublishResult { get; set; }
 
-        public Task<DomainResult> ProvisionMailboxAsync(
+        public Task<DomainResult<MailboxProvisioningStatus>> ProvisionMailboxAsync(
             PublicIdentityId ownerIdentityId,
             PublicIdentityId relayIdentityId,
             RelayEndpoint endpoint,
@@ -94,7 +94,8 @@ public sealed class RelayDirectoryServiceTests
             CancellationToken ct = default)
         {
             Provisions.Add((ownerIdentityId, relayIdentityId, endpoint, tokens));
-            return Task.FromResult(ProvisionResult ?? DomainResult.Success());
+            return Task.FromResult(ProvisionResult
+                ?? DomainResult<MailboxProvisioningStatus>.Success(MailboxProvisioningStatus.Provisioned));
         }
 
         public Task<DomainResult> PublishPreKeyBundleAsync(
@@ -484,7 +485,7 @@ public sealed class RelayDirectoryServiceTests
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
         await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
         await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
-        _provisioner.ProvisionResult = DomainResult.Failure(new DomainError("PROVISION", "relay refused"));
+        _provisioner.ProvisionResult = DomainResult<MailboxProvisioningStatus>.Failure(new DomainError("PROVISION", "relay refused"));
 
         var result = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
 
@@ -496,6 +497,49 @@ public sealed class RelayDirectoryServiceTests
         var retry = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
         retry.IsSuccess.Should().BeTrue("retry provisions again after failure");
         _provisioner.Provisions.Should().HaveCount(2);
+    }
+
+    [Test]
+    public async Task EnsureMailboxProvisionedAsync_PendingApproval_LeavesMarkUnset()
+    {
+        var ownerId = RegisterIdentityWithKeys();
+        var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
+        var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
+        _provisioner.ProvisionResult =
+            DomainResult<MailboxProvisioningStatus>.Success(MailboxProvisioningStatus.PendingApproval);
+
+        var result = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("RELAY_REGISTRATION_PENDING_APPROVAL");
+        var binding = (await _relayRepository.GetByIdAsync(relayId))!.Bindings.Single();
+        binding.MailboxProvisionedUtc.Should().BeNull(
+            "a pending registration must not mark the binding — the freshness window would suppress the post-approval retry");
+
+        var retry = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
+        retry.IsFailure.Should().BeTrue();
+        _provisioner.Provisions.Should().HaveCount(2, "pending registrations re-drive RegisterMailbox on retry");
+    }
+
+    [Test]
+    public async Task ProvisionLinkedMailboxesAsync_PendingApproval_SkipsPublish()
+    {
+        var ownerId = RegisterIdentityWithKeys();
+        var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
+        var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
+        _provisioner.ProvisionResult =
+            DomainResult<MailboxProvisioningStatus>.Success(MailboxProvisioningStatus.PendingApproval);
+
+        var result = await _service.ProvisionLinkedMailboxesAsync(ownerId);
+
+        result.IsSuccess.Should().BeTrue();
+        _provisioner.Provisions.Should().ContainSingle();
+        _provisioner.Publications.Should().BeEmpty(
+            "a pending registration binds no credentials — publishing would fail closed");
     }
 
     [Test]

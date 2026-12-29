@@ -355,6 +355,16 @@ public sealed class RelayDirectoryService : IRelayDirectory
             return DomainResult.Failure(provisionResult.Error);
         }
 
+        // Pending approval is recoverable: do NOT stamp MailboxProvisionedUtc —
+        // the freshness window would suppress the retry that re-drives
+        // RegisterMailbox after operator approval.
+        if (provisionResult.Value == MailboxProvisioningStatus.PendingApproval)
+        {
+            return DomainResult.Failure(new DomainError(
+                "RELAY_REGISTRATION_PENDING_APPROVAL",
+                "Mailbox registration is pending relay-operator approval; retry after approval."));
+        }
+
         var markResult = registration.MarkMailboxProvisioned(ownerIdentityId, deviceId, _timeProvider);
         if (markResult.IsFailure)
         {
@@ -431,6 +441,13 @@ public sealed class RelayDirectoryService : IRelayDirectory
             if (provisionResult.IsFailure)
             {
                 return DomainResult.Failure(provisionResult.Error);
+            }
+
+            // Pending approval: no credentials bound yet — skip the publish for
+            // this binding without aborting the remaining registrations.
+            if (provisionResult.Value == MailboxProvisioningStatus.PendingApproval)
+            {
+                continue;
             }
 
             var publishResult = await _provisioner

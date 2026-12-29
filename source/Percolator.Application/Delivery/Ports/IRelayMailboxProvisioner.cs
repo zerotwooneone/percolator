@@ -1,4 +1,5 @@
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -20,7 +21,13 @@ public interface IRelayMailboxProvisioner
         RelayEndpoint endpoint,
         CancellationToken ct = default);
 
-    Task<DomainResult> ProvisionMailboxAsync(
+    /// <summary>
+    /// Registers the mailbox with the relay. <see cref="MailboxProvisioningStatus.PendingApproval"/>
+    /// is a recoverable outcome — the registration is queued for operator moderation,
+    /// no credentials were bound, and retrying with the same token triad re-drives
+    /// registration after approval.
+    /// </summary>
+    Task<DomainResult<MailboxProvisioningStatus>> ProvisionMailboxAsync(
         PublicIdentityId ownerIdentityId,
         PublicIdentityId relayIdentityId,
         RelayEndpoint endpoint,

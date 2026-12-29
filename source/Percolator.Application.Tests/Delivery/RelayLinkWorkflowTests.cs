@@ -174,7 +174,7 @@ public sealed class RelayLinkWorkflowTests
             return Task.FromResult(DomainResult.Success());
         }
 
-        public Task<DomainResult> ProvisionMailboxAsync(
+        public Task<DomainResult<MailboxProvisioningStatus>> ProvisionMailboxAsync(
             PublicIdentityId ownerIdentityId, PublicIdentityId relayIdentityId,
             RelayEndpoint endpoint, MailboxTokenTriad tokens, CancellationToken ct = default) =>
             throw new NotSupportedException();

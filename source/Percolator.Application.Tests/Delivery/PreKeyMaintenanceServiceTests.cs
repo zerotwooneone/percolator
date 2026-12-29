@@ -287,10 +287,10 @@ public sealed class PreKeyMaintenanceServiceTests
         public DomainResult<RelayPreKeyStatus>? StatusOverride { get; set; }
         public DomainResult? PublishOverride { get; set; }
 
-        public Task<DomainResult> ProvisionMailboxAsync(
+        public Task<DomainResult<MailboxProvisioningStatus>> ProvisionMailboxAsync(
             PublicIdentityId ownerIdentityId, PublicIdentityId relayIdentityId,
             RelayEndpoint endpoint, MailboxTokenTriad tokens, CancellationToken ct = default)
-            => Task.FromResult(DomainResult.Success());
+            => Task.FromResult(DomainResult<MailboxProvisioningStatus>.Success(MailboxProvisioningStatus.Provisioned));
 
         public Task<DomainResult> PublishPreKeyBundleAsync(
             PublicIdentityId ownerIdentityId, DeviceId deviceId, RelayEndpoint endpoint,

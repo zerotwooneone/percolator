@@ -733,12 +733,12 @@ public sealed class DrainSchedulerTests
             lock (_gate) { return _publications.ToList(); }
         }
 
-        public Task<DomainResult> ProvisionMailboxAsync(
+        public Task<DomainResult<MailboxProvisioningStatus>> ProvisionMailboxAsync(
             PublicIdentityId ownerIdentityId, PublicIdentityId relayIdentityId,
             RelayEndpoint endpoint, MailboxTokenTriad tokens, CancellationToken ct = default)
         {
             lock (_gate) { _provisions.Add((ownerIdentityId, relayIdentityId)); }
-            return Task.FromResult(DomainResult.Success());
+            return Task.FromResult(DomainResult<MailboxProvisioningStatus>.Success(MailboxProvisioningStatus.Provisioned));
         }
 
         public Task<DomainResult> PublishPreKeyBundleAsync(

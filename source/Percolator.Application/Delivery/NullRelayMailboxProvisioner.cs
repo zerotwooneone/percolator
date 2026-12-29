@@ -1,5 +1,6 @@
 using Percolator.Application.Delivery.Ports;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
@@ -21,13 +22,14 @@ public sealed class NullRelayMailboxProvisioner : IRelayMailboxProvisioner
         => Task.FromResult(DomainResult<IdentityKey>.Failure(
             new DomainError("PROVISIONER_UNAVAILABLE", "No relay mailbox provisioner is configured.")));
 
-    public Task<DomainResult> ProvisionMailboxAsync(
+    public Task<DomainResult<MailboxProvisioningStatus>> ProvisionMailboxAsync(
         PublicIdentityId ownerIdentityId,
         PublicIdentityId relayIdentityId,
         RelayEndpoint endpoint,
         MailboxTokenTriad tokens,
         CancellationToken ct = default)
-        => Task.FromResult(Unavailable());
+        => Task.FromResult(DomainResult<MailboxProvisioningStatus>.Failure(
+            new DomainError("PROVISIONER_UNAVAILABLE", "No relay mailbox provisioner is configured.")));
 
     public Task<DomainResult> PublishPreKeyBundleAsync(
         PublicIdentityId ownerIdentityId,
