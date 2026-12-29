@@ -62,7 +62,7 @@ this branch: `IRelayMailboxProvisioner`/`GrpcRelayMailboxProvisioner` return
 
 ### S8a — Delete dead `Infrastructure/` dir ✅ done
 
-### S3h — Harness alignment *(prerequisite for S3–S6)*
+### S3h — Harness alignment ✅ done (`8a19635e` + `5e94bd92` pin fix)
 
 All edits in `Harness/TestRelayServer.cs` and `Harness/TestNetworkTopology.cs`.
 
@@ -190,14 +190,14 @@ registrations (lines 206-208) inside the `postgresOptions is null` branch.
 `secretsDir` under a shared `relayRoot` and delete that once.
 
 **Acceptance:**
-- [ ] All existing scenarios pass unchanged on Sqlite.
-- [ ] `relay.Services.GetRequiredService<IRelayOpsSnapshot>().Capture()` resolves
+- [x] All existing scenarios pass unchanged on Sqlite.
+- [x] `relay.Services.GetRequiredService<IRelayOpsSnapshot>().Capture()` resolves
       and returns counters on both legs.
-- [ ] Postgres leg: `relay.Services.GetService<ILocalIdentityKeyStore>()` is
+- [x] Postgres leg: `relay.Services.GetService<ILocalIdentityKeyStore>()` is
       **null** (INV-PG-OPERATIONAL-SCHEMA-ONLY); boot still derives the same
       `RelayIdentityId`/`RelaySigningPublicKey`.
 
-### S3 — Provider-parameterized full-system scenarios
+### S3 — Provider-parameterized full-system scenarios ✅ done (`5e94bd92`)
 
 **Mechanics (fixed):** move the `RelayPersistenceProvider` enum out of
 `ExchangeRegistrationModerationServiceIntegrationTests` into
@@ -235,9 +235,14 @@ public async Task ScenarioName(RelayPersistenceProvider provider)
   body is unchanged. (Schema landmine forbids two Postgres relays on one DB.)
 
 **Acceptance:**
-- [ ] `FullSystem` + `MultiDevice` green on both providers; Postgres legs hit real
+- [x] `FullSystem` + `MultiDevice` green on both providers; Postgres legs hit real
       Testcontainers Postgres.
-- [ ] Heterogeneous `MultiRelay` leg green incl. Postgres-relay restart recovery.
+- [x] Heterogeneous `MultiRelay` leg green incl. Postgres-relay restart recovery.
+
+**Notes for future readers:** shared `RelayPersistenceProvider` enum +
+`TestRelayServerBootstrap.ResolvePostgresOptionsAsync` live in `Harness/`;
+the moderation fixture was migrated to them. `FullSystem` keeps its
+`[SetUp]`/`[TearDown]`-managed `_topology` field (not shadowed).
 
 ### S4 — `IRelayOpsSnapshot` under real gRPC traffic
 
