@@ -7,6 +7,7 @@ using Percolator.ApplicationIntegrationTests.Harness.Builders;
 using Percolator.Domain.Channels.Model;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Delivery.Hosting;
+using Percolator.Infrastructure.Postgres;
 using Percolator.Infrastructure.Transport;
 
 public sealed class TestNetworkTopology : IAsyncDisposable
@@ -44,9 +45,12 @@ public sealed class TestNetworkTopology : IAsyncDisposable
 
     public async Task<TestRelayServer> CreateRelayAsync(
         RelayHostingPolicy? initialPolicy = null,
-        AuthenticatedMemberRateLimiterOptions? rateLimiterOptions = null)
+        AuthenticatedMemberRateLimiterOptions? rateLimiterOptions = null,
+        PostgresRelayStorageOptions? postgresOptions = null)
     {
-        var relay = await TestRelayServer.StartAsync(initialPolicy, rateLimiterOptions).ConfigureAwait(false);
+        var relay = await TestRelayServer.StartAsync(
+                initialPolicy, rateLimiterOptions, postgresOptions)
+            .ConfigureAwait(false);
         _relays.Add(relay);
         return relay;
     }

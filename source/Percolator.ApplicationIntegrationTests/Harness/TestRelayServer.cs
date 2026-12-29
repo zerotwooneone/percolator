@@ -80,13 +80,15 @@ public sealed class TestRelayServer : IAsyncDisposable
     public static async Task<TestRelayServer> StartAsync(
         RelayHostingPolicy? initialPolicy = null,
         AuthenticatedMemberRateLimiterOptions? rateLimiterOptions = null,
-        PostgresRelayStorageOptions? postgresOptions = null)
+        PostgresRelayStorageOptions? postgresOptions = null,
+        PeerTransportServerOptions? transportOptions = null)
     {
         var boot = await ComposeAsync(
                 initialPolicy,
                 rateLimiterOptions,
                 postgresOptions,
-                identityPin: new RelayIdentityPin.Unpinned())
+                identityPin: new RelayIdentityPin.Unpinned(),
+                transportOptions)
             .ConfigureAwait(false);
 
         var context = new RelayLifecycleContext();
@@ -122,12 +124,14 @@ public sealed class TestRelayServer : IAsyncDisposable
         RelayHostingPolicy? initialPolicy,
         AuthenticatedMemberRateLimiterOptions? rateLimiterOptions,
         PostgresRelayStorageOptions? postgresOptions,
-        RelayIdentityPin identityPin)
+        RelayIdentityPin identityPin,
+        PeerTransportServerOptions? transportOptions = null)
     {
         ArgumentNullException.ThrowIfNull(identityPin);
 
         SqliteConnection? keeperConnection = null;
         string? sqliteConnectionString = null;
+        string? secretsDirectory = null;
         if (postgresOptions is null)
         {
             SQLitePCL.Batteries_V2.Init();
@@ -155,11 +159,11 @@ public sealed class TestRelayServer : IAsyncDisposable
             "TestRelayBlobs",
             Guid.NewGuid().ToString("N"));
 
-        // Generate the relay's Ed25519 signing keypair up front so the canonical
+        // Generate the relay's root secret material up front so the canonical
         // RelayIdentityId is derived from it (matching DeriveRelayIdentityId).
-        var relayCrypto = new SignalCryptoEngine(new CryptographyOptions());
-        var (relayPriv, relayPub) = relayCrypto.GenerateEphemeralKeyPair();
-        var relayIdentityId = RelayRegistration.DeriveRelayIdentityId(IdentityKey.FromSpan(relayPub.Span));
+        var material = RelayKeyMaterialGenerator.Generate();
+        var relayPub = IdentityKey.FromSpan(material.SigningPublicKey);
+        var relayIdentityId = RelayRegistration.DeriveRelayIdentityId(relayPub);
         var services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Warning));
         services.AddSingleton(TimeProvider.System);
@@ -185,10 +189,26 @@ public sealed class TestRelayServer : IAsyncDisposable
         else
         {
             services.AddPercolatorRelayPostgresPersistence(postgresOptions);
-            // Postgres persistence no longer supplies root secrets (D-6) — the
-            // composition root provides them; in-memory doubles here.
-            services.AddSingleton<IRelayServerSecretParamsProvider>(
-                new InMemoryRelayServerSecretParamsProvider());
+            // ServeComposition parity: a Postgres relay has zero
+            // ILocalIdentityKeyStore (INV-PG-OPERATIONAL-SCHEMA-ONLY) — root
+            // secrets come from the real file boundary via
+            // AddConfigFileRelaySecrets (validates eagerly, registers
+            // IRelaySigningKeyProvider + IRelayServerSecretParamsProvider).
+            secretsDirectory = blobDir + "-secrets";
+            Directory.CreateDirectory(secretsDirectory);
+            var privateKeyFile = Path.Combine(secretsDirectory, "relay_signing_private_key");
+            var publicKeyFile = Path.Combine(secretsDirectory, "relay_signing_public_key");
+            var paramsFile = Path.Combine(secretsDirectory, "relay_server_secret_params");
+            await File.WriteAllBytesAsync(privateKeyFile, material.SigningPrivateKey).ConfigureAwait(false);
+            await File.WriteAllBytesAsync(publicKeyFile, material.SigningPublicKey).ConfigureAwait(false);
+            await File.WriteAllBytesAsync(paramsFile, material.ServerSecretParams).ConfigureAwait(false);
+            services.AddConfigFileRelaySecrets(new RelaySecretsOptions
+            {
+                SigningPrivateKeyFile = privateKeyFile,
+                SigningPublicKeyFile = publicKeyFile,
+                ServerSecretParamsFile = paramsFile,
+                ExpectedRelayIdentityId = relayIdentityId,
+            });
         }
 
         // Shared lifecycle port for ResolveRelayIdentityStep: the engine's
@@ -198,14 +218,27 @@ public sealed class TestRelayServer : IAsyncDisposable
             new ServerSecretParamsPortAdapter(sp.GetRequiredService<IRelayServerSecretParamsProvider>()));
 
         services.AddSingleton(rateLimiterOptions ?? new AuthenticatedMemberRateLimiterOptions());
-        services.AddSingleton<IAuthenticatedMemberRateLimiter, InMemoryAuthenticatedMemberRateLimiter>();
+        // Concretes first, interfaces forwarded — IRelayOpsSnapshot must observe
+        // the same live instances the endpoints resolve (ServeComposition parity).
+        services.AddSingleton<InMemoryAuthenticatedMemberRateLimiter>();
+        services.AddSingleton<IAuthenticatedMemberRateLimiter>(
+            sp => sp.GetRequiredService<InMemoryAuthenticatedMemberRateLimiter>());
+        services.AddSingleton<InMemoryMailboxNotificationBroker>();
+        services.AddSingleton<IMailboxNotificationBroker>(
+            sp => sp.GetRequiredService<InMemoryMailboxNotificationBroker>());
         services.AddSingleton(new CryptographyOptions());
         services.AddSingleton<ICryptoEngine, SignalCryptoEngine>();
         services.AddSingleton<IGroupWireCodec, Percolator.Infrastructure.Serialization.ProtobufGroupWireCodec>();
         services.AddScoped<RelayAciProofOfPossessionService>();
-        var relayKeyStore = new InMemoryRelayIdentityKeyStore(relayIdentityId, relayPriv, IdentityKey.FromSpan(relayPub.Span));
-        services.AddSingleton<ILocalIdentityKeyStore>(relayKeyStore);
-        services.AddSingleton<IRelaySigningKeyProvider>(new LocalIdentityStoreRelaySigningKeyProvider(relayKeyStore));
+        if (postgresOptions is null)
+        {
+            // Embedded/Desktop parity (Sqlite): in-memory identity store provides
+            // both the local identity and the signing-key provider.
+            var relayKeyStore = new InMemoryRelayIdentityKeyStore(
+                relayIdentityId, EphemeralPrivateKey.FromSpan(material.SigningPrivateKey), relayPub);
+            services.AddSingleton<ILocalIdentityKeyStore>(relayKeyStore);
+            services.AddSingleton<IRelaySigningKeyProvider>(new LocalIdentityStoreRelaySigningKeyProvider(relayKeyStore));
+        }
         services.AddSingleton(typeof(PublicIdentityId), relayIdentityId);
 
         services.AddSingleton<InMemoryEventBus>();
@@ -222,6 +255,14 @@ public sealed class TestRelayServer : IAsyncDisposable
 
         services.AddPercolatorRelayServer(relayIdentityId);
 
+        // Aggregate-only ops telemetry — the host's sole observability surface
+        // (ServeComposition parity); no RelayOpsSummaryLogger in tests.
+        services.AddSingleton<IRelayOpsSnapshot>(sp => new RelayOpsSnapshotProvider(
+            sp.GetRequiredService<InMemoryTransferPipeBroker>(),
+            sp.GetRequiredService<InMemorySwarmTrackerRegistry>(),
+            sp.GetRequiredService<InMemoryMailboxNotificationBroker>(),
+            sp.GetRequiredService<InMemoryAuthenticatedMemberRateLimiter>()));
+
         services.AddSingleton(new UdpStunResponderOptions { BindAddress = IPAddress.Loopback, Port = 0 });
         services.AddSingleton<UdpStunResponderService>();
         services.AddSingleton<IUdpStunEndpointProvider>(sp => sp.GetRequiredService<UdpStunResponderService>());
@@ -232,7 +273,8 @@ public sealed class TestRelayServer : IAsyncDisposable
 
         var stunPort = serviceProvider.GetRequiredService<IStunResponderPort>();
         var certProvider = serviceProvider.GetRequiredService<ITransportCertificateProvider>();
-        var server = new KestrelPeerTransportServer(certProvider, serviceProvider, new PeerTransportServerOptions());
+        var server = new KestrelPeerTransportServer(
+            certProvider, serviceProvider, transportOptions ?? new PeerTransportServerOptions());
 
         // The shared ordered step list (§2.2): Postgres includes ApplyMigrationsStep;
         // the Sqlite harness omits it (schema is EnsureCreated'd above). preferredPort
@@ -260,8 +302,9 @@ public sealed class TestRelayServer : IAsyncDisposable
             StunResponder = stunPort,
             PolicyHolder = policyHolder,
             BlobStorageDirectory = blobDir,
+            SecretsDirectory = secretsDirectory,
             RelayIdentityId = relayIdentityId,
-            RelaySigningPublicKey = relayKeyStore.PublicKey,
+            RelaySigningPublicKey = relayPub,
             Steps = steps,
         };
 
@@ -358,6 +401,7 @@ public sealed class TestRelayServer : IAsyncDisposable
         public required IStunResponderPort StunResponder { get; init; }
         public required RelayHostingPolicyHolder PolicyHolder { get; init; }
         public required string BlobStorageDirectory { get; init; }
+        public string? SecretsDirectory { get; init; }
         public required PublicIdentityId RelayIdentityId { get; init; }
         public required IdentityKey RelaySigningPublicKey { get; init; }
         public required IReadOnlyList<IRelayLifecycleStep> Steps { get; init; }
@@ -371,15 +415,18 @@ public sealed class TestRelayServer : IAsyncDisposable
                 await KeeperConnection.DisposeAsync().ConfigureAwait(false);
             }
 
-            if (Directory.Exists(BlobStorageDirectory))
+            foreach (var dir in new[] { BlobStorageDirectory, SecretsDirectory })
             {
-                try
+                if (dir is not null && Directory.Exists(dir))
                 {
-                    Directory.Delete(BlobStorageDirectory, recursive: true);
-                }
-                catch
-                {
-                    // Best-effort directory cleanup
+                    try
+                    {
+                        Directory.Delete(dir, recursive: true);
+                    }
+                    catch
+                    {
+                        // Best-effort directory cleanup
+                    }
                 }
             }
         }
@@ -423,24 +470,6 @@ public sealed class TestRelayServer : IAsyncDisposable
 
         public Task DeleteIdentityKeysAsync(PublicIdentityId identityId, CancellationToken ct = default)
             => Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// In-memory ServerSecretParams for the Postgres test relay path — real zkgroup
-    /// params generated once (the relay boots real sealed-sender verification), held
-    /// outside the database per the D-6 root-secret externalization.
-    /// </summary>
-    private sealed class InMemoryRelayServerSecretParamsProvider : IRelayServerSecretParamsProvider
-    {
-        private readonly ServerSecretParamsBytes _params;
-
-        public InMemoryRelayServerSecretParamsProvider()
-        {
-            _params = new ZkgroupCryptographyService().GenerateServerSecretParams();
-        }
-
-        public Task<ServerSecretParamsBytes> GetOrCreateAsync(PublicIdentityId relayIdentityId, CancellationToken ct = default)
-            => Task.FromResult(_params);
     }
 
     /// <summary>
