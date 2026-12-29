@@ -53,4 +53,28 @@ public sealed class ProtobufProfileSerializerTests
         unpacked.AvatarReference!.Id.HexDigest.Should().Be(blobRef.Id.HexDigest);
         unpacked.AvatarReference.MimeType.Should().Be("image/png");
     }
+
+    [Test]
+    public void Deserialize_EmptySpan_ReturnsFailure()
+    {
+        var result = _serializer.Deserialize(ReadOnlySpan<byte>.Empty);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("EMPTY_DATA");
+    }
+
+    [Test]
+    public void Serialization_Size_IsCompact_WellUnder1024Bytes()
+    {
+        var original = new ProfileMetadata(
+            DisplayName: "A Very Long Display Name For Testing Protobuf Size",
+            AvatarBytes: new byte[256],
+            StatusBio: "A detailed status bio with some rich description to measure payload compactness.",
+            Revision: 100);
+
+        var bytes = _serializer.Serialize(original);
+
+        // Protobuf overhead is tiny (~10-15 bytes), well under the 1024-byte ISO/IEC padding ceiling.
+        bytes.Length.Should().BeLessThan(400);
+    }
 }
