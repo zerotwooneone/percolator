@@ -28,11 +28,19 @@ docker compose run --rm -v percolatorrelay_relay-secrets:/secrets-out \
 docker compose up -d
 ```
 
-Dev stack (local build + Postgres + staged secrets, one command):
+Dev stack (local build + Postgres + staged secrets):
 
 ```bash
-docker compose -f source/Percolator.Relay/docker-compose.yml \
-               -f source/Percolator.Relay/docker-compose.dev.yml up --build
+cd source/Percolator.Relay
+
+# One-time secret staging — idempotent, skip if Deploy/secrets/ exists.
+# `init` must run first: it refuses a dir already holding relay secret
+# files, while dev-secrets.sh tops up around them.
+dotnet run --project . -- init --out "$PWD/Deploy/secrets"
+bash Deploy/dev-secrets.sh
+
+# Every session (`--build` only needed after source changes):
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ```
 
 Full runbook — secret provisioning, split-role migrations, multi-relay

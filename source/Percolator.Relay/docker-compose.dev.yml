@@ -10,11 +10,12 @@
 # the mechanism that satisfies SecretFileReader's fail-closed gate and
 # Postgres's key-permission check).
 #
-# One-time setup (creates Deploy/secrets/* + Deploy/postgres/tls/*):
-#   bash Deploy/dev-secrets.sh
-# …or generate relay key material through the image itself:
-#   docker compose -f docker-compose.yml -f docker-compose.dev.yml \
-#     run --rm -v relay-secrets:/secrets-out relay init --out /secrets-out
+# One-time setup — Deploy/secrets/* + Deploy/postgres/tls/* must exist BEFORE
+# `up` (a missing bind-mount source is auto-created as a root-owned dir):
+#   dotnet run --project . -- init --out "$PWD/Deploy/secrets"   # key material
+#   bash Deploy/dev-secrets.sh                                  # DB password + TLS
+# `init` first: it refuses a directory already holding relay secret files,
+# and neither tool alone produces all four secrets files.
 #
 # Per-instance dev stacks cohabit:  docker compose -p relay-b \
 #   -f docker-compose.yml -f docker-compose.dev.yml \
