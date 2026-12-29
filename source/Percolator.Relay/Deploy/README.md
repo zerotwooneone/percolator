@@ -69,9 +69,21 @@ Generated files:
 | `relay_server_secret_params` | `/run/secrets/relay_server_secret_params` | zkgroup `ServerSecretParams` blob |
 | `postgres_password` | `/run/secrets/postgres_password` | (operator-provided DB credential — `init` does not generate this) |
 
-**Dev alternative:** `bash Deploy/dev-secrets.sh` writes the same files plus
-`postgres_password` under `Deploy/secrets/` (staged into volumes by
-`secrets-init`).
+**Dev stack:** `Deploy/secrets/` needs all four files, and no single tool
+writes them all — `init` produces the libsignal key material but not
+`postgres_password`; `dev-secrets.sh` produces `postgres_password` + the
+Postgres TLS assets but **cannot** produce `relay_server_secret_params`
+(openssl can't make a zkgroup blob). Run both, `init` first — it refuses a
+directory that already contains relay secret files, while `dev-secrets.sh`
+skips existing files:
+
+```bash
+cd source/Percolator.Relay
+dotnet run --project . -- init --out "$PWD/Deploy/secrets"
+bash Deploy/dev-secrets.sh
+```
+
+`secrets-init` then stages everything into the named volumes at `compose up`.
 
 `Deploy/secrets/` and `Deploy/postgres/tls/` are excluded from the build
 context and git-ignored; do **not** commit their contents.
@@ -80,12 +92,25 @@ The `RELAYIDENTITYID` pin makes a key-file mixup a hard startup failure —
 paste the value `init`/`identity` printed. Left unset, `serve` accepts the
 derived identity (TOFU) and `admin` derives it from the mounted public key.
 
-## 3. Dev stack (one command)
+## 3. Dev stack
+
+`Deploy/secrets/` + `Deploy/postgres/tls/` must exist **before** `up` —
+`secrets-init` bind-mounts them (a missing source is auto-created by the
+daemon as a root-owned empty dir, which then also breaks host-side writes).
+One-time staging (§2) — both steps are idempotent and skip existing files;
+re-run only after deleting `Deploy/secrets/` (fresh clone, dev-identity
+rotation). `compose down -v` does **not** require re-staging: `secrets-init`
+re-copies from the host files on the next `up`.
 
 ```bash
-docker compose -f source/Percolator.Relay/docker-compose.yml \
-               -f source/Percolator.Relay/docker-compose.dev.yml \
-               up --build
+cd source/Percolator.Relay
+
+# once per secrets dir:
+dotnet run --project . -- init --out "$PWD/Deploy/secrets"
+bash Deploy/dev-secrets.sh
+
+# every session (`--build` only needed after source changes):
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
 ```
 
 - `postgres:17` runs `ssl=on` against the self-signed cert so
@@ -286,3 +311,4 @@ env is rejected.
 | `init` refuses to write | Output dir already contains relay secret files — remove them explicitly |
 | `healthcheck` exits `Unhealthy` (8) | Transport listener not accepting on `127.0.0.1:$TRANSPORT__PORT` |
 | `compose up` fails reading secrets | `init`/`dev-secrets.sh` not run, or staging (`secrets-init`) failed |
+| Relay exits `DatabaseUnreachable` with DNS errors in dev | A `.env` copied from `.env.example` hijacks `RELAY_ENV_FILE` interpolation (it self-references `.env`) — remove it or run with `--env-file Deploy/dev.env` |
