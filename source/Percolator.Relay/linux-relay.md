@@ -914,3 +914,97 @@ docker build -f source/Percolator.Relay/Dockerfile -t percolator-relay:dev sourc
 docker compose -f source/Percolator.Relay/docker-compose.yml up --build
 # smoke: grpcurl-style TLS 1.3 handshake probe + STUN binding request
 ```
+
+---
+
+## 6. Parallel Implementation Plan (Waves & Tickets)
+
+Inside-out + Step-0 approach: **Wave 0 + Wave 1 freeze `.sln`/`.csproj`
+files and shared contracts first**, which eliminates ~90% of merge
+conflicts and unlocks 4–5 fully independent parallel lanes in Wave 2.
+
+### Wave 0 — Skeleton & Solution Wiring *(Sequential — 1 ticket)*
+
+- **T0:** Finalize `Percolator.Relay.csproj`
+  (`ServerGarbageCollection`, `ConcurrentGarbageCollection`, H-3;
+  `InternalsVisibleTo` → `Percolator.Relay.Tests`) + create
+  `Percolator.Relay.Tests.csproj` and wire both into `Percolator.sln`.
+- *Why first:* once `.sln`/`.csproj` references are committed, no parallel
+  agent needs to touch them (SDK-style projects auto-include new `*.cs`
+  files).
+
+### Wave 1 — Inside Layer: Shared Contracts & Pure VOs *(2 parallel tickets, zero overlap)*
+
+- **T1A (`Percolator.Application/Hosting/` + `Percolator.Application.Tests`):**
+  shared lifecycle engine (`IRelayLifecycleStep`, `ILifecycleHandle`,
+  `RelayLifecycleContext`, `RelayStartupWorkflow`, `RelayShutdownWorkflow`),
+  shared ports (`IStunResponderPort`, `IBlobRootInitializer`,
+  `IRelayOpsSnapshot`), `RelayIdentityPin`/`VerifyRelayIdentity`, and shared
+  steps (`ApplyMigrationsStep`, `ResolveRelayIdentityStep`,
+  `StartStunResponderStep`, `StartTransportStep`). Unit tests per §4.1.
+- **T1B (`Percolator.Relay/Domain/` + `Percolator.Relay.Tests`):**
+  host-local pure VOs & enums (`CliVerb`, `ModerationDecision`,
+  `MountedFilePath`, `WritableDirectoryPath`, `ServeBindEndpoint`,
+  `StartupMigrationPolicy`, `RelayHostErrorCodes`) + `[TestCase]` matrices.
+
+### Wave 2 — Middle Layer: Infrastructure, Host Adapters & Deploy *(up to 5 parallel tickets)*
+
+Once Wave 1 merges, these touch completely disjoint folders:
+
+- **T2A (`Percolator.Infrastructure/Transport/` + logging ext):**
+  H-1 dual-profile Kestrel/HTTP/2/gRPC bounds on
+  `PeerTransportServerOptions` + `KestrelPeerTransportServer`;
+  `AddPrivacyClampedLogging` — applied on the outer host **and** inside
+  `KestrelPeerTransportServer.StartAsync`'s inner `WebApplication`;
+  `StunResponderAdapter` (`IStunResponderPort`).
+- **T2B (`Percolator.Infrastructure/Storage/` + `Relay/` &
+  `Percolator.Infrastructure.Postgres/`):**
+  `FileSystemBlobRootInitializer` (`.percolator-part` sweep next to
+  `LocalFileChunkStore`); `RelayOpsSnapshotProvider` (`IRelayOpsSnapshot`,
+  atomic in-memory counters only); H-2 `AddDbContextFactory` →
+  `AddPooledDbContextFactory` in `PostgresServiceCollectionExtensions`.
+- **T2C (`Percolator.Relay/Adapters/Environment/` + tests):**
+  `IEnvVarSource`/`SystemEnvVarSource`, `SecretFileReader` (Linux
+  `0400`/`mode & 0o077` gate + newline trimming + buffer zeroization),
+  `PostgresEnvBinder`, `ServeEnvBinder` (incl. H-1 limits), `AdminEnvBinder`
+  + unit test matrix.
+- **T2D (`Percolator.Relay/Adapters/Cli/` + `Adapters/Hosting/` +
+  `Application/Serve/` + tests):** `CliVerbParser`, `ModerationDispatch`,
+  `ConsoleModerationRenderer`, `HostExitCode`, `ExitCodeMapper`;
+  `IHostLifetimePort`, `GenericHostLifetimeAdapter`,
+  `StartHostedServicesStep`, `RelayOpsSummaryLogger` (consumes
+  `IRelayOpsSnapshot` from T1A) + unit tests.
+- **T2E (`Percolator.Relay/Deploy/`):** digest-pinned `Dockerfile`,
+  `.dockerignore`, dev `docker-compose.yml` (TLS Postgres init script,
+  `nofile: 65536`, `memswap_limit`, secrets mounts), deploy docs.
+  *(Depends only on the frozen env-var contract in §5.4 — zero C# overlap.)*
+
+### Wave 3 — Outer Layer: Composition & Integration Convergence *(2 parallel tickets)*
+
+- **T3A (`Percolator.Relay/Composition/` + `Program.cs` +
+  `Percolator.Relay.Tests`):** `ServeComposition`, `AdminComposition`, thin
+  `Program.cs`, framework log-clamping test, composition isolation tests,
+  thin `serve`/`admin` CLI smoke tests.
+- **T3B (`Percolator.ApplicationIntegrationTests`):** refactor
+  `TestRelayServer` to boot through `RelayStartupWorkflow` /
+  `RelayShutdownWorkflow`; add integration tests across the SQLite +
+  Postgres matrix — fail-closed identity-pin mismatch,
+  `IExchangeRegistrationModerationService` round-trip, `.percolator-part`
+  orphan sweep, H-2 pooled `DbContext` concurrent checkout (§4.2).
+
+### Wave 4 — End-to-End Container Smoke & QMS *(Sequential — 1 ticket)*
+
+- **T4:** `docker build` + `docker compose up --build`, TLS 1.3 gRPC +
+  STUN smoke probes, `Percolator.Relay/Design.md` (`DEP-RELAY-HOST`), and
+  the QMS implementation-review cycle.
+
+### 6.1 Rules for Parallel Agents
+
+1. Every ticket carries an explicit **"Files Owned / Do Not Touch"** block —
+   especially T2A vs T2B so neither touches the other's folders in
+   `Percolator.Infrastructure`.
+2. Each ticket must be **green on `dotnet test` in isolation** before its
+   branch/worktree merges back.
+3. **No shared DI/composition in Wave 2** — `ServeComposition`/
+   `AdminComposition` wiring waits for Wave 3 so parallel agents never
+   fight over the same files.
