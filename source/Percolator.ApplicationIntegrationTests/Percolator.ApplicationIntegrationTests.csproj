@@ -26,6 +26,8 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <!-- Pin transitive lib.e_sqlite3 (via SQLitePCLRaw.bundle_e_sqlite3) to the GHSA-2m69-gcr7-jv3q patch -->
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.53.3" />
+    <!-- Postgres provider-parity slice (T3B): shared container per PostgresIntegrationFixture -->
+    <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />
   </ItemGroup>
 
   <ItemGroup>
