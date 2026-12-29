@@ -46,14 +46,18 @@ only from `POSTGRES__PASSWORDFILE`; an inline `PASSWORD` is rejected.
 **Provision via the image (recommended):**
 
 ```bash
-# Into the compose-managed secrets volume (project name prefixes the volume):
+# Into the compose-managed secrets volume (project name prefixes the volume).
+# /secrets-out is an app-owned mountpoint in the image — a fresh named volume
+# inherits its ownership, so the non-root binary can write:
 docker compose -f source/Percolator.Relay/docker-compose.yml \
-  run --rm -v <project>_relay-secrets:/out \
-  relay init --out /out
+  run --rm -v <project>_relay-secrets:/secrets-out \
+  relay init --out /secrets-out
 # prints: RELAYIDENTITYID=<guid> — record it for pinning / admin
 
-# Or into a host dir you bind-mount at /run/secrets:
-docker run --rm -v "$PWD/secrets:/out" percolator-relay:dev init --out /out
+# Or into a host dir — the dir must be writable by uid 1654 (the app user):
+mkdir -p secrets && chown 1654:1654 secrets
+docker run --rm -v "$PWD/secrets:/secrets-out" \
+  percolator-relay:dev init --out /secrets-out
 ```
 
 Generated files:
@@ -107,7 +111,8 @@ compose file is the reference.
 ```bash
 cd source/Percolator.Relay
 cp .env.example .env          # fill in POSTGRES__HOST etc.
-docker compose run --rm -v <project>_relay-secrets:/out relay init --out /out
+docker compose run --rm -v <project>_relay-secrets:/secrets-out \
+    relay init --out /secrets-out
 docker compose up -d          # postgres is external — no dev overlay
 ```
 
@@ -159,8 +164,8 @@ cp .env.example relay-b.env
 #   distinct POSTGRES__USERNAME + password file per relay
 docker compose -p relay-b --env-file relay-b.env \
   -f source/Percolator.Relay/docker-compose.yml up -d
-docker compose -p relay-b run --rm -v relay-b_relay-secrets:/out \
-  relay init --out /out                 # each relay gets its OWN key material
+docker compose -p relay-b run --rm -v relay-b_relay-secrets:/secrets-out \
+  relay init --out /secrets-out       # each relay gets its OWN key material
 ```
 
 Two supported Postgres topologies:

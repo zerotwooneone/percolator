@@ -14,7 +14,7 @@
 #   bash Deploy/dev-secrets.sh
 # …or generate relay key material through the image itself:
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml \
-#     run --rm -v ./Deploy/secrets:/out relay init --out /out
+#     run --rm -v relay-secrets:/secrets-out relay init --out /secrets-out
 #
 # Per-instance dev stacks cohabit:  docker compose -p relay-b \
 #   -f docker-compose.yml -f docker-compose.dev.yml \

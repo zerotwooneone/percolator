@@ -17,8 +17,8 @@
 # RELAY_SECRETS_* values). RELAY_BIND_IP pins to a NIC on multi-homed hosts.
 #
 # First boot — provision key material with Docker alone (no SDK):
-#   docker compose run --rm -v percolator-relay_relay-secrets:/out \
-#     relay init --out /out
+#   docker compose run --rm -v <project>_relay-secrets:/secrets-out \
+#     relay init --out /secrets-out
 # …then `up -d`; the same named volume mounts read-only at /run/secrets.
 # =============================================================================
 

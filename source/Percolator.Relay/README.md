@@ -23,7 +23,8 @@ Percolator.Relay admin registrations approve|reject|block <applicant-id>
 ```bash
 cd source/Percolator.Relay
 cp .env.example .env                  # fill in your Postgres settings
-docker compose run --rm -v percolatorrelay_relay-secrets:/out relay init --out /out
+docker compose run --rm -v percolatorrelay_relay-secrets:/secrets-out \
+    relay init --out /secrets-out
 docker compose up -d
 ```
 

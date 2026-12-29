@@ -5,9 +5,9 @@
 # The build context is the source/ directory, NOT this folder:
 #   docker build -f source/Percolator.Relay/Dockerfile -t percolator-relay:dev source/
 #
-# Base images MUST be pinned by digest — the image build supply chain is a
-# trust boundary (plan §3.6). The digests below are PLACEHOLDERS: pin each to
-# the current manifest digest at build time:
+# Base images are pinned by sha256 manifest digest — the image build supply
+# chain is a trust boundary (plan §3.6). To bump a base, resolve the current
+# digest and update the matching FROM line:
 #   docker buildx imagetools inspect mcr.microsoft.com/dotnet/sdk:11.0
 #   docker buildx imagetools inspect mcr.microsoft.com/dotnet/runtime-deps:11.0
 #

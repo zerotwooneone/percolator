@@ -3,6 +3,7 @@ namespace Percolator.Relay;
 using System;
 using System.Diagnostics;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -315,21 +316,24 @@ internal static class Program
             return DomainResult<PublicIdentityId>.Failure(path.Error);
         }
 
-        var keyBytes = new SecretFileReader().ReadSecretBytes(path.Value);
-        if (keyBytes.IsFailure)
+        var fileBytes = new SecretFileReader().ReadSecretBytes(path.Value);
+        if (fileBytes.IsFailure)
         {
-            return DomainResult<PublicIdentityId>.Failure(keyBytes.Error);
+            return DomainResult<PublicIdentityId>.Failure(fileBytes.Error);
         }
 
-        if (keyBytes.Value.Length != RelaySecretGenerator.PublicSigningKeyLength)
+        // Shared raw-or-base64 decode — the same convention `serve` applies.
+        var keyBytes = RelayPublicKeyCodec.DecodeRawOrBase64Utf8(fileBytes.Value);
+        CryptographicOperations.ZeroMemory(fileBytes.Value);
+        if (keyBytes is null)
         {
             return DomainResult<PublicIdentityId>.Failure(new DomainError(
                 RelayHostErrorCodes.SecretFileUnreadable,
-                $"Public signing key file must be exactly {RelaySecretGenerator.PublicSigningKeyLength} bytes."));
+                $"Public signing key file must be a raw or base64 Ed25519 key ({RelayPublicKeyCodec.KeyLength} bytes)."));
         }
 
         return DomainResult<PublicIdentityId>.Success(
-            RelayRegistration.DeriveRelayIdentityId(IdentityKey.FromSpan(keyBytes.Value)));
+            RelayRegistration.DeriveRelayIdentityId(IdentityKey.FromSpan(keyBytes)));
     }
 
     /// <summary>
@@ -404,8 +408,14 @@ internal static class Program
 
         try
         {
+            // Bounded connect: a manual invocation must not hang on the OS TCP
+            // timeout when the listener is absent (Docker's own --timeout=5s
+            // still applies when the image HEALTHCHECK calls this).
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(3));
+
             using var client = new TcpClient();
-            await client.ConnectAsync(System.Net.IPAddress.Loopback, port.Value, ct).ConfigureAwait(false);
+            await client.ConnectAsync(System.Net.IPAddress.Loopback, port.Value, timeoutCts.Token).ConfigureAwait(false);
             return (int)HostExitCode.Success;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -414,6 +424,13 @@ internal static class Program
                 RelayHostErrorCodes.OperationCancelled,
                 "Healthcheck probe was cancelled."));
             return (int)HostExitCode.Cancelled;
+        }
+        catch (OperationCanceledException)
+        {
+            renderer.RenderError(new DomainError(
+                RelayHostErrorCodes.HealthcheckFailed,
+                $"Transport listener on 127.0.0.1:{port.Value} timed out during probe."));
+            return (int)HostExitCode.Unhealthy;
         }
         catch (Exception ex) when (ex is SocketException or InvalidOperationException)
         {

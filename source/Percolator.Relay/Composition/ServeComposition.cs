@@ -4,7 +4,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -30,6 +29,7 @@ using Percolator.Infrastructure.Security;
 using Percolator.Infrastructure.Transport;
 using Percolator.PluginSdk.Events;
 using Percolator.Relay.Adapters.Environment;
+using Percolator.Relay.Adapters.Secrets;
 using Percolator.Relay.Adapters.Hosting;
 using Percolator.Relay.Application.Serve;
 using Percolator.Relay.Domain;
@@ -298,31 +298,13 @@ internal static class ServeComposition
 
         try
         {
-            byte[]? decoded = null;
-            byte[] keyBytes;
-            if (fileBytes.Length == SigningKeyLength)
+            // Shared raw-or-base64 decode — the same convention the `identity`
+            // verb and the `admin` public-key fallback apply.
+            var keyBytes = RelayPublicKeyCodec.DecodeRawOrBase64Utf8(fileBytes);
+            if (keyBytes is null)
             {
-                keyBytes = fileBytes;
-            }
-            else
-            {
-                try
-                {
-                    decoded = Convert.FromBase64String(Encoding.UTF8.GetString(fileBytes));
-                }
-                catch (FormatException ex)
-                {
-                    throw new InvalidOperationException(
-                        $"Relay signing public key file '{secrets.SigningPublicKeyFile}' is not a raw or base64 Ed25519 key.", ex);
-                }
-
-                if (decoded.Length != SigningKeyLength)
-                {
-                    throw new InvalidOperationException(
-                        $"Relay signing public key file '{secrets.SigningPublicKeyFile}' decoded to {decoded.Length} bytes, expected {SigningKeyLength}.");
-                }
-
-                keyBytes = decoded;
+                throw new InvalidOperationException(
+                    $"Relay signing public key file '{secrets.SigningPublicKeyFile}' is not a raw or base64 Ed25519 key.");
             }
 
             try
@@ -332,10 +314,7 @@ internal static class ServeComposition
             }
             finally
             {
-                if (decoded is not null)
-                {
-                    CryptographicOperations.ZeroMemory(decoded);
-                }
+                CryptographicOperations.ZeroMemory(keyBytes);
             }
         }
         finally

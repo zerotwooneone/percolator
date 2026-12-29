@@ -26,7 +26,7 @@ namespace Percolator.Relay.Adapters.Secrets;
 internal static class RelaySecretGenerator
 {
     /// <summary>Ed25519 public-key length — the single key-length constant for this assembly.</summary>
-    internal const int PublicSigningKeyLength = RelayKeyMaterialGenerator.SigningKeyLength;
+    internal const int PublicSigningKeyLength = RelayPublicKeyCodec.KeyLength;
 
     internal const string SigningPrivateKeyFileName = "relay_signing_private_key";
     internal const string SigningPublicKeyFileName = "relay_signing_public_key";
@@ -87,12 +87,28 @@ internal static class RelaySecretGenerator
         return DomainResult<PublicIdentityId>.Success(identity);
     }
 
+    /// <summary>
+    /// Atomically creates a secret file: <c>O_CREAT | O_EXCL</c> (kernel-
+    /// enforced no-overwrite) at <c>0600</c> from the first syscall — no
+    /// umask window where key material is group/world-readable — then
+    /// finalizes to <c>0400</c> on the open handle.
+    /// </summary>
     private static void WriteSecret(string path, ReadOnlySpan<byte> bytes)
     {
-        File.WriteAllBytes(path, bytes);
-        if (OperatingSystem.IsLinux())
+        if (!OperatingSystem.IsLinux())
         {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.WriteAllBytes(path, bytes);
+            return;
         }
+
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+        };
+        using var stream = new FileStream(path, options);
+        stream.Write(bytes);
+        File.SetUnixFileMode(stream.SafeFileHandle, UnixFileMode.UserRead);
     }
 }

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Identities;
@@ -70,20 +71,23 @@ internal static class AdminEnvBinder
             return DomainResult<PublicIdentityId>.Failure(path.Error);
         }
 
-        var keyBytes = secrets.ReadSecretBytes(path.Value);
-        if (keyBytes.IsFailure)
+        var fileBytes = secrets.ReadSecretBytes(path.Value);
+        if (fileBytes.IsFailure)
         {
-            return DomainResult<PublicIdentityId>.Failure(keyBytes.Error);
+            return DomainResult<PublicIdentityId>.Failure(fileBytes.Error);
         }
 
-        if (keyBytes.Value.Length != RelaySecretGenerator.PublicSigningKeyLength)
+        // Shared raw-or-base64 decode — the same convention `serve` applies.
+        var keyBytes = RelayPublicKeyCodec.DecodeRawOrBase64Utf8(fileBytes.Value);
+        CryptographicOperations.ZeroMemory(fileBytes.Value);
+        if (keyBytes is null)
         {
             return DomainResult<PublicIdentityId>.Failure(new DomainError(
                 RelayHostErrorCodes.SecretFileUnreadable,
-                $"Public signing key file must be exactly {RelaySecretGenerator.PublicSigningKeyLength} bytes."));
+                $"Public signing key file must be a raw or base64 Ed25519 key ({RelayPublicKeyCodec.KeyLength} bytes)."));
         }
 
-        var identity = RelayRegistration.DeriveRelayIdentityId(IdentityKey.FromSpan(keyBytes.Value));
+        var identity = RelayRegistration.DeriveRelayIdentityId(IdentityKey.FromSpan(keyBytes));
         return DomainResult<PublicIdentityId>.Success(identity);
     }
 }
