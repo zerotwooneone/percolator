@@ -38,6 +38,13 @@ public sealed class PostgresRelayStorageOptions
     public bool AllowInsecureLoopback { get; set; }
 
     /// <summary>
+    /// The single source of truth for the loopback test shared by options
+    /// validation and the host's env binder.
+    /// </summary>
+    public static bool IsLoopbackHost(string host) =>
+        Array.Exists(LoopbackHosts, h => string.Equals(h, host, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
     /// Throws <see cref="InvalidOperationException"/> when any bound is violated.
     /// Called by <see cref="BuildConnectionString"/> and by
     /// <c>AddPercolatorRelayPostgresPersistence</c> so a malformed composition fails
@@ -62,9 +69,7 @@ public sealed class PostgresRelayStorageOptions
 
         if (SslMode == SslMode.Disable)
         {
-            var loopback = Array.Exists(LoopbackHosts, h =>
-                string.Equals(h, Host, StringComparison.OrdinalIgnoreCase));
-            if (!(AllowInsecureLoopback && loopback))
+            if (!(AllowInsecureLoopback && IsLoopbackHost(Host)))
             {
                 throw new InvalidOperationException(
                     "PostgresRelayStorageOptions.SslMode=Disable is rejected: the relay↔database link " +

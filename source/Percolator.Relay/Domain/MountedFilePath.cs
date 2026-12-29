@@ -1,3 +1,4 @@
+using System.Linq;
 using Percolator.Domain.Common;
 
 namespace Percolator.Relay.Domain;
@@ -26,7 +27,14 @@ internal sealed record MountedFilePath
         {
             return DomainResult<MountedFilePath>.Failure(new DomainError(
                 RelayHostErrorCodes.ConfigInvalid,
-                $"Mounted file path '{value}' is not rooted."));
+                "Mounted file path is not rooted."));
+        }
+
+        if (value.Split('/', '\\').Contains(".."))
+        {
+            return DomainResult<MountedFilePath>.Failure(new DomainError(
+                RelayHostErrorCodes.ConfigInvalid,
+                "Mounted file path must not contain '..' segments."));
         }
 
         return DomainResult<MountedFilePath>.Success(new MountedFilePath(value));

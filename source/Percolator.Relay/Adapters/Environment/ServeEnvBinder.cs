@@ -293,7 +293,7 @@ internal static class ServeEnvBinder
         {
             return Fail(new DomainError(
                 RelayHostErrorCodes.ConfigInvalid,
-                $"{BlobRootKey} directory '{blobRoot.Value.Path}' cannot be created: {ex.Message}"));
+                $"{BlobRootKey} directory cannot be created: {ex.Message}"));
         }
 
         var blobQuota = EnvParsing.OptionalPositiveLong(env, BlobMaxQuotaBytesKey, DefaultBlobQuotaBytes);

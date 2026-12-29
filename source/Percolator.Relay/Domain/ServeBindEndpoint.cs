@@ -28,14 +28,14 @@ internal sealed record ServeBindEndpoint
         {
             return DomainResult<ServeBindEndpoint>.Failure(new DomainError(
                 RelayHostErrorCodes.ConfigInvalid,
-                $"Bind address '{bindAddress}' is not a valid IP address."));
+                "Bind address is not a valid IP address."));
         }
 
         if (!int.TryParse(port, out var portValue) || portValue is <= 0 or > 65535)
         {
             return DomainResult<ServeBindEndpoint>.Failure(new DomainError(
                 RelayHostErrorCodes.ConfigInvalid,
-                $"Bind port '{port}' is not a valid explicit port (1-65535; ephemeral 0 is not allowed for serving)."));
+                "Bind port is not a valid explicit port (1-65535; ephemeral 0 is not allowed for serving)."));
         }
 
         return DomainResult<ServeBindEndpoint>.Success(new ServeBindEndpoint(address, new PortNumber(portValue)));

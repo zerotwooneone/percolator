@@ -31,6 +31,7 @@ internal static class ExitCodeMapper
             // are the same "STARTUP_FAILED" literal; one arm covers both. Identity
             // mismatch is a startup-phase verification failure, and every
             // unrecognized code is a startup failure by the closed-table rule.
+            RelayHostErrorCodes.OperationCancelled => HostExitCode.Cancelled,
             RelayHostErrorCodes.StartupFailed or RelayLifecycleErrorCodes.StartupFailed or RelayLifecycleErrorCodes.IdentityMismatch => HostExitCode.StartupFailed,
             _ => HostExitCode.StartupFailed,
         };

@@ -198,7 +198,14 @@ internal static class Program
             renderer.RenderPendingRegistrations(pending);
             return (int)HostExitCode.Success;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            renderer.RenderError(new DomainError(
+                RelayHostErrorCodes.OperationCancelled,
+                "Pending-registration read was cancelled."));
+            return (int)HostExitCode.Cancelled;
+        }
+        catch (Exception ex)
         {
             renderer.RenderError(new DomainError(
                 RelayHostErrorCodes.DbUnreachable,
@@ -229,7 +236,14 @@ internal static class Program
 
             return ExitCodeMapper.Map(result);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            renderer.RenderError(new DomainError(
+                RelayHostErrorCodes.OperationCancelled,
+                "Moderation decision was cancelled."));
+            return (int)HostExitCode.Cancelled;
+        }
+        catch (Exception ex)
         {
             renderer.RenderError(new DomainError(
                 RelayHostErrorCodes.DbUnreachable,

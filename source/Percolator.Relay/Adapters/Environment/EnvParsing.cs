@@ -92,11 +92,13 @@ internal static class EnvParsing
         return DomainResult<TimeSpan>.Success(TimeSpan.FromSeconds(seconds));
     }
 
-    /// <summary>Parses a named enum member (case-insensitive); numeric strings landing on undefined members are rejected.</summary>
+    /// <summary>Parses a named enum member (case-insensitive); numeric strings are rejected outright — operators must pass explicit names.</summary>
     public static DomainResult<TEnum> DefinedEnum<TEnum>(string envName, string raw)
         where TEnum : struct, Enum
     {
-        if (!Enum.TryParse<TEnum>(raw, ignoreCase: true, out var value) || !Enum.IsDefined(value))
+        if (long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)
+            || !Enum.TryParse<TEnum>(raw, ignoreCase: true, out var value)
+            || !Enum.IsDefined(value))
         {
             return Invalid<TEnum>(envName, raw, $"one of {string.Join("/", Enum.GetNames<TEnum>())}");
         }
@@ -144,7 +146,8 @@ internal static class EnvParsing
             return DomainResult<RelayFeatureFlags>.Success(fallback);
         }
 
-        if (!Enum.TryParse<RelayFeatureFlags>(raw, ignoreCase: true, out var flags)
+        if (long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)
+            || !Enum.TryParse<RelayFeatureFlags>(raw, ignoreCase: true, out var flags)
             || (flags & ~RelayFeatureFlags.All) != 0)
         {
             return Invalid<RelayFeatureFlags>(
@@ -184,8 +187,10 @@ internal static class EnvParsing
             : DomainResult<TimeSpan?>.Success(parsed.Value);
     }
 
+    // Raw values are never echoed: a misconfigured secret placed in the wrong
+    // variable must not leak into error output (privacy invariant).
     private static DomainResult<T> Invalid<T>(string envName, string raw, string expected) =>
         DomainResult<T>.Failure(new DomainError(
             RelayHostErrorCodes.ConfigInvalid,
-            $"{envName} value '{raw}' is not {expected}."));
+            $"{envName} is not {expected}."));
 }

@@ -13,4 +13,5 @@ internal enum HostExitCode
     SecretLoadError = 4,
     DatabaseUnreachable = 5,
     StartupFailed = 6,
+    Cancelled = 7,
 }

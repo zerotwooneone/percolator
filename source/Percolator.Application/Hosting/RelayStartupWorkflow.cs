@@ -50,8 +50,11 @@ public sealed class RelayStartupWorkflow
 
             if (stepResult.IsFailure)
             {
+                // Rollback must complete even when the run token is already
+                // cancelled — a cancelled ct would abort StopAsync on every
+                // pushed handle and leak transport/STUN/host components.
                 await LifecycleTeardown
-                    .UnwindAsync(context.StartedComponents, _logger, ct)
+                    .UnwindAsync(context.StartedComponents, _logger, CancellationToken.None)
                     .ConfigureAwait(false);
 
                 return DomainResult.Failure(new DomainError(

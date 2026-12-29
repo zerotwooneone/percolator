@@ -110,6 +110,25 @@ public sealed class RelayLifecycleWorkflowTests
     }
 
     [Test]
+    public async Task RunAsync_WhenStepFailsWithCancelledToken_RollbackStillStopsStartedComponents()
+    {
+        var log = new List<string>();
+        var context = new RelayLifecycleContext();
+        context.StartedComponents.Push(new CancellationHonoringHandle("already", log));
+        IRelayLifecycleStep[] steps = [new ThrowingStep("boom", log)];
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var result = await new RelayStartupWorkflow(steps, NullLogger<RelayStartupWorkflow>.Instance)
+            .RunAsync(context, cts.Token);
+
+        result.IsFailure.Should().BeTrue();
+        log.Should().Equal(new[] { "throw:boom", "stop:already" },
+            "rollback must not reuse the caller's cancelled token — started handles still stop");
+        context.StartedComponents.Should().BeEmpty();
+    }
+
+    [Test]
     public async Task RunAsync_WhenApplyMigrationsStepOmitted_MigratorIsNeverInvoked()
     {
         // SkipMigrations is expressed by the composition omitting the step —

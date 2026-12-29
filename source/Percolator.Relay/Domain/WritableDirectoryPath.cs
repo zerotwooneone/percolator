@@ -1,3 +1,4 @@
+using System.Linq;
 using Percolator.Domain.Common;
 
 namespace Percolator.Relay.Domain;
@@ -26,7 +27,14 @@ internal sealed record WritableDirectoryPath
         {
             return DomainResult<WritableDirectoryPath>.Failure(new DomainError(
                 RelayHostErrorCodes.ConfigInvalid,
-                $"Writable directory path '{value}' is not rooted."));
+                "Writable directory path is not rooted."));
+        }
+
+        if (value.Split('/', '\\').Contains(".."))
+        {
+            return DomainResult<WritableDirectoryPath>.Failure(new DomainError(
+                RelayHostErrorCodes.ConfigInvalid,
+                "Writable directory path must not contain '..' segments."));
         }
 
         return DomainResult<WritableDirectoryPath>.Success(new WritableDirectoryPath(value));

@@ -42,9 +42,6 @@ internal static class PostgresEnvBinder
     internal const string CommandTimeoutKey = Prefix + "COMMANDTIMEOUT";
     internal const string ConnectTimeoutKey = Prefix + "CONNECTTIMEOUT";
 
-    /// <summary>Mirrors the loopback list inside <see cref="PostgresRelayStorageOptions"/>.</summary>
-    private static readonly string[] LoopbackHosts = { "127.0.0.1", "::1", "localhost" };
-
     public static DomainResult<PostgresRelayStorageOptions> Bind(IEnvVarSource env, SecretFileReader secrets)
     {
         ArgumentNullException.ThrowIfNull(env);
@@ -124,15 +121,12 @@ internal static class PostgresEnvBinder
         var allowInsecureLoopback = false;
         if (sslMode.Value == SslMode.Disable)
         {
-            var loopback = Array.Exists(
-                LoopbackHosts,
-                h => string.Equals(h, host, StringComparison.OrdinalIgnoreCase));
-            if (!loopback)
+            if (!PostgresRelayStorageOptions.IsLoopbackHost(host))
             {
                 return Fail(new DomainError(
                     RelayHostErrorCodes.ConfigInvalid,
-                    $"{SslModeKey}=Disable is rejected for non-loopback host '{host}' " +
-                    "(INV-PG-ENCRYPTED-DB-LINK). Use Require/VerifyCA/VerifyFull, or run " +
+                    $"{SslModeKey}=Disable is rejected for non-loopback hosts. " +
+                    "Use Require/VerifyCA/VerifyFull, or run " +
                     "against a loopback Postgres for local dev."));
             }
 

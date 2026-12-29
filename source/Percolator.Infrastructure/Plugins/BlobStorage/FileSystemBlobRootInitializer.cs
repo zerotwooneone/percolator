@@ -22,12 +22,10 @@ public sealed class FileSystemBlobRootInitializer : IBlobRootInitializer
 
     private readonly string _rootDirectory;
 
-    public FileSystemBlobRootInitializer(string? rootDirectory = null)
+    public FileSystemBlobRootInitializer(string rootDirectory)
     {
-        _rootDirectory = rootDirectory ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Percolator",
-            "Blobs");
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
+        _rootDirectory = rootDirectory;
     }
 
     public Task<DomainResult> InitializeAsync(CancellationToken ct = default)

@@ -26,4 +26,7 @@ internal static class RelayHostErrorCodes
 
     /// <summary>A startup workflow step failed.</summary>
     public const string StartupFailed = "STARTUP_FAILED";
+
+    /// <summary>The operation was cancelled before completion (SIGINT/SIGTERM).</summary>
+    public const string OperationCancelled = "OPERATION_CANCELLED";
 }

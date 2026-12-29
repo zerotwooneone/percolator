@@ -20,6 +20,11 @@ namespace Percolator.Relay.Adapters.Environment;
 /// mode bits are meaningless on Windows dev/test runs.
 /// </para>
 /// <para>
+/// Race safety: the file is opened exactly once and the permission mode is
+/// inspected on the open file handle (<c>fstat</c>), so a path swap between a
+/// stat and a later open can never race the gate past a permissive file.
+/// </para>
+/// <para>
 /// Raw-vs-base64 secret decoding is deliberately not duplicated here: Phase 1
 /// performs existence/readability/mode checks only, while structural decode of
 /// the signing pair and ServerSecretParams stays inside
@@ -29,6 +34,9 @@ namespace Percolator.Relay.Adapters.Environment;
 /// </summary>
 internal sealed class SecretFileReader
 {
+    /// <summary>Password/secret files beyond this size are rejected before allocation.</summary>
+    private const long MaxSecretFileBytes = 64 * 1024;
+
     private const UnixFileMode GroupOrOtherBits =
         UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
         UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
@@ -45,28 +53,18 @@ internal sealed class SecretFileReader
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        var gate = CheckExistsAndMode(path);
-        if (gate.IsFailure)
+        var open = OpenAndGate(path);
+        if (open.IsFailure)
         {
-            return gate;
+            return DomainResult.Failure(open.Error);
         }
 
-        try
-        {
-            using (new FileStream(path.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return DomainResult.Failure(UnreadableError(path, "cannot be opened for reading"));
-        }
-
+        open.Value.Dispose();
         return DomainResult.Success();
     }
 
     /// <summary>
-    /// Reads a mounted password file end-to-end: the same gate as
+    /// Reads a mounted password file end-to-end: the same single-open gate as
     /// <see cref="VerifySecretFile"/>, then strict UTF-8 decode and a trailing
     /// <c>\r\n</c>/<c>\n</c> trim. Empty or whitespace-only contents are
     /// rejected. The raw file buffer is zeroized immediately after the
@@ -77,20 +75,31 @@ internal sealed class SecretFileReader
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        var gate = CheckExistsAndMode(path);
-        if (gate.IsFailure)
+        var open = OpenAndGate(path);
+        if (open.IsFailure)
         {
-            return DomainResult<string>.Failure(gate.Error);
+            return DomainResult<string>.Failure(open.Error);
         }
 
         byte[] buffer;
-        try
+        using (var stream = open.Value)
         {
-            buffer = File.ReadAllBytes(path.Path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return DomainResult<string>.Failure(UnreadableError(path, "cannot be read"));
+            if (stream.Length > MaxSecretFileBytes)
+            {
+                return DomainResult<string>.Failure(
+                    UnreadableError("exceeds the 64 KiB secret-file ceiling"));
+            }
+
+            buffer = new byte[stream.Length];
+            try
+            {
+                stream.ReadExactly(buffer);
+            }
+            catch (Exception ex) when (ex is IOException or EndOfStreamException)
+            {
+                CryptographicOperations.ZeroMemory(buffer);
+                return DomainResult<string>.Failure(UnreadableError("cannot be read"));
+            }
         }
 
         try
@@ -103,13 +112,13 @@ internal sealed class SecretFileReader
             catch (DecoderFallbackException)
             {
                 return DomainResult<string>.Failure(
-                    UnreadableError(path, "is not valid UTF-8"));
+                    UnreadableError("is not valid UTF-8"));
             }
 
             if (string.IsNullOrWhiteSpace(password))
             {
                 return DomainResult<string>.Failure(
-                    UnreadableError(path, "is empty or whitespace-only"));
+                    UnreadableError("is empty or whitespace-only"));
             }
 
             return DomainResult<string>.Success(password);
@@ -120,11 +129,24 @@ internal sealed class SecretFileReader
         }
     }
 
-    private static DomainResult CheckExistsAndMode(MountedFilePath path)
+    /// <summary>
+    /// Opens the file once and inspects the permission mode on the open handle
+    /// — the gate can never be raced by a path swap between stat and open.
+    /// </summary>
+    private static DomainResult<FileStream> OpenAndGate(MountedFilePath path)
     {
-        if (!File.Exists(path.Path))
+        FileStream stream;
+        try
         {
-            return DomainResult.Failure(UnreadableError(path, "does not exist"));
+            stream = new FileStream(path.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return DomainResult<FileStream>.Failure(UnreadableError("does not exist"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return DomainResult<FileStream>.Failure(UnreadableError("cannot be opened for reading"));
         }
 
         if (OperatingSystem.IsLinux())
@@ -132,23 +154,26 @@ internal sealed class SecretFileReader
             UnixFileMode mode;
             try
             {
-                mode = File.GetUnixFileMode(path.Path);
+                mode = File.GetUnixFileMode(stream.SafeFileHandle);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return DomainResult.Failure(UnreadableError(path, "mode could not be inspected"));
+                stream.Dispose();
+                return DomainResult<FileStream>.Failure(
+                    UnreadableError("mode could not be inspected"));
             }
 
             if ((mode & GroupOrOtherBits) != 0)
             {
-                return DomainResult.Failure(UnreadableError(path,
+                stream.Dispose();
+                return DomainResult<FileStream>.Failure(UnreadableError(
                     "is group- or world-accessible (mode & 0o077 != 0); restrict to 0400/0600"));
             }
         }
 
-        return DomainResult.Success();
+        return DomainResult<FileStream>.Success(stream);
     }
 
-    private static DomainError UnreadableError(MountedFilePath path, string reason) =>
-        new(RelayHostErrorCodes.SecretFileUnreadable, $"Secret file '{path.Path}' {reason}.");
+    private static DomainError UnreadableError(string reason) =>
+        new(RelayHostErrorCodes.SecretFileUnreadable, $"Secret file {reason}.");
 }

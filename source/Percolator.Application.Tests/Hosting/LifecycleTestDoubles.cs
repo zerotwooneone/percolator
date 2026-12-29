@@ -79,6 +79,30 @@ internal sealed class RecordingHandle : ILifecycleHandle
     }
 }
 
+/// <summary>
+/// A handle that honors the stop token: under a cancelled token the stop is
+/// skipped (the token throws before the log write) — the shape that made the
+/// caller-ct rollback leak components before the CancellationToken.None fix.
+/// </summary>
+internal sealed class CancellationHonoringHandle : ILifecycleHandle
+{
+    private readonly string _name;
+    private readonly List<string> _log;
+
+    public CancellationHonoringHandle(string name, List<string> log)
+    {
+        _name = name;
+        _log = log;
+    }
+
+    public Task StopAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        _log.Add($"stop:{_name}");
+        return Task.CompletedTask;
+    }
+}
+
 internal sealed class ThrowingHandle : ILifecycleHandle
 {
     private readonly string _name;
