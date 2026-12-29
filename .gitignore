@@ -12,3 +12,10 @@
 # Specifically for our project
 percolator-shared-cert.*
 source/Percolator.Node/certificates/
+
+# Relay deployment material — never commit generated keys, secrets, or env files.
+source/Percolator.Relay/Deploy/secrets*/
+source/Percolator.Relay/Deploy/postgres/tls/
+source/Percolator.Relay/*.env
+source/Percolator.Relay/relay-*.env
+!source/Percolator.Relay/.env.example

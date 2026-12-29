@@ -26,9 +26,37 @@ internal static class CliVerbParser
             return DomainResult<CliVerb>.Success(new ServeCliVerb());
         }
 
+        if (argv is ["identity"])
+        {
+            return DomainResult<CliVerb>.Success(new IdentityCliVerb());
+        }
+
+        if (argv is ["migrate"])
+        {
+            return DomainResult<CliVerb>.Success(new MigrateCliVerb());
+        }
+
+        if (argv is ["healthcheck"])
+        {
+            return DomainResult<CliVerb>.Success(new HealthcheckCliVerb());
+        }
+
+        if (argv is ["init", "--out", var outDir])
+        {
+            var dir = WritableDirectoryPath.Create(outDir);
+            return dir.IsFailure
+                ? DomainResult<CliVerb>.Failure(dir.Error)
+                : DomainResult<CliVerb>.Success(new InitCliVerb(dir.Value));
+        }
+
+        if (argv.Length > 0 && argv[0] == "init")
+        {
+            return UsageError("'init' expects 'init --out <absolute-dir>'.");
+        }
+
         if (argv is not ["admin", "registrations", ..])
         {
-            return UsageError($"Unknown verb '{string.Join(' ', argv)}'. Expected 'serve' or 'admin registrations <list|approve|reject|block>'.");
+            return UsageError($"Unknown verb '{string.Join(' ', argv)}'. Expected 'serve', 'init --out <dir>', 'identity', 'migrate', 'healthcheck', or 'admin registrations <list|approve|reject|block>'.");
         }
 
         if (argv is ["admin", "registrations", "list"])

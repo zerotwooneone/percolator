@@ -84,6 +84,45 @@ public class AdminEnvBinderTests
         AssertFailure(result, RelayHostErrorCodes.ConfigMissing);
     }
 
+    [Test]
+    public void Bind_WhenIdentityUnset_DerivesFromMountedPublicKey()
+    {
+        // Fallback: SECRETS__SIGNINGPUBLICKEYFILE alone must yield the same
+        // identity that `serve`/`identity` derive — no private key touched.
+        var keyDir = Path.Combine(_tempDir, "keys");
+        var generated = Percolator.Relay.Adapters.Secrets.RelaySecretGenerator
+            .GenerateToDirectory(WritableDirectoryPath.Create(keyDir).Value);
+        generated.IsSuccess.Should().BeTrue();
+
+        var vars = PostgresVars();
+        vars[ServeEnvBinder.SigningPublicKeyFileKey] = Path.Combine(
+            keyDir, Percolator.Relay.Adapters.Secrets.RelaySecretGenerator.SigningPublicKeyFileName);
+
+        var result = AdminEnvBinder.Bind(new DictionaryEnvVarSource(vars), _secrets);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.RelayIdentityId.Should().Be(generated.Value);
+    }
+
+    [Test]
+    public void Bind_ExplicitIdentityId_WinsOverPublicKeyFile()
+    {
+        var keyDir = Path.Combine(_tempDir, "keys");
+        Percolator.Relay.Adapters.Secrets.RelaySecretGenerator
+            .GenerateToDirectory(WritableDirectoryPath.Create(keyDir).Value);
+
+        var id = PublicIdentityId.New();
+        var vars = PostgresVars();
+        vars[EnvParsing.RelayIdentityIdKey] = id.ToString();
+        vars[ServeEnvBinder.SigningPublicKeyFileKey] = Path.Combine(
+            keyDir, Percolator.Relay.Adapters.Secrets.RelaySecretGenerator.SigningPublicKeyFileName);
+
+        var result = AdminEnvBinder.Bind(new DictionaryEnvVarSource(vars), _secrets);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value.RelayIdentityId.Should().Be(id, "the explicit pin takes precedence over derivation");
+    }
+
     private Dictionary<string, string> PostgresVars() => new()
     {
         [PostgresEnvBinder.DatabaseKey] = "relaydb",

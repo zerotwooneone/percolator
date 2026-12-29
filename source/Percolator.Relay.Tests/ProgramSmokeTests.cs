@@ -105,4 +105,58 @@ public sealed class ProgramSmokeTests
 
         code.Should().Be((int)HostExitCode.ConfigurationError);
     }
+
+    [Test]
+    public async Task RunAsync_MigrateWithEmptyEnv_StopsAtBinderWithConfigurationError()
+    {
+        var code = await Program.RunAsync(["migrate"], EmptyEnv);
+
+        code.Should().Be((int)HostExitCode.ConfigurationError);
+    }
+
+    [Test]
+    public async Task RunAsync_IdentityWithoutPublicKeyFile_ReturnsConfigurationError()
+    {
+        var code = await Program.RunAsync(["identity"], EmptyEnv);
+
+        code.Should().Be((int)HostExitCode.ConfigurationError);
+    }
+
+    [Test]
+    public async Task RunAsync_HealthcheckToClosedPort_ReturnsUnhealthy()
+    {
+        // Point the probe at a port nothing listens on — a real TCP connect
+        // attempt, no mocking of the socket layer.
+        var env = new DictionaryEnvVarSource(new Dictionary<string, string>
+        {
+            ["PERCOLATOR_RELAY__TRANSPORT__PORT"] = "59999",
+        });
+
+        var code = await Program.RunAsync(["healthcheck"], env);
+
+        code.Should().Be((int)HostExitCode.Unhealthy);
+    }
+
+    [Test]
+    public async Task RunAsync_InitWritesSecretsAndReturnsSuccess()
+    {
+        var dir = Path.Combine(
+            TestContext.CurrentContext.WorkDirectory, $"init-smoke-{Guid.NewGuid():N}");
+        try
+        {
+            var code = await Program.RunAsync(["init", "--out", dir], EmptyEnv);
+
+            code.Should().Be((int)HostExitCode.Success);
+            File.Exists(Path.Combine(dir, "relay_signing_private_key")).Should().BeTrue();
+            File.Exists(Path.Combine(dir, "relay_signing_public_key")).Should().BeTrue();
+            File.Exists(Path.Combine(dir, "relay_server_secret_params")).Should().BeTrue();
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
 }

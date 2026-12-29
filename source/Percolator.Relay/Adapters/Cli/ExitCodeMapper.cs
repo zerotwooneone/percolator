@@ -32,6 +32,7 @@ internal static class ExitCodeMapper
             // mismatch is a startup-phase verification failure, and every
             // unrecognized code is a startup failure by the closed-table rule.
             RelayHostErrorCodes.OperationCancelled => HostExitCode.Cancelled,
+            RelayHostErrorCodes.HealthcheckFailed => HostExitCode.Unhealthy,
             RelayHostErrorCodes.StartupFailed or RelayLifecycleErrorCodes.StartupFailed or RelayLifecycleErrorCodes.IdentityMismatch => HostExitCode.StartupFailed,
             _ => HostExitCode.StartupFailed,
         };

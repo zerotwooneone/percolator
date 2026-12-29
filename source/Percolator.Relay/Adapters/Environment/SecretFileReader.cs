@@ -130,6 +130,48 @@ internal sealed class SecretFileReader
     }
 
     /// <summary>
+    /// Reads a mounted secret/public-key file end-to-end under the same
+    /// single-open gate and 64 KiB ceiling, returning the raw bytes. Callers
+    /// zeroize the returned buffer when the material is sensitive.
+    /// </summary>
+    public DomainResult<byte[]> ReadSecretBytes(MountedFilePath path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        var open = OpenAndGate(path);
+        if (open.IsFailure)
+        {
+            return DomainResult<byte[]>.Failure(open.Error);
+        }
+
+        using var stream = open.Value;
+        if (stream.Length > MaxSecretFileBytes)
+        {
+            return DomainResult<byte[]>.Failure(
+                UnreadableError("exceeds the 64 KiB secret-file ceiling"));
+        }
+
+        if (stream.Length == 0)
+        {
+            return DomainResult<byte[]>.Failure(
+                UnreadableError("is empty"));
+        }
+
+        var buffer = new byte[stream.Length];
+        try
+        {
+            stream.ReadExactly(buffer);
+        }
+        catch (Exception ex) when (ex is IOException or EndOfStreamException)
+        {
+            CryptographicOperations.ZeroMemory(buffer);
+            return DomainResult<byte[]>.Failure(UnreadableError("cannot be read"));
+        }
+
+        return DomainResult<byte[]>.Success(buffer);
+    }
+
+    /// <summary>
     /// Opens the file once and inspects the permission mode on the open handle
     /// — the gate can never be raced by a path swap between stat and open.
     /// </summary>

@@ -39,6 +39,13 @@ internal sealed class ConsoleModerationRenderer
         }
     }
 
+    /// <summary>One stable <c>key=value</c> line on stdout (init/identity output contract).</summary>
+    public void RenderKeyValue(string key, object value)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        _stdout.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{key}={value}"));
+    }
+
     /// <summary>Errors go to stderr so stdout stays machine-parseable.</summary>
     public void RenderError(DomainError error)
     {

@@ -8,131 +8,174 @@ Artifacts in this tree:
 
 | Path | Purpose |
 | :--- | :--- |
-| `Percolator.Relay/Dockerfile` | Multi-stage image: `sdk:11.0` build → `runtime-deps:11.0` (glibc — required by the vendored `libsignal_shim.so`); non-root `app` user; digest-pinned bases |
+| `Percolator.Relay/Dockerfile` | Multi-stage image: `sdk:11.0` build → `runtime-deps:11.0` (glibc — required by the vendored `libsignal_shim.so`); non-root `app` user; digest-pinned bases; `STOPSIGNAL SIGTERM` + `HEALTHCHECK` via the `healthcheck` verb |
 | `Percolator.Relay/.dockerignore` + `Dockerfile.dockerignore` | Build-context exclusions (`bin/`/`obj/`/tests/docs/secrets). `Dockerfile.dockerignore` is the file BuildKit actually loads for a non-root Dockerfile — keep the two in sync |
-| `Percolator.Relay/docker-compose.yml` | Dev stack: TLS-enabled `postgres:17` + `relay`, full `PERCOLATOR_RELAY__*` surface, secrets mounts, hardened container posture |
-| `Deploy/dev-secrets.sh` | DEV-ONLY placeholder secret generation (`Deploy/secrets/`) |
+| `Percolator.Relay/docker-compose.yml` | **Prod shape:** relay-only service driven by `.env`, external Postgres, named-volume secrets, hardened posture |
+| `Percolator.Relay/docker-compose.dev.yml` | **Dev overlay:** adds `build:`, TLS-enabled `postgres:17`, and `secrets-init` staging — merge with the base file for a one-command local stack |
+| `Percolator.Relay/.env.example` | Production env template — `cp .env.example .env` and fill in |
+| `Deploy/dev.env` | Dev container env loaded by the overlay |
+| `Deploy/dev-secrets.sh` | DEV-ONLY secret generation (`Deploy/secrets/`) — or use `init` (§2) |
 | `Deploy/postgres/generate-dev-tls.sh` | DEV-ONLY self-signed Postgres TLS assets (`Deploy/postgres/tls/`) |
 
 ---
 
-## 1. Build the image
+## 1. CLI verbs
+
+`/app/Percolator.Relay` (the image entrypoint) takes one leading verb:
+
+| Verb | Purpose |
+| :--- | :--- |
+| `serve` (default) | Boot the full relay host — env bind → compose → migrations → listeners |
+| `init --out <dir>` | Generate the Ed25519 signing keypair + zkgroup `ServerSecretParams` as mode-`0400` files; prints the derived `RELAYIDENTITYID`. Refuses to overwrite existing files |
+| `identity` | Derive and print `RELAYIDENTITYID` from the mounted **public** key (`SECRETS__SIGNINGPUBLICKEYFILE`) |
+| `migrate` | Apply pending schema migrations then exit `0` — the split-role DDL one-shot (Compose `service_completed_successfully`, k8s `initContainer`) |
+| `healthcheck` | TCP-connect `127.0.0.1:$TRANSPORT__PORT` (default 5100); exit `0` when accepting. Backs the image `HEALTHCHECK` — no procps needed |
+| `admin registrations list` | List pending registration applicants |
+| `admin registrations approve\|reject\|block <id>` | Latch a moderation decision in Postgres |
+
+`init`/`identity` let a fresh host bootstrap with **Docker alone** — no .NET
+SDK on the operator's machine.
+
+## 2. Secrets & key material
+
+Secrets are files at `0400` (or `0600`) — `SecretFileReader` fails closed when
+a file is group- or world-readable (`mode & 0o077 != 0`), checked on the open
+file handle. Zero secrets via env vars or argv: the Postgres password is read
+only from `POSTGRES__PASSWORDFILE`; an inline `PASSWORD` is rejected.
+
+**Provision via the image (recommended):**
 
 ```bash
-# 1) Pin base-image digests in Dockerfile (mandatory — the sha256 placeholders
-#    are intentionally unresolvable until pinned):
-docker buildx imagetools inspect mcr.microsoft.com/dotnet/sdk:11.0
-docker buildx imagetools inspect mcr.microsoft.com/dotnet/runtime-deps:11.0
-#    paste each "Digest:" value into the matching FROM line in the Dockerfile.
+# Into the compose-managed secrets volume (project name prefixes the volume):
+docker compose -f source/Percolator.Relay/docker-compose.yml \
+  run --rm -v <project>_relay-secrets:/out \
+  relay init --out /out
+# prints: RELAYIDENTITYID=<guid> — record it for pinning / admin
 
-# 2) Build — context is source/, not the project dir:
-docker build -f source/Percolator.Relay/Dockerfile -t percolator-relay:dev source/
+# Or into a host dir you bind-mount at /run/secrets:
+docker run --rm -v "$PWD/secrets:/out" percolator-relay:dev init --out /out
 ```
 
-The image runs as the non-root `app` user (uid 1654), publishes a
-self-contained binary at `/app/Percolator.Relay`, and exposes exactly two
-sockets — the gRPC transport TCP port (default 5100) and the STUN UDP port
-(default 3478). There is no HTTP/admin/metrics listener by design.
-
-## 2. Dev secrets (placeholders — never production)
-
-```bash
-bash source/Percolator.Relay/Deploy/dev-secrets.sh
-```
-
-Generates under `source/Percolator.Relay/Deploy/`:
+Generated files:
 
 | File | Mounted as | Contents |
 | :--- | :--- | :--- |
-| `secrets/postgres_password` | `/run/secrets/postgres_password` | Random hex password |
-| `secrets/relay_signing_private_key` | `/run/secrets/relay_signing_private_key` | Raw 32-byte Ed25519 seed |
-| `secrets/relay_signing_public_key` | `/run/secrets/relay_signing_public_key` | Raw 32-byte Ed25519 pubkey |
-| `secrets/relay_server_secret_params` | `/run/secrets/relay_server_secret_params` | zkgroup `ServerSecretParams` blob |
-| `postgres/tls/server.crt` / `server.key` | `/run/secrets/pg_tls_cert` / `pg_tls_key` | Self-signed Postgres TLS pair |
+| `relay_signing_private_key` | `/run/secrets/relay_signing_private_key` | Raw 32-byte Ed25519 seed |
+| `relay_signing_public_key` | `/run/secrets/relay_signing_public_key` | Raw 32-byte Ed25519 pubkey |
+| `relay_server_secret_params` | `/run/secrets/relay_server_secret_params` | zkgroup `ServerSecretParams` blob |
+| `postgres_password` | `/run/secrets/postgres_password` | (operator-provided DB credential — `init` does not generate this) |
 
-`relay_server_secret_params` **cannot** be produced by openssl — it must
-deserialize via libsignal. Generate it with the vendored engine:
-
-```bash
-cd /tmp && dotnet new console -n mkrelayparams && cd mkrelayparams
-dotnet add reference <repo>/source/Percolator.Infrastructure/Percolator.Infrastructure.csproj
-cat > Program.cs <<'CS'
-using Percolator.Infrastructure.Security;
-File.WriteAllBytes(args[0],
-    new ZkgroupCryptographyService().GenerateServerSecretParams().Span.ToArray());
-CS
-dotnet run -- <repo>/source/Percolator.Relay/Deploy/secrets/relay_server_secret_params
-```
-
-Until that file exists, `serve` fails closed at startup
-(`SECRET_FILE_UNREADABLE`) — by design.
+**Dev alternative:** `bash Deploy/dev-secrets.sh` writes the same files plus
+`postgres_password` under `Deploy/secrets/` (staged into volumes by
+`secrets-init`).
 
 `Deploy/secrets/` and `Deploy/postgres/tls/` are excluded from the build
-context by the dockerignore files; do **not** commit their contents.
+context and git-ignored; do **not** commit their contents.
 
-## 3. Dev stack
+The `RELAYIDENTITYID` pin makes a key-file mixup a hard startup failure —
+paste the value `init`/`identity` printed. Left unset, `serve` accepts the
+derived identity (TOFU) and `admin` derives it from the mounted public key.
+
+## 3. Dev stack (one command)
 
 ```bash
-docker compose -f source/Percolator.Relay/docker-compose.yml up --build
+docker compose -f source/Percolator.Relay/docker-compose.yml \
+               -f source/Percolator.Relay/docker-compose.dev.yml \
+               up --build
 ```
 
-- `postgres:17` starts with `ssl=on` against the self-signed cert so the
-  relay's `SslMode.Require` path is exercised end-to-end — `SslMode.Disable`
-  is never used (`INV-PG-ENCRYPTED-DB-LINK`).
-- `127.0.0.1:5432` is published so the relay binary can also run directly on
-  the host during dev (`AllowInsecureLoopback` applies to loopback only).
-  Remove that `ports:` block for container-only dev.
-- Relay container posture (§3.6): non-root, read-only root fs, blob volume +
-  `/tmp` tmpfs as the only writable mounts, `cap_drop: ALL`,
-  `no-new-privileges`, `nofile: 65536`, `ulimits.core: 0` (`ulimit -c 0`),
-  `mem_limit: 512m` + `memswap_limit: 512m` (no swap — RAM-only state must
-  never page to disk), `DOTNET_GCHeapHardLimit` ≈ 75% of `mem_limit`.
+- `postgres:17` runs `ssl=on` against the self-signed cert so
+  `SslMode.Require` is exercised end-to-end — `SslMode.Disable` is never used.
+- `secrets-init` is a run-once staging container: plain `docker compose`
+  ignores `uid`/`gid`/`mode` on `secrets:` mounts (swarm-only), so it copies
+  `Deploy/secrets/*` + `Deploy/postgres/tls/*` into named volumes at the
+  ownership/mode each consumer requires (`1654` `app` for the relay, `999`
+  `postgres` for TLS keys — Postgres refuses group/world-readable keys).
+- `127.0.0.1:${RELAY_POSTGRES_PORT:-5432}` is published for host-side dev
+  (loopback plaintext is exempt from the link-TLS invariant). Remove for
+  container-only dev.
+- Relay posture (§3.6): non-root, read-only root fs, blob volume + `/tmp`
+  tmpfs as the only writable mounts, `cap_drop: ALL`, `no-new-privileges`,
+  `nofile: 65536`, `ulimits.core: 0`, `mem_limit = memswap_limit = 512m`
+  (RAM-only state never pages), `DOTNET_GCHeapHardLimit` ≈ 75% of `mem_limit`.
 
-Production deployments should reproduce this posture (or stricter) in their
-orchestrator; the compose file is the reference implementation.
+Production deployments should reproduce this posture (or stricter); the base
+compose file is the reference.
 
-## 4. Operator `admin` verb
-
-`admin` is a DB-only composition: no sockets, no migrations, no pruners, no
-secret files. It needs only `PERCOLATOR_RELAY__POSTGRES__*` +
-`PERCOLATOR_RELAY__RELAYIDENTITYID`.
+## 4. Production deploy
 
 ```bash
-# Inside the running serve container (env already present; set the identity):
-docker exec -e PERCOLATOR_RELAY__RELAYIDENTITYID=<identity> \
-    <relay-container> /app/Percolator.Relay admin registrations list
+cd source/Percolator.Relay
+cp .env.example .env          # fill in POSTGRES__HOST etc.
+docker compose run --rm -v <project>_relay-secrets:/out relay init --out /out
+docker compose up -d          # postgres is external — no dev overlay
+```
 
-docker exec -e PERCOLATOR_RELAY__RELAYIDENTITYID=<identity> \
-    <relay-container> /app/Percolator.Relay admin registrations approve <applicant-id>
+**Split-role migrations (recommended prod model):** run `migrate` once under a
+DDL-capable role, then run `serve` with `MIGRATIONPOLICY=SkipMigrations` and a
+DML-only role:
+
+```bash
+docker compose run --rm \
+  -e PERCOLATOR_RELAY__POSTGRES__USERNAME=relay_migrator \
+  relay migrate            # exits 0 when schema is current
+```
+
+In Kubernetes this maps to an `initContainer` running `migrate` before the
+`serve` container starts.
+
+## 5. `admin` verb
+
+`admin` is a DB-only composition: no sockets, no migrations, no pruners, no
+secret files beyond the mounted **public** key it uses to derive the identity.
+
+```bash
+# Inside the running container — RELAYIDENTITYID comes from the env file, or
+# is derived from the mounted public key automatically:
+docker exec <relay-container> /app/Percolator.Relay admin registrations list
+docker exec <relay-container> /app/Percolator.Relay admin registrations approve <applicant-id>
 # … same shape for `reject` and `block`.
 
-# Or as a one-shot container (no published ports; secrets still mounted):
+# Or one-shot (compose supplies the env file):
 docker compose -f source/Percolator.Relay/docker-compose.yml run --rm \
-    -e PERCOLATOR_RELAY__RELAYIDENTITYID=<identity> \
     relay admin registrations list
 ```
 
-Decisions are latched in Postgres (D-2) and re-read on each applicant
-attempt, so moderation via `admin` takes effect without restarting `serve`.
+Decisions are latched in Postgres and re-read on each applicant attempt —
+moderation takes effect without restarting `serve`.
 
-## 5. Secret provisioning (production)
+## 6. Multi-relay cohabitation
 
-- Mount secrets read-only at mode `0400` (preferred; `0600` acceptable) —
-  `SecretFileReader` fails closed on Linux when a secret file is group- or
-  world-readable (`mode & 0o077 != 0`). Docker `secrets:` mounts satisfy this
-  when `uid`/`gid`/`mode` are set as in the compose file (the `app` uid is
-  1654 — keep it in sync if the base image's `APP_UID` ever changes).
-- **Zero secrets via env vars or argv.** The Postgres password is loaded only
-  from `PERCOLATOR_RELAY__POSTGRES__PASSWORDFILE`; an inline `PASSWORD` env is
-  rejected. `RELAYIDENTITYID` is a public identity pin, not secret material.
-- The `ExpectedRelayIdentityId` pin (`RELAYIDENTITYID`) makes a key-file mixup
-  a hard startup failure; derive the expected value before first deploy or
-  leave unset to accept the derived identity (TOFU).
+One project name + one env file per instance:
 
-## 6. `PERCOLATOR_RELAY__*` reference
+```bash
+cp .env.example relay-b.env
+# edit relay-b.env:
+#   RELAY_ENV_FILE=relay-b.env          # same file feeds container env + interpolation
+#   RELAY_TRANSPORT_PORT=5200           # host-side publish (container stays 5100)
+#   RELAY_STUN_PORT=3578                # host-side publish (container stays 3478)
+#   RELAY_BIND_IP=10.0.0.7              # optional: pin to one NIC
+#   PERCOLATOR_RELAY__POSTGRES__DATABASE=percolator_relay_b
+#   distinct POSTGRES__USERNAME + password file per relay
+docker compose -p relay-b --env-file relay-b.env \
+  -f source/Percolator.Relay/docker-compose.yml up -d
+docker compose -p relay-b run --rm -v relay-b_relay-secrets:/out \
+  relay init --out /out                 # each relay gets its OWN key material
+```
 
-Complete env surface for `serve` (plan §5.4). TimeSpan-valued fields take
-.NET `TimeSpan` strings (`d.hh:mm:ss`); sizes are bytes unless noted.
+Two supported Postgres topologies:
+
+- **Isolated stacks** (default dev shape): each `-p` project runs its own
+  Postgres container — nothing shared, no cross-relay trust assumptions.
+- **Shared external Postgres**: omit the dev overlay; each relay env file
+  points at the same host with a **distinct `DATABASE` + role** (and ideally
+  a distinct password file). Relay identity isolation comes from the distinct
+  keypairs — never reuse one relay's secrets across instances.
+
+## 7. `PERCOLATOR_RELAY__*` reference
+
+Complete env surface for `serve` (plan §5.4). All durations are **integer
+seconds**; sizes are bytes unless noted.
 
 | Variable | Required | Default / dev value | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -143,32 +186,32 @@ Complete env surface for `serve` (plan §5.4). TimeSpan-valued fields take
 | `POSTGRES__PASSWORDFILE` | yes | `/run/secrets/postgres_password` | Mounted password file (only credential channel) |
 | `POSTGRES__SSLMODE` | yes | `Require` | Npgsql `SslMode`; `Disable` rejected off-loopback; production should use `VerifyFull` |
 | `POSTGRES__MAXPOOLSIZE` | no | `20` | Pool ceiling (H-4; see PgBouncer note) |
-| `POSTGRES__COMMANDTIMEOUT` | no | `00:00:30` | Command timeout |
-| `POSTGRES__CONNECTTIMEOUT` | no | `00:00:15` | Connect timeout |
+| `POSTGRES__COMMANDTIMEOUT` | no | `30` | Command timeout, seconds |
+| `POSTGRES__CONNECTTIMEOUT` | no | `15` | Connect timeout, seconds |
 | `TRANSPORT__PORT` | yes | `5100` | gRPC TLS 1.3/HTTP-2 TCP listener |
 | `TRANSPORT__BINDADDRESS` | yes | `0.0.0.0` | Bind address (`ServeBindEndpoint`) |
 | `STUN__PORT` | yes | `3478` | UDP STUN binding responder |
 | `SECRETS__SIGNINGPRIVATEKEYFILE` | yes | `/run/secrets/relay_signing_private_key` | Ed25519 signing private key |
 | `SECRETS__SIGNINGPUBLICKEYFILE` | yes | `/run/secrets/relay_signing_public_key` | Ed25519 signing public key |
 | `SECRETS__SERVERSECRETPARAMSFILE` | yes | `/run/secrets/relay_server_secret_params` | zkgroup `ServerSecretParams` |
-| `RELAYIDENTITYID` | serve: optional pin; admin: required | unset | `PublicIdentityId` pin / admin target identity |
+| `RELAYIDENTITYID` | optional everywhere | unset | `PublicIdentityId` pin; `admin` derives it from the public key when unset |
 | `BLOBROOT` | yes | `/var/lib/percolator-relay/blobs` | `LocalFileChunkStore` root (mounted volume) |
 | `MIGRATIONPOLICY` | no | `ApplyMigrations` | `ApplyMigrations` \| `SkipMigrations` |
 | `REGISTRATIONSTRATEGY` | no | `ApprovalRequired` | `ApprovalRequired` \| `Open` \| `Closed` |
 | `POLICY__MAXMAILBOXES` | no | `1024` | `RelayHostingPolicy` ceiling |
 | `POLICY__MAXMAILBOXBYTES` | no | `67108864` (64 MiB) | Per-mailbox byte ceiling |
-| `POLICY__ENVELOPETTL` | no | `14.00:00:00` (14 d) | Queued-envelope TTL (physical prune) |
+| `POLICY__ENVELOPETTL` | no | `1209600` (14 d) | Queued-envelope TTL, seconds (physical prune) |
 | `RATELIMIT__MAXREQUESTSPERMINUTE` | no | `120` | `AuthenticatedMemberRateLimiterOptions` field |
-| `RATELIMIT__WINDOW` | no | `00:01:00` | Rate-limit window |
+| `RATELIMIT__WINDOW` | no | `60` | Rate-limit window, seconds |
 | `BLOBS__MAXQUOTABYTES` | no | `5368709120` (5 GiB) | Blob-root quota (feeds `RelayBlobRetentionPruner`) |
-| `BLOBS__TTL` | no | `7.00:00:00` | Blob retention TTL |
-| `FEATURES` | no | `All` | `RelayFeatureFlags`; STUN is a feature flag — no separate enable toggle |
+| `BLOBS__TTL` | no | `604800` (7 d) | Blob retention TTL, seconds |
+| `FEATURES` | no | `All` (dev) / `DefaultCore` (.env.example) | `RelayFeatureFlags` set or named members; STUN is a feature flag — no separate enable toggle |
 | `LIMITS__MAXCONCURRENTCONNECTIONS` | no | `2048` | H-1 Kestrel bound |
 | `LIMITS__MAXSTREAMSPERCONNECTION` | no | `256` | H-1 HTTP/2 bound |
 | `LIMITS__INITIALCONNECTIONWINDOWSIZE` | no | `1048576` | H-1 HTTP/2 window |
 | `LIMITS__INITIALSTREAMWINDOWSIZE` | no | `262144` | H-1 HTTP/2 window |
-| `LIMITS__KEEPALIVEPINGDELAY` | no | `00:00:30` | H-1 HTTP/2 keepalive |
-| `LIMITS__KEEPALIVEPINGTIMEOUT` | no | `00:00:20` | H-1 HTTP/2 keepalive |
+| `LIMITS__KEEPALIVEPINGDELAY` | no | `30` | H-1 HTTP/2 keepalive, seconds |
+| `LIMITS__KEEPALIVEPINGTIMEOUT` | no | `20` | H-1 HTTP/2 keepalive, seconds |
 | `LIMITS__MAXRECEIVEMESSAGESIZE` | no | `4194304` | gRPC max message size |
 | `DOTNET_GCHeapHardLimit` | no | `0x18000000` | ≈75–80% of container memory limit (H-3) |
 
@@ -184,53 +227,54 @@ KEEPALIVEPINGTIMEOUT, MAXRECEIVEMESSAGESIZE}`; `POLICY__*` =
 `{MAXMAILBOXES, MAXMAILBOXBYTES, ENVELOPETTL}`; `BLOBS__*` =
 `{MAXQUOTABYTES, TTL}`.
 
-**Admin verb subset:** `PERCOLATOR_RELAY__POSTGRES__*` +
-`PERCOLATOR_RELAY__RELAYIDENTITYID` only — no secrets/STUN/blob vars.
+**Verb env subsets:** `migrate` reads `POSTGRES__*` only; `identity` reads
+`SECRETS__SIGNINGPUBLICKEYFILE` only; `healthcheck` reads `TRANSPORT__PORT`
+only; `admin` reads `POSTGRES__*` + `RELAYIDENTITYID` (or derives the identity
+from `SECRETS__SIGNINGPUBLICKEYFILE`).
 
 **Not env-exposed (by design):** `AUTOAPPROVELOCALHOST` is pinned `false`
 in code (§3.4 — never an env toggle on a standalone host);
 `POSTGRES__ROOTCERTFILE` is deferred (P-2); an inline `POSTGRES__PASSWORD`
 env is rejected.
 
-## 7. Postgres hygiene (production)
+## 8. Postgres hygiene (production)
 
 - **Parameter logging:** keep `log_statement=none` and
   `log_min_duration_statement=-1` so routing tokens and identity pins never
   land in Postgres logs. (The dev compose sets these explicitly; production
   managed Postgres must be configured equivalently.)
 - **Storage:** run Postgres on encrypted-at-rest storage; the schema is
-  operational state only (`INV-PG-OPERATIONAL-SCHEMA-ONLY`) but ciphertext
-  envelopes + routing metadata are still sensitive at rest.
-- **Autovacuum:** tune `autovacuum` (e.g. lower `autovacuum_vacuum_scale_factor`
-  / `autovacuum_vacuum_threshold` on envelope/token tables) so pruned
-  envelopes and tokens are physically reclaimed promptly rather than
-  lingering as dead tuples.
+  operational state only but ciphertext envelopes + routing metadata are
+  still sensitive at rest.
+- **Autovacuum:** tune `autovacuum` (e.g. lower
+  `autovacuum_vacuum_scale_factor` / `autovacuum_vacuum_threshold` on
+  envelope/token tables) so pruned rows are physically reclaimed promptly.
 - **Link TLS:** dev uses `SslMode.Require` against the self-signed cert.
   Production against external/managed Postgres should use
-  `SslMode.VerifyFull` — encrypted *and* hostname-verified; `Require` alone
-  is MITM-exposed on untrusted networks. `VerifyFull` verifies against the
-  system CA bundle today; a mounted `RootCertificate` file option for
-  self-signed/private-CA deployments (`POSTGRES__ROOTCERTFILE`) is a tracked
-  prerequisite (P-2) — not yet implemented.
+  `SslMode.VerifyFull` — encrypted *and* hostname-verified. `VerifyFull`
+  verifies against the system CA bundle today; a mounted `RootCertificate`
+  file option for private-CA deployments (`POSTGRES__ROOTCERTFILE`) is a
+  tracked prerequisite (P-2) — not yet implemented.
 - **Pooling (H-4):** `POSTGRES__MAXPOOLSIZE` (default 20) is the in-process
   lever; for larger deployments front Postgres with PgBouncer in
   transaction-pooling mode.
-- **Least-privilege migrations:** `MIGRATIONPOLICY=SkipMigrations` supports a
-  split role model — a one-shot deploy step migrates under a DDL-capable
-  role while the runtime role holds DML-only grants.
+- **Least-privilege migrations:** see §4 — `migrate` under DDL role, `serve`
+  under DML-only role with `SkipMigrations`.
 - **Edge boundary (H-1):** for production, an L4/L7 edge proxy (Envoy/
   HAProxy) in front of the transport port is the recommended public boundary
   (TLS passthrough — the relay terminates its own ephemeral TLS 1.3), adding
   connection-rate limiting and slowloris defense ahead of the H-1 in-process
   bounds.
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Symptom | Likely cause |
 | :--- | :--- |
-| `docker build` fails resolving base image | Placeholder sha256 digests not pinned — see §1 |
-| Relay exits `SecretLoadError` (4) | Missing/mode-too-open file under `/run/secrets/` — check §5 perms (`mode & 0o077 != 0` is rejected) |
+| Relay exits `SecretLoadError` (4) | Missing/mode-too-open file under `/run/secrets/` — `mode & 0o077 != 0` is rejected |
 | Relay exits `ConfigurationError` (3) | Malformed `PERCOLATOR_RELAY__*` value — binding is fail-closed before sockets bind |
 | Relay exits `DatabaseUnreachable` (5) | Postgres not healthy / `SslMode.Require` vs `ssl=off`, or wrong `PASSWORDFILE` contents |
-| `admin` fails before touching the DB | `PERCOLATOR_RELAY__RELAYIDENTITYID` unset or malformed |
-| `compose up` fails reading `Deploy/secrets/…` | `Deploy/dev-secrets.sh` not run (and params blob not generated — §2) |
+| Relay exits `Cancelled` (7) | SIGINT/SIGTERM arrived mid-operation — normal on `docker stop` |
+| `admin` fails before touching the DB | Neither `RELAYIDENTITYID` nor `SECRETS__SIGNINGPUBLICKEYFILE` resolvable |
+| `init` refuses to write | Output dir already contains relay secret files — remove them explicitly |
+| `healthcheck` exits `Unhealthy` (8) | Transport listener not accepting on `127.0.0.1:$TRANSPORT__PORT` |
+| `compose up` fails reading secrets | `init`/`dev-secrets.sh` not run, or staging (`secrets-init`) failed |

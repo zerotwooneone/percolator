@@ -14,4 +14,5 @@ internal enum HostExitCode
     DatabaseUnreachable = 5,
     StartupFailed = 6,
     Cancelled = 7,
+    Unhealthy = 8,
 }

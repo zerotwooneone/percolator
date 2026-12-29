@@ -29,4 +29,7 @@ internal static class RelayHostErrorCodes
 
     /// <summary>The operation was cancelled before completion (SIGINT/SIGTERM).</summary>
     public const string OperationCancelled = "OPERATION_CANCELLED";
+
+    /// <summary>The transport listener did not accept a probe connection.</summary>
+    public const string HealthcheckFailed = "HEALTHCHECK_FAILED";
 }

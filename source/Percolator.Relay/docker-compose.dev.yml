@@ -1,0 +1,110 @@
+# =============================================================================
+# Percolator.Relay — DEV overlay. Merges onto docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+#
+# Adds: a local build of the image, a TLS-enabled postgres:17, and a
+# secrets-init staging step that copies Deploy/secrets/* + postgres TLS into
+# named volumes with the uid/mode each consumer enforces (plain `docker
+# compose` ignores uid/gid/mode on `secrets:` — swarm-only — so staging is
+# the mechanism that satisfies SecretFileReader's fail-closed gate and
+# Postgres's key-permission check).
+#
+# One-time setup (creates Deploy/secrets/* + Deploy/postgres/tls/*):
+#   bash Deploy/dev-secrets.sh
+# …or generate relay key material through the image itself:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml \
+#     run --rm -v ./Deploy/secrets:/out relay init --out /out
+#
+# Per-instance dev stacks cohabit:  docker compose -p relay-b \
+#   -f docker-compose.yml -f docker-compose.dev.yml \
+#   --env-file relay-b.env up -d --build
+# =============================================================================
+
+services:
+
+  secrets-init:
+    image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        cp /src/postgres_password /src/relay_signing_private_key \
+           /src/relay_signing_public_key /src/relay_server_secret_params /relay/
+        chown -R 1654:1654 /relay
+        chmod 0400 /relay/*
+        cp /src/postgres_password /pg/postgres_password
+        cp /tls-src/server.crt /pg/pg_tls_cert
+        cp /tls-src/server.key /pg/pg_tls_key
+        chown 999:999 /pg/pg_tls_cert /pg/pg_tls_key
+        chmod 0400 /pg/*
+    volumes:
+      - ${RELAY_SECRETS_DIR:-./Deploy/secrets}:/src:ro
+      - ./Deploy/postgres/tls:/tls-src:ro
+      - relay-secrets:/relay
+      - pg-secrets:/pg
+    restart: "no"
+
+  # -------------------------------------------------------------------------
+  # postgres:17 — dev persistence, TLS ENABLED (self-signed cert) so the
+  # relay's SslMode.Require path is exercised end-to-end. SslMode.Disable is
+  # never used (INV-PG-ENCRYPTED-DB-LINK).
+  # -------------------------------------------------------------------------
+  postgres:
+    image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_DB: percolator_relay
+      POSTGRES_USER: percolator_relay
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    # ssl=on + cert/key staged by secrets-init at uid 999 mode 0400 — Postgres
+    # requires the private key to disallow group/other access. Each `-c` and
+    # its `name=value` are separate argv elements. log_statement/
+    # log_min_duration disabled per Postgres privacy hygiene (plan §3.6).
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/secrets/pg_tls_cert
+      - -c
+      - ssl_key_file=/run/secrets/pg_tls_key
+      - -c
+      - log_statement=none
+      - -c
+      - log_min_duration_statement=-1
+    volumes:
+      - pg-secrets:/run/secrets:ro
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # Loopback-only: run the relay binary on the host during dev while
+      # still exercising SslMode.Require (loopback plaintext is exempt per
+      # IsLoopbackHost). Remove for full container-only dev.
+      - "127.0.0.1:${RELAY_POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U percolator_relay -d percolator_relay"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  relay:
+    build:
+      # Build context is source/ — the Dockerfile lives at
+      # Percolator.Relay/Dockerfile inside it.
+      context: ..
+      dockerfile: Percolator.Relay/Dockerfile
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    env_file: !override
+      - ${RELAY_ENV_FILE:-./Deploy/dev.env}
+
+volumes:
+  pgdata:
+  pg-secrets:

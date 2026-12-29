@@ -62,8 +62,12 @@ FROM mcr.microsoft.com/dotnet/runtime-deps:11.0@sha256:df0ffe61a018c67f82a4e12b9
 # volume here plus a scratch tmpfs at /tmp; the rest of the root filesystem
 # is run read-only (plan §3.6).
 WORKDIR /app
-RUN mkdir -p /var/lib/percolator-relay/blobs \
-    && chown -R app:app /var/lib/percolator-relay
+RUN mkdir -p /var/lib/percolator-relay/blobs /secrets-out \
+    && chown -R app:app /var/lib/percolator-relay /secrets-out
+# /secrets-out is the provisioning mountpoint for `init --out`: a named
+# secrets volume mounted there inherits app:app ownership on first mount, so
+# the non-root binary can write the key material that `serve` later reads
+# from the same volume at /run/secrets (ro).
 
 COPY --from=build /app/publish .
 
@@ -79,6 +83,20 @@ EXPOSE 5100/tcp
 EXPOSE 3478/udp
 
 USER app
+
+LABEL org.opencontainers.image.title="Percolator Relay" \
+      org.opencontainers.image.description="Standalone Linux relay/exchange host for the Percolator network" \
+      org.opencontainers.image.source="https://github.com/percolator/percolator" \
+      org.opencontainers.image.licenses="MIT"
+
+# SIGTERM reaches the apphost and unwinds RelayShutdownWorkflow — explicit so
+# `docker stop` never escalates to SIGKILL before the 30s grace period.
+STOPSIGNAL SIGTERM
+
+# Liveness = the transport listener accepting a local TCP connection. No
+# procps/pgrep in runtime-deps; the healthcheck verb needs no extra packages.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["/app/Percolator.Relay", "healthcheck"]
 
 # Core dumps are disabled by the orchestrator — docker-compose.yml sets
 # `ulimits.core: 0` (ulimit -c 0). The image needs no core-dump config.

@@ -2,15 +2,20 @@ namespace Percolator.Relay;
 
 using System;
 using System.Diagnostics;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Percolator.Application.Hosting;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Model;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Relay.Adapters.Cli;
 using Percolator.Relay.Adapters.Environment;
+using Percolator.Relay.Adapters.Secrets;
 using Percolator.Relay.Composition;
 using Percolator.Relay.Domain;
 
@@ -57,6 +62,10 @@ internal static class Program
         return parse.Value switch
         {
             ServeCliVerb => await RunServeAsync(env, renderer, ct).ConfigureAwait(false),
+            InitCliVerb init => RunInit(init, renderer),
+            IdentityCliVerb => RunIdentity(env, renderer),
+            MigrateCliVerb => await RunMigrateAsync(env, renderer, ct).ConfigureAwait(false),
+            HealthcheckCliVerb => await RunHealthcheckAsync(env, renderer, ct).ConfigureAwait(false),
             ListRegistrationsCliVerb or DecideRegistrationCliVerb =>
                 await RunAdminAsync(env, parse.Value, renderer, ct).ConfigureAwait(false),
             _ => throw new UnreachableException($"Unhandled {nameof(CliVerb)} '{parse.Value.GetType().Name}'."),
@@ -249,6 +258,169 @@ internal static class Program
                 RelayHostErrorCodes.DbUnreachable,
                 $"Moderation decision failed: {ex.GetType().Name}: {ex.Message}"));
             return (int)HostExitCode.DatabaseUnreachable;
+        }
+    }
+
+    /// <summary>
+    /// <c>init --out &lt;dir&gt;</c>: generates the signing keypair and zkgroup
+    /// server-secret params as deployment-mounted files (mode <c>0400</c>),
+    /// then prints the derived <c>RELAYIDENTITYID</c> — Docker-only bootstrap,
+    /// no SDK required on the host.
+    /// </summary>
+    private static int RunInit(InitCliVerb verb, ConsoleModerationRenderer renderer)
+    {
+        var generated = RelaySecretGenerator.GenerateToDirectory(verb.OutputDirectory);
+        if (generated.IsFailure)
+        {
+            renderer.RenderError(generated.Error);
+            return ExitCodeMapper.Map(generated);
+        }
+
+        renderer.RenderKeyValue("wrote", verb.OutputDirectory.Path);
+        renderer.RenderKeyValue("RELAYIDENTITYID", generated.Value);
+        return (int)HostExitCode.Success;
+    }
+
+    /// <summary>
+    /// <c>identity</c>: derives and prints <c>RELAYIDENTITYID</c> from the
+    /// mounted <em>public</em> signing key (<c>SECRETS__SIGNINGPUBLICKEYFILE</c>)
+    /// — private material is never required or read.
+    /// </summary>
+    private static int RunIdentity(IEnvVarSource env, ConsoleModerationRenderer renderer)
+    {
+        var identity = DeriveIdentityFromPublicKey(env);
+        if (identity.IsFailure)
+        {
+            renderer.RenderError(identity.Error);
+            return ExitCodeMapper.Map(identity);
+        }
+
+        renderer.RenderKeyValue("RELAYIDENTITYID", identity.Value);
+        return (int)HostExitCode.Success;
+    }
+
+    private static DomainResult<PublicIdentityId> DeriveIdentityFromPublicKey(IEnvVarSource env)
+    {
+        var rawPath = EnvParsing.Optional(env, ServeEnvBinder.SigningPublicKeyFileKey);
+        if (rawPath is null)
+        {
+            return DomainResult<PublicIdentityId>.Failure(new DomainError(
+                RelayHostErrorCodes.ConfigMissing,
+                $"Required environment variable {ServeEnvBinder.SigningPublicKeyFileKey} is not set."));
+        }
+
+        var path = MountedFilePath.Create(rawPath);
+        if (path.IsFailure)
+        {
+            return DomainResult<PublicIdentityId>.Failure(path.Error);
+        }
+
+        var keyBytes = new SecretFileReader().ReadSecretBytes(path.Value);
+        if (keyBytes.IsFailure)
+        {
+            return DomainResult<PublicIdentityId>.Failure(keyBytes.Error);
+        }
+
+        if (keyBytes.Value.Length != RelaySecretGenerator.PublicSigningKeyLength)
+        {
+            return DomainResult<PublicIdentityId>.Failure(new DomainError(
+                RelayHostErrorCodes.SecretFileUnreadable,
+                $"Public signing key file must be exactly {RelaySecretGenerator.PublicSigningKeyLength} bytes."));
+        }
+
+        return DomainResult<PublicIdentityId>.Success(
+            RelayRegistration.DeriveRelayIdentityId(IdentityKey.FromSpan(keyBytes.Value)));
+    }
+
+    /// <summary>
+    /// <c>migrate</c>: binds the Postgres surface only, composes the
+    /// hosted-service-free provider, and runs <see cref="ApplyMigrationsStep"/>
+    /// — the split-role DDL one-shot for Compose
+    /// <c>service_completed_successfully</c> / k8s initContainer models.
+    /// </summary>
+    private static async Task<int> RunMigrateAsync(
+        IEnvVarSource env,
+        ConsoleModerationRenderer renderer,
+        CancellationToken ct)
+    {
+        var bound = PostgresEnvBinder.Bind(env, new SecretFileReader());
+        if (bound.IsFailure)
+        {
+            renderer.RenderError(bound.Error);
+            return ExitCodeMapper.Map(bound);
+        }
+
+        try
+        {
+            var provider = MigrateComposition.BuildProvider(bound.Value);
+            await using (provider.ConfigureAwait(false))
+            {
+                using var scope = provider.CreateScope();
+                var migrator = scope.ServiceProvider.GetRequiredService<IRelayDatabaseMigrator>();
+                var result = await new ApplyMigrationsStep(migrator)
+                    .ExecuteAsync(new RelayLifecycleContext(), ct)
+                    .ConfigureAwait(false);
+                if (result.IsFailure)
+                {
+                    renderer.RenderError(result.Error);
+                }
+
+                return ExitCodeMapper.Map(result);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            renderer.RenderError(new DomainError(
+                RelayHostErrorCodes.OperationCancelled,
+                "Migration run was cancelled."));
+            return (int)HostExitCode.Cancelled;
+        }
+        catch (Exception ex)
+        {
+            renderer.RenderError(new DomainError(
+                RelayHostErrorCodes.DbUnreachable,
+                $"Migration run failed: {ex.GetType().Name}: {ex.Message}"));
+            return (int)HostExitCode.DatabaseUnreachable;
+        }
+    }
+
+    /// <summary>
+    /// <c>healthcheck</c>: opens a local TCP connection to the transport
+    /// listener on <c>127.0.0.1</c> (<c>TRANSPORT__PORT</c>, default
+    /// <c>5100</c>) — a liveness probe that needs no procps/HTTP surface
+    /// inside the minimal runtime-deps image.
+    /// </summary>
+    private static async Task<int> RunHealthcheckAsync(
+        IEnvVarSource env,
+        ConsoleModerationRenderer renderer,
+        CancellationToken ct)
+    {
+        var port = EnvParsing.OptionalPort(env, ServeEnvBinder.TransportPortKey, 5100);
+        if (port.IsFailure)
+        {
+            renderer.RenderError(port.Error);
+            return ExitCodeMapper.Map(port);
+        }
+
+        try
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(System.Net.IPAddress.Loopback, port.Value, ct).ConfigureAwait(false);
+            return (int)HostExitCode.Success;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            renderer.RenderError(new DomainError(
+                RelayHostErrorCodes.OperationCancelled,
+                "Healthcheck probe was cancelled."));
+            return (int)HostExitCode.Cancelled;
+        }
+        catch (Exception ex) when (ex is SocketException or InvalidOperationException)
+        {
+            renderer.RenderError(new DomainError(
+                RelayHostErrorCodes.HealthcheckFailed,
+                $"Transport listener on 127.0.0.1:{port.Value} did not accept a probe connection."));
+            return (int)HostExitCode.Unhealthy;
         }
     }
 }
