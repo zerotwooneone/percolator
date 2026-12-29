@@ -24,9 +24,9 @@ public sealed class OutboxWorkerTests
     [SetUp]
     public void SetUp()
     {
-        _outboxRepo = new InMemoryOutboxRepository();
-        _dispatcher = new FakeTransportDispatcher();
         _timeProvider = new TestDateTimeProvider();
+        _outboxRepo = new InMemoryOutboxRepository(_timeProvider);
+        _dispatcher = new FakeTransportDispatcher();
         var peerDevices = new InMemoryPeerDeviceRegistrationStore();
         var sessionRepo = new InMemoryRatchetSessionRepository();
         var crypto = new ApplicationTestCryptoEngine();

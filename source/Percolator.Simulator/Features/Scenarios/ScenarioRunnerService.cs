@@ -636,6 +636,33 @@ internal sealed class ScenarioRunnerService
                         $"group membership activation on '{s.PersonaAlias}' for '{s.GroupName}'",
                         ct,
                         timeoutSeconds: 15).ConfigureAwait(false);
+
+                    // The invitee's local activation does not close the roster window: every
+                    // already-active member must have applied the roster change promoting the
+                    // invitee, or a following send encrypts against a stale membership view.
+                    foreach (var (memberAlias, memberNodeId) in ctx.Personas)
+                    {
+                        if (string.Equals(memberAlias, s.PersonaAlias, StringComparison.OrdinalIgnoreCase) ||
+                            ctx.EvictedGroupMembers.Contains((s.GroupName, memberAlias)) ||
+                            !_topology.TryGetPersonaFacade(memberNodeId, out var memberFacade))
+                        {
+                            continue;
+                        }
+
+                        var currentMembers = await memberFacade.GetGroupMembersAsync(targetChannelId, ct).ConfigureAwait(false);
+                        if (!currentMembers.Any(m => m.MemberId == memberFacade.PublicIdentityId && m.State is MembershipState.Active))
+                        {
+                            continue;
+                        }
+
+                        await WaitForStepAsync(
+                            memberFacade,
+                            async c => (await memberFacade.GetGroupMembersAsync(targetChannelId, c).ConfigureAwait(false))
+                                .Any(m => m.MemberId == invitee.PublicIdentityId && m.State is MembershipState.Active),
+                            $"roster convergence on '{memberAlias}' for invitee '{s.PersonaAlias}' in '{s.GroupName}'",
+                            ct,
+                            timeoutSeconds: 15).ConfigureAwait(false);
+                    }
                 }
                 break;
 

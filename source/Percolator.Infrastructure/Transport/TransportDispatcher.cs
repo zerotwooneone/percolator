@@ -20,6 +20,7 @@ using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
+using Percolator.Domain.Security.Ports;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Protos;
 using Signal.Interop;
@@ -102,6 +103,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
     private readonly IPeerContactRepository _contactRepository;
     private readonly ILocalIdentityKeyStore _identityKeyStore;
     private readonly IChannelRepository _channelRepository;
+    private readonly ISenderKeyDistributionRepository _senderKeyDistributionRepository;
     private readonly IDateTimeProvider _timeProvider;
 
     public TransportDispatcher(
@@ -116,6 +118,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
         IPeerContactRepository contactRepository,
         ILocalIdentityKeyStore identityKeyStore,
         IChannelRepository channelRepository,
+        ISenderKeyDistributionRepository senderKeyDistributionRepository,
         IDateTimeProvider timeProvider)
     {
         _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
@@ -129,6 +132,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
         _contactRepository = contactRepository ?? throw new ArgumentNullException(nameof(contactRepository));
         _identityKeyStore = identityKeyStore ?? throw new ArgumentNullException(nameof(identityKeyStore));
         _channelRepository = channelRepository ?? throw new ArgumentNullException(nameof(channelRepository));
+        _senderKeyDistributionRepository = senderKeyDistributionRepository ?? throw new ArgumentNullException(nameof(senderKeyDistributionRepository));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
 
@@ -466,6 +470,23 @@ public sealed class TransportDispatcher : ITransportDispatcher
                 return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError("GROUP_NOT_FOUND", "Group channel was not found at drain time."));
             }
 
+            // Encrypt-time vs drain-time roster TOCTOU: this ciphertext was sealed for
+            // the sender-key chain distributed at encrypt time. A member promoted (or a
+            // device registered) after that point was never sent this chain's SKDM, so
+            // sealing to them delivers a permanently undecryptable message. Restrict the
+            // fanout to the recorded distribution set for the message's own chain.
+            if (!TryReadMessageChainId(job, out var chainId))
+            {
+                return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError(
+                    "GROUP_PAYLOAD_CHAIN_UNREADABLE", "Failed to read the sender-key chain id from the group payload."));
+            }
+
+            var distributed = await _senderKeyDistributionRepository.GetDistributedRecipientsAsync(
+                job.ChannelId, chainId, ct).ConfigureAwait(false);
+            var distributedPairs = new HashSet<(PublicIdentityId, DeviceId)>(
+                distributed.Select(d => (d.RecipientIdentityId, d.RecipientDeviceId)));
+            var distributedMembers = new HashSet<PublicIdentityId>(distributedPairs.Select(p => p.Item1));
+
             var drainToken = await ResolveCallerDrainTokenAsync(
                 job.OwnerIdentityId,
                 job.SenderDeviceId,
@@ -503,6 +524,11 @@ public sealed class TransportDispatcher : ITransportDispatcher
                     continue;
                 }
 
+                if (!distributedMembers.Contains(member.Id))
+                {
+                    continue;
+                }
+
                 var recipientKey = await ResolveRecipientIdentityKeyAsync(
                     job.OwnerIdentityId,
                     member.Id,
@@ -526,6 +552,11 @@ public sealed class TransportDispatcher : ITransportDispatcher
                 var pubKey32 = recipientKey.Span.ToArray();
                 foreach (var (deviceId, registrationId) in peerRegs)
                 {
+                    if (!distributedPairs.Contains((member.Id, deviceId)))
+                    {
+                        continue;
+                    }
+
                     mrmTargets.Add(new SignalCrypto.SealedSenderRecipientTarget(
                         aci16,
                         checked((byte)deviceId.Value),
@@ -609,6 +640,28 @@ public sealed class TransportDispatcher : ITransportDispatcher
         catch (Exception ex)
         {
             return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError("TRANSPORT_ERROR", ex.Message));
+        }
+    }
+
+    private static bool TryReadMessageChainId(OutboxJob job, out SenderKeyChainId chainId)
+    {
+        chainId = default;
+        try
+        {
+            var package = GroupSessionPackageProto.Parser.ParseFrom(job.Payload.Span);
+            using var message = SignalCrypto.DeserializeSenderKeyMessage(package.Ciphertext.Span);
+            var keyId = SignalCrypto.GetKeyId(message);
+            if (keyId == 0 || keyId > SenderKeyChainId.MaxValue)
+            {
+                return false;
+            }
+
+            chainId = new SenderKeyChainId(keyId);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 

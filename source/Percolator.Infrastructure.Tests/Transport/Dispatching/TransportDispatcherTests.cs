@@ -134,6 +134,32 @@ public sealed class TransportDispatcherTests
         public Task DeleteGroupAsync(ChannelId channelId, CancellationToken ct = default) => Task.CompletedTask;
     }
 
+    private sealed class StubSenderKeyDistributionRepo : ISenderKeyDistributionRepository
+    {
+        public List<SenderKeyDistributionRecord> Records { get; } = new();
+
+        public Task<IReadOnlyCollection<SenderKeyDistributionRecord>> GetDistributedRecipientsAsync(
+            ChannelId channelId, SenderKeyChainId chainId, CancellationToken ct = default)
+        {
+            IReadOnlyCollection<SenderKeyDistributionRecord> result = Records
+                .Where(r => r.ChannelId == channelId && r.ChainId == chainId)
+                .ToList();
+            return Task.FromResult(result);
+        }
+
+        public Task MarkDistributedAsync(SenderKeyDistributionRecord record, CancellationToken ct = default)
+        {
+            Records.Add(record);
+            return Task.CompletedTask;
+        }
+
+        public Task ClearForChannelAsync(ChannelId channelId, CancellationToken ct = default)
+        {
+            Records.RemoveAll(r => r.ChannelId == channelId);
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class StubGroupCredsRepo : IGroupCredentialsRepository
     {
         public Task<GroupCredentials?> GetAsync(ChannelId channelId, CancellationToken ct = default) => Task.FromResult<GroupCredentials?>(null);
@@ -168,6 +194,7 @@ public sealed class TransportDispatcherTests
             new StubContactRepo(),
             new StubIdentityKeyStore(),
             new StubChannelRepo(),
+            new StubSenderKeyDistributionRepo(),
             time);
     }
 
