@@ -105,6 +105,9 @@ internal static class ServeComposition
         services.AddSingleton<ILocalChunkStore>(new LocalFileChunkStore(
             storageDirectory: bundle.BlobRoot.Path,
             maxCacheQuotaBytes: bundle.BlobLimits.MaxQuotaBytes));
+        // Upload staging lives inside the blob root volume — the container's
+        // only designated writable mount besides /tmp.
+        services.AddSingleton(new BlobStagingOptions(bundle.BlobRoot.Path));
         services.AddSingleton<IBlobRootInitializer>(
             new FileSystemBlobRootInitializer(bundle.BlobRoot.Path));
         services.AddHostedService(_ => new RelayBlobRetentionPruner(

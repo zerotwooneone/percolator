@@ -19,6 +19,7 @@ using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
+using Percolator.Infrastructure.Plugins.BlobStorage;
 using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Transport.Relay;
 using Percolator.PluginSdk;
@@ -36,6 +37,7 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
     private readonly IRelayServerSecretParamsProvider _serverSecretParamsProvider;
     private readonly IDateTimeProvider _timeProvider;
     private readonly PublicIdentityId _relayIdentityId;
+    private readonly BlobStagingOptions _blobStagingOptions;
 
     public UnauthenticatedDeliveryEndpoint(
         IRelayProfileRepository profileRepository,
@@ -48,7 +50,8 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         IZkGroupVerifier zkGroupVerifier,
         IRelayServerSecretParamsProvider serverSecretParamsProvider,
         IDateTimeProvider timeProvider,
-        PublicIdentityId relayIdentityId)
+        PublicIdentityId relayIdentityId,
+        BlobStagingOptions blobStagingOptions)
     {
         _profileRepository = profileRepository ?? throw new ArgumentNullException(nameof(profileRepository));
         _chunkStore = chunkStore ?? throw new ArgumentNullException(nameof(chunkStore));
@@ -63,6 +66,7 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         _relayIdentityId = relayIdentityId.IsValid
             ? relayIdentityId
             : throw new ArgumentException("Relay identity must be a valid PublicIdentityId — the hosting exchange must set it before endpoints are constructed.", nameof(relayIdentityId));
+        _blobStagingOptions = blobStagingOptions ?? throw new ArgumentNullException(nameof(blobStagingOptions));
     }
 
     public override async Task<EnqueueMailboxResponseProto> EnqueueMailbox(EnqueueMailboxRequestProto request, ServerCallContext context)
@@ -642,9 +646,12 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             throw new RpcException(new Status(StatusCode.PermissionDenied, "Blobs feature is disabled on this relay."));
         }
 
-        var stagingDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Percolator", "Staging");
-        Directory.CreateDirectory(stagingDir);
-        string tempPath = Path.Combine(stagingDir, $"blob_up_{Guid.NewGuid():N}.tmp");
+        // Stage inside the composition's blob root as .percolator-part residue —
+        // same filesystem as the chunk store (so commit is a same-device write)
+        // and inside the host's designated writable mount; the shared blob-root
+        // initializer sweeps orphans left by a mid-upload kill on next boot.
+        Directory.CreateDirectory(_blobStagingOptions.StagingDirectory);
+        string tempPath = Path.Combine(_blobStagingOptions.StagingDirectory, $"blob_up_{Guid.NewGuid():N}.percolator-part");
         byte[]? blobIdBytes = null;
         long totalBytes = 0;
         const long maxBlobSize = 100 * 1024 * 1024; // 100 MB

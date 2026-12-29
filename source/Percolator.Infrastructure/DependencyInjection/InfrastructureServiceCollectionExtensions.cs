@@ -164,6 +164,9 @@ public static class InfrastructureServiceCollectionExtensions
             ?? throw new InvalidOperationException(
                 "Self-hosted relay identity is not set — an exchange must be launched before relay endpoints resolve."));
 
+        // Upload staging defaults to the LocalFileChunkStore root; hosts with an
+        // explicit blob root register their own earlier and TryAdd yields.
+        services.TryAddSingleton(new BlobStagingOptions(LocalFileChunkStore.DefaultStorageDirectory));
         services.AddScoped<UnauthenticatedDeliveryEndpoint>();
         services.AddScoped<AuthenticatedRelayEndpoint>();
         services.AddSingleton<InMemorySwarmTrackerRegistry>();

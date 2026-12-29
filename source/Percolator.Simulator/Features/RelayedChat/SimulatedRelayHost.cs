@@ -332,6 +332,7 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         builder.Services.AddSingleton<IRelayMailboxCapabilityStore>(_chaosCapabilityStore);
         builder.Services.AddSingleton<IRelayProfileRepository>(profileRepo);
         builder.Services.AddSingleton<ILocalChunkStore>(chunkStore);
+        builder.Services.AddSingleton(new BlobStagingOptions(Path.Combine(_relayTempDirectory, "Chunks")));
         builder.Services.AddSingleton<Percolator.Domain.Security.Ports.ICryptoEngine>(cryptoEngine);
         builder.Services.AddSingleton<IRelayServerSecretParamsProvider>(serverSecretParamsProvider);
         builder.Services.AddSingleton<IRelayAciIdentityKeyPinRepository>(aciPinRepository);

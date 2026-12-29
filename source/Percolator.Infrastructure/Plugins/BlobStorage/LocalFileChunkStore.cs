@@ -10,6 +10,11 @@ using Percolator.PluginSdk;
 
 public sealed class LocalFileChunkStore : ILocalChunkStore
 {
+    public static string DefaultStorageDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Percolator",
+        "Blobs");
+
     private readonly string _storageDirectory;
     private readonly long _maxBlobSizeBytes;
     private readonly long _maxCacheQuotaBytes;
@@ -20,10 +25,7 @@ public sealed class LocalFileChunkStore : ILocalChunkStore
         long maxBlobSizeBytes = 100L * 1024 * 1024, // 100 MB ceiling
         long maxCacheQuotaBytes = 5L * 1024 * 1024 * 1024) // 5 GB quota ceiling
     {
-        _storageDirectory = storageDirectory ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Percolator",
-            "Blobs");
+        _storageDirectory = storageDirectory ?? DefaultStorageDirectory;
 
         _maxBlobSizeBytes = maxBlobSizeBytes;
         _maxCacheQuotaBytes = maxCacheQuotaBytes;

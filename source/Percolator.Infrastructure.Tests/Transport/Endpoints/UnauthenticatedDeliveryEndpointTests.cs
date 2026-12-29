@@ -1,6 +1,7 @@
 namespace Percolator.Infrastructure.Tests.Transport.Endpoints;
 
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -13,6 +14,7 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Security.ValueObjects;
+using Percolator.Infrastructure.Plugins.BlobStorage;
 using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Security;
 using Percolator.Infrastructure.Tests.Fakes;
@@ -79,7 +81,8 @@ public sealed class UnauthenticatedDeliveryEndpointTests
             new ZkgroupCryptographyService(),
             new StubServerSecretParamsProvider(),
             time,
-            PublicIdentityId.New());
+            PublicIdentityId.New(),
+            new BlobStagingOptions(Path.Combine(Path.GetTempPath(), "percolator-staging-" + Guid.NewGuid().ToString("N"))));
     }
 
     [Test]

@@ -8,6 +8,7 @@ using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Security.Ports;
+using Percolator.Infrastructure.Plugins.BlobStorage;
 using Percolator.Infrastructure.Security;
 using Percolator.Infrastructure.Serialization;
 using Percolator.Infrastructure.Transport;
@@ -46,6 +47,10 @@ public static class RelayServerServiceCollectionExtensions
         services.TryAddSingleton<IZkGroupCryptoOperations>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
 
         services.TryAddSingleton<IGroupWireCodec, ProtobufGroupWireCodec>();
+
+        // Upload staging defaults to the LocalFileChunkStore root; compositions
+        // with an explicit blob root register their own earlier and TryAdd yields.
+        services.TryAddSingleton(new BlobStagingOptions(LocalFileChunkStore.DefaultStorageDirectory));
 
         services.TryAddScoped<AuthenticatedRelayEndpoint>();
         services.TryAddScoped<UnauthenticatedDeliveryEndpoint>();

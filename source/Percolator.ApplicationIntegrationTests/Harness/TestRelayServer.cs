@@ -218,6 +218,7 @@ public sealed class TestRelayServer : IAsyncDisposable
         // Shared blob-root sweep: same .percolator-part orphan cleanup the relay host
         // and Desktop run at startup (IBlobRootInitializer is invoked during boot below).
         services.AddSingleton<IBlobRootInitializer>(new FileSystemBlobRootInitializer(blobDir));
+        services.AddSingleton(new BlobStagingOptions(blobDir));
 
         services.AddPercolatorRelayServer(relayIdentityId);
 

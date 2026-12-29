@@ -69,7 +69,8 @@ public sealed class RelayBlobClientTests
             new Percolator.Infrastructure.Security.ZkgroupCryptographyService(),
             new StubServerSecretParamsProvider(),
             time,
-            PublicIdentityId.New());
+            PublicIdentityId.New(),
+            new BlobStagingOptions(_tempDirectory));
 
         _directClient = new RelayBlobClient(uri => new DirectEndpointClient(_endpoint));
     }
