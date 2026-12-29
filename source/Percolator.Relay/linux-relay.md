@@ -12,7 +12,7 @@
 
 ## 0. Context
 
-`Percolator.Relay` is a new `net10.0` console deployable: a standalone, Linux-only,
+`Percolator.Relay` is a new `net11.0` console deployable: a standalone, Linux-only,
 Docker-deployed multi-tenant relay/exchange host. It stores no personas, has no
 SQLCipher vault, and holds zero private key material at rest — operational state
 lives in PostgreSQL via `Percolator.Infrastructure.Postgres`, root secrets arrive
@@ -58,7 +58,7 @@ The external surface is strictly:
 
 ### 1.1 In-Scope Capabilities
 
-1. **`serve` host bootstrap** (`net10.0`, linux-x64 only), in two phases:
+1. **`serve` host bootstrap** (`net11.0`, linux-x64 only), in two phases:
    - *Phase 1 (pre-DI):* bind `PERCOLATOR_RELAY__*` env vars into typed options
      and run fail-closed validation — no socket binds, no DB touch, no secret
      reads beyond existence checks. Required because
@@ -870,7 +870,7 @@ referenced. `.percolator-part` sweep lives in the host's blob-root initializer
 
 | Artifact | Purpose |
 | :--- | :--- |
-| `Percolator.Relay/Dockerfile` | Multi-stage: `mcr.microsoft.com/dotnet/sdk:10.0@sha256:<digest>` build → `mcr.microsoft.com/dotnet/runtime-deps:10.0@sha256:<digest>` (self-contained, glibc for `libsignal_shim.so`); base images pinned by digest per §3.6; non-root `app` user; `ulimit -c 0`-compatible; `ENTRYPOINT ["percolator-relay"]` |
+| `Percolator.Relay/Dockerfile` | Multi-stage: `mcr.microsoft.com/dotnet/sdk:11.0@sha256:<digest>` build → `mcr.microsoft.com/dotnet/runtime-deps:11.0@sha256:<digest>` (self-contained, glibc for `libsignal_shim.so`); base images pinned by digest per §3.6; non-root `app` user; `ulimit -c 0`-compatible; `ENTRYPOINT ["percolator-relay"]` |
 | `Percolator.Relay/.dockerignore` | Excludes `bin/`/`obj/`/tests/docs from build context |
 | `Percolator.Relay/docker-compose.yml` | Dev stack: `postgres:17` (TLS self-signed cert provisioned via init script) + `relay` service; secrets via `secrets:` mounts; `PERCOLATOR_RELAY__*` env; `nofile: 65536`; `memswap_limit`; port `PERCOLATOR_RELAY__TRANSPORT__PORT` + STUN UDP published; `127.0.0.1:5432` optional publish for host-run dev |
 
