@@ -30,6 +30,10 @@ internal static class RelayPublicKeyCodec
             return fileBytes.ToArray();
         }
 
+        // Files written by `echo <b64> > key` carry a trailing newline that
+        // DecodeFromUtf8 (unlike Convert.FromBase64String) does not tolerate.
+        fileBytes = fileBytes.TrimEnd("\r\n \t"u8);
+
         var buffer = new byte[fileBytes.Length];
         var status = Base64.DecodeFromUtf8(fileBytes, buffer, out var consumed, out var written);
         if (status != OperationStatus.Done || consumed != fileBytes.Length || written != KeyLength)

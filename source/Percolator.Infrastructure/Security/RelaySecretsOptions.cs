@@ -199,9 +199,12 @@ public sealed class RelaySecretsOptions
     /// <summary>Decodes UTF-8 base64 without a string intermediate; null when not base64.</summary>
     private static byte[]? TryDecodeBase64Utf8(byte[] utf8)
     {
-        var buffer = new byte[utf8.Length];
-        var status = Base64.DecodeFromUtf8(utf8, buffer, out var consumed, out var written);
-        if (status != OperationStatus.Done || consumed != utf8.Length || written == 0)
+        // Files written by `echo <b64> > key` carry a trailing newline that
+        // DecodeFromUtf8 (unlike Convert.FromBase64String) does not tolerate.
+        var input = utf8.AsSpan().TrimEnd("\r\n \t"u8);
+        var buffer = new byte[input.Length];
+        var status = Base64.DecodeFromUtf8(input, buffer, out var consumed, out var written);
+        if (status != OperationStatus.Done || consumed != input.Length || written == 0)
         {
             CryptographicOperations.ZeroMemory(buffer);
             return null;
