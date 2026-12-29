@@ -469,7 +469,7 @@ For `identity`: only `SECRETS__SIGNINGPUBLICKEYFILE`.
 9. Cancel serve token → exit 0.
 
 **Acceptance:**
-- [ ] One scenario covers the relay executable + Postgres + client stack with
+- [x] One scenario covers the relay executable + Postgres + client stack with
       zero duplicated harness wiring.
 
 ### S8 — Remaining cleanup

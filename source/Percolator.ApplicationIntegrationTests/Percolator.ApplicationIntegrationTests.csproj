@@ -43,6 +43,7 @@
     <ProjectReference Include="..\Percolator.Infrastructure\Percolator.Infrastructure.csproj" />
     <ProjectReference Include="..\Percolator.Infrastructure.Sqlite\Percolator.Infrastructure.Sqlite.csproj" />
     <ProjectReference Include="..\Percolator.Infrastructure.Postgres\Percolator.Infrastructure.Postgres.csproj" />
+    <ProjectReference Include="..\Percolator.Relay\Percolator.Relay.csproj" />
 
   </ItemGroup>
 
