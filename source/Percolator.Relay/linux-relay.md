@@ -138,11 +138,29 @@ The external surface is strictly:
 - **No operator UI**: moderation is CLI-only.
 - **No behavioral changes** to `Percolator.Domain` / `Percolator.Application` /
   `Percolator.Infrastructure*`: the host composes existing ports and adapters.
-  The *only* sanctioned edits in those assemblies are the narrow additive
-  hot-path/hardening items H-1 (`PeerTransportServerOptions` bounds consumed
-  by `KestrelPeerTransportServer`) and H-2 (`AddPooledDbContextFactory`) from
-  §3.8 — no port signature, schema, or endpoint behavior changes. Any other
-  host-side glue lives in `Percolator.Relay` as `internal` types.
+  The *only* sanctioned edits in those assemblies are additive, non-behavioral
+  shared pieces — no port signature, schema, or endpoint behavior changes:
+  - H-1 (`PeerTransportServerOptions` bounds consumed by
+    `KestrelPeerTransportServer`) and H-2 (`AddPooledDbContextFactory`) from
+    §3.8;
+  - the framework-agnostic relay **lifecycle workflow engine + shared steps**
+    in `Percolator.Application/Hosting/` (§2.2) — it replaces the parallel
+    hand-rolled boot sequences in `TestRelayServer`, `SimulatedRelayHost`,
+    and the Desktop embedded exchange;
+  - shared `RelayIdentityPin` + fail-closed identity verification
+    (`Percolator.Application/Hosting/`, §2.2);
+  - shared `IBlobRootInitializer` port (`Percolator.Application`) +
+    `FileSystemBlobRootInitializer` (`Percolator.Infrastructure`, next to
+    `LocalFileChunkStore`) — the `.percolator-part` orphan sweep serves the
+    Desktop's chunk store too (§2.5);
+  - shared `IRelayOpsSnapshot` port (`Percolator.Application/Hosting/`) +
+    its `Percolator.Infrastructure` provider (§3.8 H-6) — strictly coarse
+    aggregate counters, zero PII dimensions;
+  - shared privacy **log-clamping extension** in `Percolator.Infrastructure`
+    (§3.6) so Desktop's embedded exchange inherits the same logging floor;
+  - `TestRelayServer` is refactored to boot through the real shared
+    workflow (§4) — test-harness change, no production behavior.
+  Any other host-side glue lives in `Percolator.Relay` as `internal` types.
 - **No Windows support** for this deployable.
 
 ### 1.3 Hexagonal Layers with Per-Layer Feature Slices (Lens 1 framing)
@@ -156,16 +174,24 @@ exit-code mapping only). Everything is `internal` (see §0.1).
   `ServeBindEndpoint`, `SecretFilePath`, moderation-target identity); zero
   references to transport, storage, or config frameworks. The shared core
   domain (`Percolator.Domain`) is untouched.
-- `Application/Serve/` — pure orchestration returning `DomainResult`:
-  `RelayStartupWorkflow` (`ApplyMigrationsStep` → `ResolveRelayIdentityStep` →
-  `StartStunResponderStep` → `StartTransportStep`) and
-  `RelayShutdownWorkflow` (reverse teardown + partial-start rollback). The
-  gRPC listener is driven via `IPeerTransportServer.StartAsync(bind, port)`
-  so the configured port is honored — `IHostedService.StartAsync` would bind
-  an ephemeral port.
-- `Application/Moderation/` — registration moderation use-case orchestration
-  over `IExchangeRegistrationModerationService`
-  (`list|approve|reject|block`), independent of the serve workflow.
+- `Application/Serve/` — only the **relay-local** lifecycle step
+  `StartHostedServicesStep` (starts the Generic-Host pruner
+  `IHostedService`s via the relay-local `IHostLifetimePort`). The framework-
+  agnostic lifecycle engine — `IRelayLifecycleStep`, `ILifecycleHandle`,
+  `ServeRuntimeContext`, `RelayStartupWorkflow`, `RelayShutdownWorkflow`,
+  `IStunResponderPort`, and the shared steps (`ApplyMigrationsStep`,
+  `ResolveRelayIdentityStep`, `StartStunResponderStep`, `StartTransportStep`)
+  — lives in **`Percolator.Application/Hosting/`**, shared with
+  `TestRelayServer`, `SimulatedRelayHost`, and the Desktop embedded
+  exchange. The gRPC listener is driven via
+  `IPeerTransportServer.StartAsync(bind, port)` so the configured port is
+  honored — `IHostedService.StartAsync` would bind an ephemeral port.
+- ~~`Application/Moderation/`~~ — **removed**: `IExchangeRegistrationModerationService`
+  already exists in `Percolator.Application.Hosting` with
+  `GetPendingRegistrationsAsync` / `ApproveAsync` / `RejectAsync` /
+  `BlockAsync` returning `DomainResult` — a wrapping use case would be a
+  redundant 3-arm switch. The CLI adapter calls the service directly (the
+  `ModerationDecision` → method dispatch lives in `Adapters/Cli/`).
 - `Adapters/Cli/` *(driving)* — `serve`/`admin` argv parsing,
   `DomainResult`-to-exit-code mapping, stdout/stderr rendering. No business
   logic.
@@ -174,9 +200,12 @@ exit-code mapping only). Everything is `internal` (see §0.1).
   loading, `ServeEnvBinder`, `AdminEnvBinder`) and fail-closed
   validation returning `DomainResult`. The only piece both verbs share is the
   `PostgresEnvBinder` inside this slice.
-- `Adapters/Hosting/` *(driven/runtime)* — thin wrappers adapting framework
-  types (`IHost`, concrete `UdpStunResponderService`) to `Application`
-  lifecycle ports.
+- `Adapters/Hosting/` *(driven/runtime)* — `GenericHostLifetimeAdapter`
+  only: wraps the Generic Host `IHost` (which runs the pruner
+  `IHostedService`s) as the relay-local `IHostLifetimePort`. The
+  `IStunResponderPort` adapter (`StunResponderAdapter` over the concrete
+  `UdpStunResponderService`) lives in shared `Percolator.Infrastructure`
+  so `TestRelayServer`/Desktop realize the same port.
 - `Composition/` — `ServeComposition` (serve DI wiring:
   `AddPercolatorRelayServer`, `AddPercolatorRelayPostgresPersistence`,
   `AddConfigFileRelaySecrets`, `InMemoryEventBus`,
@@ -227,8 +256,10 @@ access via named properties only.**
   parse failure, never a `null`.
 - `ModerationDecision` — `enum { Approve, Reject, Block }` — `ListPending` is
   unrepresentable at the decide-call boundary by construction.
-- `RelayIdentityPin` — discriminated record: `Unpinned` |
-  `Pinned(PublicIdentityId)`; replaces a nullable `PublicIdentityId?` pin.
+- `RelayIdentityPin` — **shared** in `Percolator.Application/Hosting/`:
+  discriminated record `Unpinned` | `Pinned(PublicIdentityId)`; replaces a
+  nullable `PublicIdentityId?` pin. Desktop, `TestRelayServer`, and this
+  host enforce the exact same identity gate (§2.2).
 - `MountedFilePath` — deployment-mounted file path: rooted, non-empty —
   syntactic validation only; readability/existence I/O lives in
   `Adapters/Environment/`. Named `Path` property; no casts.
@@ -244,56 +275,72 @@ access via named properties only.**
   `SECRET_FILE_UNREADABLE`, `DB_UNREACHABLE`, `STARTUP_FAILED`. These (plus
   existing kernel codes) are the *only* codes `ExitCodeMapper` understands.
 
-### 2.2 `Application/Serve/` — ordered orchestration (pure, `DomainResult`)
+### 2.2 Shared lifecycle engine — `Percolator.Application/Hosting/` (pure, `DomainResult`)
 
-No `IServiceProvider`, no `IHost`, no concrete infrastructure types — every
-collaborator is an injected port.
+The framework-agnostic engine is a **new shared piece** (see §1.2): it
+replaces the parallel hand-rolled boot sequences in `TestRelayServer`,
+`SimulatedRelayHost`, the Desktop embedded exchange, and this host —
+one implementation, one ordering contract, verified by
+`Percolator.ApplicationIntegrationTests`. No `IServiceProvider`, no `IHost`,
+no concrete infrastructure types — every collaborator is an injected port.
 
-- Application lifecycle ports (realized by `Adapters/Hosting/`):
-  - `IHostLifetimePort` — `StartAsync`/`StopAsync` around the generic host
-    that runs the registered pruner `IHostedService`s.
+- Shared lifecycle ports/types in `Percolator.Application/Hosting/`:
   - `IStunResponderPort` — `StartAsync`/`StopAsync`/`BoundEndpoint` around
-    the concrete `UdpStunResponderService`.
+    the concrete `UdpStunResponderService` (adapter in
+    `Percolator.Infrastructure` — `StunResponderAdapter` — so all consumers
+    realize the same port).
   - `ILifecycleHandle` — `Task StopAsync(CancellationToken)`; a started
-    component's stoppable token (`IPeerTransportServer`, `IStunResponderPort`
-    and `IHostLifetimePort` each yield one after a successful start).
+    component's stoppable token.
+  - `RelayIdentityPin` — `Unpinned` | `Pinned(PublicIdentityId)`.
+  - `VerifyRelayIdentity` — the shared fail-closed check: re-derive the
+    identity from `IRelaySigningKeyProvider` key material and compare with
+    the expected/composed identity → `DomainResult.Failure` on mismatch.
+    (Same contract `RelaySecretsOptions.ExpectedRelayIdentityId` enforces
+    at options-validation time — one semantic, two enforcement points.)
 - `IRelayLifecycleStep` — `string Name { get; }` +
   `Task<DomainResult> ExecuteAsync(ServeRuntimeContext, CancellationToken)`;
-  each step receives its exact ports via **constructor injection** from
-  `Composition` and pushes an `ILifecycleHandle` onto
-  `ServeRuntimeContext.StartedComponents` on success.
+  each step receives its exact ports via **constructor injection** and pushes
+  an `ILifecycleHandle` onto `ServeRuntimeContext.StartedComponents` on
+  success.
 - `ServeRuntimeContext` — `StartedComponents` (`Stack<ILifecycleHandle>`)
-  only. **No `IServiceProvider` — no service locator; no options bundle — each
-  step already received its exact ports/VOs via constructor injection.**
-- Ordered steps:
+  only. **No `IServiceProvider` — no service locator; no options bundle.**
+- `RelayStartupWorkflow` / `RelayShutdownWorkflow` — execute an ordered step
+  list supplied by the composition; failure at step N pops already-pushed
+  handles in reverse (partial-start rollback); shutdown pops in reverse with
+  best-effort fault tolerance (a teardown fault is logged, unwind continues).
+- Shared steps (composition chooses inclusion — the Sqlite harness omits
+  `ApplyMigrationsStep`):
   1. `ApplyMigrationsStep(IRelayDatabaseMigrator, StartupMigrationPolicy)` —
-     runs **before** the generic host starts so the hosted pruners never touch
-     an unmigrated schema.
-  2. `StartHostedServicesStep(IHostLifetimePort)` — `host.StartAsync()`;
-     the Postgres-composition pruners begin.
-  3. `ResolveRelayIdentityStep(IRelaySigningKeyProvider,
+     runs **before** the generic host starts so hosted pruners never touch
+     an unmigrated schema. (Shared — `IRelayDatabaseMigrator` is an existing
+     Application-visible port; `TestRelayServer`'s Postgres path uses the
+     same step.)
+  2. `ResolveRelayIdentityStep(IRelaySigningKeyProvider,
      IRelayServerSecretParamsProvider, PublicIdentityId composedIdentity)` —
-     re-derives the identity from the provided key material and fails closed
-     on any mismatch with the Phase-1-derived identity.
-  4. `StartStunResponderStep(IStunResponderPort)`.
-  5. `StartTransportStep(IPeerTransportServer, ServeBindEndpoint)` —
+     the shared `VerifyRelayIdentity` gate; fails closed on any mismatch
+     with the Phase-1-derived identity.
+  3. `StartStunResponderStep(IStunResponderPort)`.
+  4. `StartTransportStep(IPeerTransportServer, ServeBindEndpoint)` —
      explicit `StartAsync(bind.Address, bind.Port)`; logs the bound endpoint.
-- `RelayShutdownWorkflow` — pops `StartedComponents` in reverse
-  (transport → STUN → host/pruners); a teardown fault is logged and the
-  unwind continues (best-effort, never aborts remaining teardown).
-- Partial-start rollback: any step failure pops already-pushed handles in
-  reverse, then the process exits `HostExitCode.StartupFailed`.
+- **Relay-local step** (`Percolator.Relay/Application/Serve/`):
+  `StartHostedServicesStep(IHostLifetimePort)` — starts the generic host
+  that runs the pruner `IHostedService`s. `IHostLifetimePort` stays
+  relay-local (Generic-Host-specific); its `GenericHostLifetimeAdapter`
+  impl lives in `Adapters/Hosting/`.
+- This host's ordered list: `ApplyMigrationsStep` → `StartHostedServicesStep`
+  → `ResolveRelayIdentityStep` → `StartStunResponderStep` → `StartTransportStep`.
+  Failure after sockets bound rolls back in reverse; exit
+  `HostExitCode.StartupFailed`.
 
-### 2.3 `Application/Moderation/` — registration moderation use case
+### 2.3 `Adapters/Cli/` moderation dispatch (no wrapping use case)
 
-- `RegistrationModerationUseCase` —
-  `ListPendingAsync(PublicIdentityId relayId)` →
-  `DomainResult<IReadOnlyList<PendingMailboxRegistration>>`, and
-  `DecideAsync(relayId, applicantId, ModerationDecision)` →
-  `DomainResult`, mapping decision → `RegistrationModerationStatus`. Depends
-  only on `IExchangeRegistrationModerationService` and
-  `IPendingMailboxRegistrationRepository` ports — **no bool parameters, no
-  nullable success/error doublets** (`DomainResult` carries both).
+`IExchangeRegistrationModerationService` (`Percolator.Application.Hosting`)
+already exposes `GetPendingRegistrationsAsync` / `ApproveAsync` /
+`RejectAsync` / `BlockAsync` → `DomainResult`. The `admin` verb calls it
+**directly** — `Adapters/Cli/` maps `ListRegistrationsCliVerb` →
+`GetPendingRegistrationsAsync(relayId)` and `DecideRegistrationCliVerb` →
+the matching `Approve|Reject|BlockAsync` call (a 3-arm dispatch on
+`ModerationDecision`, adapter code, not an Application use case).
 
 ### 2.4 `Adapters/Cli/` — driving adapter (no business logic)
 
@@ -304,6 +351,9 @@ collaborator is an injected port.
   `RelayHostErrorCodes.USAGE_ERROR`.
 - `ConsoleModerationRenderer` — renders `PendingMailboxRegistration` public
   fields to stdout; writes errors to stderr.
+- `ModerationDispatch` — maps `CliVerb` → the matching
+  `IExchangeRegistrationModerationService` call (§2.3); returns the
+  service's `DomainResult` verbatim.
 - `ExitCodeMapper.Map(DomainResult) → int` — maps the closed set of
   `DomainError.Code` values (`RelayHostErrorCodes` + known kernel codes) to
   `HostExitCode`; success always maps to `HostExitCode.Success`. Never
@@ -354,10 +404,12 @@ collaborator is an injected port.
   `IExchangeRegistrationModerationService`, `UdpStunResponderService` +
   `IUdpStunEndpointProvider`, `TimeProvider.System`, `IDateTimeProvider`,
   `RelayAciProofOfPossessionService`, `SystemDateTimeProvider`,
-  `KestrelPeerTransportServer` singleton, the `Adapters/Hosting` adapters
-  (`GenericHostLifetimeAdapter` → `IHostLifetimePort`,
-  `StunResponderAdapter` → `IStunResponderPort`), and the ordered
-  `IRelayLifecycleStep` list).
+  `KestrelPeerTransportServer` singleton, `FileSystemBlobRootInitializer` +
+  `RelayOpsSnapshotProvider` + `StunResponderAdapter` (shared
+  `Percolator.Infrastructure` implementations), the relay-local
+  `GenericHostLifetimeAdapter` → `IHostLifetimePort`, and the ordered
+  `IRelayLifecycleStep` list (shared steps + the relay-local
+  `StartHostedServicesStep`).
   `IngressFilterService` is **deliberately absent**: it serves the
   client-side `InboundIngressPipeline`/`HandshakeResponder` (registered by
   `InfrastructureServiceCollectionExtensions` for persona hosts) — no relay
@@ -498,13 +550,20 @@ collaborator is an injected port.
   timing + remote-IP + connection-metadata surveillance log *and* create
   stdout lock contention on the hot path. `EnableSensitiveDataLogging()` is
   never called. No code path may log client IPs, raw tokens, mailbox IDs, or
-  applicant identities on hot-path traffic.
+  applicant identities on hot-path traffic. Implemented as a **shared
+  extension in `Percolator.Infrastructure`** (e.g.
+  `AddPrivacyClampedLogging(ILoggingBuilder)`): the Desktop's embedded
+  exchange runs the same Kestrel+gRPC+EF stack and inherits the identical
+  privacy floor — the rule is defined once, applied by both hosts.
 - **Zero disk residue for RAM-only state:** container runs with **no swap**
   (`memswap_limit = mem_limit`) so swarm entries, rate-limiter maps, and
   in-memory key material are never paged to disk; `ulimit -c 0` (no core
   dumps). Orphaned `.percolator-part` staging files in the blob root are
-  swept during startup by the `Adapters/Environment/` blob-root initializer
-  (`WritableDirectoryPath` stays a pure VO per §2.1).
+  swept during startup by the **shared** `IBlobRootInitializer`
+  (`Percolator.Application` port + `FileSystemBlobRootInitializer` in
+  `Percolator.Infrastructure`, next to `LocalFileChunkStore` — the sweep is
+  the chunk store's own staging-format concern and closes the same residue
+  gap on Desktop; `WritableDirectoryPath` stays a pure VO per §2.1).
 - **Postgres privacy hygiene (deploy docs):** production Postgres should
   disable `log_statement`/`log_min_duration_statement` parameter logging (so
   routing tokens and identity pins never land in Postgres logs), run on
@@ -581,8 +640,12 @@ only):**
   max-message-size — required for *both* slowloris/FD-exhaustion resistance
   and high-volume streaming (16 pipes × 10 MiB/s). Additive option fields +
   their application inside `KestrelPeerTransportServer.ConfigureKestrel`;
-  env-bound via `ServeEnvBinder`. An L4/L7 edge proxy (Envoy/HAProxy) remains
-  the documented recommended production boundary.
+  env-bound via `ServeEnvBinder`. **Dual-profile defaults:** the option
+  defaults stay conservative — safe for the Desktop's embedded exchange,
+  which shares `KestrelPeerTransportServer` — while `Percolator.Relay`
+  overrides them with high-volume server values via `PERCOLATOR_RELAY__LIMITS__*`.
+  An L4/L7 edge proxy (Envoy/HAProxy) remains the documented recommended
+  production boundary.
 - **H-2 — `AddPooledDbContextFactory`** in
   `PostgresServiceCollectionExtensions`: one-line switch eliminating
   per-operation `DbContext` allocation on every enqueue/drain.
@@ -601,11 +664,17 @@ only):**
   at review, not re-implemented.
 - **H-6 — `RelayOpsSummaryLogger` (in scope, aggregate-only):** periodic
   structured log with **coarse aggregate counters only** — active pipes,
-  active swarms, queue totals, pool wait, rate-limit drops. Reads
-  **in-memory atomic counters only** — zero `SELECT COUNT(*)` queries
-  against hot tables. Zero per-identity, per-mailbox, per-swarm, or per-IP
-  dimensions. The only observability v1 gets; honors the no-metrics-endpoint
-  non-goal.
+  active swarms, queue totals, pool wait, rate-limit drops. The logger
+  consumes a shared **`IRelayOpsSnapshot` port**
+  (`Percolator.Application/Hosting/`, implemented by a
+  `Percolator.Infrastructure` provider over the `InMemory*` components) —
+  read-only, **in-memory atomic counters only** — zero `SELECT COUNT(*)`
+  queries against hot tables, zero reaching into concrete `InMemory*` types
+  from the host. The port's contract permits **zero per-identity,
+  per-mailbox, per-swarm, or per-IP fields** — the privacy invariant is
+  enforced at the type level. The only observability v1 gets; honors the
+  no-metrics-endpoint non-goal; gives Desktop a ready-made status snapshot
+  later.
 
 **Still prerequisites (tracked, not in this slice):**
 
@@ -620,41 +689,57 @@ only):**
 
 ## 4. High-Value Unit Testing Matrix
 
-Test project: `Percolator.Relay.Tests` (NUnit 4 + FluentAssertions +
-`InternalsVisibleTo`; `Testcontainers.PostgreSql` for the integration slice —
-matching repo conventions). Fakes are hand-written recording doubles that
-capture **sequences and domain outcomes**, never mock-verify counts.
-Assertions target `DomainError.Code` values and `DomainResult` variants —
-never `Description` strings, serialized formats, or private internals.
-`[TestCase]` parameterization consolidates input matrices (unit-testing.md
-Rule A).
+Three-tier split (matching repo conventions: NUnit 4 + FluentAssertions;
+`Testcontainers.PostgreSql` for the Postgres integration slice). Fakes are
+hand-written recording doubles that capture **sequences and domain
+outcomes**, never mock-verify counts. Assertions target `DomainError.Code`
+values and `DomainResult` variants — never `Description` strings,
+serialized formats, or private internals. `[TestCase]` parameterization
+consolidates input matrices (unit-testing.md Rule A).
+
+### 4.1 `Percolator.Application.Tests` — shared engine (fast unit)
+
+| Test Category | Target Feature / State | Verifies (Observable Behavior) | Low-Brittle Guarantee |
+| :--- | :--- | :--- | :--- |
+| Startup ordering | `RelayStartupWorkflow` | Steps run strictly in the composed list order (migrate → hosted services → identity → STUN → transport) | Fake ports record invocation order; sequence asserted |
+| Startup rollback | Failure at step index N | Previously started handles stop in reverse; `STARTUP_FAILED`-class `DomainResult` returned; transport failure after STUN bound → STUN stopped | Recorded stop-sequence on fakes |
+| Admission gate | `SkipMigrations` policy | `IRelayDatabaseMigrator` fake never invoked when policy=Skip | Asserts uninvoked fake (observable absence) |
+| Fail-closed identity | `ResolveRelayIdentityStep` / `VerifyRelayIdentity` | Provider-derived id ≠ expected → `Failure` and `IPeerTransportServer` never started | Asserts transport fake unstarted |
+| Identity pin | `RelayIdentityPin` | `Unpinned` passes with any derived id; `Pinned` match passes; `Pinned` mismatch fails closed | `DomainResult` assertions via `[TestCase]` |
+| Fault tolerance | `RelayShutdownWorkflow` | Reverse-order stop; a throwing handle doesn't abort remaining teardown | Recorded order + all handles stopped |
+| Step behavior | `StartStunResponderStep`/`StartTransportStep` | STUN starts via `IStunResponderPort`; transport binds `StartAsync(bind.Address, bind.Port)` — never ephemeral port 0 | Fake port assertions |
+| Ops snapshot contract | `IRelayOpsSnapshot` | Snapshot carries only the whitelisted aggregate counters — no per-identity/IP/swarm fields exist on the contract | Type/field whitelist assertion |
+
+### 4.2 `Percolator.ApplicationIntegrationTests` — real providers
+
+| Test Category | Target Feature / State | Verifies (Observable Behavior) | Low-Brittle Guarantee |
+| :--- | :--- | :--- | :--- |
+| Real boot path | `TestRelayServer` via `RelayStartupWorkflow` | The harness boots through the **real** workflow on both SQLite and Testcontainers Postgres — every existing `Scenarios/` test then exercises the production boot path | Refactor of `TestRelayServer` to call the shared workflow; existing scenario suite unchanged |
+| Fail-closed identity | Pin mismatch during real startup | Composed identity ≠ live key material → startup fails and the transport socket never binds | Real startup failure + port-unbound assertion |
+| Moderation round-trip | `IExchangeRegistrationModerationService` vs real repos | Stage `PendingApproval` → `GetPendingRegistrationsAsync` surfaces it → `Approve`/`Reject`/`Block` → status latched — on both persistence providers | Real DB traversal, public API only |
+| Blob hygiene | `.percolator-part` sweep vs real `LocalFileChunkStore` | Orphaned staging files deleted; legitimate `.blob` files untouched | Real filesystem + real chunk store |
+| Hot-path pooling | H-2 `AddPooledDbContextFactory` | Pooled `IDbContextFactory<PercolatorRelayDbContext>` resolves and sustains concurrent checkouts | Concurrent-checkout behavior on Testcontainers Postgres |
+
+### 4.3 `Percolator.Relay.Tests` — host-specific (NUnit + `InternalsVisibleTo`)
 
 | Test Category | Target Feature / State | Verifies (Observable Behavior) | Low-Brittle Guarantee |
 | :--- | :--- | :--- | :--- |
 | Admission gate | `CliVerbParser` argv matrix | `[]`/`serve` → `ServeCliVerb`; `admin registrations list` → `ListRegistrationsCliVerb`; `…approve\|reject\|block <id>` → `DecideRegistrationCliVerb`; bare `admin`, unknown verb, missing/extra args → `Failure(USAGE_ERROR)` | Asserts result variant + error code, not parser internals |
-| Admission gate | `PostgresEnvBinder` required fields | Missing `DATABASE`/`USERNAME`/`PASSWORDFILE` → `CONFIG_MISSING`; out-of-range `PORT`/`MAXPOOLSIZE` → `CONFIG_INVALID`; `SSLMODE=Disable` + non-loopback → `CONFIG_INVALID` | Dictionary-backed `IEnvVarSource`; asserts `DomainError.Code` |
+| Admission gate | `PostgresEnvBinder` required fields | Missing `DATABASE`/`USERNAME`/`PASSWORDFILE` → `CONFIG_MISSING`; out-of-range `PORT`/`MAXPOOLSIZE`/`COMMANDTIMEOUT`/`CONNECTTIMEOUT` → `CONFIG_INVALID`; `SSLMODE=Disable` + non-loopback → `CONFIG_INVALID` | Dictionary-backed `IEnvVarSource`; asserts `DomainError.Code` |
 | Credential channel | `PASSWORDFILE` loading | File contents land in `PostgresRelayStorageOptions.Password`; an inline `PASSWORD` env var is rejected/absent | Asserts bound option value only |
+| Credential edge | `PASSWORDFILE` Linux mounts | Trailing `\n`/`\r\n` trimmed; empty/whitespace-only file → `SECRET_FILE_UNREADABLE`/`CONFIG_INVALID` | `[TestCase]` fixture files |
 | Secret boundary | `SecretFileReader` permission gate | `0400` file loads; group/world-readable (`mode & 0o077 != 0`) → `SECRET_FILE_UNREADABLE`; missing file → same | Temp-file fixture + result code; no buffer internals |
 | Admission gate | `ServeEnvBinder`/`AdminEnvBinder` | Serve-only vars absent for `admin` (no secrets/STUN/blob required); malformed `RELAYIDENTITYID` → `CONFIG_INVALID`; `admin` never requires signing-key paths | Separate binder outputs assert isolation of the two verbs |
-| Identity derivation | Phase-1 identity pin | Pubkey file → derived `PublicIdentityId`; `Pinned` mismatch → `Failure`; `Unpinned` → derived id used | Asserts returned identity value |
-| Startup ordering | `RelayStartupWorkflow` | Steps run strictly: migrate → hosted services → identity → STUN → transport | Fake ports record invocation order; sequence asserted |
-| Startup rollback | Failure at step index N | Previously started handles stop in reverse; `STARTUP_FAILED` returned; transport failure after STUN bound → STUN stopped | Recorded stop-sequence on fakes |
-| Admission gate | `SkipMigrations` policy | `IRelayDatabaseMigrator` fake never invoked when policy=Skip | Asserts uninvoked fake (observable absence) |
-| Fail-closed identity | `ResolveRelayIdentityStep` | Provider-derived id ≠ composed id → `Failure` and `IPeerTransportServer` never started | Asserts transport fake unstarted |
-| Fault tolerance | `RelayShutdownWorkflow` | Reverse-order stop; a throwing handle doesn't abort remaining teardown | Recorded order + all handles stopped |
-| Moderation mapping | `RegistrationModerationUseCase` | `Approve`/`Reject`/`Block` map to the matching `RegistrationModerationStatus`; repo failure propagates as `Failure` | Fake repo captures status — domain outcome, not call count |
+| Identity binding | Phase-1 identity pin env | `RELAYIDENTITYID` set → `RelayIdentityPin.Pinned`; unset → `Unpinned`; malformed → `Failure` | Asserts bound pin value |
+| Hosted-services step | `StartHostedServicesStep` (relay-local) | `host.StartAsync()` invoked via `IHostLifetimePort`; handle pushed onto `StartedComponents` | Fake lifetime port records calls |
+| Moderation dispatch | `ModerationDispatch` (CLI adapter) | `ListRegistrationsCliVerb` → `GetPendingRegistrationsAsync`; `Decide` → matching `Approve\|Reject\|BlockAsync`; service `DomainResult` returned verbatim | Recording fake service; no wrap logic |
 | Exit mapping | `ExitCodeMapper` | Each `RelayHostErrorCodes` member → its `HostExitCode`; unknown code → `StartupFailed`; `DomainResult.Success` → 0 | Closed-table assertions over the enum |
 | VO parsing | `ServeBindEndpoint`/`MountedFilePath` | Port 0 rejected; unrooted/empty rejected; valid input parses | `DomainResult` assertions via `[TestCase]` matrix |
-| Blob-root init | Environment-adapter initializer | Missing dir created; orphaned `.percolator-part` deleted; legitimate files untouched | Filesystem fixture assertions |
-| Ops logger | `RelayOpsSummaryLogger` | Output carries only the whitelisted aggregate counter keys, values from injected counters | Key-whitelist/absence assertion — never format matching |
-| Composition | `ServeComposition`/`AdminComposition` | Serve provider resolves all lifecycle steps + adapters; admin provider resolves only DB slice + moderation — never STUN/transport/secrets/hosted pruners | Service-resolution assertions on built provider |
-| Round-trip (integration) | `admin` verb vs real Postgres | Testcontainers: stage a `PendingApproval` row → `list` surfaces it → `approve` → status latched `Approved`; `reject`/`block` latch equally | QMS mandatory happy-path round-trip through real DB |
-| Privacy guard | Framework log clamping | `ILoggerFactory.CreateLogger(category).IsEnabled(LogLevel.Information)` is `false` for `Microsoft.AspNetCore`, Kestrel, `Grpc`, and `Microsoft.EntityFrameworkCore` categories on the built serve host | Asserts observable logger state — a future host-builder change cannot silently re-enable request/IP logging |
+| Ops logger | `RelayOpsSummaryLogger` | Output carries only the whitelisted aggregate keys, values from the injected `IRelayOpsSnapshot`; zero DB-port in ctor | Key-whitelist/absence + ctor-signature audit |
+| Privacy guard | Framework log clamping | `ILoggerFactory.CreateLogger(category).IsEnabled(LogLevel.Information)` is `false` for `Microsoft.AspNetCore`, Kestrel, `Grpc`, `Microsoft.EntityFrameworkCore` on the built serve host (shared `AddPrivacyClampedLogging`) | Asserts observable logger state — a future host-builder change cannot silently re-enable request/IP logging |
 | Hot-path bounds | `ServeEnvBinder` H-1 fields | Valid `MaxConcurrentConnections`/`MaxStreamsPerConnection`/window/keepalive/message-size values bind; zero/negative/malformed → `CONFIG_INVALID` | `[TestCase]` matrix over `DomainError.Code` |
-| Hot-path pooling | H-2 pooled context factory | `IDbContextFactory<PercolatorRelayDbContext>` resolves via `AddPooledDbContextFactory` and sustains concurrent checkouts | Composition assertion + concurrent-checkout behavior |
-| Round-trip (integration) | `serve` lifecycle vs real Postgres | Testcontainers: `RelayStartupWorkflow` runs real migrations → pruners → identity → STUN → TLS 1.3 gRPC bind on an available port; both listeners reachable; `RelayShutdownWorkflow` leaves zero lingering sockets | End-to-end over real boundaries, public surface only |
-| Credential edge | `PASSWORDFILE` Linux mounts | Trailing `\n`/`\r\n` trimmed; empty/whitespace-only file → `SECRET_FILE_UNREADABLE`/`CONFIG_INVALID` | `[TestCase]` fixture files |
-| Ops-logger purity | `RelayOpsSummaryLogger` | Structured log state carries only whitelisted aggregate keys (`IReadOnlyList<KeyValuePair<string,object?>>` inspection); zero DB-port dependency in its constructor | Key whitelist + ctor-signature audit |
+| Composition | `ServeComposition`/`AdminComposition` | Serve provider resolves all lifecycle steps + adapters; admin provider resolves only DB slice + moderation service — never STUN/transport/secrets/hosted pruners | Service-resolution assertions on built provider |
+| CLI smoke | `serve`/`admin` process contract | `admin` with valid env exits 0 and prints registrations; `serve` with missing secrets exits `SecretLoadError` without binding sockets | Exit-code + stdout assertions on the built binary (thin e2e) |
 
 ---
 
@@ -706,17 +791,25 @@ host-local lifecycle adapters introduced by this plan (§2).
 `AddBlobStorageInfrastructure` — those client-side bundles pull ingress,
 handshake, drain, outbox, and client gRPC machinery the host must not run.
 
-| Host-local port (new) | Host-local adapter (new) | Registration |
+| New port/type (shared or host-local) | Implementation | Registered by |
 | :--- | :--- | :--- |
-| `IHostLifetimePort` | `GenericHostLifetimeAdapter` | `ServeComposition` |
-| `IStunResponderPort` | `StunResponderAdapter` | `ServeComposition` |
-| `IEnvVarSource` | `SystemEnvVarSource` | Both compositions |
+| `IRelayLifecycleStep`, `ILifecycleHandle`, `ServeRuntimeContext`, `RelayStartupWorkflow`, `RelayShutdownWorkflow` (shared — `Percolator.Application/Hosting/`) | — | `ServeComposition` (ordered step list) |
+| `ApplyMigrationsStep`, `ResolveRelayIdentityStep`, `StartStunResponderStep`, `StartTransportStep` (shared) | — | `ServeComposition` |
+| `StartHostedServicesStep` (relay-local) | — | `ServeComposition` |
+| `IStunResponderPort` (shared — `Percolator.Application/Hosting/`) | `StunResponderAdapter` (shared — `Percolator.Infrastructure`, over `UdpStunResponderService`) | `ServeComposition` |
+| `RelayIdentityPin` + `VerifyRelayIdentity` (shared — `Percolator.Application/Hosting/`) | — | — |
+| `IBlobRootInitializer` (shared — `Percolator.Application`) | `FileSystemBlobRootInitializer` (shared — `Percolator.Infrastructure`, next to `LocalFileChunkStore`) | `ServeComposition` |
+| `IRelayOpsSnapshot` (shared — `Percolator.Application/Hosting/`, strictly aggregate-only) | `RelayOpsSnapshotProvider` (shared — `Percolator.Infrastructure`, over the `InMemory*` components) | `ServeComposition` |
+| `IHostLifetimePort` (relay-local) | `GenericHostLifetimeAdapter` (`Adapters/Hosting/`) | `ServeComposition` |
+| `IEnvVarSource` (relay-local) | `SystemEnvVarSource` | Both compositions |
 | `SecretFileReader` (concrete — §2.5) | `SecretFileReader` | Both compositions |
-| `IBlobRootInitializer` | `FileSystemBlobRootInitializer` | `ServeComposition` |
+| Shared privacy log-clamping (§3.6) | `AddPrivacyClampedLogging` extension (`Percolator.Infrastructure`) | `Program`/`ServeComposition` |
 
 Zero ports remain unimplemented; zero adapters are invented for ports that
 already have one. No in-memory stand-in substitutes a Postgres adapter in
-production paths.
+production paths. `TestRelayServer` is refactored to boot through the shared
+workflow (§4.2) so the integration suite verifies the production boot path —
+a test-harness change, no production behavior delta.
 
 ### 5.2 Schema & Wire Parity
 
@@ -770,10 +863,17 @@ is deferred with P-2; `PASSWORD` inline env is rejected.
 - New deployable software item `DEP-RELAY-HOST`: a `Percolator.Relay/Design.md`
   is created documenting the host as the composition root for the existing
   DEP-level relay allocations (`DEP-RELAY-SERVER-*`, `DEP-STUN-*`,
-  `DEP-POSTGRES-PERSISTENCE-*`) — it allocates no new cross-item port surfaces;
-  all ports above pre-exist or are host-internal.
+  `DEP-POSTGRES-PERSISTENCE-*`).
+- New shared `Percolator.Application/Hosting/` types (lifecycle engine,
+  `RelayIdentityPin`/`VerifyRelayIdentity`, `IRelayOpsSnapshot`) and shared
+  `Percolator.Infrastructure` adapters (`StunResponderAdapter`,
+  `FileSystemBlobRootInitializer`, `RelayOpsSnapshotProvider`,
+  `AddPrivacyClampedLogging`) extend the existing DEP-level hosting/infra
+  allocations — additive, no new cross-item behavior contracts.
 - No requirement changes to SRS/SDS items; H-1/H-2 are additive infrastructure
   hardening within existing DEP allocations.
+- `TestRelayServer` boots via the shared workflow — test-harness alignment,
+  not a behavior change.
 - The QMS implementation-review cycle runs after code lands, per skill.
 
 ### 5.6 Verification Commands
