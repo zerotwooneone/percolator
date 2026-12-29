@@ -284,7 +284,7 @@ New test file `Hosting/RelayOpsSnapshotIntegrationTests.cs`. Resolve
   `StopSeedingAndAssertCleanTeardownAsync` and assert both return to 0.
 
 **Acceptance:**
-- [ ] All four counters observed moving under real traffic — zero synthetic pokes.
+- [x] All four counters observed moving under real traffic — zero synthetic pokes.
 
 ### S5 — H-1 transport-limit enforcement over real TLS 1.3
 
@@ -303,7 +303,7 @@ MaxReceiveMessageSize = 128 })`. Assert:
   (`GrpcRelayMailboxProvisioner` formats `[{StatusCode}]: {Detail}`).
 
 **Acceptance:**
-- [ ] Rejection is observed client-side as `ResourceExhausted` — proving
+- [x] Rejection is observed client-side as `ResourceExhausted` — proving
       `ApplyTransportLimits`/`ApplyGrpcLimits` take effect through Kestrel +
       real TLS 1.3, not just config plumbing.
 
