@@ -1,31 +1,38 @@
-namespace Percolator.ApplicationIntegrationTests.Infrastructure;
+namespace Percolator.Infrastructure.Postgres.Tests.Concurrency;
 
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Percolator.ApplicationIntegrationTests.Harness;
+using NUnit.Framework;
+using Percolator.Infrastructure.Postgres.DependencyInjection;
 using Percolator.Infrastructure.Postgres.Persistence;
+using Percolator.Infrastructure.Postgres.Tests.TestSupport;
 
 /// <summary>
 /// §4.2 hot-path pooling coverage (H-2): the Postgres slice's
 /// <see cref="IDbContextFactory{PercolatorRelayDbContext}"/> registered by
 /// <c>AddPooledDbContextFactory</c> inside
-/// <c>AddPercolatorRelayPostgresPersistence</c> sustains concurrent checkouts —
-/// every live checkout is a distinct instance, queries run in parallel, and a
-/// returned context is reused from the pool on the next checkout.
+/// <see cref="PostgresServiceCollectionExtensions.AddPercolatorRelayPostgresPersistence"/>
+/// sustains concurrent checkouts — every live checkout is a distinct instance,
+/// queries run in parallel, and a returned context is reused from the pool on the
+/// next checkout.
 /// </summary>
 [TestFixture]
-public sealed class PooledRelayDbContextFactoryIntegrationTests
+public sealed class PooledRelayDbContextFactoryTests
 {
+    [SetUp]
+    public Task SetUp() => PostgresFixture.ResetAsync();
+
     [Test]
     public async Task PooledFactory_SustainsConcurrentCheckouts_AndRecyclesReturnedContexts()
     {
-        var options = PostgresIntegrationFixture.RequirePostgres();
-        await PostgresIntegrationFixture.ResetAsync().ConfigureAwait(false);
-        await using var relay = await TestRelayServer.StartAsync(postgresOptions: options).ConfigureAwait(false);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddPercolatorRelayPostgresPersistence(PostgresFixture.Options);
+        await using var provider = services.BuildServiceProvider();
 
-        var factory = relay.Services.GetRequiredService<IDbContextFactory<PercolatorRelayDbContext>>();
+        var factory = provider.GetRequiredService<IDbContextFactory<PercolatorRelayDbContext>>();
 
         // Hold N simultaneous checkouts — a pooled factory must mint distinct live
         // instances for every outstanding checkout.
@@ -39,7 +46,7 @@ public sealed class PooledRelayDbContextFactoryIntegrationTests
                 "every outstanding pooled checkout must be a distinct live context");
 
             // Concurrent queries across all checkouts (schema is already migrated
-            // by the boot's ApplyMigrationsStep).
+            // by the fixture's OneTimeSetUp).
             var counts = await Task.WhenAll(
                 contexts.Select(c => c.PendingMailboxRegistrations.CountAsync()))
                 .ConfigureAwait(false);
