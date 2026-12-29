@@ -401,8 +401,9 @@ the matching `Approve|Reject|BlockAsync` call (a 3-arm dispatch on
   DomainResult<ServeBundle>` — serves only: `ServeBindEndpoint`,
   `UdpStunResponderOptions`, `RelaySecretsOptions` paths,
   `RelayHostingPolicy` (strategy/quota/TTL/feature flags),
-  `AuthenticatedMemberRateLimiterOptions`, `PeerTransportServerOptions`
-  (bind + the §3.8 H-1 connection/HTTP-2 bounds), blob
+  `AuthenticatedMemberRateLimiterOptions`, the relay-local
+  `TransportLimits` VO (the §3.8 H-1 connection/HTTP-2 bounds — unpacked
+  onto `PeerTransportServerOptions` at composition, §6 T3A), blob
   `WritableDirectoryPath`, `StartupMigrationPolicy`, `RelayIdentityPin`.
 - `AdminEnvBinder.Bind(IEnvVarSource, SecretFileReader) →
   DomainResult<AdminBundle>` — admin only: `PostgresEnvBinder` output +
@@ -669,7 +670,9 @@ only):**
   max-message-size — required for *both* slowloris/FD-exhaustion resistance
   and high-volume streaming (16 pipes × 10 MiB/s). Additive option fields +
   their application inside `KestrelPeerTransportServer.ConfigureKestrel`;
-  env-bound via `ServeEnvBinder`. **Dual-profile defaults:** the option
+  env-bound via `ServeEnvBinder` into the relay-local `TransportLimits` VO
+  and unpacked onto `PeerTransportServerOptions` at `ServeComposition`
+  (§6 T3A). **Dual-profile defaults:** the option
   defaults stay conservative — safe for the Desktop's embedded exchange,
   which shares `KestrelPeerTransportServer` — while `Percolator.Relay`
   overrides them with high-volume server values via `PERCOLATOR_RELAY__LIMITS__*`.
@@ -945,28 +948,55 @@ conflicts and unlocks 4–5 fully independent parallel lanes in Wave 2.
 - **T1B (`Percolator.Relay/Domain/` + `Percolator.Relay.Tests`):**
   host-local pure VOs & enums (`CliVerb`, `ModerationDecision`,
   `MountedFilePath`, `WritableDirectoryPath`, `ServeBindEndpoint`,
-  `StartupMigrationPolicy`, `RelayHostErrorCodes`) + `[TestCase]` matrices.
+  `StartupMigrationPolicy`, `TransportLimits`, `RelayHostErrorCodes`) +
+  `[TestCase]` matrices. **`TransportLimits`** is the relay-local VO that
+  carries the H-1 Kestrel/HTTP-2/gRPC bounds — `ServeEnvBinder` (T2C)
+  writes into it, `ServeComposition` (T3A) unpacks it onto
+  `PeerTransportServerOptions`. This keeps T2C independent of T2A's
+  options-property additions (no Wave-2 compile dependency).
 
 ### Wave 2 — Middle Layer: Infrastructure, Host Adapters & Deploy *(up to 5 parallel tickets)*
 
 Once Wave 1 merges, these touch completely disjoint folders:
 
-- **T2A (`Percolator.Infrastructure/Transport/` + logging ext):**
-  H-1 dual-profile Kestrel/HTTP/2/gRPC bounds on
+- **T2A (`Percolator.Infrastructure/Transport/` + logging ext) — file-level
+  ownership:** H-1 dual-profile Kestrel/HTTP/2/gRPC bounds on
   `PeerTransportServerOptions` + `KestrelPeerTransportServer`;
   `AddPrivacyClampedLogging` — applied on the outer host **and** inside
   `KestrelPeerTransportServer.StartAsync`'s inner `WebApplication`;
   `StunResponderAdapter` (`IStunResponderPort`).
-- **T2B (`Percolator.Infrastructure/Storage/` + `Relay/` &
-  `Percolator.Infrastructure.Postgres/`):**
-  `FileSystemBlobRootInitializer` (`.percolator-part` sweep next to
-  `LocalFileChunkStore`); `RelayOpsSnapshotProvider` (`IRelayOpsSnapshot`,
-  atomic in-memory counters only); H-2 `AddDbContextFactory` →
-  `AddPooledDbContextFactory` in `PostgresServiceCollectionExtensions`.
+  *Files owned:* `Transport/PeerTransportServerOptions.cs`,
+  `Transport/KestrelPeerTransportServer.cs`, `Transport/StunResponderAdapter.cs`
+  (new), the logging extension file. **Do not touch** the four
+  `Transport/InMemory*.cs` files (T2B's surface).
+- **T2B (`Percolator.Infrastructure` storage/ops files + `.Postgres/`) —
+  file-level ownership:** `FileSystemBlobRootInitializer`
+  (`.percolator-part` sweep next to `LocalFileChunkStore`);
+  `RelayOpsSnapshotProvider` (`IRelayOpsSnapshot`, atomic in-memory
+  counters only); H-2 `AddDbContextFactory` → `AddPooledDbContextFactory`
+  in `PostgresServiceCollectionExtensions`.
+  *Files owned:* `FileSystemBlobRootInitializer.cs`,
+  `RelayOpsSnapshotProvider.cs` (new, next to the `InMemory*` components),
+  `Transport/InMemoryTransferPipeBroker.cs`,
+  `Transport/InMemorySwarmTrackerRegistry.cs`,
+  `Transport/InMemoryMailboxNotificationBroker.cs`,
+  `Transport/InMemoryAuthenticatedMemberRateLimiter.cs`,
+  `Percolator.Infrastructure.Postgres/DependencyInjection/PostgresServiceCollectionExtensions.cs`.
+  Counter status (verified): `InMemoryTransferPipeBroker` already exposes
+  `ActivePipeCount`/`PendingPipeCount`; `InMemorySwarmTrackerRegistry`
+  already exposes `ActiveSwarmCount`/`GetActivePeerCount`;
+  `InMemoryMailboxNotificationBroker` and
+  `InMemoryAuthenticatedMemberRateLimiter` need additive read-only
+  `Interlocked` counters (subscriber/drop and rate-limited counts).
+  **Do not touch** `KestrelPeerTransportServer.cs` /
+  `PeerTransportServerOptions.cs` (T2A's surface). Same `Transport/`
+  folder — merge stays clean because the file sets are disjoint.
 - **T2C (`Percolator.Relay/Adapters/Environment/` + tests):**
   `IEnvVarSource`/`SystemEnvVarSource`, `SecretFileReader` (Linux
   `0400`/`mode & 0o077` gate + newline trimming + buffer zeroization),
-  `PostgresEnvBinder`, `ServeEnvBinder` (incl. H-1 limits), `AdminEnvBinder`
+  `PostgresEnvBinder`, `ServeEnvBinder` (H-1 limits bound into the
+  relay-local `TransportLimits` VO — **never** `PeerTransportServerOptions`
+  properties, so T2C has zero T2A dependency), `AdminEnvBinder`
   + unit test matrix.
 - **T2D (`Percolator.Relay/Adapters/Cli/` + `Adapters/Hosting/` +
   `Application/Serve/` + tests):** `CliVerbParser`, `ModerationDispatch`,
@@ -982,9 +1012,11 @@ Once Wave 1 merges, these touch completely disjoint folders:
 ### Wave 3 — Outer Layer: Composition & Integration Convergence *(2 parallel tickets)*
 
 - **T3A (`Percolator.Relay/Composition/` + `Program.cs` +
-  `Percolator.Relay.Tests`):** `ServeComposition`, `AdminComposition`, thin
-  `Program.cs`, framework log-clamping test, composition isolation tests,
-  thin `serve`/`admin` CLI smoke tests.
+  `Percolator.Relay.Tests`):** `ServeComposition` (incl. unpacking the
+  relay-local `TransportLimits` VO onto `PeerTransportServerOptions` — the
+  single point where T2C's bound values meet T2A's properties),
+  `AdminComposition`, thin `Program.cs`, framework log-clamping test,
+  composition isolation tests, thin `serve`/`admin` CLI smoke tests.
 - **T3B (`Percolator.ApplicationIntegrationTests`):** refactor
   `TestRelayServer` to boot through `RelayStartupWorkflow` /
   `RelayShutdownWorkflow`; add integration tests across the SQLite +
@@ -1008,3 +1040,22 @@ Once Wave 1 merges, these touch completely disjoint folders:
 3. **No shared DI/composition in Wave 2** — `ServeComposition`/
    `AdminComposition` wiring waits for Wave 3 so parallel agents never
    fight over the same files.
+
+### 6.2 Git-Worktree Execution Pattern (Waves 1–3)
+
+The repo already uses worktrees; separate directories eliminate
+`bin/`/`obj/` file-lock collisions when parallel agents run
+`dotnet build`/`dotnet test` simultaneously.
+
+1. Merge the previous wave into `feature/relay` and run `dotnet restore`
+   once (warms `~/.nuget/packages`).
+2. Cut one worktree per ticket off `feature/relay`, e.g.
+   `git -C percolator.git worktree add ../relay-t2a relay/t2a` (branch
+   created off `feature/relay`).
+3. Each worktree must pass `dotnet test` on its target test project before
+   merging back into `feature/relay`.
+4. Remove finished worktrees (`git worktree remove`) before cutting the
+   next wave.
+5. Wave-3 Testcontainers safety: T3A and T3B can run Testcontainers in
+   parallel across worktrees — Testcontainers binds random ephemeral host
+   ports automatically.
