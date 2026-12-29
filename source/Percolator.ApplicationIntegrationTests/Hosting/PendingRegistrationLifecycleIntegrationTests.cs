@@ -12,6 +12,7 @@ using Percolator.Application.Hosting;
 using Percolator.ApplicationIntegrationTests.Harness;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Identities.Ports;
 using Percolator.Infrastructure.Events;
 using Percolator.Infrastructure.Maintenance;
 using Percolator.PluginSdk.Events;
@@ -41,6 +42,17 @@ public sealed class PendingRegistrationLifecycleIntegrationTests
             maxPendingRegistrations: 2);
         await using var relay = await TestRelayServer.StartAsync(policy, postgresOptions: postgresOptions)
             .ConfigureAwait(false);
+
+        if (provider == RelayPersistenceProvider.Postgres)
+        {
+            // INV-PG-OPERATIONAL-SCHEMA-ONLY: a Postgres relay has no local
+            // identity key store — signing keys load from the mounted secret
+            // files. The ops-snapshot port resolves over the live in-memory
+            // components on either leg (ServeComposition parity).
+            relay.Services.GetService<ILocalIdentityKeyStore>().Should().BeNull(
+                "the Postgres composition must not register a local identity key store");
+            relay.Services.GetRequiredService<IRelayOpsSnapshot>().Capture().Should().NotBeNull();
+        }
 
         await using var topology = new TestNetworkTopology();
         var applicantA = await topology.Persona("ApplicantA").BuildAsync().ConfigureAwait(false);
