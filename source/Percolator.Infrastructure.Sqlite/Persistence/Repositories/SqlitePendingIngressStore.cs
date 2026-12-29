@@ -101,6 +101,33 @@ public sealed class SqlitePendingIngressStore : IPendingIngressStore
         return ToRecord(entity);
     }
 
+    public async Task<PendingIngressRecord?> GetAsync(
+        PublicIdentityId ownerId,
+        PublicIdentityId relayIdentityId,
+        MailboxQueueId queueId,
+        CancellationToken ct = default)
+    {
+        if (!ownerId.IsValid)
+        {
+            throw new ArgumentException("Owner identity ID must be valid.", nameof(ownerId));
+        }
+
+        if (!relayIdentityId.IsValid)
+        {
+            throw new ArgumentException("Relay identity ID must be valid.", nameof(relayIdentityId));
+        }
+
+        ArgumentNullException.ThrowIfNull(queueId);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var ownerGuid = ownerId.Value;
+        var relayGuid = relayIdentityId.Value;
+        var entity = await db.OpsPendingIngressEnvelopes
+            .AsNoTracking()
+            .FirstOrDefaultAsync(e => e.OwnerIdentityId == ownerGuid && e.RelayIdentityId == relayGuid && e.QueueId == queueId.Value, ct)
+            .ConfigureAwait(false);
+        return entity != null ? ToRecord(entity) : null;
+    }
+
     public async Task<IReadOnlyList<PendingIngressRecord>> ListByTargetAsync(
         PublicIdentityId ownerId,
         PublicIdentityId relayIdentityId,

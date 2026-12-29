@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Egress;
 using Percolator.Application.Ports;
@@ -23,6 +24,7 @@ namespace Percolator.Application.Delivery;
 public sealed class OutboxWorker
 {
     private const int MaxMismatchAttempts = 3;
+    private const int GroupJobDeferDelayMs = 300;
 
     private readonly IOutboxRepository _repository;
     private readonly ITransportDispatcher _dispatcher;
@@ -31,6 +33,7 @@ public sealed class OutboxWorker
     private readonly IPairwiseDeviceEncryptor _pairwiseEncryptor;
     private readonly IPeerDeviceRegistrationStore _deviceStore;
     private readonly IGroupKeyDistributionService _groupKeyDistributionService;
+    private readonly ILogger<OutboxWorker> _logger;
 
     public OutboxWorker(
         IOutboxRepository repository,
@@ -39,7 +42,8 @@ public sealed class OutboxWorker
         MismatchedDeviceHealer healer,
         IPairwiseDeviceEncryptor pairwiseEncryptor,
         IPeerDeviceRegistrationStore deviceStore,
-        IGroupKeyDistributionService groupKeyDistributionService)
+        IGroupKeyDistributionService groupKeyDistributionService,
+        ILogger<OutboxWorker> logger)
     {
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
@@ -48,6 +52,7 @@ public sealed class OutboxWorker
         _pairwiseEncryptor = pairwiseEncryptor ?? throw new ArgumentNullException(nameof(pairwiseEncryptor));
         _deviceStore = deviceStore ?? throw new ArgumentNullException(nameof(deviceStore));
         _groupKeyDistributionService = groupKeyDistributionService ?? throw new ArgumentNullException(nameof(groupKeyDistributionService));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     public async Task<int> ProcessBatchAsync(int batchSize = 50, CancellationToken ct = default)
@@ -136,6 +141,7 @@ public sealed class OutboxWorker
     {
         IReadOnlyDictionary<DeviceId, PreKeyBundle>? healedBundles = null;
         bool delivered = false;
+        DomainError? failure = null;
 
         for (int attempt = 0; attempt < MaxMismatchAttempts; attempt++)
         {
@@ -144,6 +150,7 @@ public sealed class OutboxWorker
             var encryptResult = await _pairwiseEncryptor.EncryptForTargetDevicesAsync(job, healedBundles, ct).ConfigureAwait(false);
             if (encryptResult.IsFailure)
             {
+                failure = encryptResult.Error;
                 break;
             }
 
@@ -154,6 +161,7 @@ public sealed class OutboxWorker
             var sendResult = await _dispatcher.SendMultiDeviceAsync(new[] { job }, ct).ConfigureAwait(false);
             if (sendResult.IsFailure)
             {
+                failure = sendResult.Error;
                 break;
             }
 
@@ -195,6 +203,10 @@ public sealed class OutboxWorker
         {
             var nextAttempt = OutboxRetryPolicy.CalculateNextAttempt(job.RetryCount, _timeProvider.UtcNow);
             job.RecordFailure(nextAttempt);
+            _logger.LogWarning(
+                "Pairwise outbox job {JobId} for channel {ChannelId} failed (attempt {RetryCount}, next at {NextAttempt}): {Reason}",
+                job.Id, job.ChannelId, job.RetryCount, nextAttempt,
+                failure?.ToString() ?? "device-mismatch unresolved after maximum heal attempts");
         }
 
         await _repository.SaveAsync(job, ct).ConfigureAwait(false);
@@ -202,7 +214,20 @@ public sealed class OutboxWorker
 
     private async Task ProcessGroupMrmJobAsync(OutboxJob job, CancellationToken ct)
     {
+        // Pairwise jobs on a group channel are group control traffic (SKDMs). A
+        // RelayedGroup fanout must not overtake in-flight SKDMs or recipients
+        // see the ciphertext before the key — Signal's pre-fanout delivery guarantee.
+        // Bounded: jobs already in retry backoff no longer block (the member may be
+        // permanently unreachable) — a late key is recovered by ingress spool/replay.
+        if (await _repository.HasPendingPairwiseJobsForChannelAsync(job.OwnerIdentityId, job.ChannelId, ct).ConfigureAwait(false))
+        {
+            job.Defer(_timeProvider.UtcNow.AddMilliseconds(GroupJobDeferDelayMs));
+            await _repository.SaveAsync(job, ct).ConfigureAwait(false);
+            return;
+        }
+
         bool delivered = false;
+        bool redistributed = false;
 
         for (int attempt = 0; attempt < MaxMismatchAttempts; attempt++)
         {
@@ -243,19 +268,40 @@ public sealed class OutboxWorker
 
                 foreach (var addedDevice in mismatch.MissingDevices.Concat(mismatch.StaleDevices))
                 {
-                    await _groupKeyDistributionService.RedistributeSenderKeyAsync(
+                    var redistribute = await _groupKeyDistributionService.RedistributeSenderKeyAsync(
                         job.ChannelId,
                         job.OwnerIdentityId,
                         mismatch.TargetIdentityId,
                         addedDevice,
                         ct).ConfigureAwait(false);
+                    if (redistribute.IsSuccess)
+                    {
+                        // SKDM was enqueued — defer so it drains before the resend,
+                        // otherwise the retried fanout races the key it depends on.
+                        redistributed = true;
+                    }
+                    else
+                    {
+                        _logger.LogWarning(
+                            "Sender-key redistribution for group job {JobId} to peer {PeerId} device {DeviceId} failed: {Error}",
+                            job.Id, mismatch.TargetIdentityId, addedDevice, redistribute.Error);
+                    }
                 }
+            }
+
+            if (redistributed)
+            {
+                break;
             }
         }
 
         if (delivered)
         {
             job.MarkDelivered(_timeProvider);
+        }
+        else if (redistributed)
+        {
+            job.Defer(_timeProvider.UtcNow.AddMilliseconds(GroupJobDeferDelayMs));
         }
         else
         {

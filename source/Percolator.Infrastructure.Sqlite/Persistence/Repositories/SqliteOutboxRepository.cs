@@ -94,6 +94,29 @@ public sealed class SqliteOutboxRepository : IOutboxRepository
 
         return entities.Select(MapEntityToDomain).ToList();
     }
+    public async Task<bool> HasPendingPairwiseJobsForChannelAsync(Domain.Identities.PublicIdentityId ownerId, Domain.Channels.ValueObjects.ChannelId channelId, CancellationToken ct = default)
+    {
+        await using var db = await _dbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var ownerGuid = ownerId.Value;
+        var channelGuid = channelId.Value;
+        var now = _timeProvider.UtcNow;
+        var pendingStatus = (int)OutboxStatus.Pending;
+        var inFlightStatus = (int)OutboxStatus.InFlight;
+        var pairwiseRouteType = (int)DeliveryRouteType.RelayedOneToOne;
+        // A pairwise job (e.g. SKDM) only blocks a group fanout while delivery is still plausible:
+        // never-failed jobs (fresh Pending, or first-attempt InFlight incl. expired-lease orphans awaiting reclaim),
+        // or a retry attempt actively running under a live lease. A job already sitting in retry backoff
+        // is degraded — the fanout proceeds and the receiver-side pending-ingress spool/replay recovers late keys.
+        return await db.OpsOutboxJobs
+            .AsNoTracking()
+            .AnyAsync(j => j.OwnerIdentityId == ownerGuid
+                        && j.ChannelId == channelGuid
+                        && j.DeliveryRouteType == pairwiseRouteType
+                        && ((j.Status == inFlightStatus && j.NextAttemptAtUtc > now)
+                            || (j.RetryCount == 0 && (j.Status == pendingStatus || j.Status == inFlightStatus))), ct)
+            .ConfigureAwait(false);
+    }
+
     public async Task SaveAsync(OutboxJob job, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(job);

@@ -231,7 +231,7 @@ public sealed class VaultUnlockViewModelTests
 
         _vm.Password = "correct";
 
-        Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAsync<InvalidOperationException>(
             () => _vm.UnlockCommand.ExecuteAsync(null));
     }
 

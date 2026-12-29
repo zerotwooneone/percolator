@@ -23,6 +23,7 @@ public sealed class MailboxDrainServiceTests
     private StubUnwrapper _unwrapper = null!;
     private StubIngressPipeline _ingress = null!;
     private StubStreamSession _session = null!;
+    private PendingIngressProcessingCoordinator _coordinator = null!;
     private RecordingPreKeyMaintenance _preKeyMaintenance = null!;
     private TestDateTimeProvider _timeProvider = null!;
     private MailboxDrainService _service = null!;
@@ -37,6 +38,7 @@ public sealed class MailboxDrainServiceTests
         _ingress = new StubIngressPipeline();
         _session = new StubStreamSession(_callOrder);
         _preKeyMaintenance = new RecordingPreKeyMaintenance();
+        _coordinator = new PendingIngressProcessingCoordinator();
         _timeProvider = new TestDateTimeProvider();
         _service = new MailboxDrainService(
             _store,
@@ -45,6 +47,7 @@ public sealed class MailboxDrainServiceTests
             _preKeyMaintenance,
             _timeProvider,
             new FakeLocalDeviceContext(DeviceId.Primary),
+            _coordinator,
             NullLogger<MailboxDrainService>.Instance);
         _target = new MailboxDrainTarget(Owner, PublicIdentityId.New(), RelayEndpoint.FromHostAndPort("127.0.0.1", 5000));
         _unwrapper.Result = DomainResult<InboundEnvelope>.Success(Handshake(Peer, opkId: null));
@@ -90,11 +93,11 @@ public sealed class MailboxDrainServiceTests
     }
 
     [Test]
-    public void ReceiveAsync_UpsertThrows_DoesNotAck()
+    public async Task ReceiveAsync_UpsertThrows_DoesNotAck()
     {
         _store.UpsertFault = new InvalidOperationException("db gone");
 
-        var ex = Assert.ThrowsAsync<InvalidOperationException>(
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
             () => _service.ReceiveAsync(_target, Queued("q-1"), _session));
 
         ex!.Message.Should().Be("db gone");
@@ -340,6 +343,47 @@ public sealed class MailboxDrainServiceTests
         result.Error.Code.Should().Be("PENDING_INGRESS_LIST_FAILED");
     }
 
+    [Test]
+    public async Task ReceiveAsync_WaitsForPendingIngressGate()
+    {
+        using var gate = await _coordinator.AcquireAsync(Owner, _target.RelayIdentityId, DeviceId.Primary);
+
+        var receive = _service.ReceiveAsync(_target, Queued("q-1"), _session);
+        receive.IsCompleted.Should().BeFalse("the live drain must hold until the processing gate is free");
+
+        gate.Dispose();
+        (await receive).IsSuccess.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task ReplayPendingAsync_WaitsForPendingIngressGate()
+    {
+        using var gate = await _coordinator.AcquireAsync(Owner, _target.RelayIdentityId, DeviceId.Primary);
+
+        var replay = _service.ReplayPendingAsync(_target);
+        replay.IsCompleted.Should().BeFalse("the replay must hold until the processing gate is free");
+
+        gate.Dispose();
+        (await replay).IsSuccess.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task ReplayPendingAsync_WhenSnapshotRowAlreadyResolved_SkipsProcessing()
+    {
+        // The replay snapshot pre-dates gate acquisition; when the in-gate re-check
+        // finds the row gone, the record must not reach the ingress pipeline.
+        _store.StaleSnapshotRecord = new PendingIngressRecord(
+            MailboxQueueId.Parse("q-stale"),
+            Queued("q-stale"),
+            Attempts: 0,
+            LastError: null);
+
+        var result = await _service.ReplayPendingAsync(_target);
+
+        result.Value.Should().Be(1, "an already-resolved row counts as resolved");
+        _ingress.Received.Should().BeEmpty();
+    }
+
     private sealed class InMemoryPendingIngressStore : IPendingIngressStore
     {
         private readonly List<(Guid Owner, Guid Relay, uint Device, string QueueId)> _order = new();
@@ -350,6 +394,7 @@ public sealed class MailboxDrainServiceTests
 
         public Exception? UpsertFault { get; set; }
         public Exception? ListFault { get; set; }
+        public PendingIngressRecord? StaleSnapshotRecord { get; set; }
 
         public Task<PendingIngressRecord> UpsertAsync(
             PublicIdentityId ownerId, PublicIdentityId relayIdentityId, DeviceId recipientDeviceId,
@@ -373,6 +418,20 @@ public sealed class MailboxDrainServiceTests
             return Task.FromResult(record);
         }
 
+        public Task<PendingIngressRecord?> GetAsync(
+            PublicIdentityId ownerId, PublicIdentityId relayIdentityId, MailboxQueueId queueId,
+            CancellationToken ct = default)
+        {
+            foreach (var kv in _rows)
+            {
+                if (kv.Key.Owner == ownerId.Value && kv.Key.Relay == relayIdentityId.Value && kv.Key.QueueId == queueId.Value)
+                {
+                    return Task.FromResult<PendingIngressRecord?>(kv.Value);
+                }
+            }
+            return Task.FromResult<PendingIngressRecord?>(null);
+        }
+
         public Task<IReadOnlyList<PendingIngressRecord>> ListByTargetAsync(
             PublicIdentityId ownerId, PublicIdentityId relayIdentityId, DeviceId recipientDeviceId,
             CancellationToken ct = default)
@@ -380,6 +439,11 @@ public sealed class MailboxDrainServiceTests
             if (ListFault != null)
             {
                 throw ListFault;
+            }
+
+            if (StaleSnapshotRecord != null)
+            {
+                return Task.FromResult<IReadOnlyList<PendingIngressRecord>>(new[] { StaleSnapshotRecord });
             }
 
             IReadOnlyList<PendingIngressRecord> records = _order

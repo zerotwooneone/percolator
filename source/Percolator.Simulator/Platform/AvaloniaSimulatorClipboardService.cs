@@ -3,6 +3,7 @@ namespace Percolator.Simulator.Platform;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input.Platform;
 
 public sealed class AvaloniaSimulatorClipboardService : ISimulatorClipboardService
 {
@@ -25,6 +26,6 @@ public sealed class AvaloniaSimulatorClipboardService : ISimulatorClipboardServi
     public Task<string?> GetTextAsync()
     {
         var clipboard = GetClipboard();
-        return clipboard != null ? clipboard.GetTextAsync() : Task.FromResult<string?>(null);
+        return clipboard != null ? clipboard.TryGetTextAsync() : Task.FromResult<string?>(null);
     }
 }

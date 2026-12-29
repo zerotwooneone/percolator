@@ -13,7 +13,7 @@
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
             <StackPanel Grid.Column="0" Spacing="4">
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                    <ui:SymbolIcon Symbol="People" FontSize="20" Foreground="{DynamicResource AccentFillColorDefaultBrush}" />
+                    <ui:FASymbolIcon Symbol="People" FontSize="20" Foreground="{DynamicResource AccentFillColorDefaultBrush}" />
                     <TextBlock Text="Pending Requests"
                                Theme="{StaticResource SubtitleTextBlockStyle}"
                                VerticalAlignment="Center" />
@@ -29,7 +29,7 @@
                     Command="{Binding LoadRequestsCommand}"
                     ToolTip.Tip="Refresh pending requests"
                     VerticalAlignment="Top">
-                <ui:SymbolIcon Symbol="Refresh" FontSize="16" />
+                <ui:FASymbolIcon Symbol="Refresh" FontSize="16" />
             </Button>
         </Grid>
 

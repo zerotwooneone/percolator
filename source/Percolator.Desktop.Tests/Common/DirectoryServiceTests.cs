@@ -129,7 +129,7 @@ public sealed class DirectoryServiceTests
     }
 
     [Test]
-    public void PersonaUpdateProfile_WhenPublishFails_Throws()
+    public async Task PersonaUpdateProfile_WhenPublishFails_Throws()
     {
         var svc = PersonaService(
             out _, out _, out _, out var profileSync);
@@ -137,7 +137,7 @@ public sealed class DirectoryServiceTests
             .Setup(w => w.PublishOwnProfileAsync(It.IsAny<PublishOwnProfileCommand>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<uint>.Failure(new DomainError("MISSING_PROFILE", "persona profile not found")));
 
-        Assert.ThrowsAsync<InvalidOperationException>(
+        await Assert.ThrowsAsync<InvalidOperationException>(
             () => svc.UpdateProfileAsync(new PublicIdentityId(Guid.NewGuid()), "New", null, null));
     }
 
@@ -160,7 +160,7 @@ public sealed class DirectoryServiceTests
     }
 
     [Test]
-    public void PersonaShredAndDelete_WhenWorkflowFails_Throws()
+    public async Task PersonaShredAndDelete_WhenWorkflowFails_Throws()
     {
         var svc = PersonaService(
             out _, out var deletionWorkflow, out _, out _);
@@ -169,7 +169,7 @@ public sealed class DirectoryServiceTests
             .Setup(w => w.DeletePersonaAsync(id, true, It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult.Failure(new DomainError("PERSONA_DELETE_FAILED", "tx aborted")));
 
-        Assert.ThrowsAsync<InvalidOperationException>(() => svc.ShredAndDeleteAsync(id));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => svc.ShredAndDeleteAsync(id));
     }
 
     // ---- ExchangeDirectoryService ----

@@ -24,9 +24,9 @@ public sealed class OutboxWorkerTests
     [SetUp]
     public void SetUp()
     {
-        _outboxRepo = new InMemoryOutboxRepository();
-        _dispatcher = new FakeTransportDispatcher();
         _timeProvider = new TestDateTimeProvider();
+        _outboxRepo = new InMemoryOutboxRepository(_timeProvider);
+        _dispatcher = new FakeTransportDispatcher();
         var peerDevices = new InMemoryPeerDeviceRegistrationStore();
         var sessionRepo = new InMemoryRatchetSessionRepository();
         var crypto = new ApplicationTestCryptoEngine();
@@ -47,7 +47,8 @@ public sealed class OutboxWorkerTests
             Microsoft.Extensions.Logging.Abstractions.NullLogger<MismatchedDeviceHealer>.Instance);
         var pairwiseEncryptor = new NoOpPairwiseDeviceEncryptor();
         var groupDist = new FakeGroupKeyDistributionService();
-        _worker = new OutboxWorker(_outboxRepo, _dispatcher, _timeProvider, healer, pairwiseEncryptor, peerDevices, groupDist);
+        _worker = new OutboxWorker(_outboxRepo, _dispatcher, _timeProvider, healer, pairwiseEncryptor, peerDevices, groupDist,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<OutboxWorker>.Instance);
 
         _channelId = ChannelId.New();
         _aliceId = PublicIdentityId.New();
@@ -182,5 +183,126 @@ public sealed class OutboxWorkerTests
         readyJob.Status.Should().Be(OutboxStatus.Delivered);
         inFlightJob.Status.Should().Be(OutboxStatus.InFlight);
         pausedJob.Status.Should().Be(OutboxStatus.PausedDormant);
+    }
+
+    [Test]
+    public async Task ProcessBatchAsync_GroupJobDefersWhilePairwiseJobForChannelInFlight()
+    {
+        // A pairwise SKDM claimed by another worker (InFlight) must block the group
+        // fanout — ciphertext must not overtake its distribution key.
+        var pairwiseRoute = DeliveryRoute.RelayedOneToOne(
+            _bobId, RelayEndpoint.Create("percolator://relay.example.com").Value, PublicIdentityId.New());
+        var skdmJob = OutboxJob.Create(
+            _channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary,
+            pairwiseRoute, "SKDM"u8.ToArray(), _timeProvider,
+            payloadKind: OutboxPayloadKind.PairwisePlaintext).Value!;
+        skdmJob.MarkInFlight();
+        await _outboxRepo.SaveAsync(skdmJob);
+
+        var groupRoute = DeliveryRoute.RelayedGroup(
+            _channelId, RelayEndpoint.Create("percolator://relay2.example.com").Value, PublicIdentityId.New());
+        var groupJob = OutboxJob.Create(
+            _channelId, _aliceId, DeviceId.Primary, null, null,
+            groupRoute, "group-ciphertext"u8.ToArray(), _timeProvider).Value!;
+        await _outboxRepo.SaveAsync(groupJob);
+
+        int processed = await _worker.ProcessBatchAsync();
+
+        processed.Should().Be(1);
+        _dispatcher.DispatchedJobs.Should().BeEmpty("the fanout must wait for the pending SKDM");
+        groupJob.Status.Should().Be(OutboxStatus.Pending);
+        groupJob.RetryCount.Should().Be(0, "deferral must not burn retry budget");
+        groupJob.NextAttemptAtUtc.Should().BeAfter(_timeProvider.UtcNow);
+    }
+
+    [Test]
+    public async Task ProcessBatchAsync_GroupJobProceedsWhenPairwiseJobForChannelFailed()
+    {
+        var pairwiseRoute = DeliveryRoute.RelayedOneToOne(
+            _bobId, RelayEndpoint.Create("percolator://relay.example.com").Value, PublicIdentityId.New());
+        var deadSkdmJob = OutboxJob.Create(
+            _channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary,
+            pairwiseRoute, "SKDM"u8.ToArray(), _timeProvider,
+            payloadKind: OutboxPayloadKind.PairwisePlaintext).Value!;
+        deadSkdmJob.MarkInFlight();
+        deadSkdmJob.RecordFailure(_timeProvider.UtcNow);
+        for (var i = 1; i < OutboxJob.DefaultMaxAttempts; i++)
+        {
+            deadSkdmJob.RecordFailure(_timeProvider.UtcNow);
+        }
+        await _outboxRepo.SaveAsync(deadSkdmJob);
+
+        var groupRoute = DeliveryRoute.RelayedGroup(
+            _channelId, RelayEndpoint.Create("percolator://relay2.example.com").Value, PublicIdentityId.New());
+        var groupJob = OutboxJob.Create(
+            _channelId, _aliceId, DeviceId.Primary, null, null,
+            groupRoute, "group-ciphertext"u8.ToArray(), _timeProvider).Value!;
+        await _outboxRepo.SaveAsync(groupJob);
+
+        int processed = await _worker.ProcessBatchAsync();
+
+        processed.Should().Be(1);
+        groupJob.Status.Should().Be(OutboxStatus.Delivered, "a terminally failed SKDM must not block the fanout forever");
+        _dispatcher.DispatchedJobs.Should().Contain(j => j.Id == groupJob.Id);
+    }
+
+    [Test]
+    public async Task ProcessBatchAsync_GroupJobProceedsWhilePairwiseJobSitsInRetryBackoff()
+    {
+        // Regression: an SKDM that already failed once and is waiting out its retry
+        // backoff (e.g. a deleted member's mailbox) must not hold the group fanout
+        // hostage — the receiver-side pending-ingress spool/replay recovers late keys.
+        var pairwiseRoute = DeliveryRoute.RelayedOneToOne(
+            _bobId, RelayEndpoint.Create("percolator://relay.example.com").Value, PublicIdentityId.New());
+        var retryingSkdmJob = OutboxJob.Create(
+            _channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary,
+            pairwiseRoute, "SKDM"u8.ToArray(), _timeProvider,
+            payloadKind: OutboxPayloadKind.PairwisePlaintext).Value!;
+        retryingSkdmJob.MarkInFlight();
+        retryingSkdmJob.RecordFailure(DateTimeOffset.UtcNow.AddMinutes(5));
+        await _outboxRepo.SaveAsync(retryingSkdmJob);
+
+        var groupRoute = DeliveryRoute.RelayedGroup(
+            _channelId, RelayEndpoint.Create("percolator://relay2.example.com").Value, PublicIdentityId.New());
+        var groupJob = OutboxJob.Create(
+            _channelId, _aliceId, DeviceId.Primary, null, null,
+            groupRoute, "group-ciphertext"u8.ToArray(), _timeProvider).Value!;
+        await _outboxRepo.SaveAsync(groupJob);
+
+        int processed = await _worker.ProcessBatchAsync();
+
+        processed.Should().Be(1);
+        groupJob.Status.Should().Be(OutboxStatus.Delivered, "a pairwise job in retry backoff must not block the fanout");
+        _dispatcher.DispatchedJobs.Should().Contain(j => j.Id == groupJob.Id);
+        retryingSkdmJob.Status.Should().Be(OutboxStatus.Pending, "the retrying SKDM keeps its own retry schedule");
+    }
+
+    [Test]
+    public async Task ProcessBatchAsync_GroupJobDrainsAfterPairwiseInSameBatch()
+    {
+        // Same-batch ordering: the pairwise SKDM drains before the group job's
+        // pending-check runs, so no deferral is needed.
+        var pairwiseRoute = DeliveryRoute.RelayedOneToOne(
+            _bobId, RelayEndpoint.Create("percolator://relay.example.com").Value, PublicIdentityId.New());
+        var skdmJob = OutboxJob.Create(
+            _channelId, _aliceId, DeviceId.Primary, _bobId, DeviceId.Primary,
+            pairwiseRoute, "SKDM"u8.ToArray(), _timeProvider,
+            payloadKind: OutboxPayloadKind.PairwisePlaintext).Value!;
+        await _outboxRepo.SaveAsync(skdmJob);
+
+        var groupRoute = DeliveryRoute.RelayedGroup(
+            _channelId, RelayEndpoint.Create("percolator://relay2.example.com").Value, PublicIdentityId.New());
+        var groupJob = OutboxJob.Create(
+            _channelId, _aliceId, DeviceId.Primary, null, null,
+            groupRoute, "group-ciphertext"u8.ToArray(), _timeProvider).Value!;
+        await _outboxRepo.SaveAsync(groupJob);
+
+        int processed = await _worker.ProcessBatchAsync();
+
+        processed.Should().Be(2);
+        skdmJob.Status.Should().Be(OutboxStatus.Delivered);
+        groupJob.Status.Should().Be(OutboxStatus.Delivered);
+        _dispatcher.DispatchedJobs.IndexOf(skdmJob).Should()
+            .BeLessThan(_dispatcher.DispatchedJobs.IndexOf(groupJob), "the SKDM must reach the transport before the fanout");
     }
 }

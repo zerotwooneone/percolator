@@ -115,6 +115,7 @@ public sealed class HandshakeServiceTests
             new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), _channelRepo, _timeProvider),
             _identityKeyPinStore,
             _eventPublisher,
+            new NoOpChannelLockService(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupKeyDistributionService>.Instance);
 
         _handshakeResponder = new HandshakeResponder(

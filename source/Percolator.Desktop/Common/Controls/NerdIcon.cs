@@ -7,7 +7,7 @@ namespace Percolator.Desktop.Common.Controls;
 /// <summary>
 /// A specialized FontIcon configured to render Nerd Font icons using strongly typed NerdGlyph values.
 /// </summary>
-public class NerdIcon : FontIcon
+public class NerdIcon : FAFontIcon
 {
     public static readonly StyledProperty<NerdGlyph> GlyphTypeProperty =
         AvaloniaProperty.Register<NerdIcon, NerdGlyph>(nameof(GlyphType), NerdGlyph.None);

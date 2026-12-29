@@ -409,16 +409,41 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
             return DomainResult.Failure(new DomainError("CANNOT_REMOVE_LAST_ADMIN", "Cannot remove the last remaining active admin from the channel."));
         }
 
+        RemoveMemberCore(memberToRemove, timeProvider);
+
+        return DomainResult.Success();
+    }
+
+    /// <summary>
+    /// Removes a member on the authority of the relay roster (e.g. the local persona
+    /// converging after the relay rejects its membership presentation). No actor
+    /// authorization or last-admin guard applies: the remote roster is authoritative
+    /// and the group is already headless for the removed member.
+    /// </summary>
+    public DomainResult RemoveMemberByRosterAuthority(
+        PublicIdentityId targetMemberId,
+        IDateTimeProvider timeProvider)
+    {
+        if (!_membersById.TryGetValue(targetMemberId, out var memberToRemove))
+        {
+            return DomainResult.Failure(new DomainError("MEMBER_NOT_FOUND", "Member does not exist in channel."));
+        }
+
+        RemoveMemberCore(memberToRemove, timeProvider);
+
+        return DomainResult.Success();
+    }
+
+    private void RemoveMemberCore(ChannelMember memberToRemove, IDateTimeProvider timeProvider)
+    {
         memberToRemove.ProfileCredential?.Zeroize();
         _members.Remove(memberToRemove);
-        _membersById.Remove(targetMemberId);
+        _membersById.Remove(memberToRemove.Id);
 
         CurrentEpoch = CurrentEpoch.Next();
         LastActivityUtc = timeProvider.UtcNow;
 
-        AddDomainEvent(new MemberRemovedEvent(Id, targetMemberId, CurrentEpoch, LastActivityUtc));
-
-        return DomainResult.Success();
+        AddDomainEvent(new MemberRemovedEvent(Id, memberToRemove.Id, CurrentEpoch, LastActivityUtc));
     }
 
     public DomainResult ChangeMemberRole(

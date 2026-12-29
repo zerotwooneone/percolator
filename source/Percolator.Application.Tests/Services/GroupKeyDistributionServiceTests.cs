@@ -72,6 +72,7 @@ public sealed class GroupKeyDistributionServiceTests
             new GroupSendEndorsementCoordinator(new InMemoryGroupSendEndorsementStore(), new FakeZkProofEngine(), new InMemoryGroupCredentialsRepository(), _channelRepo, _timeProvider),
             new InMemoryPeerIdentityKeyPinStore(),
             new FakeEventPublisher(),
+            new NoOpChannelLockService(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupKeyDistributionService>.Instance);
 
         _channelId = ChannelId.New();

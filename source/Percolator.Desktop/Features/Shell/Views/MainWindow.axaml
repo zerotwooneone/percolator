@@ -67,7 +67,7 @@
                                     Classes="shell-icon"
                                     Command="{Binding ToggleChatsSidebarCommand}"
                                     ToolTip.Tip="Toggle chats sidebar">
-                                <ui:SymbolIcon Symbol="GlobalNavigationButton" FontSize="16" />
+                                <ui:FASymbolIcon Symbol="GlobalNavigationButton" FontSize="16" />
                             </Button>
 
                             <TextBlock Grid.Column="1"
@@ -82,7 +82,7 @@
                                     Margin="4,0,0,0"
                                     Command="{Binding ToggleInspectorCommand}"
                                     ToolTip.Tip="Toggle inspector">
-                                <ui:SymbolIcon Symbol="ContactInfo" FontSize="16" />
+                                <ui:FASymbolIcon Symbol="ContactInfo" FontSize="16" />
                             </Button>
                         </Grid>
                     </Border>

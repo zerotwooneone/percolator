@@ -188,6 +188,17 @@ public sealed class OutboxJob : AggregateRoot<Guid>
         return DomainResult.Success();
     }
 
+    /// <summary>
+    /// Releases a claimed job back to <see cref="OutboxStatus.Pending"/> with a short
+    /// re-check time without consuming retry budget — used when the job must yield to
+    /// other outbox work (e.g. group fanout waiting for pending SKDM pairwise jobs).
+    /// </summary>
+    public void Defer(DateTimeOffset nextAttemptAtUtc)
+    {
+        Status = OutboxStatus.Pending;
+        NextAttemptAtUtc = nextAttemptAtUtc;
+    }
+
     public void RecordFailure(DateTimeOffset nextRetryUtc)
     {
         RetryCount++;

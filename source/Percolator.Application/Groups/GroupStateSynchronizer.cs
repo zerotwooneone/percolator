@@ -94,6 +94,14 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
             return Fail("load-channel", new DomainError(DomainErrorCodes.ChannelNotFound, "Group channel was not found."));
         }
 
+        // Self already converged off the roster — the relay is authoritative for
+        // membership; there is nothing to reconcile for a persona that is no
+        // longer a member of the group.
+        if (group.Members.All(m => m.Id != localOwnerId))
+        {
+            return DomainResult.Success();
+        }
+
         var credentials = await _credentialsRepo.GetAsync(channelId, ct).ConfigureAwait(false);
         if (credentials is null || credentials.LocalBlobKey is null || group.RelayEndpoint is null)
         {
@@ -115,8 +123,42 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
 
         var fetchResult = await _relayClient.FetchGroupStateAsync(
             channelId, group.RelayEndpoint, presentation, ct).ConfigureAwait(false);
+
+        if (fetchResult.IsFailure && fetchResult.Error!.Code == DomainErrorCodes.InvalidZkProof)
+        {
+            // A rejected presentation can mean a stale cached credential rather than
+            // eviction — retry once with a freshly issued credential before treating
+            // the denial as roster-authoritative. A refresh failure is transient:
+            // surface it for the next reconcile tick rather than self-evicting on
+            // an unverified denial.
+            var refreshedResult = await IssueFreshAuthCredentialAsync(group.RelayEndpoint, localOwnerId, ct).ConfigureAwait(false);
+            if (refreshedResult.IsFailure)
+            {
+                return Fail("refresh-auth-credential", refreshedResult.Error!);
+            }
+
+            cachedCredential = refreshedResult.Value!;
+            using var retryMasterKeyCopy = GroupMasterKey.FromSpan(credentials.MasterKey.Span);
+            presentation = _proofEngine.PresentAuthCredential(
+                cachedCredential.Credential,
+                cachedCredential.ServerPublicParams,
+                retryMasterKeyCopy);
+            fetchResult = await _relayClient.FetchGroupStateAsync(
+                channelId, group.RelayEndpoint, presentation, ct).ConfigureAwait(false);
+        }
+
         if (fetchResult.IsFailure)
         {
+            if (fetchResult.Error!.Code == DomainErrorCodes.InvalidZkProof)
+            {
+                // A rejected membership presentation with a fresh credential means the
+                // relay no longer counts this persona on the roster (e.g. the eviction
+                // notify we are applying removed us server-side first). Converge
+                // locally as a self-removal instead of dead-lettering on an
+                // unreconcilable fetch.
+                return await ConvergeAsSelfRemovalAsync(channelId, localOwnerId, ct).ConfigureAwait(false);
+            }
+
             return Fail("fetch-group-state", fetchResult.Error!);
         }
 
@@ -324,7 +366,104 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
             (titleResult.Value!, timerResult.Value, members));
     }
 
+    /// <summary>
+    /// Converges the local aggregate after the relay rejects a freshly-credentialed
+    /// membership presentation — the remote roster is authoritative for membership.
+    /// Runs inside the channel lock on freshly-loaded state so a concurrent ingress
+    /// apply or reconcile cannot lose the removal.
+    /// </summary>
+    private async Task<DomainResult> ConvergeAsSelfRemovalAsync(
+        ChannelId channelId,
+        PublicIdentityId localOwnerId,
+        CancellationToken ct)
+    {
+        using (await _channelLockService.AcquireLockAsync(channelId, ct).ConfigureAwait(false))
+        {
+            var group = await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false);
+            if (group is null)
+            {
+                _logger.LogWarning(
+                    "Group self-removal convergence failed for channel {ChannelId} (owner {OwnerId}): channel not found",
+                    channelId, localOwnerId);
+                return DomainResult.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "Group channel was not found."));
+            }
+
+            var credentials = await _credentialsRepo.GetAsync(channelId, ct).ConfigureAwait(false);
+            if (credentials is null)
+            {
+                _logger.LogWarning(
+                    "Group self-removal convergence failed for channel {ChannelId} (owner {OwnerId}): credentials not found",
+                    channelId, localOwnerId);
+                return DomainResult.Failure(new DomainError(DomainErrorCodes.CredentialsNotFound, "Group credentials were not found."));
+            }
+
+            // A concurrent reconcile or ingress apply may already have converged the
+            // local roster — removing again would corrupt the member map.
+            if (group.Members.All(m => m.Id != localOwnerId))
+            {
+                return DomainResult.Success();
+            }
+
+            var removalResult = group.RemoveMemberByRosterAuthority(localOwnerId, _timeProvider);
+            if (removalResult.IsFailure)
+            {
+                _logger.LogWarning(
+                    "Group self-removal convergence failed for channel {ChannelId} (owner {OwnerId}): {ErrorCode} - {ErrorDescription}",
+                    channelId, localOwnerId, removalResult.Error!.Code, removalResult.Error!.Description);
+                return DomainResult.Failure(removalResult.Error!);
+            }
+
+            await _persistenceUnit.SaveGroupAndCredentialsAsync(group, credentials, ct).ConfigureAwait(false);
+            group.ClearDomainEvents();
+            await _eventPublisher.PublishAsync(new GroupMemberRemovedApplicationEvent(
+                channelId, localOwnerId, group.CurrentEpoch, _timeProvider.UtcNow), ct).ConfigureAwait(false);
+        }
+
+        return DomainResult.Success();
+    }
+
     private async Task<DomainResult<CachedAuthCredential>> AcquireAuthCredentialAsync(
+        RelayEndpoint endpoint,
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct)
+    {
+        var resolved = await ResolveRelayIdentityAndRedemptionAsync(endpoint, ownerIdentityId, ct).ConfigureAwait(false);
+        if (resolved.IsFailure)
+        {
+            return DomainResult<CachedAuthCredential>.Failure(resolved.Error!);
+        }
+
+        var (relayIdentityId, redemptionTime) = resolved.Value!;
+        var cached = await _authCredentialStore.GetAsync(relayIdentityId, ownerIdentityId, redemptionTime, ct).ConfigureAwait(false);
+        if (cached is not null)
+        {
+            return DomainResult<CachedAuthCredential>.Success(cached);
+        }
+
+        return await IssueAndCacheCredentialAsync(endpoint, relayIdentityId, ownerIdentityId, redemptionTime, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Issues a fresh auth credential, bypassing the cache and overwriting any stale
+    /// entry. Used to distinguish a genuinely rejected membership presentation
+    /// (roster-authoritative eviction) from a stale-credential verification failure.
+    /// </summary>
+    private async Task<DomainResult<CachedAuthCredential>> IssueFreshAuthCredentialAsync(
+        RelayEndpoint endpoint,
+        PublicIdentityId ownerIdentityId,
+        CancellationToken ct)
+    {
+        var resolved = await ResolveRelayIdentityAndRedemptionAsync(endpoint, ownerIdentityId, ct).ConfigureAwait(false);
+        if (resolved.IsFailure)
+        {
+            return DomainResult<CachedAuthCredential>.Failure(resolved.Error!);
+        }
+
+        var (relayIdentityId, redemptionTime) = resolved.Value!;
+        return await IssueAndCacheCredentialAsync(endpoint, relayIdentityId, ownerIdentityId, redemptionTime, ct).ConfigureAwait(false);
+    }
+
+    private async Task<DomainResult<(PublicIdentityId RelayIdentityId, ulong RedemptionTimeEpochSeconds)>> ResolveRelayIdentityAndRedemptionAsync(
         RelayEndpoint endpoint,
         PublicIdentityId ownerIdentityId,
         CancellationToken ct)
@@ -335,22 +474,24 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
             entry.EnabledOwnerIdentityIds.Contains(ownerIdentityId));
         if (relayEntry == null)
         {
-            return DomainResult<CachedAuthCredential>.Failure(new DomainError(
+            return DomainResult<(PublicIdentityId, ulong)>.Failure(new DomainError(
                 "RELAY_NOT_LINKED",
                 $"Identity {ownerIdentityId} is not linked to relay endpoint {endpoint.Value}."));
         }
 
-        var relayIdentityId = relayEntry.RelayIdentityId;
-
         var unixSeconds = _timeProvider.UtcNow.ToUnixTimeSeconds();
         var redemptionTime = (ulong)(unixSeconds / 86400) * 86400;
 
-        var cached = await _authCredentialStore.GetAsync(relayIdentityId, ownerIdentityId, redemptionTime, ct).ConfigureAwait(false);
-        if (cached is not null)
-        {
-            return DomainResult<CachedAuthCredential>.Success(cached);
-        }
+        return DomainResult<(PublicIdentityId, ulong)>.Success((relayEntry.RelayIdentityId, redemptionTime));
+    }
 
+    private async Task<DomainResult<CachedAuthCredential>> IssueAndCacheCredentialAsync(
+        RelayEndpoint endpoint,
+        PublicIdentityId relayIdentityId,
+        PublicIdentityId ownerIdentityId,
+        ulong redemptionTime,
+        CancellationToken ct)
+    {
         var issuanceResult = await _authCredentialClient.IssueAuthCredentialAsync(
             endpoint, ownerIdentityId, redemptionTime, ct).ConfigureAwait(false);
         if (issuanceResult.IsFailure)

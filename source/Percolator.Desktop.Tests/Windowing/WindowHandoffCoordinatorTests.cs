@@ -87,19 +87,19 @@ public sealed class WindowHandoffCoordinatorTests
     }
 
     [Test]
-    public void TransitionToMainShellAsync_NullArguments_ThrowsArgumentNullException()
+    public async Task TransitionToMainShellAsync_NullArguments_ThrowsArgumentNullException()
     {
         var session = new Mock<IAuthenticatedSession>();
         var personas = Array.Empty<PersonaLaunchDescriptor>();
         var exchanges = Array.Empty<ExchangeLaunchDescriptor>();
 
-        Assert.ThrowsAsync<ArgumentNullException>(() =>
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
             _coordinator.TransitionToMainShellAsync(null!, personas, exchanges));
 
-        Assert.ThrowsAsync<ArgumentNullException>(() =>
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
             _coordinator.TransitionToMainShellAsync(session.Object, null!, exchanges));
 
-        Assert.ThrowsAsync<ArgumentNullException>(() =>
+        await Assert.ThrowsAsync<ArgumentNullException>(() =>
             _coordinator.TransitionToMainShellAsync(session.Object, personas, null!));
     }
 

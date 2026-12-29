@@ -553,14 +553,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             }
 
             await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
-            await _eventPublisher.PublishAsync(
-                new ChannelPayloadAppendedEvent(
-                    context.ChannelId,
-                    dto.Id,
-                    context.ReceivedAtUtc,
-                    context.RecipientIdentityId,
-                    context.SenderIdentityId),
-                ct).ConfigureAwait(false);
         }
         else
         {
@@ -603,14 +595,6 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
                 // groupChannel is non-null here: a null membership-refetch leaves
                 // appendResult in its failure state and returns above.
                 await _channelRepo.SaveGroupAsync(groupChannel!, ct).ConfigureAwait(false);
-                await _eventPublisher.PublishAsync(
-                    new ChannelPayloadAppendedEvent(
-                        context.ChannelId,
-                        dto.Id,
-                        context.ReceivedAtUtc,
-                        context.RecipientIdentityId,
-                        context.SenderIdentityId),
-                    ct).ConfigureAwait(false);
             }
             else
             {
@@ -654,6 +638,17 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             dto.EditedAtUnixMs);
 
         await _chatRepo.AddAsync(message, ct).ConfigureAwait(false);
+
+        // The append event must fire AFTER the message row exists — consumers
+        // re-read the transcript on wake and previously raced the store.
+        await _eventPublisher.PublishAsync(
+            new ChannelPayloadAppendedEvent(
+                context.ChannelId,
+                dto.Id,
+                context.ReceivedAtUtc,
+                context.RecipientIdentityId,
+                context.SenderIdentityId),
+            ct).ConfigureAwait(false);
 
         if (directChannel is not null)
         {

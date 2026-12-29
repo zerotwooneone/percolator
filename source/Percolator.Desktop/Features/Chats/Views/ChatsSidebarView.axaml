@@ -56,7 +56,7 @@
                                 Padding="6,2"
                                 ToolTip.Tip="Add connection"
                                 Command="{Binding OpenConnectOnRelayCommand}">
-                            <ui:SymbolIcon Symbol="Add" FontSize="12" />
+                            <ui:FASymbolIcon Symbol="Add" FontSize="12" />
                         </Button>
                     </Grid>
 
@@ -161,7 +161,7 @@
                                 Padding="6,2"
                                 ToolTip.Tip="Create group"
                                 Command="{Binding OpenCreateGroupOnRelayCommand}">
-                            <ui:SymbolIcon Symbol="Add" FontSize="12" />
+                            <ui:FASymbolIcon Symbol="Add" FontSize="12" />
                         </Button>
                     </Grid>
 

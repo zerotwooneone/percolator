@@ -51,7 +51,7 @@
                     Command="{Binding ContinueCommand}"
                     IsEnabled="{Binding !IsBusy}"
                     HorizontalAlignment="Stretch" />
-            <ui:ProgressRing Grid.Column="1"
+            <ui:FAProgressRing Grid.Column="1"
                              Margin="8,0,0,0"
                              Width="28" Height="28"
                              IsIndeterminate="{Binding IsBusy}"

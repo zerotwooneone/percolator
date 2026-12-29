@@ -45,17 +45,17 @@ public sealed class DialogService : IDialogService
                 throw new InvalidOperationException("Cannot display a modal dialog without an active main window.");
             }
 
-            var dialog = new ContentDialog
+            var dialog = new FAContentDialog
             {
                 Title = request.Title,
                 Content = request.Message,
                 PrimaryButtonText = request.PrimaryButtonText,
                 CloseButtonText = request.CloseButtonText,
-                DefaultButton = ContentDialogButton.Close
+                DefaultButton = FAContentDialogButton.Close
             };
 
             var result = await dialog.ShowAsync(hostWindow);
-            return result == ContentDialogResult.Primary ? DialogResult.Primary : DialogResult.None;
+            return result == FAContentDialogResult.Primary ? DialogResult.Primary : DialogResult.None;
         });
     }
 
