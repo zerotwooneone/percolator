@@ -2,105 +2,272 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Percolator.Desktop.Features.Chats.ViewModels"
+             xmlns:models="using:Percolator.Desktop.Features.Chats.Models"
              x:Class="Percolator.Desktop.Features.Chats.Controls.ChatComposer"
-             x:DataType="vm:ChatViewModel">
+             x:DataType="vm:ChatComposerViewModel">
 
-    <Border Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
-            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-            BorderThickness="0,1,0,0"
-            Padding="12,8">
-        <Grid RowDefinitions="Auto,Auto">
-            <!-- Pending Attachments Strip -->
-            <ItemsControl Grid.Row="0"
-                          ItemsSource="{Binding ComposerAttachments}"
-                          Margin="0,0,0,8"
-                          IsVisible="{Binding ComposerAttachments.Count}">
-                <ItemsControl.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <WrapPanel Orientation="Horizontal" />
-                    </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="x:String">
-                        <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
-                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                CornerRadius="12"
-                                Padding="8,4"
-                                Margin="0,0,6,4">
-                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                <TextBlock Text="📎" FontSize="12" VerticalAlignment="Center" />
-                                <TextBlock Text="{Binding}" FontSize="12" VerticalAlignment="Center" />
-                                <Button Content="✕"
-                                        Classes="plain"
-                                        FontSize="10"
-                                        Padding="2"
-                                        Command="{Binding ((vm:ChatViewModel)DataContext).RemoveAttachmentCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                        CommandParameter="{Binding}"
-                                        VerticalAlignment="Center"
-                                        Cursor="Hand" />
-                            </StackPanel>
-                        </Border>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
+    <!-- F3 unified composer card: context banner → disclosure banner → attachment strip →
+         input row → length counter. Local classes only; no edits to shared CustomStyles. -->
+    <UserControl.Styles>
+        <!-- Card chrome: accent focus ring while any inner control holds focus. -->
+        <Style Selector="Border.composer-card">
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+            <Style Selector="^:focus-within">
+                <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+            </Style>
+        </Style>
 
-            <!-- Main Input Bar -->
-            <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*,Auto" VerticalAlignment="Center">
-                <!-- Disappearing Timer Cycle Button -->
-                <Button Grid.Column="0"
-                        Command="{Binding CycleDisappearingTimerCommand}"
-                        Classes="plain"
-                        ToolTip.Tip="Disappearing Messages Timer"
-                        Padding="8,6"
-                        Margin="0,0,4,0"
-                        VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal" Spacing="4">
-                        <TextBlock Text="⏱" FontSize="14" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding ExpiringTimerLabel}"
-                                   FontSize="11"
-                                   FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                   VerticalAlignment="Center" />
+        <!-- Context banner: neutral card tone for reply/edit/pending; urgent tone for
+             safety-number review (SYS-KEY-CHANGE-TRUST-HALT). -->
+        <Style Selector="Border.context-banner">
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
+            <Setter Property="Padding" Value="8,6" />
+        </Style>
+        <Style Selector="Border.context-banner.urgent">
+            <Setter Property="Background" Value="{DynamicResource SystemFillColorCautionBackgroundBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource SystemFillColorCautionBrush}" />
+        </Style>
+
+        <!-- Length counter severity ramp (default → warning → critical). -->
+        <Style Selector="TextBlock.composer-counter">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="TextBlock.composer-counter.warning">
+            <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+        </Style>
+        <Style Selector="TextBlock.composer-counter.critical">
+            <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+        </Style>
+
+        <!-- Staged-attachment chip. -->
+        <Style Selector="Border.attachment-chip">
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{StaticResource ReactionChipCornerRadius}" />
+            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="Margin" Value="0,0,6,4" />
+        </Style>
+
+        <!-- Drag-drop destination overlay rendered above the card. -->
+        <Style Selector="Border.drop-overlay">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="2" />
+            <Setter Property="CornerRadius" Value="{StaticResource ChatComposerCardCornerRadius}" />
+        </Style>
+    </UserControl.Styles>
+
+    <Grid>
+        <Border Classes="composer-card"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="{StaticResource ChatComposerCardCornerRadius}"
+                Padding="10,8"
+                Margin="12,8">
+            <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+
+                <!-- Row 0: context banner (reply / edit / pending acceptance / safety review) -->
+                <Border Grid.Row="0"
+                        Classes="context-banner"
+                        Classes.urgent="{Binding IsContextBannerUrgent}"
+                        IsVisible="{Binding IsContextBannerVisible}"
+                        Margin="0,0,0,6">
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                        <TextBlock Grid.Column="0"
+                                   Text="{Binding ContextBannerGlyph}"
+                                   FontSize="13"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,8,0" />
+                        <StackPanel Grid.Column="1"
+                                    Orientation="Horizontal"
+                                    Spacing="6"
+                                    VerticalAlignment="Center">
+                            <TextBlock Text="{Binding ContextBannerText}"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding ContextBannerDetail}"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       TextTrimming="CharacterEllipsis"
+                                       MaxWidth="360"
+                                       VerticalAlignment="Center"
+                                       IsVisible="{Binding ContextBannerDetail, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                        </StackPanel>
+                        <Button Grid.Column="2"
+                                Content="Review"
+                                Classes="accent"
+                                FontSize="11"
+                                Padding="10,2"
+                                Margin="0,0,4,0"
+                                VerticalAlignment="Center"
+                                IsVisible="{Binding IsReviewActionVisible}"
+                                Command="{Binding ReviewSafetyNumberCommand}"
+                                ToolTip.Tip="Review the peer's safety number" />
+                        <Button Grid.Column="3"
+                                Content="✕"
+                                Classes="plain"
+                                FontSize="10"
+                                Padding="4,2"
+                                VerticalAlignment="Center"
+                                IsVisible="{Binding IsContextBannerDismissible}"
+                                Command="{Binding DismissContextBannerCommand}"
+                                ToolTip.Tip="Cancel" />
+                    </Grid>
+                </Border>
+
+                <!-- Row 1: P2P IP-disclosure consent banner (HAZ-DIRECT-TRANSFER-IP-DISCLOSURE).
+                     "Don't show again" persists ConsentPersisted until revoked in settings. -->
+                <Border Grid.Row="1"
+                        Classes="banner"
+                        IsVisible="{Binding IsP2pDisclosureBannerVisible}"
+                        Margin="0,0,0,6">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="{Binding P2pDisclosureMessage}"
+                                   FontSize="12"
+                                   TextWrapping="Wrap" />
+                        <CheckBox Content="Do not notify me again"
+                                  IsChecked="{Binding P2pDisclosureOptOut}"
+                                  FontSize="11" />
+                        <StackPanel Orientation="Horizontal"
+                                    Spacing="8"
+                                    HorizontalAlignment="Right">
+                            <Button Content="Cancel"
+                                    Classes="subtle"
+                                    Padding="10,4"
+                                    Command="{Binding DismissP2pDisclosureCommand}" />
+                            <Button Content="I Understand &amp; Connect Directly"
+                                    Classes="accent"
+                                    Padding="10,4"
+                                    Command="{Binding ConfirmP2pTransferCommand}" />
+                        </StackPanel>
                     </StackPanel>
-                </Button>
+                </Border>
 
-                <!-- Send File Button -->
-                <Button Grid.Column="1"
-                        Command="{Binding SendFileCommand}"
-                        Classes="plain"
-                        ToolTip.Tip="Send File (Direct P2P)"
-                        Padding="8,6"
-                        Margin="0,0,8,0"
-                        VerticalAlignment="Center"
-                        IsEnabled="{Binding !IsPendingOutbound}">
-                    <TextBlock Text="📎" FontSize="14" VerticalAlignment="Center" />
-                </Button>
+                <!-- Row 2: staged relayed-attachment strip (chips + drop target overlay) -->
+                <ItemsControl Grid.Row="2"
+                              ItemsSource="{Binding ComposerAttachments}"
+                              IsVisible="{Binding HasPendingAttachments}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <WrapPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="models:PendingAttachmentModel">
+                            <Border Classes="attachment-chip">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <TextBlock Text="📎" FontSize="12" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding FileName}"
+                                               FontSize="12"
+                                               MaxWidth="220"
+                                               TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding SizeText}"
+                                               FontSize="11"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                               VerticalAlignment="Center" />
+                                    <Button Content="✕"
+                                            Classes="plain"
+                                            FontSize="10"
+                                            Padding="2"
+                                            Cursor="Hand"
+                                            VerticalAlignment="Center"
+                                            ToolTip.Tip="Remove attachment"
+                                            Command="{Binding $parent[UserControl].((vm:ChatComposerViewModel)DataContext).RemoveAttachmentCommand}"
+                                            CommandParameter="{Binding}" />
+                                </StackPanel>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
 
-                <!-- Composer Text Box -->
-                <TextBox Grid.Column="2"
-                         x:Name="ComposerInput"
-                         Text="{Binding ComposerText, Mode=TwoWay}"
-                         Watermark="Type a message... (Press Enter to send)"
-                         AcceptsReturn="True"
-                         MaxHeight="100"
-                         Margin="0,0,8,0"
-                         VerticalAlignment="Center"
-                         CornerRadius="16"
-                         Padding="12,8"
-                         IsEnabled="{Binding !IsPendingOutbound}" />
+                <!-- Row 3: input row — [+] attach menu | wrapped auto-grow input | emoji | send -->
+                <Grid Grid.Row="3" ColumnDefinitions="Auto,*,Auto,Auto" VerticalAlignment="Bottom">
 
-                <!-- Send Button -->
-                <Button Grid.Column="3"
-                        Command="{Binding SendMessageCommand}"
-                        Classes="accent"
-                        ToolTip.Tip="Send Message"
-                        CornerRadius="16"
-                        Padding="14,8"
-                        VerticalAlignment="Center">
-                    <TextBlock Text="Send" FontWeight="SemiBold" />
-                </Button>
+                    <Button Grid.Column="0"
+                            Classes="plain"
+                            Padding="8,6"
+                            Margin="0,0,4,0"
+                            VerticalAlignment="Bottom"
+                            IsEnabled="{Binding IsInputEnabled}"
+                            ToolTip.Tip="Attach">
+                        <TextBlock Text="+" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Button.Flyout>
+                            <MenuFlyout Placement="TopEdgeAlignedLeft">
+                                <MenuItem Header="Attach Image / File (Encrypted via Relay)"
+                                          Command="{Binding $parent[UserControl].((vm:ChatComposerViewModel)DataContext).AttachFilesCommand}" />
+                                <MenuItem Header="Direct P2P File Transfer… (Large files, reveals IP)"
+                                          Command="{Binding $parent[UserControl].((vm:ChatComposerViewModel)DataContext).SendFileCommand}" />
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+
+                    <TextBox Grid.Column="1"
+                             x:Name="ComposerInput"
+                             Text="{Binding ComposerText, Mode=TwoWay}"
+                             CaretIndex="{Binding CaretIndex, Mode=TwoWay}"
+                             Watermark="{Binding InputWatermark}"
+                             AcceptsReturn="True"
+                             TextWrapping="Wrap"
+                             MaxHeight="{StaticResource ChatComposerMaxInputHeight}"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             CornerRadius="{StaticResource ChatHoverPillCornerRadius}"
+                             Padding="10,7"
+                             IsEnabled="{Binding IsInputEnabled}" />
+
+                    <Button Grid.Column="2"
+                            Classes="plain"
+                            Padding="8,6"
+                            Margin="4,0,4,0"
+                            VerticalAlignment="Bottom"
+                            Command="{Binding RequestEmojiPickerCommand}"
+                            ToolTip.Tip="Insert emoji">
+                        <TextBlock Text="😊" FontSize="14" VerticalAlignment="Center" />
+                    </Button>
+
+                    <Button Grid.Column="3"
+                            Classes="accent"
+                            CornerRadius="{StaticResource ChatHoverPillCornerRadius}"
+                            Padding="14,8"
+                            VerticalAlignment="Bottom"
+                            Command="{Binding SendMessageCommand}"
+                            ToolTip.Tip="Send message">
+                        <TextBlock Text="Send" FontWeight="SemiBold" />
+                    </Button>
+                </Grid>
+
+                <!-- Row 4: message-length counter (only past ~80% of the 16,000-char cap) -->
+                <TextBlock Grid.Row="4"
+                           Classes="composer-counter"
+                           Classes.warning="{Binding IsCounterWarning}"
+                           Classes.critical="{Binding IsCounterCritical}"
+                           Text="{Binding CharacterCounterText}"
+                           FontSize="10"
+                           HorizontalAlignment="Right"
+                           Margin="0,2,0,0"
+                           IsVisible="{Binding IsCharacterCounterVisible}" />
             </Grid>
-        </Grid>
-    </Border>
+        </Border>
+
+        <!-- Drag-over destination overlay (view-only state, toggled by code-behind). -->
+        <Border x:Name="DropOverlay"
+                Classes="drop-overlay"
+                IsVisible="False"
+                IsHitTestVisible="False"
+                Margin="12,8">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
+                <TextBlock Text="📎" FontSize="22" HorizontalAlignment="Center" />
+                <TextBlock Text="Drop files to attach (encrypted via relay)"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           HorizontalAlignment="Center" />
+            </StackPanel>
+        </Border>
+    </Grid>
 </UserControl>
