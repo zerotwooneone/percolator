@@ -111,7 +111,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
                 _channelId,
-                It.IsAny<ulong?>(),
+                It.IsAny<MessagePageCursor?>(),
                 It.IsAny<int>(),
                 It.IsAny<ulong>(),
                 It.IsAny<CancellationToken>()))

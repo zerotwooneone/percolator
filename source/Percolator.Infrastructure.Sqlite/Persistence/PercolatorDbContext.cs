@@ -485,8 +485,11 @@ public class PercolatorDbContext : DbContext
             entity.Property(e => e.ReadAtUnixMs).HasConversion<long?>();
             entity.Property(e => e.EditedAtUnixMs).HasConversion<long?>();
             entity.Property(e => e.DeletedAtUnixMs).HasConversion<long?>();
+            entity.Property(e => e.ReceivedAtUnixMs).HasConversion<long?>();
             entity.HasIndex(e => new { e.ChannelId, e.TimestampUnixMs })
                 .HasDatabaseName("ix_chat_timeline");
+            entity.HasIndex(e => new { e.ChannelId, e.ReceivedAtUnixMs, e.Id })
+                .HasDatabaseName("ix_chat_timeline_received");
             entity.HasIndex(e => e.ExpiresAtUnixMs)
                 .HasDatabaseName("ix_chat_expiry");
         });

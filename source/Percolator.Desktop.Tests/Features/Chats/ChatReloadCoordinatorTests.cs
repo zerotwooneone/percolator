@@ -33,7 +33,7 @@ public sealed class ChatReloadCoordinatorTests
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
                 _channelId,
-                It.IsAny<ulong?>(),
+                It.IsAny<MessagePageCursor?>(),
                 It.IsAny<int>(),
                 It.IsAny<ulong>(),
                 It.IsAny<CancellationToken>()))
@@ -67,14 +67,14 @@ public sealed class ChatReloadCoordinatorTests
 
         // Before debounce window (50ms of quiet) finishes, no reload has occurred
         emissions.Should().BeEmpty();
-        _queryServiceMock.Verify(q => q.GetMessagesAsync(It.IsAny<ChannelId>(), It.IsAny<ulong?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()), Times.Never);
+        _queryServiceMock.Verify(q => q.GetMessagesAsync(It.IsAny<ChannelId>(), It.IsAny<MessagePageCursor?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()), Times.Never);
 
         // Advance past the 50ms debounce window
         _timeProvider.Advance(TimeSpan.FromMilliseconds(60));
 
         // Should have emitted exactly once
         emissions.Should().HaveCount(1);
-        _queryServiceMock.Verify(q => q.GetMessagesAsync(It.IsAny<ChannelId>(), It.IsAny<ulong?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()), Times.Once);
+        _queryServiceMock.Verify(q => q.GetMessagesAsync(It.IsAny<ChannelId>(), It.IsAny<MessagePageCursor?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Test]

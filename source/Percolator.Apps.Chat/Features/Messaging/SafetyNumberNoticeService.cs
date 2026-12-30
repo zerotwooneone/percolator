@@ -65,7 +65,8 @@ public sealed class SafetyNumberNoticeService : IDisposable
                 channelId,
                 evt.PeerId,
                 nowMs,
-                NoticeContent);
+                NoticeContent,
+                receivedAtUnixMs: nowMs);
             await _chatMessageRepository.AddAsync(message, ct).ConfigureAwait(false);
             await _eventPublisher.PublishAsync(
                 new ChannelPayloadAppendedEvent(channelId, message.Id, now, evt.OwnerIdentityId, evt.PeerId), ct)

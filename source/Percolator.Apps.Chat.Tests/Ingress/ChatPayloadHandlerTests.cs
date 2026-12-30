@@ -663,7 +663,8 @@ public class ChatPayloadHandlerTests
             new InMemoryPeerIntroductionConsentRepository(),
             new FakePeerInvitationService(),
             new InMemoryPeerContactRepository(),
-            new FakePeerConnectionService());
+            new FakePeerConnectionService(),
+            new RecordingEventPublisher());
 
         var bobChannelRepo = new InMemoryChannelRepository();
         await bobChannelRepo.SaveDirectAsync(bobChannel);

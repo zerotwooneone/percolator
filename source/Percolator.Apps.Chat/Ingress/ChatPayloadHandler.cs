@@ -635,7 +635,8 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             dto.LinkPreview,
             guardedAttachments,
             expiresAtUnixMs,
-            dto.EditedAtUnixMs);
+            dto.EditedAtUnixMs,
+            receivedAtUnixMs: (ulong)context.ReceivedAtUtc.ToUnixTimeMilliseconds());
 
         await _chatRepo.AddAsync(message, ct).ConfigureAwait(false);
 

@@ -49,7 +49,7 @@ public sealed class SqlChatMessageQueryServiceTests
         // 1. Query latest 5 messages
         var page1 = await queryService.GetMessagesAsync(
             channelId,
-            beforeTimestampMs: null,
+            before: null,
             limit: 5,
             currentTimestampMs: currentTimestampMs);
 
@@ -61,7 +61,7 @@ public sealed class SqlChatMessageQueryServiceTests
         // 2. Query next page using beforeTimestampMs = 1005
         var page2 = await queryService.GetMessagesAsync(
             channelId,
-            beforeTimestampMs: 1005UL,
+            before: MessagePageCursor.FromTimestampMs(1005UL),
             limit: 5,
             currentTimestampMs: currentTimestampMs);
 
@@ -73,7 +73,7 @@ public sealed class SqlChatMessageQueryServiceTests
         // 3. Clamping limit
         var smallPage = await queryService.GetMessagesAsync(
             channelId,
-            beforeTimestampMs: null,
+            before: null,
             limit: 2,
             currentTimestampMs: currentTimestampMs);
 

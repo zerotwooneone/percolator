@@ -48,7 +48,7 @@ public sealed class SessionScopeFactoryTests
         services.AddSingleton(Mock.Of<IChatService>());
 
         _queryServiceMock = new Mock<IChatMessageQueryService>();
-        _queryServiceMock.Setup(q => q.GetMessagesAsync(It.IsAny<ChannelId>(), It.IsAny<ulong?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+        _queryServiceMock.Setup(q => q.GetMessagesAsync(It.IsAny<ChannelId>(), It.IsAny<MessagePageCursor?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<ChatMessageReadModel>());
         services.AddSingleton(_queryServiceMock.Object);
 
@@ -165,7 +165,7 @@ public sealed class SessionScopeFactoryTests
         var reloadSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
-                It.IsAny<ChannelId>(), It.IsAny<ulong?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+                It.IsAny<ChannelId>(), It.IsAny<MessagePageCursor?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
             .Callback(() =>
             {
                 if (Interlocked.Increment(ref calls) >= 2)
@@ -188,7 +188,7 @@ public sealed class SessionScopeFactoryTests
 
         _queryServiceMock.Verify(q => q.GetMessagesAsync(
             channelId,
-            It.IsAny<ulong?>(),
+            It.IsAny<MessagePageCursor?>(),
             It.IsAny<int>(),
             It.IsAny<ulong>(),
             It.IsAny<CancellationToken>()), Times.AtLeast(2));
@@ -202,7 +202,7 @@ public sealed class SessionScopeFactoryTests
         var reloadSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
-                It.IsAny<ChannelId>(), It.IsAny<ulong?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+                It.IsAny<ChannelId>(), It.IsAny<MessagePageCursor?>(), It.IsAny<int>(), It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
             .Callback(() =>
             {
                 if (Interlocked.Increment(ref calls) >= 2)
@@ -234,7 +234,7 @@ public sealed class SessionScopeFactoryTests
 
         _queryServiceMock.Verify(q => q.GetMessagesAsync(
             uncachedId,
-            It.IsAny<ulong?>(),
+            It.IsAny<MessagePageCursor?>(),
             It.IsAny<int>(),
             It.IsAny<ulong>(),
             It.IsAny<CancellationToken>()), Times.Never);

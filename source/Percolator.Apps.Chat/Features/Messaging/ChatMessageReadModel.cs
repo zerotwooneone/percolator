@@ -20,4 +20,5 @@ public sealed record ChatMessageReadModel(
     IReadOnlyList<ReactionGroupReadModel> Reactions,
     ulong? DeliveredAtUnixMs = null,
     ulong? ReadAtUnixMs = null,
-    ulong? ExpiresAtUnixMs = null);
+    ulong? ExpiresAtUnixMs = null,
+    ulong? ReceivedAtUnixMs = null);

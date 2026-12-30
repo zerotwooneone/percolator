@@ -29,6 +29,20 @@ public sealed class ChatMessage
     public ulong? DeletedAtUnixMs { get; private set; }
     public PublicIdentityId? DeletedBy { get; private set; }
 
+    /// <summary>
+    /// Authoritative receive-time ordering input: the relay's per-envelope
+    /// <c>enqueued_at_utc</c> for inbound messages (relay-stamped, immune to peer clock
+    /// skew), or the local send time for outbound. <see cref="TimestampUnixMs"/> remains
+    /// the sender-claimed display timestamp.
+    /// </summary>
+    public ulong? ReceivedAtUnixMs { get; private set; }
+
+    /// <summary>
+    /// Timeline ordering key: receive time for inbound, send time for outbound —
+    /// falls back to the sender timestamp when no receive time is persisted.
+    /// </summary>
+    public ulong OrderingTimestampUnixMs => ReceivedAtUnixMs ?? TimestampUnixMs;
+
     private readonly List<ChatReaction> _reactions = new();
     public IReadOnlyList<ChatReaction> Reactions => _reactions;
 
@@ -49,7 +63,8 @@ public sealed class ChatMessage
         PublicIdentityId? deletedBy = null,
         IEnumerable<ChatReaction>? reactions = null,
         ulong? readAtUnixMs = null,
-        ulong? deliveredAtUnixMs = null)
+        ulong? deliveredAtUnixMs = null,
+        ulong? receivedAtUnixMs = null)
     {
         bool hasContent = !string.IsNullOrWhiteSpace(content);
         bool hasAttachments = attachments is not null && attachments.Count > 0;
@@ -79,6 +94,7 @@ public sealed class ChatMessage
         IsTombstone = isTombstone;
         DeletedAtUnixMs = deletedAtUnixMs;
         DeletedBy = deletedBy;
+        ReceivedAtUnixMs = receivedAtUnixMs;
 
         if (reactions is not null)
         {

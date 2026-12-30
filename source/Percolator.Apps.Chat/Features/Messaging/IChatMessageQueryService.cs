@@ -6,7 +6,7 @@ public interface IChatMessageQueryService
 {
     Task<IReadOnlyList<ChatMessageReadModel>> GetMessagesAsync(
         ChannelId channelId,
-        ulong? beforeTimestampMs,
+        MessagePageCursor? before,
         int limit,
         ulong currentTimestampMs,
         CancellationToken ct = default);

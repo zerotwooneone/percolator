@@ -63,7 +63,8 @@ public sealed class ChatIntroductionTests
             _introConsentRepo,
             _invitationService,
             _contactRepo,
-            _peerConnectionService);
+            _peerConnectionService,
+            _eventPublisher);
 
         _payloadHandler = new ChatPayloadHandler(
             _chatRepo,

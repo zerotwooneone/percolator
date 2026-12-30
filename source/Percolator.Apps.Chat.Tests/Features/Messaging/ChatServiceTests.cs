@@ -51,7 +51,8 @@ public class ChatServiceTests
             _introConsentRepo,
             _invitationService,
             _contactRepo,
-            _peerConnectionService);
+            _peerConnectionService,
+            new RecordingEventPublisher());
     }
 
 

@@ -11,4 +11,5 @@ public sealed record MarkAsReadCommand(
     PayloadId UpToPayloadId,
     PublicIdentityId? RecipientIdentityId,
     DeviceId RecipientDeviceId,
-    DeliveryRoute Route);
+    DeliveryRoute Route,
+    ReadReceiptPolicy ReceiptPolicy = ReadReceiptPolicy.Send);

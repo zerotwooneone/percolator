@@ -11,6 +11,7 @@ using Percolator.Domain.Identities.Model;
 using Percolator.Domain.Identities.Ports;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
+using Percolator.PluginSdk.Events;
 using Percolator.PluginSdk.Profiles;
 
 namespace Percolator.Apps.Chat.Features.Messaging;
@@ -27,6 +28,7 @@ public sealed class ChatService : IChatService
     private readonly IPeerInvitationService _invitationService;
     private readonly IPeerContactRepository _contactRepo;
     private readonly IPeerConnectionService _peerConnectionService;
+    private readonly IEventPublisher _eventPublisher;
 
     public ChatService(
         IChatMessageRepository chatRepo,
@@ -38,7 +40,8 @@ public sealed class ChatService : IChatService
         IPeerIntroductionConsentRepository introConsentRepo,
         IPeerInvitationService invitationService,
         IPeerContactRepository contactRepo,
-        IPeerConnectionService peerConnectionService)
+        IPeerConnectionService peerConnectionService,
+        IEventPublisher eventPublisher)
     {
         _chatRepo = chatRepo ?? throw new ArgumentNullException(nameof(chatRepo));
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
@@ -50,6 +53,7 @@ public sealed class ChatService : IChatService
         _invitationService = invitationService ?? throw new ArgumentNullException(nameof(invitationService));
         _contactRepo = contactRepo ?? throw new ArgumentNullException(nameof(contactRepo));
         _peerConnectionService = peerConnectionService ?? throw new ArgumentNullException(nameof(peerConnectionService));
+        _eventPublisher = eventPublisher ?? throw new ArgumentNullException(nameof(eventPublisher));
     }
 
 
@@ -159,7 +163,8 @@ public sealed class ChatService : IChatService
             cleanReplyContext,
             command.LinkPreview,
             sanitizedAttachments,
-            expiresAtUnixMs);
+            expiresAtUnixMs,
+            receivedAtUnixMs: timestampUnixMs);
 
         await _chatRepo.AddAsync(message, ct).ConfigureAwait(false);
 

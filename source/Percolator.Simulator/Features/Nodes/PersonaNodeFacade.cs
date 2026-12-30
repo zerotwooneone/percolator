@@ -413,7 +413,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             var timeProvider = ports.Resolve<IDateTimeProvider>();
             var currentTimestampMs = (ulong)timeProvider.UtcNow.ToUnixTimeMilliseconds();
             var transcript = (await chatQuery.GetMessagesAsync(
-                    channelId, beforeTimestampMs: null, limit: 500, currentTimestampMs: currentTimestampMs, ct).ConfigureAwait(false))
+                    channelId, before: null, limit: 500, currentTimestampMs: currentTimestampMs, ct).ConfigureAwait(false))
                 .OrderBy(m => m.TimestampUnixMs)
                 .ToList();
 
@@ -524,7 +524,7 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
             var timeProvider = ports.Resolve<IDateTimeProvider>();
             var currentTimestampMs = (ulong)timeProvider.UtcNow.ToUnixTimeMilliseconds();
             var transcript = (await chatQuery.GetMessagesAsync(
-                    channelId, beforeTimestampMs: null, limit: 500, currentTimestampMs: currentTimestampMs, ct).ConfigureAwait(false))
+                    channelId, before: null, limit: 500, currentTimestampMs: currentTimestampMs, ct).ConfigureAwait(false))
                 .OrderBy(m => m.TimestampUnixMs)
                 .ToList();
             if (transcript.Count == 0)

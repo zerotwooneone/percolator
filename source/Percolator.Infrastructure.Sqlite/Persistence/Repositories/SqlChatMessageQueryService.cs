@@ -24,7 +24,7 @@ public sealed class SqlChatMessageQueryService : IChatMessageQueryService
 
     public async Task<IReadOnlyList<ChatMessageReadModel>> GetMessagesAsync(
         ChannelId channelId,
-        ulong? beforeTimestampMs,
+        MessagePageCursor? before,
         int limit,
         ulong currentTimestampMs,
         CancellationToken ct = default)
@@ -42,9 +42,12 @@ public sealed class SqlChatMessageQueryService : IChatMessageQueryService
             .Where(m => m.ChannelId == channelGuid &&
                         (m.ExpiresAtUnixMs == null || (long)m.ExpiresAtUnixMs > (long)currentTimestampMs));
 
-        if (beforeTimestampMs.HasValue)
+        if (before.HasValue)
         {
-            query = query.Where(m => m.TimestampUnixMs < beforeTimestampMs.Value);
+            // Transitional: wave-1 replaces this with the composite
+            // (OrderingTimestamp, Id) cursor predicate + ReceivedAtUnixMs ordering.
+            var beforeKey = before.Value.SortKeyUnixMs;
+            query = query.Where(m => m.TimestampUnixMs < beforeKey);
         }
 
         var entities = await query
@@ -195,7 +198,8 @@ public sealed class SqlChatMessageQueryService : IChatMessageQueryService
                 reactionGroups,
                 DeliveredAtUnixMs: entity.DeliveredAtUnixMs,
                 ReadAtUnixMs: entity.ReadAtUnixMs,
-                ExpiresAtUnixMs: entity.ExpiresAtUnixMs));
+                ExpiresAtUnixMs: entity.ExpiresAtUnixMs,
+                ReceivedAtUnixMs: entity.ReceivedAtUnixMs));
         }
 
         return result;

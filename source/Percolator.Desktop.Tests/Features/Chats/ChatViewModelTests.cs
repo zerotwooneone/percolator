@@ -102,7 +102,7 @@ public sealed class ChatViewModelTests
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
                 _channelId,
-                It.IsAny<ulong?>(),
+                It.IsAny<MessagePageCursor?>(),
                 It.IsAny<int>(),
                 It.IsAny<ulong>(),
                 It.IsAny<CancellationToken>()))
@@ -406,7 +406,7 @@ public sealed class ChatViewModelTests
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
                 _channelId,
-                It.IsAny<ulong?>(),
+                It.IsAny<MessagePageCursor?>(),
                 It.IsAny<int>(),
                 It.IsAny<ulong>(),
                 It.IsAny<CancellationToken>()))
@@ -473,7 +473,7 @@ public sealed class ChatViewModelTests
     private void SetupMessages(params ChatMessageReadModel[] messages) =>
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
                 _channelId,
-                It.IsAny<ulong?>(),
+                It.IsAny<MessagePageCursor?>(),
                 It.IsAny<int>(),
                 It.IsAny<ulong>(),
                 It.IsAny<CancellationToken>()))

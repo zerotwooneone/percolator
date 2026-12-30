@@ -63,7 +63,7 @@ public sealed class ChatReloadCoordinator : IDisposable
                     var nowMs = (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
                     return (IReadOnlyList<ChatMessageReadModel>?)await OffUiThread.RunAsync(t => _queryService.GetMessagesAsync(
                         _channelId,
-                        beforeTimestampMs: null,
+                        before: null,
                         limit: defaultPageSize,
                         currentTimestampMs: nowMs,
                         ct: t), ct).ConfigureAwait(false);
@@ -114,7 +114,7 @@ public sealed class ChatReloadCoordinator : IDisposable
         var nowMs = (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         var messages = await _queryService.GetMessagesAsync(
             _channelId,
-            beforeTimestampMs: null,
+            before: null,
             limit: limit,
             currentTimestampMs: nowMs,
             ct: ct).ConfigureAwait(false);

@@ -38,6 +38,7 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
             Content = record.Content ?? string.Empty,
             ExpireAfterSeconds = null,
             ExpiresAtUnixMs = record.ExpiresAtUnixMs,
+            ReceivedAtUnixMs = record.ReceivedAtUnixMs,
             DeliveredAtUnixMs = record.DeliveredAtUnixMs,
             ReadAtUnixMs = record.ReadAtUnixMs,
             EditedAtUnixMs = record.EditedAtUnixMs,
@@ -230,6 +231,7 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
 
         entity.Content = record.Content ?? string.Empty;
         entity.ExpiresAtUnixMs = record.ExpiresAtUnixMs;
+        entity.ReceivedAtUnixMs = record.ReceivedAtUnixMs;
         entity.DeliveredAtUnixMs = record.DeliveredAtUnixMs;
         entity.ReadAtUnixMs = record.ReadAtUnixMs;
         entity.EditedAtUnixMs = record.EditedAtUnixMs;
@@ -451,6 +453,7 @@ public sealed class SqlChatMessageRepository : IChatMessageRepository
             deletedBy,
             chatReactions,
             readAtUnixMs: entity.ReadAtUnixMs,
-            deliveredAtUnixMs: entity.DeliveredAtUnixMs);
+            deliveredAtUnixMs: entity.DeliveredAtUnixMs,
+            receivedAtUnixMs: entity.ReceivedAtUnixMs);
     }
 }
