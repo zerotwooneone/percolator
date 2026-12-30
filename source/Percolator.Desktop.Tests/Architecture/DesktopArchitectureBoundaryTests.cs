@@ -496,6 +496,14 @@ public sealed class DesktopArchitectureBoundaryTests
                      ancestor = ancestor.Parent)
                 {
                     var ancestorName = ancestor.Name.LocalName;
+                    // ItemsRepeater has no built-in scroller: ScrollViewer is its designed
+                    // scroll host — the attached layout virtualizes against the scroller's
+                    // viewport, so the scroller terminates the ancestor walk. WrapPanel and
+                    // unbounded StackPanel parents break its realization window and stay flagged.
+                    if (ancestorName == "ScrollViewer" && localName == "ItemsRepeater")
+                    {
+                        break;
+                    }
                     var isUnboundedStackPanel =
                         ancestorName == "StackPanel" &&
                         !string.Equals(

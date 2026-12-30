@@ -116,6 +116,12 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<Percolator.Desktop.Features.Chats.Services.IPeerProfileActionService,
             Percolator.Desktop.Features.Chats.Services.PeerProfileActionService>();
 
+        // F4: searchable emoji/Nerd-glyph catalog + host-agnostic picker VM
+        // (quick-react and composer-insert surfaces share the same VM).
+        services.AddSingleton<Percolator.Desktop.Features.Chats.Services.IEmojiCatalogService,
+            Percolator.Desktop.Features.Chats.Services.EmojiCatalogService>();
+        services.AddTransient<Percolator.Desktop.Features.Chats.ViewModels.EmojiPickerViewModel>();
+
         // DESK-14: mute-aware notification fanout — subscribes ChannelPayloadAppendedEvent
         // with the strict inbound-silence gate.
         services.AddHostedService<DesktopNotificationCoordinator>();
