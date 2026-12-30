@@ -1,7 +1,17 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/View.spec.md before modifying this file.
 
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Percolator.Desktop;
+using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Desktop.Features.Chats.Controls;
 using Percolator.Desktop.Features.Chats.Models;
+using Percolator.Desktop.Features.Chats.ViewModels;
+using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Identities;
 
 namespace Percolator.Desktop.Tests.Features.Chats;
 
@@ -312,5 +322,88 @@ public sealed class ChatTranscriptScrollEngineTests
 
         view.ItemsSource.Should().NotBeNull();
         view.IsPinnedToBottom.Should().BeTrue("a fresh transcript starts pinned to the tail");
+    }
+
+    // ----- mixed-row realization (RecyclingElementFactory per-type pools) -----
+
+    /// <summary>
+    /// Entry point for <see cref="HeadlessUnitTestSession.StartNew"/>: a windowing-capable
+    /// headless session is required to realize ItemsRepeater rows (the assembly-level
+    /// <c>SetupWithoutStarting</c> bootstrap registers no IWindowingPlatform).
+    /// </summary>
+    private sealed class TestAppBuilder
+    {
+        public static AppBuilder BuildAvaloniaApp() =>
+            AppBuilder.Configure<App>()
+                .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true });
+    }
+
+    private static ChatMessageViewModel NewMessageVm(bool isOutgoing)
+    {
+        var model = new ChatMessageModel(
+            PayloadId.New(),
+            ChannelId.New(),
+            PublicIdentityId.New(),
+            "Alice",
+            "hello",
+            DateTimeOffset.UtcNow,
+            isOutgoing);
+        return new ChatMessageViewModel(model);
+    }
+
+    [Test]
+    public void ChatTranscriptView_MixedRows_RealizePerType_AndBubbleKeepsVmDataContext()
+    {
+        var incoming = NewMessageVm(isOutgoing: false);
+        var outgoing = NewMessageVm(isOutgoing: true);
+
+        using var session = HeadlessUnitTestSession.StartNew(typeof(TestAppBuilder));
+        session.Dispatch(() =>
+        {
+            var view = new ChatTranscriptView
+            {
+                ItemsSource = new IChatTranscriptItem[]
+                {
+                    new TranscriptLoadMoreHeaderRow(IsLoading: false, HasOlderMessages: true),
+                    new TranscriptDateSeparatorRow(DateTimeOffset.Now.AddDays(-1)),
+                    incoming,
+                    new TranscriptUnreadDividerRow(UnreadCount: 1),
+                    new TranscriptDateSeparatorRow(DateTimeOffset.Now),
+                    outgoing,
+                },
+            };
+
+            var window = new Window { Width = 600, Height = 400, Content = view };
+            try
+            {
+                window.Show();
+                Dispatcher.UIThread.RunJobs();
+
+                var repeater = view.GetVisualDescendants().OfType<ItemsRepeater>().Single();
+
+                // GetOrCreateElement builds the row's template and assigns DataContext —
+                // a wrong-typed ControlTheme cast would throw InvalidCastException here
+                // (the exact failure the TranscriptMessageRow wrapper + DataContext-unwrap
+                // produced on first realization).
+                for (var i = 0; i < 6; i++)
+                {
+                    view.ScrollToItem(i);
+                    Dispatcher.UIThread.RunJobs();
+                    repeater.TryGetElement(i).Should().NotBeNull($"row {i} should realize");
+                }
+
+                repeater.TryGetElement(2)
+                    .Should().BeOfType<ChatMessageBubble>("the message template builds a bubble")
+                    .Which.DataContext.Should().BeSameAs(incoming,
+                        "the row IS the VM — no unwrap binding can leave a transient row DataContext");
+                repeater.TryGetElement(5)
+                    .Should().BeOfType<ChatMessageBubble>()
+                    .Which.DataContext.Should().BeSameAs(outgoing);
+            }
+            finally
+            {
+                window.Close();
+            }
+        }, CancellationToken.None);
     }
 }

@@ -17,10 +17,12 @@
         <controls:ChatTranscriptTemplateSelector x:Key="TranscriptTemplateSelector">
 
             <!-- Message row: the unified TemplatedControl bubble (F1) — direction,
-                 grouping, and lifecycle pseudo-classes derive from the VM DataContext. -->
+                 grouping, and lifecycle pseudo-classes derive from the VM DataContext.
+                 The item IS ChatMessageViewModel (IChatTranscriptItem): no DataContext
+                 unwrap, so the ControlTheme's compiled casts never see a wrapper row. -->
             <controls:ChatTranscriptTemplateSelector.MessageTemplate>
-                <DataTemplate x:DataType="models:TranscriptMessageRow">
-                    <controls:ChatMessageBubble DataContext="{Binding Message}" />
+                <DataTemplate x:DataType="vm:ChatMessageViewModel">
+                    <controls:ChatMessageBubble />
                 </DataTemplate>
             </controls:ChatTranscriptTemplateSelector.MessageTemplate>
 

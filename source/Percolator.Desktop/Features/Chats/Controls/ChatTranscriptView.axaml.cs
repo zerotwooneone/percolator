@@ -240,11 +240,11 @@ public partial class ChatTranscriptView : UserControl
                 else
                 {
                     var containsOutgoing = e.NewItems?
-                        .OfType<TranscriptMessageRow>()
-                        .Any(r => r.Message.IsOutgoing) == true;
+                        .OfType<ChatMessageViewModel>()
+                        .Any(r => r.IsOutgoing) == true;
                     var incomingCount = e.NewItems?
-                        .OfType<TranscriptMessageRow>()
-                        .Count(r => !r.Message.IsOutgoing) ?? 0;
+                        .OfType<ChatMessageViewModel>()
+                        .Count(r => !r.IsOutgoing) ?? 0;
                     ApplyUpdate(_engine.OnTailAppended(containsOutgoing, incomingCount));
                     // (A2) a tail append while already pinned never flips the flag — mark anyway.
                     TryMarkTailReadIfPinned();

@@ -37,8 +37,12 @@ public sealed record ChatMessageActions(
 
 /// <summary>
 /// Presentation ViewModel representing an individual chat message bubble in <see cref="ChatView"/> ([INV-DESKTOP-PRESENTATION-MODELS], [VM-001]).
+/// Implements <see cref="IChatTranscriptItem"/> directly so message rows reach
+/// <see cref="ChatMessageBubble"/> as the exact type its ControlTheme casts DataContext to —
+/// a wrapper row + <c>DataContext="{Binding Message}"</c> unwrap let the theme's compiled
+/// bindings transiently see the row and throw <see cref="InvalidCastException"/>.
 /// </summary>
-public sealed partial class ChatMessageViewModel : ViewModelBase
+public sealed partial class ChatMessageViewModel : ViewModelBase, IChatTranscriptItem
 {
     private readonly Func<ChatMessageViewModel, Emoji, Task>? _onAddReaction;
     private readonly ChatMessageActions _actions;

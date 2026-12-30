@@ -3,18 +3,16 @@
 namespace Percolator.Desktop.Features.Chats.Models;
 
 using System;
-using Percolator.Desktop.Features.Chats.ViewModels;
 
 /// <summary>
 /// Discriminated transcript row model ([INV-DESKTOP-PRESENTATION-MODELS]) consumed by
-/// ChatTranscriptView's DataTemplateSelector — heterogeneous rows without ListBox selection chrome.
+/// ChatTranscriptView's RecyclingElementFactory — heterogeneous rows without ListBox
+/// selection chrome. Message rows are <c>ChatMessageViewModel</c> itself (it implements
+/// this marker) so the bubble's DataContext is never a transient wrapper type.
 /// </summary>
 public interface IChatTranscriptItem
 {
 }
-
-/// <summary>A single chat message bubble row.</summary>
-public sealed record TranscriptMessageRow(ChatMessageViewModel Message) : IChatTranscriptItem;
 
 /// <summary>Date separator between message groups ("Today", "Yesterday", or the date).</summary>
 public sealed record TranscriptDateSeparatorRow(DateTimeOffset Date) : IChatTranscriptItem;

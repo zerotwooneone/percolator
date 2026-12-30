@@ -68,7 +68,7 @@ public partial class ChatView : UserControl
         var index = 0;
         foreach (var item in items)
         {
-            if (item is TranscriptMessageRow row && row.Message.Id == parentId)
+            if (item is ChatMessageViewModel row && row.Id == parentId)
             {
                 Transcript.ScrollToItem(index);
                 return;

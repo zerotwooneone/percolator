@@ -747,7 +747,7 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     /// <summary>
     /// Rebuilds the heterogeneous row list keyed-in-place: load-more header, date
-    /// separators, the unread divider, then one <see cref="TranscriptMessageRow"/> per VM.
+    /// separators, the unread divider, then one <see cref="ChatMessageViewModel"/> per VM.
     /// </summary>
     private void SyncTranscriptRows()
     {
@@ -771,7 +771,7 @@ public sealed partial class ChatViewModel : ViewModelBase
                 desired.Add(new TranscriptUnreadDividerRow(_initialUnreadCount));
             }
 
-            desired.Add(new TranscriptMessageRow(vm));
+            desired.Add(vm);
         }
 
         ObservableListDiff.SyncInPlace(_transcriptRows, desired, TranscriptRowKey);
@@ -783,7 +783,7 @@ public sealed partial class ChatViewModel : ViewModelBase
         TranscriptLoadMoreHeaderRow => "load-more",
         TranscriptUnreadDividerRow => "unread-divider",
         TranscriptDateSeparatorRow sep => ("sep", sep.Date.Date),
-        TranscriptMessageRow msg => ("msg", msg.Message.Id.Value),
+        ChatMessageViewModel msg => ("msg", msg.Id.Value),
         _ => item,
     };
 
