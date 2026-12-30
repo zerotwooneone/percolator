@@ -78,7 +78,7 @@
 
         <Setter Property="Template">
             <ControlTemplate x:DataType="vm:ChatMessageViewModel">
-                <Grid ColumnDefinitions="Auto,*,Auto">
+                <Grid ColumnDefinitions="Auto,*">
 
                     <!-- Right-click actions (F1): Copy / Reply / Edit / React / Delete.
                          DataContext inherits from the templated control. -->
@@ -119,6 +119,10 @@
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                    Margin="4,0,0,2" />
 
+                        <!-- Bubble + hover pill share one auto-sized overlay cell: the pill
+                             hugs the bubble edge regardless of message width, and never shifts
+                             layout (it overlays, it does not measure). -->
+                        <Grid Name="PART_BubbleRow">
                         <Border Name="PART_Bubble"
                                 BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                 Padding="{StaticResource ChatBubblePadding}"
@@ -273,6 +277,52 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- Floating hover action bar (F1): overlays the bubble's top edge —
+                             never participates in measure, so nothing shifts on hover, and
+                             :flyout-open keeps it rendered while a menu/picker anchored to
+                             it is open. -->
+                        <Border Name="PART_HoverPill"
+                                Background="{DynamicResource ChatHoverPillBackgroundBrush}"
+                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="{StaticResource ChatHoverPillCornerRadius}"
+                                Padding="2"
+                                VerticalAlignment="Top">
+                            <StackPanel Orientation="Horizontal" Spacing="2">
+                                <Button Name="PART_QuickReact"
+                                        Classes="plain"
+                                        Padding="6,4"
+                                        Focusable="False"
+                                        ToolTip.Tip="React with emoji…">
+                                    <TextBlock Text="😊" FontSize="12" FontFamily="{DynamicResource ChatGlyphFallbackFamily}" />
+                                </Button>
+                                <Button Classes="plain"
+                                        Padding="6,4"
+                                        Focusable="False"
+                                        ToolTip.Tip="Reply"
+                                        Command="{Binding ReplyCommand}">
+                                    <TextBlock Text="↩" FontSize="12" FontFamily="{DynamicResource ChatGlyphFallbackFamily}" />
+                                </Button>
+                                <Button Name="PART_MoreActions"
+                                        Classes="plain"
+                                        Padding="6,4"
+                                        Focusable="False"
+                                        ToolTip.Tip="More actions">
+                                    <TextBlock Text="⋯" FontSize="12" />
+                                    <Button.Flyout>
+                                        <MenuFlyout x:DataType="vm:ChatMessageViewModel">
+                                            <MenuItem Header="React 👍" Command="{Binding AddReactionCommand}" CommandParameter="👍" />
+                                            <MenuItem Header="Edit" Command="{Binding EditCommand}" />
+                                            <MenuItem Header="Copy" Command="{Binding CopyCommand}" />
+                                            <Separator />
+                                            <MenuItem Header="Delete" Command="{Binding DeleteMessageCommand}" />
+                                        </MenuFlyout>
+                                    </Button.Flyout>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
                         <!-- Failed-send row: reason + explicit retry affordance (:failed). -->
                         <StackPanel Name="PART_FailedRow"
                                     Orientation="Horizontal"
@@ -330,50 +380,6 @@
                         </ItemsControl>
                     </StackPanel>
 
-                    <!-- Floating hover action bar (F1): Quick-React 😊, Reply ↩, More ⋯.
-                         Visibility is style-driven (:pointerover shows, :tombstone/:sending hide). -->
-                    <Border Name="PART_HoverPill"
-                            Grid.Column="2"
-                            Background="{DynamicResource ChatHoverPillBackgroundBrush}"
-                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            CornerRadius="{StaticResource ChatHoverPillCornerRadius}"
-                            Padding="2"
-                            Margin="6,0"
-                            VerticalAlignment="Top">
-                        <StackPanel Orientation="Horizontal" Spacing="2">
-                            <Button Classes="plain"
-                                    Padding="6,4"
-                                    Focusable="False"
-                                    ToolTip.Tip="Quick react"
-                                    Command="{Binding AddReactionCommand}"
-                                    CommandParameter="👍">
-                                <TextBlock Text="😊" FontSize="12" FontFamily="{DynamicResource ChatGlyphFallbackFamily}" />
-                            </Button>
-                            <Button Classes="plain"
-                                    Padding="6,4"
-                                    Focusable="False"
-                                    ToolTip.Tip="Reply"
-                                    Command="{Binding ReplyCommand}">
-                                <TextBlock Text="↩" FontSize="12" FontFamily="{DynamicResource ChatGlyphFallbackFamily}" />
-                            </Button>
-                            <Button Classes="plain"
-                                    Padding="6,4"
-                                    Focusable="False"
-                                    ToolTip.Tip="More actions">
-                                <TextBlock Text="⋯" FontSize="12" />
-                                <Button.Flyout>
-                                    <MenuFlyout x:DataType="vm:ChatMessageViewModel">
-                                        <MenuItem Header="React 👍" Command="{Binding AddReactionCommand}" CommandParameter="👍" />
-                                        <MenuItem Header="Edit" Command="{Binding EditCommand}" />
-                                        <MenuItem Header="Copy" Command="{Binding CopyCommand}" />
-                                        <Separator />
-                                        <MenuItem Header="Delete" Command="{Binding DeleteMessageCommand}" />
-                                    </MenuFlyout>
-                                </Button.Flyout>
-                            </Button>
-                        </StackPanel>
-                    </Border>
                 </Grid>
             </ControlTemplate>
         </Setter>
@@ -461,15 +467,30 @@
             <Setter Property="IsVisible" Value="False" />
         </Style>
 
-        <!-- Hover pill: beside the bubble, opposite the avatar side -->
+        <!-- Bubble row: the auto-width wrapper the pill overlays; hugs the bubble's
+             outer edge by direction (right for incoming, left for outgoing). -->
+        <Style Selector="^ /template/ Grid#PART_BubbleRow">
+            <Setter Property="HorizontalAlignment" Value="Left" />
+        </Style>
+        <Style Selector="^:outgoing /template/ Grid#PART_BubbleRow">
+            <Setter Property="HorizontalAlignment" Value="Right" />
+        </Style>
+
+        <!-- Hover pill: overlaid beside the bubble's top edge (never in layout measure).
+             Shown while hovered OR while one of its flyouts is open. -->
         <Style Selector="^ /template/ Border#PART_HoverPill">
             <Setter Property="IsVisible" Value="False" />
-            <Setter Property="Grid.Column" Value="2" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="Margin" Value="0,-14,6,0" />
         </Style>
         <Style Selector="^:outgoing /template/ Border#PART_HoverPill">
-            <Setter Property="Grid.Column" Value="0" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="Margin" Value="6,-14,0,0" />
         </Style>
         <Style Selector="^:pointerover /template/ Border#PART_HoverPill">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="^:flyout-open /template/ Border#PART_HoverPill">
             <Setter Property="IsVisible" Value="True" />
         </Style>
         <Style Selector="^:tombstone /template/ Border#PART_HoverPill">

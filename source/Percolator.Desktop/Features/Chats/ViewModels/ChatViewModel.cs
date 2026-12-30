@@ -204,6 +204,10 @@ public sealed partial class ChatViewModel : ViewModelBase
     /// <summary>Raised when a reply quote is invoked — the view scrolls the parent row into view.</summary>
     public event Action<PayloadId>? JumpToMessageRequested;
 
+    /// <summary>Picker-factory seam shared with <see cref="ChatComposerViewModel"/> — the transcript
+    /// host uses it for the bubble reaction picker (F1/F4).</summary>
+    public Func<EmojiPickerViewModel> EmojiPickerViewModelFactory => _emojiPickerViewModelFactory;
+
     public string RouteBadgeText => RouteType == ConversationRouteType.Relayed ? "Relayed" : RouteType.ToString();
 
     public ChatViewModel(

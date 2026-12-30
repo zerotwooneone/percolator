@@ -22,7 +22,7 @@
                     <Button Grid.Column="1" Classes="shell-icon"
                             Content="✕"
                             Command="{Binding CloseCommand}"
-                            ToolTip.Tip="Close inspector" />
+                            ToolTip.Tip="Close info panel" />
                 </Grid>
             </Border>
 

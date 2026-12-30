@@ -145,7 +145,7 @@
                             Classes.active="{Binding IsInspectorOpen}"
                             Padding="8,6"
                             Command="{Binding ToggleInspectorCommand}"
-                            ToolTip.Tip="Toggle inspector">
+                            ToolTip.Tip="Toggle info panel">
                         <ui:FASymbolIcon Symbol="ContactInfo" FontSize="16" />
                     </Button>
                 </StackPanel>

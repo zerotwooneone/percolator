@@ -8,6 +8,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Metadata;
 using Avalonia.Controls.Primitives;
+using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using Percolator.Desktop.Common.Controls;
 using Percolator.Desktop.Features.Chats.ViewModels;
@@ -31,7 +32,8 @@ using Percolator.Desktop.Features.Chats.ViewModels;
     FailedPseudoClass,
     SendingPseudoClass,
     EditedPseudoClass,
-    HasReactionsPseudoClass)]
+    HasReactionsPseudoClass,
+    FlyoutOpenPseudoClass)]
 [TemplatePart(PartAvatarSlot, typeof(Panel))]
 [TemplatePart(PartAvatar, typeof(PeerAvatar))]
 [TemplatePart(PartAuthorHeader, typeof(TextBlock))]
@@ -47,6 +49,8 @@ using Percolator.Desktop.Features.Chats.ViewModels;
 [TemplatePart(PartReactions, typeof(ItemsControl))]
 [TemplatePart(PartFailedRow, typeof(Panel))]
 [TemplatePart(PartHoverPill, typeof(Border))]
+[TemplatePart(PartQuickReact, typeof(Button))]
+[TemplatePart(PartMoreActions, typeof(Button))]
 public class ChatMessageBubble : TemplatedControl
 {
     // ---- Pseudo-class names (the ControlTheme styles these) ----
@@ -58,6 +62,7 @@ public class ChatMessageBubble : TemplatedControl
     public const string SendingPseudoClass = ":sending";
     public const string EditedPseudoClass = ":edited";
     public const string HasReactionsPseudoClass = ":has-reactions";
+    public const string FlyoutOpenPseudoClass = ":flyout-open";
 
     // ---- Template part names (see Features/Chats/Themes/ChatMessageBubble.axaml) ----
     public const string PartAvatarSlot = "PART_AvatarSlot";
@@ -75,11 +80,29 @@ public class ChatMessageBubble : TemplatedControl
     public const string PartReactions = "PART_Reactions";
     public const string PartFailedRow = "PART_FailedRow";
     public const string PartHoverPill = "PART_HoverPill";
+    public const string PartQuickReact = "PART_QuickReact";
+    public const string PartMoreActions = "PART_MoreActions";
+
+    /// <summary>
+    /// Bubbles up to the transcript host when the hover pill's \U0001f60a button is pressed —
+    /// the host opens the emoji/Nerd picker flyout anchored at <see cref="RoutedEventArgs.Source"/>.
+    /// </summary>
+    public static readonly RoutedEvent<RoutedEventArgs> ReactionPickerRequestedEvent =
+        RoutedEvent.Register<ChatMessageBubble, RoutedEventArgs>(
+            nameof(ReactionPickerRequested), RoutingStrategies.Bubble);
+
+    public event EventHandler<RoutedEventArgs>? ReactionPickerRequested
+    {
+        add => AddHandler(ReactionPickerRequestedEvent, value);
+        remove => RemoveHandler(ReactionPickerRequestedEvent, value);
+    }
 
     private ChatMessageViewModel? _viewModel;
 
     private Border? _bubble;
     private Border? _hoverPill;
+    private Button? _quickReact;
+    private Button? _moreActions;
 
     /// <summary>Current derived visual state; exposed for inspection/testing.</summary>
     internal ChatBubbleVisualState VisualState { get; private set; }
@@ -118,7 +141,48 @@ public class ChatMessageBubble : TemplatedControl
         // Template parts are resolved exclusively here ([CB-005]).
         _bubble = e.NameScope.Find<Border>(PartBubble);
         _hoverPill = e.NameScope.Find<Border>(PartHoverPill);
+
+        if (_quickReact is not null)
+        {
+            _quickReact.Click -= OnQuickReactClick;
+        }
+        if (_moreActions?.Flyout is not null)
+        {
+            _moreActions.Flyout.Opened -= OnPillFlyoutOpened;
+            _moreActions.Flyout.Closed -= OnPillFlyoutClosed;
+        }
+
+        _quickReact = e.NameScope.Find<Button>(PartQuickReact);
+        _moreActions = e.NameScope.Find<Button>(PartMoreActions);
+
+        if (_quickReact is not null)
+        {
+            _quickReact.Click += OnQuickReactClick;
+        }
+        if (_moreActions?.Flyout is not null)
+        {
+            _moreActions.Flyout.Opened += OnPillFlyoutOpened;
+            _moreActions.Flyout.Closed += OnPillFlyoutClosed;
+        }
     }
+
+    /// <summary>
+    /// The \U0001f60a button asks the host for the full emoji/Nerd picker instead of
+    /// dispatching a hardcoded reaction — the routed event carries the button as
+    /// <see cref="RoutedEventArgs.Source"/> for flyout anchoring.
+    /// </summary>
+    private void OnQuickReactClick(object? sender, RoutedEventArgs e) =>
+        RaiseEvent(new RoutedEventArgs(ReactionPickerRequestedEvent, _quickReact));
+
+    private void OnPillFlyoutOpened(object? sender, EventArgs e) => SetFlyoutOpen(true);
+
+    private void OnPillFlyoutClosed(object? sender, EventArgs e) => SetFlyoutOpen(false);
+
+    /// <summary>
+    /// Marks/unmarks <c>:flyout-open</c> while a flyout anchored inside the pill is open so
+    /// the pill (and therefore its anchor buttons) stays rendered after the pointer leaves.
+    /// </summary>
+    internal void SetFlyoutOpen(bool open) => PseudoClasses.Set(FlyoutOpenPseudoClass, open);
 
     private void HookViewModel()
     {

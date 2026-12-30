@@ -22,7 +22,18 @@ public partial class ChatView : UserControl
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
+        Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object? sender, RoutedEventArgs e)
+    {
+        // Reload with the same DataContext fires no DataContextChanged ([CB-004]).
+        if (_viewModel is null && DataContext is ChatViewModel vm)
+        {
+            _viewModel = vm;
+            vm.JumpToMessageRequested += OnJumpToMessageRequested;
+        }
     }
 
     private void OnUnloaded(object? sender, RoutedEventArgs e) => Unwire();

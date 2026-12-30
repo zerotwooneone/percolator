@@ -13,7 +13,10 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Desktop.Features.Chats.Models;
+using Percolator.Desktop.Features.Chats.ViewModels;
 
 /// <summary>
 /// F2 transcript surface: virtualized <see cref="ItemsRepeater"/> inside a
@@ -72,6 +75,8 @@ public partial class ChatTranscriptView : UserControl
     private double _anchorOldOffset;
     private double _anchorOldExtent;
 
+    private Window? _topLevelWindow;
+
     public ChatTranscriptView()
     {
         InitializeComponent();
@@ -81,6 +86,10 @@ public partial class ChatTranscriptView : UserControl
 
         NewMessagesPill.Click += OnNewMessagesPillClick;
         TranscriptRepeater.ItemsSource = ItemsSource;
+
+        // F1/F4: the bubble's 😊 hover button routes here for the full emoji/Nerd
+        // reaction picker (same host seam the composer uses for insertion).
+        AddHandler(ChatMessageBubble.ReactionPickerRequestedEvent, OnBubbleReactionPickerRequested);
     }
 
     public IEnumerable<IChatTranscriptItem>? ItemsSource
@@ -118,9 +127,9 @@ public partial class ChatTranscriptView : UserControl
             }
 
             TailVisibleChanged?.Invoke(this, EventArgs.Empty);
-            if (value && IsWindowActive())
+            if (value)
             {
-                TryExecuteCommand(MarkTailReadCommand);
+                TryMarkTailReadIfPinned();
             }
         }
     }
@@ -159,6 +168,15 @@ public partial class ChatTranscriptView : UserControl
         TranscriptScrollViewer.ScrollChanged += OnScrollViewerScrollChanged;
         TranscriptScrollViewer.PointerWheelChanged += OnUserWheelChanged;
         SubscribeToSource();
+        _topLevelWindow = TopLevel.GetTopLevel(this) as Window;
+        if (_topLevelWindow is not null)
+        {
+            _topLevelWindow.Activated += OnTopLevelWindowActivated;
+        }
+
+        // (A2) Conversation opened with the tail already loaded and the window active —
+        // the initial reset lands before attach, so the pin-transition path never fires.
+        TryMarkTailReadIfPinned();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -166,6 +184,11 @@ public partial class ChatTranscriptView : UserControl
         base.OnDetachedFromVisualTree(e);
         TranscriptScrollViewer.ScrollChanged -= OnScrollViewerScrollChanged;
         TranscriptScrollViewer.PointerWheelChanged -= OnUserWheelChanged;
+        if (_topLevelWindow is not null)
+        {
+            _topLevelWindow.Activated -= OnTopLevelWindowActivated;
+            _topLevelWindow = null;
+        }
         UnsubscribeFromSource();
         CancelScrollAnimation();
         _pendingScrollAction = TranscriptScrollAction.None;
@@ -201,6 +224,8 @@ public partial class ChatTranscriptView : UserControl
                 _lastKnownItemCount = CountItems(ItemsSource);
                 UpdateHeaderState();
                 ApplyUpdate(_engine.OnItemsReset());
+                // (A2) initial page / channel reload landing while pinned + focused.
+                TryMarkTailReadIfPinned();
                 break;
 
             case NotifyCollectionChangedAction.Add when e.NewStartingIndex >= 0:
@@ -221,6 +246,8 @@ public partial class ChatTranscriptView : UserControl
                         .OfType<TranscriptMessageRow>()
                         .Count(r => !r.Message.IsOutgoing) ?? 0;
                     ApplyUpdate(_engine.OnTailAppended(containsOutgoing, incomingCount));
+                    // (A2) a tail append while already pinned never flips the flag — mark anyway.
+                    TryMarkTailReadIfPinned();
                 }
 
                 _lastKnownItemCount += e.NewItems?.Count ?? 0;
@@ -420,6 +447,70 @@ public partial class ChatTranscriptView : UserControl
         }
 
         TranscriptRepeater.GetOrCreateElement(index)?.BringIntoView();
+    }
+
+    /// <summary>
+    /// Opens <see cref="EmojiPickerFlyout"/> anchored to the bubble's \U0001f60a button; a
+    /// pick toggles the reaction via <see cref="ChatMessageViewModel.ToggleReactionCommand"/>
+    /// (F1/F4 — identical flyout lifecycle to <see cref="ChatComposer"/>'s insert path).
+    /// </summary>
+    private void OnBubbleReactionPickerRequested(object? sender, RoutedEventArgs e)
+    {
+        if (e.Source is not Control anchor ||
+            anchor.FindAncestorOfType<ChatMessageBubble>() is not { } bubble ||
+            bubble.DataContext is not ChatMessageViewModel messageVm ||
+            DataContext is not ChatViewModel chatVm)
+        {
+            return;
+        }
+
+        var pickerVm = chatVm.EmojiPickerViewModelFactory?.Invoke();
+        if (pickerVm is null)
+        {
+            return;
+        }
+
+        var picker = new EmojiPickerFlyout(pickerVm);
+        var flyout = new Flyout
+        {
+            Content = picker,
+            Placement = PlacementMode.Top,
+        };
+
+        bubble.SetFlyoutOpen(true);
+        picker.EmojiPicked += glyph =>
+        {
+            var emoji = Emoji.Create(glyph);
+            if (emoji.IsSuccess)
+            {
+                _ = messageVm.ToggleReactionCommand.ExecuteAsync(emoji.Value!);
+            }
+            flyout.Hide();
+        };
+        picker.DismissRequested += (_, _) => flyout.Hide();
+        flyout.Closed += (_, _) =>
+        {
+            bubble.SetFlyoutOpen(false);
+            pickerVm.Dispose();
+        };
+
+        flyout.ShowAt(anchor);
+    }
+
+    private void OnTopLevelWindowActivated(object? sender, EventArgs e) => TryMarkTailReadIfPinned();
+
+    /// <summary>
+    /// (A2) Fires <see cref="MarkTailReadCommand"/> whenever the tail is readable now —
+    /// pinned, attached to a live host, and the window focused. Covers the three cases
+    /// the pin-transition edge misses: appended-while-pinned, window re-focus, and
+    /// first-load-into-an-active-window.
+    /// </summary>
+    private void TryMarkTailReadIfPinned()
+    {
+        if (_isPinnedToBottom && TopLevel.GetTopLevel(this) is not null && IsWindowActive())
+        {
+            TryExecuteCommand(MarkTailReadCommand);
+        }
     }
 
     private bool IsWindowActive() =>
