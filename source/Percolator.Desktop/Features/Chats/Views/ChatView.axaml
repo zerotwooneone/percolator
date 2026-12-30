@@ -3,62 +3,107 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:Percolator.Desktop.Features.Chats.ViewModels"
              xmlns:models="using:Percolator.Desktop.Features.Chats.Models"
-             xmlns:controls="using:Percolator.Desktop.Features.Chats.Controls"
              xmlns:common="using:Percolator.Desktop.Common.Controls"
-             xmlns:converters="using:Percolator.Desktop.Common.Converters"
+             xmlns:controls="using:Percolator.Desktop.Features.Chats.Controls"
+             xmlns:ui="using:FluentAvalonia.UI.Controls"
+             xmlns:shellvm="using:Percolator.Desktop.Features.Shell.ViewModels"
              x:Class="Percolator.Desktop.Features.Chats.Views.ChatView"
              x:DataType="vm:ChatViewModel">
 
-    <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto">
-        <!-- 1. Conversation Header -->
-        <Border Grid.Row="0"
-                Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
-                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                BorderThickness="0,0,0,1"
-                Padding="16,10">
-            <StackPanel>
-                <Grid ColumnDefinitions="*,Auto">
-                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                    <Button Classes="subtle"
-                            Padding="0"
-                            Command="{Binding OpenInspectorCommand}"
-                            ToolTip.Tip="Open conversation inspector">
-                        <TextBlock Text="{Binding ConversationTitle}"
-                                   FontSize="16"
-                                   FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                                   VerticalAlignment="Center" />
-                    </Button>
+    <!-- Wave 3 composition: one 48px header (☰ | peer pill | route badge | timer |
+         introduce | inspector toggle) + intro banner + transfers strip + F2
+         transcript surface + F3 composer. Message chrome lives in the bubble
+         control/theme; scroll mechanics live in ChatTranscriptView code-behind. -->
+    <UserControl.Styles>
+        <Style Selector="Button.header-peer-pill">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Padding" Value="6,4" />
+            <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
+        </Style>
+        <Style Selector="Button.header-peer-pill:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="Border.route-badge">
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="6,1" />
+        </Style>
+        <Style Selector="Button.header-inspector-toggle">
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="Button.header-inspector-toggle.active">
+            <Setter Property="Foreground" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+        </Style>
+    </UserControl.Styles>
 
-                    <!-- Route badge -->
-                    <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            CornerRadius="10"
-                            Padding="8,2"
+    <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
+
+        <!-- 0. Unified conversation header (B2). The ☰ routes to the shell VM via $parent[Window]. -->
+        <Border Grid.Row="0"
+                Height="48"
+                Padding="8,0"
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+                <Button Grid.Column="0"
+                        Classes="shell-icon"
+                        Command="{Binding $parent[Window].((shellvm:MainWindowViewModel)DataContext).ToggleChatsSidebarCommand}"
+                        ToolTip.Tip="Toggle chats sidebar">
+                    <ui:FASymbolIcon Symbol="GlobalNavigationButton" FontSize="14" />
+                </Button>
+
+                <Button Grid.Column="1"
+                        Classes="header-peer-pill"
+                        HorizontalAlignment="Left"
+                        Margin="8,0,0,0"
+                        Command="{Binding OpenInspectorCommand}"
+                        ToolTip.Tip="Open conversation details">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <common:PeerAvatar DisplayName="{Binding ConversationTitle}"
+                                           IdentityKeyHex="{Binding HeaderIdentityKeyHex}"
+                                           AvatarBytes="{Binding ConversationAvatarBytes}"
+                                           AvatarSize="28"
+                                           ShowPresence="False" />
+                        <TextBlock Text="{Binding ConversationTitle}"
+                                   Theme="{StaticResource BodyStrongTextBlockStyle}"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
+                                   MaxWidth="320" />
+                        <TextBlock Text="⌄"
+                                   FontSize="10"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
+                <StackPanel Grid.Column="2"
+                            Orientation="Horizontal"
+                            Spacing="8"
                             VerticalAlignment="Center">
-                        <TextBlock Text="{Binding RouteType}"
-                                   FontSize="11"
+
+                    <!-- Delivery route badge -->
+                    <Border Classes="route-badge" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding RouteBadgeText}"
+                                   Theme="{StaticResource CaptionTextBlockStyle}"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                     </Border>
-                </StackPanel>
 
-                <!-- Header Actions -->
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <!-- Disappearing message indicator in header -->
+                    <!-- Persisted disappearing-message timer (A3) -->
                     <StackPanel Orientation="Horizontal"
                                 Spacing="4"
                                 VerticalAlignment="Center"
                                 IsVisible="{Binding IsExpiringMessagesEnabled}">
                         <TextBlock Text="⏱" FontSize="12" VerticalAlignment="Center" />
                         <TextBlock Text="{Binding ExpiringTimerLabel}"
-                                   FontSize="12"
+                                   Theme="{StaticResource CaptionTextBlockStyle}"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}"
                                    VerticalAlignment="Center" />
                     </StackPanel>
 
-                    <!-- Introduce Contact Action (1:1 conversations only) -->
-                    <Button Content="🤝 Introduce Contact..."
+                    <!-- Introduce Contact (direct conversations only) -->
+                    <Button Content="🤝 Introduce"
                             Classes="subtle"
                             FontSize="12"
                             Padding="8,4"
@@ -92,30 +137,20 @@
                             </Flyout>
                         </Button.Flyout>
                     </Button>
+
+                    <!-- Inspector drawer toggle (active state bound) -->
+                    <Button Classes="header-inspector-toggle plain"
+                            Classes.active="{Binding IsInspectorOpen}"
+                            Padding="8,6"
+                            Command="{Binding ToggleInspectorCommand}"
+                            ToolTip.Tip="Toggle inspector">
+                        <ui:FASymbolIcon Symbol="ContactInfo" FontSize="16" />
+                    </Button>
                 </StackPanel>
             </Grid>
-
-            <!-- DESK-12: compact amber banner on peer key rotation (SYS-KEY-CHANGE-TRUST-HALT) -->
-            <Button Classes="subtle"
-                    HorizontalAlignment="Stretch"
-                    HorizontalContentAlignment="Left"
-                    Margin="0,8,0,0"
-                    Command="{Binding OpenInspectorCommand}"
-                    IsVisible="{Binding SafetyNumberNeedsApproval}"
-                    ToolTip.Tip="Open the inspector to review">
-                <Border Background="#33FFB900"
-                        CornerRadius="4"
-                        Padding="8,4">
-                    <TextBlock Text="⚠ Safety number changed — review before sending."
-                               Foreground="#FFB45309"
-                               FontSize="12"
-                               FontWeight="Medium" />
-                </Border>
-            </Button>
-            </StackPanel>
         </Border>
 
-        <!-- 2. Pending Introduction Consent Banner -->
+        <!-- 1. Pending Introduction Consent Banner -->
         <Border Grid.Row="1"
                 Background="#334CAF50"
                 BorderBrush="#FF4CAF50"
@@ -144,24 +179,8 @@
             </Grid>
         </Border>
 
-        <!-- 3. Pending Connection Banner -->
+        <!-- 2. Active Swarm File Transfers Strip -->
         <Border Grid.Row="2"
-                Background="#33FFC107"
-                BorderBrush="#FFFFC107"
-                BorderThickness="0,0,0,1"
-                Padding="12,8"
-                IsVisible="{Binding IsPendingOutbound}">
-            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
-                <TextBlock Text="⚠️" VerticalAlignment="Center" />
-                <TextBlock Text="Waiting for peer to accept connection request."
-                           Foreground="#FFFFD54F"
-                           FontWeight="Medium"
-                           VerticalAlignment="Center" />
-            </StackPanel>
-        </Border>
-
-        <!-- 4. Active Swarm File Transfers Strip -->
-        <Border Grid.Row="3"
                 Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
                 BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                 BorderThickness="0,0,0,1"
@@ -177,7 +196,6 @@
                                 Padding="10,8"
                                 Margin="0,0,0,6">
                             <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="*,Auto">
-                                <!-- Top row: Name, Badge, Peer/Stream info -->
                                 <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <TextBlock Text="📦" FontSize="14" VerticalAlignment="Center" />
                                     <TextBlock Text="{Binding RootBundleName}" FontWeight="SemiBold" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="250" />
@@ -189,7 +207,6 @@
                                             VerticalAlignment="Center">
                                         <TextBlock Text="{Binding StatusBadgeText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                     </Border>
-                                    <!-- Active Seeding Badge -->
                                     <Border Background="#334CAF50"
                                             BorderBrush="#FF4CAF50"
                                             BorderThickness="1"
@@ -202,9 +219,7 @@
                                     <TextBlock Text="{Binding PeersText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                 </StackPanel>
 
-                                <!-- Action buttons -->
                                 <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                    <!-- Inbound accept/decline -->
                                     <Button Content="Accept"
                                             Classes="accent"
                                             Padding="8,2"
@@ -217,16 +232,12 @@
                                             FontSize="11"
                                             IsVisible="{Binding IsPendingConsent}"
                                             Command="{Binding CancelCommand}" />
-
-                                    <!-- Seeding stop -->
                                     <Button Content="Stop Seeding"
                                             Classes="subtle"
                                             Padding="8,2"
                                             FontSize="11"
                                             IsVisible="{Binding IsSeeding}"
                                             Command="{Binding StopSeedingCommand}" />
-
-                                    <!-- InFlight Pause/Cancel -->
                                     <Button Content="Pause"
                                             Classes="subtle"
                                             Padding="8,2"
@@ -239,8 +250,6 @@
                                             FontSize="11"
                                             IsVisible="{Binding IsInFlight}"
                                             Command="{Binding CancelCommand}" />
-
-                                    <!-- Paused Resume/Cancel -->
                                     <Button Content="Resume"
                                             Classes="accent"
                                             Padding="8,2"
@@ -255,7 +264,6 @@
                                             Command="{Binding CancelCommand}" />
                                 </StackPanel>
 
-                                <!-- Middle row: Progress bar -->
                                 <ProgressBar Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
                                              Value="{Binding ProgressPercentage}"
                                              Minimum="0" Maximum="100"
@@ -264,14 +272,11 @@
                                              Margin="0,6,0,4"
                                              IsVisible="{Binding !IsPendingConsent}" />
 
-                                <!-- Bottom row: Progress text, speed, failure feedback -->
                                 <Grid Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" Margin="0,2,0,0">
                                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
                                         <TextBlock Text="{Binding ProgressText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                         <TextBlock Text="{Binding SpeedText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" IsVisible="{Binding SpeedText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                                     </StackPanel>
-
-                                    <!-- NAT-traversal failure feedback text -->
                                     <TextBlock Grid.Column="1"
                                                Text="{Binding FailureFeedback}"
                                                FontSize="10"
@@ -286,238 +291,27 @@
             </ItemsControl>
         </Border>
 
-        <!-- 5. Message List Transcript -->
-        <ListBox Grid.Row="4"
-                 ItemsSource="{Binding Messages}"
-                 Background="Transparent"
-                 BorderThickness="0"
-                 Padding="16,12">
-            <ListBox.ItemsPanel>
-                <ItemsPanelTemplate>
-                    <VirtualizingStackPanel VerticalAlignment="Bottom" />
-                </ItemsPanelTemplate>
-            </ListBox.ItemsPanel>
-            <ListBox.ItemTemplate>
-                <DataTemplate x:DataType="vm:ChatMessageViewModel">
-                    <Grid Margin="{Binding IsContinuation, Converter={x:Static converters:ContinuationMarginConverter.Instance}}">
-                        <!-- Outgoing Message Bubble (Right-aligned) -->
-                        <StackPanel IsVisible="{Binding IsOutgoing}"
-                                    HorizontalAlignment="Right"
-                                    MaxWidth="500">
-                            <Border Background="{DynamicResource AccentFillColorDefaultBrush}"
-                                    CornerRadius="14,14,2,14"
-                                    Padding="12,8">
-                                <StackPanel Spacing="4">
-                                    <!-- Attachments -->
-                                    <ItemsControl ItemsSource="{Binding AttachmentFileNames}"
-                                                  IsVisible="{Binding HasAttachments}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate x:DataType="x:String">
-                                                <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,0,4">
-                                                    <TextBlock Text="📎" FontSize="11" Foreground="White" />
-                                                    <TextBlock Text="{Binding}" FontSize="12" Foreground="White" FontWeight="Medium" />
-                                                </StackPanel>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
+        <!-- 3. Transcript + empty-state overlay -->
+        <Grid Grid.Row="3">
+            <controls:ChatTranscriptView x:Name="Transcript"
+                                         ItemsSource="{Binding TranscriptItems}"
+                                         LoadOlderCommand="{Binding LoadOlderMessagesCommand}"
+                                         MarkTailReadCommand="{Binding MarkTailReadCommand}" />
+            <StackPanel HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Spacing="6"
+                        IsVisible="{Binding IsTranscriptEmpty}">
+                <TextBlock Text="No messages yet"
+                           Theme="{StaticResource BodyStrongTextBlockStyle}"
+                           HorizontalAlignment="Center" />
+                <TextBlock Text="Say hi — messages are end-to-end encrypted."
+                           Theme="{StaticResource CaptionTextBlockStyle}"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           HorizontalAlignment="Center" />
+            </StackPanel>
+        </Grid>
 
-                                    <!-- Content / Tombstone -->
-                                    <TextBlock Text="{Binding DisplayContent}"
-                                               Foreground="White"
-                                               TextWrapping="Wrap"
-                                               FontStyle="{Binding IsTombstone, Converter={x:Static StringConverters.IsNullOrEmpty}}" />
-
-                                    <!-- Metadata Row: Expiration countdown, timestamp, delivery ticks -->
-                                    <StackPanel Orientation="Horizontal"
-                                                Spacing="6"
-                                                HorizontalAlignment="Right"
-                                                Opacity="0.8">
-                                        <TextBlock Text="{Binding ExpirationRemainingText}"
-                                                   FontSize="10"
-                                                   Foreground="White"
-                                                   IsVisible="{Binding ExpirationRemainingText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                                        <TextBlock Text="{Binding FormattedTime}"
-                                                   FontSize="10"
-                                                   Foreground="White" />
-                                        <common:NerdIcon GlyphType="{Binding DeliveryStatus, Converter={x:Static converters:DeliveryStatusToGlyphConverter.Instance}}"
-                                                         FontSize="11"
-                                                         VerticalAlignment="Center"
-                                                         ToolTip.Tip="{Binding DeliveryStatus}">
-                                            <common:NerdIcon.Foreground>
-                                                <MultiBinding Converter="{x:Static converters:DeliveryStatusToBrushConverter.Instance}">
-                                                    <Binding Path="DeliveryStatus" />
-                                                    <Binding Path="ActualThemeVariant" RelativeSource="{RelativeSource AncestorType=TopLevel}" />
-                                                </MultiBinding>
-                                            </common:NerdIcon.Foreground>
-                                        </common:NerdIcon>
-                                    </StackPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Reactions & Actions Row -->
-                            <StackPanel Orientation="Horizontal"
-                                        Spacing="4"
-                                        HorizontalAlignment="Right"
-                                        Margin="0,2,0,0">
-                                <!-- Reaction Chips -->
-                                <ItemsControl ItemsSource="{Binding Reactions}"
-                                              IsVisible="{Binding HasReactions}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <StackPanel Orientation="Horizontal" Spacing="4" />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="models:ReactionGroupModel">
-                                            <Button Command="{Binding ((vm:ChatMessageViewModel)DataContext).AddReactionCommand, RelativeSource={RelativeSource AncestorType=ListBoxItem}}"
-                                                    CommandParameter="{Binding Emoji.Value}"
-                                                    Classes="plain"
-                                                    Padding="4,2"
-                                                    CornerRadius="10"
-                                                    Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}">
-                                                <StackPanel Orientation="Horizontal" Spacing="3">
-                                                    <TextBlock Text="{Binding Emoji.Value}" FontSize="11" />
-                                                    <TextBlock Text="{Binding Count}" FontSize="10" FontWeight="SemiBold" />
-                                                </StackPanel>
-                                            </Button>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-
-                                <!-- Add Reaction Flyout Button -->
-                                <Button Classes="plain"
-                                        Padding="3,1"
-                                        ToolTip.Tip="Add Reaction">
-                                    <common:NerdIcon GlyphType="AddReaction" FontSize="14" />
-                                    <Button.Flyout>
-                                        <Flyout Placement="Top">
-                                            <controls:ReactionPickerFlyout DataContext="{Binding}" />
-                                        </Flyout>
-                                    </Button.Flyout>
-                                </Button>
-
-                                <!-- Delete button for outgoing messages -->
-                                <Button Content="🗑"
-                                        Command="{Binding DeleteMessageCommand}"
-                                        Classes="plain"
-                                        FontSize="11"
-                                        Padding="3,1"
-                                        ToolTip.Tip="Delete Message" />
-                            </StackPanel>
-                        </StackPanel>
-
-                        <!-- Incoming Message Bubble (Left-aligned) -->
-                        <StackPanel Orientation="Horizontal"
-                                    IsVisible="{Binding !IsOutgoing}"
-                                    HorizontalAlignment="Left"
-                                    MaxWidth="500">
-                            <Grid Width="36" VerticalAlignment="Bottom">
-                                <common:PeerAvatar DisplayName="{Binding AuthorDisplayName}"
-                                                   IdentityKeyHex="{Binding AuthorId.Value}"
-                                                   AvatarBytes="{Binding AvatarBytes}"
-                                                   AvatarSize="28"
-                                                   ShowPresence="False"
-                                                   VerticalAlignment="Bottom"
-                                                   Margin="0,0,8,0"
-                                                   IsVisible="{Binding ShowAuthorHeader}" />
-                            </Grid>
-                            <StackPanel>
-                            <!-- Sender Name -->
-                            <TextBlock Text="{Binding AuthorDisplayName}"
-                                       FontSize="11"
-                                       FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                       Margin="4,0,0,2"
-                                       IsVisible="{Binding ShowAuthorHeader}" />
-
-                            <Border Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
-                                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="14,14,14,2"
-                                    Padding="12,8">
-                                <StackPanel Spacing="4">
-                                    <!-- Attachments -->
-                                    <ItemsControl ItemsSource="{Binding AttachmentFileNames}"
-                                                  IsVisible="{Binding HasAttachments}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate x:DataType="x:String">
-                                                <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,0,4">
-                                                    <TextBlock Text="📎" FontSize="11" />
-                                                    <TextBlock Text="{Binding}" FontSize="12" FontWeight="Medium" />
-                                                </StackPanel>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-
-                                    <!-- Content / Tombstone -->
-                                    <TextBlock Text="{Binding DisplayContent}"
-                                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                                               TextWrapping="Wrap" />
-
-                                    <!-- Metadata Row: Expiration countdown & timestamp -->
-                                    <StackPanel Orientation="Horizontal"
-                                                Spacing="6"
-                                                HorizontalAlignment="Right"
-                                                Opacity="0.7">
-                                        <TextBlock Text="{Binding ExpirationRemainingText}"
-                                                   FontSize="10"
-                                                   IsVisible="{Binding ExpirationRemainingText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                                        <TextBlock Text="{Binding FormattedTime}"
-                                                   FontSize="10" />
-                                    </StackPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <!-- Reactions & Actions Row -->
-                            <StackPanel Orientation="Horizontal"
-                                        Spacing="4"
-                                        HorizontalAlignment="Left"
-                                        Margin="0,2,0,0">
-                                <!-- Reaction Chips -->
-                                <ItemsControl ItemsSource="{Binding Reactions}"
-                                              IsVisible="{Binding HasReactions}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <StackPanel Orientation="Horizontal" Spacing="4" />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="models:ReactionGroupModel">
-                                            <Button Command="{Binding ((vm:ChatMessageViewModel)DataContext).AddReactionCommand, RelativeSource={RelativeSource AncestorType=ListBoxItem}}"
-                                                    CommandParameter="{Binding Emoji.Value}"
-                                                    Classes="plain"
-                                                    Padding="4,2"
-                                                    CornerRadius="10"
-                                                    Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}">
-                                                <StackPanel Orientation="Horizontal" Spacing="3">
-                                                    <TextBlock Text="{Binding Emoji.Value}" FontSize="11" />
-                                                    <TextBlock Text="{Binding Count}" FontSize="10" FontWeight="SemiBold" />
-                                                </StackPanel>
-                                            </Button>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-
-                                <!-- Add Reaction Flyout Button -->
-                                <Button Classes="plain"
-                                        Padding="3,1"
-                                        ToolTip.Tip="Add Reaction">
-                                    <common:NerdIcon GlyphType="AddReaction" FontSize="14" />
-                                    <Button.Flyout>
-                                        <Flyout Placement="Top">
-                                            <controls:ReactionPickerFlyout DataContext="{Binding}" />
-                                        </Flyout>
-                                    </Button.Flyout>
-                                </Button>
-                            </StackPanel>
-                            </StackPanel>
-                        </StackPanel>
-                    </Grid>
-                </DataTemplate>
-            </ListBox.ItemTemplate>
-        </ListBox>
-
-        <!-- 6. Chat Composer -->
-        <controls:ChatComposer Grid.Row="5" />
+        <!-- 4. Unified composer card (owns drafts, send, reply/edit, attach, P2P menu) -->
+        <controls:ChatComposer Grid.Row="4" DataContext="{Binding Composer}" />
     </Grid>
 </UserControl>

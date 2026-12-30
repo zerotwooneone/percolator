@@ -57,34 +57,19 @@
                 <Grid RowDefinitions="Auto,*,Auto"
                       Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
 
-                    <!-- Content header -->
+                    <!-- Content header: sidebar toggle only — conversation chrome (title,
+                         route badge, timer, inspector toggle) lives in ChatView's unified
+                         header, so this bar hides whenever a conversation is active. -->
                     <Border Grid.Row="0"
                             BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
                             BorderThickness="0,0,0,1"
-                            Padding="8,4">
-                        <Grid ColumnDefinitions="Auto,Auto,*,Auto">
-                            <Button Grid.Column="0"
-                                    Classes="shell-icon"
-                                    Command="{Binding ToggleChatsSidebarCommand}"
-                                    ToolTip.Tip="Toggle chats sidebar">
-                                <ui:FASymbolIcon Symbol="GlobalNavigationButton" FontSize="16" />
-                            </Button>
-
-                            <TextBlock Grid.Column="1"
-                                       Margin="8,0,0,0"
-                                       VerticalAlignment="Center"
-                                       Theme="{StaticResource BodyStrongTextBlockStyle}"
-                                       Text="{Binding ActiveConversationTitle, FallbackValue='Percolator', TargetNullValue='Percolator'}"
-                                       TextTrimming="CharacterEllipsis" />
-
-                            <Button Grid.Column="3"
-                                    Classes="shell-icon"
-                                    Margin="4,0,0,0"
-                                    Command="{Binding ToggleInspectorCommand}"
-                                    ToolTip.Tip="Toggle inspector">
-                                <ui:FASymbolIcon Symbol="ContactInfo" FontSize="16" />
-                            </Button>
-                        </Grid>
+                            Padding="8,4"
+                            IsVisible="{Binding CurrentChat, Converter={x:Static ObjectConverters.IsNull}}">
+                        <Button Classes="shell-icon"
+                                Command="{Binding ToggleChatsSidebarCommand}"
+                                ToolTip.Tip="Toggle chats sidebar">
+                            <ui:FASymbolIcon Symbol="GlobalNavigationButton" FontSize="16" />
+                        </Button>
                     </Border>
 
                     <!-- Active Conversation: ChatView -->

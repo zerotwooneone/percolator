@@ -239,8 +239,8 @@ public sealed class DesktopSimulatorParityFlowTests
             e => e.ChannelId == bobChannelId && e.SenderIdentityId == alice.PersonaId,
             "Bob receives Alice's direct message");
         var aliceChat = alice.Get<ISessionScopeFactory>().GetOrCreateChatViewModel(aliceChannelId);
-        aliceChat.ComposerText = "hello bob";
-        await aliceChat.SendMessageCommand.ExecuteAsync(null).ConfigureAwait(false);
+        aliceChat.Composer.ComposerText = "hello bob";
+        await aliceChat.Composer.SendMessageCommand.ExecuteAsync(null).ConfigureAwait(false);
         await bobPayloadWait.ConfigureAwait(false);
 
         var alicePayloadWait = WaitForEventAsync<ChannelPayloadAppendedEvent>(
@@ -248,8 +248,8 @@ public sealed class DesktopSimulatorParityFlowTests
             e => e.ChannelId == aliceChannelId && e.SenderIdentityId == bob.PersonaId,
             "Alice receives Bob's reply");
         var bobChat = bob.Get<ISessionScopeFactory>().GetOrCreateChatViewModel(bobChannelId);
-        bobChat.ComposerText = "hello alice";
-        await bobChat.SendMessageCommand.ExecuteAsync(null).ConfigureAwait(false);
+        bobChat.Composer.ComposerText = "hello alice";
+        await bobChat.Composer.SendMessageCommand.ExecuteAsync(null).ConfigureAwait(false);
         await alicePayloadWait.ConfigureAwait(false);
 
         var bobTranscript = await bob.Get<IChatMessageQueryService>()
@@ -353,8 +353,8 @@ public sealed class DesktopSimulatorParityFlowTests
             e => e.ChannelId == bobGroupChannelId && e.SenderIdentityId == alice.PersonaId,
             "Bob receives Alice's group message");
         var aliceGroupChat = alice.Get<ISessionScopeFactory>().GetOrCreateChatViewModel(aliceGroupChannelId);
-        aliceGroupChat.ComposerText = "group hello";
-        await aliceGroupChat.SendMessageCommand.ExecuteAsync(null).ConfigureAwait(false);
+        aliceGroupChat.Composer.ComposerText = "group hello";
+        await aliceGroupChat.Composer.SendMessageCommand.ExecuteAsync(null).ConfigureAwait(false);
         await bobGroupMsgWait.ConfigureAwait(false);
 
         Mark("P10");

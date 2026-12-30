@@ -121,6 +121,13 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton<Percolator.Desktop.Features.Chats.Services.IEmojiCatalogService,
             Percolator.Desktop.Features.Chats.Services.EmojiCatalogService>();
         services.AddTransient<Percolator.Desktop.Features.Chats.ViewModels.EmojiPickerViewModel>();
+        services.AddTransient<Func<Percolator.Desktop.Features.Chats.ViewModels.EmojiPickerViewModel>>(
+            sp => () => sp.GetRequiredService<Percolator.Desktop.Features.Chats.ViewModels.EmojiPickerViewModel>());
+
+        // Wave-3: per-channel composer factory — the only IServiceProvider seam;
+        // resolved inside the channel scope so scoped deps share channel lifetime.
+        services.AddScoped<Percolator.Desktop.Features.Chats.Services.IChatComposerViewModelFactory,
+            Percolator.Desktop.Features.Chats.Services.ChatComposerViewModelFactory>();
 
         // DESK-14: mute-aware notification fanout — subscribes ChannelPayloadAppendedEvent
         // with the strict inbound-silence gate.

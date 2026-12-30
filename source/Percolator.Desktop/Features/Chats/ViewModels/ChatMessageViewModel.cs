@@ -68,7 +68,19 @@ public sealed partial class ChatMessageViewModel : ViewModelBase
             : DeliveryStatus;
 
     /// <summary>Mutual-reciprocity cap — set when <c>ReadReceiptPreference</c> is DoNotSend.</summary>
-    public bool CapReadAtDelivered { get; init; }
+    public bool CapReadAtDelivered { get; private set; }
+
+    /// <summary>Post-construction reciprocity update (host loads the preference lazily); re-raises the capped status.</summary>
+    public void ApplyReadReceiptCap(bool capped)
+    {
+        if (CapReadAtDelivered == capped)
+        {
+            return;
+        }
+
+        CapReadAtDelivered = capped;
+        OnPropertyChanged(nameof(EffectiveDeliveryStatus));
+    }
 
     public bool IsTombstone => Model.IsTombstone;
     public bool IsExpired => Model.IsExpired;
@@ -96,11 +108,13 @@ public sealed partial class ChatMessageViewModel : ViewModelBase
         ChatMessageModel model,
         Func<ChatMessageViewModel, Emoji, Task>? onAddReaction = null,
         Func<ChatMessageViewModel, Task>? onDeleteMessage = null,
-        ChatMessageActions? actions = null)
+        ChatMessageActions? actions = null,
+        bool capReadAtDelivered = false)
     {
         Model = model ?? throw new ArgumentNullException(nameof(model));
         _onAddReaction = onAddReaction;
         _actions = actions ?? new ChatMessageActions(OnDelete: onDeleteMessage);
+        CapReadAtDelivered = capReadAtDelivered;
 
         Model.PropertyChanged += OnModelPropertyChanged;
     }

@@ -130,14 +130,40 @@ public partial class ChatComposer : UserControl
     }
 
     /// <summary>
-    /// Emoji-picker seam: Wave 3 opens the sibling EmojiPickerFlyout anchored to the emoji
-    /// button and feeds picks back through <see cref="ChatComposerViewModel.InsertEmoji"/>.
-    /// The command/event pair keeps the picker surface independent of this control.
+    /// Emoji-picker seam (Wave 3): opens the sibling <see cref="EmojiPickerFlyout"/>
+    /// anchored to the emoji button and feeds picks back through
+    /// <see cref="ChatComposerViewModel.InsertEmoji"/>, then returns focus to the input.
     /// </summary>
     private void OnViewModelEmojiPickerRequested(object? sender, EventArgs e)
     {
-        // TODO(Wave-3): open controls:EmojiPickerFlyout anchored at the emoji button;
-        // on pick, call _viewModel.InsertEmoji(glyph) then FocusInput().
+        if (_viewModel is null)
+        {
+            return;
+        }
+
+        var pickerVm = _viewModel.EmojiPickerViewModelFactory?.Invoke();
+        if (pickerVm is null)
+        {
+            return;
+        }
+
+        var picker = new EmojiPickerFlyout(pickerVm);
+        var flyout = new Flyout
+        {
+            Content = picker,
+            Placement = PlacementMode.TopEdgeAlignedRight,
+        };
+
+        picker.EmojiPicked += glyph =>
+        {
+            _viewModel.InsertEmoji(glyph);
+            flyout.Hide();
+            FocusInput();
+        };
+        picker.DismissRequested += (_, _) => flyout.Hide();
+        flyout.Closed += (_, _) => pickerVm.Dispose();
+
+        flyout.ShowAt(EmojiButton);
     }
 
     private void OnViewModelFocusRequested(object? sender, EventArgs e) => FocusInput();

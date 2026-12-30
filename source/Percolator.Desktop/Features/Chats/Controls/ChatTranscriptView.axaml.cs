@@ -408,6 +408,20 @@ public partial class ChatTranscriptView : UserControl
                 ? header.HasOlderMessages
                 : true;
 
+    /// <summary>
+    /// Brings the row at <paramref name="index"/> into the viewport (reply-jump);
+    /// <see cref="ItemsRepeater.GetOrCreateElement"/> realizes still-virtualized rows.
+    /// </summary>
+    public void ScrollToItem(int index)
+    {
+        if (index < 0)
+        {
+            return;
+        }
+
+        TranscriptRepeater.GetOrCreateElement(index)?.BringIntoView();
+    }
+
     private bool IsWindowActive() =>
         TopLevel.GetTopLevel(this) is not Window window || window.IsActive;
 

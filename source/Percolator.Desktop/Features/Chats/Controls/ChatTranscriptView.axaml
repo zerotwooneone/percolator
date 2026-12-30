@@ -16,13 +16,12 @@
     <UserControl.Resources>
         <controls:ChatTranscriptTemplateSelector x:Key="TranscriptTemplateSelector">
 
-            <!-- Message row. WAVE-3 INTEGRATION POINT: replace the ContentControl with
-                 <controls:ChatMessageBubble ... /> once wt-chat-bubble lands. Until then the
-                 implicit ChatMessageViewModel template below renders a minimal bubble. -->
+            <!-- Message row: the unified TemplatedControl bubble (F1) — direction,
+                 grouping, and lifecycle pseudo-classes derive from the VM DataContext. -->
             <controls:ChatTranscriptTemplateSelector.MessageTemplate>
                 <DataTemplate x:DataType="models:TranscriptMessageRow">
-                    <ContentControl Content="{Binding Message}"
-                                    Margin="{Binding Message.IsContinuation, Converter={x:Static controls:TranscriptRowSpacingConverter.Instance}}" />
+                    <controls:ChatMessageBubble DataContext="{Binding Message}"
+                                                Margin="{Binding IsContinuation, Converter={x:Static controls:TranscriptRowSpacingConverter.Instance}}" />
                 </DataTemplate>
             </controls:ChatTranscriptTemplateSelector.MessageTemplate>
 
@@ -90,60 +89,6 @@
         </controls:ChatTranscriptTemplateSelector>
 
     </UserControl.Resources>
-
-    <!-- Fallback bubble until Features/Chats/Controls/ChatMessageBubble.cs arrives
-         from wt-chat-bubble. Intentionally minimal — the sibling worktree owns the
-         real TemplatedControl + ControlTheme (F1). -->
-    <UserControl.DataTemplates>
-        <DataTemplate x:DataType="vm:ChatMessageViewModel">
-            <Grid>
-                <!-- Outgoing: right-aligned accent bubble -->
-                <Border IsVisible="{Binding IsOutgoing}"
-                        HorizontalAlignment="Right"
-                        MaxWidth="520"
-                        Background="{DynamicResource AccentFillColorDefaultBrush}"
-                        CornerRadius="{StaticResource ChatBubbleCornerRadius}"
-                        Padding="{StaticResource ChatBubblePadding}">
-                    <StackPanel Spacing="2">
-                        <TextBlock Text="{Binding DisplayContent}"
-                                   TextWrapping="Wrap"
-                                   Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
-                        <TextBlock Text="{Binding FormattedTime}"
-                                   Theme="{StaticResource CaptionTextBlockStyle}"
-                                   Foreground="{DynamicResource TextOnAccentFillColorSecondaryBrush}"
-                                   HorizontalAlignment="Right" />
-                    </StackPanel>
-                </Border>
-
-                <!-- Incoming: left-aligned card bubble -->
-                <StackPanel IsVisible="{Binding !IsOutgoing}"
-                            HorizontalAlignment="Left"
-                            MaxWidth="520">
-                    <TextBlock Text="{Binding AuthorDisplayName}"
-                               Theme="{StaticResource CaptionTextBlockStyle}"
-                               FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                               Margin="4,0,0,2"
-                               IsVisible="{Binding ShowAuthorHeader}" />
-                    <Border Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
-                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            CornerRadius="{StaticResource ChatBubbleCornerRadius}"
-                            Padding="{StaticResource ChatBubblePadding}">
-                        <StackPanel Spacing="2">
-                            <TextBlock Text="{Binding DisplayContent}"
-                                       TextWrapping="Wrap"
-                                       Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
-                            <TextBlock Text="{Binding FormattedTime}"
-                                       Theme="{StaticResource CaptionTextBlockStyle}"
-                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                       HorizontalAlignment="Right" />
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
-            </Grid>
-        </DataTemplate>
-    </UserControl.DataTemplates>
 
     <Grid>
         <ScrollViewer x:Name="TranscriptScrollViewer"
