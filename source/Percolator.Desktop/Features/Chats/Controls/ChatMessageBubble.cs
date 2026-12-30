@@ -1,0 +1,246 @@
+// SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/CodeBehind.spec.md before modifying this file.
+
+namespace Percolator.Desktop.Features.Chats.Controls;
+
+using System;
+using System.ComponentModel;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Metadata;
+using Avalonia.Controls.Primitives;
+using Avalonia.VisualTree;
+using Percolator.Desktop.Common.Controls;
+using Percolator.Desktop.Features.Chats.ViewModels;
+
+/// <summary>
+/// Unified chat-message bubble control (Slice F1). One control replaces the duplicated
+/// outgoing/incoming StackPanel trees in <c>ChatView.axaml</c>; direction, grouping,
+/// and lifecycle state are expressed through pseudo-classes driven by the
+/// <see cref="ChatMessageViewModel"/> DataContext — zero XAML duplication.
+///
+/// Pseudo-classes (set from VM state via <see cref="ChatMessageBubbleState.Derive"/>):
+/// <c>:outgoing</c>/<c>:incoming</c>, <c>:continuation</c> (grouped within a sender
+/// group), <c>:tombstone</c> (deleted or expired), <c>:failed</c>, <c>:sending</c>,
+/// <c>:edited</c>, <c>:has-reactions</c>. <c>:pointerover</c> is managed by Avalonia.
+/// </summary>
+[PseudoClasses(
+    OutgoingPseudoClass,
+    IncomingPseudoClass,
+    ContinuationPseudoClass,
+    TombstonePseudoClass,
+    FailedPseudoClass,
+    SendingPseudoClass,
+    EditedPseudoClass,
+    HasReactionsPseudoClass)]
+[TemplatePart(PartAvatarSlot, typeof(Panel))]
+[TemplatePart(PartAvatar, typeof(PeerAvatar))]
+[TemplatePart(PartAuthorHeader, typeof(TextBlock))]
+[TemplatePart(PartBubble, typeof(Border))]
+[TemplatePart(PartReplyQuote, typeof(Button))]
+[TemplatePart(PartAttachments, typeof(ItemsControl))]
+[TemplatePart(PartBody, typeof(SelectableTextBlock))]
+[TemplatePart(PartLinkPreview, typeof(Border))]
+[TemplatePart(PartMetadata, typeof(Panel))]
+[TemplatePart(PartEditedBadge, typeof(TextBlock))]
+[TemplatePart(PartExpiration, typeof(TextBlock))]
+[TemplatePart(PartDeliveryTick, typeof(Button))]
+[TemplatePart(PartReactions, typeof(ItemsControl))]
+[TemplatePart(PartFailedRow, typeof(Panel))]
+[TemplatePart(PartHoverPill, typeof(Border))]
+public class ChatMessageBubble : TemplatedControl
+{
+    // ---- Pseudo-class names (the ControlTheme styles these) ----
+    public const string OutgoingPseudoClass = ":outgoing";
+    public const string IncomingPseudoClass = ":incoming";
+    public const string ContinuationPseudoClass = ":continuation";
+    public const string TombstonePseudoClass = ":tombstone";
+    public const string FailedPseudoClass = ":failed";
+    public const string SendingPseudoClass = ":sending";
+    public const string EditedPseudoClass = ":edited";
+    public const string HasReactionsPseudoClass = ":has-reactions";
+
+    // ---- Template part names (see Features/Chats/Themes/ChatMessageBubble.axaml) ----
+    public const string PartAvatarSlot = "PART_AvatarSlot";
+    public const string PartAvatar = "PART_Avatar";
+    public const string PartAuthorHeader = "PART_AuthorHeader";
+    public const string PartBubble = "PART_Bubble";
+    public const string PartReplyQuote = "PART_ReplyQuote";
+    public const string PartAttachments = "PART_Attachments";
+    public const string PartBody = "PART_Body";
+    public const string PartLinkPreview = "PART_LinkPreview";
+    public const string PartMetadata = "PART_Metadata";
+    public const string PartEditedBadge = "PART_EditedBadge";
+    public const string PartExpiration = "PART_Expiration";
+    public const string PartDeliveryTick = "PART_DeliveryTick";
+    public const string PartReactions = "PART_Reactions";
+    public const string PartFailedRow = "PART_FailedRow";
+    public const string PartHoverPill = "PART_HoverPill";
+
+    private ChatMessageViewModel? _viewModel;
+
+    private Border? _bubble;
+    private Border? _hoverPill;
+
+    /// <summary>Current derived visual state; exposed for inspection/testing.</summary>
+    internal ChatBubbleVisualState VisualState { get; private set; }
+
+    /// <summary>Resolved template parts — exposed for headless template tests (Wave 3).</summary>
+    internal Border? BubblePart => _bubble;
+    internal Border? HoverPillPart => _hoverPill;
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        // Re-hook on (re)attachment — controls are recycled by virtualization ([CB-004]).
+        HookViewModel();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        // Pair every subscription with a teardown ([CB-004]).
+        UnhookViewModel();
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+
+        if (change.Property == DataContextProperty)
+        {
+            HookViewModel();
+        }
+    }
+
+    protected override void OnApplyTemplate(TemplateAppliedEventArgs e)
+    {
+        base.OnApplyTemplate(e);
+        // Template parts are resolved exclusively here ([CB-005]).
+        _bubble = e.NameScope.Find<Border>(PartBubble);
+        _hoverPill = e.NameScope.Find<Border>(PartHoverPill);
+    }
+
+    private void HookViewModel()
+    {
+        var vm = DataContext as ChatMessageViewModel;
+        if (ReferenceEquals(vm, _viewModel))
+        {
+            UpdatePseudoClasses();
+            return;
+        }
+
+        if (_viewModel is not null)
+        {
+            _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        }
+
+        _viewModel = vm;
+
+        if (_viewModel is not null)
+        {
+            _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+        }
+
+        UpdatePseudoClasses();
+    }
+
+    private void UnhookViewModel()
+    {
+        if (_viewModel is not null)
+        {
+            _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            _viewModel = null;
+        }
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        UpdatePseudoClasses();
+    }
+
+    private void UpdatePseudoClasses()
+    {
+        var state = ChatMessageBubbleState.Derive(_viewModel);
+        VisualState = state;
+
+        PseudoClasses.Set(OutgoingPseudoClass, state.HasFlag(ChatBubbleVisualState.Outgoing));
+        PseudoClasses.Set(IncomingPseudoClass, state.HasFlag(ChatBubbleVisualState.Incoming));
+        PseudoClasses.Set(ContinuationPseudoClass, state.HasFlag(ChatBubbleVisualState.Continuation));
+        PseudoClasses.Set(TombstonePseudoClass, state.HasFlag(ChatBubbleVisualState.Tombstone));
+        PseudoClasses.Set(FailedPseudoClass, state.HasFlag(ChatBubbleVisualState.Failed));
+        PseudoClasses.Set(SendingPseudoClass, state.HasFlag(ChatBubbleVisualState.Sending));
+        PseudoClasses.Set(EditedPseudoClass, state.HasFlag(ChatBubbleVisualState.Edited));
+        PseudoClasses.Set(HasReactionsPseudoClass, state.HasFlag(ChatBubbleVisualState.HasReactions));
+    }
+}
+
+/// <summary>
+/// Bitmask of bubble visual states — the pure, headless-testable core behind the
+/// pseudo-classes. Kept free of Avalonia control dependencies.
+/// </summary>
+[Flags]
+internal enum ChatBubbleVisualState
+{
+    None = 0,
+    Outgoing = 1 << 0,
+    Incoming = 1 << 1,
+    Continuation = 1 << 2,
+    Tombstone = 1 << 3,
+    Failed = 1 << 4,
+    Sending = 1 << 5,
+    Edited = 1 << 6,
+    HasReactions = 1 << 7,
+}
+
+/// <summary>
+/// Derives <see cref="ChatBubbleVisualState"/> from <see cref="ChatMessageViewModel"/>.
+/// Pure function — unit-tested in Percolator.Desktop.Tests without a headless host.
+/// </summary>
+internal static class ChatMessageBubbleState
+{
+    public static ChatBubbleVisualState Derive(ChatMessageViewModel? vm)
+    {
+        if (vm is null)
+        {
+            return ChatBubbleVisualState.Incoming;
+        }
+
+        var state = vm.IsOutgoing
+            ? ChatBubbleVisualState.Outgoing
+            : ChatBubbleVisualState.Incoming;
+
+        if (vm.IsContinuation)
+        {
+            state |= ChatBubbleVisualState.Continuation;
+        }
+
+        // Expired messages render the tombstone placeholder ("This message was deleted"),
+        // so they share the tombstone visual state (A3 tombstone italics fix).
+        if (vm.IsTombstone || vm.IsExpired)
+        {
+            state |= ChatBubbleVisualState.Tombstone;
+        }
+
+        if (vm.IsFailed)
+        {
+            state |= ChatBubbleVisualState.Failed;
+        }
+
+        if (vm.IsSending)
+        {
+            state |= ChatBubbleVisualState.Sending;
+        }
+
+        if (vm.IsEdited)
+        {
+            state |= ChatBubbleVisualState.Edited;
+        }
+
+        if (vm.HasReactions)
+        {
+            state |= ChatBubbleVisualState.HasReactions;
+        }
+
+        return state;
+    }
+}

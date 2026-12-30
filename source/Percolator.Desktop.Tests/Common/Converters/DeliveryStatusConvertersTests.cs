@@ -15,10 +15,14 @@ using Percolator.Desktop.Features.Chats.Models;
 [TestFixture]
 public sealed class DeliveryStatusConvertersTests
 {
+    // Read-receipt glyph lives in DeliveryStatusToGlyphConverter as a private const
+    // (nf-md-check_decagram, U+F0791) pending promotion into NerdGlyph — mirrored here.
+    private const NerdGlyph ReadReceiptGlyph = (NerdGlyph)0xF0791;
+
     [TestCase(MessageDeliveryStatus.Sending, NerdGlyph.ClockOutline)]
     [TestCase(MessageDeliveryStatus.Sent, NerdGlyph.Check)]
     [TestCase(MessageDeliveryStatus.Delivered, NerdGlyph.CheckAll)]
-    [TestCase(MessageDeliveryStatus.Read, NerdGlyph.CheckAll)]
+    [TestCase(MessageDeliveryStatus.Read, ReadReceiptGlyph)]
     [TestCase(MessageDeliveryStatus.Failed, NerdGlyph.AlertCircleOutline)]
     public void GlyphConverter_MapsEveryStatus(MessageDeliveryStatus status, NerdGlyph expected)
     {
@@ -35,6 +39,29 @@ public sealed class DeliveryStatusConvertersTests
             .Should().Be(NerdGlyph.Check);
         converter.Convert((MessageDeliveryStatus)999, typeof(NerdGlyph), null, CultureInfo.InvariantCulture)
             .Should().Be(NerdGlyph.Check);
+    }
+
+    [Test]
+    public void GlyphConverter_Read_IsDistinctFromDelivered()
+    {
+        var converter = DeliveryStatusToGlyphConverter.Instance;
+        var read = converter.Convert(MessageDeliveryStatus.Read, typeof(NerdGlyph), null, CultureInfo.InvariantCulture);
+        var delivered = converter.Convert(MessageDeliveryStatus.Delivered, typeof(NerdGlyph), null, CultureInfo.InvariantCulture);
+
+        read.Should().NotBe(delivered,
+            "A4: Delivered and Read must not share a glyph — the brush difference alone was invisible");
+    }
+
+    [TestCase(MessageDeliveryStatus.Sending, "Sending…")]
+    [TestCase(MessageDeliveryStatus.Sent, "Sent")]
+    [TestCase(MessageDeliveryStatus.Delivered, "Delivered")]
+    [TestCase(MessageDeliveryStatus.Read, "Read")]
+    [TestCase(MessageDeliveryStatus.Failed, "Failed — click to retry")]
+    public void ToolTipConverter_MapsEveryStatus(MessageDeliveryStatus status, string expected)
+    {
+        DeliveryStatusToToolTipConverter.Instance
+            .Convert(status, typeof(string), null, CultureInfo.InvariantCulture)
+            .Should().Be(expected);
     }
 
     [Test]

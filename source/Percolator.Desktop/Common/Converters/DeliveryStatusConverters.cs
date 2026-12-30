@@ -16,14 +16,49 @@ public sealed class DeliveryStatusToGlyphConverter : IValueConverter
 {
     public static readonly DeliveryStatusToGlyphConverter Instance = new();
 
+    /// <summary>
+    /// Read-receipt glyph: nf-md-check_decagram (U+F0791) — a filled badge containing a
+    /// check, giving Read a silhouette distinct from Delivered's plain double-check
+    /// (A4 fix: both used to map to <see cref="NerdGlyph.CheckAll"/>, differing only by
+    /// brush). Kept as a raw codepoint rather than a <see cref="NerdGlyph"/> member so
+    /// this change stays file-disjoint from the Wave-2 emoji-catalog work that also
+    /// extends <see cref="NerdGlyph"/>; verify the codepoint against the bundled
+    /// FiraCodeNerdFontMono cmap before promoting it into the enum.
+    /// </summary>
+    private const NerdGlyph ReadReceiptGlyph = (NerdGlyph)0xF0791;
+
     public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
         value switch
         {
             MessageDeliveryStatus.Sending => NerdGlyph.ClockOutline,
             MessageDeliveryStatus.Delivered => NerdGlyph.CheckAll,
-            MessageDeliveryStatus.Read => NerdGlyph.CheckAll,
+            MessageDeliveryStatus.Read => ReadReceiptGlyph,
             MessageDeliveryStatus.Failed => NerdGlyph.AlertCircleOutline,
             _ => NerdGlyph.Check,
+        };
+
+    public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
+}
+
+/// <summary>
+/// Descriptive receipt tooltip per <see cref="MessageDeliveryStatus"/> —
+/// "Sending…", "Sent", "Delivered", "Read", and "Failed — click to retry"
+/// (the tick's Command is bound to <c>RetrySendCommand</c>).
+/// </summary>
+public sealed class DeliveryStatusToToolTipConverter : IValueConverter
+{
+    public static readonly DeliveryStatusToToolTipConverter Instance = new();
+
+    public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        value switch
+        {
+            MessageDeliveryStatus.Sending => "Sending…",
+            MessageDeliveryStatus.Sent => "Sent",
+            MessageDeliveryStatus.Delivered => "Delivered",
+            MessageDeliveryStatus.Read => "Read",
+            MessageDeliveryStatus.Failed => "Failed — click to retry",
+            _ => "Sent",
         };
 
     public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
