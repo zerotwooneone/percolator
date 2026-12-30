@@ -2,16 +2,19 @@
 
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Headless;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Percolator.Desktop;
+using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Desktop.Features.Chats.Controls;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.ViewModels;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.PluginSdk;
 
 namespace Percolator.Desktop.Tests.Features.Chats;
 
@@ -338,7 +341,10 @@ public sealed class ChatTranscriptScrollEngineTests
                 .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true });
     }
 
-    private static ChatMessageViewModel NewMessageVm(bool isOutgoing)
+    private static ChatMessageViewModel NewMessageVm(
+        bool isOutgoing,
+        ReplyPreviewModel? replyPreview = null,
+        IReadOnlyList<ChatAttachmentModel>? attachments = null)
     {
         var model = new ChatMessageModel(
             PayloadId.New(),
@@ -347,15 +353,35 @@ public sealed class ChatTranscriptScrollEngineTests
             "Alice",
             "hello",
             DateTimeOffset.UtcNow,
-            isOutgoing);
+            isOutgoing,
+            attachments: attachments,
+            replyPreview: replyPreview);
         return new ChatMessageViewModel(model);
     }
+
+    private static ChatAttachmentModel NewAttachment() =>
+        new(new MediaAttachmentDto(
+            new BlobId("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            "report.pdf",
+            "application/pdf",
+            12_345,
+            Width: null,
+            Height: null,
+            Waveform: null,
+            InlineBytes: null));
 
     [Test]
     public void ChatTranscriptView_MixedRows_RealizePerType_AndBubbleKeepsVmDataContext()
     {
         var incoming = NewMessageVm(isOutgoing: false);
         var outgoing = NewMessageVm(isOutgoing: true);
+        // A row whose bubble inflates the reply-quote + attachment buttons — the
+        // visibility-gated template children the plain rows never realize.
+        var quoted = NewMessageVm(
+            isOutgoing: false,
+            replyPreview: new ReplyPreviewModel(
+                PayloadId.New(), PublicIdentityId.New(), "Bob", "earlier text"),
+            attachments: new[] { NewAttachment() });
 
         using var session = HeadlessUnitTestSession.StartNew(typeof(TestAppBuilder));
         session.Dispatch(() =>
@@ -370,6 +396,7 @@ public sealed class ChatTranscriptScrollEngineTests
                     new TranscriptUnreadDividerRow(UnreadCount: 1),
                     new TranscriptDateSeparatorRow(DateTimeOffset.Now),
                     outgoing,
+                    quoted,
                 },
             };
 
@@ -385,7 +412,7 @@ public sealed class ChatTranscriptScrollEngineTests
                 // a wrong-typed ControlTheme cast would throw InvalidCastException here
                 // (the exact failure the TranscriptMessageRow wrapper + DataContext-unwrap
                 // produced on first realization).
-                for (var i = 0; i < 6; i++)
+                for (var i = 0; i < 7; i++)
                 {
                     view.ScrollToItem(i);
                     Dispatcher.UIThread.RunJobs();
@@ -399,6 +426,19 @@ public sealed class ChatTranscriptScrollEngineTests
                 repeater.TryGetElement(5)
                     .Should().BeOfType<ChatMessageBubble>()
                     .Which.DataContext.Should().BeSameAs(outgoing);
+
+                // Row 6 carries a reply preview + attachment: PART_ReplyQuote and the
+                // attachment card button must be realized AND their own templates
+                // inflated (a ContentPresenter under each) — the styles attached to
+                // template children are evaluated at that point, so illegal `^`
+                // selectors in Button.Styles throw here.
+                var quotedBubble = repeater.TryGetElement(6).Should().BeOfType<ChatMessageBubble>().Which;
+                var quotedButtons = quotedBubble.GetVisualDescendants().OfType<Button>().ToList();
+                quotedButtons.Should().Contain(b => b.Name == "PART_ReplyQuote",
+                    "HasReplyPreview makes the quote card visible");
+                quotedButtons.Should().Contain(b =>
+                        b.GetVisualDescendants().OfType<ContentPresenter>().Any(),
+                    "a visible button's template inflated — this is where Button.Styles children evaluate");
 
                 // The bubble's ControlTheme applied and its palette resolves —
                 // CardBackgroundFillColorSecondaryBrush is the incoming-bubble surface,
