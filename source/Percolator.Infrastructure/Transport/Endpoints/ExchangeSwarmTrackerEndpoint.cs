@@ -114,6 +114,14 @@ public sealed class ExchangeSwarmTrackerEndpoint : SwarmTrackerService.SwarmTrac
                 "SwarmTracker feature is disabled on this relay."));
         }
 
+        var credCheck = _ephemeralTokenStore.ValidateTransferCredential(request.RelayTransferCredential.Span);
+        if (credCheck.IsFailure)
+        {
+            throw new RpcException(new Status(
+                StatusCode.PermissionDenied,
+                "TRANSFER_CREDENTIAL_INVALID"));
+        }
+
         if (request.SwarmRendezvousId.Length != 32 || request.EphemeralPeerId.Length != 32)
         {
             throw new RpcException(new Status(

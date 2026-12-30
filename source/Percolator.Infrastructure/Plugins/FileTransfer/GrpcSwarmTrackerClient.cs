@@ -53,23 +53,7 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
             return new SwarmAnnounceResult([], null, false);
         }
 
-        if (credential == null)
-        {
-            var registrations = await _registrationRepository.GetAllAsync(ct).ConfigureAwait(false);
-            var binding = registrations.SelectMany(r => r.Bindings).FirstOrDefault();
-            if (binding != null)
-            {
-                var credEndpoint = relayEndpoint ?? RelayEndpoint.FromUri(exchangeUri);
-                var credResult = await _transferCredentialClient.GetTransferCredentialAsync(
-                    credEndpoint,
-                    binding.OwnerIdentityId,
-                    ct).ConfigureAwait(false);
-                if (credResult.IsSuccess)
-                {
-                    credential = credResult.Value;
-                }
-            }
-        }
+        credential = await ResolveTransferCredentialAsync(exchangeUri, relayEndpoint, credential, ct).ConfigureAwait(false);
 
         if (credential == null)
         {
@@ -116,6 +100,7 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
         SwarmRendezvousId rendezvousId,
         EphemeralSwarmPeerId ephemeralPeerId,
         RelayEndpoint? relayEndpoint = null,
+        RelayTransferCredential? transferCredential = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(rendezvousId);
@@ -127,16 +112,51 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
             return;
         }
 
+        transferCredential = await ResolveTransferCredentialAsync(exchangeUri, relayEndpoint, transferCredential, ct).ConfigureAwait(false);
+        if (transferCredential == null)
+        {
+            // Best-effort unregister: without a tenant credential the relay will
+            // reject the call, and the swarm entry TTLs out on its own.
+            return;
+        }
+
         var channel = _channelFactory.GetOrCreateChannel(exchangeUri, ChannelPoolKind.Unauthenticated);
         var client = new SwarmTrackerService.SwarmTrackerServiceClient(channel);
 
         var request = new SwarmUnregisterRequestProto
         {
             SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
-            EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span)
+            EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span),
+            RelayTransferCredential = ByteString.CopyFrom(Convert.FromBase64String(transferCredential.Token))
         };
 
         await client.UnregisterAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
+    }
+
+    private async ValueTask<RelayTransferCredential?> ResolveTransferCredentialAsync(
+        Uri exchangeUri,
+        RelayEndpoint? relayEndpoint,
+        RelayTransferCredential? credential,
+        CancellationToken ct)
+    {
+        if (credential != null)
+        {
+            return credential;
+        }
+
+        var registrations = await _registrationRepository.GetAllAsync(ct).ConfigureAwait(false);
+        var binding = registrations.SelectMany(r => r.Bindings).FirstOrDefault();
+        if (binding == null)
+        {
+            return null;
+        }
+
+        var credEndpoint = relayEndpoint ?? RelayEndpoint.FromUri(exchangeUri);
+        var credResult = await _transferCredentialClient.GetTransferCredentialAsync(
+            credEndpoint,
+            binding.OwnerIdentityId,
+            ct).ConfigureAwait(false);
+        return credResult.IsSuccess ? credResult.Value : null;
     }
 
     private async ValueTask<Uri?> ResolveExchangeUriAsync(RelayEndpoint? explicitEndpoint, CancellationToken ct)

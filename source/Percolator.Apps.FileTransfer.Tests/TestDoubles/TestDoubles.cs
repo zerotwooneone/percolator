@@ -313,6 +313,7 @@ public sealed class RecordingTrackerPort : IDistributedTrackerPort
         SwarmRendezvousId rendezvousId,
         EphemeralSwarmPeerId ephemeralPeerId,
         Percolator.Domain.Delivery.ValueObjects.RelayEndpoint? exchangeEndpoint = null,
+        RelayTransferCredential? transferCredential = null,
         CancellationToken ct = default)
     {
         Unregistered.Add((rendezvousId, ephemeralPeerId));

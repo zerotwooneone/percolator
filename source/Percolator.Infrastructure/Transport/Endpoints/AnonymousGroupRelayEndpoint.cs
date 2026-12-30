@@ -34,6 +34,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
     private readonly ICryptoEngine _cryptoEngine;
     private readonly IDateTimeProvider _timeProvider;
     private readonly IRelayServerSecretParamsProvider _serverSecretParamsProvider;
+    private readonly IRelayHostingPolicyProvider _policyProvider;
     private readonly Domain.Identities.PublicIdentityId _relayIdentityId;
 
     private const int MinEncryptedTitleBytes = 284;
@@ -61,6 +62,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         ICryptoEngine cryptoEngine,
         IDateTimeProvider timeProvider,
         IRelayServerSecretParamsProvider serverSecretParamsProvider,
+        IRelayHostingPolicyProvider policyProvider,
         Domain.Identities.PublicIdentityId relayIdentityId)
     {
         _ledgerRepository = ledgerRepository ?? throw new ArgumentNullException(nameof(ledgerRepository));
@@ -70,6 +72,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         _cryptoEngine = cryptoEngine ?? throw new ArgumentNullException(nameof(cryptoEngine));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _serverSecretParamsProvider = serverSecretParamsProvider ?? throw new ArgumentNullException(nameof(serverSecretParamsProvider));
+        _policyProvider = policyProvider ?? throw new ArgumentNullException(nameof(policyProvider));
         _relayIdentityId = relayIdentityId.IsValid
             ? relayIdentityId
             : throw new ArgumentException("Relay identity must be a valid PublicIdentityId — the hosting exchange must set it before endpoints are constructed.", nameof(relayIdentityId));
@@ -78,8 +81,18 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
     private static ChannelId ParseConversationId(ByteString conversationId) =>
         ChannelId.FromBytes(conversationId.Span);
 
+    private void RequireGroupsEnabled()
+    {
+        if (!_policyProvider.GetPolicy().IsFeatureEnabled(RelayFeatureFlags.Groups))
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "Groups feature is disabled on this relay."));
+        }
+    }
+
     public override async Task<CreateGroupResponse> CreateGroup(CreateGroupRequest request, ServerCallContext context)
     {
+        RequireGroupsEnabled();
+
         if (request.ConversationId.Length != 16)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Conversation ID must be 16 bytes."));
@@ -188,6 +201,8 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
 
     public override async Task<FetchGroupStateResponse> FetchGroupState(FetchGroupStateRequest request, ServerCallContext context)
     {
+        RequireGroupsEnabled();
+
         if (request.ConversationId.Length != 16)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Conversation ID must be 16 bytes."));
@@ -260,6 +275,8 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
 
     public override async Task<CommitRosterMutationResponse> CommitRosterMutation(CommitRosterMutationRequest request, ServerCallContext context)
     {
+        RequireGroupsEnabled();
+
         if (request.ConversationId.Length != 16)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Conversation ID must be 16 bytes."));
@@ -552,7 +569,7 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         var issued = _zkGroupVerifier.IssueGroupSendEndorsements(serverSecretParams, members, expiration);
         if (issued.IsFailure)
         {
-            throw new RpcException(new Status(StatusCode.Internal, issued.Error!.Description));
+            throw new RpcException(new Status(StatusCode.Internal, issued.Error!.Code));
         }
 
         return ByteString.CopyFrom(issued.Value!.Span);

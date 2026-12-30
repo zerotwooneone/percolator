@@ -228,9 +228,9 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         {
             slicedRecipients = _sealedSenderAdapter.ParseAndSliceMrm(request.MrmPayload.Span);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, $"Failed to parse MRM payload: {ex.Message}"));
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Failed to parse MRM payload."));
         }
 
         if (slicedRecipients.Count == 0)
@@ -492,9 +492,9 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            throw new RpcException(new Status(StatusCode.Internal, $"GetProfile handler failed: {ex.GetType().Name} - {ex.Message}"));
+            throw new RpcException(new Status(StatusCode.Internal, "GetProfile handler failed."));
         }
     }
 
@@ -565,9 +565,9 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            throw new RpcException(new Status(StatusCode.Internal, $"UploadProfile handler failed: {ex.GetType().Name} - {ex.Message}"));
+            throw new RpcException(new Status(StatusCode.Internal, "UploadProfile handler failed."));
         }
     }
 
