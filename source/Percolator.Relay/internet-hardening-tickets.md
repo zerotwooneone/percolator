@@ -18,7 +18,7 @@ There is one ticket per exposed request message type, plus cross-cutting platfor
 | Listener | Bind | Surface | Auth model |
 |---|---|---|---|
 | gRPC transport | TCP 5100 (default), TLS 1.3, HTTP/2 only | 5 services / 30 RPCs | Message-level bearer tokens only (drain token, UAK, group-send token, upload token, transfer credential, zk proofs). No mTLS. Ephemeral self-signed server cert, client-side TOFU. |
-| STUN responder | UDP 3478 | RFC 5389 binding responses | None; per-source-IP token bucket (`UdpStunResponderService`) |
+| STUN responder | UDP 3478 | RFC 5389 binding responses | None; 1s fixed-window per-source-IP counter (`Dictionary<IPAddress,…>`, `MaxTrackedRateLimitIps` 4096, `_rateLimits.Clear()` reset bug + raw-IP heap retention — see RH-601) |
 | Postgres | egress only | mailbox, prekey, group, profile, blob metadata | `SSLMODE=Require`, split DDL/DML roles |
 | `admin registrations` CLI | local only | approve/reject/block pending mailboxes | Postgres creds; no socket |
 | `healthcheck` verb | loopback TCP probe to 127.0.0.1:5100 | connect-only liveness | none |
@@ -38,10 +38,10 @@ security/performance review unless noted `FIXED`.
 | Fix | Tickets | Change |
 |---|---|---|
 | Groups feature gate | RH-012, RH-301–303 | `AnonymousGroupRelayEndpoint` now requires `IRelayHostingPolicyProvider` and rejects all 3 RPCs when `RelayFeatureFlags.Groups` is disabled. Test added (`Endpoint_WhenGroupsFeatureDisabled_DeniesAllRpcs`). |
-| `SwarmUnregister` credential | RH-402 | `SwarmUnregisterRequestProto` gained `relay_transfer_credential` (field 3); endpoint validates it via `RelayEphemeralTokenStore` (same as `Announce`); `IDistributedTrackerPort.UnregisterAsync` + `GrpcSwarmTrackerClient` resolve/pass the credential (shared `ResolveTransferCredentialAsync`). New tests in `ExchangeSwarmTrackerEndpointTests`. Residual: credential proves tenancy, not peer ownership — in-swarm griefing still possible; owner-binding is a design decision for phase 3. |
-| Internal error sanitization | RH-005 | `GetProfile`/`UploadProfile` catch-alls and the MRM parse failure no longer echo `ex.Message`/exception type to callers; `Internal` statuses now carry stable domain `Error.Code` tokens (was `Error.Description`) in `IssueAuthCredential` + group endorsement paths. Residual: account/device existence oracles remain (design decision). |
-| Rate-limiter coverage | RH-003, RH-204, RH-206–215 | Every drain-token-authenticated RPC now consumes the per-(account, op) limiter: `PublishPreKeyBundle`, `GetPreKeyStatus`, `IssueAuthCredential`, `GetDeliveryCertificate`, `GetUploadForm`, `GetDeviceProvisioningCode`, `LinkDevice` (keyed on claimed owner id — throttles code-guess attempts against a target account), `UnlinkDevice`, `ListDevices`, `DeleteAccount`. Residual: no pre-auth/per-IP limiting; unauthenticated surface still unthrottled (RH-003 core fix). |
-| Mailbox stream auth deadline | RH-201 | `ConnectMailboxStream` now bounds the pre-auth wait with a 30s deadline (`MailboxStreamAuthTimeout`), closing the free stream-slot hoarding path. Residual: post-auth stream hoarding/slow-consumer review remains. |
+| `SwarmUnregister` credential | RH-402 | `SwarmUnregisterRequestProto` gained `relay_transfer_credential` (field 3); endpoint validates it via `RelayEphemeralTokenStore` (same as `Announce`); `IDistributedTrackerPort.UnregisterAsync` + `GrpcSwarmTrackerClient` resolve/pass the credential (shared `ResolveTransferCredentialAsync`). New tests in `ExchangeSwarmTrackerEndpointTests`. **Phase 3 audit regression (MUST FIX):** (1) `ResolveTransferCredentialAsync` picks `registrations.SelectMany(r => r.Bindings).FirstOrDefault()`, leaking Persona A's `OwnerIdentityId` to unrelated relays (`SYS-ISOLATED-PERSONAS`, `HAZ-CROSS-RELAY-IDENTITY-CORRELATION`); (2) zero production callers pass `transferCredential` (5/6 omit `relayEndpoint`), firing an authenticated `GetTransferRelayCredential(OwnerIdentityId)` immediately before `Unregister` (temporal de-anonymization); (3) credential proves tenancy, not peer ownership — in-swarm griefing remains open. |
+| Internal error sanitization | RH-005 | `GetProfile`/`UploadProfile` catch-alls and the MRM parse failure no longer echo `ex.Message`/exception type to callers; `Internal` statuses now carry stable domain `Error.Code` tokens (was `Error.Description`) in `IssueAuthCredential` + group endorsement paths. **Phase 3 resolved (Signal parity):** UAK paths must collapse missing-account/device + bad-UAK into `PermissionDenied` (fix `FetchPreKeyBundleAnonymous` pre-auth `NotFound`); `GroupSendFullToken` verified first may return `NotFound` / `unregistered_recipient_ids` / `MismatchedDevices`. |
+| Rate-limiter coverage | RH-003, RH-204, RH-206–215 | Every drain-token-authenticated RPC now consumes the per-(account, op) limiter: `PublishPreKeyBundle`, `GetPreKeyStatus`, `IssueAuthCredential`, `GetDeliveryCertificate`, `GetUploadForm`, `GetDeviceProvisioningCode`, `LinkDevice`, `UnlinkDevice`, `ListDevices`, `DeleteAccount`. **Phase 3 audit regressions (MUST FIX):** (1) `LinkDevice` feeds unauthenticated caller-claimed `OwnerIdentityId` into `InMemoryAuthenticatedMemberRateLimiter` (which has zero key cap / zero eviction) → unbounded heap OOM DoS + 2 req/s targeted victim lockout; (2) all 11 authenticated RPCs query Postgres (`AuthenticateDeviceAsync`) *before* `_rateLimiter.TryConsumeAsync`, leaving the 20-conn DB pool exposed; (3) `FetchPreKeyBundle` 120/min caller-only budget still allows 50s PQOPK pool starvation (Signal uses bucket 6, 1/10m per `(caller, target)`). |
+| Mailbox stream auth deadline | RH-201 | `ConnectMailboxStream` now bounds the pre-auth wait with a 30s deadline (`MailboxStreamAuthTimeout`), closing the free stream-slot hoarding path. **Phase 3 resolved (Signal parity):** enforce 1 active stream per `(owner_identity_id, device_id)` (newer displaces older), cap `MaxDevicesPerAccount` (Signal: 6), disconnect on unlink/delete/token-rotate, bound unacked window (256) + idle/write timeout, and fix unbounded `sentQueueIds` growth. |
 | Verified — no fix needed | RH-301, RH-108, RH-210, RH-207 | `MutationLocks` entries are refcount-reclaimed at 0; blob upload enforces cumulative `totalBytes > authorizedMaxBytes` (min of token ceiling and 100 MiB); `expires_at_utc` is server-set to `policy.EnvelopeTtl` on both enqueue paths (client hint ignored). |
 
 Phase 2 test status: `Percolator.Infrastructure.Tests` 536/539 (3 failures
@@ -50,34 +50,68 @@ pre-exist identically on `main` — two Windows-path persistence tests +
 `Percolator.Relay.Tests` 272/272; `Percolator.Apps.FileTransfer.Tests` 82/82;
 `ApplicationIntegrationTests` swarm/tracker/pipe legs 4/4 (real gRPC + Docker).
 
+## Phase 3 — Execution plan (decisions settled in tickets below; inside-out)
+
+**Execution model:** inside-out along the onion — Domain/QMS → Application ports →
+Infrastructure stores → endpoint/transport wiring → consumers (FileTransfer app,
+test harnesses, Simulator, Desktop). Land on `security/internet-hardening`
+commit-by-commit. No backwards-compatibility constraints (pre-release): proto
+fields may be required/renumbered, port signatures may change, DBs drop/recreate.
+
+| Wave | Scope (tickets) | Items |
+|---|---|---|
+| **W1 — QMS + Domain foundation** | RH-001, RH-003, RH-004, RH-005, RH-201, RH-210, RH-213, RH-601 | Land the 7 QMS updates in `Tracking` below (DEC-CANONICAL-PORT-RANGE, SYS-PRE-CRYPTO-INGRESS-PROTECTION + DEC-SIGNAL-PARITY-RATE-LIMITING, DEP-INFRA-PREKEY-AVAILABILITY, DEP-INFRA-RELAY-DRAIN-TOKEN-DIGEST, DEP-INFRA-RELAY-MAILBOX-NOTIFICATION-BROKER + DEP-INFRA-MAILBOX-RETRIEVAL, INV-RELAY-PRIVACY-CLAMP, random-ACI DEC). `RelayEndpoint` strict `5100–5199` (`PortRange.DefaultDynamicRange`) + `RelayEndpointFallback.Canonical` fix. Policy fields on `RelayHostingPolicy`: `MaxDevicesPerAccount = 6`, stream unacked window `256`, stream idle `60s`, `MaxConcurrentPipesPerCredential = 4`, blob up/download deadlines, issuance leaky-bucket budgets (`GetUploadForm` burst `16`/refill `1/min`; `GetTransferRelayCredential` burst `2`/refill `1/5min`). Kestrel/H2 flood limits go on `TransportLimits` (`Percolator.Relay`) + `PeerTransportServerOptions` (`Percolator.Infrastructure`) per `DEC-RELAY-TRANSPORTLIMITS-VO` — **not** on Domain `RelayHostingPolicy`. Degenerate-secret gate VO (shared by drain/delivery tokens). |
+| **W2 — Ports & Infra stores** | RH-003, RH-004, RH-201, RH-203, RH-206, RH-210/211, RH-213, RH-401, RH-601, RH-107/108 | `IPreAuthRateLimiter` injectable service: Tier-2 ephemeral HMAC-blinded-IP leaky buckets + pre-DB auth-failure bucket + optional short-TTL `(account, SHA-256(drainToken))` auth cache invalidated on unlink/rotate/delete — consumed by **both** the gRPC interceptor (unary RPCs) **and** `ConnectMailboxStream`/`AuthenticateDeviceAsync` (stream first-frame auth, so drain-token floods can't bypass it); bounded/evicting `InMemoryAuthenticatedMemberRateLimiter`; Tier-1 destination-account inbound byte bucket (`INBOUND_MESSAGE_BYTES` analogue) + `(caller→target)` `PRE_KEYS` bucket (6 burst / 10m refill); **one schema pass across both persistence providers** (`DEC-BIFURCATED-PERSISTENCE-PROVIDERS`): `DeliveryToken` SHA-256 at rest **and** `identity_key` persisted on `relay_mailbox_capabilities` at first claim (RH-203 pinning needs it — Postgres + Sqlite together); `RelayEphemeralTokenStore` keyed by `SHA-256(token)` (`Bytes32Key`) across `_uploadTokens`/`_transferCredentials`/`_provisioningCodes` — **entries stay 100% free of `OwnerIdentityId`** (privacy: anonymous upload/transfer tokens must never link `blob_id`/`blinded_locator`/`rendezvous_token` to an account in RAM, `IU-METADATA-MINIMIZATION`); farming is bounded on the authenticated **issuance** RPCs instead via per-account leaky buckets (`GetUploadForm` burst `16`/refill `1/min`; `GetTransferRelayCredential` burst `2`/refill `1/5min` — bounds multi-credential `OpenPipe` bypass, see RH-211) + `max_bytes` bound (`1..100 MiB`) at issuance (RH-210); `InMemorySwarmTrackerRegistry` `SHA-256(peer_key)` binding + Announce-reject-on-mismatch (closes hijack); `InMemoryMailboxNotificationBroker` single-consumer displacement + subscriber cleanup; blob upload total-duration deadline + download stream/egress caps; STUN global pps cap + blinded slot table. |
+| **W3 — Endpoint & transport wiring** | RH-001–005, RH-010, RH-101–105, RH-107/108, RH-201, RH-204, RH-210–216, RH-302, RH-501 | `ServeBindEndpoint` 5100–5199 + SAN IP-strip (`TransportCertificateSanBuilder`); `TransportLimits`/`PeerTransportServerOptions` flood limits (RH-002); `LinkDevice` remove unauth-keying + `MaxDevicesPerAccount` + degenerate gate (RH-213); primary-device enforcement `UnlinkDevice`/`DeleteAccount` + stream revocation + moderation-row purge (RH-214/216); `RegisterMailbox` ACI-claim rules (RH-203; `identity_key` schema lands in W2); `PLAINTEXT_CONTENT` reject (RH-101); MRM recipient-count ceiling + parser hardening (RH-102); `upload_token` consume-before-`write_token` ordering audit (RH-105); `FetchPreKeyBundleAnonymous` check-order fix + `SendMultiRecipientMessage`/`EnqueueMailbox` oracle matrix (RH-103/005); `PublishPreKeyBundle` batch-verify CPU ceiling verification (RH-204); `CommitRosterMutation` role-authorization/epoch audit (RH-302); `GetUploadForm` `max_bytes` bound + issuance-bucket wiring (RH-210); `GetTransferRelayCredential` issuance bucket (RH-211); `GetDeviceProvisioningCode` `DeviceId.Primary` gate (RH-212); stream displacement + `sentQueueIds` bound + broker disconnect-on-revoke (RH-201); `Percolator.*` clamp + identifier scrub (RH-010); `IPreAuthRateLimiter` wired via interceptor (unary) **and** inside `ConnectMailboxStream`/`AuthenticateDeviceAsync` (streaming first-frame); **`UploadBlindBlob`: move `.percolator-part` creation after `upload_token` validation** (RH-108); `OpenPipe` verification + `MaxConcurrentPipesPerCredential` enforcement (RH-501). |
+| **W4 — Consumers & harnesses** | RH-001, RH-402 | `GrpcSwarmTrackerClient` `peer_key` derivation (`HMAC-SHA256(ephemeralInstanceSeed, swarmRendezvousId ‖ ephemeralPeerId)`, zeroized on dispose); `Unregister` drops `relay_transfer_credential` entirely (eliminates pre-teardown `GetTransferRelayCredential` calls); fix `ResolveTransferCredentialAsync` `FirstOrDefault` cross-persona leak + match `RelayEndpoint`; `IDistributedTrackerPort` signature + FileTransfer callers; **test harnesses bind inside `PortRange.DefaultDynamicRange`** (`TestRelayServer`, `HandshakeServiceTests`, Simulator — see RH-001). |
+| **W5 — Verify + docs** | all P0 (incl. RH-006, RH-009) | Full suite + flood tests (STUN pps, blinded-IP buckets, stream displacement, pre-DB flood); **audit+disposition of remaining P0s**: RH-006 registration-moderation flood bounds, RH-009 secrets/zeroization audit; every ticket gets a closed or accepted-risk disposition; `RiskRegister`/`DecisionRegister` feedback. |
+
+**Wave-3 file-disjoint groups** (parallel worktrees optional — serial default):
+- `wt-tracker-peerkey` — `file_transfer_tracker.proto`, `ExchangeSwarmTrackerEndpoint`, `InMemorySwarmTrackerRegistry`, `GrpcSwarmTrackerClient` (+W4 spillover)
+- `wt-authed-mailbox` — `AuthenticatedRelayEndpoint`, `InMemoryMailboxNotificationBroker`, capability store (all RH-201/213/214/216 edits — one group)
+- `wt-unauth-ingress` — `UnauthenticatedDeliveryEndpoint` (RH-101/103/105/107/108)
+- `wt-transport-edge` — `KestrelPeerTransportServer`, `PeerTransportServerOptions`, `ServeBindEndpoint`, `UdpStunResponderService`, `TransportCertificateSanBuilder`
+
+Constraint: every edit to a given endpoint file stays in one group.
+
 ## Global findings already confirmed (fold into the tickets below)
 
 - `IAuthenticatedMemberRateLimiter` ~~is applied on 3 of 30 RPCs only~~ — **phase 2:** now
-  covers every drain-token-authenticated RPC. **Still open (RH-003):** zero
-  pre-auth/per-IP throttling on the unauthenticated surface.
+  covers every drain-token-authenticated RPC. **Phase 3 DECIDED (RH-003):** two-tier
+  Signal-mirrored model — destination-account buckets on sealed-sender endpoints,
+  HMAC-blinded-IP leaky buckets on capability-less pre-auth surfaces + pre-DB
+  auth-failure gating.
 - ~~`AnonymousGroupRelayEndpoint` never calls `IsFeatureEnabled`~~ — **phase 2 FIXED:**
   all 3 group RPCs gated on `RelayFeatureFlags.Groups`.
-- ~~`SwarmUnregisterRequestProto` carries no credential~~ — **phase 2 FIXED:** now requires
-  a valid `relay_transfer_credential` (tenant-level auth; per-peer ownership still open).
+- ~~`SwarmUnregisterRequestProto` carries no credential~~ — **phase 2** added
+  `relay_transfer_credential`; **phase 3 DECIDED (RH-402):** replace with client-derived
+  BitTorrent `peer_key` on `Announce`+`Unregister` (drops the credential RPC on teardown
+  and closes peer-ownership griefing).
 - ~~`StatusCode.Internal` responses echo `ex.GetType().Name`/`ex.Message`~~ — **phase 2
   FIXED:** exception details no longer cross the wire; `Internal` carries stable
   `Error.Code` tokens only.
-- `envelope_type = 2` (`PLAINTEXT_CONTENT`) is accepted into mailbox storage.
+- `envelope_type = 2` (`PLAINTEXT_CONTENT`) is accepted into mailbox storage — **phase 3 DECIDED:** reject `envelope_type = 2` on anonymous `EnqueueMailbox`; accept only `envelope_type = 1` (`UNIDENTIFIED_SENDER`, matching `Signal-Server` `MessagesAnonymousGrpcService` and `SYS-BLINDED-RELAY-ENVELOPES`).
 - Drain tokens are **client-chosen** 32-byte values in `RegisterMailbox`/`LinkDevice` —
-  no server-side entropy/quality gate verified.
-- `AnonymousGroupRelayEndpoint.MutationLocks` is a static `Dictionary<ChannelId, RefCountedLock>`
-  — verify lock entries are reclaimed, else per-group memory growth is unbounded.
+  **phase 3 DECIDED:** keep client-chosen (Signal parity), enforce degenerate/low-entropy rejection gate on `drain_token` (32B) and `delivery_token` (16B); evaluate SHA-256 hashing `DeliveryToken` at rest in Postgres (`DrainToken` is already SHA-256 hashed, `DeliveryToken` is currently plaintext `bytea`).
+- **Active QMS privacy leak found (RH-010, upgraded to `P0`):** `AddPrivacyClampedLogging` clamps `Microsoft.*` and `Grpc` to `Warning` but leaves `Percolator.*` at `Information`, so `AuthenticatedRelayEndpoint.ConnectMailboxStream` (`L428`) logs `{OwnerId}` and `{DeviceId}` in production on every stream close (`IU-METADATA-MINIMIZATION`, `INV-RELAY-PRIVACY-CLAMP`, `DEC-RELAY-INMEMORY-ONLY-TELEMETRY`).
+- ~~`AnonymousGroupRelayEndpoint.MutationLocks` is a static `Dictionary<ChannelId, RefCountedLock>`
+  — verify lock entries are reclaimed, else per-group memory growth is unbounded.~~ (Verified refcount-reclaimed at 0 in phase 2.)
 
 ---
 
 ## A. Platform & cross-cutting tickets
 
 ### RH-001 — Transport exposure boundary & canonical port enforcement — `P0`
-- **Surface:** `KestrelPeerTransportServer` listener; `ServeBindEndpoint`; `ServeEnvBinder` (`TRANSPORT__PORT`, `TRANSPORT__BINDADDRESS`, default `0.0.0.0`).
-- **Deep dive:** `ServeBindEndpoint.Parse` accepts any port 1–65535 — it does not constrain the bind to the canonical 5100–5199 range an internet-facing relay is expected to occupy. Ephemeral self-signed cert means the only channel authentication is client-side TOFU via `GetRelayIdentity` PoP — verify no code path downgrades TLS, allows HTTP/1.1, or serves gRPC over cleartext. Confirm no gRPC reflection, no `MapGet`/static files, no health HTTP endpoint is mapped into this WebApplication.
-- **Security review:** TLS 1.3 only (`SslProtocols.Tls13`) — verify cipher/ALPN surface; cert lifetime/rotation semantics of `ITransportCertificateProvider`; bind-address validation (reject `0.0.0.0` in prod? document expectation); what happens if preferred port collides.
-- **Performance review:** connection-per-IP tracking absent; slow-TLS-handshake cost; confirm `MaxConcurrentConnections` enforcement is pre-request.
-- **Done when:** port range enforced or explicitly documented waiver; TLS surface documented; probe results (nmap/openssl s_client/grpcurl) recorded.
+- **Surface:** `KestrelPeerTransportServer` listener; `ServeBindEndpoint`; `ServeEnvBinder` (`TRANSPORT__PORT`, `TRANSPORT__BINDADDRESS`, default `0.0.0.0`); Domain `RelayEndpoint`; `RelayEndpointFallback`; `TransportCertificateSanBuilder`.
+- **Phase 3 DECIDED (end-to-end `5100–5199` enforcement + QMS update):**
+  1. Both `ServeBindEndpoint.Parse` (dedicated relay) **and** client/domain `RelayEndpoint` (`Create`, `FromHostAndPort`, `RelayEndpointFallback.Canonical` currently `5000`) **must enforce the authoritative Percolator port range `5100–5199`** (`PortRange.DefaultDynamicRange`).
+  2. **QMS update:** Expand `DEC-CANONICAL-PORT-RANGE` in `source/DecisionRegister.md` from *"exclusively for Self-Hosted Exchange listeners"* to all Percolator relay listeners (`Percolator.Relay` + self-hosted Exchanges) and client `RelayEndpoint` validation.
+  3. Update affected test fixtures (`ServeBindEndpointTests`, `ServeEnvBinderTests`, `ServeCompositionTests`, `HandshakeServiceTests`, `RelayEndpointTests`) to use ports in `5100–5199`.
+  4. **Test-harness impact (required):** tightening domain `RelayEndpoint` to `5100–5199` breaks any harness that binds Kestrel on ephemeral port 0 (OS assigns e.g. 40000+) then constructs a `RelayEndpoint` from the bound port (`TestRelayServer`, `HandshakeServiceTests`, Simulator `SimulatedRelayHost`, integration fixtures). Test servers **must bind via `PortRange.DefaultDynamicRange`** — allocate a free port inside `5100–5199` (probe-bind then release, or retry-bind within the range) so tests exercise the real production constraint rather than bypassing it.
+- **Deep dive:** Ephemeral self-signed cert means the only channel authentication is client-side TOFU via `GetRelayIdentity` PoP — verify no code path downgrades TLS, allows HTTP/1.1, or serves gRPC over cleartext. Confirm no gRPC reflection, no `MapGet`/static files, no health HTTP endpoint is mapped into this WebApplication. **Audit catch:** `TransportCertificateSanBuilder` adds all local NIC unicast IPs as X.509 SAN entries on the self-signed cert, leaking internal container/LAN interface IPs to any TLS client — strip non-loopback/internal NIC enumeration on internet-facing relay certs.
+- **Security review:** TLS 1.3 only (`SslProtocols.Tls13`) — verify cipher/ALPN surface; cert lifetime/rotation semantics of `ITransportCertificateProvider`; what happens if preferred port collides.
+- **Performance review:** connection-per-IP tracking absent; slow-TLS-handshake cost (`HttpsConnectionAdapterOptions.HandshakeTimeout`); confirm `MaxConcurrentConnections` enforcement is pre-request.
+- **Done when:** `5100–5199` enforced in both `ServeBindEndpoint` and `RelayEndpoint` + `DEC-CANONICAL-PORT-RANGE` updated; SAN IP leak closed; TLS surface documented; probe results recorded.
 
 ### RH-002 — HTTP/2 & Kestrel flood hardening — `P0`
 - **Surface:** Kestrel HTTP/2 layer under all 30 RPCs; H-1 limits bound via `LIMITS__*`.
@@ -86,26 +120,39 @@ pre-exist identically on `main` — two Windows-path persistence tests +
 - **Performance review:** per-stream/per-connection allocation cost; half-open stream accounting; GOAWAY/drain behavior under churn.
 - **Done when:** flood test results + tuned limits documented; no unbounded resource per remote input.
 
-### RH-003 — Pre-auth & per-IP rate limiting — `P0`
-- **Surface:** all RPCs, but especially `UnauthenticatedDeliveryService` (no caller identity to key on).
-- **Deep dive:** `InMemoryAuthenticatedMemberRateLimiter` keys on `OwnerIdentityId` — it cannot throttle pre-auth work: protobuf parse, signature verification, token lookup, DB reads for unknown accounts. An attacker can burn CPU/DB connections at line rate on `EnqueueMailbox`, `FetchPreKeyBundleAnonymous`, `GetRelayIdentity`, `RegisterMailbox`, zk-proof verification, etc.
-- **Security review:** per-IP/token-bucket middleware or interceptor before handler dispatch; distributed-IP evasion; interaction with NAT'd legitimate users; failure mode under limiter map exhaustion (cf. `MaxTrackedRateLimitIps` cap on STUN path).
-- **Performance review:** limiter lookup cost on hot path (must stay exception-free per `DEC-RESULT-DRIVEN-INGRESS`); memory bound for tracked IPs.
-- **Done when:** every RPC has a documented, tested pre-auth cost ceiling.
+### RH-003 — Pre-auth & destination-scoped rate limiting (QMS & Signal alignment) — `P0`
+- **Surface:** all RPCs across `UnauthenticatedDeliveryService`, `AuthenticatedRelayService`, `AnonymousGroupRelayService`, `SwarmTrackerService`, and `TransferPipeService`.
+- **Phase 3 DECIDED (Signal-mirrored two-tier architecture + QMS update):**
+  1. **Tier 1 — Capability-gated sealed-sender endpoints (`EnqueueMailbox`, `SendMultiRecipientMessage`, `FetchPreKeyBundleAnonymous`):** **Zero per-sender-IP rate limiting** (matching `Signal-Server` `MessagesAnonymousGrpcService` & `KeysAnonymousGrpcService`). Gate via UAK/`GroupSendFullToken` verification + **destination-account inbound byte/rate leaky buckets** (cf. Signal `INBOUND_MESSAGE_BYTES`: 128 MiB bucket, ~2 MiB/s leak keyed on `targetIdentityId`) + pod-wide concurrent-call limiter (`ConcurrentCallLimitingInterceptor` analogue).
+  2. **Tier 2 — Capability-less pre-auth surfaces (`GetRelayIdentity`, `RegisterMailbox`, `LinkDevice`, `GetProfile`, `DownloadBlindBlob`, `AnonymousGroupRelayService` zk-proof verify, UDP STUN, and pre-DB invalid-token floods):** **Ephemeral Blinded-IP Leaky Buckets** mirroring Signal's `LeakyBucketRateLimiter` (`validate_rate_limit.lua`) + `RegistrationServiceClient` HMAC IP blinding:
+     - Key buckets by `HMAC-SHA256(rotatingInMemorySalt, remoteIpBytes)` (zero raw `IPAddress` instances stored in RAM, never logged, metrics emit aggregate `RateLimitedDropCount` only).
+     - Dynamic replenishment-time expiry (`ttl = ceil(tokensUsed / refillRate)` — full/idle buckets self-expire in milliseconds to seconds; bounded max capacity with LRU/clock-hand eviction instead of `Clear()`).
+  3. **Phase 2 regressions to fix immediately:**
+     - Remove unauthenticated `request.OwnerIdentityId` keying from `LinkDevice` in `InMemoryAuthenticatedMemberRateLimiter` (closes unbounded heap OOM + 2 req/s victim lockout), and add bounded capacity + dynamic replenishment expiry to `InMemoryAuthenticatedMemberRateLimiter`.
+     - Gate pre-DB invalid-token floods before `AuthenticateDeviceAsync` checks out one of the 20 Npgsql connections (`SYS-PRE-CRYPTO-INGRESS-PROTECTION`). **Mechanism (decided):** (a) a Tier-2 HMAC-blinded-IP **auth-failure bucket** — track failed `AuthenticateDeviceAsync` outcomes per `HMAC-SHA256(rotatingBootSalt, remoteIp)` and reject IPs accumulating failures *before* the Postgres call (no targeted-victim lockout since the key is blinded-IP, not account); and/or (b) a short-TTL in-memory auth cache keyed `(owner_identity_id, SHA-256(drain_token))` hit-checked before Postgres, positively invalidated on `UnlinkDevice`/`DeleteAccount`/`RegisterMailbox` rotation so revocation latency stays ~0.
+     - Keep hot-path rejections exception-free (`SYS-RESULT-DRIVEN-INGRESS`, `DEC-RESULT-ORIENTED-HOTPATH`).
+  4. **QMS update:** Update `SYS-PRE-CRYPTO-INGRESS-PROTECTION` (`source/SystemRequirements.md`) and record `DEC-SIGNAL-PARITY-RATE-LIMITING` (`source/DecisionRegister.md`) codifying the two-tier destination-bucket vs ephemeral-blinded-IP leaky-bucket design.
+- **Done when:** two-tier Signal-mirrored limiters + QMS updates landed; `LinkDevice` OOM/lockout fixed; Postgres pool protected pre-DB; every RPC has a tested pre-auth cost ceiling.
 
 ### RH-004 — Bearer credential model review (drain token / UAK / tokens) — `P0`
-- **Surface:** every drain-token-authenticated RPC; `RegisterMailbox`, `LinkDevice`.
-- **Deep dive:** All tenancy auth is bearer tokens in message fields. No PoP per call — a stolen drain token = full mailbox read/drain/delete-equivalent surface. Threat model token exfiltration (malware, logs, backups), token brute force (client-chosen values — check for entropy floor, length-only checks), token rotation story (`existing_drain_token` rotation path), and constant-time comparison in `RelayEphemeralTokenStore`/drain-token validation.
-- **Security review:** token storage at rest (hashed? plaintext column?), timing oracles on invalid tokens, rotation race windows, logout/revocation semantics.
-- **Performance review:** token verification is a DB hit per call — connection-pool exhaustion via token-guess flood.
-- **Done when:** entropy floor enforced on client-supplied tokens; constant-time compares verified; token theft blast radius documented.
+- **Surface:** every drain-token-authenticated RPC; `RegisterMailbox`, `LinkDevice`; `PostgresRelayMailboxCapabilityStore`; `RelayEphemeralTokenStore`.
+- **Phase 3 DECIDED:** Keep client-chosen `drain_token` (32B) and `delivery_token` (16B) (matching `Signal-Server` client-chosen device auth passwords), and enforce a **server-side degenerate/low-entropy rejection gate** on `RegisterMailbox` and `LinkDevice` (reject all-zero, constant-byte, and trivially low distinct-byte-count values).
+- **Deep dive (audit findings):**
+  - `DrainToken` is already stored as `SHA-256` digest and verified via `CryptographicOperations.FixedTimeEquals` in `PostgresRelayMailboxCapabilityStore` (`DEC-RELAY-DRAIN-TOKEN-DIGEST`).
+  - **Gap found:** `DeliveryToken` (16B Account UAK) is currently stored as **raw plaintext `bytea`** in `relay_mailbox_capabilities.delivery_token` and `relay_mailbox_authorized_tokens.delivery_token` — a read-only DB dump leaks every user's UAK (enabling mailbox spam + PQOPK pool draining). Store `SHA-256(delivery_token)` digests instead (secondary-device copy in `LinkDeviceAsync` still works identically on digests), and eliminate the DB-query timing delta between active column match and 10-slot rotation-ring lookup.
+  - **Gap found:** `RelayEphemeralTokenStore` (`TryConsumeUploadFormToken`, `ValidateTransferCredential`, `TryConsumeDeviceProvisioningCode`) uses non-constant-time `Dictionary<string, ...>(StringComparer.Ordinal)` lookups over hex strings — harden or key by `SHA-256` digest so string comparison leaks nothing about stored bearer tokens.
+- **Performance review:** token verification is a DB hit per call — protect the 20-connection pool against invalid-token floods (see RH-003).
+- **Done when:** degenerate-token gate enforced; `DeliveryToken` hashed at rest; constant-time verification audited across Postgres + `RelayEphemeralTokenStore`; token theft blast radius documented.
 
 ### RH-005 — Error hygiene, oracles & information leakage — `P0`
 - **Surface:** all RpcException paths.
-- **Deep dive:** `Internal` statuses include `ex.GetType().Name - ex.Message` — remote callers get internal exception details (type names reveal persistence/library internals; messages may carry SQL/path/identifier data). Audit every catch-all. Also catalog distinguishable statuses that form oracles: `NotFound` vs `PermissionDenied` on `FetchPreKeyBundle*` lets callers enumerate registered accounts; `GROUP_SEND_TOKEN_INVALID` vs `UNAUTHORIZED_DELIVERY_TOKEN` distinguish token classes; `unregistered_recipient_ids` returns valid-ACI oracle.
-- **Security review:** uniform external error surface; what the operator needs in logs vs what clients must see; account-existence oracles vs UX trade-offs (decide deliberately, document).
-- **Performance review:** exception construction cost on flood paths — expected rejections must not throw (per `DEC-RESULT-DRIVEN-INGRESS`).
-- **Done when:** no exception detail crosses the wire; oracle matrix documented and accepted.
+- **Phase 2 FIXED (exception hygiene):** `Internal` catch-alls and MRM parse failures no longer leak exception types/messages across the wire.
+- **Phase 3 DECIDED (Signal-Server oracle parity):**
+  1. **UAK-authenticated anonymous endpoints (`EnqueueMailbox` & `FetchPreKeyBundleAnonymous` with `delivery_token`):** Must collapse missing target account, missing target device, and invalid `delivery_token` into uniform `StatusCode.PermissionDenied` (matching Signal `OptionalAccess.verify`, `KeysAnonymousGrpcService`, and `MessagesAnonymousGrpcService` `FailedUnidentifiedAuthorization`). **Bug to fix:** `FetchPreKeyBundleAnonymous` (`UnauthenticatedDeliveryEndpoint.cs:L376–383`) currently returns `StatusCode.NotFound` when `device_id` is omitted *before* checking `delivery_token` — free unauthenticated ACI-existence oracle.
+  2. **`GroupSendFullToken`-authenticated endpoints (`EnqueueMailbox`, `SendMultiRecipientMessage`, `FetchPreKeyBundleAnonymous` with `group_send_token`):** Verify `GroupSendFullToken` cryptographically against `ServerSecretParams` + target ACIs + expiry **first**. Invalid token → `StatusCode.PermissionDenied`. Valid token → `StatusCode.NotFound`, `unregistered_recipient_ids`, and `MismatchedDevices` (`missing`, `extra`, `stale`) are intentionally permitted (Signal parity: valid server-signed GSE already proves group co-membership).
+  3. **Drain-token authenticated endpoints (`FetchPreKeyBundle`, `SendInitialHandshake`):** `NotFound` and `MismatchedDevices` are permitted *after* caller auth + tight `(caller, target)` rate limit.
+- **Performance review:** expected rejections (bad tokens, malformed MRM payloads in `UnauthenticatedDeliveryEndpoint.cs:L228–234`) must follow `SYS-RESULT-DRIVEN-INGRESS` / `DEC-RESULT-ORIENTED-HOTPATH` without hot-path exception throwing where avoidable.
+- **Done when:** `FetchPreKeyBundleAnonymous` pre-auth `NotFound` oracle closed; all anonymous UAK paths verified indistinguishable on missing-vs-unauthorized; oracle matrix documented.
 
 ### RH-006 — Registration & moderation pipeline — `P0`
 - **Surface:** `REGISTRATIONSTRATEGY` (`ApprovalRequired` default), pending cap 1000 / TTL 7d, `admin registrations` CLI, `RelayPendingRegistrationPruner`.
@@ -135,12 +182,13 @@ pre-exist identically on `main` — two Windows-path persistence tests +
 - **Performance review:** n/a beyond startup; verify fail-closed behavior has no partial-start window.
 - **Done when:** rotation runbook + compromise blast-radius doc; zeroization audit clean.
 
-### RH-010 — Logging, telemetry & privacy clamp — `P1`
-- **Surface:** `AddPrivacyClampedLogging` (Warning floor) on both hosts; `RelayOpsSummaryLogger` (60s aggregate counters); `RelayOpsSnapshotProvider`.
-- **Deep dive:** Confirm no identifier (ACI, drain token, blob id, peer id, IP) or ciphertext bytes reach logs at any level — including exception messages passed to loggers and gRPC's own server logging inside the inner WebApplication. Verify ops snapshot contains only aggregate counters. Check log-injection via attacker-controlled strings (e.g. MRM parse error messages embedding `ex.Message`).
-- **Security review:** what a compromised log pipeline reveals; metadata-minimization goals vs `IU-METADATA-MINIMIZATION`.
-- **Performance review:** per-request logging allocations; summary logger cadence.
-- **Done when:** fuzz/logging audit shows no sensitive material; ops counters sufficient for incident triage.
+### RH-010 — Logging, telemetry & privacy clamp — `P0` (upgraded from `P1` — active QMS violation)
+- **Surface:** `AddPrivacyClampedLogging` on both hosts (`PrivacyClampedLoggingExtensions.cs`); `AuthenticatedRelayEndpoint`; `InMemoryMailboxNotificationBroker`; `RelayOpsSummaryLogger` (60s aggregate counters); `RelayOpsSnapshotProvider`.
+- **Confirmed P0 violation:** `PrivacyClampedLoggingExtensions.AddPrivacyClampedLogging` only sets `LogLevel.Warning` on `Microsoft.AspNetCore*`, `Grpc`, and `Microsoft.EntityFrameworkCore` — `Percolator.*` remains at `LogLevel.Information`! As a result, `AuthenticatedRelayEndpoint.ConnectMailboxStream` (`L428`) logs `"Mailbox stream for owner {OwnerId} device {DeviceId} ending..."` at `LogInformation` in production, writing user `PublicIdentityId`s, `DeviceId`s, and session disconnect timestamps to stdout/logs (violating `IU-METADATA-MINIMIZATION`, `INV-RELAY-PRIVACY-CLAMP`, and `DEC-RELAY-INMEMORY-ONLY-TELEMETRY`). Additionally, `LogDebug` statements in `AuthenticatedRelayEndpoint.cs` (`L351`, `L378`) and `InMemoryMailboxNotificationBroker.cs` (`L48`, `L71–74` which dumps *all* connected `OwnerIdentityId/DeviceId` pairs, and `L93`) include per-user/per-envelope identifiers.
+- **Deep dive:** Clamp `Percolator.*` (excluding `RelayOpsSummaryLogger`'s aggregate summary) to `Warning` **and** delete/scrub all identifier-bearing (`ACI`, `DeviceId`, `QueueId`, `drain_token`, `blob_id`, `peer_id`, `IP`) log calls across relay endpoints/brokers so lowering log verbosity can never leak user metadata.
+- **Security review:** what a compromised log pipeline reveals; strict compliance with `IU-METADATA-MINIMIZATION` & `DEC-RELAY-INMEMORY-ONLY-TELEMETRY`.
+- **Performance review:** zero per-request/per-stream string formatting or logging allocations.
+- **Done when:** `Percolator.*` clamped + all identifier-bearing log calls removed; test verifies zero identifier emissions across connect/enqueue/drain/disconnect lifecycle.
 
 ### RH-011 — Container & deployment hardening — `P1`
 - **Surface:** `Dockerfile`, `docker-compose.yml`, `dev-secrets.sh`, published ports, `DOTNET_GCHeapHardLimit`, healthcheck.
@@ -166,31 +214,37 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/UnauthenticatedDeliv
 
 ### RH-101 — `EnqueueMailbox` (`EnqueueMailboxRequestProto`) — `P0`
 - **Auth:** `delivery_token` (16B account UAK) *or* `group_send_token` — both bearer, both forgeable-class secrets; no caller identity.
-- **Deep dive:** Spam/abuse vector — anyone holding a target's UAK can flood their mailbox up to `MaxMailboxBytes` (64 MiB) × mailbox TTL (14d). Token-guess flood at line rate (16B token = infeasible brute force, but verify constant-time compare + DB lookup cost per guess). `device_envelopes` map lets one call write many envelopes — fan-out amplification vs per-call quota accounting (verify each device's size counts). `mismatched_devices` response is a **device-list oracle**: response reveals which devices exist/are stale for a target ACI. `envelope_type=2 PLAINTEXT_CONTENT` stores attacker-controlled plaintext — decide if that's acceptable on an internet relay. `ephemeral`/`urgent` flags — do they alter storage/priority paths abusably? `expires` unbounded?
-- **Security review:** mismatched-device oracle necessity; plaintext envelope policy; token invalid-vs-unknown indistinguishability; per-target/per-IP enqueue caps.
+- **Phase 3 DECIDED:**
+  1. **Reject `envelope_type = 2` (`PLAINTEXT_CONTENT`):** Accept only `envelope_type = 1` (`UNIDENTIFIED_SENDER`, default when `0`), matching `Signal-Server` `MessagesAnonymousGrpcService` and `SYS-BLINDED-RELAY-ENVELOPES`.
+  2. **Rate limiting (`RH-003`):** Zero per-sender-IP rate limit; enforce destination-account inbound byte leaky bucket (`INBOUND_MESSAGE_BYTES` analogue keyed on `targetIdentityId`) + pod-wide concurrency cap.
+  3. **Error oracle (`RH-005`):** Collapse missing target account/device + invalid `delivery_token` into uniform `StatusCode.PermissionDenied`; allow `MismatchedDevices` only after valid UAK or verified `GroupSendFullToken`.
+- **Deep dive:** Spam/abuse vector — anyone holding a target's UAK can flood their mailbox up to `MaxMailboxBytes` (64 MiB) × mailbox TTL (14d). Token-guess flood at line rate (16B token = infeasible brute force, but verify constant-time compare + DB lookup cost per guess). `device_envelopes` map lets one call write many envelopes — fan-out amplification vs per-call quota accounting (verify each device's size counts). `ephemeral`/`urgent` flags — do they alter storage/priority paths abusably?
+- **Security review:** mismatched-device oracle gated behind valid auth; plaintext envelope rejected; token invalid-vs-unknown indistinguishability.
 - **Performance review:** payload size ceiling vs 4 MiB gRPC max; per-envelope DB write cost under flood; mailbox quota check ordering vs parsing cost.
 
 ### RH-102 — `SendMultiRecipientMessage` (`SendMultiRecipientMessageRequestProto`) — `P0`
 - **Auth:** `group_send_token` (serialized GroupSendFullToken) only.
-- **Deep dive:** One request → N recipient writes: maximal single-RPC amplification. Deep-dive the 0x23 MRM parser for panic/OOB/CPU-bomb inputs (malformed headers, huge recipient lists, duplicate devices — duplicates checked, but at what cost?). `unregistered_recipient_ids` in the response enumerates which ACIs are registered — mass account-existence oracle fed by attacker-chosen ACI lists. Group-send token validation cost per call (crypto verify? DB?). Expiry/ephemeral semantics same as RH-101.
+- **Deep dive:** One request → N recipient writes: maximal single-RPC amplification. Deep-dive the 0x23 MRM parser for panic/OOB/CPU-bomb inputs (malformed headers, huge recipient lists, duplicate devices — duplicates checked, but at what cost?). `unregistered_recipient_ids` enumerates which ACIs are registered — **settled (RH-005):** permitted *after* `GroupSendFullToken` is cryptographically verified, since a valid server-signed token already proves group co-membership (Signal `MultiRecipientMismatchedDevices` parity); invalid token → `PermissionDenied` first. Group-send token validation cost per call (crypto verify? DB?). Expiry/ephemeral semantics same as RH-101.
 - **Security review:** token scope (which group/members it authorizes); recipient-count ceiling; oracle necessity vs Signal parity.
 - **Performance review:** parse+verify before or after any rate limit (none today); worst-case fanout write amplification to Postgres.
 
 ### RH-103 — `FetchPreKeyBundleAnonymous` (`FetchPreKeyBundleAnonymousRequestProto`) — `P0`
 - **Auth:** `delivery_token` or `group_send_token`.
-- **Deep dive:** Anonymous PQOPK dispense → **pre-key pool starvation** (`HAZ-PREKEY-POOL-STARVATION`): drain a victim's 100-key pool with a valid UAK or group token; last-resort PQSPK fallback means key reuse — verify dispensing-not-deleting semantics is intentional and can't be abused to force last-resort usage permanently. Account-existence oracle via `NotFound` vs token errors ordering (which is checked first — token or existence?). No rate limit today.
-- **Security review:** distinguishability of "bad token" vs "no account"; signed-prekey signature integrity on serve path; device targeting (`device_id` optional).
-- **Performance review:** DB read + key-claim write per fetch; pool-depletion write cost; concurrency on same PQOPK row.
+- **Phase 3 DECIDED (Signal parity):**
+  1. **Close pre-auth `NotFound` oracle:** Currently, when `device_id` is omitted (`UnauthenticatedDeliveryEndpoint.cs:L376–383`), the handler queries `_preKeyRepository.GetAllForAccountAsync` and throws `StatusCode.NotFound` *before* checking `delivery_token` or `group_send_token`. Fix check order: for `delivery_token`, verify UAK first and collapse missing account, missing device, and bad UAK into uniform `StatusCode.PermissionDenied` (matching Signal `OptionalAccess.verify` & `KeysAnonymousGrpcService`); for `group_send_token`, verify `GroupSendFullToken` cryptographically first, then allow `NotFound` only if valid.
+  2. **PQOPK pool starvation (`HAZ-PREKEY-POOL-STARVATION`):** Anonymous callers with a valid UAK or `GroupSendFullToken` can drain a victim's 100-key PQOPK pool down to last-resort PQSPK reuse — apply destination-scoped prekey-dispense rate limiting so a single UAK holder cannot instantaneously exhaust all 100 one-time keys.
+- **Security review:** signed-prekey signature integrity on serve path; constant-time UAK verification even when target account is absent (dummy compare to mask DB miss timing).
+- **Performance review:** DB read + atomic key-claim write per fetch; concurrency on same PQOPK row.
 
 ### RH-104 — `GetProfile` (`ProfileFetchRequestProto`) — `P1`
 - **Auth:** none — 32-byte `blinded_locator` is the sole capability.
-- **Deep dive:** Fully unauthenticated read: profile-existence oracle (`found=false`), revision/expiry metadata leak to anyone holding a locator; locator-enumeration feasibility (256-bit — fine) but locator leak channels (logs? referrals?) magnify exposure. Response returns stored `expires_at_utc` — check for info leak vs uploader intent. `Internal` catch-all echoes exception details (RH-005).
+- **Deep dive:** Fully unauthenticated read: profile-existence oracle (`found=false`), revision/expiry metadata leak to anyone holding a locator; locator-enumeration feasibility (256-bit — fine) but locator leak channels (logs? referrals?) magnify exposure. Response returns stored `expires_at_utc` — check for info leak vs uploader intent. ~~`Internal` catch-all echoes exception details~~ — **phase 2 FIXED** (RH-005); remaining: Tier-2 blinded-IP limiter for the ~40× bandwidth amplification (RH-003).
 - **Security review:** timing side channel found-vs-not-found; cache semantics; metadata minimization.
 - **Performance review:** DB point-lookup under flood; response fixed 1040B — bandwidth amplification ~40× request size; per-IP limiting absent.
 
 ### RH-105 — `UploadProfile` (`ProfileUploadRequestProto`) — `P0`
 - **Auth:** `upload_token` (single-use, from `GetUploadForm`) + `write_token` (32B profile secret).
-- **Deep dive:** Token-consume ordering: is `upload_token` consumed before or after `write_token` validation — can an attacker burn single-use tokens without owning the profile (token DoS)? Write-token brute force (constant-time compare?), revision monotonicity enforcement (replay old revision → rollback?), `expires_at_utc` attacker-controlled — far-future pin → unbounded retention; oversized ciphertext rejected (fixed 1040B — good). Slot-per-locator storage bound — can one account mint unbounded locators via unbounded `GetUploadForm`?
+- **Deep dive:** Token-consume ordering: is `upload_token` consumed before or after `write_token` validation — can an attacker burn single-use tokens without owning the profile (token DoS)? Write-token brute force (constant-time compare?), revision monotonicity enforcement (replay old revision → rollback?), ~~`expires_at_utc` attacker-controlled~~ — **verified safe:** server ignores the client field and hardcodes `UtcNow.AddDays(30)` (`UnauthenticatedDeliveryEndpoint.cs` ~L546). Oversized ciphertext rejected (fixed 1040B — good). Slot-per-locator storage bound — can one account mint unbounded locators via unbounded `GetUploadForm`?
 - **Security review:** revision counter/rollback semantics; expiry ceiling; token single-use atomicity (TOCTOU under concurrent uploads).
 - **Performance review:** row upsert cost; expiry index for prune; storage quota accounting.
 
@@ -202,13 +256,15 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/UnauthenticatedDeliv
 
 ### RH-107 — `DownloadBlindBlob` (`BlindBlobDownloadRequestProto`, server-streaming) — `P0`
 - **Auth:** none — 32-byte `blob_id` (content hash) is the capability.
+- **Phase 3 DECIDED:** bound the open read proxy — per-stream download deadline + max concurrent blob streams per blinded-IP bucket (Tier-2, RH-003), and a per-blinded-IP egress byte budget so slow-read (1 B/s) and hot-link floods can't pin file handles or exhaust egress. `blob_id` knowledge = access control is accepted-by-design (document it).
 - **Deep dive:** Open read proxy: anyone with a hash streams the blob — check per-connection download caps, concurrent-stream caps, total egress accounting. Bandwidth exhaustion = direct hosting cost. Slow-read attack: client reads at 1 B/s holding streams+file handles open (HTTP/2 flow control doesn't bound server time). `NotFound` response embeds the blob id — fine, but check error-string formatting cost. Blob-integrity guarantee: does the store re-verify content hash on read (corrupt on-disk data served)? Resumability/range abuse.
 - **Security review:** is blob knowledge alone intended as access control (document); enumeration impossible at 256-bit but hot-linked blob_id distribution is realistic.
 - **Performance review:** chunk size, stream backpressure, disk-read throughput per stream, per-IP egress cap — none today.
 
 ### RH-108 — `UploadBlindBlob` (client-stream `BlindBlobChunkProto`) — `P0`
 - **Auth:** `upload_token` on first chunk (single-use from `GetUploadForm`).
-- **Deep dive:** Slow-upload DoS — stream forever at minimum rate holding a staging file + stream slot (no total-duration deadline seen; only `PipeIdleTimeout` exists on pipes — verify an equivalent upload deadline). Chunk-index validation (monotonic from 0 — enforced?), `is_final_chunk` honor, declared `blob_id` consistency across chunks (checked), SHA-256 mismatch → abort (verified at line ~742). Orphan `.percolator-part` accumulation on abort (initializer sweeps on boot only — runtime orphan accumulation?). Token consume ordering vs blob size (consume at first chunk — can a multi-GB stream follow a token issued for `max_bytes` smaller? verify `TryConsumeUploadFormToken` binds byte ceiling).
+- **Phase 3 DECIDED:** (1) **Real `P0` bug:** `UploadBlindBlob` creates the `.percolator-part` staging file on disk (`Directory.CreateDirectory` + `FileStream CreateNew`, `UnauthenticatedDeliveryEndpoint.cs` ~L655–680) **before** validating `upload_token` inside the read loop — unauthenticated callers can churn disk I/O/directory entries with zero credential. Move file creation after token validation. (2) Enforce a **total-duration upload deadline** (max stream lifetime from first chunk) and max in-flight uploads per blinded-IP bucket (Tier-2, RH-003). ~~Runtime `.percolator-part` orphan sweep~~ — **overstated:** staging files use `FileOptions.DeleteOnClose` + `finally { File.Delete }`, so normal aborts don't leak; only hard `SIGKILL`/OOM orphans files and the boot-time initializer sweep already covers that.
+- **Deep dive:** Slow-upload DoS — stream forever at minimum rate holding a staging file + stream slot (no total-duration deadline seen; only `PipeIdleTimeout` exists on pipes — verify an equivalent upload deadline). Chunk-index validation (monotonic from 0 — enforced?), `is_final_chunk` honor, declared `blob_id` consistency across chunks (checked), SHA-256 mismatch → abort (verified at line ~742). Token consume ordering vs blob size (consume at first chunk — can a multi-GB stream follow a token issued for `max_bytes` smaller? verify `TryConsumeUploadFormToken` binds byte ceiling).
 - **Security review:** dedup/preimage semantics — attacker re-uploads known blob-id; overwrite policy of existing blobs.
 - **Performance review:** max in-flight uploads, disk write throughput under parallel floods, hash compute cost, per-stream buffer memory.
 
@@ -219,10 +275,14 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/UnauthenticatedDeliv
 Impl: `source/Percolator.Infrastructure/Transport/Endpoints/AuthenticatedRelayEndpoint.cs`
 
 ### RH-201 — `ConnectMailboxStream` (bidi stream: `MailboxStreamClientMessage` ↔ `MailboxStreamServerMessage`) — `P0`
-- **Auth:** challenge-response on stream open (PoP) + per-device `drain_token` in `AuthResponseProto`.
-- **Deep dive:** Long-lived stream hoarding — each stream pins a connection slot + broker subscription + queue-drain cursor; N streams per account allowed? (256 streams/conn cap helps; **phase 2:** pre-auth wait is now bounded by a 30s `MailboxStreamAuthTimeout` deadline — post-auth hoarding still open). Slow-consumer: client never reads → server buffers envelopes? `queue_empty` marker semantics. Ack abuse (`MailboxAckProto.queue_id` guessing — queue ids relay-assigned; can an ack for another tenant's id be injected?). Auth-response timing oracle; re-auth/drain-token rotation mid-stream; disconnect → queue cursor semantics (re-delivery amplification). Presence signal: stream connect/disconnect reveals online status to operator (accepted by design?).
-- **Security review:** challenge nonce replay; per-stream authz scoping (can stream read another device's queue?); broker fan-out correctness.
-- **Performance review:** per-stream memory, notification broker scalability, reconnect-storm cost (mobile clients flapping), drain write amplification.
+- **Auth:** per-device `drain_token` in `AuthResponseProto` within 30s `MailboxStreamAuthTimeout` (added in phase 2). *(Note: this is Percolator's core encrypted-messaging push/drain pipe — equivalent to Signal's `/v1/websocket/` and gRPC `Messages.GetMessages` — not P2P FileTransfer.)*
+- **Phase 3 DECIDED (Signal-Server parity):**
+  1. **1 active stream per `(owner_identity_id, device_id)` with newer-displaces-older:** Register an active lease in `InMemoryMailboxNotificationBroker`; when a new stream authenticates for the same `(owner, device)`, immediately cancel/close the displaced older stream (matching Signal `FoundationDbMessagePublisher` `ConflictingMessageConsumerException` / WebSocket `4409` / gRPC `GetMessagesStreamClosed{conflicting_stream}`). Together with `MaxDevicesPerAccount` (RH-213, Signal `MAX_DEVICES = 6`), this bounds concurrent streams per account automatically.
+  2. **Immediate stream revocation:** Terminate open streams for affected device(s) immediately upon `UnlinkDevice`, `DeleteAccount`, or `drain_token` rotation in `RegisterMailbox` (matching Signal `DisconnectionRequestManager`).
+  3. **Slow-consumer backpressure & idle deadlines:** Cap in-flight unacknowledged envelopes at `256` (pause pushing further envelopes until `MailboxAckProto` arrives, matching Signal `DEFAULT_MAX_UNACKED_MESSAGES = 256`, plus delivery-loop clamp when a client reconnects ≥10 times without acking), and enforce write/idle timeouts (Signal: 60s gRPC idle).
+  4. **Memory & privacy bugs to fix:** Drop `sentQueueIds` `HashSet<string>` once the initial persisted-queue replay finishes (currently grows without bound for the entire life of the stream), remove empty subscriber lists from `InMemoryMailboxNotificationBroker._subscribers` on dispose, and remove all `{OwnerId}`/`{DeviceId}` log calls (see RH-010).
+- **Security review:** verify `AcknowledgeEnvelopeAsync(account, queueId)` scopes deletion strictly to `account` (cannot ack another tenant's or device's `queue_id`).
+- **Performance review:** per-stream memory bounded; reconnect-storm cost throttled by auth rate limit.
 
 ### RH-202 — `GetRelayIdentity` (`GetRelayIdentityRequest`) — `P0`
 - **Auth:** none — unauthenticated TOFU probe returning relay pubkey + PoP signature over caller's `challenge_nonce`.
@@ -232,7 +292,8 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/AuthenticatedRelayEn
 
 ### RH-203 — `RegisterMailbox` (`RegisterMailboxRequest`) — `P0`
 - **Auth:** account-IK PoP (`pop_signature` 64B over first-time claim); none for rotation via `existing_drain_token`.
-- **Deep dive:** Sybil registration → pending-queue flood (cap 1000, TTL 7d — but that's ~143/day of free spam slots); `ApprovalRequired` default means human moderation per registration — operator DoS via queue spam. ACI squatting: claim arbitrary 16B owner_identity_id — PoP proves IK ownership but **ACI is self-asserted** — verify ACI is derived from identity key, not chosen freely (if freely chosen: collision/squat/impersonation-of-unregistered-ACI attacks). Client-chosen `drain_token`/`delivery_token` entropy — weak-token gate absent? Rotation path: `existing_drain_token` bearer → whoever holds old token rotates to new — theft persistence. `identity_key` pinning on re-register; `registration_id` range checks.
+- **Phase 3 RESOLVED (ACI model):** account `owner_identity_id` is a **random 128-bit ID** (`PublicIdentityId.New()`, e.g. `CreatePersonaDialogViewModel` ~L169), **not** derived from `identity_key` (unlike relay IDs via `DeriveRelayIdentityId` = `SHA-256("Percolator.RelayIdentity.v1" ‖ relaySigningPublicKey)[..16]`). Since the ACI cannot be cryptographically bound to the IK, enforce instead: (1) re-claim on an *existing* ACI requires the prior `identity_key` to match (IK pinning) or a valid `existing_drain_token` — fresh PoP with a *different* IK on an occupied ACI → `PermissionDenied` (blocks ACI hijack). **Schema gap (required):** `relay_mailbox_capabilities` does **not** store `identity_key` today (only `relay_prekey_bundles` does) — `RegisterMailbox` must persist `identity_key` on the capability/account record at first claim or a freshly-registered account that hasn't published prekeys has no stored IK to pin against; (2) squatting of *unregistered* ACIs is bounded by `ApprovalRequired` (default) + pending cap/TTL + the Tier-2 blinded-IP limiter (RH-003); (3) record "ACI = random UUID, not key-derived" in `DecisionRegister.md` (QMS checklist item 7).
+- **Deep dive:** Sybil registration → pending-queue flood (cap 1000, TTL 7d — but that's ~143/day of free spam slots); `ApprovalRequired` default means human moderation per registration — operator DoS via queue spam. Client-chosen `drain_token`/`delivery_token` entropy — degenerate gate per RH-004. Rotation path: `existing_drain_token` bearer → whoever holds old token rotates to new — theft persistence (accept; document). `identity_key` pinning on re-register (per resolved rule 1); `registration_id` range checks.
 - **Security review:** PoP preimage/domain separation; blocked-ACI re-registration; identity-key substitution on re-register.
 - **Performance review:** Ed25519 verify + DB insert per attempt; pending-cap bookkeeping race under concurrency.
 
@@ -249,20 +310,20 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/AuthenticatedRelayEn
 - **Performance review:** point read; no concerns.
 
 ### RH-206 — `FetchPreKeyBundle` (`FetchPreKeyBundleRequestProto`) — `P0`
-- **Auth:** `drain_token`; **one of only 3 rate-limited RPCs** (120/min window 60s — verify actual parameters).
-- **Deep dive:** Authenticated variant of pool starvation — a single tenant can drain *any* target's PQOPK pool at limiter rate; is the limiter keyed per-caller only (not per-target) → distributed attack across accounts still works. `target_device_id` optional — device enumeration via `NotFound` variants. Atomicity of PQOPK claim (concurrent fetch → same key twice? row-lock/CAS semantics). Last-resort PQSPK dispense-when-empty — indefinite reuse: confirm signaling intent.
-- **Security review:** same oracle matrix as RH-103; association metadata (caller→target) visible to relay — `HAZ-FIRST-CONTACT-ASSOCIATION` accepted?
-- **Performance review:** limiter correctness under concurrency (in-memory, single instance); claim transaction cost; 120/min × tenants aggregate load.
+- **Auth:** `drain_token`; rate-limited.
+- **Deep dive (Signal-Server comparison):** Percolator currently applies a flat `120/min` caller-only limit (`InMemoryAuthenticatedMemberRateLimiter`), allowing a single tenant to drain a victim's entire 100-key PQOPK pool in **50 seconds** (`HAZ-PREKEY-POOL-STARVATION`). By contrast, `Signal-Server` enforces `RateLimiters.For.PRE_KEYS` with a **bucket size of `6` and refill of `1 permit per 10 minutes`**, keyed on **`(sourceAci.sourceDevice -> targetUuid.targetDevice)`** (`RateLimitKeys.preKeyLimiterKey`), plus a caller-wide cap. Add a tight `(caller -> target)` prekey-fetch bucket alongside caller-wide throttling. Verify atomicity of PQOPK claim (row-lock/CAS semantics so concurrent fetches never dispense the same one-time key twice) and last-resort PQSPK fallback semantics.
+- **Security review:** `NotFound` after valid caller auth + `(caller -> target)` rate limit matches Signal `KeysGrpcService`; association metadata (caller→target) on authenticated fetch is `HAZ-FIRST-CONTACT-ASSOCIATION` (prefer `FetchPreKeyBundleAnonymous` with UAK where possible).
+- **Performance review:** bounded memory + TTL eviction in limiter; claim transaction cost.
 
 ### RH-207 — `SendInitialHandshake` (`SendInitialHandshakeRequestProto`) — `P1`
 - **Auth:** `drain_token`; rate-limited.
-- **Deep dive:** Any tenant can enqueue sealed-sender envelopes to arbitrary `recipient_identity_id` — harassment/abuse vector within rate budget; `expires_at_utc` caller-chosen — far-future pin to keep garbage resident vs `EnvelopeTtl` clamp (verify server clamps). Recipient device/registration fields let sender dictate routing — mismatched-device response leaks device roster (same oracle as RH-101). Caller→recipient association logged in relay metadata — privacy review.
+- **Deep dive:** Any tenant can enqueue sealed-sender envelopes to arbitrary `recipient_identity_id` — harassment/abuse vector within rate budget; ~~`expires_at_utc` caller-chosen~~ — **verified:** server stamps `EnvelopeTtl` itself and ignores the client hint (phase 2). Recipient device/registration fields let sender dictate routing — mismatched-device response leaks device roster (same oracle as RH-101 — fold per RH-005 matrix). Caller→recipient association logged in relay metadata — privacy review (RH-010).
 - **Security review:** expiry ceiling; envelope size vs quota; whether recipient can distinguish/reject.
 - **Performance review:** mailbox write cost; quota accounting per recipient.
 
 ### RH-208 — `IssueAuthCredential` (`IssueAuthCredentialRequest`) — `P1`
 - **Auth:** `drain_token`.
-- **Deep dive:** zkgroup `AuthCredentialWithPniResponse` issuance — credential farming (unbounded issuance → batch harvest for later anonymous use); `redemption_time_epoch_seconds` must be UTC-midnight aligned (enforced) — verify range bound (can't request years-ahead credentials); issuance rate limit absent. Unconfigured path returns `Unimplemented` — fine, but ensure config detection is startup-fail-closed vs per-call. Compromise of `server_secret_params` makes these forgeable (see RH-009).
+- **Deep dive:** zkgroup `AuthCredentialWithPniResponse` issuance — credential farming (unbounded issuance → batch harvest for later anonymous use); `redemption_time_epoch_seconds` must be UTC-midnight aligned (enforced) — verify range bound (can't request years-ahead credentials); ~~issuance rate limit absent~~ **phase 2:** now rate-limited per-(account, op). Unconfigured path returns `Unimplemented` — fine, but ensure config detection is startup-fail-closed vs per-call. Compromise of `server_secret_params` makes these forgeable (see RH-009).
 - **Security review:** credential TTL granularity abuse; linkability guarantees rely on params correctness.
 - **Performance review:** zk credential issuance cost per call — significant crypto; needs rate limit.
 
@@ -270,35 +331,43 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/AuthenticatedRelayEn
 - **Auth:** `drain_token`.
 - **Deep dive:** Issues libsignal `SenderCertificate` signed by relay key — sealed-sender trust root. Can a tenant farm certificates with attacker-chosen parameters (certificate contents — what's embedded: identity, device, expiry)? Cert TTL; serial/uniqueness; can certs be used to impersonate other tenants' devices (verify subject binding to caller's ACI/device). Relay signing-key use here vs RH-202 — domain separation of signatures.
 - **Security review:** subject binding; expiry floor/ceiling; farmed-cert revocation (none — TTL is the bound).
-- **Performance review:** sign+serialize per call — add to rate-limit list.
+- **Performance review:** sign+serialize per call — ~~add to rate-limit list~~ **phase 2:** now rate-limited per-(account, op).
 
 ### RH-210 — `GetUploadForm` (`GetUploadFormRequest`) — `P0`
 - **Auth:** `drain_token`.
-- **Deep dive:** Mints 32-byte single-use upload bearer tokens with a caller-declared `max_bytes` ceiling — **token farming**: hoard N tokens → aggregate upload capacity N×ceiling bypassing per-token bound (verify `RelayEphemeralTokenStore` caps outstanding tokens per account + TTL). `max_bytes` upper bound enforced server-side? Negative/huge `int64` inputs. Token → blob/profile consume linkage (any token usable for both surfaces?). No rate limit on minting.
-- **Security review:** token entropy (server-generated CSPRNG?), outstanding-token cap, expiry, single-use atomicity, cross-surface scope.
+- **Deep dive:** Mints 32-byte single-use upload bearer tokens with a caller-declared `max_bytes` ceiling — **token farming**: hoard N tokens → aggregate upload capacity N×ceiling bypassing per-token bound. ~~verify `RelayEphemeralTokenStore` caps outstanding tokens per account~~ — **confirmed gap:** global 10k-slot store is exhaustible by one tenant farming tokens → issuance leaky bucket (`burst 16`/`1/min`) decided (no `OwnerIdentityId` on token entries — privacy, see above). ~~`max_bytes` upper bound enforced server-side?~~ — **confirmed gap:** any positive `int64` accepted → `1..100 MiB` bound decided. Token → blob/profile consume linkage (any token usable for both surfaces? — acceptable once bounded). ~~No rate limit on minting~~ **phase 2:** minting now rate-limited per-(account, op); farming ceiling = store caps × rate budget.
+- **Phase 3 DECIDED:** (1) **Token entropy verified** — `RandomNumberGenerator.GetBytes(32)` = 256-bit OS CSPRNG, no change needed. (2) Key `_uploadTokens` (and `_transferCredentials`/`_provisioningCodes` per RH-004) by **`SHA-256(token)`** (`Bytes32Key`) — eliminates raw bearer tokens held in RAM and `StringComparer.Ordinal` timing variance. (3) Bound farming on the **authenticated issuance RPC** via a per-account leaky bucket on `GetUploadForm` (`burst 16`, `refill 1/min`) — **not** an outstanding-token cap: storing `OwnerIdentityId` on `_uploadTokens` entries would link anonymous upload tokens (`blob_id`/`blinded_locator`) to the account in relay RAM (`IU-METADATA-MINIMIZATION` violation; Signal bounds the same class at issuance via `RateLimiters.For.*`, never links consume-path tokens). Entries in `_uploadTokens`/`_transferCredentials`/`_provisioningCodes` stay unlinked. (4) Enforce **`max_bytes` bound (`1..100 MiB`)** at `GetUploadForm` issuance (rejects `<=0`/`>100 MiB`); optional `purpose` byte to split profile-vs-blob tokens is unnecessary once `max_bytes` + issuance bucket land.
+- **Security review:** ~~token entropy~~ verified (256-bit CSPRNG); outstanding-token cap + expiry + single-use atomicity + cross-surface scope per decisions above.
 - **Performance review:** token store memory growth; issuance cost trivial → flood minting.
 
 ### RH-211 — `GetTransferRelayCredential` (`GetTransferRelayCredentialRequest`) — `P1`
 - **Auth:** `drain_token`; rate-limited.
+- **Phase 3 DECIDED (issuance bucket — required for RH-501's `MaxConcurrentPipesPerCredential = 4`):** at 120/min minting × 15-min TTL, one tenant holds up to ~1,800 active reusable credentials — `4` pipes × N credentials still saturates all 16 global pipe slots and farms the 10k `_transferCredentials` map. Fix: **tight per-account issuance leaky bucket on `GetTransferRelayCredential` (burst `2`, refill `1/5 min`)** so `MaxConcurrentPipesPerCredential` binds a real ceiling. **Privacy constraint:** `_transferCredentials` entries must stay free of `OwnerIdentityId` (linking anonymous transfer tokens → account in RAM would violate `IU-METADATA-MINIMIZATION`; Signal bounds farming at the authenticated issuance RPC the same way — `CloudflareTurnCredentialsManager`).
 - **Deep dive:** Issues **reusable TTL** bearer token (not single-use) accepted by SwarmTracker Announce + OpenPipe. TTL length vs reuse window — stolen credential = bandwidth theft until expiry; verify expiry returned is enforced at consume time (`ValidateTransferCredential`). Credential scope: same token on Announce+Pipe+any future consumers — least-privilege split needed? Volume of issuance at 120/min × TTL = effective concurrent credentials.
 - **Security review:** binding to account/device for audit; revocation on abuse; TTL ceiling.
 - **Performance review:** validation cost per pipe/announce call; store size growth.
 
 ### RH-212 — `GetDeviceProvisioningCode` (`GetDeviceProvisioningCodeRequest`) — `P1`
 - **Auth:** `drain_token`.
-- **Deep dive:** Mints short-lived single-use provisioning codes consumed by `LinkDevice`. Code entropy/length vs online brute force through `LinkDevice` (is there a per-account attempt throttle on `LinkDevice`? — none today). Code farming → many valid codes outstanding (increase brute-force surface). `TryConsumeDeviceProvisioningCode(code, ownerIdentityId)` — verify code is scoped to issuing account (can another tenant consume my code?).
+- **Phase 3 DECIDED (`DeviceId.Primary` gate — Signal `DeviceController.generateLinkDeviceToken` parity):** restrict provisioning-code issuance to `callerAccount.DeviceId == DeviceId.Primary` — a compromised secondary must not be able to mint codes that attach *new* devices (privilege escalation → persistence). Same device-privilege model as RH-214 (primary unlinks secondaries; secondary unlinks only itself; nobody unlinks primary).
+- **Deep dive:** Mints short-lived single-use provisioning codes consumed by `LinkDevice`. Code entropy/length vs online brute force through `LinkDevice` — **phase 2** added a per-`OwnerIdentityId` attempt throttle, but **phase 3 audit** found it unsafe (unauthenticated caller-claimed key → OOM + victim lockout); RH-213 removes it — `LinkDevice` is instead protected by the Tier-2 blinded-IP limiter (RH-003), and 256-bit codes make guessing infeasible anyway. Code farming → many valid codes outstanding (increase brute-force surface — bound outstanding codes per account). `TryConsumeDeviceProvisioningCode(code, ownerIdentityId)` — verify code is scoped to issuing account (can another tenant consume my code?).
 - **Security review:** code entropy ≥ ~80-bit or rate-limited guesses; single-use atomicity; expiry.
 - **Performance review:** trivial mint; flood → store growth.
 
 ### RH-213 — `LinkDevice` (`LinkDeviceRequest`) — `P0`
-- **Auth:** `provisioning_code` (single-use) — no drain token on the request!
-- **Deep dive:** This is the **device-hijack surface**: possession of a valid code links a new device (with attacker-chosen `new_drain_token`) to the account. **Phase 2:** attempts are now rate-limited per claimed `owner_identity_id` (120/min) — combined with the 256-bit code space and 10-min TTL this makes online guessing infeasible. Max devices per account cap? `new_device_id` collisions/squatting; `new_registration_id` range; does linking notify/appear in `ListDevices` for the owner; can a code be replayed concurrently (TOCTOU on single-use consume)?
-- **Security review:** code scope to `owner_identity_id`; post-link audit trail; unlink-ability of malicious device.
-- **Performance review:** consume-attempt cost; brute-force throughput math.
+- **Auth:** `provisioning_code` (single-use, 256-bit hex from `GetDeviceProvisioningCode`) — no drain token on the request.
+- **Phase 3 audit regressions & Signal parity:**
+  1. **MUST FIX (`3893b6c1` OOM + lockout regression):** `LinkDevice` currently calls `_rateLimiter.TryConsumeAsync(ownerIdentityId, "LinkDevice")` on the **unauthenticated, caller-claimed `OwnerIdentityId`** before verifying `provisioning_code`. Because `InMemoryAuthenticatedMemberRateLimiter` never evicts or bounds keys, random 16-byte `OwnerIdentityId` floods grow the dictionary until `DOTNET_GCHeapHardLimit` (384 MiB) OOM-crashes the relay, and 120 bogus requests/min against a known victim ACI permanently lock out legitimate device linking. Since `provisioning_code` is 32 CSPRNG bytes (256 bits), online guessing is already cryptographically infeasible — remove unauthenticated `OwnerIdentityId` keying here and protect `LinkDevice` via the pre-auth limiter (RH-003).
+  2. **Enforce `MaxDevicesPerAccount` cap (Signal parity):** `Signal-Server` enforces `AccountsManager.MAX_DEVICES = 6` (`DeviceLimitExceededException`); Percolator currently enforces no linked-device ceiling, enabling unbounded per-account device rows, fan-out amplification, and concurrent mailbox streams (RH-201).
+  3. **Enforce degenerate-secret gate on `new_drain_token`:** Apply RH-004 validation on `request.NewDrainToken`.
+- **Deep dive:** Verify `new_device_id` collision rejection, `new_registration_id` range (1..16383), single-use atomicity (`_provisioningCodes.Remove` under lock — verified atomic), and visibility in `ListDevices`.
+- **Security review:** code scoped to `owner_identity_id` (verified); post-link unlinkability via `UnlinkDevice` + stream revocation.
+- **Performance review:** in-memory token consume before any Postgres write.
 
 ### RH-214 — `UnlinkDevice` (`UnlinkDeviceRequest`) — `P1`
 - **Auth:** `drain_token` of authenticated device; `target_device_id` selects victim device.
-- **Deep dive:** Can a stolen/compromised secondary device unlink the primary (self-lockout / persistence-by-removal)? Should unlink-primary require extra proof? Can primary unlink itself (lockout)? What happens to target's in-flight stream and drain tokens — immediate revocation? Mass-unlink by a single compromised device.
+- **Phase 3 DECIDED (primary-device authority — confirmed gap):** `UnlinkDevice` (`AuthenticatedRelayEndpoint.cs` ~L935–957) currently lets **any** authenticated secondary device unlink `DeviceId.Primary` → compromised secondary causes owner lockout. Fix (Signal `DeviceController` parity): **always reject `target_device_id == DeviceId.Primary`** in `UnlinkDevice` (removing the primary is account-level destruction and belongs to `DeleteAccount`); a secondary device may unlink **only itself**; only `DeviceId.Primary` may unlink *other* secondary devices. Unlink of a secondary revokes that device's drain token **and** disconnects its active `ConnectMailboxStream` immediately (RH-201 revocation hook).
+- **Deep dive:** Residual — mass-unlink by a single compromised secondary (rate limit + revoke caller tokens on anomaly?); does unlink also purge the device's pending envelopes.
 - **Security review:** device-privilege model (primary vs secondary authority); audit; revocation propagation to mailbox stream + tokens.
 - **Performance review:** trivial; revocation fanout cost.
 
@@ -310,7 +379,8 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/AuthenticatedRelayEn
 
 ### RH-216 — `DeleteAccount` (`DeleteAccountRequest`) — `P0`
 - **Auth:** `drain_token` (primary device) **+** account-IK `pop_signature` + timestamp ±5min skew.
-- **Deep dive:** Destructive — verify deletion completeness: mailboxes, prekey bundles, profiles, blobs, group state, pending registrations, swarm/pipe artifacts all purged. Replay within ±5min window after legitimate delete — harmless (already deleted) but check signature-malleability across other payloads (domain-separated preimage?). Does `timestamp_unix_seconds` get bound inside the signed payload (else signature is timeless → permanent delete-capability). Post-delete ACI re-registration — is a deleted account's ACI immediately re-claimable by anyone (hijack of recycled identity)? Blocked/latched decisions interaction.
+- **Phase 3 DECIDED (primary-device enforcement — confirmed gap):** the ticket assumes "primary device" auth but `DeleteAccount` **never checks `callerAccount.DeviceId == DeviceId.Primary`** — a compromised secondary could delete the account. Fix: enforce `callerAccount.DeviceId == DeviceId.Primary` alongside the drain token + PoP + timestamp window.
+- **Deep dive:** Destructive — verify deletion completeness: mailboxes, prekey bundles, profiles, blobs, group state, **pending/moderation registration rows (currently not purged)**, swarm/pipe artifacts all purged; **disconnect active `ConnectMailboxStream` sessions immediately** (RH-201 revocation hook). Replay within ±5min window after legitimate delete — harmless (already deleted) but check signature-malleability across other payloads (domain-separated preimage?). Does `timestamp_unix_seconds` get bound inside the signed payload (else signature is timeless → permanent delete-capability). Post-delete ACI re-registration — is a deleted account's ACI immediately re-claimable by anyone (hijack of recycled identity)? Blocked/latched decisions interaction.
 - **Security review:** proof preimage includes timestamp + action tag; primary-device-only enforcement; tombstone/ACI-reservation policy decision.
 - **Performance review:** cascaded delete cost — big accounts → long transaction; async vs sync deletion.
 
@@ -319,7 +389,7 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/AuthenticatedRelayEn
 ## D. `AnonymousGroupRelayService` — zk-presentation group state
 
 Impl: `source/Percolator.Infrastructure/Transport/Endpoints/AnonymousGroupRelayEndpoint.cs`
-**Missing feature gate:** add `IsFeatureEnabled(RelayFeatureFlags.Groups)` to all three RPCs (RH-012).
+~~**Missing feature gate:** add `IsFeatureEnabled(RelayFeatureFlags.Groups)` to all three RPCs~~ — **phase 2 FIXED** (RH-012): all three RPCs reject with `PermissionDenied` when `Groups` is disabled.
 
 ### RH-301 — `CreateGroup` (`CreateGroupRequest`) — `P1`
 - **Auth:** `zk_presentation_proof` (blinded group credential) — no account identity.
@@ -347,17 +417,23 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/ExchangeSwarmTracker
 (opt-in `SwarmTracker` flag; policy caps: 256 swarms, 64 peers/swarm, 5-min peer TTL)
 
 ### RH-401 — `Announce` (`SwarmAnnounceRequestProto`) — `P1`
-- **Auth:** `relay_transfer_credential` (reusable TTL bearer from RH-211).
-- **Deep dive:** Registry-flooding — with one valid credential: 256 swarms × 64 peers = 16k entries churning every 5-min TTL; re-announce refresh semantics (does re-announce extend TTL — deliberate keep-alive vs DoS?). `ephemeral_peer_id` self-chosen 32B — collision/impersonation of another peer's id (verify uniqueness enforcement + eviction rules). `peer_role` restricted to 1/2. Response leaks `stun_host`/`stun_port` — network-topology disclosure (intended for NAT traversal; confirm only when bound). `active_ephemeral_peer_ids` returns swarm roster — rendezvous-id knowledge = peer enumeration; who can learn rendezvous ids?
-- **Security review:** credential→swarm binding (any credential joins any swarm — intended?); peer-id uniqueness; roster disclosure scope.
+- **Auth:** `relay_transfer_credential` (reusable TTL bearer from RH-211) + BitTorrent-style per-session `peer_key` (see RH-402).
+- **Deep dive:** Registry-flooding — with one valid credential: 256 swarms × 64 peers = 16k entries churning every 5-min TTL; re-announce refresh semantics (re-announce extends TTL *only* when presenting matching `peer_key`). **Peer-ID hijack bug (`InMemorySwarmTrackerRegistry.cs:L113`):** Currently `peers[peerKey] = new SwarmPeerEntry(...)` blindly overwrites any existing peer with the same `ephemeral_peer_id`, allowing a co-member who sees `ActiveEphemeralPeerIds` to overwrite another peer's role/entry — binding slots to `SHA-256(peer_key)` on first `Announce` (BitTorrent BEP 7 / BEP 15 `key` semantics) closes this alongside RH-402. `peer_role` restricted to 1/2. **Audit bug found:** `ExchangeSwarmTrackerEndpoint.cs:L96–100` sets `response.StunHost = stunEndpoint.Address.ToString()`, which returns `"0.0.0.0"` to remote clients when the STUN responder binds `0.0.0.0` (`ServeEnvBinder`). Also fix `GrpcSwarmTrackerClient.ResolveTransferCredentialAsync` on `Announce` so it matches the target `RelayEndpoint` rather than picking `.FirstOrDefault()` across all persona bindings.
+- **Security review:** credential→swarm tenancy check + `peer_key` ownership binding; peer-id uniqueness; roster disclosure scope.
 - **Performance review:** announce cost; registry memory bound; TTL sweep efficiency.
 
 ### RH-402 — `Unregister` (`SwarmUnregisterRequestProto`) — `P0`
-- **Auth:** ~~none~~ **phase 2 FIXED:** now requires a valid `relay_transfer_credential` (32B reusable TTL bearer, same as `Announce`).
-- **Phase 2 residual:** credential proves *tenancy*, not *peer ownership* — a malicious tenant can still unregister peers in swarms it can enumerate (peer IDs are disclosed in `Announce` responses). Full fix options for phase 3: bind peer entries to an unregister secret issued at announce, or key entries by announcing connection.
-- **Deep dive:** ~~Confirmed gap: anyone knowing `(rendezvous_id, peer_id)` could remove the peer.~~ Now gated; remaining gap is the ownership-binding question above.
-- **Security review:** ownership proof design for removal; `removed=false` vs `true` oracle (peer-presence oracle — minor).
-- **Performance review:** trivial.
+- **Auth:** **phase 2** added `relay_transfer_credential`, **but phase 3 audit uncovered severe privacy regressions + unresolved peer-ownership griefing.**
+- **Phase 3 audit regressions in `3893b6c1` (`GrpcSwarmTrackerClient.cs:L115–160`):**
+  1. **Cross-persona / cross-relay identity leak (`SYS-ISOLATED-PERSONAS`, `HAZ-CROSS-RELAY-IDENTITY-CORRELATION`):** `ResolveTransferCredentialAsync` resolves a missing credential via `registrations.SelectMany(r => r.Bindings).FirstOrDefault()`, ignoring which persona owns the transfer and which relay `exchangeUri` targets — sending Persona A's `OwnerIdentityId` to Relay B.
+  2. **Temporal de-anonymization & missing caller plumbing (`IU-METADATA-MINIMIZATION`):** Zero production callers (`TransferSessionRuntime`, `SwarmCoordinator`, `FileTransferActionHandler`) pass `transferCredential` to `UnregisterAsync` (and 5/6 omit `relayEndpoint`). Every transfer cancel/pause/vault-lock therefore triggers an authenticated `GetTransferRelayCredential(OwnerIdentityId)` RPC milliseconds before `SwarmTracker.Unregister(SwarmRendezvousId, EphemeralPeerId)`, letting the relay operator link `OwnerIdentityId` to the anonymous swarm while slowing vault-lock teardown (`SYS-LOCK-TEARDOWN-AND-ZEROIZATION`).
+  3. **In-swarm griefing residual:** `relay_transfer_credential` proves tenancy, not ownership of `(SwarmRendezvousId, EphemeralPeerId)` — any swarm peer (which learns all `ActiveEphemeralPeerIds` from `Announce`) can unregister every other peer.
+- **Phase 3 DECIDED — Secure BitTorrent Tracker `peer_key` (BEP 7 / BEP 15 `key` parameter, upgraded to 32B CSPRNG/PRF):**
+  - Standard hardened BitTorrent trackers separate **tenancy** (passkey / `relay_transfer_credential` on `Announce`) from **peer-slot ownership** (a client-generated secret **`key`** sent on `Announce` and `event=stopped`/`Unregister`, never disclosed in the peer list):
+    1. Client supplies a 32-byte secret `peer_key` (e.g., deterministically derived in RAM inside `GrpcSwarmTrackerClient` as `HMAC-SHA256(ephemeralInstanceSeed, swarmRendezvousId || ephemeralPeerId)` and zeroized on dispose/lock — zero domain signature churn across callers, cryptographically random and unlinkable per `(swarm, peer_id)` to the relay).
+    2. On `Announce`: relay validates `relay_transfer_credential` (tenancy) and stores `SHA-256(peer_key)` in `SwarmPeerEntry`; if an unexpired slot for `ephemeral_peer_id` already exists with a different `peer_key`, reject with `PermissionDenied` (closes RH-401 hijack too).
+    3. On `Unregister`: request carries `(swarm_rendezvous_id, ephemeral_peer_id, peer_key)` — **no `relay_transfer_credential` required**. Relay checks `FixedTimeEquals(SHA-256(peer_key), entry.PeerKeyDigest)` in O(1) RAM and removes the entry. Proves both prior authenticated tenancy and exact peer ownership, prevents in-swarm griefing, and completely eliminates `GetTransferRelayCredential` calls on teardown.
+- **Done when:** `peer_key` ownership binding implemented on `Announce` + `Unregister`; cross-persona leak & temporal correlation eliminated.
 
 ---
 
@@ -368,27 +444,39 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/ExchangeTransferPipe
 
 ### RH-501 — `OpenPipe` (bidi stream `PipeChunkProto`) — `P0`
 - **Auth:** `relay_transfer_credential` + 32B `rendezvous_token` on first frame only.
-- **Deep dive:** Highest-cost endpoint — pure bandwidth relay (~160 MiB/s noted in `.env.example`); internet exposure = this is *the* abuse magnet for free egress. Deep-dive: first-frame deadline exists (`PipeIdleTimeout`) but after pairing is there a total session-time cap besides `MaxBytesPerSession`? Frame size cap (`MaxFramePayloadBytes`) enforced on first frame — verify enforced on **every** subsequent frame too. Pairing-token guessing: 32B random — fine, but initiator holds a slot while waiting (16-pipe cap → slot exhaustion by half-paired pipes; idle timeout 60s bounds it — verify initiator slot released on abort). Re-rendezvous-token reuse (two pipes same token), multi-join races (third party joins existing token — join consumes slot?). Payload forwarding — can frames be injected/mutated mid-pipe by anything but the two peers? Session byte cap enforcement mid-stream vs at-end accounting.
-- **Security review:** credential reuse across many pipes (reusable TTL — one credential = up to 16 concurrent pipes?); metadata exposure of paired parties (relay sees both connection IPs — design acceptance).
-- **Performance review:** per-pipe throughput cap enforcement mechanism; buffer memory per pipe; streaming loop cancellation on peer abort; GC pressure at 160 MiB/s.
+- **Phase 3 DECIDED (bandwidth policy):** Current opt-in model (`TransferPipe` **disabled** in `DefaultCore`; when explicitly enabled by operator: `16` concurrent pipes × `10 MiB/s` = ~160 MiB/s ceiling, `2 GiB/session`, `60s` idle timeout) is **accepted** under `SYS-FILETRANSFER-DIRECT-DATAPLANE-AND-DISCLOSURE` (mandatory pre-transfer P2P privacy disclosure + strictly volatile RAM-only relay fallback). **Per-credential fairness (decided):** add `MaxConcurrentPipesPerCredential = 4` on `RelayHostingPolicy` so one tenant can't monopolize all 16 slots.
+- **Deep dive (remaining implementation verification):** `MaxFramePayloadBytes` is already enforced on both initial and subsequent frames (`EnqueueValidatedPayloadAsync`) and `TryReserveSessionBytes` enforces `MaxBytesPerSession` mid-stream (`ExchangeTransferPipeEndpoint.cs`). Verify: (1) initiator slot release in `InMemoryTransferPipeBroker` when peer never joins or client aborts mid-wait; (2) third-party join race on an already-paired `rendezvous_token` cannot disrupt an active pipe or leak a slot; (3) ~~whether one credential monopolizing all 16 pipe slots needs a per-credential cap~~ — **decided: `MaxConcurrentPipesPerCredential = 4`.**
+- **Security review:** metadata exposure of paired parties (relay sees both connection IPs in volatile socket state — accepted per `SYS-FILETRANSFER-DIRECT-DATAPLANE-AND-DISCLOSURE`).
+- **Performance review:** buffer memory per pipe; streaming loop cancellation on peer abort; GC pressure at 160 MiB/s vs `DOTNET_GCHeapHardLimit` (384 MiB — note `.ToByteArray()` allocations per frame in `PumpInboundAsync`).
 
 ---
 
 ## G. UDP STUN responder
 
 Impl: `source/Percolator.Infrastructure/Transport/UdpStunResponderService.cs`
-(UDP 3478; gated by `SwarmTracker` flag; per-IP token bucket, `MaxTrackedRateLimitIps` 4096)
+(UDP 3478; gated by `SwarmTracker` flag; 1s fixed-window counter, `MaxTrackedRateLimitIps` 4096)
 
 ### RH-601 — STUN binding responder — `P0`
-- **Deep dive:** UDP = spoofable source IPs → (a) **amplification/reflection**: binding request ~20B → response ~32–48B — low amplification factor (~2×) but verify no larger-attributes path and no error-path bigger than request; (b) per-IP rate limit is trivially evaded by spoofed sources → does the limiter map growth get bounded by `MaxTrackedRateLimitIps` (4096) and what happens at cap (new IPs dropped — good? verify); (c) malformed-attr parsing — deep-dive the parser for OOB/loop/CPU bombs; (d) fingerprinting: STUN port announces "Percolator relay lives here" — decide if that's acceptable; (e) response contents — mapped address leaks internal network info? MAPPED-ADDRESS echoes requester IP — verify no other attrs.
-- **Security review:** RFC 5389 compliance minimal surface (only Binding, no Allocate/TURN semantics); attr whitelist; source-IP spoof handling.
-- **Performance review:** pps bound under flood (socket receive loop), limiter memory bound, response rate cap global not just per-IP.
-- **Done when:** external scan shows only binding-response behavior; flood test bounded.
+- **Deep dive (audit bugs confirmed):**
+  1. **Spoofed-IP eviction reset bug (`UdpStunResponderService.cs:L439–442`):** When `_rateLimits.Count >= MaxTrackedRateLimitIps (4096)` and a new IP arrives, `TryConsumeRateLimit` calls `_rateLimits.Clear()`, wiping rate limits for *all* IPs. A 4,096-packet/s spoofed-UDP burst continually resets all per-IP limits.
+  2. **Indefinite raw-IP RAM retention (`IU-METADATA-MINIMIZATION`):** `_rateLimits` stores raw `IPAddress` keys with **zero TTL pruning** and does not clear on `StopListenerLocked()` — on low-traffic relays (< 4,096 unique visitors), every visitor's raw IP remains resident in heap memory until process exit. Key on fixed-size slots / `HMAC-SHA256(rotatingBootSecret, ipBytes)` with current-second comparison + add a **global pps ceiling** (since UDP source IPs are spoofable).
+  3. **Amplification & codec review:** `Rfc5389StunCodec.TryBuildBindingResponse` only emits 32B (IPv4) or 44B (IPv6) `XOR-MAPPED-ADDRESS` responses for valid ≥20B Binding Requests (≤2.2× amplification, zero error responses — good).
+- **Security review:** RFC 5389 minimal surface verified (Binding Request → `XOR-MAPPED-ADDRESS` only); STUN port fingerprinting accepted only when opt-in `SwarmTracker` is enabled.
+- **Performance review:** global pps cap + fixed-size allocation-free slot table (no `Dictionary.Clear()` thrash or `IPAddress` heap retention).
+- **Done when:** global pps cap + spoof-resistant blinded slot table implemented; external scan + flood test bounded.
 
 ---
 
-## Tracking & verification
+## Tracking, QMS Alignment & Verification
 
+- [ ] **QMS updates (Signal parity & canonical port alignment — update QMS wherever it diverges from Signal):**
+  1. `DEC-CANONICAL-PORT-RANGE` (`source/DecisionRegister.md`): expand `5100–5199` from self-hosted Exchanges only to all Percolator relay listeners (`ServeBindEndpoint`) and client `RelayEndpoint` connections (RH-001).
+  2. `SYS-PRE-CRYPTO-INGRESS-PROTECTION` (`source/SystemRequirements.md`) + `DEC-SIGNAL-PARITY-RATE-LIMITING` (`source/DecisionRegister.md`): codify Signal's two-tier model — destination-account inbound leaky buckets with zero per-sender-IP tracking on sealed-sender endpoints, and ephemeral dynamic-TTL leaky buckets keyed by `HMAC-SHA256(rotatingBootSalt, remoteIp)` on capability-less pre-auth endpoints (RH-003, RH-601).
+  3. `DEP-INFRA-PREKEY-AVAILABILITY` (`source/Percolator.Infrastructure/Requirements.md`): align with Signal's dual anonymous (UAK/`GroupSendFullToken` with uniform `PermissionDenied` on UAK failure/missing-account) + authenticated pre-key fetch model and `(caller.device -> target.device)` `PRE_KEYS` leaky bucket (`6` burst, `10m`/permit) (RH-005, RH-103, RH-206).
+  4. `DEP-INFRA-RELAY-DRAIN-TOKEN-DIGEST` (`source/Percolator.Infrastructure/Requirements.md`): extend hash-at-rest (and salted `HKDF-SHA256` evaluation per Signal `SaltedTokenHash`) to `DeliveryToken` (16B UAK) alongside `DrainToken`, plus client-chosen degenerate-secret rejection (RH-004).
+  5. `DEP-INFRA-RELAY-MAILBOX-NOTIFICATION-BROKER` & `DEP-INFRA-MAILBOX-RETRIEVAL` (`source/Percolator.Infrastructure/Requirements.md`): replace multi-subscriber fanout per device with Signal's single-consumer-per-`(account, device)` displacement, `MaxDevicesPerAccount = 6`, `256` max unacknowledged envelope window, and immediate disconnect on unlink/rotation/delete (RH-201, RH-213).
+  6. `INV-RELAY-PRIVACY-CLAMP` (`source/Percolator.Relay/Design.md`): extend hardcoded `Warning` floor to `Percolator.*` (excluding aggregate `RelayOpsSummaryLogger`) and prohibit any identifier-bearing log templates across relay components (RH-010).
+  7. `DecisionRegister.md` (new DEC entry): account `owner_identity_id` is a **random 128-bit UUID** (`PublicIdentityId.New()`), **not** key-derived — ACI↔IK binding is enforced by `identity_key` persistence + pinning at `RegisterMailbox` claim, not by derivation (RH-203).
 - [ ] Every ticket above links to evidence: code refs, test results (flood/pentest), and a
       closed or accepted-risk disposition.
 - [ ] Re-run the inventory after changes: `grep -rn MapGrpcService` +
