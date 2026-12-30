@@ -111,7 +111,7 @@ public sealed class LiveMailboxPushTests
 
     private sealed class StubRateLimiter : IAuthenticatedMemberRateLimiter
     {
-        public Task<bool> TryConsumeAsync(PublicIdentityId memberIdentityId, string operation, CancellationToken ct = default)
+        public Task<bool> TryConsumeAsync(PublicIdentityId memberIdentityId, string operation, long cost = 1, CancellationToken ct = default)
             => Task.FromResult(true);
     }
 
