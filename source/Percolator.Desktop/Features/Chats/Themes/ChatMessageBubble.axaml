@@ -45,7 +45,13 @@
 
         <Setter Property="Template">
             <ControlTemplate x:DataType="vm:ChatMessageViewModel">
-                <Grid ColumnDefinitions="Auto,*">
+                <!-- TemplateBinding is what makes the Transparent background REAL:
+                     TemplatedControl.Background never renders or hit-tests on its
+                     own — only a template element bound to it does. Without this,
+                     the gap between PART_Bubble and PART_HoverPill is dead hit-test
+                     space and :pointerover drops mid-transit to the pill. -->
+                <Grid ColumnDefinitions="Auto,*"
+                      Background="{TemplateBinding Background}">
 
                     <!-- Right-click actions (F1): Copy / Reply / Edit / React / Delete.
                          DataContext inherits from the templated control. -->

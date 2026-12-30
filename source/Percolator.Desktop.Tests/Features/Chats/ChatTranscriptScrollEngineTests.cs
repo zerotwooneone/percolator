@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Headless;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -498,6 +499,32 @@ public sealed class ChatTranscriptScrollEngineTests
                     inPill.TranslatePoint(new Point(), rowGrid) ?? default, inPill.Bounds.Size);
                 pillRect.Intersects(bubbleRect).Should().BeFalse(
                     "the pill sits beside the bubble, not overlaid on its text");
+
+                // Crossing the bubble→pill gap must NOT drop :pointerover — the
+                // TemplateBinding'd Background on the template root Grid is what
+                // hit-tests there (TemplatedControl.Background alone never does).
+                var gapInWindow = rowGrid.TranslatePoint(
+                        new Point((bubbleRect.Right + pillRect.Left) / 2, bubbleRect.Center.Y),
+                        window)
+                    ?? throw new InvalidOperationException("row is not in the window's visual tree");
+                window.MouseMove(gapInWindow);
+                Dispatcher.UIThread.RunJobs();
+
+                var gapHit = window.InputHitTest(gapInWindow) as Visual;
+                gapHit.Should().NotBeNull("the gap must hit-test the transparent row background");
+                incomingBubble.GetVisualDescendants().Should().Contain((Visual)gapHit!,
+                    "the gap resolves inside the bubble's own template, not a sibling row");
+                inPill.Opacity.Should().Be(1, "hovering the gap keeps :pointerover alive");
+                inPill.IsHitTestVisible.Should().BeTrue();
+
+                // Continuing onto the pill itself — the full transit never dropped hover.
+                var pillCenter = inPill.TranslatePoint(pillRect.Center - pillRect.Position, window)
+                    ?? throw new InvalidOperationException("pill is not in the window's visual tree");
+                window.MouseMove(pillCenter);
+                Dispatcher.UIThread.RunJobs();
+                window.InputHitTest(pillCenter).Should().NotBeNull(
+                    "the pill is clickable once reached");
+                inPill.Opacity.Should().Be(1);
 
                 // The bubble's ControlTheme applied and its palette resolves —
                 // CardBackgroundFillColorSecondaryBrush is the incoming-bubble surface,
