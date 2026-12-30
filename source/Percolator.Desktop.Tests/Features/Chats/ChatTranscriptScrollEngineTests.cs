@@ -420,13 +420,15 @@ public sealed class ChatTranscriptScrollEngineTests
                     repeater.TryGetElement(i).Should().NotBeNull($"row {i} should realize");
                 }
 
-                repeater.TryGetElement(2)
+                var incomingBubble = repeater.TryGetElement(2)
                     .Should().BeOfType<ChatMessageBubble>("the message template builds a bubble")
-                    .Which.DataContext.Should().BeSameAs(incoming,
-                        "the row IS the VM — no unwrap binding can leave a transient row DataContext");
-                repeater.TryGetElement(5)
+                    .Which;
+                incomingBubble.DataContext.Should().BeSameAs(incoming,
+                    "the row IS the VM — no unwrap binding can leave a transient row DataContext");
+                var outgoingBubble = repeater.TryGetElement(5)
                     .Should().BeOfType<ChatMessageBubble>()
-                    .Which.DataContext.Should().BeSameAs(outgoing);
+                    .Which;
+                outgoingBubble.DataContext.Should().BeSameAs(outgoing);
 
                 // Row 6 carries a reply preview + attachment: PART_ReplyQuote and the
                 // attachment card button must be realized AND their own templates
@@ -459,6 +461,43 @@ public sealed class ChatTranscriptScrollEngineTests
                     "handler must find the bubble regardless of Source re-targeting");
                 requestedSource.Should().BeSameAs(quotedBubble,
                     "documents the retargeting: Source is the templated parent, not the button");
+
+                // Wave 5.1 — hover pill reserved-slot layout. Grid.Column comes from the
+                // baseline style rules (an inline LocalValue would block the :outgoing
+                // override — STYLE-002); the slot stays measured while hidden so a wide
+                // bubble can't re-wrap when the pill appears.
+                var inBubblePart = incomingBubble.BubblePart!;
+                var inPill = incomingBubble.HoverPillPart!;
+                Grid.GetColumn(inBubblePart).Should().Be(0, "incoming renders [bubble|pill]");
+                Grid.GetColumn(inPill).Should().Be(1);
+                Grid.GetColumn(outgoingBubble.BubblePart!).Should().Be(1, "outgoing renders [pill|bubble]");
+                Grid.GetColumn(outgoingBubble.HoverPillPart!).Should().Be(0);
+
+                var rowGrid = incomingBubble.GetVisualDescendants()
+                    .OfType<Grid>().Single(g => g.Name == "PART_BubbleRow");
+
+                inPill.Opacity.Should().Be(0, "hidden baseline keeps the slot reserved");
+                inPill.IsHitTestVisible.Should().BeFalse(
+                    "an invisible pill must not swallow clicks meant for the bubble edge");
+                inPill.Bounds.Width.Should().BeGreaterThan(0, "the slot is measured even while hidden");
+                var rowWidthBefore = rowGrid.Bounds.Width;
+
+                var hoverPoint = incomingBubble.TranslatePoint(new Point(4, 4), window)
+                    ?? throw new InvalidOperationException("bubble is not in the window's visual tree");
+                window.MouseMove(hoverPoint);
+                Dispatcher.UIThread.RunJobs();
+
+                inPill.Opacity.Should().Be(1);
+                inPill.IsHitTestVisible.Should().BeTrue();
+                rowGrid.Bounds.Width.Should().Be(rowWidthBefore,
+                    "the pill column is reserved — showing it must not reflow the row");
+
+                var bubbleRect = new Rect(
+                    inBubblePart.TranslatePoint(new Point(), rowGrid) ?? default, inBubblePart.Bounds.Size);
+                var pillRect = new Rect(
+                    inPill.TranslatePoint(new Point(), rowGrid) ?? default, inPill.Bounds.Size);
+                pillRect.Intersects(bubbleRect).Should().BeFalse(
+                    "the pill sits beside the bubble, not overlaid on its text");
 
                 // The bubble's ControlTheme applied and its palette resolves —
                 // CardBackgroundFillColorSecondaryBrush is the incoming-bubble surface,
