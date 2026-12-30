@@ -14,35 +14,12 @@
                     xmlns:common="using:Percolator.Desktop.Common.Controls"
                     xmlns:converters="using:Percolator.Desktop.Common.Converters">
 
-    <!-- Bubble color surface — per-variant aliases over Fluent tokens ([STYLE-005]: no
-         hardcoded hex in views/themes). Outgoing foreground uses TextOnAccentFillColorPrimary
-         (black on Dark's pastel accent, white on Light's dark accent) — fixes the A4
-         White-on-#4CC2FF contrast bug. -->
-    <ResourceDictionary.ThemeDictionaries>
-        <ResourceDictionary x:Key="Default">
-            <!-- Dark -->
-            <SolidColorBrush x:Key="ChatBubbleIncomingBackgroundBrush" Color="{StaticResource CardBackgroundFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleIncomingForegroundBrush" Color="{StaticResource TextFillColorPrimary}" />
-            <SolidColorBrush x:Key="ChatBubbleIncomingMetadataForegroundBrush" Color="{StaticResource TextFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleOutgoingForegroundBrush" Color="{StaticResource TextOnAccentFillColorPrimary}" />
-            <SolidColorBrush x:Key="ChatBubbleOutgoingMetadataForegroundBrush" Color="{StaticResource TextOnAccentFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleQuoteBackgroundBrush" Color="{StaticResource SubtleFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleAttachmentBackgroundBrush" Color="{StaticResource SubtleFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatReactionChipBackgroundBrush" Color="{StaticResource CardBackgroundFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatHoverPillBackgroundBrush" Color="{StaticResource SolidBackgroundFillColorBase}" />
-        </ResourceDictionary>
-        <ResourceDictionary x:Key="Light">
-            <SolidColorBrush x:Key="ChatBubbleIncomingBackgroundBrush" Color="{StaticResource CardBackgroundFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleIncomingForegroundBrush" Color="{StaticResource TextFillColorPrimary}" />
-            <SolidColorBrush x:Key="ChatBubbleIncomingMetadataForegroundBrush" Color="{StaticResource TextFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleOutgoingForegroundBrush" Color="{StaticResource TextOnAccentFillColorPrimary}" />
-            <SolidColorBrush x:Key="ChatBubbleOutgoingMetadataForegroundBrush" Color="{StaticResource TextOnAccentFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleQuoteBackgroundBrush" Color="{StaticResource SubtleFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleAttachmentBackgroundBrush" Color="{StaticResource SubtleFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatReactionChipBackgroundBrush" Color="{StaticResource CardBackgroundFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatHoverPillBackgroundBrush" Color="{StaticResource SolidBackgroundFillColorBase}" />
-        </ResourceDictionary>
-    </ResourceDictionary.ThemeDictionaries>
+    <!-- Bubble color surface binds FluentAvalonia *Brush tokens directly — they are
+         theme-variant-aware, so no per-variant dictionary layer is needed ([STYLE-005]:
+         no hardcoded hex in views/themes). Outgoing foreground uses
+         TextOnAccentFillColorPrimary (black on Dark's pastel accent, white on Light's
+         dark accent) — fixes the A4 White-on-#4CC2FF contrast bug. -->
+    
 
     <ControlTheme x:Key="{x:Type controls:ChatMessageBubble}" TargetType="controls:ChatMessageBubble">
 
@@ -50,7 +27,7 @@
              inline Background on chip instances). Accent tint + accent border when the local
              user has already reacted (Slice A1 toggle state). -->
         <Style Selector="^ /template/ Button.ReactionChip">
-            <Setter Property="Background" Value="{DynamicResource ChatReactionChipBackgroundBrush}" />
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
         </Style>
@@ -129,7 +106,7 @@
                                         Padding="0">
                                     <Button.Styles>
                                         <Style Selector="^ /template/ ContentPresenter">
-                                            <Setter Property="Background" Value="{DynamicResource ChatBubbleQuoteBackgroundBrush}" />
+                                            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
                                             <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
                                             <Setter Property="BorderThickness" Value="3,0,0,0" />
                                             <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
@@ -164,7 +141,7 @@
                                                     Padding="0">
                                                 <Button.Styles>
                                                     <Style Selector="^ /template/ ContentPresenter">
-                                                        <Setter Property="Background" Value="{DynamicResource ChatBubbleAttachmentBackgroundBrush}" />
+                                                        <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
                                                         <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
                                                         <Setter Property="Padding" Value="8,6" />
                                                     </Style>
@@ -203,7 +180,7 @@
 
                                 <!-- Link-preview card: display-only, never fetches. -->
                                 <Border Name="PART_LinkPreview"
-                                        Background="{DynamicResource ChatBubbleQuoteBackgroundBrush}"
+                                        Background="{DynamicResource SubtleFillColorSecondaryBrush}"
                                         BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                         BorderThickness="1"
                                         CornerRadius="{StaticResource ControlCornerRadius}"
@@ -272,7 +249,7 @@
                              :flyout-open keeps it rendered while a menu/picker anchored to
                              it is open. -->
                         <Border Name="PART_HoverPill"
-                                Background="{DynamicResource ChatHoverPillBackgroundBrush}"
+                                Background="{DynamicResource SolidBackgroundFillColorBaseBrush}"
                                 BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1"
                                 CornerRadius="{StaticResource ChatHoverPillCornerRadius}"
@@ -399,8 +376,8 @@
             <Setter Property="HorizontalAlignment" Value="Left" />
         </Style>
         <Style Selector="^:incoming /template/ Border#PART_Bubble">
-            <Setter Property="Background" Value="{DynamicResource ChatBubbleIncomingBackgroundBrush}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource ChatBubbleIncomingForegroundBrush}" />
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
             <!-- Tail bottom-left on first-of-cluster -->
             <Setter Property="CornerRadius" Value="12,12,12,4" />
         </Style>
@@ -410,7 +387,7 @@
         </Style>
         <Style Selector="^:outgoing /template/ Border#PART_Bubble">
             <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource ChatBubbleOutgoingForegroundBrush}" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="HorizontalAlignment" Value="Right" />
             <!-- Tail bottom-right on first-of-cluster -->
@@ -429,10 +406,10 @@
 
         <!-- Metadata foreground: secondary color per direction -->
         <Style Selector="^:incoming /template/ StackPanel#PART_Metadata">
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource ChatBubbleIncomingMetadataForegroundBrush}" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
         </Style>
         <Style Selector="^:outgoing /template/ StackPanel#PART_Metadata">
-            <Setter Property="TextElement.Foreground" Value="{DynamicResource ChatBubbleOutgoingMetadataForegroundBrush}" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource TextOnAccentFillColorSecondaryBrush}" />
         </Style>
 
         <!-- Author header: incoming first-of-cluster only -->

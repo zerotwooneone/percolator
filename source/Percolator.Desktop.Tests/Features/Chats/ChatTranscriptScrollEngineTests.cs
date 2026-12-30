@@ -400,11 +400,11 @@ public sealed class ChatTranscriptScrollEngineTests
                     .Should().BeOfType<ChatMessageBubble>()
                     .Which.DataContext.Should().BeSameAs(outgoing);
 
-                // Theme-variant dictionary built cleanly — its StaticResource refs all
-                // resolve (Accent*FillColor* exists only as *Brush keys; the original
-                // Color-key refs threw KeyNotFoundException on the deferred build).
-                window.TryFindResource("ChatBubbleIncomingBackgroundBrush", out var incomingBrush)
-                    .Should().BeTrue("building the variant dict is what threw at runtime");
+                // The bubble's ControlTheme applied and its palette resolves —
+                // CardBackgroundFillColorSecondaryBrush is the incoming-bubble surface,
+                // AccentFillColorDefaultBrush the outgoing one.
+                window.TryFindResource("CardBackgroundFillColorSecondaryBrush", out var incomingBrush)
+                    .Should().BeTrue();
                 incomingBrush.Should().BeAssignableTo<Avalonia.Media.IBrush>();
                 window.TryFindResource("AccentFillColorDefaultBrush", out _)
                     .Should().BeTrue("outgoing bubble consumes the accent brush directly");
