@@ -19,6 +19,8 @@
 
 Chain: `AllocateRelayRendezvousAsync` is a null stub (`NetworkInterfaceEndpointDiscoveryPort.cs:114-120`) → announce gets null endpoint/credential → fallback selects `registrations.FirstOrDefault().Endpoint` (~:150) + `SelectMany(Bindings).FirstOrDefault()` owner (~:59) — **arbitrary** (no ORDER BY, `SqliteRelayRegistrationRepository.cs:37-51`) and can pair different endpoints **and personas** → `GetTransferCredentialAsync` fails `RELAY_NOT_LINKED`/`MAILBOX_BINDING_NOT_FOUND`/`TRANSFER_CREDENTIAL_FAILED` (`GrpcRelayProtocolClients.cs:565-604`), error swallowed → generic throw. Privacy: announce leaks swarm metadata to a non-channel relay and can borrow another persona's binding.
 
+Relay feature flags are **not** the cause — standalone relay defaults `PERCOLATOR_RELAY__FEATURES=All` (`ServeEnvBinder.cs:54,169`), sim exchanges default `All`; the exception fires *before* any relay contact.
+
 **Bundled defects fixed in-slice:**
 
 | # | Defect | Fix |
@@ -31,7 +33,7 @@ Chain: `AllocateRelayRendezvousAsync` is a null stub (`NetworkInterfaceEndpointD
 | D6 | Inbound `PipeRendezvous` validates+dials sender's hint URI (`TransferSessionRuntime.cs:371-391`) → `BLOCKED_SSRF` before dial on cross-host same-identity | skip peer URI when `handle.ExchangeEndpoint != null`; dial it |
 | D7 | `BlobDescriptor.RelayEndpointUri` validated w/ null anchor (`FileTransferPayloadHandler.cs:~104`) then dialed verbatim (`BlobStorageService.cs:206`) | drop validation; substitute resolved URI into `BlobReference` |
 | D8 | `ChannelRelayResolver` dead: `RegisterRelayForChannel` never called → `UploadBlobAsync` always `CHANNEL_RELAY_UNAVAILABLE` (>48KB manifests + attachments) | map override → `IChannelRelayLookup` → `_defaultRelayEndpoint` |
-| D9 | Populating `offer.RelayRendezvous` flips `relayOnlyActive` (`:489`) → forces `RelayOnly`, kills WebRTC (`TransferSessionRuntime.cs:416-424`) | leave unpopulated |
+| D9 | Populating `offer.RelayRendezvous` flips `relayOnlyActive` (`FileTransferActionHandler.cs:489`) → forces `RelayOnly`, kills WebRTC (`TransferSessionRuntime.cs:416-424`) — also changes the consented IP-disclosure profile. Trigger condition exists today: Desktop registers the discovery port with no `listenPort` (`DesktopSessionServiceCollectionExtensions.cs:62-64`) → `DiscoverLocalCandidatesAsync` returns `[]` (`NetworkInterfaceEndpointDiscoveryPort.cs:36-42`) → empty `DirectCandidates` | leave unpopulated |
 | D10 | `IChannelRelayResolver` `Uri?` primitive round-trip (`BlobStorageService.cs:91`, `TransportDispatcher.cs:~466`) | retype `RelayEndpoint?` |
 | D11 | `AcquireAnnounceCredentialAsync` nullable triplet; `SwarmTrackerClient` repo deps; `ValidatePeerEndpointAsync`+`IRelayDirectory` dead | delete |
 | D12 | `SendFileAsync` failures silent (`LogWarning` only) | `IToastService` + try/catch |
@@ -53,6 +55,8 @@ public interface IChannelRelayLookup
 
 Precedence: (a) `channel.RelayIdentityId` ≠ null → `IRelayRegistrationRepository.GetByIdAsync` → `registration.Endpoint`; (b) else `channel.RelayEndpoint`; (c) else `DomainResult.Failure("CHANNEL_RELAY_UNAVAILABLE")`. Lookup order: `GetDirectByIdAsync` → `GetGroupByIdAsync`. Never arbitrary.
 
+Facts: `DirectChannel.Activate` requires `RelayEndpoint` only (`MISSING_RELAY_ENDPOINT`, `DirectChannel.cs:110-127`); `GroupChannel.CreateGenesis` permits both null (`:76-95`) → steps (b)/(c) exist. `SaveAsync` dedupes by `RelayIdentityId` (`:90-95`), last-write-wins → `registration.Endpoint` = freshest registered dial address. Port lives in `Domain.Channels.Ports` (not `Application.Ports` — `Apps.FileTransfer` → `PluginSdk` → `Domain` only). Resolution precedent: `ChatPayloadHandler.GetChannelRelayEndpointAsync` (`ChatPayloadHandler.cs:138-148`) — reads dial hint only; registration-backed endpoint preferred here.
+
 **Reworked port** — `IDistributedTrackerPort`:
 
 ```csharp
@@ -64,7 +68,7 @@ ValueTask<DomainResult> UnregisterAsync(
     RelayEndpoint relayEndpoint, CancellationToken ct = default);
 ```
 
-Contract: `null!` → `ArgumentNullException.ThrowIfNull` (programmer error); operational failures (`RpcException`, `FormatException` on base64 `credential.Token`) → `DomainResult.Failure`.
+Contract: `null!` → `ArgumentNullException.ThrowIfNull` (programmer error); operational failures (`RpcException`, `FormatException` on base64 `credential.Token`) → `DomainResult.Failure`. Both endpoint params were optional (`= null`) — now required; compiler migrates every caller. `handle.ExchangeEndpoint` originates from `SwarmAnnounceResult.ExchangeEndpoint` via `StartOrUpdateSessionAsync` (~`:327`, set `:1793`) — non-null for all runtime-started sessions.
 
 **Initiate order**: `resolve → credential → upload (manifestDist) → announce → persist → runtime → send` — credential before upload (fail fast before encrypting >48KB); upload before announce (no tracker/runtime leak).
 
@@ -82,7 +86,7 @@ Compile-atomic steps — each lands green; port signatures + call sites change t
 
 ### Step 2 — `IChannelRelayResolver` retype + rewire (lockstep)
 
-- **`Percolator.Application/Ports/IBlobStoragePorts.cs:43`** — `ResolveRelayForChannelAsync → ValueTask<RelayEndpoint?>`; `RegisterRelayForChannel(ChannelId, RelayEndpoint)`.
+- **`Percolator.Application/Ports/IBlobStoragePorts.cs:43`** — `ResolveRelayForChannelAsync → ValueTask<RelayEndpoint?>`; `RegisterRelayForChannel(ChannelId, RelayEndpoint)`. (`IChannelRelayResolver` registered `InfrastructureServiceCollectionExtensions.cs:207`.)
 - **`Percolator.Infrastructure/Plugins/BlobStorage/ChannelRelayResolver.cs`** — map → `ConcurrentDictionary<ChannelId, RelayEndpoint>`; ctor `ChannelRelayResolver(IChannelRelayLookup? lookup = null, RelayEndpoint? defaultRelayEndpoint = null)` — optional params let standalone `AddBlobStorageInfrastructure()` (`RelayBlobClientTests:~180`) resolve `lookup=null` → falls to `_defaultRelayEndpoint` → null (preserves today); `[ActivatorUtilitiesConstructor]` only if a second ctor kept. Chain: map → lookup → `_defaultRelayEndpoint`.
 - **`Percolator.Application/Services/BlobStorageService.cs:~83-96`** — drop `RelayEndpoint.Create(relayUri.ToString())`; use endpoint directly; `endpoint.ToUri()` at `RelayBlobClient` boundary.
 - **`Percolator.Infrastructure/Transport/TransportDispatcher.cs:~460-466`** — drop `RelayEndpoint.FromUri(relayUri)`.
@@ -95,18 +99,19 @@ Compile-atomic steps — each lands green; port signatures + call sites change t
 - **`Percolator.Apps.FileTransfer/Features/SwarmCoordination/SwarmCoordinator.cs`** — `EvaluateSeedingRetentionAsync` (:131) + `CheckSeedRatioCompletionAsync` (:173) gain `RelayEndpoint exchangeEndpoint`; unregister becomes best-effort (swallow `DomainResult` failure / catch).
 - **`Percolator.Apps.FileTransfer/Features/Runtime/TransferSessionRuntime.cs`** —
   - Call sites: pass `handle.ExchangeEndpoint` to coordinator methods; `UnregisterBestEffortAsync`/`AnnounceSeederBestEffortAsync` adapt to `DomainResult` port.
-  - **D6 fix** (~:366-391, `IceSignalKind.PipeRendezvous`): keep DTLS fingerprint check (~:357, independent of URI); when `handle.ExchangeEndpoint != null` skip `ValidatePeerEndpointAsync` + `RelayEndpointFromEndpointUri(signal.PipeEndpointUri)` → `ConnectViaTransferPipeAsync(…, handle.ExchangeEndpoint, signal.PipeToken, isTlsServer: false)`; `ExchangeEndpoint == null` → legacy validate+dial fallback (preserves SSRF tests).
-- **`FileTransferActionHandler.cs`** — inject `IChannelRelayLookup`; **delete `AcquireAnnounceCredentialAsync`** (nullable triplet → two `DomainResult` steps):
+  - **D6 fix** (~:366-391, `IceSignalKind.PipeRendezvous`): keep DTLS fingerprint check (~:357, independent of URI); when `handle.ExchangeEndpoint != null` skip `ValidatePeerEndpointAsync` + `RelayEndpointFromEndpointUri(signal.PipeEndpointUri)` → `ConnectViaTransferPipeAsync(…, handle.ExchangeEndpoint, signal.PipeToken, isTlsServer: false)`; `ExchangeEndpoint == null` → legacy validate+dial fallback (preserves SSRF tests). Sender still emits `signal.PipeEndpointUri` (`:484-492`) — recipient ignores it.
+- **`FileTransferActionHandler.cs`** — inject `IChannelRelayLookup`; **delete `AcquireAnnounceCredentialAsync`** (`:824-848`, nullable triplet → two `DomainResult` steps):
   - `InitiateTransferAsync` (~295-393): `lookup.ResolveRelayAsync(channelId)` → fail → return; `GetTransferCredentialAsync(endpoint, localInitiator)` → fail → return; hoist `manifestDist` block (~334-361) above announce; announce Seeder w/ endpoint+credential → `DomainResult` failure → `StopSessionAsync`+`MarkFailed`; keep `offer.RelayRendezvous = null`.
   - `AcceptTransferAsync` (~452-593): resolve+credential before `session.AcceptTransfer`/`SaveSessionAsync`; announce post-persist; failure → `StopSessionAsync`+`MarkFailed`.
   - `ResumeTransferAsync` (~663): resolve via `transportContext.ChannelId` → same shape.
-  - Unregister sites (:617, :771, :797): `lookup.ResolveRelayAsync(transportContext.ChannelId)` → pass endpoint; wrap best-effort (log, don't propagate).
-- **`INetworkEndpointDiscoveryPort` + `NetworkInterfaceEndpointDiscoveryPort.cs:114-120`** — delete `AllocateRelayRendezvousAsync`; test doubles updated.
+  - Unregister sites (:617, :771, :797): `lookup.ResolveRelayAsync(transportContext.ChannelId)` → pass endpoint (ChannelId persisted — `FileTransferEntities.cs:72`, no schema change); wrap best-effort (log, don't propagate).
+- **`INetworkEndpointDiscoveryPort` + `NetworkInterfaceEndpointDiscoveryPort.cs:114-120`** — delete `AllocateRelayRendezvousAsync`; test doubles updated. (Port registered `DesktopSessionServiceCollectionExtensions.cs:62` — unchanged.)
 - **Test doubles**: `TestDoubles.cs` `INetworkEndpointDiscoveryPort`/`IDistributedTrackerPort` fakes.
+- **DI**: `FileTransferActionHandler`/`FileTransferPayloadHandler` are `AddScoped` in `AddFileTransferApp` — ctor changes auto-resolve (handler gains `IChannelRelayLookup`, loses nothing; payload handler swaps `IRelayDirectory` → `IChannelRelayLookup`). `GrpcSwarmTrackerClient` ctor-dep removal is DI-transparent. Simulator resolves the same handler (`PersonaNodeFacade.cs:634-750`) via shared extensions.
 
 ### Step 4 — Ingress handler
 
-- **`FileTransferPayloadHandler.cs`** — inject `IChannelRelayLookup` (was `IRelayDirectory` — **remove** dep + `ValidatePeerEndpointAsync`, dead once block dropped):
+- **`FileTransferPayloadHandler.cs`** — inject `IChannelRelayLookup` (was `IRelayDirectory` — **remove** dep + `ValidatePeerEndpointAsync`, dead once block dropped). `context.ChannelId` supplied at ingress (`:70-71`); `BlobDownloadRequest` has no `ChannelId` (`BlobTransferModels.cs:23`) → substitute at call site, not the model:
   - `HandleOfferAsync` (~:100-111): delete `BlobDescriptor.RelayEndpointUri` `ValidatePeerEndpointAsync` block (never dialed → nothing to guard; differing URI = legitimate alternate dial hint).
   - `ResolveManifestAsync` (~:205): substitute `resolvedEndpoint.ToUri().ToString()` (`percolator://host:port` — what `RelayBlobClient`/`IPeerGrpcChannelFactory` consumes) into constructed `BlobReference`; blob id + crypto params still from descriptor; foreign-relay descriptor → clean blob-not-found.
   - `EvaluateRelay` blocklist on `offer.RelayRendezvous` stays (inert while null).
