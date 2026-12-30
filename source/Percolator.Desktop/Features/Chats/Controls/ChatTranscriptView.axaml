@@ -20,8 +20,7 @@
                  grouping, and lifecycle pseudo-classes derive from the VM DataContext. -->
             <controls:ChatTranscriptTemplateSelector.MessageTemplate>
                 <DataTemplate x:DataType="models:TranscriptMessageRow">
-                    <controls:ChatMessageBubble DataContext="{Binding Message}"
-                                                Margin="{Binding IsContinuation, Converter={x:Static controls:TranscriptRowSpacingConverter.Instance}}" />
+                    <controls:ChatMessageBubble DataContext="{Binding Message}" />
                 </DataTemplate>
             </controls:ChatTranscriptTemplateSelector.MessageTemplate>
 

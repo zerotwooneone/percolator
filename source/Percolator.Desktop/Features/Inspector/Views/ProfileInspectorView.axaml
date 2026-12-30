@@ -61,7 +61,7 @@
 
                         <!-- Relay route pill -->
                         <Border IsVisible="{Binding DirectPeer.RelayDisplayName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                CornerRadius="10" Padding="10,4"
+                                CornerRadius="{StaticResource PillCornerRadius}" Padding="10,4"
                                 Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}">
                             <StackPanel Orientation="Horizontal" Spacing="6">
                                 <controls:NerdIcon GlyphType="RelayedRoute" FontSize="12" VerticalAlignment="Center" />
@@ -72,7 +72,7 @@
                         </Border>
 
                         <!-- Safety number -->
-                        <Border CornerRadius="6" Padding="8"
+                        <Border CornerRadius="{StaticResource CardCornerRadius}" Padding="8"
                                 BorderThickness="1"
                                 BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}">
                             <StackPanel Spacing="8">
@@ -87,8 +87,8 @@
 
                                 <!-- Amber warning when rotation needs review -->
                                 <Border IsVisible="{Binding DirectPeer.NeedsApproval}"
-                                        CornerRadius="4" Padding="8"
-                                        Background="#33FFB900">
+                                        CornerRadius="{StaticResource ControlCornerRadius}" Padding="8"
+                                        Background="{DynamicResource SystemFillColorCautionBackgroundBrush}">
                                     <TextBlock Text="Safety number changed — review before sending."
                                                TextWrapping="Wrap" FontSize="11" />
                                 </Border>
@@ -211,12 +211,12 @@
                         </StackPanel>
 
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Border CornerRadius="10" Padding="10,4"
+                            <Border CornerRadius="{StaticResource PillCornerRadius}" Padding="10,4"
                                     Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}">
                                 <TextBlock Text="{Binding Group.CurrentEpoch, StringFormat='Epoch {0}', FallbackValue='Epoch —'}" FontSize="11" />
                             </Border>
                             <Border IsVisible="{Binding Group.RelayDisplayName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                    CornerRadius="10" Padding="10,4"
+                                    CornerRadius="{StaticResource PillCornerRadius}" Padding="10,4"
                                     Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}">
                                 <TextBlock Text="{Binding Group.RelayDisplayName}" FontSize="11" />
                             </Border>
@@ -340,7 +340,7 @@
                                    FontFamily="Consolas" FontSize="11"
                                    Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
 
-                        <Border CornerRadius="10" Padding="10,4"
+                        <Border CornerRadius="{StaticResource PillCornerRadius}" Padding="10,4"
                                 HorizontalAlignment="Left"
                                 Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}">
                             <TextBlock Text="{Binding Relay.HostingKindText}" FontSize="11" />

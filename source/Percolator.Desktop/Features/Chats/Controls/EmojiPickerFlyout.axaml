@@ -27,9 +27,9 @@
             <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-        </Style>
-        <Style Selector="Button.emoji-tile:pointerover">
-            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+            <Style Selector="^:pointerover">
+                <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+            </Style>
         </Style>
         <Style Selector="Button.emoji-tile.selected">
             <Setter Property="Background" Value="{DynamicResource AccentFillColorSecondaryBrush}" />
@@ -42,9 +42,9 @@
             <Setter Property="FontSize" Value="12" />
             <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
             <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
-        </Style>
-        <Style Selector="Button.category-tab:pointerover">
-            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+            <Style Selector="^:pointerover">
+                <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+            </Style>
         </Style>
         <Style Selector="Button.category-tab.selected">
             <Setter Property="Background" Value="{DynamicResource AccentFillColorSecondaryBrush}" />
@@ -56,8 +56,7 @@
             BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
             BorderThickness="1"
             CornerRadius="{StaticResource OverlayCornerRadius}"
-            Padding="8"
-            BoxShadow="0 4 12 0 #40000000">
+            Padding="8">
         <StackPanel Spacing="8">
 
             <TextBox x:Name="SearchBox"

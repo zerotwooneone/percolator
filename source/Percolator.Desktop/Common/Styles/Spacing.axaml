@@ -6,6 +6,7 @@
     <CornerRadius x:Key="OverlayCornerRadius">8</CornerRadius>
     <CornerRadius x:Key="CardCornerRadius">6</CornerRadius>
     <CornerRadius x:Key="ControlCornerRadius">4</CornerRadius>
+    <CornerRadius x:Key="PillCornerRadius">10</CornerRadius>
 
     <!-- Centralized padding / margin tokens -->
     <Thickness x:Key="CardPadding">16,12</Thickness>

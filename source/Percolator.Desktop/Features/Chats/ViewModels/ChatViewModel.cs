@@ -11,7 +11,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using ObservableCollections;
 using Percolator.Application.Connections.Events;
@@ -268,18 +267,21 @@ public sealed partial class ChatViewModel : ViewModelBase
         ArgumentNullException.ThrowIfNull(eventSubscriber);
 
         var view = _messagesList.CreateView(x => x);
+        view.AddTo(ref Bag);
         Messages = SynchronizationContext.Current != null
             ? view.ToNotifyCollectionChanged(SynchronizationContextCollectionEventDispatcher.Current)
             : view.ToNotifyCollectionChanged();
         Messages.AddTo(ref Bag);
 
         var rowsView = _transcriptRows.CreateView(x => x);
+        rowsView.AddTo(ref Bag);
         TranscriptItems = SynchronizationContext.Current != null
             ? rowsView.ToNotifyCollectionChanged(SynchronizationContextCollectionEventDispatcher.Current)
             : rowsView.ToNotifyCollectionChanged();
         TranscriptItems.AddTo(ref Bag);
 
         var transfersView = _transfersList.CreateView(x => x);
+        transfersView.AddTo(ref Bag);
         Transfers = SynchronizationContext.Current != null
             ? transfersView.ToNotifyCollectionChanged(SynchronizationContextCollectionEventDispatcher.Current)
             : transfersView.ToNotifyCollectionChanged();
@@ -315,6 +317,7 @@ public sealed partial class ChatViewModel : ViewModelBase
         if (_navigationService.IsInspectorOpen is { } inspectorOpen)
         {
             inspectorOpen
+                .ObserveOnCurrentSynchronizationContext()
                 .Subscribe(v => IsInspectorOpen = v)
                 .AddTo(ref Bag);
         }

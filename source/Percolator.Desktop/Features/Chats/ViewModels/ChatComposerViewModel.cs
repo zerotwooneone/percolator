@@ -929,6 +929,7 @@ public partial class ChatComposerViewModel : ViewModelBase
     {
         ComposerAttachments.CollectionChanged -= OnAttachmentsChanged;
         ClearAttachments();
+        base.DisposeCore();
     }
 
     #endregion

@@ -20,14 +20,16 @@
             <Setter Property="Padding" Value="6,4" />
             <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
         </Style>
-        <Style Selector="Button.header-peer-pill:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        <Style Selector="Button.header-peer-pill">
+            <Style Selector="^:pointerover /template/ ContentPresenter">
+                <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+            </Style>
         </Style>
         <Style Selector="Border.route-badge">
             <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorSecondaryBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource CardStrokeColorDefaultBrush}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="CornerRadius" Value="{StaticResource OverlayCornerRadius}" />
             <Setter Property="Padding" Value="6,1" />
         </Style>
         <Style Selector="Button.header-inspector-toggle">
@@ -152,8 +154,8 @@
 
         <!-- 1. Pending Introduction Consent Banner -->
         <Border Grid.Row="1"
-                Background="#334CAF50"
-                BorderBrush="#FF4CAF50"
+                Background="{DynamicResource SystemFillColorSuccessBackgroundBrush}"
+                BorderBrush="{DynamicResource SystemFillColorSuccessBrush}"
                 BorderThickness="0,0,0,1"
                 Padding="12,8"
                 IsVisible="{Binding HasPendingIntroduction}">
@@ -161,7 +163,7 @@
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <TextBlock Text="🤝" VerticalAlignment="Center" />
                     <TextBlock Text="{Binding PendingIntroductionText}"
-                               Foreground="#FF81C784"
+                               Foreground="{DynamicResource SystemFillColorSuccessBrush}"
                                FontWeight="Medium"
                                TextWrapping="Wrap"
                                VerticalAlignment="Center" />
@@ -192,7 +194,7 @@
                         <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1"
-                                CornerRadius="8"
+                                CornerRadius="{StaticResource CardCornerRadius}"
                                 Padding="10,8"
                                 Margin="0,0,0,6">
                             <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="*,Auto">
@@ -202,19 +204,19 @@
                                     <Border Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
                                             BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
                                             BorderThickness="1"
-                                            CornerRadius="4"
+                                            CornerRadius="{StaticResource ControlCornerRadius}"
                                             Padding="4,1"
                                             VerticalAlignment="Center">
                                         <TextBlock Text="{Binding StatusBadgeText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                     </Border>
-                                    <Border Background="#334CAF50"
-                                            BorderBrush="#FF4CAF50"
+                                    <Border Background="{DynamicResource SystemFillColorSuccessBackgroundBrush}"
+                                            BorderBrush="{DynamicResource SystemFillColorSuccessBrush}"
                                             BorderThickness="1"
-                                            CornerRadius="4"
+                                            CornerRadius="{StaticResource ControlCornerRadius}"
                                             Padding="4,1"
                                             VerticalAlignment="Center"
                                             IsVisible="{Binding IsSeeding}">
-                                        <TextBlock Text="🌱 Seeding" FontSize="10" Foreground="#FF81C784" FontWeight="SemiBold" />
+                                        <TextBlock Text="🌱 Seeding" FontSize="10" Foreground="{DynamicResource SystemFillColorSuccessBrush}" FontWeight="SemiBold" />
                                     </Border>
                                     <TextBlock Text="{Binding PeersText}" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                 </StackPanel>
@@ -268,7 +270,7 @@
                                              Value="{Binding ProgressPercentage}"
                                              Minimum="0" Maximum="100"
                                              Height="4"
-                                             CornerRadius="2"
+                                             CornerRadius="{StaticResource ControlCornerRadius}"
                                              Margin="0,6,0,4"
                                              IsVisible="{Binding !IsPendingConsent}" />
 
@@ -280,7 +282,7 @@
                                     <TextBlock Grid.Column="1"
                                                Text="{Binding FailureFeedback}"
                                                FontSize="10"
-                                               Foreground="#FFFF6B6B"
+                                               Foreground="{DynamicResource SystemFillColorCriticalBrush}"
                                                TextWrapping="Wrap"
                                                IsVisible="{Binding FailureFeedback, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
                                 </Grid>
