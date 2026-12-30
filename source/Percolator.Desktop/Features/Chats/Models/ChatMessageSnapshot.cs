@@ -36,7 +36,13 @@ public sealed record ChatMessageSnapshot(
     bool IsTombstone,
     DateTimeOffset? ExpiresAtUtc,
     IReadOnlyList<ReactionGroupModel> Reactions,
-    IReadOnlyList<string> AttachmentFileNames);
+    IReadOnlyList<string> AttachmentFileNames,
+    IReadOnlyList<ChatAttachmentModel>? Attachments = null,
+    DateTimeOffset? EditedAtUtc = null,
+    ReplyPreviewModel? ReplyPreview = null,
+    LinkPreviewModel? LinkPreview = null,
+    DateTimeOffset? ReceivedAtUtc = null,
+    string? FailedSendReason = null);
 
 /// <summary>
 /// Presentation model for an emoji reaction group on a message.
@@ -44,4 +50,6 @@ public sealed record ChatMessageSnapshot(
 public sealed record ReactionGroupModel(
     Emoji Emoji,
     int Count,
-    bool HasLocalUserReacted);
+    bool HasLocalUserReacted,
+    /// <summary>Resolved display names for the chip tooltip ("You, Alice, Bob").</summary>
+    IReadOnlyList<string>? ReactorNames = null);

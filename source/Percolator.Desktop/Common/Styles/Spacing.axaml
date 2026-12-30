@@ -19,4 +19,18 @@
     <x:Double x:Key="RightSidebarWidth">240</x:Double>
     <x:Double x:Key="InspectorPaneWidth">300</x:Double>
 
+    <!-- Chat surface tokens (Wave-2 contract: consumed by ChatMessageBubble / ChatTranscriptView / ChatComposer) -->
+    <CornerRadius x:Key="ChatBubbleCornerRadius">12</CornerRadius>
+    <CornerRadius x:Key="ChatBubbleTailCornerRadius">4</CornerRadius>
+    <CornerRadius x:Key="ChatComposerCardCornerRadius">16</CornerRadius>
+    <CornerRadius x:Key="ChatHoverPillCornerRadius">14</CornerRadius>
+    <CornerRadius x:Key="ReactionChipCornerRadius">10</CornerRadius>
+    <Thickness x:Key="ChatBubblePadding">10,6</Thickness>
+    <Thickness x:Key="ChatTranscriptPadding">16,8</Thickness>
+    <Thickness x:Key="ChatMessageGroupSpacing">0,10,0,0</Thickness>
+    <Thickness x:Key="ChatMessageContinuationSpacing">0,2,0,0</Thickness>
+    <x:Double x:Key="ChatAvatarSize">32</x:Double>
+    <x:Double x:Key="ChatComposerMaxInputHeight">140</x:Double>
+    <x:Double x:Key="ChatHeaderHeight">48</x:Double>
+
 </ResourceDictionary>

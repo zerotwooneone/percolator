@@ -33,10 +33,15 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <ResourceInclude Source="avares://Percolator.Desktop/Common/Styles/Spacing.axaml" />
+                <ResourceInclude Source="avares://Percolator.Desktop/Features/Chats/Themes/ChatMessageBubble.axaml" />
             </ResourceDictionary.MergedDictionaries>
 
             <!-- Embedded Nerd Font for P2P mesh & route telemetry iconography -->
             <FontFamily x:Key="NerdFontFamily">avares://Percolator.Desktop/Assets/Fonts#FiraCode Nerd Font Mono</FontFamily>
+            <!-- Composite family for any text that may contain Nerd Font PUA glyphs
+                 (message bodies, reaction chips, emoji picker tiles): UI/emoji font first,
+                 Nerd Font as the PUA fallback so glyphs never render as tofu (F4). -->
+            <FontFamily x:Key="ChatGlyphFallbackFamily">$Default, avares://Percolator.Desktop/Assets/Fonts#FiraCode Nerd Font Mono</FontFamily>
         </ResourceDictionary>
     </Application.Resources>
 

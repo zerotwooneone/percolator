@@ -1,0 +1,6 @@
+<!-- SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/Style.spec.md before modifying this file. -->
+<!-- Wave-2 contract freeze: ControlTheme for ChatMessageBubble lands here (wt-chat-bubble).
+     ThemeDictionaries Light/Dark variants for bubble background/foreground live in this file. -->
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+</ResourceDictionary>

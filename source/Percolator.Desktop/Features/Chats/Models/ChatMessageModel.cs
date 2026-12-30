@@ -54,6 +54,38 @@ public sealed partial class ChatMessageModel : ObservableObject
     [ObservableProperty]
     private IReadOnlyList<string> _attachmentFileNames = Array.Empty<string>();
 
+    /// <summary>Rich attachment cards for the click-to-download UI (F1 attachment slot).</summary>
+    [ObservableProperty]
+    private IReadOnlyList<ChatAttachmentModel> _attachments = Array.Empty<ChatAttachmentModel>();
+
+    /// <summary>UTC instant the message was last edited; null when never edited (:edited pseudo-class).</summary>
+    [ObservableProperty]
+    private DateTimeOffset? _editedAtUtc;
+
+    /// <summary>Reply quote-card preview; null when the message is not a reply (F1 reply slot).</summary>
+    [ObservableProperty]
+    private ReplyPreviewModel? _replyPreview;
+
+    /// <summary>Link-preview card metadata; null when none (F1 preview slot, never auto-fetched).</summary>
+    [ObservableProperty]
+    private LinkPreviewModel? _linkPreview;
+
+    /// <summary>Reason text for a failed optimistic send (:failed pseudo-class + retry tooltip).</summary>
+    [ObservableProperty]
+    private string? _failedSendReason;
+
+    /// <summary>
+    /// Authoritative ordering instant (relay receive time for inbound, send time for outbound;
+    /// matches <c>ChatMessageReadModel.ReceivedAtUnixMs ?? TimestampUnixMs</c>) used by sorted-insert.
+    /// </summary>
+    public DateTimeOffset OrderingTimestampUtc { get; }
+
+    /// <summary>Relay receive instant for inbound messages; null when unknown/local.</summary>
+    public DateTimeOffset? ReceivedAtUtc { get; }
+
+    /// <summary>True once the message has been edited at least once.</summary>
+    public bool IsEdited => EditedAtUtc.HasValue;
+
     /// <summary>
     /// True when this message opens a sender group (shows avatar + author name). Mutable —
     /// recomputed at the end of every message-list reload because in-place tombstoning can
@@ -83,7 +115,12 @@ public sealed partial class ChatMessageModel : ObservableObject
         DateTimeOffset? expiresAtUtc = null,
         IReadOnlyList<ReactionGroupModel>? reactions = null,
         IReadOnlyList<string>? attachmentFileNames = null,
-        byte[]? avatarBytes = null)
+        byte[]? avatarBytes = null,
+        IReadOnlyList<ChatAttachmentModel>? attachments = null,
+        DateTimeOffset? editedAtUtc = null,
+        ReplyPreviewModel? replyPreview = null,
+        LinkPreviewModel? linkPreview = null,
+        DateTimeOffset? receivedAtUtc = null)
     {
         Id = id;
         ChannelId = channelId;
@@ -100,6 +137,12 @@ public sealed partial class ChatMessageModel : ObservableObject
         _expiresAtUtc = expiresAtUtc;
         _reactions = reactions ?? Array.Empty<ReactionGroupModel>();
         _attachmentFileNames = attachmentFileNames ?? Array.Empty<string>();
+        _attachments = attachments ?? Array.Empty<ChatAttachmentModel>();
+        _editedAtUtc = editedAtUtc;
+        _replyPreview = replyPreview;
+        _linkPreview = linkPreview;
+        ReceivedAtUtc = receivedAtUtc;
+        OrderingTimestampUtc = receivedAtUtc ?? timestampUtc;
     }
 
     /// <summary>
@@ -156,6 +199,12 @@ public sealed partial class ChatMessageModel : ObservableObject
             IsTombstone || IsExpired,
             ExpiresAtUtc,
             Reactions.ToList(),
-            AttachmentFileNames.ToList());
+            AttachmentFileNames.ToList(),
+            Attachments.ToList(),
+            EditedAtUtc,
+            ReplyPreview,
+            LinkPreview,
+            ReceivedAtUtc,
+            FailedSendReason);
     }
 }
