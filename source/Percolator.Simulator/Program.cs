@@ -11,12 +11,17 @@ sealed class Program
     // Initialization code. Don't use any Avalonia, third-party APIs or any
     // SynchronizationContext-reliant code before AppMain is called: things aren't initialized
     // yet and stuff might break.
+    //
+    // Main must stay synchronous: [STAThread] on an `async Task Main` is silently ignored
+    // (the compiler's synthesized entry point doesn't carry the attribute), leaving the
+    // thread MTA — OleInitialize then fails and every OLE clipboard call throws
+    // CO_E_NOTINITIALIZED.
     [STAThread]
-    public static async Task<int> Main(string[] args)
+    public static int Main(string[] args)
     {
         if (args.Length > 0 && args.Contains("--replay"))
         {
-            return await ScenarioCliRunner.RunAsync(args);
+            return ScenarioCliRunner.RunAsync(args).GetAwaiter().GetResult();
         }
 
         return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
