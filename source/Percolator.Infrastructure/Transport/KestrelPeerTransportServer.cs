@@ -249,6 +249,26 @@ public sealed class KestrelPeerTransportServer : IPeerTransportServer, IHostedSe
         {
             limits.Http2.KeepAlivePingTimeout = keepAlivePingTimeout;
         }
+
+        if (options.RequestHeadersTimeout is { } requestHeadersTimeout)
+        {
+            limits.RequestHeadersTimeout = requestHeadersTimeout;
+        }
+
+        if (options.KeepAliveTimeout is { } keepAliveTimeout)
+        {
+            limits.KeepAliveTimeout = keepAliveTimeout;
+        }
+
+        if (options.MaxRequestHeaderCount is { } maxRequestHeaderCount)
+        {
+            limits.MaxRequestHeaderCount = maxRequestHeaderCount;
+        }
+
+        if (options.MaxRequestHeadersTotalSize is { } maxRequestHeadersTotalSize)
+        {
+            limits.MaxRequestHeadersTotalSize = maxRequestHeadersTotalSize;
+        }
     }
 
     /// <summary>

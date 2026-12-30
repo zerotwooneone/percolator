@@ -112,6 +112,8 @@ Constraint: every edit to a given endpoint file stays in one group.
 - **Security review:** TLS 1.3 only (`SslProtocols.Tls13`) — verify cipher/ALPN surface; cert lifetime/rotation semantics of `ITransportCertificateProvider`; what happens if preferred port collides.
 - **Performance review:** connection-per-IP tracking absent; slow-TLS-handshake cost (`HttpsConnectionAdapterOptions.HandshakeTimeout`); confirm `MaxConcurrentConnections` enforcement is pre-request.
 - **Done when:** `5100–5199` enforced in both `ServeBindEndpoint` and `RelayEndpoint` + `DEC-CANONICAL-PORT-RANGE` updated; SAN IP leak closed; TLS surface documented; probe results recorded.
+- **Phase 3 (W1) — implemented:** `RelayEndpoint` now rejects explicit ports outside `5100–5199` on all three `Create` paths (URI, bracketed IPv6, `host:port`) and `FromHostAndPort` (`NON_CANONICAL_RELAY_PORT` / `ArgumentOutOfRangeException`); `RelayEndpointFallback.Canonical` → `127.0.0.1:5100`; `ServeBindEndpoint` rejects out-of-range bind ports; `TestRelayServer` + `RelayExecutableLifecycleIntegrationTests` bind inside `5100–5199` via a process-wide `PortReservationService` allocator (W4 harness item pulled forward — required to keep suites green); ~30 test fixtures remapped into the canonical range.
+- **Concerns:** (a) `TrustedEndpointValidator` test `Validate_TrustedHttpsRelayOnPort443` was replaced with a no-match assertion — `https://` URIs on the implicit default port (443) can now *never* match a trusted relay since `RelayEndpoint` cannot express them; portless `https://` pipe/rendezvous URIs also throw `ArgumentOutOfRangeException` inside `FileTransferActionHandler.AcquireAnnounceCredentialAsync`/`TransferSessionRuntime.RelayEndpointFromEndpointUri` instead of returning a clean `DomainError` — W3/W4 should wrap that coercion. (b) Rehydrating pre-hardening persisted endpoints with out-of-range ports now fails on load — acceptable under the no-users/no-migrations policy. (c) SAN IP-strip (`TransportCertificateSanBuilder`) + TLS surface doc remain open for W3 `wt-transport-edge`.
 
 ### RH-002 — HTTP/2 & Kestrel flood hardening — `P0`
 - **Surface:** Kestrel HTTP/2 layer under all 30 RPCs; H-1 limits bound via `LIMITS__*`.
@@ -119,6 +121,8 @@ Constraint: every edit to a given endpoint file stays in one group.
 - **Security review:** request/header timeouts (Kestrel `RequestHeadersTimeout`, `KeepAliveTimeout`), `MaxRequestHeaderCount/Size`, TLS handshake timeout; confirm `KeepAlivePingDelay/Timeout` actually terminate dead peers.
 - **Performance review:** per-stream/per-connection allocation cost; half-open stream accounting; GOAWAY/drain behavior under churn.
 - **Done when:** flood test results + tuned limits documented; no unbounded resource per remote input.
+- **Phase 3 (W1) — implemented:** flood-limit *fields* added across the chain — `PeerTransportServerOptions` (`RequestHeadersTimeout`, `KeepAliveTimeout`, `MaxRequestHeaderCount`, `MaxRequestHeadersTotalSize`), `TransportLimits` VO + validation, `PERCOLATOR_RELAY__LIMITS__*` env keys, `ServeComposition.ApplyTransportLimits` unpack, `KestrelPeerTransportServer.ApplyTransportLimits` → `KestrelServerLimits`.
+- **Concerns:** all four fields ship unset (framework defaults) until operator-configured — the *tuned values* and flood-test evidence are still open (W3 `wt-transport-edge`); `MinRequestBodyDataRate` deliberately omitted (HTTP/1.x-only knob, useless against H2 streams — H2 slow-read is bounded by flow-control windows + stream idle timeouts instead).
 
 ### RH-003 — Pre-auth & destination-scoped rate limiting (QMS & Signal alignment) — `P0`
 - **Surface:** all RPCs across `UnauthenticatedDeliveryService`, `AuthenticatedRelayService`, `AnonymousGroupRelayService`, `SwarmTrackerService`, and `TransferPipeService`.
@@ -143,6 +147,8 @@ Constraint: every edit to a given endpoint file stays in one group.
   - **Gap found:** `RelayEphemeralTokenStore` (`TryConsumeUploadFormToken`, `ValidateTransferCredential`, `TryConsumeDeviceProvisioningCode`) uses non-constant-time `Dictionary<string, ...>(StringComparer.Ordinal)` lookups over hex strings — harden or key by `SHA-256` digest so string comparison leaks nothing about stored bearer tokens.
 - **Performance review:** token verification is a DB hit per call — protect the 20-connection pool against invalid-token floods (see RH-003).
 - **Done when:** degenerate-token gate enforced; `DeliveryToken` hashed at rest; constant-time verification audited across Postgres + `RelayEphemeralTokenStore`; token theft blast radius documented.
+- **Phase 3 (W1) — implemented:** `ClientBearerSecret` gate VO created (`Percolator.Domain/Delivery/ValueObjects/`): ≥16 bytes, ≥8 distinct byte values, constant-time `Matches`, rejects all-zero/constant-byte/low-entropy secrets.
+- **Concerns:** the VO is created but not yet *wired* — the gate lands in W3 at `RegisterMailbox`/`LinkDevice`/`GetUploadForm` intake; `MinDistinctBytes = 8` on a 16-byte secret has ~10.4 expected distinct bytes for honest CSPRNG output, so the margin is ~0.4% expected-headroom — false-rejection of honest tokens is cryptographically negligible (~2^-40) but the threshold is judgment, not a proven bound; `DeliveryToken` at-rest hashing + store keying remains W2.
 
 ### RH-005 — Error hygiene, oracles & information leakage — `P0`
 - **Surface:** all RpcException paths.
@@ -283,6 +289,7 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/AuthenticatedRelayEn
   4. **Memory & privacy bugs to fix:** Drop `sentQueueIds` `HashSet<string>` once the initial persisted-queue replay finishes (currently grows without bound for the entire life of the stream), remove empty subscriber lists from `InMemoryMailboxNotificationBroker._subscribers` on dispose, and remove all `{OwnerId}`/`{DeviceId}` log calls (see RH-010).
 - **Security review:** verify `AcknowledgeEnvelopeAsync(account, queueId)` scopes deletion strictly to `account` (cannot ack another tenant's or device's `queue_id`).
 - **Performance review:** per-stream memory bounded; reconnect-storm cost throttled by auth rate limit.
+- **Phase 3 (W1) — implemented:** `RelayHostingPolicy` fields added: `MaxDevicesPerAccount = 6`, `MaxUnackedEnvelopesPerStream = 256`, `MailboxStreamIdleTimeout = 60s` (values only — broker displacement/ack-window/idle enforcement still W2/W3).
 
 ### RH-202 — `GetRelayIdentity` (`GetRelayIdentityRequest`) — `P0`
 - **Auth:** none — unauthenticated TOFU probe returning relay pubkey + PoP signature over caller's `challenge_nonce`.
@@ -339,6 +346,8 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/AuthenticatedRelayEn
 - **Phase 3 DECIDED:** (1) **Token entropy verified** — `RandomNumberGenerator.GetBytes(32)` = 256-bit OS CSPRNG, no change needed. (2) Key `_uploadTokens` (and `_transferCredentials`/`_provisioningCodes` per RH-004) by **`SHA-256(token)`** (`Bytes32Key`) — eliminates raw bearer tokens held in RAM and `StringComparer.Ordinal` timing variance. (3) Bound farming on the **authenticated issuance RPC** via a per-account leaky bucket on `GetUploadForm` (`burst 16`, `refill 1/min`) — **not** an outstanding-token cap: storing `OwnerIdentityId` on `_uploadTokens` entries would link anonymous upload tokens (`blob_id`/`blinded_locator`) to the account in relay RAM (`IU-METADATA-MINIMIZATION` violation; Signal bounds the same class at issuance via `RateLimiters.For.*`, never links consume-path tokens). Entries in `_uploadTokens`/`_transferCredentials`/`_provisioningCodes` stay unlinked. (4) Enforce **`max_bytes` bound (`1..100 MiB`)** at `GetUploadForm` issuance (rejects `<=0`/`>100 MiB`); optional `purpose` byte to split profile-vs-blob tokens is unnecessary once `max_bytes` + issuance bucket land.
 - **Security review:** ~~token entropy~~ verified (256-bit CSPRNG); outstanding-token cap + expiry + single-use atomicity + cross-surface scope per decisions above.
 - **Performance review:** token store memory growth; issuance cost trivial → flood minting.
+- **Phase 3 (W1) — implemented:** `RelayHostingPolicy` fields added: `MaxUploadBlobBytes = 100 MiB`, `UploadDeadline = 10 min`, `DownloadIdleTimeout = 60s`, and issuance-budget fields (`UploadFormIssuanceBurst = 16` + `UploadFormIssuanceRefillInterval = 1min`; `TransferCredentialIssuanceBurst = 2` + `TransferCredentialIssuanceRefillInterval = 5min`; `PreKeyFetchBurst = 6` + `PreKeyFetchRefillInterval = 10min`) expressing the decided burst+refill shape. Values only — bucket implementation lands in W2.
+- **Concerns:** no outstanding-token-per-account policy field was added — the DECIDED privacy constraint forbids `OwnerIdentityId` on token entries, so there is nothing to enforce a store-side cap against; farming is bounded solely by issuance-bucket rate × token TTL.
 
 ### RH-211 — `GetTransferRelayCredential` (`GetTransferRelayCredentialRequest`) — `P1`
 - **Auth:** `drain_token`; rate-limited.
@@ -363,6 +372,7 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/AuthenticatedRelayEn
 - **Deep dive:** Verify `new_device_id` collision rejection, `new_registration_id` range (1..16383), single-use atomicity (`_provisioningCodes.Remove` under lock — verified atomic), and visibility in `ListDevices`.
 - **Security review:** code scoped to `owner_identity_id` (verified); post-link unlinkability via `UnlinkDevice` + stream revocation.
 - **Performance review:** in-memory token consume before any Postgres write.
+- **Phase 3 (W1) — implemented:** `RelayHostingPolicy.MaxDevicesPerAccount = 6` field added (enforcement lands W3); `ClientBearerSecret` degenerate-secret gate VO created (wired into `LinkDevice` in W3).
 
 ### RH-214 — `UnlinkDevice` (`UnlinkDeviceRequest`) — `P1`
 - **Auth:** `drain_token` of authenticated device; `target_device_id` selects victim device.
@@ -446,6 +456,7 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/ExchangeTransferPipe
 - **Auth:** `relay_transfer_credential` + 32B `rendezvous_token` on first frame only.
 - **Phase 3 DECIDED (bandwidth policy):** Current opt-in model (`TransferPipe` **disabled** in `DefaultCore`; when explicitly enabled by operator: `16` concurrent pipes × `10 MiB/s` = ~160 MiB/s ceiling, `2 GiB/session`, `60s` idle timeout) is **accepted** under `SYS-FILETRANSFER-DIRECT-DATAPLANE-AND-DISCLOSURE` (mandatory pre-transfer P2P privacy disclosure + strictly volatile RAM-only relay fallback). **Per-credential fairness (decided):** add `MaxConcurrentPipesPerCredential = 4` on `RelayHostingPolicy` so one tenant can't monopolize all 16 slots.
 - **Deep dive (remaining implementation verification):** `MaxFramePayloadBytes` is already enforced on both initial and subsequent frames (`EnqueueValidatedPayloadAsync`) and `TryReserveSessionBytes` enforces `MaxBytesPerSession` mid-stream (`ExchangeTransferPipeEndpoint.cs`). Verify: (1) initiator slot release in `InMemoryTransferPipeBroker` when peer never joins or client aborts mid-wait; (2) third-party join race on an already-paired `rendezvous_token` cannot disrupt an active pipe or leak a slot; (3) ~~whether one credential monopolizing all 16 pipe slots needs a per-credential cap~~ — **decided: `MaxConcurrentPipesPerCredential = 4`.**
+- **Phase 3 (W1) — implemented:** `RelayHostingPolicy.MaxConcurrentPipesPerCredential = 4` field added (broker-side enforcement lands W3).
 - **Security review:** metadata exposure of paired parties (relay sees both connection IPs in volatile socket state — accepted per `SYS-FILETRANSFER-DIRECT-DATAPLANE-AND-DISCLOSURE`).
 - **Performance review:** buffer memory per pipe; streaming loop cancellation on peer abort; GC pressure at 160 MiB/s vs `DOTNET_GCHeapHardLimit` (384 MiB — note `.ToByteArray()` allocations per frame in `PumpInboundAsync`).
 

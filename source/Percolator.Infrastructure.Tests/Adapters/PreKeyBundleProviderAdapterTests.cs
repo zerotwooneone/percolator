@@ -205,7 +205,7 @@ public sealed class PreKeyBundleProviderAdapterTests
                 peerId,
                 Domain.Identities.PublicIdentityId.New(),
                 DeliveryToken.FromSpan(new byte[16]),
-                RelayEndpoint.FromHostAndPort("localhost", 50051),
+                RelayEndpoint.FromHostAndPort("localhost", 5151),
                 LastObservedAtUtc: DateTimeOffset.UtcNow)
         };
         var adapter = new PreKeyBundleProviderAdapter(routingRepo, new StubPeerGrpcChannelFactory(), new StubRelayDirectory(), new Percolator.Application.Sessions.PrimaryLocalDeviceContext(), repo);
@@ -254,7 +254,7 @@ public sealed class PreKeyBundleProviderAdapterTests
         var routingRepo = new InMemoryRoutingRepo(); // empty
         var adapter = new PreKeyBundleProviderAdapter(routingRepo, new StubPeerGrpcChannelFactory(), new StubRelayDirectory(), new Percolator.Application.Sessions.PrimaryLocalDeviceContext());
 
-        var relayEndpoint = RelayEndpoint.FromHostAndPort("localhost", 50051);
+        var relayEndpoint = RelayEndpoint.FromHostAndPort("localhost", 5151);
         var result = await adapter.FetchConsumableBundleAsync(requesterId, peerId, DeviceId.Primary, relayEndpoint);
 
         result.IsFailure.Should().BeTrue();
@@ -267,7 +267,7 @@ public sealed class PreKeyBundleProviderAdapterTests
         var requesterId = Domain.Identities.PublicIdentityId.New();
         var peerId = Domain.Identities.PublicIdentityId.New();
         var relayId = Domain.Identities.PublicIdentityId.New();
-        var relayEndpoint = RelayEndpoint.FromHostAndPort("relay.example.com", 50051);
+        var relayEndpoint = RelayEndpoint.FromHostAndPort("relay.example.com", 5151);
 
         var routingRepo = new InMemoryRoutingRepo
         {
@@ -314,8 +314,8 @@ public sealed class PreKeyBundleProviderAdapterTests
     {
         var requesterId = Domain.Identities.PublicIdentityId.New();
         var peerId = Domain.Identities.PublicIdentityId.New();
-        var relay1Endpoint = RelayEndpoint.FromHostAndPort("relay1.example.com", 50051);
-        var relay2Endpoint = RelayEndpoint.FromHostAndPort("relay2.example.com", 50052);
+        var relay1Endpoint = RelayEndpoint.FromHostAndPort("relay1.example.com", 5151);
+        var relay2Endpoint = RelayEndpoint.FromHostAndPort("relay2.example.com", 5152);
         var account = new RelayDeviceAccountId(peerId, DeviceId.Primary);
 
         var idKey = IdentityKey.FromSpan(RandomNumberGenerator.GetBytes(32));

@@ -129,7 +129,7 @@ public sealed class ProgramSmokeTests
         // attempt, no mocking of the socket layer.
         var env = new DictionaryEnvVarSource(new Dictionary<string, string>
         {
-            ["PERCOLATOR_RELAY__TRANSPORT__PORT"] = "59999",
+            ["PERCOLATOR_RELAY__TRANSPORT__PORT"] = "5178",
         });
 
         var code = await Program.RunAsync(["healthcheck"], env);

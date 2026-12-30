@@ -27,6 +27,34 @@ public sealed class PeerTransportServerOptions
     /// Null (default) keeps the framework default (4 MiB).
     /// </summary>
     public int? MaxReceiveMessageSize { get; set; }
+
+    /// <summary>
+    /// Maximum time the server waits to receive the complete request headers
+    /// (<c>KestrelServerLimits.RequestHeadersTimeout</c>). Bounds slow-header
+    /// floods. Null (default) keeps the framework default (30 s).
+    /// </summary>
+    public TimeSpan? RequestHeadersTimeout { get; set; }
+
+    /// <summary>
+    /// Maximum idle time a keep-alive connection may remain open without
+    /// servicing a request (<c>KestrelServerLimits.KeepAliveTimeout</c>).
+    /// Null (default) keeps the framework default (130 s).
+    /// </summary>
+    public TimeSpan? KeepAliveTimeout { get; set; }
+
+    /// <summary>
+    /// Maximum number of request headers accepted
+    /// (<c>KestrelServerLimits.MaxRequestHeaderCount</c>).
+    /// Null (default) keeps the framework default (100).
+    /// </summary>
+    public int? MaxRequestHeaderCount { get; set; }
+
+    /// <summary>
+    /// Maximum combined size of all request headers in bytes
+    /// (<c>KestrelServerLimits.MaxRequestHeadersTotalSize</c>).
+    /// Null (default) keeps the framework default (32 KiB).
+    /// </summary>
+    public int? MaxRequestHeadersTotalSize { get; set; }
 }
 
 /// <summary>

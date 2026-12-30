@@ -1,6 +1,7 @@
 using System.Net;
 using Percolator.Application.Ports;
 using Percolator.Domain.Common;
+using Percolator.Domain.Identities.ValueObjects;
 
 namespace Percolator.Relay.Domain;
 
@@ -36,6 +37,14 @@ internal sealed record ServeBindEndpoint
             return DomainResult<ServeBindEndpoint>.Failure(new DomainError(
                 RelayHostErrorCodes.ConfigInvalid,
                 "Bind port is not a valid explicit port (1-65535; ephemeral 0 is not allowed for serving)."));
+        }
+
+        if (!PortRange.DefaultDynamicRange.Contains(portValue))
+        {
+            return DomainResult<ServeBindEndpoint>.Failure(new DomainError(
+                RelayHostErrorCodes.ConfigInvalid,
+                $"Bind port {portValue} is outside the canonical relay range " +
+                $"{PortRange.DefaultDynamicRange.MinPort}-{PortRange.DefaultDynamicRange.MaxPort}."));
         }
 
         return DomainResult<ServeBindEndpoint>.Success(new ServeBindEndpoint(address, new PortNumber(portValue)));

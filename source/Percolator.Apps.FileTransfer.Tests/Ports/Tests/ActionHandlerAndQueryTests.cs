@@ -254,7 +254,7 @@ public sealed class ActionHandlerAndQueryTests
             StreamAuthToken.Generate(),
             DirectWanPolicy.DisabledByDefault,
             RelayRendezvous: new RelayRendezvousDescriptor(
-                RelayPipeEndpointUri.Parse("https://exchange.test.local/pipe/session"),
+                RelayPipeEndpointUri.Parse("https://exchange.test.local:5100/pipe/session"),
                 RelayPipeToken.Generate()),
             DirectCandidates: []));
 

@@ -83,15 +83,17 @@ public class TrustedEndpointValidatorTests
     }
 
     [Test]
-    public void Validate_TrustedHttpsRelayOnPort443_MatchesImplicitDefaultPort()
+    public void Validate_HttpsUriOnImplicitDefaultPort_DoesNotMatchCanonicalPortRelay()
     {
-        var httpsRelay = RelayEndpoint.FromHostAndPort("relay.example.com", 443);
+        // DEC-CANONICAL-PORT-RANGE: trusted relays can only live on 5100–5199, so an
+        // https:// URI on its implicit default port (443) can never match a canonical relay.
+        var canonicalRelay = RelayEndpoint.FromHostAndPort("relay.example.com", 5100);
 
         var result = TrustedEndpointValidator.Validate(
             "https://relay.example.com/blob",
-            httpsRelay,
-            new[] { httpsRelay });
+            canonicalRelay,
+            new[] { canonicalRelay });
 
-        result.Should().Be(EndpointValidationResult.AllowedTrusted);
+        result.Should().Be(EndpointValidationResult.RequiresUserConsent);
     }
 }

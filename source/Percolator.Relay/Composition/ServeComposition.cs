@@ -287,6 +287,26 @@ internal static class ServeComposition
         {
             options.MaxReceiveMessageSize = maxMessageSize;
         }
+
+        if (limits.RequestHeadersTimeout is { } requestHeadersTimeout)
+        {
+            options.RequestHeadersTimeout = requestHeadersTimeout;
+        }
+
+        if (limits.KeepAliveTimeout is { } keepAliveTimeout)
+        {
+            options.KeepAliveTimeout = keepAliveTimeout;
+        }
+
+        if (limits.MaxRequestHeaderCount is { } maxRequestHeaderCount)
+        {
+            options.MaxRequestHeaderCount = maxRequestHeaderCount;
+        }
+
+        if (limits.MaxRequestHeadersTotalSize is { } maxRequestHeadersTotalSize)
+        {
+            options.MaxRequestHeadersTotalSize = maxRequestHeadersTotalSize;
+        }
     }
 
     /// <summary>

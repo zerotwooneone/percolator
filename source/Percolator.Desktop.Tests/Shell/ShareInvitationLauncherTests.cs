@@ -77,7 +77,7 @@ public sealed class ShareInvitationLauncherTests
             .ReturnsAsync(identityKey);
 
         var linkedRelay = RelayEndpoint.Parse("127.0.0.1:5100");
-        var unlinkedRelay = RelayEndpoint.Parse("127.0.0.1:5200");
+        var unlinkedRelay = RelayEndpoint.Parse("127.0.0.1:5152");
         var signingKey = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray());
         _relayDirectoryMock
             .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))

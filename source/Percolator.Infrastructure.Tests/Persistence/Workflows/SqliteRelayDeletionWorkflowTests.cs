@@ -62,7 +62,7 @@ public sealed class SqliteRelayDeletionWorkflowTests
     public void TearDown() => _testDb.Dispose();
 
     private RelayDirectoryEntry RemoteEntry(params PublicIdentityId[] linked) =>
-        new(_relay, "Remote", RelayEndpoint.FromHostAndPort("relay.test", 5001), false,
+        new(_relay, "Remote", RelayEndpoint.FromHostAndPort("relay.test", 5101), false,
             new List<PublicIdentityId>(linked));
 
     private RecordingRelayDirectory RemoteDirectoryWithTokens(RelayDirectoryEntry entry) =>
@@ -80,7 +80,7 @@ public sealed class SqliteRelayDeletionWorkflowTests
         _testDb.DbContext.RelayRegistrations.Add(new RelayRegistrationEntity
         {
             RelayIdentityId = relayGuid,
-            Endpoint = "percolator://relay.test:5001",
+            Endpoint = "percolator://relay.test:5101",
             RelaySigningPublicKey = new byte[] { 1 },
             CreatedAtUtc = DateTimeOffset.UtcNow
         });
@@ -118,7 +118,7 @@ public sealed class SqliteRelayDeletionWorkflowTests
             OwnerIdentityId = personaGuid,
             PeerId = Guid.NewGuid(),
             RelayIdentityId = relayGuid,
-            RelayEndpoint = "percolator://relay.test:5001",
+            RelayEndpoint = "percolator://relay.test:5101",
             DeliveryToken = new byte[] { 1 },
             LastObservedAtUtc = DateTimeOffset.UtcNow,
             UpdatedAtUtc = DateTimeOffset.UtcNow
@@ -165,7 +165,7 @@ public sealed class SqliteRelayDeletionWorkflowTests
         _testDb.DbContext.RelayRegistrations.Add(new RelayRegistrationEntity
         {
             RelayIdentityId = _otherRelay.Value,
-            Endpoint = "percolator://other.test:5001",
+            Endpoint = "percolator://other.test:5101",
             RelaySigningPublicKey = new byte[] { 1 },
             CreatedAtUtc = DateTimeOffset.UtcNow
         });
@@ -270,7 +270,7 @@ public sealed class SqliteRelayDeletionWorkflowTests
         (await _capabilities.GetEnvelopesAsync(account)).Should().HaveCount(1);
 
         var workflow = CreateWorkflow(RemoteDirectoryWithTokens(new RelayDirectoryEntry(
-            _relay, "Local", RelayEndpoint.FromHostAndPort("127.0.0.1", 5200), true,
+            _relay, "Local", RelayEndpoint.FromHostAndPort("127.0.0.1", 5152), true,
             new List<PublicIdentityId> { _persona })));
 
         var result = await workflow.UnlinkPersonaFromRelayAsync(_persona, _relay, purgeOrDeleteMailbox: true);
@@ -288,7 +288,7 @@ public sealed class SqliteRelayDeletionWorkflowTests
         _testDb.DbContext.RelayRegistrations.Add(new RelayRegistrationEntity
         {
             RelayIdentityId = relayGuid,
-            Endpoint = "percolator://relay.test:5001",
+            Endpoint = "percolator://relay.test:5101",
             RelaySigningPublicKey = new byte[] { 1 },
             CreatedAtUtc = DateTimeOffset.UtcNow
         });
@@ -319,7 +319,7 @@ public sealed class SqliteRelayDeletionWorkflowTests
         _testDb.DbContext.RelayRegistrations.Add(new RelayRegistrationEntity
         {
             RelayIdentityId = relayGuid,
-            Endpoint = "percolator://relay.test:5001",
+            Endpoint = "percolator://relay.test:5101",
             RelaySigningPublicKey = new byte[] { 1 },
             CreatedAtUtc = DateTimeOffset.UtcNow
         });

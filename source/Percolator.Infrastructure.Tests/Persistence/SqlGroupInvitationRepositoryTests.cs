@@ -45,7 +45,7 @@ public class SqlGroupInvitationRepositoryTests
             ChannelId.New(),
             "Test Group",
             PublicIdentityId.New(),
-            "percolator://relay.example.test:5001",
+            "percolator://relay.example.test:5101",
             expiresAtUnixMs,
             IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32)),
             initialMembers: initialMembers,

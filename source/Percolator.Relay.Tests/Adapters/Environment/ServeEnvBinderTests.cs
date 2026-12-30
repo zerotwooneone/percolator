@@ -46,7 +46,7 @@ public class ServeEnvBinderTests
 
         result.IsSuccess.Should().BeTrue();
         var bundle = result.Value;
-        bundle.BindEndpoint.Port.Value.Should().Be(5000);
+        bundle.BindEndpoint.Port.Value.Should().Be(5100);
         bundle.BindEndpoint.Address.Should().Be(System.Net.IPAddress.Any);
         bundle.Stun.Port.Should().Be(3478);
         bundle.Stun.BindAddress.Should().Be(bundle.BindEndpoint.Address);
@@ -111,6 +111,19 @@ public class ServeEnvBinderTests
     [TestCase("65536")]
     [TestCase("abc")]
     public void Bind_WhenTransportPortMalformed_ReturnsConfigInvalid(string port)
+    {
+        var vars = ValidVars();
+        vars[ServeEnvBinder.TransportPortKey] = port;
+
+        var result = ServeEnvBinder.Bind(Env(vars), _secrets);
+
+        AssertFailure(result, RelayHostErrorCodes.ConfigInvalid);
+    }
+
+    [TestCase("443")]
+    [TestCase("5099")]
+    [TestCase("5200")]
+    public void Bind_WhenTransportPortOutsideCanonicalRange_ReturnsConfigInvalid(string port)
     {
         var vars = ValidVars();
         vars[ServeEnvBinder.TransportPortKey] = port;
@@ -416,7 +429,7 @@ public class ServeEnvBinderTests
         [PostgresEnvBinder.DatabaseKey] = "relaydb",
         [PostgresEnvBinder.UsernameKey] = "relay",
         [PostgresEnvBinder.PasswordFileKey] = _passwordFile,
-        [ServeEnvBinder.TransportPortKey] = "5000",
+        [ServeEnvBinder.TransportPortKey] = "5100",
         [ServeEnvBinder.SigningPrivateKeyFileKey] = _signingPrivateKeyFile,
         [ServeEnvBinder.SigningPublicKeyFileKey] = _signingPublicKeyFile,
         [ServeEnvBinder.ServerSecretParamsFileKey] = _serverSecretParamsFile,

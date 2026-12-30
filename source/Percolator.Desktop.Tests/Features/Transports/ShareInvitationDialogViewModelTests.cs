@@ -38,7 +38,7 @@ public sealed class ShareInvitationDialogViewModelTests
         _testIdentityId = PublicIdentityId.New();
         _testIdentityKey = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x42, 32).ToArray());
         _relayA = RelayEndpoint.Parse("127.0.0.1:5100");
-        _relayB = RelayEndpoint.Parse("127.0.0.1:5200");
+        _relayB = RelayEndpoint.Parse("127.0.0.1:5152");
         _signingKeyA = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray());
         _signingKeyB = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x0A, 32).ToArray());
     }

@@ -222,7 +222,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = PublicIdentityId.New();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
 
         var link = await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
@@ -240,7 +240,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = PublicIdentityId.New();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
         await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
         var unlink = await _service.UnlinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
@@ -259,7 +259,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = PublicIdentityId.New();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
         await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
         var relink = await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
@@ -275,7 +275,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = PublicIdentityId.New();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
 
         var unlink = await _service.UnlinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
@@ -293,7 +293,7 @@ public sealed class RelayDirectoryServiceTests
 
         var localHost = await _service.CreateLocalRelayHostAsync("Local Exchange", NewEndpoint(5100), new[] { owner });
         var localId = localHost.Value!.RelayIdentityId;
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5299), remoteIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5199), remoteIdKey);
 
         var entries = await _service.ListAsync();
 
@@ -314,7 +314,7 @@ public sealed class RelayDirectoryServiceTests
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
 
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
         var link = await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
         link.IsSuccess.Should().BeTrue();
         var binding = link.Value!;
@@ -336,7 +336,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = PublicIdentityId.New();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
         await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
         var result = await _service.GetMailboxTokensAsync(ownerId, DeviceId.Primary, relayId);
@@ -351,7 +351,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = RegisterIdentityWithKeys();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
 
         var result = await _service.GetMailboxTokensAsync(ownerId, DeviceId.Primary, relayId);
 
@@ -365,7 +365,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = PublicIdentityId.New();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
 
         var link = await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
         link.IsSuccess.Should().BeTrue();
@@ -397,8 +397,8 @@ public sealed class RelayDirectoryServiceTests
         var relay1 = RelayRegistration.DeriveRelayIdentityId(relay1Key);
         var relay2Key = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relay2 = RelayRegistration.DeriveRelayIdentityId(relay2Key);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5201), relay1Key);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5202), relay2Key);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5161), relay1Key);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5163), relay2Key);
         await _service.LinkIdentityAsync(relay1, ownerId, DeviceId.Primary);
         await _service.LinkIdentityAsync(relay2, ownerId, DeviceId.Primary);
 
@@ -429,7 +429,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = RegisterIdentityWithKeys();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
 
         var result = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
 
@@ -444,7 +444,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = RegisterIdentityWithKeys();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
         await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
         var first = await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
@@ -465,7 +465,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = RegisterIdentityWithKeys();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
         await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
         await _service.EnsureMailboxProvisionedAsync(relayId, ownerId, DeviceId.Primary);
@@ -483,7 +483,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = RegisterIdentityWithKeys();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
         await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
         _provisioner.ProvisionResult = DomainResult<MailboxProvisioningStatus>.Failure(new DomainError("PROVISION", "relay refused"));
 
@@ -505,7 +505,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = RegisterIdentityWithKeys();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
         await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
         _provisioner.ProvisionResult =
             DomainResult<MailboxProvisioningStatus>.Success(MailboxProvisioningStatus.PendingApproval);
@@ -529,7 +529,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = RegisterIdentityWithKeys();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
         await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
         _provisioner.ProvisionResult =
             DomainResult<MailboxProvisioningStatus>.Success(MailboxProvisioningStatus.PendingApproval);
@@ -548,7 +548,7 @@ public sealed class RelayDirectoryServiceTests
         var ownerId = RegisterIdentityWithKeys();
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
-        await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
+        await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
         await _service.LinkIdentityAsync(relayId, ownerId, DeviceId.Primary);
 
         var service = new RelayDirectoryService(
@@ -574,19 +574,19 @@ public sealed class RelayDirectoryServiceTests
         var relayIdKey = IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         var relayId = RelayRegistration.DeriveRelayIdentityId(relayIdKey);
 
-        var first = await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), relayIdKey);
-        var second = await _service.RegisterRemoteRelayAsync(NewEndpoint(6200), relayIdKey);
+        var first = await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), relayIdKey);
+        var second = await _service.RegisterRemoteRelayAsync(NewEndpoint(5162), relayIdKey);
 
         first.IsSuccess.Should().BeTrue();
         second.IsSuccess.Should().BeTrue();
         second.Value!.RelayIdentityId.Should().Be(relayId);
-        second.Value.Endpoint.Value.Should().Be("percolator://127.0.0.1:6200");
+        second.Value.Endpoint.Value.Should().Be("percolator://127.0.0.1:5162");
 
         var entries = await _service.ListAsync();
         entries.Where(e => e.RelayIdentityId == relayId).Should().ContainSingle(
             "re-registration under the same signing key updates the endpoint, not a second row");
         (await _relayRepository.GetByIdAsync(relayId))!.Endpoint.Value
-            .Should().Be("percolator://127.0.0.1:6200");
+            .Should().Be("percolator://127.0.0.1:5162");
     }
 
     [Test]
@@ -609,11 +609,11 @@ public sealed class RelayDirectoryServiceTests
             modifiers: null)!;
         var tampered = (RelayRegistration)ctor.Invoke(new object?[]
         {
-            canonicalId, NewEndpoint(5200), null, tamperedStoredKey, DateTimeOffset.UtcNow
+            canonicalId, NewEndpoint(5160), null, tamperedStoredKey, DateTimeOffset.UtcNow
         });
         await _relayRepository.SaveAsync(tampered);
 
-        var result = await _service.RegisterRemoteRelayAsync(NewEndpoint(5200), presentedKey);
+        var result = await _service.RegisterRemoteRelayAsync(NewEndpoint(5160), presentedKey);
 
         result.IsFailure.Should().BeTrue();
         result.Error!.Code.Should().Be("RELAY_SIGNING_KEY_CHANGED");

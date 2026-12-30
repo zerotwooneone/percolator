@@ -39,9 +39,27 @@ public sealed record RelayHostingPolicy
     public static readonly TimeSpan DefaultSwarmPeerEntryTtl = TimeSpan.FromMinutes(5);
 
     public const int DefaultMaxConcurrentPipes = 16;
+    public const int DefaultMaxConcurrentPipesPerCredential = 4;
     public const long DefaultMaxBytesPerSecondPerPipe = 10L * 1024 * 1024;
     public const long DefaultMaxBytesPerSession = 2L * 1024 * 1024 * 1024;
     public static readonly TimeSpan DefaultPipeIdleTimeout = TimeSpan.FromSeconds(60);
+
+    public const int DefaultMaxDevicesPerAccount = 6;
+    public const int DefaultMaxUnackedEnvelopesPerStream = 256;
+    public static readonly TimeSpan DefaultMailboxStreamIdleTimeout = TimeSpan.FromSeconds(60);
+
+    public const long DefaultMaxUploadBlobBytes = 100L * 1024 * 1024;
+    public static readonly TimeSpan DefaultUploadDeadline = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan DefaultDownloadIdleTimeout = TimeSpan.FromSeconds(60);
+
+    // Issuance leaky-bucket budgets (DEC-SIGNAL-PARITY-RATE-LIMITING): a burst
+    // capacity plus a steady-state refill interval, per account.
+    public const int DefaultUploadFormIssuanceBurst = 16;
+    public static readonly TimeSpan DefaultUploadFormIssuanceRefillInterval = TimeSpan.FromMinutes(1);
+    public const int DefaultTransferCredentialIssuanceBurst = 2;
+    public static readonly TimeSpan DefaultTransferCredentialIssuanceRefillInterval = TimeSpan.FromMinutes(5);
+    public const int DefaultPreKeyFetchBurst = 6;
+    public static readonly TimeSpan DefaultPreKeyFetchRefillInterval = TimeSpan.FromMinutes(10);
 
     public RelayRegistrationStrategy RegistrationStrategy { get; init; }
     public bool AutoApproveLocalhost { get; init; }
@@ -56,9 +74,22 @@ public sealed record RelayHostingPolicy
     public int MaxPeersPerSwarm { get; init; }
     public TimeSpan SwarmPeerEntryTtl { get; init; }
     public int MaxConcurrentPipes { get; init; }
+    public int MaxConcurrentPipesPerCredential { get; init; }
     public long MaxBytesPerSecondPerPipe { get; init; }
     public long MaxBytesPerSession { get; init; }
     public TimeSpan PipeIdleTimeout { get; init; }
+    public int MaxDevicesPerAccount { get; init; }
+    public int MaxUnackedEnvelopesPerStream { get; init; }
+    public TimeSpan MailboxStreamIdleTimeout { get; init; }
+    public long MaxUploadBlobBytes { get; init; }
+    public TimeSpan UploadDeadline { get; init; }
+    public TimeSpan DownloadIdleTimeout { get; init; }
+    public int UploadFormIssuanceBurst { get; init; }
+    public TimeSpan UploadFormIssuanceRefillInterval { get; init; }
+    public int TransferCredentialIssuanceBurst { get; init; }
+    public TimeSpan TransferCredentialIssuanceRefillInterval { get; init; }
+    public int PreKeyFetchBurst { get; init; }
+    public TimeSpan PreKeyFetchRefillInterval { get; init; }
 
     public bool IsAcceptingPreKeys => IsFeatureEnabled(RelayFeatureFlags.PreKeys);
 
@@ -83,9 +114,22 @@ public sealed record RelayHostingPolicy
         int maxPeersPerSwarm = DefaultMaxPeersPerSwarm,
         TimeSpan? swarmPeerEntryTtl = null,
         int maxConcurrentPipes = DefaultMaxConcurrentPipes,
+        int maxConcurrentPipesPerCredential = DefaultMaxConcurrentPipesPerCredential,
         long maxBytesPerSecondPerPipe = DefaultMaxBytesPerSecondPerPipe,
         long maxBytesPerSession = DefaultMaxBytesPerSession,
-        TimeSpan? pipeIdleTimeout = null)
+        TimeSpan? pipeIdleTimeout = null,
+        int maxDevicesPerAccount = DefaultMaxDevicesPerAccount,
+        int maxUnackedEnvelopesPerStream = DefaultMaxUnackedEnvelopesPerStream,
+        TimeSpan? mailboxStreamIdleTimeout = null,
+        long maxUploadBlobBytes = DefaultMaxUploadBlobBytes,
+        TimeSpan? uploadDeadline = null,
+        TimeSpan? downloadIdleTimeout = null,
+        int uploadFormIssuanceBurst = DefaultUploadFormIssuanceBurst,
+        TimeSpan? uploadFormIssuanceRefillInterval = null,
+        int transferCredentialIssuanceBurst = DefaultTransferCredentialIssuanceBurst,
+        TimeSpan? transferCredentialIssuanceRefillInterval = null,
+        int preKeyFetchBurst = DefaultPreKeyFetchBurst,
+        TimeSpan? preKeyFetchRefillInterval = null)
     {
         if (maxMailboxes <= 0) throw new ArgumentOutOfRangeException(nameof(maxMailboxes));
         if (maxMailboxBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxMailboxBytes));
@@ -100,10 +144,31 @@ public sealed record RelayHostingPolicy
         var swarmTtl = swarmPeerEntryTtl ?? DefaultSwarmPeerEntryTtl;
         if (swarmTtl <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(swarmPeerEntryTtl));
         if (maxConcurrentPipes <= 0) throw new ArgumentOutOfRangeException(nameof(maxConcurrentPipes));
+        if (maxConcurrentPipesPerCredential <= 0) throw new ArgumentOutOfRangeException(nameof(maxConcurrentPipesPerCredential));
+        if (maxConcurrentPipesPerCredential > maxConcurrentPipes)
+            throw new ArgumentOutOfRangeException(nameof(maxConcurrentPipesPerCredential));
         if (maxBytesPerSecondPerPipe <= 0) throw new ArgumentOutOfRangeException(nameof(maxBytesPerSecondPerPipe));
         if (maxBytesPerSession <= 0) throw new ArgumentOutOfRangeException(nameof(maxBytesPerSession));
         var idleTimeout = pipeIdleTimeout ?? DefaultPipeIdleTimeout;
         if (idleTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(pipeIdleTimeout));
+        if (maxDevicesPerAccount <= 0) throw new ArgumentOutOfRangeException(nameof(maxDevicesPerAccount));
+        if (maxUnackedEnvelopesPerStream <= 0) throw new ArgumentOutOfRangeException(nameof(maxUnackedEnvelopesPerStream));
+        var streamIdle = mailboxStreamIdleTimeout ?? DefaultMailboxStreamIdleTimeout;
+        if (streamIdle <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(mailboxStreamIdleTimeout));
+        if (maxUploadBlobBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxUploadBlobBytes));
+        var uploadDeadlineValue = uploadDeadline ?? DefaultUploadDeadline;
+        if (uploadDeadlineValue <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(uploadDeadline));
+        var downloadIdle = downloadIdleTimeout ?? DefaultDownloadIdleTimeout;
+        if (downloadIdle <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(downloadIdleTimeout));
+        if (uploadFormIssuanceBurst <= 0) throw new ArgumentOutOfRangeException(nameof(uploadFormIssuanceBurst));
+        var uploadFormRefill = uploadFormIssuanceRefillInterval ?? DefaultUploadFormIssuanceRefillInterval;
+        if (uploadFormRefill <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(uploadFormIssuanceRefillInterval));
+        if (transferCredentialIssuanceBurst <= 0) throw new ArgumentOutOfRangeException(nameof(transferCredentialIssuanceBurst));
+        var transferCredentialRefill = transferCredentialIssuanceRefillInterval ?? DefaultTransferCredentialIssuanceRefillInterval;
+        if (transferCredentialRefill <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(transferCredentialIssuanceRefillInterval));
+        if (preKeyFetchBurst <= 0) throw new ArgumentOutOfRangeException(nameof(preKeyFetchBurst));
+        var preKeyRefill = preKeyFetchRefillInterval ?? DefaultPreKeyFetchRefillInterval;
+        if (preKeyRefill <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(preKeyFetchRefillInterval));
 
         RegistrationStrategy = registrationStrategy;
         AutoApproveLocalhost = autoApproveLocalhost;
@@ -118,9 +183,22 @@ public sealed record RelayHostingPolicy
         MaxPeersPerSwarm = maxPeersPerSwarm;
         SwarmPeerEntryTtl = swarmTtl;
         MaxConcurrentPipes = maxConcurrentPipes;
+        MaxConcurrentPipesPerCredential = maxConcurrentPipesPerCredential;
         MaxBytesPerSecondPerPipe = maxBytesPerSecondPerPipe;
         MaxBytesPerSession = maxBytesPerSession;
         PipeIdleTimeout = idleTimeout;
+        MaxDevicesPerAccount = maxDevicesPerAccount;
+        MaxUnackedEnvelopesPerStream = maxUnackedEnvelopesPerStream;
+        MailboxStreamIdleTimeout = streamIdle;
+        MaxUploadBlobBytes = maxUploadBlobBytes;
+        UploadDeadline = uploadDeadlineValue;
+        DownloadIdleTimeout = downloadIdle;
+        UploadFormIssuanceBurst = uploadFormIssuanceBurst;
+        UploadFormIssuanceRefillInterval = uploadFormRefill;
+        TransferCredentialIssuanceBurst = transferCredentialIssuanceBurst;
+        TransferCredentialIssuanceRefillInterval = transferCredentialRefill;
+        PreKeyFetchBurst = preKeyFetchBurst;
+        PreKeyFetchRefillInterval = preKeyRefill;
     }
 
     public static RelayHostingPolicy Default { get; } = new();

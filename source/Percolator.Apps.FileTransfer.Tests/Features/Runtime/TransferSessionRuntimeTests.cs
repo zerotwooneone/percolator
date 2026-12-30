@@ -509,7 +509,7 @@ public sealed class TransferSessionRuntimeTests
             CandidateMid: null,
             DtlsFingerprintSha256: pinnedPeerFp,
             PipeToken: PipeRendezvousToken.Generate(),
-            PipeEndpointUri: RelayPipeEndpointUri.Parse("https://127.0.0.1/pipe"));
+            PipeEndpointUri: RelayPipeEndpointUri.Parse("https://127.0.0.1:5100/pipe"));
 
         DomainResult result = await node.Runtime.HandleInboundIceSignalAsync(sessionId, peerId, signal);
 
@@ -568,7 +568,7 @@ public sealed class TransferSessionRuntimeTests
             CandidateMid: null,
             DtlsFingerprintSha256: pinnedPeerFp,
             PipeToken: PipeRendezvousToken.Generate(),
-            PipeEndpointUri: RelayPipeEndpointUri.Parse("https://trusted-relay.test/pipe"));
+            PipeEndpointUri: RelayPipeEndpointUri.Parse("https://trusted-relay.test:5100/pipe"));
 
         DomainResult result = await node.Runtime.HandleInboundIceSignalAsync(sessionId, peerId, signal);
 

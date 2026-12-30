@@ -329,7 +329,7 @@ public sealed class FakeNetworkEndpointDiscoveryPort : Percolator.Apps.FileTrans
     ];
 
     public RelayRendezvousDescriptor? AllocatedRelay { get; set; } =
-        new RelayRendezvousDescriptor(RelayPipeEndpointUri.Parse("https://exchange.test.local/pipe/session"), RelayPipeToken.Generate());
+        new RelayRendezvousDescriptor(RelayPipeEndpointUri.Parse("https://exchange.test.local:5100/pipe/session"), RelayPipeToken.Generate());
 
     public int DiscoveryCallCount { get; private set; }
 
@@ -600,7 +600,7 @@ public sealed class InMemoryBlobStorageService : IBlobStorageService
             MimeType = request.MimeType,
             ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(1),
             StorageMode = BlobStorageMode.ChannelRelay,
-            RelayEndpointUri = "https://exchange.test.local/blobs"
+            RelayEndpointUri = "https://exchange.test.local:5100/blobs"
         };
 
         return DomainResult<BlobUploadResult>.Success(new BlobUploadResult(reference, BlobStorageMode.ChannelRelay));

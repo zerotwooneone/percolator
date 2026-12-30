@@ -218,7 +218,7 @@ public sealed class PendingRequestsPanelViewModelTests
         var invite = new PendingGroupInviteModel(
             new InvitationId("inv-1"), ChannelId.New(), "Team Alpha",
             _requesterId, "Alice", null,
-            "percolator://relay.example.test:5001", relayIdentityId, DateTimeOffset.UtcNow.AddHours(1));
+            "percolator://relay.example.test:5101", relayIdentityId, DateTimeOffset.UtcNow.AddHours(1));
         _fakeInboundService.GroupBackingList.Add(invite);
 
         _pendingRequestActionsMock
@@ -248,7 +248,7 @@ public sealed class PendingRequestsPanelViewModelTests
         var invite = new PendingGroupInviteModel(
             new InvitationId("inv-2"), ChannelId.New(), "Team Beta",
             _requesterId, "Bob", null,
-            "percolator://new-relay.example.test:5002", null, DateTimeOffset.UtcNow.AddHours(1));
+            "percolator://new-relay.example.test:5102", null, DateTimeOffset.UtcNow.AddHours(1));
         _fakeInboundService.GroupBackingList.Add(invite);
 
         _dialogServiceMock.Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
@@ -257,7 +257,7 @@ public sealed class PendingRequestsPanelViewModelTests
             .Setup(a => a.LinkRemoteRelayAsync(
                 _ownerId, It.IsAny<RelayEndpoint>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<RelayDirectoryEntry>.Success(
-                new RelayDirectoryEntry(relayIdentityId, "New Relay", RelayEndpoint.Parse("percolator://new-relay.example.test:5002"), false, new[] { _ownerId })));
+                new RelayDirectoryEntry(relayIdentityId, "New Relay", RelayEndpoint.Parse("percolator://new-relay.example.test:5102"), false, new[] { _ownerId })));
 
         using var vm = CreateViewModel();
         await vm.InitializeAsync(_ownerId);
@@ -278,7 +278,7 @@ public sealed class PendingRequestsPanelViewModelTests
         var invite = new PendingGroupInviteModel(
             new InvitationId("inv-3"), ChannelId.New(), "Team Gamma",
             _requesterId, "Carol", null,
-            "percolator://new-relay.example.test:5002", null, DateTimeOffset.UtcNow.AddHours(1));
+            "percolator://new-relay.example.test:5102", null, DateTimeOffset.UtcNow.AddHours(1));
         _fakeInboundService.GroupBackingList.Add(invite);
 
         _dialogServiceMock.Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))

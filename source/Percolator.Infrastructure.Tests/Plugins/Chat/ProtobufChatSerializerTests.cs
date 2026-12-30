@@ -152,7 +152,7 @@ public sealed class ProtobufChatSerializerTests
         var requestId = IntroductionConsentId.New();
         var inviterId = Domain.Identities.PublicIdentityId.New();
         var identityKey = IdentityKey.FromBytes(new byte[32]);
-        var relayEndpoint = Domain.Delivery.ValueObjects.RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
+        var relayEndpoint = Domain.Delivery.ValueObjects.RelayEndpoint.Create("percolator://relay.example.com:5143").Value!;
 
         var invitationWireDto = new Percolator.Apps.Chat.Features.Introductions.PeerInvitationWireDto(
             inviterId,
@@ -270,7 +270,7 @@ public sealed class ProtobufChatSerializerTests
         var requestId = IntroductionConsentId.New();
         var introducedPeerId = Domain.Identities.PublicIdentityId.New();
         var identityKey = IdentityKey.FromBytes(new byte[32]);
-        var relayEndpoint = Domain.Delivery.ValueObjects.RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
+        var relayEndpoint = Domain.Delivery.ValueObjects.RelayEndpoint.Create("percolator://relay.example.com:5143").Value!;
 
         var invitationWireDto = new Percolator.Apps.Chat.Features.Introductions.PeerInvitationWireDto(
             introducedPeerId,
