@@ -6,31 +6,41 @@ using System;
 using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
+using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Delivery.ValueObjects;
 
 public sealed class ChannelRelayResolver : IChannelRelayResolver
 {
-    private readonly ConcurrentDictionary<ChannelId, Uri> _channelRelayMap = new();
-    private readonly Uri? _defaultRelayUri;
+    private readonly ConcurrentDictionary<ChannelId, RelayEndpoint> _channelRelayMap = new();
+    private readonly IChannelRelayLookup _channelRelayLookup;
+    private readonly RelayEndpoint? _defaultRelayEndpoint;
 
-    public ChannelRelayResolver(Uri? defaultRelayUri = null)
+    public ChannelRelayResolver(IChannelRelayLookup channelRelayLookup, RelayEndpoint? defaultRelayEndpoint = null)
     {
-        _defaultRelayUri = defaultRelayUri;
+        _channelRelayLookup = channelRelayLookup ?? throw new ArgumentNullException(nameof(channelRelayLookup));
+        _defaultRelayEndpoint = defaultRelayEndpoint;
     }
 
-    public void RegisterRelayForChannel(ChannelId channelId, Uri relayUri)
+    public void RegisterRelayForChannel(ChannelId channelId, RelayEndpoint relayEndpoint)
     {
-        ArgumentNullException.ThrowIfNull(relayUri);
-        _channelRelayMap[channelId] = relayUri;
+        ArgumentNullException.ThrowIfNull(relayEndpoint);
+        _channelRelayMap[channelId] = relayEndpoint;
     }
 
-    public ValueTask<Uri?> ResolveRelayForChannelAsync(ChannelId channelId, CancellationToken ct = default)
+    public async ValueTask<RelayEndpoint?> ResolveRelayForChannelAsync(ChannelId channelId, CancellationToken ct = default)
     {
-        if (_channelRelayMap.TryGetValue(channelId, out var uri))
+        if (_channelRelayMap.TryGetValue(channelId, out var endpoint))
         {
-            return ValueTask.FromResult<Uri?>(uri);
+            return endpoint;
         }
 
-        return ValueTask.FromResult(_defaultRelayUri);
+        var lookupResult = await _channelRelayLookup.ResolveRelayAsync(channelId, ct).ConfigureAwait(false);
+        if (lookupResult.IsSuccess)
+        {
+            return lookupResult.Value;
+        }
+
+        return _defaultRelayEndpoint;
     }
 }

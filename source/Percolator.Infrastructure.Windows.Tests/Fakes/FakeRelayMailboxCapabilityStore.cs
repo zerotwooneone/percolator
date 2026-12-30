@@ -106,8 +106,13 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
                     CryptographicOperations.FixedTimeEquals(entry.DrainToken, existingDrainToken.Span);
                 if (!drainMatches && !existingMatches)
                 {
-                    return DomainResult.Failure(new DomainError(
-                        "MAILBOX_OWNERSHIP_MISMATCH", "Cannot overwrite existing mailbox without valid drain token."));
+                    bool ikMatches = identityKey != null && entry.IdentityKey.Length > 0 &&
+                        CryptographicOperations.FixedTimeEquals(entry.IdentityKey, identityKey.Span);
+                    if (!ikMatches)
+                    {
+                        return DomainResult.Failure(new DomainError(
+                            "MAILBOX_OWNERSHIP_MISMATCH", "Cannot overwrite existing mailbox without valid drain token."));
+                    }
                 }
             }
 

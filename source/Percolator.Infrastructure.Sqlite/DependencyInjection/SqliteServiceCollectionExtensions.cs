@@ -209,6 +209,7 @@ public static class SqliteInfrastructureServiceCollectionExtensions
         services.AddSingleton<IRelaySigningKeyProvider, LocalIdentityStoreRelaySigningKeyProvider>();
         services.AddSingleton<IPrivatePreKeyStore, SqlitePrivatePreKeyStore>();
         services.AddSingleton<IRelayRegistrationRepository, SqliteRelayRegistrationRepository>();
+        services.TryAddSingleton<IChannelRelayLookup, Percolator.Infrastructure.Channels.ChannelRelayLookup>();
         services.AddSingleton<IRelayDirectory, RelayDirectoryService>();
         services.AddSingleton<IRelayMailboxCapabilityStore, SqliteRelayMailboxCapabilityStore>();
         services.TryAddSingleton<IMailboxNotificationBroker, InMemoryMailboxNotificationBroker>();

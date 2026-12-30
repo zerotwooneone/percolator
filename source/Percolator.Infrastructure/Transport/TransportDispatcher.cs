@@ -455,15 +455,13 @@ public sealed class TransportDispatcher : ITransportDispatcher
         var route = job.Route;
         try
         {
-            Uri? relayUri = route.RelayEndpoint != null
-                ? route.RelayEndpoint.ToUri()
-                : await _channelRelayResolver.ResolveRelayForChannelAsync(job.ChannelId, ct).ConfigureAwait(false);
-            if (relayUri == null)
+            RelayEndpoint? resolvedEndpoint = route.RelayEndpoint
+                ?? await _channelRelayResolver.ResolveRelayForChannelAsync(job.ChannelId, ct).ConfigureAwait(false);
+            if (resolvedEndpoint is not { } relayEndpoint)
             {
                 return DomainResult<MultiRecipientEnqueueOutcome>.Failure(new DomainError("MISSING_RELAY_ENDPOINT", "Relay endpoint is required for RelayedGroup route."));
             }
 
-            var relayEndpoint = RelayEndpoint.FromUri(relayUri);
             var groupChannel = await _channelRepository.GetGroupByIdAsync(job.ChannelId, ct).ConfigureAwait(false);
             if (groupChannel == null)
             {
@@ -599,7 +597,7 @@ public sealed class TransportDispatcher : ITransportDispatcher
                 GroupSendToken = ByteString.CopyFrom(tokenResult.Value!.Span)
             };
 
-            var response = await _invoker.SendMultiRecipientMessageAsync(relayUri, mrmRequest, ct).ConfigureAwait(false);
+            var response = await _invoker.SendMultiRecipientMessageAsync(relayEndpoint.ToUri(), mrmRequest, ct).ConfigureAwait(false);
             var unregistered = response.UnregisteredRecipientIds
                 .Where(b => b.Length == 16)
                 .Select(b => PublicIdentityId.FromBytes(b.Span))

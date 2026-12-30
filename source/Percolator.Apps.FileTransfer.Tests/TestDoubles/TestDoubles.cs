@@ -9,6 +9,8 @@ using Percolator.Apps.FileTransfer.Features.IngressControl;
 using Percolator.Apps.FileTransfer.Features.MultiStreamEngine;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
+using Percolator.Domain.Channels.Ports;
+using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Model;
 using Percolator.Domain.Delivery.Ports;
@@ -293,30 +295,40 @@ public sealed class RecordingTrackerPort : IDistributedTrackerPort
     public StunEndpointDescriptor? StunEndpoint { get; set; }
     public bool SupportsTransferPipe { get; set; }
 
-    public ValueTask<SwarmAnnounceResult> AnnounceAsync(
+    public DomainError? ErrorToReturn { get; set; }
+
+    public ValueTask<DomainResult<SwarmAnnounceResult>> AnnounceAsync(
         SwarmRendezvousId rendezvousId,
         EphemeralSwarmPeerId ephemeralPeerId,
         SwarmPeerRole role,
-        Percolator.Domain.Delivery.ValueObjects.RelayEndpoint? exchangeEndpoint = null,
-        RelayTransferCredential? transferCredential = null,
+        Percolator.Domain.Delivery.ValueObjects.RelayEndpoint relayEndpoint,
+        RelayTransferCredential transferCredential,
         CancellationToken ct = default)
     {
         Announced.Add((rendezvousId, ephemeralPeerId, role));
-        AnnounceCalls.Add((rendezvousId, ephemeralPeerId, role, exchangeEndpoint, transferCredential));
-        return ValueTask.FromResult(new SwarmAnnounceResult(
+        AnnounceCalls.Add((rendezvousId, ephemeralPeerId, role, relayEndpoint, transferCredential));
+        if (ErrorToReturn is { } error)
+        {
+            return ValueTask.FromResult(DomainResult<SwarmAnnounceResult>.Failure(error));
+        }
+
+        return ValueTask.FromResult(DomainResult<SwarmAnnounceResult>.Success(new SwarmAnnounceResult(
             PeersToReturn.ToList(),
             StunEndpoint,
-            SupportsTransferPipe));
+            SupportsTransferPipe,
+            relayEndpoint)));
     }
 
-    public ValueTask UnregisterAsync(
+    public ValueTask<DomainResult> UnregisterAsync(
         SwarmRendezvousId rendezvousId,
         EphemeralSwarmPeerId ephemeralPeerId,
-        Percolator.Domain.Delivery.ValueObjects.RelayEndpoint? exchangeEndpoint = null,
+        Percolator.Domain.Delivery.ValueObjects.RelayEndpoint relayEndpoint,
         CancellationToken ct = default)
     {
         Unregistered.Add((rendezvousId, ephemeralPeerId));
-        return ValueTask.CompletedTask;
+        return ValueTask.FromResult(ErrorToReturn is { } error
+            ? DomainResult.Failure(error)
+            : DomainResult.Success());
     }
 }
 
@@ -327,9 +339,6 @@ public sealed class FakeNetworkEndpointDiscoveryPort : Percolator.Apps.FileTrans
         new DirectEndpointCandidate(EndpointHost.Parse("192.168.1.50"), PortNumber.FromInt(49152), DirectCandidateKind.DirectLan)
     ];
 
-    public RelayRendezvousDescriptor? AllocatedRelay { get; set; } =
-        new RelayRendezvousDescriptor(RelayPipeEndpointUri.Parse("https://exchange.test.local:5100/pipe/session"), RelayPipeToken.Generate());
-
     public int DiscoveryCallCount { get; private set; }
 
     public ValueTask<IReadOnlyList<DirectEndpointCandidate>> DiscoverLocalCandidatesAsync(DirectWanPolicy wanPolicy, CancellationToken ct = default)
@@ -338,10 +347,6 @@ public sealed class FakeNetworkEndpointDiscoveryPort : Percolator.Apps.FileTrans
         return ValueTask.FromResult<IReadOnlyList<DirectEndpointCandidate>>(LocalCandidates);
     }
 
-    public ValueTask<RelayRendezvousDescriptor?> AllocateRelayRendezvousAsync(TransferSessionId sessionId, CancellationToken ct = default)
-    {
-        return ValueTask.FromResult(AllocatedRelay);
-    }
 }
 
 public sealed class FakeRelayTransferCredentialClient : IRelayTransferCredentialClient
@@ -359,6 +364,26 @@ public sealed class FakeRelayTransferCredentialClient : IRelayTransferCredential
         return Task.FromResult(ErrorToReturn.HasValue
             ? DomainResult<RelayTransferCredential>.Failure(ErrorToReturn.Value)
             : DomainResult<RelayTransferCredential>.Success(CredentialToReturn));
+    }
+}
+
+public sealed class FakeChannelRelayLookup : IChannelRelayLookup
+{
+    public List<ChannelId> Calls { get; } = [];
+    public RelayEndpoint? EndpointToReturn { get; set; } = RelayEndpoint.Create("relay.test.local:5100").Value;
+    public DomainError? ErrorToReturn { get; set; }
+
+    public ValueTask<DomainResult<RelayEndpoint>> ResolveRelayAsync(ChannelId channelId, CancellationToken ct = default)
+    {
+        Calls.Add(channelId);
+        if (ErrorToReturn is { } error)
+        {
+            return ValueTask.FromResult(DomainResult<RelayEndpoint>.Failure(error));
+        }
+
+        return ValueTask.FromResult(EndpointToReturn is { } endpoint
+            ? DomainResult<RelayEndpoint>.Success(endpoint)
+            : DomainResult<RelayEndpoint>.Failure(new DomainError("CHANNEL_RELAY_UNAVAILABLE", "No relay anchored to channel.")));
     }
 }
 
@@ -573,6 +598,7 @@ public sealed class InMemoryBlobStorageService : IBlobStorageService
 {
     private readonly ConcurrentDictionary<BlobId, byte[]> _blobs = new();
     public int DownloadCallCount { get; private set; }
+    public BlobReference? LastDownloadedReference { get; private set; }
 
     public void StoreRawBlob(BlobId id, byte[] content) => _blobs[id] = content;
 
@@ -611,6 +637,7 @@ public sealed class InMemoryBlobStorageService : IBlobStorageService
         CancellationToken ct = default)
     {
         DownloadCallCount++;
+        LastDownloadedReference = request.Reference;
 
         if (!_blobs.TryGetValue(request.Reference.Id, out byte[]? bytes))
             return ValueTask.FromResult(DomainResult<BlobDownloadResult>.Failure(new DomainError("Blob.NotFound", "Blob not found.")));

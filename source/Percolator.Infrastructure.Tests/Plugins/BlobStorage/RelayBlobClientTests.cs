@@ -185,8 +185,8 @@ public sealed class RelayBlobClientTests
         // vault-persistence (IChannelRepository), transport (IStreamRegistry,
         // IPeerGrpcChannelFactory), and bootstrap (IDateTimeProvider) slices, which this
         // isolated-slice test intentionally omits; stub them for ValidateOnBuild.
-        services.AddScoped<IChannelRepository, StubChannelRepository>();
-        services.AddScoped<Percolator.Domain.Delivery.Ports.IRelayRegistrationRepository, StubRelayRegistrationRepository>();
+        services.AddSingleton<IChannelRepository, StubChannelRepository>();
+        services.AddSingleton<Percolator.Domain.Delivery.Ports.IRelayRegistrationRepository, StubRelayRegistrationRepository>();
         services.AddSingleton<Percolator.Application.Ports.ILocalDeviceContext, StubLocalDeviceContext>();
         services.AddSingleton<IPeerGrpcChannelFactory, StubPeerGrpcChannelFactory>();
         services.AddSingleton<Percolator.Application.Delivery.Ports.IUploadFormClient, Percolator.Infrastructure.Transport.GrpcUploadFormClient>();
