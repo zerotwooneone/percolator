@@ -1,0 +1,162 @@
+<!-- SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/View.spec.md before modifying this file. -->
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Percolator.Desktop.Features.Chats.ViewModels"
+             xmlns:models="using:Percolator.Desktop.Features.Chats.Models"
+             x:Class="Percolator.Desktop.Features.Chats.Controls.EmojiPickerFlyout"
+             x:DataType="vm:EmojiPickerViewModel"
+             Width="352">
+
+    <!--
+      F4 searchable emoji picker. Hosts inside a <Flyout> (quick-react button or
+      composer insert) and gets its EmojiPickerViewModel via DataContext; the VM
+      raises EmojiPicked / DismissRequested which this control re-raises for hosts
+      that only hold a flyout reference.
+    -->
+
+    <UserControl.KeyBindings>
+        <KeyBinding Gesture="Enter" Command="{Binding PickSelectedCommand}" />
+        <KeyBinding Gesture="Escape" Command="{Binding DismissCommand}" />
+    </UserControl.KeyBindings>
+
+    <UserControl.Styles>
+        <Style Selector="Button.emoji-tile">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="2" />
+            <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.emoji-tile:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="Button.emoji-tile.selected">
+            <Setter Property="Background" Value="{DynamicResource AccentFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="Button.category-tab">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="Margin" Value="0,0,2,0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.category-tab:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="Button.category-tab.selected">
+            <Setter Property="Background" Value="{DynamicResource AccentFillColorSecondaryBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+        </Style>
+    </UserControl.Styles>
+
+    <Border Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            CornerRadius="{StaticResource OverlayCornerRadius}"
+            Padding="8"
+            BoxShadow="0 4 12 0 #40000000">
+        <StackPanel Spacing="8">
+
+            <TextBox x:Name="SearchBox"
+                     Text="{Binding SearchQuery, Mode=TwoWay}"
+                     Watermark="Search emoji..."
+                     KeyDown="OnSearchKeyDown" />
+
+            <!-- Category tab strip (browse mode only — hidden while searching). -->
+            <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollBarVisibility="Disabled"
+                          IsVisible="{Binding !IsSearchActive}">
+                <ItemsControl ItemsSource="{Binding CategoryTabs}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="models:EmojiPickerCategoryModel">
+                            <Button Classes.category-tab="True"
+                                    Classes.selected="{Binding IsSelected}"
+                                    Content="{Binding Name}"
+                                    Command="{Binding $parent[ItemsControl].((vm:EmojiPickerViewModel)DataContext).SelectCategoryCommand}"
+                                    CommandParameter="{Binding Name}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+
+            <!-- Recents strip ("Frequently Used") — hidden until the persona has picks. -->
+            <StackPanel IsVisible="{Binding HasRecents}"
+                        Spacing="4">
+                <TextBlock Text="Frequently Used"
+                           FontSize="11"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                              VerticalScrollBarVisibility="Disabled">
+                    <ItemsRepeater ItemsSource="{Binding Recents}">
+                        <ItemsRepeater.Layout>
+                            <StackLayout Orientation="Horizontal" Spacing="2" />
+                        </ItemsRepeater.Layout>
+                        <ItemsRepeater.ItemTemplate>
+                            <DataTemplate x:DataType="models:EmojiPickerItemModel">
+                                <Button Classes.emoji-tile="True"
+                                        Width="36"
+                                        Height="36"
+                                        Command="{Binding $parent[ItemsRepeater].((vm:EmojiPickerViewModel)DataContext).PickEmojiCommand}"
+                                        CommandParameter="{Binding}"
+                                        ToolTip.Tip="{Binding Name}">
+                                    <TextBlock Text="{Binding Glyph}"
+                                               FontFamily="{DynamicResource ChatGlyphFallbackFamily}"
+                                               FontSize="18"
+                                               TextAlignment="Center" />
+                                </Button>
+                            </DataTemplate>
+                        </ItemsRepeater.ItemTemplate>
+                    </ItemsRepeater>
+                </ScrollViewer>
+            </StackPanel>
+
+            <!-- Virtualized glyph grid: ~8 columns of 36px tiles (VIEW-005). -->
+            <ScrollViewer VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          MaxHeight="264">
+                <ItemsRepeater x:Name="EmojiRepeater"
+                               ItemsSource="{Binding Tiles}">
+                    <ItemsRepeater.Layout>
+                        <UniformGridLayout MinItemWidth="36"
+                                           MinItemHeight="36"
+                                           MaximumRowsOrColumns="8"
+                                           ItemsStretch="Fill"
+                                           ItemsJustification="Start" />
+                    </ItemsRepeater.Layout>
+                    <ItemsRepeater.ItemTemplate>
+                        <DataTemplate x:DataType="models:EmojiPickerItemModel">
+                            <Button Classes.emoji-tile="True"
+                                    Classes.selected="{Binding IsSelected}"
+                                    Command="{Binding $parent[ItemsRepeater].((vm:EmojiPickerViewModel)DataContext).PickEmojiCommand}"
+                                    CommandParameter="{Binding}"
+                                    ToolTip.Tip="{Binding Name}">
+                                <TextBlock Text="{Binding Glyph}"
+                                           FontFamily="{DynamicResource ChatGlyphFallbackFamily}"
+                                           FontSize="18"
+                                           TextAlignment="Center" />
+                            </Button>
+                        </DataTemplate>
+                    </ItemsRepeater.ItemTemplate>
+                </ItemsRepeater>
+            </ScrollViewer>
+
+            <TextBlock Text="No emoji found"
+                       IsVisible="{Binding ShowEmptyState}"
+                       HorizontalAlignment="Center"
+                       FontSize="12"
+                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                       Margin="0,8" />
+        </StackPanel>
+    </Border>
+</UserControl>
