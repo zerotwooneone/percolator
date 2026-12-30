@@ -18,6 +18,8 @@ enum GroupMutationAction {
   GROUP_MUTATION_ACTION_MODIFY_TIMER = 6;
   GROUP_MUTATION_ACTION_MODIFY_ROLE = 7;
   GROUP_MUTATION_ACTION_MODIFY_MEMBER_PROFILE = 8;
+  GROUP_MUTATION_ACTION_MODIFY_AVATAR = 9;
+  GROUP_MUTATION_ACTION_MODIFY_DESCRIPTION = 10;
 }
 
 message GenesisPendingMemberProto {
@@ -47,7 +49,7 @@ message CommitRosterMutationRequest {
   GroupMutationAction mutation_action = 4; // required: never UNSPECIFIED
   optional bytes target_uuid_ciphertext = 5; // required for AddPending/DeletePending/DeleteMember/ModifyRole (65 bytes); must be absent otherwise
   optional int32 role = 6;               // required for AddPending/ModifyRole (ChannelRole); must be absent otherwise
-  optional bytes encrypted_field = 7;    // required for ModifyTitle/ModifyTimer/PromotePending/ModifyMemberProfile; must be absent otherwise
+  optional bytes encrypted_field = 7;    // required for ModifyTitle/ModifyTimer/PromotePending/ModifyMemberProfile/ModifyAvatar/ModifyDescription; must be absent otherwise
 }
 
 message CommitRosterMutationResponse {
@@ -71,6 +73,8 @@ message FetchGroupStateResponse {
   repeated ActiveMemberProto active_members = 5;   // required: may be empty
   repeated PendingMemberProto pending_members = 6; // required: may be empty
   optional bytes group_send_endorsements_response = 7; // present only when endorsements were issued
+  optional bytes encrypted_avatar = 8;             // absent = no custom group avatar (GV2 group profile)
+  optional bytes encrypted_description = 9;        // absent = no group description (GV2 group profile)
 }
 
 message CreateGroupRequest {
@@ -81,6 +85,8 @@ message CreateGroupRequest {
   bytes encrypted_disappearing_timer = 5; // required
   optional bytes creator_encrypted_profile = 6; // absent when the creator publishes no profile credential
   repeated GenesisPendingMemberProto initial_pending_members = 7; // required: may be empty
+  optional bytes encrypted_avatar = 8;          // absent = genesis has no custom group avatar
+  optional bytes encrypted_description = 9;     // absent = genesis has no group description
 }
 
 message CreateGroupResponse {

@@ -78,6 +78,8 @@ public sealed class InMemoryChannelRepository : IChannelRepository
             members,
             source.Payloads,
             source.RelayEndpoint,
-            source.DisappearingMessageTimerSeconds);
+            source.DisappearingMessageTimerSeconds,
+            avatar: source.Avatar,
+            description: source.Description);
     }
 }

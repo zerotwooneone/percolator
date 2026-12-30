@@ -458,7 +458,7 @@ internal sealed class ScenarioRunnerService
                 var groupRelay = GetRelay(ctx, s.RelayAlias);
                 var memberIds = s.MemberAliases.Select(a => GetPersona(ctx, a).PublicIdentityId).ToList();
 
-                var groupRes = await admin.CreateGroupAsync(s.GroupName, groupRelay.Endpoint, memberIds, ct).ConfigureAwait(false);
+                var groupRes = await admin.CreateGroupAsync(s.GroupName, groupRelay.Endpoint, memberIds, ct: ct).ConfigureAwait(false);
                 if (!groupRes.IsSuccess)
                 {
                     throw new ScenarioExecutionException($"Create group failed: {groupRes.Error.Description}");

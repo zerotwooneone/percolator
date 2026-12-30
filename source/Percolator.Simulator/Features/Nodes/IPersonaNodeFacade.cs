@@ -62,7 +62,7 @@ public interface IPersonaNodeFacade
     Task<DomainResult> CancelFileTransferAsync(TransferSessionId sessionId, TransferTerminationReason reason, CancellationToken ct = default);
     Task<IReadOnlyList<TransferSessionReadModel>> GetFileTransfersAsync(CancellationToken ct = default);
 
-    Task<DomainResult<ChannelId>> CreateGroupAsync(string title, RelayEndpoint relay, IReadOnlyList<PublicIdentityId> members, CancellationToken ct = default);
+    Task<DomainResult<ChannelId>> CreateGroupAsync(string title, RelayEndpoint relay, IReadOnlyList<PublicIdentityId> members, string? description = null, byte[]? avatarImageBytes = null, string? avatarMimeType = null, CancellationToken ct = default);
     Task<IReadOnlyList<PendingGroupInviteReadModel>> GetPendingGroupInvitesAsync(CancellationToken ct = default);
     Task<DomainResult> AcceptGroupInviteAsync(string invitationId, CancellationToken ct = default);
     Task<DomainResult> DeclineGroupInviteAsync(string invitationId, CancellationToken ct = default);
@@ -96,4 +96,21 @@ public interface IPersonaNodeFacade
     Task<DomainResult> ChangeGroupMemberRoleAsync(ChannelId channelId, PublicIdentityId targetMemberId, Percolator.Domain.Channels.ValueObjects.ChannelRole newRole, CancellationToken ct = default);
     Task<DomainResult<Percolator.Apps.Chat.Features.GroupInvitations.InvitationId>> InviteGroupMemberAsync(ChannelId channelId, PublicIdentityId inviteeId, Percolator.Domain.Channels.ValueObjects.ChannelRole role = Percolator.Domain.Channels.ValueObjects.ChannelRole.Member, CancellationToken ct = default);
     Task<DomainResult> UpdateOwnGroupProfileAsync(ChannelId channelId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Admin-only GV2 group-profile avatar mutation. Passing null <paramref name="imageBytes"/>
+    /// clears the custom avatar back to the identicon fallback.
+    /// </summary>
+    Task<DomainResult> SetGroupAvatarAsync(ChannelId channelId, byte[]? imageBytes, string? mimeType = null, CancellationToken ct = default);
+
+    /// <summary>
+    /// Admin-only GV2 group-profile description mutation; null/whitespace clears it.
+    /// </summary>
+    Task<DomainResult> SetGroupDescriptionAsync(ChannelId channelId, string? description, CancellationToken ct = default);
+
+    /// <summary>
+    /// Group profile read model (title, timer, avatar state, description, roster) via
+    /// the persona's own scoped CQRS read query.
+    /// </summary>
+    Task<Percolator.Apps.Chat.Features.Groups.GroupProfileReadModel?> GetGroupProfileAsync(ChannelId channelId, CancellationToken ct = default);
 }

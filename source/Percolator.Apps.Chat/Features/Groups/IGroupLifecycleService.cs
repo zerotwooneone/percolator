@@ -35,6 +35,20 @@ public interface IGroupLifecycleService
     ValueTask<DomainResult> UpdateOwnMemberProfileAsync(UpdateOwnGroupProfileCommand command, CancellationToken ct = default);
 
     /// <summary>
+    /// Admin-only avatar mutation: sanitizes and uploads the image as an encrypted blob,
+    /// commits the new avatar reference to the relay ledger, then fans the signed change
+    /// out to members. <c>Avatar = null</c> clears the custom avatar.
+    /// </summary>
+    ValueTask<DomainResult> SetGroupAvatarAsync(SetGroupAvatarCommand command, CancellationToken ct = default);
+
+    /// <summary>
+    /// Admin-only description mutation: validates the ≤480-char description, commits the
+    /// encrypted field to the relay ledger, then fans the signed change out to members.
+    /// <c>Description = null</c>/whitespace clears it.
+    /// </summary>
+    ValueTask<DomainResult> SetGroupDescriptionAsync(SetGroupDescriptionCommand command, CancellationToken ct = default);
+
+    /// <summary>
     /// Pure application-layer sweep transitioning <c>Invited</c> members past the invitation TTL
     /// to <c>Expired</c> and expiring stale inbound pending invitations. Invoked by a thin worker
     /// in Infrastructure — no hosting dependency lives here.

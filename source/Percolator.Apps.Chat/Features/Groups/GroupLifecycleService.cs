@@ -60,6 +60,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     private readonly GroupSendEndorsementCoordinator _endorsementCoordinator;
     private readonly IGroupStatePersistenceUnit _persistenceUnit;
     private readonly IProfileDeliveryClient _profileDeliveryClient;
+    private readonly IBlobStorageService _blobStorage;
+    private readonly IGroupAvatarReferenceSerializer _avatarReferenceSerializer;
+    private readonly IChannelRelayResolver _channelRelayResolver;
     private readonly ILogger<GroupLifecycleService> _logger;
 
     public GroupLifecycleService(
@@ -87,6 +90,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         GroupSendEndorsementCoordinator endorsementCoordinator,
         IGroupStatePersistenceUnit persistenceUnit,
         IProfileDeliveryClient profileDeliveryClient,
+        IBlobStorageService blobStorage,
+        IGroupAvatarReferenceSerializer avatarReferenceSerializer,
+        IChannelRelayResolver channelRelayResolver,
         ILogger<GroupLifecycleService> logger)
     {
         _channelRepo = channelRepo ?? throw new ArgumentNullException(nameof(channelRepo));
@@ -113,6 +119,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         _endorsementCoordinator = endorsementCoordinator ?? throw new ArgumentNullException(nameof(endorsementCoordinator));
         _persistenceUnit = persistenceUnit ?? throw new ArgumentNullException(nameof(persistenceUnit));
         _profileDeliveryClient = profileDeliveryClient ?? throw new ArgumentNullException(nameof(profileDeliveryClient));
+        _blobStorage = blobStorage ?? throw new ArgumentNullException(nameof(blobStorage));
+        _avatarReferenceSerializer = avatarReferenceSerializer ?? throw new ArgumentNullException(nameof(avatarReferenceSerializer));
+        _channelRelayResolver = channelRelayResolver ?? throw new ArgumentNullException(nameof(channelRelayResolver));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -122,6 +131,18 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         if (string.IsNullOrWhiteSpace(command.Title))
         {
             return DomainResult<ChannelId>.Failure(new DomainError("INVALID_NAME", "Group title cannot be empty."));
+        }
+
+        GroupDescription? description = null;
+        if (command.Description is not null)
+        {
+            var descriptionResult = GroupDescription.Create(command.Description);
+            if (descriptionResult.IsFailure)
+            {
+                return DomainResult<ChannelId>.Failure(descriptionResult.Error!);
+            }
+
+            description = descriptionResult.Value;
         }
 
         var consentedInvitees = new List<PublicIdentityId>();
@@ -170,6 +191,27 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
         var relayIdentityId = relayEntry.RelayIdentityId;
 
+        // GV2 group profile: the optional genesis avatar is sanitized and blob-uploaded
+        // before genesis so the encrypted reference lands in the relay ledger's epoch-0
+        // state — no post-create mutation is required for the initial profile.
+        GroupAvatarState genesisAvatar = new GroupAvatarState.None();
+        EncryptedFieldBytes? encryptedAvatar = null;
+        if (command.Avatar is not null)
+        {
+            var prepared = await PrepareAvatarUploadAsync(channelId, command.Relay, command.Avatar, ct).ConfigureAwait(false);
+            if (prepared.IsFailure)
+            {
+                return DomainResult<ChannelId>.Failure(prepared.Error!);
+            }
+
+            genesisAvatar = new GroupAvatarState.Custom(prepared.Value!);
+            encryptedAvatar = _wireCodec.EncryptAvatar(prepared.Value!, material.BlobKey, channelId);
+        }
+
+        var encryptedDescription = description is not null
+            ? _wireCodec.EncryptDescription(description.Value, material.BlobKey, channelId)
+            : (EncryptedFieldBytes?)null;
+
         var creatorCredential = creatorCredentialResult.IsSuccess ? creatorCredentialResult.Value : null;
         var genesisResult = creatorCredential is not null
             ? GroupChannel.CreateGenesis(
@@ -181,7 +223,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 _timeProvider,
                 command.Relay,
                 initialInvitees: consentedInvitees,
-                relayIdentityId: relayIdentityId)
+                relayIdentityId: relayIdentityId,
+                avatar: genesisAvatar,
+                description: description)
             : GroupChannel.CreateGenesis(
                 channelId,
                 command.CreatorId,
@@ -189,7 +233,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 _timeProvider,
                 command.Relay,
                 initialInvitees: consentedInvitees,
-                relayIdentityId: relayIdentityId);
+                relayIdentityId: relayIdentityId,
+                avatar: genesisAvatar,
+                description: description);
         if (genesisResult.IsFailure)
         {
             return DomainResult<ChannelId>.Failure(genesisResult.Error);
@@ -235,7 +281,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 encryptedTitle,
                 encryptedTimer,
                 creatorEncryptedProfile,
-                initialPending),
+                initialPending,
+                encryptedAvatar,
+                encryptedDescription),
             ct).ConfigureAwait(false);
         if (createResult.IsFailure)
         {
@@ -391,7 +439,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return DomainResult.Failure(hydratedResult.Error);
             }
 
-            var (title, disappearingMessageTimerSeconds, members) = hydratedResult.Value;
+            var (title, disappearingMessageTimerSeconds, members, avatar, description) = hydratedResult.Value;
             var group = GroupChannel.Rehydrate(
                 invitation.TargetGroupChannelId,
                 title,
@@ -402,7 +450,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 payloads: null,
                 relayEndpoint,
                 disappearingMessageTimerSeconds,
-                canonicalRelayId);
+                canonicalRelayId,
+                avatar,
+                description);
 
             // Invitee self-promotion; no inviter involvement required (session-flow §7.2).
             var accepterCredentialResult = await TryBuildLocalProfileCredentialAsync(
@@ -559,7 +609,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 return DomainResult.Failure(hydratedResult.Error);
             }
 
-            var (title, disappearingMessageTimerSeconds, members) = hydratedResult.Value;
+            var (title, disappearingMessageTimerSeconds, members, avatar, description) = hydratedResult.Value;
             var group = GroupChannel.Rehydrate(
                 invitation.TargetGroupChannelId,
                 title,
@@ -570,7 +620,9 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 payloads: null,
                 relayEndpoint,
                 disappearingMessageTimerSeconds,
-                RelayRegistration.DeriveRelayIdentityId(invitation.RelaySigningPublicKey));
+                RelayRegistration.DeriveRelayIdentityId(invitation.RelaySigningPublicKey),
+                avatar,
+                description);
 
             // Self-decline; the DeletePending mutation drops the decliner from the relay ledger.
             var declineResult = group.DeclineInvitation(command.DeclinerId, _timeProvider);
@@ -726,6 +778,174 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         }
 
         return DomainResult.Success();
+    }
+
+    public async ValueTask<DomainResult> SetGroupAvatarAsync(SetGroupAvatarCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        EncryptedGroupAvatar? avatar = null;
+        if (command.Avatar is not null)
+        {
+            // Fail fast before any upload: the channel must exist locally, have a
+            // relay, and the actor must be an active admin (the domain re-checks this
+            // inside the commit — this is only to avoid a wasted blob upload).
+            var group = await _channelRepo.GetGroupByIdAsync(command.ChannelId, ct).ConfigureAwait(false);
+            if (group is null)
+            {
+                return DomainResult.Failure(new DomainError(DomainErrorCodes.ChannelNotFound, "Group channel was not found."));
+            }
+
+            if (group.RelayEndpoint is null)
+            {
+                return DomainResult.Failure(new DomainError(DomainErrorCodes.CredentialsNotFound, "Group channel has no relay endpoint."));
+            }
+
+            if (!group.ActiveMembers.Any(m => m.Id == command.ActorId && m.Role == ChannelRole.Admin))
+            {
+                return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only active channel admins can change the group avatar."));
+            }
+
+            var prepared = await PrepareAvatarUploadAsync(
+                command.ChannelId, group.RelayEndpoint, command.Avatar, ct).ConfigureAwait(false);
+            if (prepared.IsFailure)
+            {
+                return DomainResult.Failure(prepared.Error!);
+            }
+
+            avatar = prepared.Value!;
+        }
+
+        var commitResult = await CommitGroupMutationAsync(
+            command.ChannelId,
+            command.ActorId,
+            (g, _, bk) =>
+            {
+                GroupAvatarState newState = avatar is not null
+                    ? new GroupAvatarState.Custom(avatar)
+                    : new GroupAvatarState.None();
+                var r = g.SetAvatar(command.ActorId, newState, _timeProvider);
+                return r.IsFailure
+                    ? DomainResult<RelayMutationDelta>.Failure(r.Error!)
+                    : DomainResult<RelayMutationDelta>.Success(
+                        new RelayMutationDelta.SetAvatar(
+                            avatar is not null ? _wireCodec.EncryptAvatar(avatar, bk, g.Id) : null));
+            },
+            allowNoOpWhenEpochUnchanged: true,
+            ct).ConfigureAwait(false);
+
+        if (commitResult.IsFailure)
+        {
+            return DomainResult.Failure(commitResult.Error!);
+        }
+
+        var (committedGroup, signedChange) = commitResult.Value;
+        if (signedChange is not null)
+        {
+            await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange, ct).ConfigureAwait(false);
+        }
+
+        return DomainResult.Success();
+    }
+
+    public async ValueTask<DomainResult> SetGroupDescriptionAsync(SetGroupDescriptionCommand command, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        GroupDescription? description = null;
+        if (!string.IsNullOrWhiteSpace(command.Description))
+        {
+            var descriptionResult = GroupDescription.Create(command.Description);
+            if (descriptionResult.IsFailure)
+            {
+                return DomainResult.Failure(descriptionResult.Error!);
+            }
+
+            description = descriptionResult.Value;
+        }
+
+        var commitResult = await CommitGroupMutationAsync(
+            command.ChannelId,
+            command.ActorId,
+            (g, _, bk) =>
+            {
+                var r = g.SetDescription(command.ActorId, description, _timeProvider);
+                return r.IsFailure
+                    ? DomainResult<RelayMutationDelta>.Failure(r.Error!)
+                    : DomainResult<RelayMutationDelta>.Success(
+                        new RelayMutationDelta.SetDescription(
+                            description is not null ? _wireCodec.EncryptDescription(description.Value, bk, g.Id) : null));
+            },
+            allowNoOpWhenEpochUnchanged: true,
+            ct).ConfigureAwait(false);
+
+        if (commitResult.IsFailure)
+        {
+            return DomainResult.Failure(commitResult.Error!);
+        }
+
+        var (committedGroup, signedChange) = commitResult.Value;
+        if (signedChange is not null)
+        {
+            await FanOutGroupChangeAsync(committedGroup!, command.ActorId, signedChange, ct).ConfigureAwait(false);
+        }
+
+        return DomainResult.Success();
+    }
+
+    /// <summary>
+    /// Sanitizes a caller-supplied avatar image (metadata stripped, format sniffed,
+    /// size-bounded), uploads it as an encrypted blob on the group's relay, and
+    /// returns the domain <see cref="EncryptedGroupAvatar"/> descriptor.
+    /// </summary>
+    private async Task<DomainResult<EncryptedGroupAvatar>> PrepareAvatarUploadAsync(
+        ChannelId channelId,
+        RelayEndpoint relayEndpoint,
+        GroupAvatarUpload upload,
+        CancellationToken ct)
+    {
+        var sanitized = await AvatarImageSanitizer.SanitizeAsync(
+            upload.ImageStream, GroupAvatarImageRules.MaxAvatarImageBytes, ct).ConfigureAwait(false);
+        if (sanitized.IsFailure)
+        {
+            return DomainResult<EncryptedGroupAvatar>.Failure(sanitized.Error!);
+        }
+
+        var image = sanitized.Value!;
+
+        // Point the channel's blob uploads at the group's own relay — the default
+        // resolver URI may belong to a different host.
+        _channelRelayResolver.RegisterRelayForChannel(channelId, relayEndpoint.ToUri());
+
+        var uploadResult = await _blobStorage.UploadBlobAsync(
+            new BlobUploadRequest(
+                new MemoryStream(image.Data, writable: false),
+                image.MimeType,
+                image.Data.Length,
+                channelId,
+                GroupAvatarImageRules.AvatarTimeToLive,
+                Width: image.Width,
+                Height: image.Height),
+            progress: null,
+            ct).ConfigureAwait(false);
+        if (uploadResult.IsFailure)
+        {
+            return DomainResult<EncryptedGroupAvatar>.Failure(uploadResult.Error!);
+        }
+
+        var reference = uploadResult.Value!.Reference;
+        var serialized = _avatarReferenceSerializer.Serialize(reference);
+        if (serialized.IsFailure)
+        {
+            return DomainResult<EncryptedGroupAvatar>.Failure(serialized.Error!);
+        }
+
+        return DomainResult<EncryptedGroupAvatar>.Success(new EncryptedGroupAvatar(
+            serialized.Value!,
+            reference.PlaintextSizeBytes,
+            reference.MimeType,
+            reference.Width,
+            reference.Height));
     }
 
     public async ValueTask<DomainResult> ApplyInboundGroupChangeAsync(ApplyInboundGroupChangeCommand command, CancellationToken ct = default)

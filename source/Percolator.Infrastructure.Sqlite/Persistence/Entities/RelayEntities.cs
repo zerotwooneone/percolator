@@ -81,6 +81,10 @@ public sealed class RelayLedgerEpochEntity
     public uint CurrentEpoch { get; set; }
     public byte[] EncryptedTitle { get; set; } = Array.Empty<byte>();
     public byte[] EncryptedDisappearingTimer { get; set; } = Array.Empty<byte>();
+    /// <summary>Opaque blob-key-encrypted group avatar reference; NULL = no custom avatar.</summary>
+    public byte[]? EncryptedAvatar { get; set; }
+    /// <summary>Opaque blob-key-encrypted group description; NULL = no description.</summary>
+    public byte[]? EncryptedDescription { get; set; }
     public byte[] ZkPublicParams { get; set; } = Array.Empty<byte>();
     public DateTimeOffset UpdatedAtUtc { get; set; }
 }

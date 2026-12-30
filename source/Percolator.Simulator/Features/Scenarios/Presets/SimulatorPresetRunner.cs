@@ -276,7 +276,7 @@ public sealed class SimulatorPresetRunner : ISimulatorPresetRunner
             "Core Squad",
             endpoint,
             new[] { bob.PublicIdentityId, charlie.PublicIdentityId },
-            ct).ConfigureAwait(false);
+            ct: ct).ConfigureAwait(false);
 
         if (groupResult.IsSuccess)
         {

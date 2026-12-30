@@ -11,7 +11,22 @@ public sealed record EncryptedGroupAvatar(
     long PlaintextSizeBytes,
     string MimeType,
     int? Width,
-    int? Height);
+    int? Height)
+{
+    // SerializedReference is a byte[]; record-default equality would compare it by
+    // reference. Content equality makes GroupAvatarState comparisons (and therefore
+    // GroupChannel.SetAvatar idempotence) behave correctly.
+    public bool Equals(EncryptedGroupAvatar? other) =>
+        other is not null
+        && other.PlaintextSizeBytes == PlaintextSizeBytes
+        && other.MimeType == MimeType
+        && other.Width == Width
+        && other.Height == Height
+        && other.SerializedReference.AsSpan().SequenceEqual(SerializedReference);
+
+    public override int GetHashCode() =>
+        HashCode.Combine(PlaintextSizeBytes, MimeType, Width, Height, SerializedReference.Length);
+}
 
 /// <summary>
 /// Discriminated union for the group's avatar state — <see cref="None"/> (identicon

@@ -35,6 +35,8 @@ public sealed class ProtobufGroupWireCodec : IGroupWireCodec
     private const byte AadTagTitle = 0x01;
     private const byte AadTagTimer = 0x02;
     private const byte AadTagMemberProfile = 0x03;
+    private const byte AadTagAvatar = 0x04;
+    private const byte AadTagDescription = 0x05;
 
     private readonly ICryptoEngine _cryptoEngine;
 
@@ -112,6 +114,142 @@ public sealed class ProtobufGroupWireCodec : IGroupWireCodec
         catch (Exception ex)
         {
             return DomainResult<string>.Failure(new DomainError("TITLE_DECODE_FAILED", $"Failed to decrypt or decode title: {ex.Message}"));
+        }
+        finally
+        {
+            if (plaintext is not null)
+            {
+                CryptographicOperations.ZeroMemory(plaintext);
+            }
+        }
+    }
+
+    public EncryptedFieldBytes EncryptAvatar(EncryptedGroupAvatar avatar, BlobKey blobKey, ChannelId channelId)
+    {
+        ArgumentNullException.ThrowIfNull(avatar);
+        ArgumentNullException.ThrowIfNull(blobKey);
+        if (avatar.SerializedReference is not { Length: > 0 })
+        {
+            throw new ArgumentException("Avatar serialized reference cannot be empty.", nameof(avatar));
+        }
+
+        // Only the serialized blob-reference payload is sealed; the VO's metadata
+        // fields are rehydrated from the parsed payload on decrypt.
+        Span<byte> aad = stackalloc byte[FieldAadLength];
+        WriteFieldAad(channelId, AadTagAvatar, aad);
+        return SealField(blobKey, avatar.SerializedReference, aad);
+    }
+
+    public DomainResult<EncryptedGroupAvatar> DecryptAvatar(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId)
+    {
+        ArgumentNullException.ThrowIfNull(ciphertext);
+        ArgumentNullException.ThrowIfNull(blobKey);
+
+        byte[]? plaintext = null;
+        try
+        {
+            if (ciphertext.Length <= NonceLength + AesGcmTagLength)
+            {
+                return DomainResult<EncryptedGroupAvatar>.Failure(
+                    new DomainError("AVATAR_DECODE_FAILED", "Avatar ciphertext is too short."));
+            }
+
+            Span<byte> aad = stackalloc byte[FieldAadLength];
+            WriteFieldAad(channelId, AadTagAvatar, aad);
+            plaintext = OpenField(blobKey, ciphertext, aad);
+
+            var proto = Infrastructure2.Protos.BlobReferenceProto.Parser.ParseFrom(plaintext);
+            var avatar = new EncryptedGroupAvatar(
+                plaintext,
+                proto.PlaintextSizeBytes,
+                proto.MimeType ?? string.Empty,
+                proto.HasWidth ? proto.Width : null,
+                proto.HasHeight ? proto.Height : null);
+
+            // plaintext is handed off as SerializedReference — not zeroed on success.
+            return DomainResult<EncryptedGroupAvatar>.Success(avatar);
+        }
+        catch (Exception ex)
+        {
+            if (plaintext is not null)
+            {
+                CryptographicOperations.ZeroMemory(plaintext);
+            }
+
+            return DomainResult<EncryptedGroupAvatar>.Failure(
+                new DomainError("AVATAR_DECODE_FAILED", $"Failed to decrypt or decode avatar: {ex.Message}"));
+        }
+    }
+
+    public EncryptedFieldBytes EncryptDescription(string description, BlobKey blobKey, ChannelId channelId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(description);
+        ArgumentNullException.ThrowIfNull(blobKey);
+
+        var utf8Len = Encoding.UTF8.GetByteCount(description);
+        var paddedContentLen = ((4 + utf8Len + TitleBucketSize - 1) / TitleBucketSize) * TitleBucketSize;
+        if (paddedContentLen > MaxPaddedTitleBytes)
+        {
+            throw new ArgumentException($"Description exceeds maximum padded length of {MaxPaddedTitleBytes} bytes.", nameof(description));
+        }
+
+        var paddingLen = (uint)(paddedContentLen - 4 - utf8Len);
+        var plaintext = new byte[paddedContentLen];
+        try
+        {
+            BinaryPrimitives.WriteUInt32BigEndian(plaintext.AsSpan(0, 4), paddingLen);
+            Encoding.UTF8.GetBytes(description, plaintext.AsSpan(4, utf8Len));
+
+            Span<byte> aad = stackalloc byte[FieldAadLength];
+            WriteFieldAad(channelId, AadTagDescription, aad);
+            return SealField(blobKey, plaintext, aad);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    public DomainResult<string> DecryptDescription(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId)
+    {
+        ArgumentNullException.ThrowIfNull(ciphertext);
+        ArgumentNullException.ThrowIfNull(blobKey);
+
+        byte[]? plaintext = null;
+        try
+        {
+            if (ciphertext.Length <= NonceLength + AesGcmTagLength)
+            {
+                return DomainResult<string>.Failure(new DomainError("DESCRIPTION_DECODE_FAILED", "Description ciphertext is too short."));
+            }
+
+            Span<byte> aad = stackalloc byte[FieldAadLength];
+            WriteFieldAad(channelId, AadTagDescription, aad);
+            plaintext = OpenField(blobKey, ciphertext, aad);
+
+            if (plaintext.Length < 4)
+            {
+                return DomainResult<string>.Failure(new DomainError("DESCRIPTION_DECODE_FAILED", "Description plaintext is missing padding header."));
+            }
+
+            var paddingLen = BinaryPrimitives.ReadUInt32BigEndian(plaintext.AsSpan(0, 4));
+            if (paddingLen > plaintext.Length - 4)
+            {
+                return DomainResult<string>.Failure(new DomainError("DESCRIPTION_DECODE_FAILED", "Description padding length is out of bounds."));
+            }
+
+            var utf8Len = plaintext.Length - 4 - (int)paddingLen;
+            var description = Encoding.UTF8.GetString(plaintext.AsSpan(4, utf8Len));
+            if (string.IsNullOrWhiteSpace(description))
+            {
+                return DomainResult<string>.Failure(new DomainError("DESCRIPTION_DECODE_FAILED", "Decoded group description cannot be empty."));
+            }
+
+            return DomainResult<string>.Success(description);
+        }
+        catch (Exception ex)
+        {
+            return DomainResult<string>.Failure(new DomainError("DESCRIPTION_DECODE_FAILED", $"Failed to decrypt or decode description: {ex.Message}"));
         }
         finally
         {

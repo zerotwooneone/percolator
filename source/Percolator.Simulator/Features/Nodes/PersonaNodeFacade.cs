@@ -761,14 +761,17 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
         }).ConfigureAwait(false);
     }
 
-    public async Task<DomainResult<ChannelId>> CreateGroupAsync(string title, RelayEndpoint relay, IReadOnlyList<PublicIdentityId> members, CancellationToken ct = default)
+    public async Task<DomainResult<ChannelId>> CreateGroupAsync(string title, RelayEndpoint relay, IReadOnlyList<PublicIdentityId> members, string? description = null, byte[]? avatarImageBytes = null, string? avatarMimeType = null, CancellationToken ct = default)
     {
         return await _personaHost.ExecuteScopedAsync(async ports =>
         {
             var lifecycle = ports.Resolve<IGroupLifecycleService>();
 
+            var avatar = avatarImageBytes is not null
+                ? new GroupAvatarUpload(new MemoryStream(avatarImageBytes, writable: false), avatarMimeType ?? "application/octet-stream")
+                : (GroupAvatarUpload?)null;
             var result = await lifecycle.CreateGroupAsync(
-                new CreateGroupCommand(PublicIdentityId, title, relay, members), ct).ConfigureAwait(false);
+                new CreateGroupCommand(PublicIdentityId, title, relay, members, description, avatar), ct).ConfigureAwait(false);
 
             if (result.IsSuccess)
             {
@@ -958,6 +961,48 @@ internal sealed class PersonaNodeFacade : IPersonaNodeFacade
                 _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, channelId, DateTimeOffset.UtcNow));
             }
             return result;
+        }).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult> SetGroupAvatarAsync(ChannelId channelId, byte[]? imageBytes, string? mimeType = null, CancellationToken ct = default)
+    {
+        return await _personaHost.ExecuteScopedAsync(async ports =>
+        {
+            var lifecycle = ports.Resolve<IGroupLifecycleService>();
+            var avatar = imageBytes is not null
+                ? new GroupAvatarUpload(new MemoryStream(imageBytes, writable: false), mimeType ?? "application/octet-stream")
+                : (GroupAvatarUpload?)null;
+            var result = await lifecycle.SetGroupAvatarAsync(
+                new SetGroupAvatarCommand(channelId, PublicIdentityId, avatar), ct).ConfigureAwait(false);
+            if (result.IsSuccess)
+            {
+                _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, channelId, DateTimeOffset.UtcNow));
+            }
+            return result;
+        }).ConfigureAwait(false);
+    }
+
+    public async Task<DomainResult> SetGroupDescriptionAsync(ChannelId channelId, string? description, CancellationToken ct = default)
+    {
+        return await _personaHost.ExecuteScopedAsync(async ports =>
+        {
+            var lifecycle = ports.Resolve<IGroupLifecycleService>();
+            var result = await lifecycle.SetGroupDescriptionAsync(
+                new SetGroupDescriptionCommand(channelId, PublicIdentityId, description), ct).ConfigureAwait(false);
+            if (result.IsSuccess)
+            {
+                _events.OnNext(new PersonaChannelUpdatedEvent(PublicIdentityId, channelId, DateTimeOffset.UtcNow));
+            }
+            return result;
+        }).ConfigureAwait(false);
+    }
+
+    public async Task<Percolator.Apps.Chat.Features.Groups.GroupProfileReadModel?> GetGroupProfileAsync(ChannelId channelId, CancellationToken ct = default)
+    {
+        return await _personaHost.ExecuteScopedAsync(async ports =>
+        {
+            return await ports.Resolve<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>()
+                .GetGroupProfileAsync(channelId, ct).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
 

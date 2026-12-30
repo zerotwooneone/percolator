@@ -205,7 +205,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
                 return Fail("hydrate-snapshot", hydratedResult.Error!);
             }
 
-            var (title, disappearingMessageTimerSeconds, members) = hydratedResult.Value;
+            var (title, disappearingMessageTimerSeconds, members, avatar, description) = hydratedResult.Value;
             var rebaseResult = group.Rebase(
                 snapshot.Revision,
                 members,
@@ -213,7 +213,10 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
                 _timeProvider,
                 title,
                 updateDisappearingTimer: true,
-                disappearingMessageTimerSeconds: disappearingMessageTimerSeconds);
+                disappearingMessageTimerSeconds: disappearingMessageTimerSeconds,
+                updateGroupProfile: true,
+                avatar: avatar,
+                description: description);
             if (rebaseResult.IsFailure)
             {
                 return Fail("commit-rebase", rebaseResult.Error!);
@@ -274,7 +277,12 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         }
     }
 
-    public static DomainResult<(string Title, uint? TimerSeconds, IReadOnlyList<ChannelMember> Members)> HydrateMembersFromSnapshot(
+    public static DomainResult<(
+        string Title,
+        uint? TimerSeconds,
+        IReadOnlyList<ChannelMember> Members,
+        GroupAvatarState Avatar,
+        GroupDescription? Description)> HydrateMembersFromSnapshot(
         ChannelId channelId,
         GroupMasterKey masterKey,
         BlobKey blobKey,
@@ -293,13 +301,43 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
         var titleResult = wireCodec.DecryptTitle(snapshot.EncryptedTitle, blobKey, channelId);
         if (titleResult.IsFailure)
         {
-            return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(titleResult.Error!);
+            return HydrateFailure(titleResult.Error!);
         }
 
         var timerResult = wireCodec.DecryptDisappearingTimer(snapshot.EncryptedDisappearingTimer, blobKey, channelId);
         if (timerResult.IsFailure)
         {
-            return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(timerResult.Error!);
+            return HydrateFailure(timerResult.Error!);
+        }
+
+        var avatar = (GroupAvatarState)new GroupAvatarState.None();
+        if (snapshot.EncryptedAvatar is not null)
+        {
+            var avatarResult = wireCodec.DecryptAvatar(snapshot.EncryptedAvatar, blobKey, channelId);
+            if (avatarResult.IsFailure)
+            {
+                return HydrateFailure(avatarResult.Error!);
+            }
+
+            avatar = new GroupAvatarState.Custom(avatarResult.Value!);
+        }
+
+        GroupDescription? description = null;
+        if (snapshot.EncryptedDescription is not null)
+        {
+            var descriptionResult = wireCodec.DecryptDescription(snapshot.EncryptedDescription, blobKey, channelId);
+            if (descriptionResult.IsFailure)
+            {
+                return HydrateFailure(descriptionResult.Error!);
+            }
+
+            var descriptionVoResult = GroupDescription.Create(descriptionResult.Value!);
+            if (descriptionVoResult.IsFailure)
+            {
+                return HydrateFailure(descriptionVoResult.Error!);
+            }
+
+            description = descriptionVoResult.Value!;
         }
 
         var members = new List<ChannelMember>(snapshot.ActiveMembers.Count + snapshot.PendingMembers.Count);
@@ -309,7 +347,7 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
             var memberIdResult = zkGroupCrypto.DecryptAci(masterKey, entry.UuidCiphertext);
             if (memberIdResult.IsFailure)
             {
-                return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(memberIdResult.Error!);
+                return HydrateFailure(memberIdResult.Error!);
             }
 
             var memberId = memberIdResult.Value;
@@ -320,14 +358,14 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
                     entry.EncryptedProfileCredential, blobKey, channelId, entry.UuidCiphertext);
                 if (credResult.IsFailure)
                 {
-                    return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(credResult.Error!);
+                    return HydrateFailure(credResult.Error!);
                 }
 
                 cred = credResult.Value!;
                 if (!cred.VerifySignature(channelId, memberId, cryptoEngine))
                 {
                     cred.Zeroize();
-                    return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(new DomainError(
+                    return HydrateFailure(new DomainError(
                         "INVALID_MEMBER_CREDENTIAL",
                         $"Member {memberId} profile credential signature verification failed."));
                 }
@@ -345,13 +383,13 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
             var inviteeResult = zkGroupCrypto.DecryptAci(masterKey, pending.UuidCiphertext);
             if (inviteeResult.IsFailure)
             {
-                return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(inviteeResult.Error!);
+                return HydrateFailure(inviteeResult.Error!);
             }
 
             var inviterResult = zkGroupCrypto.DecryptAci(masterKey, pending.AddedByCiphertext);
             if (inviterResult.IsFailure || !inviterResult.Value.IsValid)
             {
-                return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Failure(new DomainError(
+                return HydrateFailure(new DomainError(
                     "INVALID_INVITER_ID",
                     "Pending member inviter ciphertext could not be decrypted to a valid identity."));
             }
@@ -362,8 +400,11 @@ public sealed class GroupStateSynchronizer : IGroupStateSynchronizer
                 new MembershipState.Invited(inviterResult.Value, pending.InvitedAtUtc)));
         }
 
-        return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>)>.Success(
-            (titleResult.Value!, timerResult.Value, members));
+        return DomainResult<(string, uint?, IReadOnlyList<ChannelMember>, GroupAvatarState, GroupDescription?)>.Success(
+            (titleResult.Value!, timerResult.Value, members, avatar, description));
+
+        static DomainResult<(string, uint?, IReadOnlyList<ChannelMember>, GroupAvatarState, GroupDescription?)> HydrateFailure(DomainError error) =>
+            DomainResult<(string, uint?, IReadOnlyList<ChannelMember>, GroupAvatarState, GroupDescription?)>.Failure(error);
     }
 
     /// <summary>

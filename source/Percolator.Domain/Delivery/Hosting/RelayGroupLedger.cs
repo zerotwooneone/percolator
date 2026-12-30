@@ -30,6 +30,18 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
     public EpochNumber CurrentEpoch { get; private set; }
     public EncryptedFieldBytes EncryptedTitle { get; private set; }
     public EncryptedFieldBytes EncryptedDisappearingTimer { get; private set; }
+
+    /// <summary>
+    /// Opaque blob-key-encrypted group avatar reference (Signal GV2 group profile);
+    /// <c>null</c> means no custom avatar — clients fall back to a deterministic identicon.
+    /// </summary>
+    public EncryptedFieldBytes? EncryptedAvatar { get; private set; }
+
+    /// <summary>
+    /// Opaque blob-key-encrypted group description (Signal GV2 group profile);
+    /// <c>null</c> means no description is set.
+    /// </summary>
+    public EncryptedFieldBytes? EncryptedDescription { get; private set; }
     public ZkGroupPublicParams PublicParams { get; }
     public IReadOnlyDictionary<UuidCiphertextBytes, RelayMemberEntry> ActiveMembers => _activeMembers;
     public IReadOnlyDictionary<UuidCiphertextBytes, RelayPendingMemberEntry> PendingMembers => _pendingMembers;
@@ -53,13 +65,17 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         ZkGroupPublicParams publicParams,
         Dictionary<UuidCiphertextBytes, RelayMemberEntry> activeMembers,
         Dictionary<UuidCiphertextBytes, RelayPendingMemberEntry> pendingMembers,
-        DateTimeOffset lastUpdatedUtc)
+        DateTimeOffset lastUpdatedUtc,
+        EncryptedFieldBytes? encryptedAvatar = null,
+        EncryptedFieldBytes? encryptedDescription = null)
     {
         ChannelId = channelId;
         RelayIdentityId = relayIdentityId;
         CurrentEpoch = initialEpoch;
         EncryptedTitle = encryptedTitle;
         EncryptedDisappearingTimer = encryptedDisappearingTimer;
+        EncryptedAvatar = encryptedAvatar;
+        EncryptedDescription = encryptedDescription;
         PublicParams = publicParams;
         _activeMembers = activeMembers;
         _pendingMembers = pendingMembers;
@@ -76,7 +92,9 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         ZkGroupPublicParams publicParams,
         IEnumerable<RelayMemberEntry> activeMembers,
         IEnumerable<RelayPendingMemberEntry> pendingMembers,
-        DateTimeOffset lastUpdatedUtc)
+        DateTimeOffset lastUpdatedUtc,
+        EncryptedFieldBytes? encryptedAvatar = null,
+        EncryptedFieldBytes? encryptedDescription = null)
     {
         if (!channelId.IsValid) throw new ArgumentException("ChannelId cannot be empty.", nameof(channelId));
         if (!relayIdentityId.IsValid) throw new ArgumentException("RelayIdentityId cannot be empty.", nameof(relayIdentityId));
@@ -124,7 +142,9 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             publicParams,
             activeMap,
             pendingMap,
-            lastUpdatedUtc);
+            lastUpdatedUtc,
+            encryptedAvatar,
+            encryptedDescription);
     }
 
     public static DomainResult<RelayGroupLedger> CreateGenesis(
@@ -138,7 +158,9 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
         ZkPresentationBytes creatorPresentation,
         ServerSecretParamsBytes serverSecretParams,
         IZkGroupVerifier zkVerifier,
-        IDateTimeProvider timeProvider)
+        IDateTimeProvider timeProvider,
+        EncryptedFieldBytes? encryptedAvatar = null,
+        EncryptedFieldBytes? encryptedDescription = null)
     {
         ArgumentNullException.ThrowIfNull(zkVerifier);
         ArgumentNullException.ThrowIfNull(timeProvider);
@@ -224,7 +246,9 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
             publicParams,
             activeMap,
             pendingMap,
-            now);
+            now,
+            encryptedAvatar,
+            encryptedDescription);
 
         return DomainResult<RelayGroupLedger>.Success(ledger);
     }
@@ -422,6 +446,28 @@ public sealed class RelayGroupLedger : AggregateRoot<ChannelId>
 
                 _activeMembers[presenter] = ownEntry with { EncryptedProfileCredential = setProfile.EncryptedProfileCredential };
                 targetCiphertext = presenter;
+                break;
+
+            case RelayMutationDelta.SetAvatar setAvatar:
+                if (!IsActiveAdmin(presenter))
+                {
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        DomainErrorCodes.UnauthorizedMutation,
+                        "Only an admin of this group may modify the group avatar."));
+                }
+
+                EncryptedAvatar = setAvatar.EncryptedAvatar;
+                break;
+
+            case RelayMutationDelta.SetDescription setDescription:
+                if (!IsActiveAdmin(presenter))
+                {
+                    return DomainResult<RelayAppliedMutation>.Failure(new DomainError(
+                        DomainErrorCodes.UnauthorizedMutation,
+                        "Only an admin of this group may modify the group description."));
+                }
+
+                EncryptedDescription = setDescription.EncryptedDescription;
                 break;
 
             default:

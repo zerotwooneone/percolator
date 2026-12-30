@@ -23,6 +23,19 @@ public sealed class ChatChannelEntity
     public string? RelayEndpoint { get; set; }
     public Guid? RelayIdentityId { get; set; }
     public uint? DisappearingMessageTimerSeconds { get; set; }
+
+    /// <summary>Free-text group description (Signal GV2 parity); NULL when unset.</summary>
+    public string? GroupDescription { get; set; }
+
+    /// <summary>
+    /// Serialized avatar blob reference (protobuf). NULL means no custom avatar —
+    /// clients fall back to a deterministic identicon.
+    /// </summary>
+    public byte[]? GroupAvatarSerializedReference { get; set; }
+    public long? GroupAvatarPlaintextSizeBytes { get; set; }
+    public string? GroupAvatarMimeType { get; set; }
+    public int? GroupAvatarWidth { get; set; }
+    public int? GroupAvatarHeight { get; set; }
 }
 
 public sealed class ChatChannelMemberEntity

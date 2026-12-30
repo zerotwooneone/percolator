@@ -228,6 +228,82 @@ public sealed class FakeGroupWireCodec : IGroupWireCodec
         }
     }
 
+    public EncryptedFieldBytes EncryptAvatar(EncryptedGroupAvatar avatar, BlobKey blobKey, ChannelId channelId)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+        writer.Write((byte)0x04);
+        writer.Write(channelId.ToByteArray());
+        writer.Write(avatar.SerializedReference.Length);
+        writer.Write(avatar.SerializedReference);
+        writer.Write(avatar.PlaintextSizeBytes);
+        writer.Write(avatar.MimeType);
+        writer.Write(avatar.Width ?? -1);
+        writer.Write(avatar.Height ?? -1);
+        writer.Flush();
+        return EncryptedFieldBytes.FromSpan(stream.ToArray());
+    }
+
+    public DomainResult<EncryptedGroupAvatar> DecryptAvatar(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId)
+    {
+        try
+        {
+            using var stream = new MemoryStream(ciphertext.Span.ToArray());
+            using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
+            if (reader.ReadByte() != 0x04 || ChannelId.FromBytes(reader.ReadBytes(16)) != channelId)
+            {
+                return DomainResult<EncryptedGroupAvatar>.Failure(new DomainError("AVATAR_DECODE_FAILED", "Avatar AAD mismatch."));
+            }
+
+            var refLen = reader.ReadInt32();
+            var serialized = reader.ReadBytes(refLen);
+            var size = reader.ReadInt64();
+            var mime = reader.ReadString();
+            var width = reader.ReadInt32();
+            var height = reader.ReadInt32();
+            return DomainResult<EncryptedGroupAvatar>.Success(new EncryptedGroupAvatar(
+                serialized,
+                size,
+                mime,
+                width >= 0 ? width : null,
+                height >= 0 ? height : null));
+        }
+        catch (Exception ex)
+        {
+            return DomainResult<EncryptedGroupAvatar>.Failure(new DomainError("AVATAR_DECODE_FAILED", ex.Message));
+        }
+    }
+
+    public EncryptedFieldBytes EncryptDescription(string description, BlobKey blobKey, ChannelId channelId)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
+        writer.Write((byte)0x05);
+        writer.Write(channelId.ToByteArray());
+        writer.Write(description);
+        writer.Flush();
+        return EncryptedFieldBytes.FromSpan(stream.ToArray());
+    }
+
+    public DomainResult<string> DecryptDescription(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId)
+    {
+        try
+        {
+            using var stream = new MemoryStream(ciphertext.Span.ToArray());
+            using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
+            if (reader.ReadByte() != 0x05 || ChannelId.FromBytes(reader.ReadBytes(16)) != channelId)
+            {
+                return DomainResult<string>.Failure(new DomainError("DESCRIPTION_DECODE_FAILED", "Description AAD mismatch."));
+            }
+
+            return DomainResult<string>.Success(reader.ReadString());
+        }
+        catch (Exception ex)
+        {
+            return DomainResult<string>.Failure(new DomainError("DESCRIPTION_DECODE_FAILED", ex.Message));
+        }
+    }
+
     public EncryptedFieldBytes EncryptDisappearingTimer(uint? timerSeconds, BlobKey blobKey, ChannelId channelId)
     {
         using var stream = new MemoryStream();

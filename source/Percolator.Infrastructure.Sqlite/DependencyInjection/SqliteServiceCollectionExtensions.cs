@@ -167,6 +167,7 @@ public static class SqliteInfrastructureServiceCollectionExtensions
         services.AddSingleton<IZkGroupCryptoOperations>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
         services.AddSingleton<ISessionWirePacker, ProtobufSessionWirePacker>();
         services.AddSingleton<IGroupWireCodec, ProtobufGroupWireCodec>();
+        services.AddSingleton<IGroupAvatarReferenceSerializer, ProtobufGroupAvatarReferenceSerializer>();
         services.AddSingleton<IPayloadSerializer, ProtobufPayloadSerializer>();
         services.AddSingleton<IProfileMetadataSerializer, ProtobufProfileSerializer>();
         services.AddSingleton<IPeerInvitationCodec, PeerInvitationCodec>();
@@ -306,6 +307,7 @@ public static class SqliteInfrastructureServiceCollectionExtensions
         services.AddSingleton<IChatMessageQueryService, SqlChatMessageQueryService>();
         services.AddSingleton<IConversationListQueryService, SqlConversationListQueryService>();
         services.AddSingleton<IGroupMemberQueryService, SqlGroupMemberQueryService>();
+        services.AddSingleton<IGroupProfileQueryService, SqlGroupProfileQueryService>();
         services.AddSingleton<IGroupInvitationRepository, SqlGroupInvitationRepository>();
         services.AddSingleton<IGroupInvitationQueryService, SqlGroupInvitationQueryService>();
         services.AddSingleton<IGroupEpochQueryService, SqlGroupEpochQueryService>();

@@ -130,6 +130,14 @@ namespace Percolator.Infrastructure.Postgres.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("current_epoch");
 
+                    b.Property<byte[]>("EncryptedAvatar")
+                        .HasColumnType("bytea")
+                        .HasColumnName("encrypted_avatar");
+
+                    b.Property<byte[]>("EncryptedDescription")
+                        .HasColumnType("bytea")
+                        .HasColumnName("encrypted_description");
+
                     b.Property<byte[]>("EncryptedDisappearingTimer")
                         .IsRequired()
                         .HasColumnType("bytea")
