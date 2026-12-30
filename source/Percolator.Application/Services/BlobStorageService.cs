@@ -80,21 +80,15 @@ public sealed class BlobStorageService : IBlobStorageService
         var ttl = request.TimeToLive ?? TimeSpan.FromDays(14);
         var expiresAtUtc = _timeProvider.UtcNow.Add(ttl);
 
-        var relayUri = await _relayResolver.ResolveRelayForChannelAsync(request.ChannelId, ct).ConfigureAwait(false);
-        if (relayUri == null)
+        var resolvedEndpoint = await _relayResolver.ResolveRelayForChannelAsync(request.ChannelId, ct).ConfigureAwait(false);
+        if (resolvedEndpoint is not { } endpoint)
         {
             return DomainResult<BlobUploadResult>.Failure(new DomainError(
                 "CHANNEL_RELAY_UNAVAILABLE",
                 $"Relay for channel {request.ChannelId} is not configured or unavailable."));
         }
 
-        var endpointResult = RelayEndpoint.Create(relayUri.ToString());
-        if (endpointResult.IsFailure)
-        {
-            return DomainResult<BlobUploadResult>.Failure(endpointResult.Error!);
-        }
-
-        var endpoint = endpointResult.Value!;
+        var relayUri = endpoint.ToUri();
         var registrations = await _relayRegistrationRepository.GetAllAsync(ct).ConfigureAwait(false);
         var registration = registrations.FirstOrDefault(r => r.Endpoint == endpoint);
         if (registration == null)

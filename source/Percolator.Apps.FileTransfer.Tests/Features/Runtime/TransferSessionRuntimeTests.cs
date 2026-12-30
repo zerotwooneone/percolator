@@ -10,6 +10,7 @@ using Percolator.Apps.FileTransfer.Features.Runtime;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Apps.FileTransfer.Tests.TestDoubles;
+using Percolator.Domain.Channels.Ports;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Ports;
@@ -300,7 +301,10 @@ public sealed class TransferSessionRuntimeTests
             sessionId, ChannelId.New(), bobId, rendezvousId, ephemeralPeerId, StreamAuthToken.Generate(),
             DirectWanPolicy.DisabledByDefault, null, [], RootDirectoryPath.Parse(@"C:\BobTtl"));
 
-        await bob.Runtime.StartOrUpdateSessionAsync(session, ctx, RootDirectoryPath.Parse(@"C:\BobTtl"));
+        await bob.Runtime.StartOrUpdateSessionAsync(
+            session, ctx, RootDirectoryPath.Parse(@"C:\BobTtl"),
+            exchangeSupportsTransferPipe: true,
+            exchangeEndpoint: RelayEndpoint.Parse("channel-relay.test"));
 
         // At +23h: MUST remain Seeding while unlocked
         clock.Advance(TimeSpan.FromHours(23));
@@ -350,7 +354,10 @@ public sealed class TransferSessionRuntimeTests
                 sessionId, ChannelId.New(), localId, rId, EphemeralSwarmPeerId.Generate(), StreamAuthToken.Generate(),
                 DirectWanPolicy.DisabledByDefault, null, [], RootDirectoryPath.Parse(@"C:\Seed"));
 
-            await node.Runtime.StartOrUpdateSessionAsync(session, ctx, RootDirectoryPath.Parse(@"C:\Seed"));
+            await node.Runtime.StartOrUpdateSessionAsync(
+                session, ctx, RootDirectoryPath.Parse(@"C:\Seed"),
+                exchangeSupportsTransferPipe: true,
+                exchangeEndpoint: RelayEndpoint.Parse("channel-relay.test"));
 
             CertSha256Fingerprint localFp = CertSha256Fingerprint.FromBytes(RandomNumberGenerator.GetBytes(32));
             CertSha256Fingerprint peerFp = CertSha256Fingerprint.FromBytes(RandomNumberGenerator.GetBytes(32));
@@ -497,7 +504,7 @@ public sealed class TransferSessionRuntimeTests
             ctx,
             RootDirectoryPath.Parse(@"C:\PipeSsrf"),
             exchangeSupportsTransferPipe: true,
-            exchangeEndpoint: RelayEndpoint.Parse("trusted-relay.test"));
+            exchangeEndpoint: null); // legacy fallback: no exchange endpoint known → peer URI is validated
 
         CertSha256Fingerprint pinnedPeerFp = CertSha256Fingerprint.FromBytes(RandomNumberGenerator.GetBytes(32));
         await node.Runtime.RegisterPinnedPeerCertificateAsync(sessionId, peerId, pinnedPeerFp);
@@ -517,6 +524,70 @@ public sealed class TransferSessionRuntimeTests
         result.Error.Code.Should().Be("BLOCKED_SSRF_ENDPOINT");
         node.RelayCredentialClient.Calls.Should().BeEmpty();
         node.PeerTransport.PipeConnectionOptions.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task InboundPipeRendezvous_PeerLoopbackHint_IgnoresHintAndDialsExchangeEndpoint()
+    {
+        // Cross-host fix: a legitimate peer sends its own loopback pipe URI. The exchange
+        // endpoint announced by the tracker is authoritative — the hint is never validated
+        // or dialed, so 127.0.0.1 must not be SSRF-blocked nor connected to.
+        FakeDateTimeProvider clock = new();
+        TestPayloadSerializer serializer = new();
+        InMemoryBlobStorageService blobStorage = new();
+        FakeNetworkEndpointDiscoveryPort endpointDiscovery = new();
+        PublicIdentityId localId = PublicIdentityId.New();
+        PublicIdentityId peerId = PublicIdentityId.New();
+
+        await using var node = CreateNode(localId, clock, serializer, blobStorage, endpointDiscovery);
+
+        TransferSessionId sessionId = TransferSessionId.New();
+        TransferManifest manifest = TransferManifest.Create(
+            sessionId,
+            RootBundleName.Parse("PipeCrossHost"),
+            ChunkSizeBytes.Default,
+            MerkleTreeBuilder.BuildFromLeaves([ChunkHash.FromBytes(new byte[32])]),
+            [new FileEntry(FileIndex.FromInt(0), SanitizedRelativePath.Parse("f.bin"), FileSizeBytes.FromBytes(1024), BundleByteOffset.Zero, FileLastModifiedUtc.FromDateTimeOffset(clock.UtcNow))]);
+
+        TransferSession session = TransferSession.CreateOutgoing1to1(sessionId, localId, peerId, manifest, SeedRatio.Unlimited, clock);
+        var ctx = new TransferSessionTransportContext(
+            sessionId, ChannelId.New(), localId, SwarmRendezvousId.Generate(), EphemeralSwarmPeerId.Generate(), StreamAuthToken.Generate(),
+            DirectWanPolicy.DisabledByDefault, null, [], RootDirectoryPath.Parse(@"C:\PipeCrossHost"));
+
+        RelayEndpoint exchangeEndpoint = RelayEndpoint.Parse("channel-relay.test");
+        await node.Runtime.StartOrUpdateSessionAsync(
+            session,
+            ctx,
+            RootDirectoryPath.Parse(@"C:\PipeCrossHost"),
+            exchangeSupportsTransferPipe: true,
+            exchangeEndpoint: exchangeEndpoint);
+
+        CertSha256Fingerprint pinnedPeerFp = CertSha256Fingerprint.FromBytes(RandomNumberGenerator.GetBytes(32));
+        await node.Runtime.RegisterPinnedPeerCertificateAsync(sessionId, peerId, pinnedPeerFp);
+
+        var (localSide, remoteSide) = InMemoryPairedTransferDataChannel.CreatePair(
+            CertSha256Fingerprint.FromBytes(RandomNumberGenerator.GetBytes(32)),
+            pinnedPeerFp,
+            TransferTransportKind.RelayedTransferPipeTls13);
+        node.PeerTransport.PipeChannelFactory = _ => localSide;
+
+        var signal = new FileTransferIceSignalPayload(
+            sessionId,
+            IceSignalKind.PipeRendezvous,
+            SdpOrCandidate: string.Empty,
+            CandidateMid: null,
+            DtlsFingerprintSha256: pinnedPeerFp,
+            PipeToken: PipeRendezvousToken.Generate(),
+            PipeEndpointUri: RelayPipeEndpointUri.Parse("https://127.0.0.1/pipe"));
+
+        DomainResult result = await node.Runtime.HandleInboundIceSignalAsync(sessionId, peerId, signal);
+
+        result.IsSuccess.Should().BeTrue();
+        RelayedPipeConnectionOptions pipeOptions = node.PeerTransport.PipeConnectionOptions.Should().ContainSingle().Subject;
+        pipeOptions.ExchangeEndpoint.Should().Be(exchangeEndpoint);
+        node.RelayCredentialClient.Calls.Should().ContainSingle()
+            .Which.Endpoint.Should().Be(exchangeEndpoint);
+        await remoteSide.DisposeAsync();
     }
 
     [Test]
@@ -672,6 +743,7 @@ public sealed class TransferSessionRuntimeTests
         services.AddSingleton<ITransferSessionCheckpointStore, InMemoryTransferSessionCheckpointStore>();
         services.AddSingleton<IRelayTransferCredentialClient>(new FakeRelayTransferCredentialClient());
         services.AddSingleton<IRelayDirectory>(new FakeRelayDirectory());
+        services.AddSingleton<IChannelRelayLookup>(new FakeChannelRelayLookup());
 
         await using ServiceProvider provider = services.BuildServiceProvider(new ServiceProviderOptions
         {
@@ -893,7 +965,8 @@ public sealed class TransferSessionRuntimeTests
             runtime,
             certStore,
             transportStore,
-            relayCredentialClient);
+            relayCredentialClient,
+            new FakeChannelRelayLookup());
 
         FileTransferPayloadHandler payloadHandler = new(
             sessionRepo,
@@ -905,7 +978,7 @@ public sealed class TransferSessionRuntimeTests
             new DirectBackgroundPayloadDispatcher(payloadSender),
             certStore,
             transportStore,
-            relayDirectory);
+            new FakeChannelRelayLookup());
 
         return new TestTransferNode(
             sessionRepo,

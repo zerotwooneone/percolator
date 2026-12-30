@@ -105,8 +105,8 @@ public sealed class TransportDispatcherTests
 
     private sealed class StubChannelRelayResolver : IChannelRelayResolver
     {
-        public void RegisterRelayForChannel(ChannelId channelId, Uri relayUri) { }
-        public ValueTask<Uri?> ResolveRelayForChannelAsync(ChannelId channelId, CancellationToken ct = default) => ValueTask.FromResult<Uri?>(null);
+        public void RegisterRelayForChannel(ChannelId channelId, RelayEndpoint relayEndpoint) { }
+        public ValueTask<RelayEndpoint?> ResolveRelayForChannelAsync(ChannelId channelId, CancellationToken ct = default) => ValueTask.FromResult<RelayEndpoint?>(null);
     }
 
     private sealed class StubRelayDirectory : IRelayDirectory

@@ -8,8 +8,4 @@ public interface INetworkEndpointDiscoveryPort
     ValueTask<IReadOnlyList<DirectEndpointCandidate>> DiscoverLocalCandidatesAsync(
         DirectWanPolicy wanPolicy,
         CancellationToken ct = default);
-
-    ValueTask<RelayRendezvousDescriptor?> AllocateRelayRendezvousAsync(
-        TransferSessionId sessionId,
-        CancellationToken ct = default);
 }

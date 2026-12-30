@@ -4,6 +4,7 @@ using Percolator.Apps.FileTransfer.Features.MultiStreamEngine;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.FileTransfer.Features.SwarmCoordination;
@@ -136,6 +137,7 @@ public sealed class SwarmCoordinator
         ITransferPeerTransport peerTransport,
         SwarmRendezvousId rendezvousId,
         EphemeralSwarmPeerId ephemeralPeerId,
+        RelayEndpoint? exchangeEndpoint,
         bool manualStopRequested = false,
         CancellationToken ct = default)
     {
@@ -166,7 +168,10 @@ public sealed class SwarmCoordinator
         }
 
         await peerTransport.CloseSessionConnectionsAsync(session.Id, ct).ConfigureAwait(false);
-        await trackerPort.UnregisterAsync(rendezvousId, ephemeralPeerId, ct: ct).ConfigureAwait(false);
+        if (exchangeEndpoint is { } endpoint)
+        {
+            await trackerPort.UnregisterAsync(rendezvousId, ephemeralPeerId, endpoint, ct: ct).ConfigureAwait(false);
+        }
         return true;
     }
 
@@ -176,6 +181,7 @@ public sealed class SwarmCoordinator
         ITransferStreamPool streamPool,
         SwarmRendezvousId rendezvousId,
         EphemeralSwarmPeerId ephemeralPeerId,
+        RelayEndpoint? exchangeEndpoint,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(rendezvousId);
@@ -193,7 +199,10 @@ public sealed class SwarmCoordinator
             }
 
             await streamPool.DisposeAsync();
-            await trackerPort.UnregisterAsync(rendezvousId, ephemeralPeerId, ct: ct);
+            if (exchangeEndpoint is { } endpoint)
+            {
+                await trackerPort.UnregisterAsync(rendezvousId, ephemeralPeerId, endpoint, ct: ct);
+            }
             return true;
         }
 

@@ -10,6 +10,7 @@ using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Apps.FileTransfer.Tests.TestDoubles;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.PluginSdk;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -29,6 +30,8 @@ public sealed class TransferNegotiationTests
     private TransferSessionRuntime _runtime = null!;
     private TestPayloadSerializer _serializer = null!;
     private FileTransferActionHandler _handler = null!;
+    private FakeRelayTransferCredentialClient _credentialClient = null!;
+    private FakeChannelRelayLookup _channelRelayLookup = null!;
 
     [SetUp]
     public void SetUp()
@@ -57,6 +60,8 @@ public sealed class TransferNegotiationTests
             new FakeRelayTransferCredentialClient(),
             new FakeRelayDirectory());
         var defaultFilter = new FileTransferIngressFilter(_policyRepository) { IsEnabled = true };
+        _credentialClient = new FakeRelayTransferCredentialClient();
+        _channelRelayLookup = new FakeChannelRelayLookup();
 
         _handler = new FileTransferActionHandler(
             _sessionRepo,
@@ -71,7 +76,8 @@ public sealed class TransferNegotiationTests
             _runtime,
             _certStore,
             _transportStore,
-            new FakeRelayTransferCredentialClient());
+            _credentialClient,
+            _channelRelayLookup);
     }
 
     [TearDown]
@@ -153,6 +159,16 @@ public sealed class TransferNegotiationTests
 
         TransferSession session = TransferSession.CreateIncomingStaged(sessionId, senderId, manifest, SeedRatio.Zero, _clock);
         await _sessionRepo.SaveSessionAsync(session);
+        await _transportStore.SaveTransportContextAsync(new TransferSessionTransportContext(
+            sessionId,
+            ChannelId.New(),
+            PublicIdentityId.New(),
+            SwarmRendezvousId.Generate(),
+            EphemeralSwarmPeerId.Generate(),
+            StreamAuthToken.Generate(),
+            DirectWanPolicy.DisabledByDefault,
+            RelayRendezvous: null,
+            DirectCandidates: []));
 
         DomainResult result = await _handler.AcceptTransferAsync(sessionId, RootDirectoryPath.Parse(@"C:\Downloads"));
 
@@ -279,7 +295,8 @@ public sealed class TransferNegotiationTests
             _runtime,
             _certStore,
             _transportStore,
-            new FakeRelayTransferCredentialClient());
+            new FakeRelayTransferCredentialClient(),
+            new FakeChannelRelayLookup());
 
         DomainResult<TransferSessionId> result = await handler.InitiateTransferAsync(
             channelId,
@@ -351,7 +368,8 @@ public sealed class TransferNegotiationTests
             _runtime,
             _certStore,
             _transportStore,
-            new FakeRelayTransferCredentialClient());
+            new FakeRelayTransferCredentialClient(),
+            new FakeChannelRelayLookup());
 
         var initiateResult = await handler.InitiateTransferAsync(
             ChannelId.New(),
@@ -395,7 +413,8 @@ public sealed class TransferNegotiationTests
             _runtime,
             _certStore,
             _transportStore,
-            new FakeRelayTransferCredentialClient());
+            new FakeRelayTransferCredentialClient(),
+            new FakeChannelRelayLookup());
 
         var initiateResult = await handler.InitiateTransferAsync(
             ChannelId.New(),
@@ -510,6 +529,144 @@ public sealed class TransferNegotiationTests
         lastProgress.TotalFiles.Should().Be(relativePaths.Count);
         lastProgress.ChunksHashed.Should().Be(expectedChunkCount);
         lastProgress.TotalChunks.Should().Be(expectedChunkCount);
+    }
+
+    [Test]
+    public async Task InitiateTransfer_AnnouncesToChannelResolvedRelay_WithSenderOwnerCredential()
+    {
+        // Regression: announce previously targeted registrations.First() with a credential
+        // borrowed from any mailbox binding — cross-relay leak + InvalidOperationException.
+        // The tracker announce and credential acquisition must both hit the endpoint resolved
+        // from the channel, and the credential must be minted for the sender's persona.
+        ChannelId channelId = ChannelId.New();
+        PublicIdentityId initiatorId = PublicIdentityId.New();
+        PublicIdentityId recipientId = PublicIdentityId.New();
+        RelayEndpoint channelRelay = RelayEndpoint.Create("channel-relay.test.local:5001").Value!;
+        _channelRelayLookup.EndpointToReturn = channelRelay;
+
+        RootDirectoryPath sourceRoot = RootDirectoryPath.Parse(@"C:\SourceRelay");
+        SanitizedRelativePath relPath = SanitizedRelativePath.Parse("file.bin");
+        ResolvedFilePath fullPath = ResolvedFilePath.Resolve(sourceRoot, relPath);
+        _fileStorage.FilesOnDisk[fullPath.AbsolutePath] = new byte[256];
+
+        DomainResult<TransferSessionId> result = await _handler.InitiateTransferAsync(
+            channelId,
+            initiatorId,
+            [recipientId],
+            sourceRoot,
+            [relPath],
+            DirectWanPolicy.ExplicitlyAllowed);
+
+        result.IsSuccess.Should().BeTrue();
+        _channelRelayLookup.Calls.Should().Contain(channelId);
+        _credentialClient.Calls.Should().ContainSingle()
+            .Which.Should().Be((channelRelay, initiatorId));
+        _trackerPort.AnnounceCalls.Should().ContainSingle()
+            .Which.Endpoint.Should().Be(channelRelay);
+        _trackerPort.AnnounceCalls[0].Credential.Should().Be(_credentialClient.CredentialToReturn);
+    }
+
+    [Test]
+    public async Task InitiateTransfer_WhenChannelRelayMissing_FailsBeforeCredentialOrTrackerCalls()
+    {
+        ChannelId channelId = ChannelId.New();
+        PublicIdentityId initiatorId = PublicIdentityId.New();
+        PublicIdentityId recipientId = PublicIdentityId.New();
+        _channelRelayLookup.ErrorToReturn = new DomainError("CHANNEL_RELAY_UNAVAILABLE", "No relay.");
+
+        RootDirectoryPath sourceRoot = RootDirectoryPath.Parse(@"C:\SourceNoRelay");
+        SanitizedRelativePath relPath = SanitizedRelativePath.Parse("file.bin");
+        ResolvedFilePath fullPath = ResolvedFilePath.Resolve(sourceRoot, relPath);
+        _fileStorage.FilesOnDisk[fullPath.AbsolutePath] = new byte[256];
+
+        DomainResult<TransferSessionId> result = await _handler.InitiateTransferAsync(
+            channelId,
+            initiatorId,
+            [recipientId],
+            sourceRoot,
+            [relPath],
+            DirectWanPolicy.ExplicitlyAllowed);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("CHANNEL_RELAY_UNAVAILABLE");
+        _credentialClient.Calls.Should().BeEmpty();
+        _trackerPort.AnnounceCalls.Should().BeEmpty();
+        _payloadSender.SentPayloads.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task InitiateTransfer_WhenAnnounceFails_DoesNotPersistOrSend()
+    {
+        ChannelId channelId = ChannelId.New();
+        PublicIdentityId initiatorId = PublicIdentityId.New();
+        PublicIdentityId recipientId = PublicIdentityId.New();
+        _trackerPort.ErrorToReturn = new DomainError("TRACKER_UNAVAILABLE", "Tracker down.");
+
+        RootDirectoryPath sourceRoot = RootDirectoryPath.Parse(@"C:\SourceAnnounceFail");
+        SanitizedRelativePath relPath = SanitizedRelativePath.Parse("file.bin");
+        ResolvedFilePath fullPath = ResolvedFilePath.Resolve(sourceRoot, relPath);
+        _fileStorage.FilesOnDisk[fullPath.AbsolutePath] = new byte[256];
+
+        DomainResult<TransferSessionId> result = await _handler.InitiateTransferAsync(
+            channelId,
+            initiatorId,
+            [recipientId],
+            sourceRoot,
+            [relPath],
+            DirectWanPolicy.ExplicitlyAllowed);
+
+        result.IsFailure.Should().BeTrue();
+        _trackerPort.AnnounceCalls.Should().ContainSingle();
+        _payloadSender.SentPayloads.Should().BeEmpty();
+        TransferSession? session = (await _sessionRepo.GetActiveSessionsAsync()).Should().ContainSingle().Subject;
+        session.State.Should().Be(TransferSessionState.Failed);
+    }
+
+    [Test]
+    public async Task AcceptTransfer_WithoutRelayRendezvous_StaysDirectPreferred_AndAnnouncesToChannelRelay()
+    {
+        // D9 regression: transportContext.RelayRendezvous must stay null (descriptor excised),
+        // so relayOnlyActive stays false — the receiver still discovers and advertises its
+        // direct candidates and reports DirectPreferred, preserving the consented
+        // IP-disclosure profile. The post-accept announce targets the channel-resolved relay.
+        TransferSessionId sessionId = TransferSessionId.New();
+        PublicIdentityId senderId = PublicIdentityId.New();
+
+        List<FileEntry> entries =
+        [
+            new FileEntry(FileIndex.FromInt(0), SanitizedRelativePath.Parse("data.bin"), FileSizeBytes.FromBytes(1024), BundleByteOffset.Zero, FileLastModifiedUtc.FromDateTimeOffset(_clock.UtcNow))
+        ];
+
+        TransferManifest manifest = TransferManifest.Create(
+            sessionId,
+            RootBundleName.Parse("DirectPrefBundle"),
+            ChunkSizeBytes.Default,
+            MerkleTreeBuilder.BuildFromLeaves([ChunkHash.FromBytes(new byte[32])]),
+            entries);
+
+        TransferSession session = TransferSession.CreateIncomingStaged(sessionId, senderId, manifest, SeedRatio.Zero, _clock);
+        await _sessionRepo.SaveSessionAsync(session);
+        await _transportStore.SaveTransportContextAsync(new TransferSessionTransportContext(
+            sessionId,
+            ChannelId.New(),
+            PublicIdentityId.New(),
+            SwarmRendezvousId.Generate(),
+            EphemeralSwarmPeerId.Generate(),
+            StreamAuthToken.Generate(),
+            DirectWanPolicy.DisabledByDefault,
+            RelayRendezvous: null,
+            DirectCandidates: []));
+
+        DomainResult result = await _handler.AcceptTransferAsync(sessionId, RootDirectoryPath.Parse(@"C:\Downloads"));
+
+        result.IsSuccess.Should().BeTrue();
+        _trackerPort.AnnounceCalls.Should().ContainSingle()
+            .Which.Endpoint.Should().Be(_channelRelayLookup.EndpointToReturn);
+        _payloadSender.SentPayloads.Should().ContainSingle();
+        var accept = _serializer.Deserialize<FileTransferAcceptPayload>(
+            _payloadSender.SentPayloads[0].Payload.Slice(1)).Value;
+        accept.RoutingPreference.Should().Be(TransportRoutingPreference.DirectPreferred);
+        accept.ReceiverCandidates.Should().NotBeEmpty();
     }
 
     private sealed class SynchronousProgress<T> : IProgress<T>

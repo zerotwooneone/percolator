@@ -43,6 +43,7 @@ using Percolator.Infrastructure.Events;
 using Percolator.Infrastructure.Maintenance;
 using Percolator.Application.Connections;
 using Percolator.Application.Identities;
+using Percolator.Infrastructure.Channels;
 using Percolator.Infrastructure.Plugins.BlobStorage;
 using Percolator.Infrastructure.Plugins.FileTransfer;
 using Percolator.Infrastructure.Security;
@@ -205,6 +206,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IBlobStorageService, BlobStorageService>();
         services.AddScoped<IRelayBlobClient, RelayBlobClient>();
         services.AddSingleton<IChannelRelayResolver, ChannelRelayResolver>();
+        services.TryAddSingleton<IChannelRelayLookup, ChannelRelayLookup>();
 
         services.AddHostedService<RelayBlobRetentionPruner>();
 

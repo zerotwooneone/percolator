@@ -2,93 +2,74 @@ namespace Percolator.Infrastructure.Plugins.FileTransfer;
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
+using Grpc.Core;
 using Percolator.Apps.FileTransfer.Domain.SwarmCoordination;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
-using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Transport;
 
 /// <summary>
 /// Pure binary gRPC client for the blinded Exchange SwarmTrackerService over
-/// ChannelPoolKind.Unauthenticated. Resolves default Exchange URI via
-/// <see cref="IRelayRegistrationRepository"/> when not explicitly supplied.
-/// Thread-safe Singleton; zero local JSON, zero Persona IDs.
+/// ChannelPoolKind.Unauthenticated. Callers supply the channel-resolved Exchange
+/// endpoint and persona-scoped transfer credential. Thread-safe Singleton; zero
+/// local JSON, zero Persona IDs.
 /// </summary>
 public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
 {
     private readonly IPeerGrpcChannelFactory _channelFactory;
-    private readonly IRelayRegistrationRepository _registrationRepository;
-    private readonly IRelayTransferCredentialClient _transferCredentialClient;
 
-    public GrpcSwarmTrackerClient(
-        IPeerGrpcChannelFactory channelFactory,
-        IRelayRegistrationRepository registrationRepository,
-        IRelayTransferCredentialClient transferCredentialClient)
+    public GrpcSwarmTrackerClient(IPeerGrpcChannelFactory channelFactory)
     {
         _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
-        _registrationRepository = registrationRepository ?? throw new ArgumentNullException(nameof(registrationRepository));
-        _transferCredentialClient = transferCredentialClient ?? throw new ArgumentNullException(nameof(transferCredentialClient));
     }
 
-    public async ValueTask<SwarmAnnounceResult> AnnounceAsync(
+    public async ValueTask<DomainResult<SwarmAnnounceResult>> AnnounceAsync(
         SwarmRendezvousId rendezvousId,
         EphemeralSwarmPeerId ephemeralPeerId,
         SwarmPeerRole role,
-        RelayEndpoint? relayEndpoint = null,
-        RelayTransferCredential? credential = null,
+        RelayEndpoint relayEndpoint,
+        RelayTransferCredential transferCredential,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(rendezvousId);
         ArgumentNullException.ThrowIfNull(ephemeralPeerId);
+        ArgumentNullException.ThrowIfNull(relayEndpoint);
+        ArgumentNullException.ThrowIfNull(transferCredential);
 
-        Uri? exchangeUri = await ResolveExchangeUriAsync(relayEndpoint, ct).ConfigureAwait(false);
-        if (exchangeUri == null)
-        {
-            return new SwarmAnnounceResult([], null, false);
-        }
-
-        if (credential == null)
-        {
-            var registrations = await _registrationRepository.GetAllAsync(ct).ConfigureAwait(false);
-            var binding = registrations.SelectMany(r => r.Bindings).FirstOrDefault();
-            if (binding != null)
-            {
-                var credEndpoint = relayEndpoint ?? RelayEndpoint.FromUri(exchangeUri);
-                var credResult = await _transferCredentialClient.GetTransferCredentialAsync(
-                    credEndpoint,
-                    binding.OwnerIdentityId,
-                    ct).ConfigureAwait(false);
-                if (credResult.IsSuccess)
-                {
-                    credential = credResult.Value;
-                }
-            }
-        }
-
-        if (credential == null)
-        {
-            throw new InvalidOperationException(
-                "Cannot announce to the swarm tracker without a relay transfer credential.");
-        }
-
-        var channel = _channelFactory.GetOrCreateChannel(exchangeUri, ChannelPoolKind.Unauthenticated);
+        var channel = _channelFactory.GetOrCreateChannel(relayEndpoint.ToUri(), ChannelPoolKind.Unauthenticated);
         var client = new SwarmTrackerService.SwarmTrackerServiceClient(channel);
 
-        var request = new SwarmAnnounceRequestProto
+        SwarmAnnounceResponseProto response;
+        try
         {
-            SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
-            EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span),
-            PeerRole = role == SwarmPeerRole.Seeder ? 1u : 2u,
-            RelayTransferCredential = ByteString.CopyFrom(Convert.FromBase64String(credential.Token))
-        };
+            var request = new SwarmAnnounceRequestProto
+            {
+                SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
+                EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span),
+                PeerRole = role == SwarmPeerRole.Seeder ? 1u : 2u,
+                RelayTransferCredential = ByteString.CopyFrom(Convert.FromBase64String(transferCredential.Token))
+            };
 
-        var response = await client.AnnounceAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
+            response = await client.AnnounceAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
+        }
+        catch (RpcException ex)
+        {
+            return DomainResult<SwarmAnnounceResult>.Failure(new DomainError(
+                ex.StatusCode.ToString(),
+                $"Swarm tracker announce failed: {ex.Status.Detail ?? ex.Message}"));
+        }
+        catch (FormatException ex)
+        {
+            return DomainResult<SwarmAnnounceResult>.Failure(new DomainError(
+                "INVALID_TRANSFER_CREDENTIAL",
+                $"Relay transfer credential is not valid base64: {ex.Message}"));
+        }
 
         var activePeers = new List<EphemeralSwarmPeerId>(response.ActiveEphemeralPeerIds.Count);
         foreach (var peerBytes in response.ActiveEphemeralPeerIds)
@@ -108,46 +89,40 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
                 PortNumber.FromInt((int)response.StunPort));
         }
 
-        RelayEndpoint resolvedEndpoint = relayEndpoint ?? RelayEndpoint.FromHostAndPort(exchangeUri.Host, exchangeUri.Port);
-        return new SwarmAnnounceResult(activePeers, stunEndpoint, response.SupportsTransferPipe, resolvedEndpoint);
+        return DomainResult<SwarmAnnounceResult>.Success(
+            new SwarmAnnounceResult(activePeers, stunEndpoint, response.SupportsTransferPipe, relayEndpoint));
     }
 
-    public async ValueTask UnregisterAsync(
+    public async ValueTask<DomainResult> UnregisterAsync(
         SwarmRendezvousId rendezvousId,
         EphemeralSwarmPeerId ephemeralPeerId,
-        RelayEndpoint? relayEndpoint = null,
+        RelayEndpoint relayEndpoint,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(rendezvousId);
         ArgumentNullException.ThrowIfNull(ephemeralPeerId);
+        ArgumentNullException.ThrowIfNull(relayEndpoint);
 
-        Uri? exchangeUri = await ResolveExchangeUriAsync(relayEndpoint, ct).ConfigureAwait(false);
-        if (exchangeUri == null)
-        {
-            return;
-        }
-
-        var channel = _channelFactory.GetOrCreateChannel(exchangeUri, ChannelPoolKind.Unauthenticated);
+        var channel = _channelFactory.GetOrCreateChannel(relayEndpoint.ToUri(), ChannelPoolKind.Unauthenticated);
         var client = new SwarmTrackerService.SwarmTrackerServiceClient(channel);
 
-        var request = new SwarmUnregisterRequestProto
+        try
         {
-            SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
-            EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span)
-        };
+            var request = new SwarmUnregisterRequestProto
+            {
+                SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
+                EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span)
+            };
 
-        await client.UnregisterAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
-    }
-
-    private async ValueTask<Uri?> ResolveExchangeUriAsync(RelayEndpoint? explicitEndpoint, CancellationToken ct)
-    {
-        if (explicitEndpoint != null)
+            await client.UnregisterAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
+        }
+        catch (RpcException ex)
         {
-            return explicitEndpoint.ToUri();
+            return DomainResult.Failure(new DomainError(
+                ex.StatusCode.ToString(),
+                $"Swarm tracker unregister failed: {ex.Status.Detail ?? ex.Message}"));
         }
 
-        var registrations = await _registrationRepository.GetAllAsync(ct).ConfigureAwait(false);
-        var registration = registrations.FirstOrDefault();
-        return registration?.Endpoint.ToUri();
+        return DomainResult.Success();
     }
 }

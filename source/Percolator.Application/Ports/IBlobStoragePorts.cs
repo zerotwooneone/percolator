@@ -42,6 +42,6 @@ public interface ILocalChunkStore
 
 public interface IChannelRelayResolver
 {
-    void RegisterRelayForChannel(ChannelId channelId, Uri relayUri);
-    ValueTask<Uri?> ResolveRelayForChannelAsync(ChannelId channelId, CancellationToken ct = default);
+    void RegisterRelayForChannel(ChannelId channelId, RelayEndpoint relayEndpoint);
+    ValueTask<RelayEndpoint?> ResolveRelayForChannelAsync(ChannelId channelId, CancellationToken ct = default);
 }

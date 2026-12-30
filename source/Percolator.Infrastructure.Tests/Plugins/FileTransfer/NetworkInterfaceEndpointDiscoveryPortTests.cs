@@ -74,23 +74,6 @@ public sealed class NetworkInterfaceEndpointDiscoveryPortTests
         candidates.Should().Contain(c => c.Host.Value == "127.0.0.1" && c.Port.Value == 52345);
     }
 
-    [Test]
-    public async Task AllocateRelayRendezvousAsync_ReturnsNullBecausePipeEndpointIsDiscoveredViaTracker()
-    {
-        // Arrange
-        var port = new NetworkInterfaceEndpointDiscoveryPort(
-            listenPort: null,
-            allowLoopback: false);
-
-        var sessionId = TransferSessionId.New();
-
-        // Act
-        var descriptor = await port.AllocateRelayRendezvousAsync(sessionId);
-
-        // Assert
-        descriptor.Should().BeNull();
-    }
-
     [TestCase("127.0.0.1", true)]
     [TestCase("10.0.1.25", true)]
     [TestCase("172.16.0.1", true)]

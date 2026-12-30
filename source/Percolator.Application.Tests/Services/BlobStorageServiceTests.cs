@@ -91,7 +91,7 @@ public sealed class BlobStorageServiceTests
         await _channelRepo.SaveDirectAsync(directChannel);
 
         var relayUri = new Uri("percolator://relay.example.com");
-        _relayResolver.SetRelay(channelId, relayUri);
+        _relayResolver.SetRelay(channelId, RelayEndpoint.FromUri(relayUri));
         var tenancyBinding = await SeedRelayRegistrationAsync(relayUri, ownerId);
 
         var request = new BlobUploadRequest(
@@ -129,7 +129,7 @@ public sealed class BlobStorageServiceTests
         await _channelRepo.SaveGroupAsync(groupChannel);
 
         var groupRelayUri = new Uri("percolator://grouprelay.example.com");
-        _relayResolver.SetRelay(channelId, groupRelayUri);
+        _relayResolver.SetRelay(channelId, RelayEndpoint.FromUri(groupRelayUri));
         await SeedRelayRegistrationAsync(groupRelayUri, creatorId);
 
         var request = new BlobUploadRequest(
@@ -164,7 +164,7 @@ public sealed class BlobStorageServiceTests
         await _channelRepo.SaveDirectAsync(directChannel);
 
         var relayUri = new Uri("percolator://relay.example.com");
-        _relayResolver.SetRelay(channelId, relayUri);
+        _relayResolver.SetRelay(channelId, RelayEndpoint.FromUri(relayUri));
         await SeedRelayRegistrationAsync(relayUri, ownerId);
         _uploadFormClient.ResultOverride = DomainResult<UploadFormToken>.Failure(
             new DomainError("UPLOAD_FORM_UNAVAILABLE", "Relay rejected the upload form request."));
@@ -196,7 +196,7 @@ public sealed class BlobStorageServiceTests
         await _channelRepo.SaveDirectAsync(directChannel);
 
         var relayUri = new Uri("percolator://relay.example.com");
-        _relayResolver.SetRelay(channelId, relayUri);
+        _relayResolver.SetRelay(channelId, RelayEndpoint.FromUri(relayUri));
 
         var request = new BlobUploadRequest(
             new MemoryStream([1, 2, 3]),
@@ -298,13 +298,13 @@ public sealed class BlobStorageServiceTests
 
     private sealed class FakeChannelRelayResolver : IChannelRelayResolver
     {
-        private readonly Dictionary<ChannelId, Uri> _relays = [];
+        private readonly Dictionary<ChannelId, RelayEndpoint> _relays = [];
 
-        public void SetRelay(ChannelId channelId, Uri relayUri) => _relays[channelId] = relayUri;
+        public void SetRelay(ChannelId channelId, RelayEndpoint relayEndpoint) => _relays[channelId] = relayEndpoint;
 
-        public void RegisterRelayForChannel(ChannelId channelId, Uri relayUri) => SetRelay(channelId, relayUri);
+        public void RegisterRelayForChannel(ChannelId channelId, RelayEndpoint relayEndpoint) => SetRelay(channelId, relayEndpoint);
 
-        public ValueTask<Uri?> ResolveRelayForChannelAsync(ChannelId channelId, CancellationToken ct = default) =>
+        public ValueTask<RelayEndpoint?> ResolveRelayForChannelAsync(ChannelId channelId, CancellationToken ct = default) =>
             ValueTask.FromResult(_relays.GetValueOrDefault(channelId));
     }
 
