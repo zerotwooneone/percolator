@@ -24,36 +24,22 @@
             <SolidColorBrush x:Key="ChatBubbleIncomingBackgroundBrush" Color="{StaticResource CardBackgroundFillColorSecondary}" />
             <SolidColorBrush x:Key="ChatBubbleIncomingForegroundBrush" Color="{StaticResource TextFillColorPrimary}" />
             <SolidColorBrush x:Key="ChatBubbleIncomingMetadataForegroundBrush" Color="{StaticResource TextFillColorSecondary}" />
-            <!-- Accent*FillColor* tokens exist only as *Brush resources in FluentAvalonia;
-                 alias them rather than synthesizing SolidColorBrushes from missing Color keys. -->
-            <DynamicResource x:Key="ChatBubbleOutgoingBackgroundBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <SolidColorBrush x:Key="ChatBubbleOutgoingForegroundBrush" Color="{StaticResource TextOnAccentFillColorPrimary}" />
             <SolidColorBrush x:Key="ChatBubbleOutgoingMetadataForegroundBrush" Color="{StaticResource TextOnAccentFillColorSecondary}" />
             <SolidColorBrush x:Key="ChatBubbleQuoteBackgroundBrush" Color="{StaticResource SubtleFillColorSecondary}" />
-            <DynamicResource x:Key="ChatBubbleQuoteAccentBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <SolidColorBrush x:Key="ChatBubbleAttachmentBackgroundBrush" Color="{StaticResource SubtleFillColorSecondary}" />
-            <DynamicResource x:Key="ChatBubbleLinkForegroundBrush" ResourceKey="AccentTextFillColorPrimaryBrush" />
             <SolidColorBrush x:Key="ChatReactionChipBackgroundBrush" Color="{StaticResource CardBackgroundFillColorSecondary}" />
-            <DynamicResource x:Key="ChatReactionChipReactedBackgroundBrush" ResourceKey="AccentFillColorTertiaryBrush" />
-            <DynamicResource x:Key="ChatReactionChipReactedBorderBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <SolidColorBrush x:Key="ChatHoverPillBackgroundBrush" Color="{StaticResource SolidBackgroundFillColorBase}" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Light">
             <SolidColorBrush x:Key="ChatBubbleIncomingBackgroundBrush" Color="{StaticResource CardBackgroundFillColorSecondary}" />
             <SolidColorBrush x:Key="ChatBubbleIncomingForegroundBrush" Color="{StaticResource TextFillColorPrimary}" />
             <SolidColorBrush x:Key="ChatBubbleIncomingMetadataForegroundBrush" Color="{StaticResource TextFillColorSecondary}" />
-            <!-- Accent*FillColor* tokens exist only as *Brush resources in FluentAvalonia;
-                 alias them rather than synthesizing SolidColorBrushes from missing Color keys. -->
-            <DynamicResource x:Key="ChatBubbleOutgoingBackgroundBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <SolidColorBrush x:Key="ChatBubbleOutgoingForegroundBrush" Color="{StaticResource TextOnAccentFillColorPrimary}" />
             <SolidColorBrush x:Key="ChatBubbleOutgoingMetadataForegroundBrush" Color="{StaticResource TextOnAccentFillColorSecondary}" />
             <SolidColorBrush x:Key="ChatBubbleQuoteBackgroundBrush" Color="{StaticResource SubtleFillColorSecondary}" />
-            <DynamicResource x:Key="ChatBubbleQuoteAccentBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <SolidColorBrush x:Key="ChatBubbleAttachmentBackgroundBrush" Color="{StaticResource SubtleFillColorSecondary}" />
-            <DynamicResource x:Key="ChatBubbleLinkForegroundBrush" ResourceKey="AccentTextFillColorPrimaryBrush" />
             <SolidColorBrush x:Key="ChatReactionChipBackgroundBrush" Color="{StaticResource CardBackgroundFillColorSecondary}" />
-            <DynamicResource x:Key="ChatReactionChipReactedBackgroundBrush" ResourceKey="AccentFillColorTertiaryBrush" />
-            <DynamicResource x:Key="ChatReactionChipReactedBorderBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <SolidColorBrush x:Key="ChatHoverPillBackgroundBrush" Color="{StaticResource SolidBackgroundFillColorBase}" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
@@ -69,8 +55,8 @@
             <Setter Property="BorderThickness" Value="1" />
         </Style>
         <Style Selector="^ /template/ Button.ReactionChip:reacted">
-            <Setter Property="Background" Value="{DynamicResource ChatReactionChipReactedBackgroundBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource ChatReactionChipReactedBorderBrush}" />
+            <Setter Property="Background" Value="{DynamicResource AccentFillColorTertiaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
         </Style>
 
         <!-- Group spacing: default group gap, tightened on continuation rows
@@ -144,7 +130,7 @@
                                     <Button.Styles>
                                         <Style Selector="^ /template/ ContentPresenter">
                                             <Setter Property="Background" Value="{DynamicResource ChatBubbleQuoteBackgroundBrush}" />
-                                            <Setter Property="BorderBrush" Value="{DynamicResource ChatBubbleQuoteAccentBrush}" />
+                                            <Setter Property="BorderBrush" Value="{DynamicResource AccentFillColorDefaultBrush}" />
                                             <Setter Property="BorderThickness" Value="3,0,0,0" />
                                             <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
                                             <Setter Property="Padding" Value="8,6" />
@@ -154,7 +140,7 @@
                                         <TextBlock Text="{Binding ReplyPreview.ParentAuthorDisplayName}"
                                                    FontSize="11"
                                                    FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource ChatBubbleQuoteAccentBrush}"
+                                                   Foreground="{DynamicResource AccentFillColorDefaultBrush}"
                                                    TextTrimming="CharacterEllipsis" />
                                         <TextBlock Text="{Binding ReplyPreview.Snippet}"
                                                    FontSize="12"
@@ -235,7 +221,7 @@
                                                    MaxLines="3" />
                                         <TextBlock Text="{Binding LinkPreview.CanonicalUrl}"
                                                    FontSize="10"
-                                                   Foreground="{DynamicResource ChatBubbleLinkForegroundBrush}"
+                                                   Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"
                                                    TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                 </Border>
@@ -423,7 +409,7 @@
             <Setter Property="CornerRadius" Value="4,12,12,4" />
         </Style>
         <Style Selector="^:outgoing /template/ Border#PART_Bubble">
-            <Setter Property="Background" Value="{DynamicResource ChatBubbleOutgoingBackgroundBrush}" />
+            <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
             <Setter Property="TextElement.Foreground" Value="{DynamicResource ChatBubbleOutgoingForegroundBrush}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="HorizontalAlignment" Value="Right" />

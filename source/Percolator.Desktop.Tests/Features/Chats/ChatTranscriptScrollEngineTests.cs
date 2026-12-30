@@ -400,16 +400,14 @@ public sealed class ChatTranscriptScrollEngineTests
                     .Should().BeOfType<ChatMessageBubble>()
                     .Which.DataContext.Should().BeSameAs(outgoing);
 
-                // Theme-variant dictionary built cleanly: ChatBubble* accent aliases
-                // resolve to FluentAvalonia's existing *Brush resources (the bare
-                // Accent*FillColor* Color keys do not exist — StaticResource refs to
-                // them threw KeyNotFoundException during deferred dict build).
-                window.TryFindResource("ChatBubbleOutgoingBackgroundBrush", out var outgoingBrush)
-                    .Should().BeTrue();
-                window.TryFindResource("AccentFillColorDefaultBrush", out var accentBrush)
-                    .Should().BeTrue();
-                outgoingBrush.Should().BeSameAs(accentBrush,
-                    "the ChatBubble accent aliases resolve to the theme's accent brush");
+                // Theme-variant dictionary built cleanly — its StaticResource refs all
+                // resolve (Accent*FillColor* exists only as *Brush keys; the original
+                // Color-key refs threw KeyNotFoundException on the deferred build).
+                window.TryFindResource("ChatBubbleIncomingBackgroundBrush", out var incomingBrush)
+                    .Should().BeTrue("building the variant dict is what threw at runtime");
+                incomingBrush.Should().BeAssignableTo<Avalonia.Media.IBrush>();
+                window.TryFindResource("AccentFillColorDefaultBrush", out _)
+                    .Should().BeTrue("outgoing bubble consumes the accent brush directly");
             }
             finally
             {
