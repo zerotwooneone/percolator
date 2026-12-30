@@ -91,54 +91,33 @@ public sealed class InMemoryAuthenticatedMemberRateLimiter : IAuthenticatedMembe
             return;
         }
 
-        // First pass: drop fully-refilled (idle) buckets; remember the stalest live one.
+        // Bounded-sample eviction: scanning and locking every bucket is an
+        // O(MaxTrackedKeys) lock-storm under key flooding, so sample a fixed slice
+        // and evict the stalest bucket found. Iteration order is unspecified but
+        // stable enough to be an effective victim selector under flood.
+        const int ScanBudget = 256;
         string? stalestKey = null;
         var stalestActivity = DateTimeOffset.MaxValue;
-        var fullThreshold = _options.MaxRequestsPerMinute - 0.5;
+        var scanned = 0;
         foreach (var pair in _buckets)
         {
-            var bucket = pair.Value;
-            DateTimeOffset lastRefill;
-            double tokens;
-            lock (bucket)
+            if (++scanned > ScanBudget)
             {
-                var refill = (now - bucket.LastRefill).TotalSeconds / _options.Window.TotalSeconds
-                    * _options.MaxRequestsPerMinute;
-                tokens = Math.Min(_options.MaxRequestsPerMinute, bucket.Tokens + refill);
-                lastRefill = bucket.LastRefill;
+                break;
             }
 
-            if (tokens >= fullThreshold)
+            // Heuristic only — an unlocked/torn LastRefill read just picks a
+            // slightly-less-ideal victim; bucket state is never mutated here.
+            if (pair.Value.LastRefill < stalestActivity)
             {
-                _buckets.TryRemove(pair);
-                continue;
-            }
-
-            if (lastRefill < stalestActivity)
-            {
-                stalestActivity = lastRefill;
+                stalestActivity = pair.Value.LastRefill;
                 stalestKey = pair.Key;
             }
         }
 
-        if (_buckets.Count < _options.MaxTrackedKeys)
-        {
-            return;
-        }
-
-        // Still over: evict the least-recently-active key. Bounded memory wins over
-        // per-key fairness under a key-flooding attack.
         if (stalestKey != null)
         {
             _buckets.TryRemove(stalestKey, out _);
-        }
-        else
-        {
-            foreach (var pair in _buckets)
-            {
-                _buckets.TryRemove(pair);
-                break;
-            }
         }
     }
 }

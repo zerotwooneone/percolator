@@ -58,12 +58,13 @@ public sealed class RelayBlobClientTests
         var time = new Percolator.Infrastructure.Common.SystemDateTimeProvider();
         _tokenStore = new Percolator.Infrastructure.Transport.Relay.RelayEphemeralTokenStore(time);
 
+        var policyHolder = new RelayHostingPolicyHolder(RelayHostingPolicy.Default);
         _endpoint = new UnauthenticatedDeliveryEndpoint(
             new UnauthenticatedDeliveryEndpointTestsFakes.StubProfileRepo(),
             _chunkStore,
             new FakeRelayMailboxCapabilityStore(),
             new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
-            new RelayHostingPolicyHolder(RelayHostingPolicy.Default),
+            policyHolder,
             _tokenStore,
             new Percolator.Infrastructure.Transport.NativeSealedSenderAdapter(),
             new Percolator.Infrastructure.Security.ZkgroupCryptographyService(),
@@ -71,7 +72,8 @@ public sealed class RelayBlobClientTests
             time,
             PublicIdentityId.New(),
             new BlobStagingOptions(_tempDirectory),
-            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), time));
+            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), time),
+            new Percolator.Infrastructure.Transport.RelayEndpointRateLimiters(policyHolder, time));
 
         _directClient = new RelayBlobClient(uri => new DirectEndpointClient(_endpoint));
     }

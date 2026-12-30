@@ -384,6 +384,16 @@ public sealed class UdpStunResponderService : IUdpStunEndpointProvider, IHostedS
         _loopCts = null;
         _receiveLoopTask = null;
 
+        // Retire the rate-limit state with the listener — stale sender slots must
+        // not carry across a feature-flag stop/start cycle. Lock ordering is
+        // _sync → _rateSync, matching the only other path that takes both.
+        lock (_rateSync)
+        {
+            Array.Clear(_rateSlots);
+            _globalWindowSecond = -1;
+            _globalCount = 0;
+        }
+
         try { cts?.Cancel(); } catch { }
         try { client?.Dispose(); } catch { }
         try { cts?.Dispose(); } catch { }
@@ -518,9 +528,10 @@ public sealed class UdpStunResponderService : IUdpStunEndpointProvider, IHostedS
             loopTask = StopListenerLocked();
         }
 
-        Array.Clear(_rateSlots);
-        CryptographicOperations.ZeroMemory(_ipBlindingKey);
-
+        // The receive loop must be fully stopped before the blinding key is
+        // zeroized — TryConsumeRateLimit reads it on every packet. Clearing the
+        // slot table only after the loop ends also guarantees no residual writes
+        // resurrect entries post-clear.
         if (loopTask != null)
         {
             try
@@ -531,5 +542,14 @@ public sealed class UdpStunResponderService : IUdpStunEndpointProvider, IHostedS
             {
             }
         }
+
+        lock (_rateSync)
+        {
+            Array.Clear(_rateSlots);
+            _globalWindowSecond = -1;
+            _globalCount = 0;
+        }
+
+        CryptographicOperations.ZeroMemory(_ipBlindingKey);
     }
 }

@@ -53,6 +53,8 @@ public class RelayEndpointTests
     [TestCase("localhost", "localhost", "percolator://localhost")]
     [TestCase("relay.example.com", "relay.example.com", "percolator://relay.example.com")]
     [TestCase("[::1]", "::1", "percolator://[::1]")]
+    [TestCase("::1", "::1", "percolator://[::1]")]
+    [TestCase("2001:db8::1:9999", "2001:db8::1:9999", "percolator://[2001:db8::1:9999]")]
     public void Create_HostWithoutPort_ReturnsSuccessWithNullPort(string input, string expectedHost, string expectedValue)
     {
         var result = RelayEndpoint.Create(input);
@@ -67,6 +69,8 @@ public class RelayEndpointTests
     [TestCase(null)]
     [TestCase("")]
     [TestCase("   ")]
+    [TestCase("foo:bar:baz")]
+    [TestCase("[::1")]
     public void Create_NullOrWhitespace_ReturnsFailure(string? input)
     {
         var result = RelayEndpoint.Create(input);
@@ -80,6 +84,8 @@ public class RelayEndpointTests
     [TestCase("localhost:-1")]
     [TestCase("localhost:abc")]
     [TestCase("[::1]:99999")]
+    [TestCase("percolator://relay.example.com:0")]
+    [TestCase("percolator://[::1]:0")]
     public void Create_InvalidPort_ReturnsFailure(string input)
     {
         var result = RelayEndpoint.Create(input);

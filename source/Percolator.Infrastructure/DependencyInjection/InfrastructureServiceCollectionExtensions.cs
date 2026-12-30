@@ -167,6 +167,9 @@ public static class InfrastructureServiceCollectionExtensions
         // Upload staging defaults to the LocalFileChunkStore root; hosts with an
         // explicit blob root register their own earlier and TryAdd yields.
         services.TryAddSingleton(new BlobStagingOptions(LocalFileChunkStore.DefaultStorageDirectory));
+        // Endpoint rate limiters are process-wide: endpoints activate per call inside a
+        // fresh DI scope, so limiter state must live on the container as a singleton.
+        services.TryAddSingleton<RelayEndpointRateLimiters>();
         services.AddScoped<UnauthenticatedDeliveryEndpoint>();
         services.AddScoped<AuthenticatedRelayEndpoint>();
         services.AddSingleton<InMemorySwarmTrackerRegistry>();

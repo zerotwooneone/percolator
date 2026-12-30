@@ -74,11 +74,17 @@ public interface IRelayMailboxCapabilityStore
         IdentityKey? identityKey = null,
         CancellationToken ct = default);
 
+    /// <param name="maxDevicesPerAccount">
+    /// Device cap enforced atomically inside the store's registration lock —
+    /// endpoint-level count checks are a TOCTOU race between concurrent links.
+    /// Re-linking an already-registered device id is always permitted.
+    /// </param>
     ValueTask<DomainResult> LinkDeviceAsync(
         PublicIdentityId ownerIdentityId,
         DeviceId newDeviceId,
         RegistrationId newRegistrationId,
         DrainToken newDrainToken,
+        int maxDevicesPerAccount,
         CancellationToken ct = default);
 
     ValueTask<DomainResult> UnlinkDeviceAsync(

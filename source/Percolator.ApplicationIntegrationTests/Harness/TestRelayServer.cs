@@ -136,6 +136,17 @@ public sealed class TestRelayServer : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(identityPin);
 
+        // Endpoint member-bucket limiters are process-wide singletons, so harness
+        // personas drain their real budgets across multi-transfer scenarios — widen
+        // them the same way the pre-auth ingress budget is widened below: the
+        // scenarios exercise product logic, not abuse bounds meant for internet sources.
+        var harnessPolicy = RelayHostingPolicy.Default with
+        {
+            UploadFormIssuanceBurst = 100_000,
+            TransferCredentialIssuanceBurst = 100_000,
+            PreKeyFetchBurst = 100_000,
+        };
+
         SqliteConnection? keeperConnection = null;
         string? sqliteConnectionString = null;
         string? secretsDirectory = null;
@@ -159,7 +170,7 @@ public sealed class TestRelayServer : IAsyncDisposable
                 await initDb.Database.EnsureCreatedAsync().ConfigureAwait(false);
             }
         }
-        var policyHolder = new RelayHostingPolicyHolder(initialPolicy ?? RelayHostingPolicy.Default);
+        var policyHolder = new RelayHostingPolicyHolder(initialPolicy ?? harnessPolicy);
         var blobDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Percolator",

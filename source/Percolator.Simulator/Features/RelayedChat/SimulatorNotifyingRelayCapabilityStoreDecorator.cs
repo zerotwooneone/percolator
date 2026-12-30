@@ -121,10 +121,11 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         DeviceId newDeviceId,
         RegistrationId newRegistrationId,
         DrainToken newDrainToken,
+        int maxDevicesPerAccount,
         CancellationToken ct = default)
     {
         var result = await _inner.LinkDeviceAsync(
-            ownerIdentityId, newDeviceId, newRegistrationId, newDrainToken, ct).ConfigureAwait(false);
+            ownerIdentityId, newDeviceId, newRegistrationId, newDrainToken, maxDevicesPerAccount, ct).ConfigureAwait(false);
 
         if (result.IsSuccess)
         {

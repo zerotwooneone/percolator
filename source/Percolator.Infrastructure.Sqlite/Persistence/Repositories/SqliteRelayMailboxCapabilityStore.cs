@@ -109,6 +109,35 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
 
             var capability = accountCapabilities.FirstOrDefault(c => c.DeviceId == account.DeviceId.Value);
             var isNew = capability == null;
+
+            if (isNew)
+            {
+                // Secondary device rows are created exclusively through LinkDeviceAsync.
+                // A bare RegisterDeviceAsync for an unseen non-primary device injects an
+                // unauthorized (OwnerIdentityId, DeviceId) binding that the account-wide
+                // UAK propagation below would arm with a caller-chosen delivery token —
+                // bypassing LinkDevice, GetDeviceProvisioningCode, and the device cap.
+                if (account.DeviceId != DeviceId.Primary)
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "SECONDARY_DEVICE_REQUIRES_LINK",
+                        "Secondary devices must be provisioned through LinkDevice."));
+                }
+
+                // The account already has rows: a fresh primary claim must present the
+                // account identity key pinned at first claim — a different key is a
+                // mailbox hijack. Rows predating IK pinning carry no key and stay open.
+                var pinnedIdentityKey = accountCapabilities
+                    .FirstOrDefault(c => c.IdentityKey.Length > 0)?.IdentityKey;
+                if (pinnedIdentityKey != null &&
+                    (identityKey == null ||
+                     !CryptographicOperations.FixedTimeEquals(pinnedIdentityKey, identityKey.Span)))
+                {
+                    return DomainResult.Failure(new DomainError(
+                        "MAILBOX_OWNERSHIP_MISMATCH",
+                        "Cannot claim mailbox on an occupied account without the pinned account identity key."));
+                }
+            }
             capability ??= new RelayMailboxCapabilityEntity
             {
                 RoutingToken = routing,
@@ -183,6 +212,7 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
         DeviceId newDeviceId,
         RegistrationId newRegistrationId,
         DrainToken newDrainToken,
+        int maxDevicesPerAccount,
         CancellationToken ct = default)
     {
         if (!newRegistrationId.IsValid)
@@ -211,11 +241,20 @@ public sealed class SqliteRelayMailboxCapabilityStore : IRelayMailboxCapabilityS
                     "ACCOUNT_NOT_REGISTERED", "Cannot link a secondary device before a primary device is registered."));
             }
 
+            // The device cap is enforced inside the register lock — an endpoint-level
+            // count check alone is a TOCTOU race between concurrent LinkDevice calls.
+            // Re-linking an already-registered device id stays permitted at the cap.
+            var existing = existingDevices.FirstOrDefault(c => c.DeviceId == newDeviceId.Value);
+            if (existing == null && existingDevices.Count >= maxDevicesPerAccount)
+            {
+                return DomainResult.Failure(new DomainError(
+                    "DEVICE_LIMIT_REACHED", "Account has reached the maximum number of linked devices."));
+            }
+
             var newAccount = new RelayDeviceAccountId(ownerIdentityId, newDeviceId);
             var routing = ToAccountKey(newAccount);
             // primary.DeliveryToken already holds the at-rest digest — propagate as-is.
             var uakDigest = primary.DeliveryToken.ToArray();
-            var existing = existingDevices.FirstOrDefault(c => c.DeviceId == newDeviceId.Value);
             var isNew = existing == null;
             existing ??= new RelayMailboxCapabilityEntity
             {

@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -92,6 +93,7 @@ public sealed class KestrelPeerTransportServer : IPeerTransportServer, IHostedSe
                     listenOptions.UseHttps(cert, httpsOptions =>
                     {
                         httpsOptions.SslProtocols = SslProtocols.Tls13;
+                        ApplyTlsLimits(_options, httpsOptions);
                     });
                 });
             });
@@ -275,6 +277,19 @@ public sealed class KestrelPeerTransportServer : IPeerTransportServer, IHostedSe
         if (options.MaxRequestHeadersTotalSize is { } maxRequestHeadersTotalSize)
         {
             limits.MaxRequestHeadersTotalSize = maxRequestHeadersTotalSize;
+        }
+    }
+
+    /// <summary>
+    /// Applies the configured TLS bounds to the per-endpoint HTTPS adapter options.
+    /// Unset option fields keep the framework defaults (a null
+    /// <c>TlsHandshakeTimeout</c> preserves the 10 s framework ceiling).
+    /// </summary>
+    internal static void ApplyTlsLimits(PeerTransportServerOptions options, HttpsConnectionAdapterOptions httpsOptions)
+    {
+        if (options.TlsHandshakeTimeout is { } tlsHandshakeTimeout)
+        {
+            httpsOptions.HandshakeTimeout = tlsHandshakeTimeout;
         }
     }
 

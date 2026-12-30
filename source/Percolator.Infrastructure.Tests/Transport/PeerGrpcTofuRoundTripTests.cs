@@ -96,6 +96,8 @@ public sealed class PeerGrpcTofuRoundTripTests
         services.AddSingleton<ILocalChunkStore, StubLocalChunkStore>();
         services.AddSingleton<IRelayMailboxCapabilityStore, FakeRelayMailboxCapabilityStore>();
         services.AddSingleton<IRelayHostingPolicyProvider>(new RelayHostingPolicyHolder(RelayHostingPolicy.Default));
+        services.AddSingleton(new RelayEndpointRateLimiters(
+            new RelayHostingPolicyHolder(RelayHostingPolicy.Default), new SystemDateTimeProvider()));
         services.AddSingleton<UnauthenticatedDeliveryEndpoint>();
 
         var serviceProvider = services.BuildServiceProvider();

@@ -74,6 +74,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         PublicIdentityId relayIdentityId,
         IRelaySigningKeyProvider signingKeyProvider,
         IPreAuthRateLimiter preAuthRateLimiter,
+        RelayEndpointRateLimiters rateLimiters,
         IRelayServerSecretParamsProvider? serverSecretParamsProvider = null,
         ZkgroupCryptographyService? zkgroupCrypto = null)
     {
@@ -96,23 +97,11 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         _preAuthRateLimiter = preAuthRateLimiter ?? throw new ArgumentNullException(nameof(preAuthRateLimiter));
         _serverSecretParamsProvider = serverSecretParamsProvider;
         _zkgroupCrypto = zkgroupCrypto;
-
-        var issuancePolicy = _policyProvider.GetPolicy();
-        _uploadFormIssuanceLimiter = CreateBurstRefillLimiter(
-            issuancePolicy.UploadFormIssuanceBurst, issuancePolicy.UploadFormIssuanceRefillInterval, _timeProvider);
-        _transferCredentialIssuanceLimiter = CreateBurstRefillLimiter(
-            issuancePolicy.TransferCredentialIssuanceBurst, issuancePolicy.TransferCredentialIssuanceRefillInterval, _timeProvider);
-        _preKeyFetchPairLimiter = CreateBurstRefillLimiter(
-            issuancePolicy.PreKeyFetchBurst, issuancePolicy.PreKeyFetchRefillInterval, _timeProvider);
+        ArgumentNullException.ThrowIfNull(rateLimiters);
+        _uploadFormIssuanceLimiter = rateLimiters.UploadFormIssuance;
+        _transferCredentialIssuanceLimiter = rateLimiters.TransferCredentialIssuance;
+        _preKeyFetchPairLimiter = rateLimiters.PreKeyFetchPair;
     }
-
-    private static InMemoryAuthenticatedMemberRateLimiter CreateBurstRefillLimiter(
-        int burst, TimeSpan refillInterval, IDateTimeProvider clock) =>
-        new(new AuthenticatedMemberRateLimiterOptions
-        {
-            MaxRequestsPerMinute = Math.Max(1, burst),
-            Window = TimeSpan.FromTicks(Math.Max(1, refillInterval.Ticks) * Math.Max(1, burst))
-        }, clock);
 
     public override async Task<GetRelayIdentityResponse> GetRelayIdentity(GetRelayIdentityRequest request, ServerCallContext context)
     {
@@ -162,6 +151,11 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         if (ClientBearerSecret.Create(request.DrainToken.Span).IsFailure)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Drain token fails minimum-entropy requirements."));
+        }
+
+        if (ClientBearerSecret.Create(request.DeliveryToken.Span).IsFailure)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Delivery token fails minimum-entropy requirements."));
         }
 
         var ownerIdentityId = PublicIdentityId.FromBytes(request.OwnerIdentityId.Span);
@@ -283,12 +277,11 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.PermissionDenied, regResult.Error!.Description));
         }
 
-        // A successful claim presenting an existing drain token rotated the credential —
-        // any live stream authenticated under the old token is revoked.
-        if (existingDrainToken != null)
-        {
-            _notificationBroker.Disconnect(account);
-        }
+        // Every successful claim rewrites the drain and delivery credentials — any live
+        // stream authenticated under the previous tokens is revoked. This covers both
+        // drain-token rotations and IK-PoP re-claims; on a brand-new row no stream can
+        // have authenticated yet, so the disconnect is a no-op.
+        _notificationBroker.Disconnect(account);
 
         var relayPublicKey = await _signingKeyProvider.GetSigningPublicKeyAsync(_relayIdentityId, context.CancellationToken);
 
@@ -305,6 +298,17 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         IServerStreamWriter<MailboxStreamServerMessage> responseStream,
         ServerCallContext context)
     {
+        var streamRemoteIp = ResolveRemoteIp(context);
+        if (_preAuthRateLimiter.IsAuthThrottled(streamRemoteIp))
+        {
+            await responseStream.WriteAsync(new MailboxStreamServerMessage
+            {
+                AuthResult = new AuthResultProto { Authenticated = false, Reason = "Too many authentication failures from this source" },
+                ServerTimeEpochMillis = CurrentEpochMillis()
+            });
+            return;
+        }
+
         bool hasFirstMessage;
         using (var authCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken))
         {
@@ -315,18 +319,24 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             }
             catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested)
             {
+                // Holding a stream slot for the whole auth window without
+                // authenticating counts as a failed auth — otherwise attackers can
+                // pin stream slots forever without ever tripping the throttle.
+                _preAuthRateLimiter.RecordAuthFailure(streamRemoteIp);
                 throw new RpcException(new Status(StatusCode.DeadlineExceeded, "Timed out waiting for mailbox stream authentication."));
             }
         }
 
         if (!hasFirstMessage)
         {
+            _preAuthRateLimiter.RecordAuthFailure(streamRemoteIp);
             return;
         }
 
         var clientMessage = requestStream.Current;
         if (clientMessage.PayloadCase != MailboxStreamClientMessage.PayloadOneofCase.AuthResponse)
         {
+            _preAuthRateLimiter.RecordAuthFailure(streamRemoteIp);
             await responseStream.WriteAsync(new MailboxStreamServerMessage
             {
                 AuthResult = new AuthResultProto { Authenticated = false, Reason = "Expected AuthResponse" },
@@ -338,6 +348,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         var authResp = clientMessage.AuthResponse;
         if (authResp.OwnerIdentityId.Length != 16 || authResp.DeviceId == 0 || authResp.DrainToken.Length != 32)
         {
+            _preAuthRateLimiter.RecordAuthFailure(streamRemoteIp);
             await responseStream.WriteAsync(new MailboxStreamServerMessage
             {
                 AuthResult = new AuthResultProto { Authenticated = false, Reason = "Invalid credentials" },
@@ -349,17 +360,6 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         var account = new RelayDeviceAccountId(
             PublicIdentityId.FromBytes(authResp.OwnerIdentityId.Span),
             new DeviceId(authResp.DeviceId));
-
-        var streamRemoteIp = ResolveRemoteIp(context);
-        if (_preAuthRateLimiter.IsAuthThrottled(streamRemoteIp))
-        {
-            await responseStream.WriteAsync(new MailboxStreamServerMessage
-            {
-                AuthResult = new AuthResultProto { Authenticated = false, Reason = "Too many authentication failures from this source" },
-                ServerTimeEpochMillis = CurrentEpochMillis()
-            });
-            return;
-        }
 
         byte[] drainTokenBytes = authResp.DrainToken.ToByteArray();
         DrainToken presentedDrainToken;
@@ -399,7 +399,20 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
                 FullMode = BoundedChannelFullMode.Wait
             });
 
-        using var subscription = _notificationBroker.Subscribe(account, liveChannel.Writer);
+        // Displacement signal: the broker completes this channel's writer when a newer
+        // stream for the same account subscribes or the stream is forcibly disconnected.
+        // The wrapper turns that completion into deterministic cancellation so the
+        // initial drain and both pump tasks stop promptly instead of flushing stale
+        // envelopes onto a superseded stream.
+        using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        var displacedSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var trackedWriter = new DisplacementTrackingWriter(liveChannel.Writer, () =>
+        {
+            displacedSignal.TrySetResult();
+            streamCts.Cancel();
+        });
+
+        using var subscription = _notificationBroker.Subscribe(account, trackedWriter);
         _logger.LogDebug("Mailbox stream authenticated.");
 
         // Drain persisted envelopes once from the single SQLite queue, recording sent QueueIds
@@ -408,31 +421,39 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         // re-push an envelope but cannot grow memory unboundedly.
         var maxUnacked = _policyProvider.GetPolicy().MaxUnackedEnvelopesPerStream;
         var sentQueueIds = new HashSet<string>(StringComparer.Ordinal);
-        var persisted = await _capabilityStore.GetEnvelopesAsync(account, context.CancellationToken);
-        foreach (var envelope in persisted)
+        try
         {
-            if (sentQueueIds.Count >= maxUnacked || sentQueueIds.Add(envelope.QueueId.Value))
+            var persisted = await _capabilityStore.GetEnvelopesAsync(account, streamCts.Token);
+            foreach (var envelope in persisted)
             {
-                await responseStream.WriteAsync(new MailboxStreamServerMessage
+                streamCts.Token.ThrowIfCancellationRequested();
+                if (sentQueueIds.Count >= maxUnacked || sentQueueIds.Add(envelope.QueueId.Value))
                 {
-                    Envelope = ToProto(envelope),
-                    ServerTimeEpochMillis = CurrentEpochMillis()
-                });
+                    await responseStream.WriteAsync(new MailboxStreamServerMessage
+                    {
+                        Envelope = ToProto(envelope),
+                        ServerTimeEpochMillis = CurrentEpochMillis()
+                    }, streamCts.Token);
+                }
             }
-        }
 
-        // Signal caught-up state to the client.
-        await responseStream.WriteAsync(new MailboxStreamServerMessage
+            // Signal caught-up state to the client.
+            await responseStream.WriteAsync(new MailboxStreamServerMessage
+            {
+                QueueEmpty = true,
+                ServerTimeEpochMillis = CurrentEpochMillis()
+            }, streamCts.Token);
+        }
+        catch (OperationCanceledException) when (displacedSignal.Task.IsCompleted)
         {
-            QueueEmpty = true,
-            ServerTimeEpochMillis = CurrentEpochMillis()
-        });
+            throw new RpcException(new Status(StatusCode.Aborted, "Mailbox stream displaced by a newer stream for this device."));
+        }
 
         _logger.LogDebug(
             "Mailbox stream drained {PersistedCount} persisted envelope(s)",
             sentQueueIds.Count);
 
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(streamCts.Token);
         var streamIdleTimeout = _policyProvider.GetPolicy().MailboxStreamIdleTimeout;
         linkedCts.CancelAfter(streamIdleTimeout);
 
@@ -484,12 +505,54 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         });
 
         var winner = await Task.WhenAny(readTask, writeTask);
-        _logger.LogInformation(
+        _logger.LogDebug(
             "Mailbox stream ending: {Winner} task finished first (readTask faulted: {ReadFaulted}, writeTask faulted: {WriteFaulted})",
             winner == readTask ? "read" : "write",
             readTask.IsFaulted, writeTask.IsFaulted);
         linkedCts.Cancel();
         await Task.WhenAll(readTask, writeTask);
+
+        if (displacedSignal.Task.IsCompleted)
+        {
+            throw new RpcException(new Status(StatusCode.Aborted, "Mailbox stream displaced by a newer stream for this device."));
+        }
+    }
+
+    /// <summary>
+    /// Channel writer wrapper that surfaces broker-side completion (stream displacement
+    /// or forced disconnect) as a deterministic callback — ChannelReader.Completion
+    /// cannot fire until buffered items drain, so the writer boundary is the only
+    /// prompt signal.
+    /// </summary>
+    private sealed class DisplacementTrackingWriter : ChannelWriter<RelayQueuedEnvelopeRecord>
+    {
+        private readonly ChannelWriter<RelayQueuedEnvelopeRecord> _inner;
+        private readonly Action _onCompleted;
+
+        public DisplacementTrackingWriter(ChannelWriter<RelayQueuedEnvelopeRecord> inner, Action onCompleted)
+        {
+            _inner = inner;
+            _onCompleted = onCompleted;
+        }
+
+        public override bool TryWrite(RelayQueuedEnvelopeRecord item) => _inner.TryWrite(item);
+
+        public override ValueTask<bool> WaitToWriteAsync(CancellationToken cancellationToken = default) =>
+            _inner.WaitToWriteAsync(cancellationToken);
+
+        public override ValueTask WriteAsync(RelayQueuedEnvelopeRecord item, CancellationToken cancellationToken = default) =>
+            _inner.WriteAsync(item, cancellationToken);
+
+        public override bool TryComplete(Exception? error = null)
+        {
+            var completed = _inner.TryComplete(error);
+            if (completed)
+            {
+                _onCompleted();
+            }
+
+            return completed;
+        }
     }
 
     public override async Task<PublishPreKeyBundleResponse> PublishPreKeyBundle(PublishPreKeyBundleRequest request, ServerCallContext context)
@@ -994,16 +1057,22 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for LinkDevice."));
         }
 
+        var maxDevicesPerAccount = _policyProvider.GetPolicy().MaxDevicesPerAccount;
+
+        // Quota pre-check before burning the single-use provisioning code — an
+        // at-capacity account must not consume the code the caller will need after
+        // unlinking a device. The store re-enforces the cap atomically under its
+        // registration lock; this check only preserves the code.
+        var devices = await _capabilityStore.ListDevicesAsync(ownerIdentityId, context.CancellationToken);
+        if (devices.All(d => d.DeviceId.Value != request.NewDeviceId) && devices.Count >= maxDevicesPerAccount)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Account has reached the maximum number of linked devices."));
+        }
+
         var consumed = _ephemeralTokenStore.TryConsumeDeviceProvisioningCode(request.ProvisioningCode, ownerIdentityId);
         if (consumed.IsFailure)
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, consumed.Error!.Description));
-        }
-
-        var deviceCount = (await _capabilityStore.ListDevicesAsync(ownerIdentityId, context.CancellationToken)).Count;
-        if (deviceCount >= _policyProvider.GetPolicy().MaxDevicesPerAccount)
-        {
-            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Account has reached the maximum number of linked devices."));
         }
 
         var linkResult = await _capabilityStore.LinkDeviceAsync(
@@ -1011,11 +1080,15 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             new DeviceId(request.NewDeviceId),
             new RegistrationId(request.NewRegistrationId),
             DrainToken.FromSpan(request.NewDrainToken.Span),
+            maxDevicesPerAccount,
             context.CancellationToken);
 
         if (linkResult.IsFailure)
         {
-            throw new RpcException(new Status(StatusCode.FailedPrecondition, linkResult.Error!.Description));
+            var statusCode = linkResult.Error!.Code == "DEVICE_LIMIT_REACHED"
+                ? StatusCode.ResourceExhausted
+                : StatusCode.FailedPrecondition;
+            throw new RpcException(new Status(statusCode, linkResult.Error.Description));
         }
 
         return new LinkDeviceResponse { Success = true };

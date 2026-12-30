@@ -69,6 +69,31 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         DrainToken? existingDrainToken,
         IdentityKey? identityKey = null)
     {
+        if (!_mailboxes.ContainsKey(account))
+        {
+            // Mirrors the durable stores: secondary device rows may only be
+            // created through LinkDeviceAsync — never by a bare registration.
+            if (account.DeviceId != DeviceId.Primary)
+            {
+                return DomainResult.Failure(new DomainError(
+                    "SECONDARY_DEVICE_REQUIRES_LINK",
+                    "Secondary devices must be provisioned through LinkDevice."));
+            }
+
+            var pinnedIdentityKey = _mailboxes
+                .Where(kv => kv.Key.OwnerIdentityId == account.OwnerIdentityId)
+                .Select(kv => kv.Value.IdentityKey)
+                .FirstOrDefault(ik => ik.Length > 0);
+            if (pinnedIdentityKey != null &&
+                (identityKey == null ||
+                 !CryptographicOperations.FixedTimeEquals(pinnedIdentityKey, identityKey.Span)))
+            {
+                return DomainResult.Failure(new DomainError(
+                    "MAILBOX_OWNERSHIP_MISMATCH",
+                    "Cannot claim mailbox on an occupied account without the pinned account identity key."));
+            }
+        }
+
         var entry = _mailboxes.GetOrAdd(account, _ => new MailboxEntry());
         lock (entry.Lock)
         {
@@ -240,17 +265,49 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         DeviceId newDeviceId,
         RegistrationId newRegistrationId,
         DrainToken newDrainToken,
+        int maxDevicesPerAccount,
         CancellationToken ct = default)
     {
-        var primary = _mailboxes.FirstOrDefault(kv => kv.Key.OwnerIdentityId == ownerIdentityId).Value;
+        var ownerEntries = _mailboxes.Where(kv => kv.Key.OwnerIdentityId == ownerIdentityId).ToList();
+        var primary = ownerEntries.FirstOrDefault(kv => kv.Key.DeviceId == DeviceId.Primary).Value
+            ?? ownerEntries.FirstOrDefault().Value;
         if (primary == null || primary.DeliveryToken.Length == 0)
         {
             return ValueTask.FromResult(DomainResult.Failure(new DomainError("ACCOUNT_NOT_REGISTERED", "Account is not registered.")));
         }
 
-        var uak = DeliveryToken.FromSpan(primary.DeliveryToken);
-        var ik = primary.IdentityKey.Length > 0 ? IdentityKey.FromSpan(primary.IdentityKey) : (IdentityKey?)null;
-        return RegisterDeviceAsync(new RelayDeviceAccountId(ownerIdentityId, newDeviceId), newRegistrationId, uak, newDrainToken, null, ik, ct);
+        var existing = ownerEntries.FirstOrDefault(kv => kv.Key.DeviceId == newDeviceId).Value;
+        if (existing == null && ownerEntries.Count >= maxDevicesPerAccount)
+        {
+            return ValueTask.FromResult(DomainResult.Failure(new DomainError(
+                "DEVICE_LIMIT_REACHED", "Account has reached the maximum number of linked devices.")));
+        }
+
+        byte[] uak;
+        byte[] identityKey;
+        lock (primary.Lock)
+        {
+            uak = primary.DeliveryToken.ToArray();
+            identityKey = primary.IdentityKey.ToArray();
+        }
+
+        var entry = _mailboxes.GetOrAdd(new RelayDeviceAccountId(ownerIdentityId, newDeviceId), _ => new MailboxEntry());
+        lock (entry.Lock)
+        {
+            entry.RegistrationId = newRegistrationId.Value;
+            entry.DeliveryToken = uak;
+            if (!entry.AuthorizedDeliveryTokens.Any(t => CryptographicOperations.FixedTimeEquals(t, uak)))
+            {
+                entry.AuthorizedDeliveryTokens.Add(uak);
+            }
+            entry.DrainToken = newDrainToken.ToArray();
+            if (entry.IdentityKey.Length == 0 && identityKey.Length > 0)
+            {
+                entry.IdentityKey = identityKey;
+            }
+        }
+
+        return ValueTask.FromResult(DomainResult.Success());
     }
 
     public ValueTask<DomainResult> UnlinkDeviceAsync(RelayDeviceAccountId account, CancellationToken ct = default)

@@ -23,6 +23,9 @@ public static class PrivacyClampedLoggingExtensions
         logging.AddFilter("Microsoft.AspNetCore.Server.Kestrel", LogLevel.Warning);
         logging.AddFilter("Grpc", LogLevel.Warning);
         logging.AddFilter("Microsoft.EntityFrameworkCore", LogLevel.Warning);
+        // Percolator categories can carry account/stream identifiers — clamp them the
+        // same way so a host's Information level never emits relay metadata (RH-010).
+        logging.AddFilter("Percolator", LogLevel.Warning);
         return logging;
     }
 }

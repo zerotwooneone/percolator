@@ -55,6 +55,14 @@ public sealed class PeerTransportServerOptions
     /// Null (default) keeps the framework default (32 KiB).
     /// </summary>
     public int? MaxRequestHeadersTotalSize { get; set; }
+
+    /// <summary>
+    /// Maximum time allowed for the TLS handshake to complete
+    /// (<c>HttpsConnectionAdapterOptions.HandshakeTimeout</c>). Bounds
+    /// slow-handshake connection pinning. Null (default) keeps the
+    /// framework default (10 s).
+    /// </summary>
+    public TimeSpan? TlsHandshakeTimeout { get; set; }
 }
 
 /// <summary>

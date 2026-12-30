@@ -17,6 +17,9 @@ public sealed class PrivacyClampedLoggingExtensionsTests
     [TestCase("Grpc.AspNetCore.Server")]
     [TestCase("Microsoft.EntityFrameworkCore")]
     [TestCase("Microsoft.EntityFrameworkCore.Database.Command")]
+    [TestCase("Percolator")]
+    [TestCase("Percolator.Infrastructure")]
+    [TestCase("Percolator.Infrastructure.Transport.Endpoints")]
     public void AddPrivacyClampedLogging_ClampsFrameworkCategoriesToWarning(string category)
     {
         using var factory = LoggerFactory.Create(builder =>
@@ -34,7 +37,7 @@ public sealed class PrivacyClampedLoggingExtensionsTests
         using var factory = LoggerFactory.Create(builder =>
             builder.AddPrivacyClampedLogging().AddProvider(new EnabledLoggerProvider()));
 
-        var logger = factory.CreateLogger("Percolator.Infrastructure");
+        var logger = factory.CreateLogger("ThirdParty.Component");
 
         logger.IsEnabled(LogLevel.Information).Should().BeTrue();
     }

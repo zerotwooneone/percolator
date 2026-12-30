@@ -243,8 +243,10 @@ internal readonly struct Bytes32Key : IEquatable<Bytes32Key>
         _p3 = BitConverter.ToUInt64(bytes.Slice(24, 8));
     }
 
+    // Bitwise-OR accumulation, never short-circuit && — peer_key digests are
+    // compared in security decisions and early-exit leaks byte-position timing.
     public bool Equals(Bytes32Key other) =>
-        _p0 == other._p0 && _p1 == other._p1 && _p2 == other._p2 && _p3 == other._p3;
+        ((_p0 ^ other._p0) | (_p1 ^ other._p1) | (_p2 ^ other._p2) | (_p3 ^ other._p3)) == 0;
 
     public override bool Equals(object? obj) => obj is Bytes32Key other && Equals(other);
 

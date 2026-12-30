@@ -88,38 +88,49 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort, IDisposabl
         var client = new SwarmTrackerService.SwarmTrackerServiceClient(channel);
 
         var peerKey = DerivePeerKey(rendezvousId, ephemeralPeerId);
-        var request = new SwarmAnnounceRequestProto
+        try
         {
-            SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
-            EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span),
-            PeerRole = role == SwarmPeerRole.Seeder ? 1u : 2u,
-            RelayTransferCredential = ByteString.CopyFrom(Convert.FromBase64String(credential.Token)),
-            PeerKey = ByteString.CopyFrom(peerKey)
-        };
-
-        var response = await client.AnnounceAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
-        CryptographicOperations.ZeroMemory(peerKey);
-
-        var activePeers = new List<EphemeralSwarmPeerId>(response.ActiveEphemeralPeerIds.Count);
-        foreach (var peerBytes in response.ActiveEphemeralPeerIds)
-        {
-            if (peerBytes.Length == 32)
+            var request = new SwarmAnnounceRequestProto
             {
-                activePeers.Add(EphemeralSwarmPeerId.FromSpan(peerBytes.Span));
+                SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
+                EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span),
+                PeerRole = role == SwarmPeerRole.Seeder ? 1u : 2u,
+                RelayTransferCredential = ByteString.CopyFrom(Convert.FromBase64String(credential.Token)),
+                PeerKey = ByteString.CopyFrom(peerKey)
+            };
+
+            var response = await client.AnnounceAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
+
+            var activePeers = new List<EphemeralSwarmPeerId>(response.ActiveEphemeralPeerIds.Count);
+            foreach (var peerBytes in response.ActiveEphemeralPeerIds)
+            {
+                if (peerBytes.Length == 32)
+                {
+                    activePeers.Add(EphemeralSwarmPeerId.FromSpan(peerBytes.Span));
+                }
             }
-        }
 
-        StunEndpointDescriptor? stunEndpoint = null;
-        if (response.HasStunHost && response.HasStunPort &&
-            !string.IsNullOrWhiteSpace(response.StunHost) && response.StunPort is >= 1 and <= 65535)
+            StunEndpointDescriptor? stunEndpoint = null;
+            if (response.HasStunPort && response.StunPort is >= 1 and <= 65535)
+            {
+                // Relays bound to a wildcard address (0.0.0.0/[::]) advertise a STUN
+                // port with no host — the exchange host the client just connected
+                // to is the reachable address for that listener.
+                var stunHost = response.HasStunHost && !string.IsNullOrWhiteSpace(response.StunHost)
+                    ? response.StunHost
+                    : exchangeUri.Host;
+                stunEndpoint = new StunEndpointDescriptor(
+                    EndpointHost.Parse(stunHost),
+                    PortNumber.FromInt((int)response.StunPort));
+            }
+
+            RelayEndpoint resolvedEndpoint = relayEndpoint ?? RelayEndpoint.FromHostAndPort(exchangeUri.Host, exchangeUri.Port);
+            return new SwarmAnnounceResult(activePeers, stunEndpoint, response.SupportsTransferPipe, resolvedEndpoint);
+        }
+        finally
         {
-            stunEndpoint = new StunEndpointDescriptor(
-                EndpointHost.Parse(response.StunHost),
-                PortNumber.FromInt((int)response.StunPort));
+            CryptographicOperations.ZeroMemory(peerKey);
         }
-
-        RelayEndpoint resolvedEndpoint = relayEndpoint ?? RelayEndpoint.FromHostAndPort(exchangeUri.Host, exchangeUri.Port);
-        return new SwarmAnnounceResult(activePeers, stunEndpoint, response.SupportsTransferPipe, resolvedEndpoint);
     }
 
     public async ValueTask UnregisterAsync(

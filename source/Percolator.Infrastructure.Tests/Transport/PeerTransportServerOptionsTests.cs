@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using Grpc.AspNetCore.Server;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using Percolator.Application.Ports;
@@ -67,6 +68,20 @@ public sealed class PeerTransportServerOptionsTests
             grpc);
 
         grpc.MaxReceiveMessageSize.Should().Be(8 * 1024 * 1024);
+    }
+
+    [Test]
+    public void TlsHandshakeTimeout_WhenConfigured_IsAppliedToHttpsOptions()
+    {
+        var https = new HttpsConnectionAdapterOptions();
+        var baseline = https.HandshakeTimeout;
+
+        KestrelPeerTransportServer.ApplyTlsLimits(new PeerTransportServerOptions(), https);
+        https.HandshakeTimeout.Should().Be(baseline);
+
+        KestrelPeerTransportServer.ApplyTlsLimits(
+            new PeerTransportServerOptions { TlsHandshakeTimeout = TimeSpan.FromSeconds(5) }, https);
+        https.HandshakeTimeout.Should().Be(TimeSpan.FromSeconds(5));
     }
 
     [Test]

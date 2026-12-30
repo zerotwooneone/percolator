@@ -58,6 +58,10 @@ public static class RelayServerServiceCollectionExtensions
         // with an explicit blob root register their own earlier and TryAdd yields.
         services.TryAddSingleton(new BlobStagingOptions(LocalFileChunkStore.DefaultStorageDirectory));
 
+        // Endpoint rate limiters are process-wide: endpoints activate per call inside a
+        // fresh DI scope, so limiter state must live on the container as a singleton.
+        services.TryAddSingleton<RelayEndpointRateLimiters>();
+
         services.TryAddScoped<AuthenticatedRelayEndpoint>();
         services.TryAddScoped<UnauthenticatedDeliveryEndpoint>();
         services.TryAddScoped<AnonymousGroupRelayEndpoint>();

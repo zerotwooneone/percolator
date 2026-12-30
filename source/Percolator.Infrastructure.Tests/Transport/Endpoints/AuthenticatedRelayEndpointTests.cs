@@ -108,10 +108,14 @@ public sealed class AuthenticatedRelayEndpointTests
     private static byte[] ValidSecret32() =>
         Enumerable.Range(0, 32).Select(i => (byte)(i * 31 + 7)).ToArray();
 
+    private static byte[] ValidSecret16() =>
+        Enumerable.Range(0, 16).Select(i => (byte)(i * 31 + 7)).ToArray();
+
     private static AuthenticatedRelayEndpoint CreateSut(RelayHostingPolicy? policy = null, StubPendingRegRepo? pendingRepo = null)
     {
         var time = new FixedTime();
         var engine = new SignalCryptoEngine(new CryptographyOptions());
+        var policyProvider = new StubPolicyProvider(policy ?? RelayHostingPolicy.Default);
         var broker = new Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker>.Instance);
         return new AuthenticatedRelayEndpoint(
@@ -119,7 +123,7 @@ public sealed class AuthenticatedRelayEndpointTests
             broker,
             new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
             engine,
-            new StubPolicyProvider(policy ?? RelayHostingPolicy.Default),
+            policyProvider,
             new StubLocalAssociationRepo(),
             pendingRepo ?? new StubPendingRegRepo(),
             new StubRateLimiter(),
@@ -129,7 +133,8 @@ public sealed class AuthenticatedRelayEndpointTests
             Microsoft.Extensions.Logging.Abstractions.NullLogger<AuthenticatedRelayEndpoint>.Instance,
             PublicIdentityId.New(),
             new StubSigningKeyProvider(engine),
-            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), time));
+            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), time),
+            new RelayEndpointRateLimiters(policyProvider, time));
     }
 
     [Test]
@@ -141,7 +146,7 @@ public sealed class AuthenticatedRelayEndpointTests
             OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
             DeviceId = 1,
             RegistrationId = 0, // Must be 1..16383
-            DeliveryToken = ByteString.CopyFrom(new byte[16]),
+            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
             DrainToken = ByteString.CopyFrom(ValidSecret32())
         };
 
@@ -180,7 +185,7 @@ public sealed class AuthenticatedRelayEndpointTests
             OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
             DeviceId = 1,
             RegistrationId = 42,
-            DeliveryToken = ByteString.CopyFrom(new byte[16]),
+            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
             DrainToken = ByteString.CopyFrom(ValidSecret32()),
             ExistingDrainToken = ByteString.CopyFrom(ValidSecret32())
         };
@@ -202,7 +207,7 @@ public sealed class AuthenticatedRelayEndpointTests
             OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
             DeviceId = 1,
             RegistrationId = 42,
-            DeliveryToken = ByteString.CopyFrom(new byte[16]),
+            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
             DrainToken = ByteString.CopyFrom(ValidSecret32()),
             ExistingDrainToken = ByteString.CopyFrom(ValidSecret32())
         };
@@ -228,7 +233,7 @@ public sealed class AuthenticatedRelayEndpointTests
             OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
             DeviceId = 1,
             RegistrationId = 42,
-            DeliveryToken = ByteString.CopyFrom(new byte[16]),
+            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
             DrainToken = ByteString.CopyFrom(ValidSecret32()),
             ExistingDrainToken = ByteString.CopyFrom(ValidSecret32())
         };
@@ -253,7 +258,7 @@ public sealed class AuthenticatedRelayEndpointTests
             OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
             DeviceId = 1,
             RegistrationId = 42,
-            DeliveryToken = ByteString.CopyFrom(new byte[16]),
+            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
             DrainToken = ByteString.CopyFrom(ValidSecret32()),
             ExistingDrainToken = ByteString.CopyFrom(ValidSecret32())
         };

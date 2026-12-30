@@ -63,6 +63,20 @@ public sealed class PreAuthIngressInterceptor : Interceptor
         return continuation(requestStream, context);
     }
 
+    public override Task DuplexStreamingServerHandler<TRequest, TResponse>(
+        IAsyncStreamReader<TRequest> requestStream,
+        IServerStreamWriter<TResponse> responseStream,
+        ServerCallContext context,
+        DuplexStreamingServerMethod<TRequest, TResponse> continuation)
+    {
+        if (!_rateLimiter.TryConsume(ResolveRemoteIp(context)))
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded."));
+        }
+
+        return continuation(requestStream, responseStream, context);
+    }
+
     private static IPAddress? ResolveRemoteIp(ServerCallContext context)
     {
         try

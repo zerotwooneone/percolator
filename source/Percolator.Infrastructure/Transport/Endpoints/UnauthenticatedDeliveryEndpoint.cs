@@ -56,7 +56,8 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         IDateTimeProvider timeProvider,
         PublicIdentityId relayIdentityId,
         BlobStagingOptions blobStagingOptions,
-        IPreAuthRateLimiter preAuthRateLimiter)
+        IPreAuthRateLimiter preAuthRateLimiter,
+        RelayEndpointRateLimiters rateLimiters)
     {
         _profileRepository = profileRepository ?? throw new ArgumentNullException(nameof(profileRepository));
         _chunkStore = chunkStore ?? throw new ArgumentNullException(nameof(chunkStore));
@@ -73,19 +74,9 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             : throw new ArgumentException("Relay identity must be a valid PublicIdentityId — the hosting exchange must set it before endpoints are constructed.", nameof(relayIdentityId));
         _blobStagingOptions = blobStagingOptions ?? throw new ArgumentNullException(nameof(blobStagingOptions));
         _preAuthRateLimiter = preAuthRateLimiter ?? throw new ArgumentNullException(nameof(preAuthRateLimiter));
-        var policy = _policyProvider.GetPolicy();
-        _inboundBytesLimiter = new InMemoryAuthenticatedMemberRateLimiter(
-            new AuthenticatedMemberRateLimiterOptions
-            {
-                MaxRequestsPerMinute = Math.Max(1, policy.MaxInboundEnvelopeBytesPerMinute),
-                Window = TimeSpan.FromMinutes(1)
-            }, _timeProvider);
-        _anonymousFetchPairLimiter = new InMemoryAuthenticatedMemberRateLimiter(
-            new AuthenticatedMemberRateLimiterOptions
-            {
-                MaxRequestsPerMinute = Math.Max(1, policy.PreKeyFetchBurst),
-                Window = TimeSpan.FromTicks(Math.Max(1, policy.PreKeyFetchRefillInterval.Ticks) * Math.Max(1, policy.PreKeyFetchBurst))
-            }, _timeProvider);
+        ArgumentNullException.ThrowIfNull(rateLimiters);
+        _inboundBytesLimiter = rateLimiters.InboundEnvelopeBytes;
+        _anonymousFetchPairLimiter = rateLimiters.AnonymousPreKeyFetchPair;
     }
 
     public override async Task<EnqueueMailboxResponseProto> EnqueueMailbox(EnqueueMailboxRequestProto request, ServerCallContext context)
@@ -157,6 +148,22 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
 
             default:
                 throw new RpcException(new Status(StatusCode.PermissionDenied, "Either delivery_token or group_send_token is required for unauthenticated mailbox delivery."));
+        }
+
+        // Verify the presented UAK before charging the destination byte bucket —
+        // an unauthenticated caller with a bogus token must not be able to drain
+        // a victim's inbound budget. The UAK ring is account-wide and pinned on
+        // every device row, so the primary row is authoritative.
+        if (deliveryToken != null)
+        {
+            var primaryAccount = new RelayDeviceAccountId(targetIdentityId, DeviceId.Primary);
+            bool uakValid = await _capabilityStore.VerifyDeliveryTokenAsync(
+                primaryAccount, deliveryToken, context.CancellationToken);
+            if (!uakValid)
+            {
+                _preAuthRateLimiter.RecordAuthFailure(remoteIp);
+                throw new RpcException(new Status(StatusCode.PermissionDenied, "DELIVERY_TOKEN_INVALID"));
+            }
         }
 
         var now = _timeProvider.UtcNow;
@@ -267,6 +274,14 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             throw new RpcException(new Status(StatusCode.ResourceExhausted, "MRM payload exceeds relay mailbox quota."));
         }
 
+        // Auth-throttle check must precede the native MRM parse — otherwise a
+        // throttled source can still burn CPU in ParseAndSliceMrm.
+        var remoteIp = ResolveRemoteIp(context);
+        if (_preAuthRateLimiter.IsAuthThrottled(remoteIp))
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, "Too many authentication failures from this source."));
+        }
+
         IReadOnlyList<Signal.Interop.SignalCrypto.SealedSenderMrmRecipient> slicedRecipients;
         try
         {
@@ -302,12 +317,6 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             {
                 uniqueRecipientIds.Add(recipientId);
             }
-        }
-
-        var remoteIp = ResolveRemoteIp(context);
-        if (_preAuthRateLimiter.IsAuthThrottled(remoteIp))
-        {
-            throw new RpcException(new Status(StatusCode.Unavailable, "Too many authentication failures from this source."));
         }
 
         var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
@@ -505,10 +514,11 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                 throw new RpcException(new Status(StatusCode.PermissionDenied, "Either delivery_token or group_send_token is required."));
         }
 
-        // (blinded source IP → target) dispense limiter: bounds anonymous pre-key pool
-        // draining without storing the caller's raw address.
-        var ipKey = Convert.ToHexString(SHA256.HashData(remoteIp?.GetAddressBytes() ?? [0])[..8]);
-        if (!await _anonymousFetchPairLimiter.TryConsumeAsync(targetOwnerId, $"anon.fetch:{ipKey}", ct: context.CancellationToken))
+        // Destination-scoped dispense limiter keyed on the target only: an unsalted
+        // hash of the caller's IP is trivially reversible and would record a
+        // (sender IP → target identity) social-graph edge in memory. The caller IP
+        // contributes nothing to the key (RH-003 / metadata minimization).
+        if (!await _anonymousFetchPairLimiter.TryConsumeAsync(targetOwnerId, "anon.fetch", ct: context.CancellationToken))
         {
             throw new RpcException(new Status(StatusCode.ResourceExhausted, "Anonymous pre-key fetch rate exceeded."));
         }
@@ -648,12 +658,6 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             throw new RpcException(new Status(StatusCode.InvalidArgument, $"Ciphertext package must be exactly {RelayHostedProfileSlot.ExactPackageSizeBytes} bytes."));
         }
 
-        var tokenCheck = _ephemeralTokenStore.TryConsumeUploadFormToken(request.UploadToken.Span, request.Ciphertext.Length);
-        if (tokenCheck.IsFailure)
-        {
-            throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
-        }
-
         try
         {
             var locator = BlindedProfileLocator.FromSpan(request.BlindedLocator.Span);
@@ -665,6 +669,30 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             if (createResult.IsFailure)
             {
                 throw new RpcException(new Status(StatusCode.InvalidArgument, createResult.Error!.Description));
+            }
+
+            // Pre-validate write token and revision before consuming the single-use
+            // upload token — a rejected write must not burn the caller's token.
+            // SaveSlotAsync still performs the authoritative atomic re-check.
+            var existing = await _profileRepository.GetSlotAsync(locator, context.CancellationToken);
+            if (existing != null)
+            {
+                var presentedHash = SHA256.HashData(writeToken.Span);
+                if (!CryptographicOperations.FixedTimeEquals(existing.WriteTokenHash, presentedHash))
+                {
+                    throw new RpcException(new Status(StatusCode.Aborted, "Invalid write token for profile slot."));
+                }
+
+                if (request.Revision <= existing.Revision)
+                {
+                    throw new RpcException(new Status(StatusCode.Aborted, "New profile revision must be strictly greater than current revision."));
+                }
+            }
+
+            var tokenCheck = _ephemeralTokenStore.TryConsumeUploadFormToken(request.UploadToken.Span, request.Ciphertext.Length);
+            if (tokenCheck.IsFailure)
+            {
+                throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
             }
 
             var saveResult = await _profileRepository.SaveSlotAsync(createResult.Value!, context.CancellationToken);

@@ -63,6 +63,9 @@ public sealed class InMemoryPreAuthRateLimiter : IPreAuthRateLimiter, IDisposabl
     private readonly IngressSlot[] _ingressSlots;
     private readonly FailureSlot[] _failureSlots;
     private byte[] _blindingSalt = RandomNumberGenerator.GetBytes(32);
+    // Retired salt held for one extra epoch before zeroization — a thread that read
+    // the previous reference may still be inside the HMAC when rotation swaps it.
+    private byte[]? _retiredSalt;
     private long _saltIssuedSecond = -1;
     private long _ingressDropCount;
     private long _authThrottleCount;
@@ -85,11 +88,8 @@ public sealed class InMemoryPreAuthRateLimiter : IPreAuthRateLimiter, IDisposabl
 
     public bool TryConsume(IPAddress? remoteAddress)
     {
-        if (remoteAddress is null)
-        {
-            return true;
-        }
-
+        // A null source address is not a bypass — it maps to one shared sentinel
+        // bucket so anonymous/unresolvable callers are still bounded.
         var nowSecond = _clock.UtcNow.ToUnixTimeSeconds();
         var blindedKey = BlindKey(remoteAddress, nowSecond);
         var index = (int)(blindedKey % (ulong)_ingressSlots.Length);
@@ -129,11 +129,6 @@ public sealed class InMemoryPreAuthRateLimiter : IPreAuthRateLimiter, IDisposabl
 
     public bool IsAuthThrottled(IPAddress? remoteAddress)
     {
-        if (remoteAddress is null)
-        {
-            return false;
-        }
-
         var nowSecond = _clock.UtcNow.ToUnixTimeSeconds();
         var blindedKey = BlindKey(remoteAddress, nowSecond);
         var index = (int)(blindedKey % (ulong)_failureSlots.Length);
@@ -159,11 +154,6 @@ public sealed class InMemoryPreAuthRateLimiter : IPreAuthRateLimiter, IDisposabl
 
     public void RecordAuthFailure(IPAddress? remoteAddress)
     {
-        if (remoteAddress is null)
-        {
-            return;
-        }
-
         var nowSecond = _clock.UtcNow.ToUnixTimeSeconds();
         var blindedKey = BlindKey(remoteAddress, nowSecond);
         var index = (int)(blindedKey % (ulong)_failureSlots.Length);
@@ -183,7 +173,7 @@ public sealed class InMemoryPreAuthRateLimiter : IPreAuthRateLimiter, IDisposabl
         }
     }
 
-    private ulong BlindKey(IPAddress remoteAddress, long nowSecond)
+    private ulong BlindKey(IPAddress? remoteAddress, long nowSecond)
     {
         var rotationSeconds = Math.Max(60, (long)_options.BlindingSaltRotation.TotalSeconds);
         var currentEpoch = nowSecond / rotationSeconds;
@@ -198,25 +188,40 @@ public sealed class InMemoryPreAuthRateLimiter : IPreAuthRateLimiter, IDisposabl
                 {
                     var fresh = RandomNumberGenerator.GetBytes(32);
                     var old = Interlocked.Exchange(ref _blindingSalt, fresh);
-                    CryptographicOperations.ZeroMemory(old);
                     _saltIssuedSecond = nowSecond;
+
+                    // Zeroize only the salt retired two rotations ago — a concurrent
+                    // caller may still be HMAC-ing with the just-retired reference.
+                    var retired = Interlocked.Exchange(ref _retiredSalt, old);
+                    if (retired != null)
+                    {
+                        CryptographicOperations.ZeroMemory(retired);
+                    }
                 }
             }
         }
 
+        // Null addresses blind to a fixed sentinel key under the current salt —
+        // every unresolvable source shares one bucket instead of bypassing limiting.
         Span<byte> ipBytes = stackalloc byte[16];
-        if (!remoteAddress.TryWriteBytes(ipBytes, out int written))
+        var written = 0;
+        if (remoteAddress != null && !remoteAddress.TryWriteBytes(ipBytes, out written))
         {
             return 0;
         }
 
         Span<byte> mac = stackalloc byte[32];
-        HMACSHA256.HashData(_blindingSalt, ipBytes[..written], mac);
+        HMACSHA256.HashData(Volatile.Read(ref _blindingSalt), ipBytes[..written], mac);
         return BinaryPrimitives.ReadUInt64LittleEndian(mac);
     }
 
     public void Dispose()
     {
         CryptographicOperations.ZeroMemory(_blindingSalt);
+        var retired = Interlocked.Exchange(ref _retiredSalt, null);
+        if (retired != null)
+        {
+            CryptographicOperations.ZeroMemory(retired);
+        }
     }
 }

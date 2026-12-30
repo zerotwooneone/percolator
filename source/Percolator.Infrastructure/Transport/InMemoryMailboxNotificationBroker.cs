@@ -60,9 +60,7 @@ public sealed class InMemoryMailboxNotificationBroker : IMailboxNotificationBrok
                 return entry;
             });
 
-        _logger.LogDebug(
-            "Mailbox subscriber attached for owner {OwnerId} device {DeviceId}",
-            account.OwnerIdentityId.Value, account.DeviceId.Value);
+        _logger.LogDebug("Mailbox subscriber attached.");
 
         return new Subscription(() =>
         {
@@ -95,9 +93,7 @@ public sealed class InMemoryMailboxNotificationBroker : IMailboxNotificationBrok
         {
             if (_logger.IsEnabled(LogLevel.Debug))
             {
-                _logger.LogDebug(
-                    "No live mailbox subscriber for owner {OwnerId} device {DeviceId}; envelope {QueueId} waits for next session drain",
-                    account.OwnerIdentityId.Value, account.DeviceId.Value, envelope.QueueId.Value);
+                _logger.LogDebug("No live mailbox subscriber; envelope waits for next session drain.");
             }
             return;
         }
@@ -109,8 +105,7 @@ public sealed class InMemoryMailboxNotificationBroker : IMailboxNotificationBrok
         }
 
         _logger.LogDebug(
-            "Live push of envelope {QueueId} to subscriber of owner {OwnerId} device {DeviceId}: {Result}",
-            envelope.QueueId.Value, account.OwnerIdentityId.Value, account.DeviceId.Value,
+            "Live push to mailbox subscriber: {Result}",
             accepted ? "accepted" : "channel-full");
     }
 

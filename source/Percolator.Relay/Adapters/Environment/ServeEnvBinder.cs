@@ -73,6 +73,7 @@ internal static class ServeEnvBinder
     internal const string LimitsKeepAliveTimeoutKey = Prefix + "LIMITS__KEEPALIVETIMEOUT";
     internal const string LimitsMaxRequestHeaderCountKey = Prefix + "LIMITS__MAXREQUESTHEADERCOUNT";
     internal const string LimitsMaxRequestHeadersTotalSizeKey = Prefix + "LIMITS__MAXREQUESTHEADERSTOTALSIZE";
+    internal const string LimitsTlsHandshakeTimeoutKey = Prefix + "LIMITS__TLSHANDSHAKETIMEOUT";
 
     internal const string BlobMaxQuotaBytesKey = Prefix + "BLOBS__MAXQUOTABYTES";
     internal const string BlobTtlKey = Prefix + "BLOBS__TTL";
@@ -235,8 +236,9 @@ internal static class ServeEnvBinder
             Window = rateLimitWindow.Value,
         };
 
-        // H-1 transport bounds — every field optional; null leaves the
-        // PeerTransportServerOptions defaults in place (unpacked at T3A).
+        // H-1 transport bounds — every field optional; an unset bound resolves to
+        // the relay's documented default inside TransportLimits (unpacked at T3A),
+        // so a public relay is never left unbounded by omission.
         var maxConcurrentConnections = EnvParsing.OptionalNullablePositiveInt(env, LimitsMaxConcurrentConnectionsKey);
         if (maxConcurrentConnections.IsFailure)
         {
@@ -303,6 +305,12 @@ internal static class ServeEnvBinder
             return Fail(maxRequestHeadersTotalSize.Error);
         }
 
+        var tlsHandshakeTimeout = EnvParsing.OptionalNullableSeconds(env, LimitsTlsHandshakeTimeoutKey);
+        if (tlsHandshakeTimeout.IsFailure)
+        {
+            return Fail(tlsHandshakeTimeout.Error);
+        }
+
         var transportLimits = TransportLimits.Create(
             maxConcurrentConnections: maxConcurrentConnections.Value,
             maxStreamsPerConnection: maxStreamsPerConnection.Value,
@@ -314,7 +322,8 @@ internal static class ServeEnvBinder
             requestHeadersTimeout: requestHeadersTimeout.Value,
             keepAliveTimeout: keepAliveTimeout.Value,
             maxRequestHeaderCount: maxRequestHeaderCount.Value,
-            maxRequestHeadersTotalSize: maxRequestHeadersTotalSize.Value);
+            maxRequestHeadersTotalSize: maxRequestHeadersTotalSize.Value,
+            tlsHandshakeTimeout: tlsHandshakeTimeout.Value);
         if (transportLimits.IsFailure)
         {
             return Fail(transportLimits.Error);

@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using Percolator.Domain.Common;
 using Percolator.Domain.Identities.ValueObjects;
 
@@ -49,6 +51,12 @@ public sealed record RelayEndpoint
             {
                 return DomainResult<RelayEndpoint>.Failure(new DomainError(
                     "INVALID_RELAY_SCHEME", $"Invalid scheme '{uri.Scheme}'. Only '{SchemePrefix}' is supported."));
+            }
+
+            if (uri.Port == 0)
+            {
+                return DomainResult<RelayEndpoint>.Failure(new DomainError(
+                    "INVALID_RELAY_PORT", "Port '0' in relay endpoint is not usable — omit the port or supply a canonical one."));
             }
 
             if (uri.Port > 0 && !PortRange.DefaultDynamicRange.Contains(uri.Port))
@@ -107,6 +115,22 @@ public sealed record RelayEndpoint
                 return DomainResult<RelayEndpoint>.Failure(new DomainError(
                     "INVALID_RELAY_PORT", $"Port '{portPart}' in relay endpoint must be an integer between 1 and 65535."));
             }
+        }
+
+        if (trimmed.IndexOf(':') >= 0)
+        {
+            // Multiple colons without brackets: either a bare IPv6 literal host
+            // (a port cannot be expressed unbracketed) or malformed input. The
+            // bare-host path must not swallow it — an unbracketed "v6:tail" would
+            // otherwise produce a corrupted normalized endpoint.
+            if (IPAddress.TryParse(trimmed, out var ip) && ip.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                var v6Host = trimmed.ToLowerInvariant();
+                return DomainResult<RelayEndpoint>.Success(new RelayEndpoint($"{SchemePrefix}[{v6Host}]", v6Host, null));
+            }
+
+            return DomainResult<RelayEndpoint>.Failure(new DomainError(
+                "INVALID_RELAY_ENDPOINT", "IPv6 relay endpoints must be bracketed, e.g. percolator://[::1]:5100."));
         }
 
         var bareHost = trimmed.ToLowerInvariant();

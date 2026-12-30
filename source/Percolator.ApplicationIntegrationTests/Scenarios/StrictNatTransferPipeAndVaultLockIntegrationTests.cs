@@ -39,8 +39,13 @@ public sealed class StrictNatTransferPipeAndVaultLockIntegrationTests
     [Test]
     public async Task StrictNat_Tls13MtlsTransferPipeZeroDiskFallback_And_SubSecondVaultLockTeardownAndResume()
     {
+        // Issuance budgets are live singletons now — this scenario consumes more than
+        // the default 2-per-5-min transfer credentials across transfer1, accept, vault
+        // lock, unlock, and transfer2. Widen them: the scenario exercises the pipe
+        // feature set, not abuse bounds.
         var pipePolicy = new RelayHostingPolicy(
-            enabledFeatures: RelayFeatureFlags.DefaultCore | RelayFeatureFlags.SwarmTracker | RelayFeatureFlags.TransferPipe);
+            enabledFeatures: RelayFeatureFlags.DefaultCore | RelayFeatureFlags.SwarmTracker | RelayFeatureFlags.TransferPipe,
+            transferCredentialIssuanceBurst: 100_000);
         var relay = await _topology.CreateRelayAsync(pipePolicy).ConfigureAwait(false);
 
         string aliceDb = Path.Combine(_tempRoot, "alice_vault.db");

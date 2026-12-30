@@ -2,6 +2,7 @@ namespace Percolator.Infrastructure.Tests.Transport.Endpoints;
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -12,7 +13,9 @@ using Percolator.Application.Ports;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
+using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.Infrastructure.Plugins.BlobStorage;
 using Percolator.Infrastructure.Protos;
@@ -67,15 +70,18 @@ public sealed class UnauthenticatedDeliveryEndpointTests
         public DateTimeOffset UtcNow { get; set; } = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     }
 
-    private static UnauthenticatedDeliveryEndpoint CreateSut(RelayHostingPolicy? policy = null)
+    private static UnauthenticatedDeliveryEndpoint CreateSut(
+        RelayHostingPolicy? policy = null,
+        FakeRelayMailboxCapabilityStore? capabilityStore = null)
     {
         var time = new MutableTime();
+        var policyProvider = new StubPolicyProvider(policy ?? RelayHostingPolicy.Default);
         return new UnauthenticatedDeliveryEndpoint(
             new UnauthenticatedDeliveryEndpointTestsFakes.StubProfileRepo(),
             new StubChunkStore(),
-            new FakeRelayMailboxCapabilityStore(),
+            capabilityStore ?? new FakeRelayMailboxCapabilityStore(),
             new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
-            new StubPolicyProvider(policy ?? RelayHostingPolicy.Default),
+            policyProvider,
             new RelayEphemeralTokenStore(time),
             new NativeSealedSenderAdapter(),
             new ZkgroupCryptographyService(),
@@ -83,7 +89,8 @@ public sealed class UnauthenticatedDeliveryEndpointTests
             time,
             PublicIdentityId.New(),
             new BlobStagingOptions(Path.Combine(Path.GetTempPath(), "percolator-staging-" + Guid.NewGuid().ToString("N"))),
-            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), time));
+            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), time),
+            new RelayEndpointRateLimiters(policyProvider, time));
     }
 
     [Test]
@@ -122,11 +129,19 @@ public sealed class UnauthenticatedDeliveryEndpointTests
     public async Task EnqueueMailbox_ExceedingMailboxByteQuota_ThrowsResourceExhausted()
     {
         var policy = new RelayHostingPolicy(maxMailboxBytes: 64);
-        var sut = CreateSut(policy);
+        var capabilityStore = new FakeRelayMailboxCapabilityStore();
+        var sut = CreateSut(policy, capabilityStore);
+        var targetIdentityId = PublicIdentityId.New();
+        var uakBytes = Enumerable.Range(0, 16).Select(i => (byte)(i * 31 + 7)).ToArray();
+        await capabilityStore.RegisterDeviceAsync(
+            new RelayDeviceAccountId(targetIdentityId, DeviceId.Primary),
+            new RegistrationId(42),
+            DeliveryToken.FromSpan(uakBytes),
+            DrainToken.GenerateRandom());
         var request = new EnqueueMailboxRequestProto
         {
-            TargetIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
-            DeliveryToken = ByteString.CopyFrom(new byte[16])
+            TargetIdentityId = ByteString.CopyFrom(targetIdentityId.ToByteArray()),
+            DeliveryToken = ByteString.CopyFrom(uakBytes)
         };
         request.DeviceEnvelopes[1] = new DeviceEnvelopeProto
         {

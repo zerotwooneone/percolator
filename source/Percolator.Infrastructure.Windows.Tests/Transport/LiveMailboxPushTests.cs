@@ -2,8 +2,10 @@ namespace Percolator.Infrastructure.Windows.Tests.Transport;
 
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -167,6 +169,27 @@ public sealed class LiveMailboxPushTests
             => ValueTask.CompletedTask;
     }
 
+    private static int FindFreeCanonicalPort()
+    {
+        var range = PortRange.DefaultDynamicRange;
+        for (var port = range.MinPort; port <= range.MaxPort; port++)
+        {
+            try
+            {
+                var listener = new TcpListener(IPAddress.Loopback, port);
+                listener.Start();
+                listener.Stop();
+                return port;
+            }
+            catch (SocketException)
+            {
+                // Port already bound — try the next canonical port.
+            }
+        }
+
+        throw new InvalidOperationException($"No free TCP port in the canonical relay range {range}.");
+    }
+
     [Test]
     public async Task LiveMailboxPush_DeliversUnder2Seconds_WithoutReconcileTick()
     {
@@ -198,6 +221,9 @@ public sealed class LiveMailboxPushTests
         services.AddSingleton(typeof(PublicIdentityId), PublicIdentityId.New());
         services.AddSingleton<Percolator.Domain.Identities.Ports.IRelaySigningKeyProvider>(
             new StubSigningKeyProvider(new SignalCryptoEngine(new CryptographyOptions())));
+        services.AddSingleton<Percolator.Infrastructure.Transport.RelayEndpointRateLimiters>();
+        services.AddSingleton(new Percolator.Infrastructure.Plugins.BlobStorage.BlobStagingOptions(
+            Path.Combine(Path.GetTempPath(), "percolator-staging-" + Guid.NewGuid().ToString("N"))));
         services.AddSingleton<AuthenticatedRelayEndpoint>();
         services.AddSingleton<UnauthenticatedDeliveryEndpoint>();
 
@@ -213,7 +239,7 @@ public sealed class LiveMailboxPushTests
         await store.RegisterDeviceAsync(account, registrationId, deliveryToken, drainToken);
 
         await using var server = new KestrelPeerTransportServer(certProvider, serviceProvider, new PeerTransportServerOptions());
-        await server.StartAsync(IPAddress.Loopback, new PortNumber(0));
+        await server.StartAsync(IPAddress.Loopback, new PortNumber(FindFreeCanonicalPort()));
         server.BoundPort.Should().NotBeNull();
 
         var serverUri = new Uri($"https://127.0.0.1:{server.BoundPort!.Value.Value}");
@@ -292,7 +318,7 @@ public sealed class LiveMailboxPushTests
         await store.RegisterDeviceAsync(account, registrationId, deliveryToken, drainToken);
 
         await using var server = new KestrelPeerTransportServer(certProvider, serviceProvider, new PeerTransportServerOptions());
-        await server.StartAsync(IPAddress.Loopback, new PortNumber(0));
+        await server.StartAsync(IPAddress.Loopback, new PortNumber(FindFreeCanonicalPort()));
 
         var serverUri = new Uri($"https://127.0.0.1:{server.BoundPort!.Value.Value}");
         using var channelFactory = new PeerGrpcChannelFactory(new PeerGrpcChannelFactoryOptions(), new SystemDateTimeProvider());
@@ -386,6 +412,9 @@ public sealed class LiveMailboxPushTests
         services.AddSingleton(typeof(PublicIdentityId), PublicIdentityId.New());
         services.AddSingleton<Percolator.Domain.Identities.Ports.IRelaySigningKeyProvider>(
             new StubSigningKeyProvider(new SignalCryptoEngine(new CryptographyOptions())));
+        services.AddSingleton<Percolator.Infrastructure.Transport.RelayEndpointRateLimiters>();
+        services.AddSingleton(new Percolator.Infrastructure.Plugins.BlobStorage.BlobStagingOptions(
+            Path.Combine(Path.GetTempPath(), "percolator-staging-" + Guid.NewGuid().ToString("N"))));
         services.AddSingleton<AuthenticatedRelayEndpoint>();
         services.AddSingleton<UnauthenticatedDeliveryEndpoint>();
         return services;
