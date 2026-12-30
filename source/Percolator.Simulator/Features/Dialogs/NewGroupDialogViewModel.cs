@@ -141,7 +141,7 @@ public sealed partial class NewGroupDialogViewModel : ViewModelBase
         try
         {
             var selectedMembers = Contacts.Where(c => c.IsSelected).Select(c => c.ContactId).ToList();
-            var result = await _facade.CreateGroupAsync(GroupTitle.Trim(), SelectedRelay.Endpoint, selectedMembers, ct);
+            var result = await _facade.CreateGroupAsync(GroupTitle.Trim(), SelectedRelay.Endpoint, selectedMembers, ct: ct);
             if (result.IsSuccess)
             {
                 _dialogContext.Close(result.Value);
