@@ -18,6 +18,5 @@ public interface IDistributedTrackerPort
         SwarmRendezvousId rendezvousId,
         EphemeralSwarmPeerId ephemeralPeerId,
         RelayEndpoint? relayEndpoint = null,
-        RelayTransferCredential? transferCredential = null,
         CancellationToken ct = default);
 }

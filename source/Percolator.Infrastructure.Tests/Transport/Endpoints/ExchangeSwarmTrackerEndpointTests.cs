@@ -37,7 +37,7 @@ public class ExchangeSwarmTrackerEndpointTests
     }
 
     [Test]
-    public async Task Unregister_WithoutTransferCredential_IsRejected()
+    public async Task Unregister_WithoutPeerKey_IsRejected()
     {
         var timeProvider = new SystemDateTimeProvider();
         var registry = new InMemorySwarmTrackerRegistry(timeProvider);
@@ -51,12 +51,46 @@ public class ExchangeSwarmTrackerEndpointTests
         }, new TestServerCallContext());
 
         var ex = await act.Should().ThrowAsync<RpcException>();
-        ex.Which.Status.StatusCode.Should().Be(StatusCode.PermissionDenied);
-        ex.Which.Status.Detail.Should().Be("TRANSFER_CREDENTIAL_INVALID");
+        ex.Which.Status.StatusCode.Should().Be(StatusCode.InvalidArgument);
     }
 
     [Test]
-    public async Task Unregister_WithValidTransferCredential_RemovesPeer()
+    public async Task Unregister_WithMatchingPeerKey_RemovesPeer()
+    {
+        var timeProvider = new SystemDateTimeProvider();
+        var registry = new InMemorySwarmTrackerRegistry(timeProvider);
+        var tokenStore = new RelayEphemeralTokenStore(timeProvider);
+        var endpoint = CreateEndpoint(tokenStore, registry);
+
+        var credential = tokenStore.IssueTransferCredential().Value!;
+        var rendezvous = new byte[32];
+        rendezvous[0] = 1;
+        var peerId = new byte[32];
+        peerId[0] = 2;
+        var peerKey = new byte[32];
+        peerKey[0] = 3;
+
+        await endpoint.Announce(new SwarmAnnounceRequestProto
+        {
+            SwarmRendezvousId = ByteString.CopyFrom(rendezvous),
+            EphemeralPeerId = ByteString.CopyFrom(peerId),
+            PeerRole = 1u,
+            RelayTransferCredential = ByteString.CopyFrom(credential.Token),
+            PeerKey = ByteString.CopyFrom(peerKey)
+        }, new TestServerCallContext());
+
+        var response = await endpoint.Unregister(new SwarmUnregisterRequestProto
+        {
+            SwarmRendezvousId = ByteString.CopyFrom(rendezvous),
+            EphemeralPeerId = ByteString.CopyFrom(peerId),
+            PeerKey = ByteString.CopyFrom(peerKey)
+        }, new TestServerCallContext());
+
+        response.Removed.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task Unregister_WithForeignPeerKey_LeavesPeerTracked()
     {
         var timeProvider = new SystemDateTimeProvider();
         var registry = new InMemorySwarmTrackerRegistry(timeProvider);
@@ -74,17 +108,59 @@ public class ExchangeSwarmTrackerEndpointTests
             SwarmRendezvousId = ByteString.CopyFrom(rendezvous),
             EphemeralPeerId = ByteString.CopyFrom(peerId),
             PeerRole = 1u,
-            RelayTransferCredential = ByteString.CopyFrom(credential.Token)
+            RelayTransferCredential = ByteString.CopyFrom(credential.Token),
+            PeerKey = ByteString.CopyFrom(new byte[32])
         }, new TestServerCallContext());
 
+        var attackerKey = new byte[32];
+        attackerKey[0] = 9;
         var response = await endpoint.Unregister(new SwarmUnregisterRequestProto
         {
             SwarmRendezvousId = ByteString.CopyFrom(rendezvous),
             EphemeralPeerId = ByteString.CopyFrom(peerId),
-            RelayTransferCredential = ByteString.CopyFrom(credential.Token)
+            PeerKey = ByteString.CopyFrom(attackerKey)
         }, new TestServerCallContext());
 
-        response.Removed.Should().BeTrue();
+        response.Removed.Should().BeFalse();
+        registry.GetActivePeerCount(rendezvous).Should().Be(1);
+    }
+
+    [Test]
+    public async Task Announce_WithConflictingPeerKey_IsDenied()
+    {
+        var timeProvider = new SystemDateTimeProvider();
+        var registry = new InMemorySwarmTrackerRegistry(timeProvider);
+        var tokenStore = new RelayEphemeralTokenStore(timeProvider);
+        var endpoint = CreateEndpoint(tokenStore, registry);
+
+        var credential = tokenStore.IssueTransferCredential().Value!;
+        var rendezvous = new byte[32];
+        rendezvous[0] = 1;
+        var peerId = new byte[32];
+        peerId[0] = 2;
+
+        await endpoint.Announce(new SwarmAnnounceRequestProto
+        {
+            SwarmRendezvousId = ByteString.CopyFrom(rendezvous),
+            EphemeralPeerId = ByteString.CopyFrom(peerId),
+            PeerRole = 1u,
+            RelayTransferCredential = ByteString.CopyFrom(credential.Token),
+            PeerKey = ByteString.CopyFrom(new byte[32])
+        }, new TestServerCallContext());
+
+        var attackerKey = new byte[32];
+        attackerKey[0] = 9;
+        var act = () => endpoint.Announce(new SwarmAnnounceRequestProto
+        {
+            SwarmRendezvousId = ByteString.CopyFrom(rendezvous),
+            EphemeralPeerId = ByteString.CopyFrom(peerId),
+            PeerRole = 2u,
+            RelayTransferCredential = ByteString.CopyFrom(credential.Token),
+            PeerKey = ByteString.CopyFrom(attackerKey)
+        }, new TestServerCallContext());
+
+        var ex = await act.Should().ThrowAsync<RpcException>();
+        ex.Which.Status.StatusCode.Should().Be(StatusCode.PermissionDenied);
     }
 
     [Test]

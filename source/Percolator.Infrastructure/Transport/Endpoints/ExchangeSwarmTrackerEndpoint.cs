@@ -1,6 +1,7 @@
 namespace Percolator.Infrastructure.Transport.Endpoints;
 
 using System;
+using System.Net;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
@@ -68,17 +69,28 @@ public sealed class ExchangeSwarmTrackerEndpoint : SwarmTrackerService.SwarmTrac
                 "PeerRole must be 1 (Seeder) or 2 (Leecher)."));
         }
 
+        if (request.PeerKey.Length != 32)
+        {
+            throw new RpcException(new Status(
+                StatusCode.InvalidArgument,
+                "PeerKey must be exactly 32 bytes."));
+        }
+
         var result = _registry.Announce(
             request.SwarmRendezvousId.Span,
             request.EphemeralPeerId.Span,
+            request.PeerKey.Span,
             request.PeerRole,
             policy);
 
         if (result.IsFailure)
         {
-            var code = result.Error.Code is "SWARM_QUOTA_EXCEEDED" or "SWARM_PEER_QUOTA_EXCEEDED"
-                ? StatusCode.ResourceExhausted
-                : StatusCode.InvalidArgument;
+            var code = result.Error.Code switch
+            {
+                "SWARM_QUOTA_EXCEEDED" or "SWARM_PEER_QUOTA_EXCEEDED" => StatusCode.ResourceExhausted,
+                "SWARM_PEER_KEY_MISMATCH" => StatusCode.PermissionDenied,
+                _ => StatusCode.InvalidArgument,
+            };
             throw new RpcException(new Status(code, result.Error.Description));
         }
 
@@ -95,8 +107,19 @@ public sealed class ExchangeSwarmTrackerEndpoint : SwarmTrackerService.SwarmTrac
         var stunEndpoint = _stunEndpointProvider.BoundEndpoint;
         if (stunEndpoint != null)
         {
-            response.StunHost = stunEndpoint.Address.ToString();
-            response.StunPort = (uint)stunEndpoint.Port;
+            // When the responder binds an unspecified address (0.0.0.0/[::]) the literal
+            // bind address is useless to remote callers — omit stun_host so clients fall
+            // back to the relay host they already dialed, and still report the port.
+            if (!IPAddress.IsLoopback(stunEndpoint.Address) &&
+                (stunEndpoint.Address.Equals(IPAddress.Any) || stunEndpoint.Address.Equals(IPAddress.IPv6Any)))
+            {
+                response.StunPort = (uint)stunEndpoint.Port;
+            }
+            else
+            {
+                response.StunHost = stunEndpoint.Address.ToString();
+                response.StunPort = (uint)stunEndpoint.Port;
+            }
         }
 
         return Task.FromResult(response);
@@ -114,22 +137,22 @@ public sealed class ExchangeSwarmTrackerEndpoint : SwarmTrackerService.SwarmTrac
                 "SwarmTracker feature is disabled on this relay."));
         }
 
-        var credCheck = _ephemeralTokenStore.ValidateTransferCredential(request.RelayTransferCredential.Span);
-        if (credCheck.IsFailure)
-        {
-            throw new RpcException(new Status(
-                StatusCode.PermissionDenied,
-                "TRANSFER_CREDENTIAL_INVALID"));
-        }
-
-        if (request.SwarmRendezvousId.Length != 32 || request.EphemeralPeerId.Length != 32)
+        if (request.SwarmRendezvousId.Length != 32 ||
+            request.EphemeralPeerId.Length != 32 ||
+            request.PeerKey.Length != 32)
         {
             throw new RpcException(new Status(
                 StatusCode.InvalidArgument,
-                "SwarmRendezvousId and EphemeralSwarmPeerId must each be exactly 32 bytes."));
+                "SwarmRendezvousId, EphemeralSwarmPeerId, and PeerKey must each be exactly 32 bytes."));
         }
 
-        bool removed = _registry.Unregister(request.SwarmRendezvousId.Span, request.EphemeralPeerId.Span);
+        // peer_key proves ownership of the peer slot — no transfer credential needed:
+        // avoids an authenticated credential RPC on every teardown (temporal
+        // de-anonymization) while blocking in-swarm griefing.
+        bool removed = _registry.Unregister(
+            request.SwarmRendezvousId.Span,
+            request.EphemeralPeerId.Span,
+            request.PeerKey.Span);
         return Task.FromResult(new SwarmUnregisterResponseProto { Removed = removed });
     }
 }

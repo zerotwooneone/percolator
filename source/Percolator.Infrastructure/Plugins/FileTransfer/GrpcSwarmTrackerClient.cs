@@ -3,6 +3,7 @@ namespace Percolator.Infrastructure.Plugins.FileTransfer;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -20,11 +21,15 @@ using Percolator.Infrastructure.Transport;
 /// <see cref="IRelayRegistrationRepository"/> when not explicitly supplied.
 /// Thread-safe Singleton; zero local JSON, zero Persona IDs.
 /// </summary>
-public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
+public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort, IDisposable
 {
     private readonly IPeerGrpcChannelFactory _channelFactory;
     private readonly IRelayRegistrationRepository _registrationRepository;
     private readonly IRelayTransferCredentialClient _transferCredentialClient;
+
+    // Per-process CSPRNG seed for deriving swarm peer keys; lives only in RAM and is
+    // zeroized on dispose so peer keys cannot be reconstructed after vault lock.
+    private readonly byte[] _peerKeySeed = RandomNumberGenerator.GetBytes(32);
 
     public GrpcSwarmTrackerClient(
         IPeerGrpcChannelFactory channelFactory,
@@ -34,6 +39,24 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
         _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
         _registrationRepository = registrationRepository ?? throw new ArgumentNullException(nameof(registrationRepository));
         _transferCredentialClient = transferCredentialClient ?? throw new ArgumentNullException(nameof(transferCredentialClient));
+    }
+
+    public void Dispose()
+    {
+        CryptographicOperations.ZeroMemory(_peerKeySeed);
+    }
+
+    /// <summary>
+    /// Deterministic per-(swarm, peer) slot-ownership secret. The relay stores only
+    /// SHA-256(peer_key), so this value proves ownership on re-announce and unregister
+    /// without revealing anything linkable to the peer list.
+    /// </summary>
+    private byte[] DerivePeerKey(SwarmRendezvousId rendezvousId, EphemeralSwarmPeerId ephemeralPeerId)
+    {
+        Span<byte> preimage = stackalloc byte[64];
+        rendezvousId.Span.CopyTo(preimage);
+        ephemeralPeerId.Span.CopyTo(preimage[32..]);
+        return HMACSHA256.HashData(_peerKeySeed, preimage);
     }
 
     public async ValueTask<SwarmAnnounceResult> AnnounceAsync(
@@ -64,15 +87,18 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
         var channel = _channelFactory.GetOrCreateChannel(exchangeUri, ChannelPoolKind.Unauthenticated);
         var client = new SwarmTrackerService.SwarmTrackerServiceClient(channel);
 
+        var peerKey = DerivePeerKey(rendezvousId, ephemeralPeerId);
         var request = new SwarmAnnounceRequestProto
         {
             SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
             EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span),
             PeerRole = role == SwarmPeerRole.Seeder ? 1u : 2u,
-            RelayTransferCredential = ByteString.CopyFrom(Convert.FromBase64String(credential.Token))
+            RelayTransferCredential = ByteString.CopyFrom(Convert.FromBase64String(credential.Token)),
+            PeerKey = ByteString.CopyFrom(peerKey)
         };
 
         var response = await client.AnnounceAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
+        CryptographicOperations.ZeroMemory(peerKey);
 
         var activePeers = new List<EphemeralSwarmPeerId>(response.ActiveEphemeralPeerIds.Count);
         foreach (var peerBytes in response.ActiveEphemeralPeerIds)
@@ -100,7 +126,6 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
         SwarmRendezvousId rendezvousId,
         EphemeralSwarmPeerId ephemeralPeerId,
         RelayEndpoint? relayEndpoint = null,
-        RelayTransferCredential? transferCredential = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(rendezvousId);
@@ -112,25 +137,26 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
             return;
         }
 
-        transferCredential = await ResolveTransferCredentialAsync(exchangeUri, relayEndpoint, transferCredential, ct).ConfigureAwait(false);
-        if (transferCredential == null)
-        {
-            // Best-effort unregister: without a tenant credential the relay will
-            // reject the call, and the swarm entry TTLs out on its own.
-            return;
-        }
-
         var channel = _channelFactory.GetOrCreateChannel(exchangeUri, ChannelPoolKind.Unauthenticated);
         var client = new SwarmTrackerService.SwarmTrackerServiceClient(channel);
 
+        // peer_key proves slot ownership — no authenticated credential RPC on teardown.
+        var peerKey = DerivePeerKey(rendezvousId, ephemeralPeerId);
         var request = new SwarmUnregisterRequestProto
         {
             SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
             EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span),
-            RelayTransferCredential = ByteString.CopyFrom(Convert.FromBase64String(transferCredential.Token))
+            PeerKey = ByteString.CopyFrom(peerKey)
         };
 
-        await client.UnregisterAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
+        try
+        {
+            await client.UnregisterAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(peerKey);
+        }
     }
 
     private async ValueTask<RelayTransferCredential?> ResolveTransferCredentialAsync(
@@ -144,8 +170,12 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
             return credential;
         }
 
+        // Resolve only against the registration whose endpoint matches the target relay —
+        // picking a binding across all personas leaks that persona's OwnerIdentityId to
+        // an unrelated relay during the authenticated credential RPC.
         var registrations = await _registrationRepository.GetAllAsync(ct).ConfigureAwait(false);
-        var binding = registrations.SelectMany(r => r.Bindings).FirstOrDefault();
+        var registration = registrations.FirstOrDefault(r => r.Endpoint.ToUri() == exchangeUri);
+        var binding = registration?.Bindings.FirstOrDefault();
         if (binding == null)
         {
             return null;

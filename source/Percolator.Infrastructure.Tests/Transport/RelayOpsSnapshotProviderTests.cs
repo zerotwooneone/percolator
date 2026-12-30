@@ -39,6 +39,7 @@ public sealed class RelayOpsSnapshotProviderTests
         swarmRegistry.Announce(
             RandomNumberGenerator.GetBytes(32),
             RandomNumberGenerator.GetBytes(32),
+            RandomNumberGenerator.GetBytes(32),
             peerRole: 1,
             RelayHostingPolicy.Default).IsSuccess.Should().BeTrue();
 
