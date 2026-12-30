@@ -80,7 +80,8 @@ public sealed class ActionHandlerAndQueryTests
             _runtime,
             _certStore,
             _transportStore,
-            _relayCredentialClient);
+            _relayCredentialClient,
+            new FakeChannelRelayLookup());
 
         _reaperService = new TransferOfferReaperService(_sessionRepo, _clock);
     }
@@ -254,7 +255,7 @@ public sealed class ActionHandlerAndQueryTests
             StreamAuthToken.Generate(),
             DirectWanPolicy.DisabledByDefault,
             RelayRendezvous: new RelayRendezvousDescriptor(
-                RelayPipeEndpointUri.Parse("https://exchange.test.local/pipe/session"),
+                RelayPipeEndpointUri.Parse("https://exchange.test.local:5100/pipe/session"),
                 RelayPipeToken.Generate()),
             DirectCandidates: []));
 
@@ -310,8 +311,6 @@ public sealed class ActionHandlerAndQueryTests
         InMemoryTransferSessionRepository recipientRepo = new();
         InMemoryTransferSessionTransportStore recipientTransportStore = new();
         InMemoryFilterPolicyRepository policyRepo = new();
-        FakeRelayDirectory relayDirectory = new();
-        relayDirectory.AddLinkedRelay(RelayEndpoint.Parse("exchange.test.local"), recipientId);
         var payloadHandler = new FileTransferPayloadHandler(
             recipientRepo,
             policyRepo,
@@ -322,7 +321,7 @@ public sealed class ActionHandlerAndQueryTests
             new DirectBackgroundPayloadDispatcher(_payloadSender),
             _certStore,
             recipientTransportStore,
-            relayDirectory);
+            new FakeChannelRelayLookup());
 
         var inboundCtx = new InboundPayloadContext(
             channelId,
@@ -401,7 +400,7 @@ public sealed class ActionHandlerAndQueryTests
             new DirectBackgroundPayloadDispatcher(recipientSender),
             recipientCertStore,
             recipientTransportStore,
-            new FakeRelayDirectory());
+            new FakeChannelRelayLookup());
 
         await payloadHandler.HandleInboundAsync(new InboundPayloadContext(
             channelId,
@@ -425,7 +424,8 @@ public sealed class ActionHandlerAndQueryTests
             recipientRuntime,
             recipientCertStore,
             recipientTransportStore,
-            new FakeRelayTransferCredentialClient());
+            new FakeRelayTransferCredentialClient(),
+            new FakeChannelRelayLookup());
 
         DomainResult acceptResult = await recipientActionHandler.AcceptTransferAsync(
             sessionId,

@@ -90,7 +90,7 @@ public class PendingHandshakeEnvelopeSerializerTests
         byte[] certKeyBytes = new byte[32];
         Array.Fill(certKeyBytes, (byte)0x44);
         var groupChannelId = ChannelId.New();
-        var relayEndpoint = RelayEndpoint.Parse("percolator://relay.example.test:5001");
+        var relayEndpoint = RelayEndpoint.Parse("percolator://relay.example.test:5101");
 
         var envelope = CreateEnvelope(
             relayEndpoint: relayEndpoint,

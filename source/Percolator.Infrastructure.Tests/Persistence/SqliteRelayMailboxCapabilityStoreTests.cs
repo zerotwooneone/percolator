@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using NUnit.Framework;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
@@ -208,7 +209,7 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
         var d2 = new RelayDeviceAccountId(owner, new DeviceId(2));
         var uak = DeliveryToken.FromSpan(RandomBytes(16));
         await _store.RegisterDeviceAsync(d1, new RegistrationId(111u), uak, DrainToken.GenerateRandom());
-        await _store.LinkDeviceAsync(owner, new DeviceId(2), new RegistrationId(222u), DrainToken.GenerateRandom());
+        await _store.LinkDeviceAsync(owner, new DeviceId(2), new RegistrationId(222u), DrainToken.GenerateRandom(), RelayHostingPolicy.DefaultMaxDevicesPerAccount);
 
         // Missing d2 + stale d1 registration id
         var env1 = new MailboxEnvelope(EnvelopeId.New(), d1, new byte[] { 1, 2, 3 }, _timeProvider.UtcNow, _timeProvider.UtcNow.AddDays(1));
@@ -308,7 +309,7 @@ public sealed class SqliteRelayMailboxCapabilityStoreTests
         var drain1 = DrainToken.GenerateRandom();
 
         (await _store.RegisterDeviceAsync(d1, new RegistrationId(100u), uak1, drain1)).IsSuccess.Should().BeTrue();
-        (await _store.LinkDeviceAsync(owner, new DeviceId(2), new RegistrationId(200u), DrainToken.GenerateRandom())).IsSuccess.Should().BeTrue();
+        (await _store.LinkDeviceAsync(owner, new DeviceId(2), new RegistrationId(200u), DrainToken.GenerateRandom(), RelayHostingPolicy.DefaultMaxDevicesPerAccount)).IsSuccess.Should().BeTrue();
         (await _store.VerifyDeliveryTokenAsync(d2, uak1)).Should().BeTrue();
 
         // Rotate account UAK via primary device registration -> secondary device accepts uak2.

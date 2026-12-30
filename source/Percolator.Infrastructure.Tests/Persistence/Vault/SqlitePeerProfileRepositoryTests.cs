@@ -42,7 +42,7 @@ public class SqlitePeerProfileRepositoryTests
         MimeType = "image/png",
         ExpiresAtUtc = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero),
         StorageMode = BlobStorageMode.RelayHosted,
-        RelayEndpointUri = "percolator://relay.example.test:5001",
+        RelayEndpointUri = "percolator://relay.example.test:5101",
         BlurHash = "LEHV6nWB2yk8",
         InlineThumbnail = new byte[] { 0x09 },
         Waveform = new byte[] { 0x0A },
@@ -127,7 +127,7 @@ public class SqlitePeerProfileRepositoryTests
         var snapshot = new PeerProfileSourceSnapshot(
             ownerId,
             peerId,
-            "percolator://relay.example.test:5001",
+            "percolator://relay.example.test:5101",
             ProfileSourceType.Relay,
             metadata,
             locator,
@@ -140,7 +140,7 @@ public class SqlitePeerProfileRepositoryTests
 
         snapshots.Should().HaveCount(1);
         var loaded = snapshots[0];
-        loaded.SourceEndpoint.Should().Be("percolator://relay.example.test:5001");
+        loaded.SourceEndpoint.Should().Be("percolator://relay.example.test:5101");
         loaded.SourceType.Should().Be(ProfileSourceType.Relay);
         loaded.LastObservedAtUtc.Should().Be(observedAt);
         loaded.BlindedLocator.Span.SequenceEqual(locator.Span).Should().BeTrue();
@@ -151,7 +151,7 @@ public class SqlitePeerProfileRepositoryTests
         loaded.Metadata.Revision.Should().Be(11u);
         loaded.Metadata.AvatarReference.Should().NotBeNull();
         loaded.Metadata.AvatarReference!.Id.Should().Be(CreateAvatarReference().Id);
-        loaded.Metadata.AvatarReference.RelayEndpointUri.Should().Be("percolator://relay.example.test:5001");
+        loaded.Metadata.AvatarReference.RelayEndpointUri.Should().Be("percolator://relay.example.test:5101");
     }
 
     [Test]
@@ -196,7 +196,7 @@ public class SqlitePeerProfileRepositoryTests
         var snapshot = new PeerProfileSourceSnapshot(
             ownerId,
             peerId,
-            "percolator://relay2.example.test:5002",
+            "percolator://relay2.example.test:5102",
             ProfileSourceType.Relay,
             metadata,
             locator,

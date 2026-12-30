@@ -915,7 +915,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         // Point the channel's blob uploads at the group's own relay — the default
         // resolver URI may belong to a different host.
-        _channelRelayResolver.RegisterRelayForChannel(channelId, relayEndpoint.ToUri());
+        _channelRelayResolver.RegisterRelayForChannel(channelId, relayEndpoint);
 
         var uploadResult = await _blobStorage.UploadBlobAsync(
             new BlobUploadRequest(

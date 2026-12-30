@@ -3,7 +3,6 @@ namespace Percolator.Infrastructure.Transport;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
@@ -16,13 +15,16 @@ using Percolator.Domain.Identities.ValueObjects;
 /// In-process live-envelope notification fanout. Publishers persist before
 /// publishing and pushes go via TryWrite, so a full channel drops only the live
 /// copy — the envelope still arrives on the next connect's initial replay.
+/// Each (owner, device) pair holds exactly one live consumer: a newer subscription
+/// displaces the older stream by completing its channel after in-flight items drain.
 /// </summary>
 public sealed class InMemoryMailboxNotificationBroker : IMailboxNotificationBroker
 {
-    private readonly ConcurrentDictionary<RelayDeviceAccountId, List<ChannelWriter<RelayQueuedEnvelopeRecord>>> _subscribers = new();
+    private readonly ConcurrentDictionary<RelayDeviceAccountId, SubscriberEntry> _subscribers = new();
     private readonly ILogger<InMemoryMailboxNotificationBroker> _logger;
     private int _subscriberCount;
     private long _droppedLivePushCount;
+    private long _displacedSubscriberCount;
 
     public InMemoryMailboxNotificationBroker(ILogger<InMemoryMailboxNotificationBroker> logger)
     {
@@ -35,65 +37,97 @@ public sealed class InMemoryMailboxNotificationBroker : IMailboxNotificationBrok
     /// <summary>Live pushes dropped on full bounded subscriber channels (read-only cumulative counter).</summary>
     public long DroppedLivePushCount => Interlocked.Read(ref _droppedLivePushCount);
 
+    /// <summary>Subscribers displaced by a newer stream on the same (owner, device) (read-only cumulative counter).</summary>
+    public long DisplacedSubscriberCount => Interlocked.Read(ref _displacedSubscriberCount);
+
     public IDisposable Subscribe(
         RelayDeviceAccountId account,
         ChannelWriter<RelayQueuedEnvelopeRecord> writer)
     {
         ArgumentNullException.ThrowIfNull(writer);
-        var writers = _subscribers.GetOrAdd(account, _ => new List<ChannelWriter<RelayQueuedEnvelopeRecord>>());
-        lock (writers)
-        {
-            writers.Add(writer);
-            Interlocked.Increment(ref _subscriberCount);
-            _logger.LogDebug(
-                "Mailbox subscriber added for owner {OwnerId} device {DeviceId} (total {Count})",
-                account.OwnerIdentityId.Value, account.DeviceId.Value, writers.Count);
-        }
+        var entry = new SubscriberEntry(writer, () => Interlocked.Decrement(ref _subscriberCount));
+        Interlocked.Increment(ref _subscriberCount);
+
+        _subscribers.AddOrUpdate(
+            account,
+            entry,
+            (_, displaced) =>
+            {
+                Interlocked.Increment(ref _displacedSubscriberCount);
+                // Completing the channel ends the older stream after drained items flush.
+                displaced.Writer.TryComplete();
+                displaced.Release();
+                return entry;
+            });
+
+        _logger.LogDebug("Mailbox subscriber attached.");
 
         return new Subscription(() =>
         {
-            lock (writers)
+            if (_subscribers.TryRemove(new KeyValuePair<RelayDeviceAccountId, SubscriberEntry>(account, entry)))
             {
-                writers.Remove(writer);
-                Interlocked.Decrement(ref _subscriberCount);
+                entry.Release();
             }
         });
     }
 
+    /// <summary>
+    /// Forcibly ends the account's live stream (unlink / drain-token rotation / account
+    /// deletion). Returns true when a subscriber was attached.
+    /// </summary>
+    public bool Disconnect(RelayDeviceAccountId account)
+    {
+        if (!_subscribers.TryRemove(account, out var entry))
+        {
+            return false;
+        }
+
+        entry.Writer.TryComplete();
+        entry.Release();
+        return true;
+    }
+
     public void Publish(RelayDeviceAccountId account, RelayQueuedEnvelopeRecord envelope)
     {
-        if (!_subscribers.TryGetValue(account, out var writers))
+        if (!_subscribers.TryGetValue(account, out var entry))
         {
-            // The subscriber-list join runs on every missed lookup — only pay for it
-            // when a Debug sink is actually attached.
             if (_logger.IsEnabled(LogLevel.Debug))
             {
-                _logger.LogDebug(
-                    "No live mailbox subscribers for owner {OwnerId} device {DeviceId}; envelope {QueueId} waits for next session drain (subscribed devices: {SubscribedAccounts})",
-                    account.OwnerIdentityId.Value, account.DeviceId.Value, envelope.QueueId.Value,
-                    string.Join(",", _subscribers.Keys.Select(k => $"{k.OwnerIdentityId.Value:N}/{k.DeviceId.Value}")));
+                _logger.LogDebug("No live mailbox subscriber; envelope waits for next session drain.");
             }
             return;
         }
 
-        ChannelWriter<RelayQueuedEnvelopeRecord>[] snapshot;
-        lock (writers)
+        var accepted = entry.Writer.TryWrite(envelope);
+        if (!accepted)
         {
-            snapshot = writers.ToArray();
+            Interlocked.Increment(ref _droppedLivePushCount);
         }
 
-        foreach (var writer in snapshot)
-        {
-            var accepted = writer.TryWrite(envelope);
-            if (!accepted)
-            {
-                Interlocked.Increment(ref _droppedLivePushCount);
-            }
+        _logger.LogDebug(
+            "Live push to mailbox subscriber: {Result}",
+            accepted ? "accepted" : "channel-full");
+    }
 
-            _logger.LogDebug(
-                "Live push of envelope {QueueId} to subscriber of owner {OwnerId} device {DeviceId}: {Result}",
-                envelope.QueueId.Value, account.OwnerIdentityId.Value, account.DeviceId.Value,
-                accepted ? "accepted" : "channel-full");
+    private sealed class SubscriberEntry
+    {
+        private readonly Action _release;
+        private int _released;
+
+        public SubscriberEntry(ChannelWriter<RelayQueuedEnvelopeRecord> writer, Action release)
+        {
+            Writer = writer;
+            _release = release;
+        }
+
+        public ChannelWriter<RelayQueuedEnvelopeRecord> Writer { get; }
+
+        public void Release()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+            {
+                _release();
+            }
         }
     }
 

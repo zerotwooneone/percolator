@@ -4,6 +4,7 @@ using System;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Percolator.Application.Ports;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.Ports;
 using Percolator.Domain.Identities;
@@ -40,6 +41,11 @@ public static class RelayServerServiceCollectionExtensions
         services.TryAddSingleton<InMemorySwarmTrackerRegistry>();
         services.TryAddSingleton<InMemoryTransferPipeBroker>();
         services.TryAddSingleton<IMailboxNotificationBroker, InMemoryMailboxNotificationBroker>();
+        services.TryAddSingleton<PreAuthRateLimiterOptions>();
+        services.TryAddSingleton<IPreAuthRateLimiter>(sp =>
+            new InMemoryPreAuthRateLimiter(
+                sp.GetRequiredService<PreAuthRateLimiterOptions>(),
+                sp.GetRequiredService<IDateTimeProvider>()));
 
         services.TryAddSingleton<ZkgroupCryptographyService>();
         services.TryAddSingleton<IZkGroupVerifier>(sp => sp.GetRequiredService<ZkgroupCryptographyService>());
@@ -51,6 +57,10 @@ public static class RelayServerServiceCollectionExtensions
         // Upload staging defaults to the LocalFileChunkStore root; compositions
         // with an explicit blob root register their own earlier and TryAdd yields.
         services.TryAddSingleton(new BlobStagingOptions(LocalFileChunkStore.DefaultStorageDirectory));
+
+        // Endpoint rate limiters are process-wide: endpoints activate per call inside a
+        // fresh DI scope, so limiter state must live on the container as a singleton.
+        services.TryAddSingleton<RelayEndpointRateLimiters>();
 
         services.TryAddScoped<AuthenticatedRelayEndpoint>();
         services.TryAddScoped<UnauthenticatedDeliveryEndpoint>();

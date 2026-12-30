@@ -43,6 +43,7 @@ using Percolator.Infrastructure.Events;
 using Percolator.Infrastructure.Maintenance;
 using Percolator.Application.Connections;
 using Percolator.Application.Identities;
+using Percolator.Infrastructure.Channels;
 using Percolator.Infrastructure.Plugins.BlobStorage;
 using Percolator.Infrastructure.Plugins.FileTransfer;
 using Percolator.Infrastructure.Security;
@@ -167,6 +168,9 @@ public static class InfrastructureServiceCollectionExtensions
         // Upload staging defaults to the LocalFileChunkStore root; hosts with an
         // explicit blob root register their own earlier and TryAdd yields.
         services.TryAddSingleton(new BlobStagingOptions(LocalFileChunkStore.DefaultStorageDirectory));
+        // Endpoint rate limiters are process-wide: endpoints activate per call inside a
+        // fresh DI scope, so limiter state must live on the container as a singleton.
+        services.TryAddSingleton<RelayEndpointRateLimiters>();
         services.AddScoped<UnauthenticatedDeliveryEndpoint>();
         services.AddScoped<AuthenticatedRelayEndpoint>();
         services.AddSingleton<InMemorySwarmTrackerRegistry>();
@@ -205,6 +209,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IBlobStorageService, BlobStorageService>();
         services.AddScoped<IRelayBlobClient, RelayBlobClient>();
         services.AddSingleton<IChannelRelayResolver, ChannelRelayResolver>();
+        services.TryAddSingleton<IChannelRelayLookup, ChannelRelayLookup>();
 
         services.AddHostedService<RelayBlobRetentionPruner>();
 

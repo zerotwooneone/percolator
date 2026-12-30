@@ -18,6 +18,7 @@ message SwarmAnnounceRequestProto {
     bytes ephemeral_peer_id = 2;          // required: 32-byte EphemeralSwarmPeerId
     uint32 peer_role = 3;                 // required
     bytes relay_transfer_credential = 4;  // required: 32-byte reusable TTL bearer token
+    bytes peer_key = 5;                   // required: 32-byte client-derived peer-slot ownership secret (BEP 7/15 `key` analogue)
 }
 
 message SwarmAnnounceResponseProto {
@@ -30,6 +31,7 @@ message SwarmAnnounceResponseProto {
 message SwarmUnregisterRequestProto {
     bytes swarm_rendezvous_id = 1;        // required: 32-byte SwarmRendezvousId
     bytes ephemeral_peer_id = 2;          // required: 32-byte EphemeralSwarmPeerId
+    bytes peer_key = 3;                   // required: 32-byte peer-slot ownership secret presented at Announce
 }
 
 message SwarmUnregisterResponseProto {

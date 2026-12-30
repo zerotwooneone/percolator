@@ -111,14 +111,6 @@ public sealed class NetworkInterfaceEndpointDiscoveryPort : INetworkEndpointDisc
         return ValueTask.FromResult<IReadOnlyList<DirectEndpointCandidate>>(candidates);
     }
 
-    public ValueTask<RelayRendezvousDescriptor?> AllocateRelayRendezvousAsync(
-        TransferSessionId sessionId,
-        CancellationToken ct = default)
-    {
-        ct.ThrowIfCancellationRequested();
-        return ValueTask.FromResult<RelayRendezvousDescriptor?>(null);
-    }
-
     internal static bool IsPrivateOrLinkLocal(IPAddress address)
     {
         if (IPAddress.IsLoopback(address))

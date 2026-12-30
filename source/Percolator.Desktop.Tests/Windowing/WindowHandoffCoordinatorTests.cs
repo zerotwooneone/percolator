@@ -113,7 +113,7 @@ public sealed class WindowHandoffCoordinatorTests
 
         var exchangeLease = new Mock<IPortLease>(MockBehavior.Strict);
         exchangeLease.Setup(l => l.Dispose());
-        exchangeLease.SetupGet(l => l.Port).Returns(5200);
+        exchangeLease.SetupGet(l => l.Port).Returns(5152);
 
         var personas = new List<PersonaLaunchDescriptor>
         {
@@ -121,7 +121,7 @@ public sealed class WindowHandoffCoordinatorTests
         };
         var exchanges = new List<ExchangeLaunchDescriptor>
         {
-            new(Guid.NewGuid(), "Relay", 5200, exchangeLease.Object)
+            new(Guid.NewGuid(), "Relay", 5152, exchangeLease.Object)
         };
 
         var session = new Mock<IAuthenticatedSession>();

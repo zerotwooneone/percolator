@@ -210,9 +210,15 @@ public static class SqliteInfrastructureServiceCollectionExtensions
         services.AddSingleton<IRelaySigningKeyProvider, LocalIdentityStoreRelaySigningKeyProvider>();
         services.AddSingleton<IPrivatePreKeyStore, SqlitePrivatePreKeyStore>();
         services.AddSingleton<IRelayRegistrationRepository, SqliteRelayRegistrationRepository>();
+        services.TryAddSingleton<IChannelRelayLookup, Percolator.Infrastructure.Channels.ChannelRelayLookup>();
         services.AddSingleton<IRelayDirectory, RelayDirectoryService>();
         services.AddSingleton<IRelayMailboxCapabilityStore, SqliteRelayMailboxCapabilityStore>();
         services.TryAddSingleton<IMailboxNotificationBroker, InMemoryMailboxNotificationBroker>();
+        services.TryAddSingleton<PreAuthRateLimiterOptions>();
+        services.TryAddSingleton<IPreAuthRateLimiter>(sp =>
+            new InMemoryPreAuthRateLimiter(
+                sp.GetRequiredService<PreAuthRateLimiterOptions>(),
+                sp.GetRequiredService<IDateTimeProvider>()));
         services.AddSingleton<IVaultSettingsStore, SqliteVaultSettingsStore>();
 
         // Handler repositories & CQRS query services — singleton consumers of the pooled context factory.

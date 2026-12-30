@@ -30,7 +30,7 @@ public sealed class ExchangeViewModelTests
     private static ExchangeDirectoryEntry Entry(
         string name,
         bool selfHosted = true,
-        int port = 5200,
+        int port = 5152,
         params Guid[] linkedPersonas) =>
         new(Guid.NewGuid(), name, $"127.0.0.1:{port}", port, selfHosted,
             linkedPersonas.ToList());
@@ -317,7 +317,7 @@ public sealed class ExchangeViewModelTests
     public async Task Manage_EditProfile_PersistsRenameAndPort()
     {
         var personas = new[] { Persona("Alice") };
-        var entry = Entry("Hub", port: 5200);
+        var entry = Entry("Hub", port: 5152);
         var tile = new ExchangeTileViewModel(entry, Array.Empty<PersonaAvatarChip>(), Avatar());
         var (vm, exchanges, windows, contextMock, _) = ManageFixture(personas, tile);
 
@@ -488,7 +488,7 @@ public sealed class ExchangeViewModelTests
     {
         var f = GateFixture.Create();
         var persona = Persona("Alice");
-        var exchange = Entry("Hub", port: 5200);
+        var exchange = Entry("Hub", port: 5152);
         f.Directory
             .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<PersonaDirectoryEntry> { persona });
@@ -504,12 +504,12 @@ public sealed class ExchangeViewModelTests
         var personaLease = new Mock<IPortLease>();
         personaLease.SetupGet(l => l.Port).Returns(5100);
         var exchangeLease = new Mock<IPortLease>();
-        exchangeLease.SetupGet(l => l.Port).Returns(5200);
+        exchangeLease.SetupGet(l => l.Port).Returns(5152);
         f.Ports
             .Setup(p => p.AcquireAsync(5100, It.IsAny<CancellationToken>()))
             .ReturnsAsync(personaLease.Object);
         f.Ports
-            .Setup(p => p.AcquireAsync(5200, It.IsAny<CancellationToken>()))
+            .Setup(p => p.AcquireAsync(5152, It.IsAny<CancellationToken>()))
             .ReturnsAsync(exchangeLease.Object);
         f.Settings
             .Setup(s => s.GetAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
@@ -521,9 +521,9 @@ public sealed class ExchangeViewModelTests
         f.Exchanges
             .Setup(e => e.StartSelfHostedEndpointAsync(
                 It.Is<ExchangeLaunchDescriptor>(d =>
-                    d.RelayIdentityId == exchange.RelayIdentityId && d.RequestedPort == 5200),
+                    d.RelayIdentityId == exchange.RelayIdentityId && d.RequestedPort == 5152),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(5200);
+            .ReturnsAsync(5152);
         f.Exchanges
             .Setup(e => e.ProvisionLinkedMailboxesAsync(
                 It.Is<IEnumerable<PublicIdentityId>>(ids =>

@@ -1,10 +1,12 @@
 namespace Percolator.Infrastructure.Transport.Endpoints;
 
 using System;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
 using Grpc.Core;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Transport.Relay;
@@ -81,10 +83,11 @@ public sealed class ExchangeTransferPipeEndpoint : TransferPipeService.TransferP
                 $"Pipe frame payload exceeds maximum {InMemoryTransferPipeBroker.MaxFramePayloadBytes} bytes."));
         }
 
-        var joinResult = _broker.JoinOrCreate(firstFrame.RendezvousToken.Span, policy);
+        var credentialDigest = new Bytes32Key(SHA256.HashData(firstFrame.RelayTransferCredential.Span));
+        var joinResult = _broker.JoinOrCreate(firstFrame.RendezvousToken.Span, credentialDigest, policy);
         if (joinResult.IsFailure)
         {
-            var code = joinResult.Error.Code == "PIPE_CONCURRENCY_EXCEEDED"
+            var code = joinResult.Error.Code is "PIPE_CONCURRENCY_EXCEEDED" or "PIPE_CREDENTIAL_CONCURRENCY_EXCEEDED"
                 ? StatusCode.ResourceExhausted
                 : StatusCode.InvalidArgument;
             throw new RpcException(new Status(code, joinResult.Error.Description));

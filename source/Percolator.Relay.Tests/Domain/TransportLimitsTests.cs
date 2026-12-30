@@ -6,18 +6,23 @@ namespace Percolator.Relay.Tests.Domain;
 public class TransportLimitsTests
 {
     [Test]
-    public void Create_WhenAllBoundsUnset_SucceedsWithAllNull()
+    public void Create_WhenAllBoundsUnset_SucceedsWithDocumentedDefaults()
     {
         var result = TransportLimits.Create();
 
         result.IsSuccess.Should().BeTrue();
-        result.Value.MaxConcurrentConnections.Should().BeNull();
-        result.Value.MaxStreamsPerConnection.Should().BeNull();
-        result.Value.InitialConnectionWindowSize.Should().BeNull();
-        result.Value.InitialStreamWindowSize.Should().BeNull();
-        result.Value.MaxReceiveMessageSize.Should().BeNull();
-        result.Value.KeepAlivePingDelay.Should().BeNull();
-        result.Value.KeepAlivePingTimeout.Should().BeNull();
+        result.Value.MaxConcurrentConnections.Should().Be(TransportLimits.DefaultMaxConcurrentConnections);
+        result.Value.MaxStreamsPerConnection.Should().Be(TransportLimits.DefaultMaxStreamsPerConnection);
+        result.Value.InitialConnectionWindowSize.Should().Be(TransportLimits.DefaultInitialConnectionWindowSize);
+        result.Value.InitialStreamWindowSize.Should().Be(TransportLimits.DefaultInitialStreamWindowSize);
+        result.Value.MaxReceiveMessageSize.Should().Be(TransportLimits.DefaultMaxReceiveMessageSize);
+        result.Value.KeepAlivePingDelay.Should().Be(TransportLimits.DefaultKeepAlivePingDelay);
+        result.Value.KeepAlivePingTimeout.Should().Be(TransportLimits.DefaultKeepAlivePingTimeout);
+        result.Value.RequestHeadersTimeout.Should().Be(TransportLimits.DefaultRequestHeadersTimeout);
+        result.Value.KeepAliveTimeout.Should().Be(TransportLimits.DefaultKeepAliveTimeout);
+        result.Value.MaxRequestHeaderCount.Should().Be(TransportLimits.DefaultMaxRequestHeaderCount);
+        result.Value.MaxRequestHeadersTotalSize.Should().Be(TransportLimits.DefaultMaxRequestHeadersTotalSize);
+        result.Value.TlsHandshakeTimeout.Should().Be(TransportLimits.DefaultTlsHandshakeTimeout);
     }
 
     [Test]
@@ -76,6 +81,11 @@ public class TransportLimitsTests
     [TestCase(-20)]
     public void Create_WhenKeepAlivePingTimeoutNonPositive_ReturnsConfigInvalid(int seconds) =>
         AssertConfigInvalid(TransportLimits.Create(keepAlivePingTimeout: TimeSpan.FromSeconds(seconds)));
+
+    [TestCase(0)]
+    [TestCase(-10)]
+    public void Create_WhenTlsHandshakeTimeoutNonPositive_ReturnsConfigInvalid(int seconds) =>
+        AssertConfigInvalid(TransportLimits.Create(tlsHandshakeTimeout: TimeSpan.FromSeconds(seconds)));
 
     private static void AssertConfigInvalid(Percolator.Domain.Common.DomainResult<TransportLimits> result)
     {

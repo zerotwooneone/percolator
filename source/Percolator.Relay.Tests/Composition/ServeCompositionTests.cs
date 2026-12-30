@@ -167,7 +167,7 @@ public sealed class ServeCompositionTests
                 SslMode = SslMode.Disable,
                 AllowInsecureLoopback = true,
             },
-            BindEndpoint: ServeBindEndpoint.Parse("127.0.0.1", "5001").Value,
+            BindEndpoint: ServeBindEndpoint.Parse("127.0.0.1", "5101").Value,
             Stun: new UdpStunResponderOptions { BindAddress = IPAddress.Loopback, Port = 3478 },
             Secrets: WriteSecretFiles(dir),
             IdentityPin: new RelayIdentityPin.Unpinned(),

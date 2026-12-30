@@ -37,7 +37,7 @@ public class SqlitePeerMailboxRoutingRepositoryTests
         var peerId = Domain.Identities.PublicIdentityId.New();
         var relayIdentityId = Domain.Identities.PublicIdentityId.New();
         var deliveryToken = DeliveryToken.FromSpan(new byte[16]);
-        var relayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com:8443");
+        var relayEndpoint = RelayEndpoint.Parse("percolator://relay.example.com:5144");
         var now = DateTimeOffset.UtcNow;
 
         var capability = new PeerMailboxRoutingCapability(
@@ -92,7 +92,7 @@ public class SqlitePeerMailboxRoutingRepositoryTests
             bob,
             relay1,
             DeliveryToken.FromSpan(new byte[16]),
-            RelayEndpoint.Parse("percolator://relay.example.com:8443"),
+            RelayEndpoint.Parse("percolator://relay.example.com:5144"),
             LastObservedAtUtc: now));
 
         // Act / Assert: zero cross-persona leakage
@@ -117,15 +117,15 @@ public class SqlitePeerMailboxRoutingRepositoryTests
 
         await _repository.SaveAsync(new PeerMailboxRoutingCapability(
             owner, bob, relay1, DeliveryToken.FromSpan(new byte[16]),
-            RelayEndpoint.Parse("percolator://relay1.example.com:8443"), LastObservedAtUtc: now));
+            RelayEndpoint.Parse("percolator://relay1.example.com:5144"), LastObservedAtUtc: now));
         await _repository.SaveAsync(new PeerMailboxRoutingCapability(
             owner, bob, relay2, DeliveryToken.FromSpan(new byte[16]),
-            RelayEndpoint.Parse("percolator://relay2.example.com:8443"), LastObservedAtUtc: now));
+            RelayEndpoint.Parse("percolator://relay2.example.com:5144"), LastObservedAtUtc: now));
 
         var route = await ((IPeerMailboxRoutingRepository)_repository).GetRouteForExchangeAsync(owner, bob, relay1, now);
         route.Should().NotBeNull();
         route!.RelayIdentityId.Should().Be(relay1);
-        route.RelayEndpoint.Should().Be(RelayEndpoint.Parse("percolator://relay1.example.com:8443"));
+        route.RelayEndpoint.Should().Be(RelayEndpoint.Parse("percolator://relay1.example.com:5144"));
     }
 
     [Test]
@@ -139,9 +139,9 @@ public class SqlitePeerMailboxRoutingRepositoryTests
 
         await _repository.SaveAsync(new PeerMailboxRoutingCapability(
             owner, bob, relay, DeliveryToken.FromSpan(new byte[16]),
-            RelayEndpoint.Parse("percolator://relay.example.com:8443"), LastObservedAtUtc: now));
+            RelayEndpoint.Parse("percolator://relay.example.com:5144"), LastObservedAtUtc: now));
 
-        var updatedEndpoint = RelayEndpoint.Parse("percolator://relay.example.com:9443");
+        var updatedEndpoint = RelayEndpoint.Parse("percolator://relay.example.com:5145");
         await _repository.SaveAsync(new PeerMailboxRoutingCapability(
             owner, bob, relay, DeliveryToken.FromSpan(new byte[16]),
             updatedEndpoint, LastObservedAtUtc: now.AddMinutes(1)));

@@ -5,6 +5,8 @@ using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.MultiStreamEngine;
 using Percolator.Apps.FileTransfer.Features.SwarmCoordination;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
+using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Apps.FileTransfer.Tests.TestDoubles;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -252,12 +254,59 @@ public sealed class SwarmCoordinationTests
         SwarmRendezvousId rendezvousId = SwarmRendezvousId.Generate();
         EphemeralSwarmPeerId ephemeralPeerId = EphemeralSwarmPeerId.Generate();
 
-        bool completed = await _swarmCoordinator.CheckSeedRatioCompletionAsync(session, tracker, pool, rendezvousId, ephemeralPeerId);
+        bool completed = await _swarmCoordinator.CheckSeedRatioCompletionAsync(session, tracker, pool, rendezvousId, ephemeralPeerId, RelayEndpoint.Parse("exchange.test.local"));
 
         completed.Should().BeTrue();
         session.State.Should().Be(TransferSessionState.Completed);
         pool.IsDisposed.Should().BeTrue();
         tracker.Unregistered.Should().ContainSingle(u => u.Rendezvous == rendezvousId && u.EphemeralPeerId == ephemeralPeerId);
+    }
+
+    [Test]
+    public async Task CheckSeedRatioCompletionAsync_WhenTrackerUnregisterFails_LocalCompletionStillApplies()
+    {
+        TransferSessionId sessionId = TransferSessionId.New();
+        PublicIdentityId initiatorId = PublicIdentityId.New();
+        PublicIdentityId peerId = PublicIdentityId.New();
+
+        TransferManifest manifest = TransferManifest.Create(
+            sessionId,
+            RootBundleName.Parse("SeedRatioFaultTest"),
+            ChunkSizeBytes.Default,
+            MerkleTreeBuilder.BuildFromLeaves([ChunkHash.FromBytes(new byte[32])]),
+            [new FileEntry(FileIndex.FromInt(0), SanitizedRelativePath.Parse("data.bin"), FileSizeBytes.FromBytes(1000), BundleByteOffset.Zero, FileLastModifiedUtc.FromDateTimeOffset(DateTimeOffset.UtcNow))]);
+
+        SeedRatio targetRatio = SeedRatio.FromMultiplier(1.5);
+        TransferSession session = TransferSession.Rehydrate(
+            sessionId,
+            TransferRole.Sender,
+            TransferSessionState.Seeding,
+            new TransferTopology.OneToOne(initiatorId, peerId),
+            manifest,
+            Bitfield.Full(manifest.TotalChunks),
+            SelectedFileIndices.All(manifest.TotalFiles),
+            targetRatio,
+            TotalBundleBytes.FromBytes(0),
+            [new SwarmMember(peerId, Bitfield.Empty(manifest.TotalChunks))],
+            _clock.UtcNow,
+            null);
+
+        RecordingTrackerPort tracker = new()
+        {
+            ErrorToReturn = new DomainError("Unavailable", "Tracker unreachable.")
+        };
+        FakeTransferStreamPool pool = new();
+
+        session.RecordUploadedBytes(TransferByteLength.FromBytes(1500), _clock);
+
+        bool completed = await _swarmCoordinator.CheckSeedRatioCompletionAsync(
+            session, tracker, pool,
+            SwarmRendezvousId.Generate(), EphemeralSwarmPeerId.Generate(),
+            RelayEndpoint.Parse("exchange.test.local"));
+
+        completed.Should().BeTrue();
+        session.State.Should().Be(TransferSessionState.Completed);
+        pool.IsDisposed.Should().BeTrue();
     }
 
     [Test]

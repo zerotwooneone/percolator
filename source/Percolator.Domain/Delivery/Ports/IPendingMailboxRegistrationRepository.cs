@@ -35,4 +35,10 @@ public interface IPendingMailboxRegistrationRepository
         PublicIdentityId applicantIdentityId,
         RegistrationModerationStatus status,
         CancellationToken ct = default);
+
+    /// <summary>Removes all moderation rows for the applicant. Called on account deletion
+    /// so a deleted identity cannot leave stale pending/approved registration records.</summary>
+    Task DeleteByApplicantAsync(
+        PublicIdentityId applicantIdentityId,
+        CancellationToken ct = default);
 }

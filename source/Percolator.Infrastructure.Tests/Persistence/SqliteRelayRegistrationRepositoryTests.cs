@@ -34,7 +34,7 @@ public sealed class SqliteRelayRegistrationRepositoryTests
         var relayKey = Percolator.Domain.Identities.ValueObjects.IdentityKey.FromBytes(RandomNumberGenerator.GetBytes(32));
         return RelayRegistration.Create(
             RelayRegistration.DeriveRelayIdentityId(relayKey),
-            RelayEndpoint.FromHostAndPort("127.0.0.1", 9000),
+            RelayEndpoint.FromHostAndPort("127.0.0.1", 5100),
             pin,
             new SystemDateTimeProvider(),
             relayKey).Value!;

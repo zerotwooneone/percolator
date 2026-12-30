@@ -4,13 +4,18 @@ using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Hosting;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 /// <summary>
 /// Thread-safe singleton ephemeral store for relay anti-DoS tenancy tokens and device
 /// provisioning codes. Uses opaque 32-byte CSPRNG bearer tokens with bounded dictionary
 /// capacity (10,000 entries per category) and strict TTL expiration via <see cref="IDateTimeProvider"/>.
-/// Zero bespoke cryptography, zero signing-key reuse, and zero SQLite persistence.
+/// Dictionary keys are <c>SHA-256(token)</c> digests (<see cref="Bytes32Key"/>) — raw bearer
+/// tokens never persist in managed RAM beyond the caller's frame, and lookups carry no
+/// <c>StringComparer.Ordinal</c> timing variance over token bytes. Entries stay free of
+/// account identifiers so anonymous upload/transfer tokens cannot be linked to an
+/// <c>OwnerIdentityId</c> (IU-METADATA-MINIMIZATION).
 /// </summary>
 public sealed class RelayEphemeralTokenStore
 {
@@ -25,24 +30,33 @@ public sealed class RelayEphemeralTokenStore
     private readonly record struct ProvisioningCodeEntry(PublicIdentityId OwnerIdentityId, DateTimeOffset ExpiresAtUtc);
 
     private readonly IDateTimeProvider _timeProvider;
+    private readonly long _maxUploadBlobBytes;
     private readonly object _sync = new();
 
-    private readonly Dictionary<string, UploadFormEntry> _uploadTokens = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, DateTimeOffset> _transferCredentials = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, ProvisioningCodeEntry> _provisioningCodes = new(StringComparer.Ordinal);
+    private readonly Dictionary<Bytes32Key, UploadFormEntry> _uploadTokens = new();
+    private readonly Dictionary<Bytes32Key, DateTimeOffset> _transferCredentials = new();
+    private readonly Dictionary<Bytes32Key, ProvisioningCodeEntry> _provisioningCodes = new();
 
-    public RelayEphemeralTokenStore(IDateTimeProvider timeProvider)
+    public RelayEphemeralTokenStore(
+        IDateTimeProvider timeProvider,
+        long maxUploadBlobBytes = RelayHostingPolicy.DefaultMaxUploadBlobBytes)
     {
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        if (maxUploadBlobBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxUploadBlobBytes));
+        }
+
+        _maxUploadBlobBytes = maxUploadBlobBytes;
     }
 
     public DomainResult<byte[]> IssueUploadFormToken(long maxBytes)
     {
-        if (maxBytes <= 0)
+        if (maxBytes <= 0 || maxBytes > _maxUploadBlobBytes)
         {
             return DomainResult<byte[]>.Failure(new DomainError(
                 "UPLOAD_TOKEN_INVALID",
-                "Upload form maxBytes must be greater than zero."));
+                $"Upload form maxBytes must be within 1..{_maxUploadBlobBytes}."));
         }
 
         lock (_sync)
@@ -58,8 +72,7 @@ public sealed class RelayEphemeralTokenStore
             }
 
             var token = RandomNumberGenerator.GetBytes(TokenByteLength);
-            var key = Convert.ToHexString(token);
-            _uploadTokens[key] = new UploadFormEntry(maxBytes, now.Add(UploadFormTokenTtl));
+            _uploadTokens[TokenKey(token)] = new UploadFormEntry(maxBytes, now.Add(UploadFormTokenTtl));
             return DomainResult<byte[]>.Success(token);
         }
     }
@@ -73,7 +86,7 @@ public sealed class RelayEphemeralTokenStore
                 "Upload token is missing, malformed, expired, replayed, or insufficient for payload size."));
         }
 
-        var key = Convert.ToHexString(token);
+        var key = TokenKey(token);
         lock (_sync)
         {
             if (!_uploadTokens.Remove(key, out var entry))
@@ -110,7 +123,7 @@ public sealed class RelayEphemeralTokenStore
 
             var token = RandomNumberGenerator.GetBytes(TokenByteLength);
             var expiresAtUtc = now.Add(TransferCredentialTtl);
-            _transferCredentials[Convert.ToHexString(token)] = expiresAtUtc;
+            _transferCredentials[TokenKey(token)] = expiresAtUtc;
             return DomainResult<(byte[] Token, DateTimeOffset ExpiresAtUtc)>.Success((token, expiresAtUtc));
         }
     }
@@ -124,7 +137,7 @@ public sealed class RelayEphemeralTokenStore
                 "Transfer credential is missing, malformed, or expired."));
         }
 
-        var key = Convert.ToHexString(token);
+        var key = TokenKey(token);
         lock (_sync)
         {
             if (!_transferCredentials.TryGetValue(key, out var expiresAtUtc))
@@ -169,7 +182,7 @@ public sealed class RelayEphemeralTokenStore
 
             var codeBytes = RandomNumberGenerator.GetBytes(TokenByteLength);
             var code = Convert.ToHexString(codeBytes);
-            _provisioningCodes[code] = new ProvisioningCodeEntry(ownerIdentityId, now.Add(DeviceProvisioningCodeTtl));
+            _provisioningCodes[TokenKey(codeBytes)] = new ProvisioningCodeEntry(ownerIdentityId, now.Add(DeviceProvisioningCodeTtl));
             return DomainResult<string>.Success(code);
         }
     }
@@ -183,9 +196,21 @@ public sealed class RelayEphemeralTokenStore
                 "Device provisioning code is missing or invalid."));
         }
 
+        byte[] codeBytes;
+        try
+        {
+            codeBytes = Convert.FromHexString(code);
+        }
+        catch (FormatException)
+        {
+            return DomainResult<PublicIdentityId>.Failure(new DomainError(
+                "PROVISIONING_CODE_INVALID",
+                "Device provisioning code is missing or invalid."));
+        }
+
         lock (_sync)
         {
-            if (!_provisioningCodes.Remove(code, out var entry))
+            if (!_provisioningCodes.Remove(TokenKey(codeBytes), out var entry))
             {
                 return DomainResult<PublicIdentityId>.Failure(new DomainError(
                     "PROVISIONING_CODE_INVALID",
@@ -203,12 +228,15 @@ public sealed class RelayEphemeralTokenStore
         }
     }
 
+    private static Bytes32Key TokenKey(ReadOnlySpan<byte> token) =>
+        new(SHA256.HashData(token));
+
     private static void PruneExpired<TValue>(
-        Dictionary<string, TValue> map,
+        Dictionary<Bytes32Key, TValue> map,
         Func<TValue, DateTimeOffset> getExpiresAt,
         DateTimeOffset now)
     {
-        List<string>? expired = null;
+        List<Bytes32Key>? expired = null;
         foreach (var kv in map)
         {
             if (getExpiresAt(kv.Value) <= now)

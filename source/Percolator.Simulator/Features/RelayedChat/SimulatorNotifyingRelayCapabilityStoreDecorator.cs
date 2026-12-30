@@ -99,10 +99,11 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         DeliveryToken accountUak,
         DrainToken drainToken,
         DrainToken? existingDrainToken = null,
+        IdentityKey? identityKey = null,
         CancellationToken ct = default)
     {
         var result = await _inner.RegisterDeviceAsync(
-            account, registrationId, accountUak, drainToken, existingDrainToken, ct).ConfigureAwait(false);
+            account, registrationId, accountUak, drainToken, existingDrainToken, identityKey, ct).ConfigureAwait(false);
 
         if (result.IsSuccess)
         {
@@ -120,10 +121,11 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         DeviceId newDeviceId,
         RegistrationId newRegistrationId,
         DrainToken newDrainToken,
+        int maxDevicesPerAccount,
         CancellationToken ct = default)
     {
         var result = await _inner.LinkDeviceAsync(
-            ownerIdentityId, newDeviceId, newRegistrationId, newDrainToken, ct).ConfigureAwait(false);
+            ownerIdentityId, newDeviceId, newRegistrationId, newDrainToken, maxDevicesPerAccount, ct).ConfigureAwait(false);
 
         if (result.IsSuccess)
         {

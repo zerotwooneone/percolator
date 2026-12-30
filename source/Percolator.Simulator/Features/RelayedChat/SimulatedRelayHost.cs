@@ -348,6 +348,16 @@ internal sealed class SimulatedRelayHost : ISimulatedRelayHost
         // silently split otherwise).
         builder.Services.AddSingleton<Percolator.Domain.Delivery.Ports.IMailboxNotificationBroker>(notificationBroker);
 
+        // All simulated personas share one loopback source address — widen the
+        // per-IP ingress budget so scenarios exercise product logic instead of
+        // the internet-facing flood bound.
+        builder.Services.AddSingleton(new Percolator.Infrastructure.Transport.PreAuthRateLimiterOptions
+        {
+            IngressBurst = 100_000,
+            IngressRefillPerMinute = 100_000,
+            AuthFailureThreshold = 100_000
+        });
+
         builder.Services.AddPercolatorRelayServer(RelayIdentityId);
 
         _app = builder.Build();

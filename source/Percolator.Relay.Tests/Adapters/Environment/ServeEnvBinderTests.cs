@@ -46,7 +46,7 @@ public class ServeEnvBinderTests
 
         result.IsSuccess.Should().BeTrue();
         var bundle = result.Value;
-        bundle.BindEndpoint.Port.Value.Should().Be(5000);
+        bundle.BindEndpoint.Port.Value.Should().Be(5100);
         bundle.BindEndpoint.Address.Should().Be(System.Net.IPAddress.Any);
         bundle.Stun.Port.Should().Be(3478);
         bundle.Stun.BindAddress.Should().Be(bundle.BindEndpoint.Address);
@@ -64,7 +64,8 @@ public class ServeEnvBinderTests
         bundle.HostingPolicy.PendingRegistrationTtl.Should().Be(RelayHostingPolicy.DefaultPendingRegistrationTtl);
         bundle.RateLimit.MaxRequestsPerMinute.Should().Be(120);
         bundle.RateLimit.Window.Should().Be(TimeSpan.FromMinutes(1));
-        bundle.TransportLimits.MaxConcurrentConnections.Should().BeNull();
+        bundle.TransportLimits.MaxConcurrentConnections.Should().Be(TransportLimits.DefaultMaxConcurrentConnections);
+        bundle.TransportLimits.TlsHandshakeTimeout.Should().Be(TransportLimits.DefaultTlsHandshakeTimeout);
         bundle.BlobRoot.Path.Should().Be(_blobRoot);
         bundle.BlobLimits.MaxQuotaBytes.Should().Be(5L * 1024 * 1024 * 1024);
         bundle.BlobLimits.Ttl.Should().Be(TimeSpan.FromDays(30));
@@ -111,6 +112,19 @@ public class ServeEnvBinderTests
     [TestCase("65536")]
     [TestCase("abc")]
     public void Bind_WhenTransportPortMalformed_ReturnsConfigInvalid(string port)
+    {
+        var vars = ValidVars();
+        vars[ServeEnvBinder.TransportPortKey] = port;
+
+        var result = ServeEnvBinder.Bind(Env(vars), _secrets);
+
+        AssertFailure(result, RelayHostErrorCodes.ConfigInvalid);
+    }
+
+    [TestCase("443")]
+    [TestCase("5099")]
+    [TestCase("5200")]
+    public void Bind_WhenTransportPortOutsideCanonicalRange_ReturnsConfigInvalid(string port)
     {
         var vars = ValidVars();
         vars[ServeEnvBinder.TransportPortKey] = port;
@@ -324,6 +338,7 @@ public class ServeEnvBinderTests
         vars[ServeEnvBinder.LimitsMaxReceiveMessageSizeKey] = "8388608";
         vars[ServeEnvBinder.LimitsKeepAlivePingDelayKey] = "30";
         vars[ServeEnvBinder.LimitsKeepAlivePingTimeoutKey] = "20";
+        vars[ServeEnvBinder.LimitsTlsHandshakeTimeoutKey] = "15";
 
         var result = ServeEnvBinder.Bind(Env(vars), _secrets);
 
@@ -335,6 +350,7 @@ public class ServeEnvBinderTests
         result.Value.TransportLimits.MaxReceiveMessageSize.Should().Be(8388608);
         result.Value.TransportLimits.KeepAlivePingDelay.Should().Be(TimeSpan.FromSeconds(30));
         result.Value.TransportLimits.KeepAlivePingTimeout.Should().Be(TimeSpan.FromSeconds(20));
+        result.Value.TransportLimits.TlsHandshakeTimeout.Should().Be(TimeSpan.FromSeconds(15));
     }
 
     [TestCase(ServeEnvBinder.BlobMaxQuotaBytesKey, "0")]
@@ -416,7 +432,7 @@ public class ServeEnvBinderTests
         [PostgresEnvBinder.DatabaseKey] = "relaydb",
         [PostgresEnvBinder.UsernameKey] = "relay",
         [PostgresEnvBinder.PasswordFileKey] = _passwordFile,
-        [ServeEnvBinder.TransportPortKey] = "5000",
+        [ServeEnvBinder.TransportPortKey] = "5100",
         [ServeEnvBinder.SigningPrivateKeyFileKey] = _signingPrivateKeyFile,
         [ServeEnvBinder.SigningPublicKeyFileKey] = _signingPublicKeyFile,
         [ServeEnvBinder.ServerSecretParamsFileKey] = _serverSecretParamsFile,

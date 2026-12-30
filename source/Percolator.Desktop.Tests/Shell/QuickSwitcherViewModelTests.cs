@@ -68,7 +68,7 @@ public sealed class QuickSwitcherViewModelTests
         var relay = new RelayChannelModel(
             new PublicIdentityId(Guid.NewGuid()),
             name,
-            RelayEndpoint.Parse("relay.example.test:7777"),
+            RelayEndpoint.Parse("relay.example.test:5177"),
             isLocalRelayHost: isLocal);
         _relays.Add(relay);
         return relay;

@@ -125,7 +125,7 @@ public sealed class GrpcRelayMailboxClientTests
             throw new NotImplementedException();
     }
 
-    private static readonly RelayEndpoint Endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 1);
+    private static readonly RelayEndpoint Endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5101);
 
     private static MailboxStreamServerMessage AuthResult(bool authenticated, string reason = "") => new()
     {

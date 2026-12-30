@@ -98,6 +98,8 @@ public sealed class WindowsPeerGrpcTofuRoundTripTests
     {
         var services = new ServiceCollection();
         services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
+        services.AddSingleton<IPreAuthRateLimiter>(
+            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), new SystemDateTimeProvider()));
         services.AddSingleton<ITransportCertificateProvider, WindowsSChannelCertificateProvider>();
         services.AddSingleton<IRelayProfileRepository, StubRelayProfileRepository>();
         services.AddSingleton<IRelayPreKeyRepository, StubRelayPreKeyRepository>();
@@ -109,6 +111,9 @@ public sealed class WindowsPeerGrpcTofuRoundTripTests
         services.AddSingleton<Percolator.Domain.Delivery.Ports.IZkGroupVerifier, Percolator.Infrastructure.Security.ZkgroupCryptographyService>();
         services.AddSingleton<Percolator.Infrastructure.Security.IRelayServerSecretParamsProvider, StubRelayServerSecretParamsProvider>();
         services.AddSingleton(typeof(Percolator.Domain.Identities.PublicIdentityId), Percolator.Domain.Identities.PublicIdentityId.New());
+        services.AddSingleton<Percolator.Infrastructure.Transport.RelayEndpointRateLimiters>();
+        services.AddSingleton(new Percolator.Infrastructure.Plugins.BlobStorage.BlobStagingOptions(
+            Path.Combine(Path.GetTempPath(), "percolator-staging-" + Guid.NewGuid().ToString("N"))));
         services.AddSingleton<UnauthenticatedDeliveryEndpoint>();
 
         var serviceProvider = services.BuildServiceProvider();

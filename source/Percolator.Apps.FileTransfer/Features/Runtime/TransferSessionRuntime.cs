@@ -364,24 +364,40 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
                         "Inbound PipeRendezvous certificate fingerprint does not match the E2E-pinned peer certificate."));
                 }
 
-                if (signal.PipeToken == null || signal.PipeEndpointUri == null)
+                if (signal.PipeToken == null)
                 {
-                    return DomainResult.Failure(new DomainError("Transfer.InvalidPipeRendezvous", "PipeRendezvous signal requires both PipeToken and PipeEndpointUri."));
+                    return DomainResult.Failure(new DomainError("Transfer.InvalidPipeRendezvous", "PipeRendezvous signal requires PipeToken."));
                 }
 
-                EndpointValidationResult endpointValidation = await ValidatePeerEndpointAsync(
-                    signal.PipeEndpointUri.Value,
-                    handle.TransportContext.LocalIdentityId,
-                    handle.ExchangeEndpoint,
-                    ct).ConfigureAwait(false);
-                if (endpointValidation != EndpointValidationResult.AllowedTrusted)
+                // The exchange endpoint announced by the tracker is authoritative — the peer-supplied
+                // PipeEndpointUri hint is never validated or dialed (SSRF-safe by construction).
+                RelayEndpoint exchangeEndpoint;
+                if (handle.ExchangeEndpoint is { } channelExchangeEndpoint)
                 {
-                    return DomainResult.Failure(endpointValidation == EndpointValidationResult.BlockedSsrf
-                        ? new DomainError("BLOCKED_SSRF_ENDPOINT", "Peer-supplied pipe endpoint is blocked by SSRF protection.")
-                        : new DomainError("UNTRUSTED_RELAY_ENDPOINT", "Peer-supplied pipe endpoint is not a trusted linked relay."));
+                    exchangeEndpoint = channelExchangeEndpoint;
+                }
+                else
+                {
+                    if (signal.PipeEndpointUri == null)
+                    {
+                        return DomainResult.Failure(new DomainError("Transfer.InvalidPipeRendezvous", "PipeRendezvous signal requires PipeEndpointUri when no exchange endpoint is known."));
+                    }
+
+                    EndpointValidationResult endpointValidation = await ValidatePeerEndpointAsync(
+                        signal.PipeEndpointUri.Value,
+                        handle.TransportContext.LocalIdentityId,
+                        channelRelayEndpoint: null,
+                        ct).ConfigureAwait(false);
+                    if (endpointValidation != EndpointValidationResult.AllowedTrusted)
+                    {
+                        return DomainResult.Failure(endpointValidation == EndpointValidationResult.BlockedSsrf
+                            ? new DomainError("BLOCKED_SSRF_ENDPOINT", "Peer-supplied pipe endpoint is blocked by SSRF protection.")
+                            : new DomainError("UNTRUSTED_RELAY_ENDPOINT", "Peer-supplied pipe endpoint is not a trusted linked relay."));
+                    }
+
+                    exchangeEndpoint = RelayEndpointFromEndpointUri(signal.PipeEndpointUri.Value);
                 }
 
-                RelayEndpoint exchangeEndpoint = RelayEndpointFromEndpointUri(signal.PipeEndpointUri.Value);
                 return await ConnectViaTransferPipeAsync(
                     sessionId,
                     senderId,
@@ -739,6 +755,7 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
                 _peerTransport,
                 transportContext.SwarmRendezvousId,
                 transportContext.EphemeralPeerId,
+                handle.ExchangeEndpoint,
                 manualStopRequested: false,
                 ct).ConfigureAwait(false);
 
@@ -1534,9 +1551,14 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
         RelayEndpoint? exchangeEndpoint,
         CancellationToken ct)
     {
+        if (exchangeEndpoint is not { } endpoint)
+        {
+            return;
+        }
+
         try
         {
-            await _trackerPort.UnregisterAsync(rendezvousId, ephemeralPeerId, exchangeEndpoint, ct: ct).ConfigureAwait(false);
+            await _trackerPort.UnregisterAsync(rendezvousId, ephemeralPeerId, endpoint, ct: ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -1592,29 +1614,28 @@ public sealed class TransferSessionRuntime : ITransferSessionRuntime
         PublicIdentityId ownerIdentityId,
         CancellationToken ct)
     {
+        if (exchangeEndpoint is not { } endpoint)
+        {
+            return;
+        }
+
         try
         {
-            RelayTransferCredential? transferCredential = null;
-            if (exchangeEndpoint != null)
+            DomainResult<RelayTransferCredential> credentialResult = await _relayTransferCredentialClient.GetTransferCredentialAsync(
+                endpoint,
+                ownerIdentityId,
+                ct).ConfigureAwait(false);
+            if (credentialResult.IsFailure)
             {
-                DomainResult<RelayTransferCredential> credentialResult = await _relayTransferCredentialClient.GetTransferCredentialAsync(
-                    exchangeEndpoint,
-                    ownerIdentityId,
-                    ct).ConfigureAwait(false);
-                if (credentialResult.IsFailure)
-                {
-                    return;
-                }
-
-                transferCredential = credentialResult.Value;
+                return;
             }
 
             await _trackerPort.AnnounceAsync(
                 rendezvousId,
                 ephemeralPeerId,
                 SwarmPeerRole.Seeder,
-                exchangeEndpoint,
-                transferCredential,
+                endpoint,
+                credentialResult.Value,
                 ct: ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)

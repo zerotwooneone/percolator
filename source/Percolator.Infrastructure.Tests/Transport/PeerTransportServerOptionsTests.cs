@@ -6,9 +6,12 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using Grpc.AspNetCore.Server;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using Percolator.Application.Ports;
+using Percolator.Domain.Delivery.Ports;
+using Percolator.Infrastructure.Common;
 using Percolator.Infrastructure.Transport;
 
 [TestFixture]
@@ -68,10 +71,26 @@ public sealed class PeerTransportServerOptionsTests
     }
 
     [Test]
+    public void TlsHandshakeTimeout_WhenConfigured_IsAppliedToHttpsOptions()
+    {
+        var https = new HttpsConnectionAdapterOptions();
+        var baseline = https.HandshakeTimeout;
+
+        KestrelPeerTransportServer.ApplyTlsLimits(new PeerTransportServerOptions(), https);
+        https.HandshakeTimeout.Should().Be(baseline);
+
+        KestrelPeerTransportServer.ApplyTlsLimits(
+            new PeerTransportServerOptions { TlsHandshakeTimeout = TimeSpan.FromSeconds(5) }, https);
+        https.HandshakeTimeout.Should().Be(TimeSpan.FromSeconds(5));
+    }
+
+    [Test]
     public async Task StartAsync_WithAllBoundsConfigured_StillBindsAndStops()
     {
         var services = new ServiceCollection();
         services.AddSingleton<ITransportCertificateProvider, InMemoryTransportCertificateProvider>();
+        services.AddSingleton<IPreAuthRateLimiter>(
+            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), new SystemDateTimeProvider()));
         var sp = services.BuildServiceProvider();
         var cert = sp.GetRequiredService<ITransportCertificateProvider>();
 

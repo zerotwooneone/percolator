@@ -5,6 +5,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -23,6 +24,8 @@ public sealed class UdpStunResponderOptions
     public int Port { get; set; } = 0;
     public int MaxRequestsPerSecondPerIp { get; set; } = 60;
     public int MaxTrackedRateLimitIps { get; set; } = 4096;
+    /// <summary>Global packets-per-second ceiling across all sources — UDP source IPs are spoofable, so per-sender limits alone cannot bound total work.</summary>
+    public int MaxGlobalRequestsPerSecond { get; set; } = 1000;
 }
 
 /// <summary>
@@ -235,15 +238,27 @@ public static class Rfc5389StunCodec
 /// <summary>
 /// Lightweight stateless embedded RFC 5389 UDP STUN Binding responder.
 /// Binds only when RelayFeatureFlags.SwarmTracker is enabled; zero disk, zero authentication,
-/// bounded packet size and per-IP rate limiting.
+/// bounded packet size, a global pps ceiling, and per-sender limiting over a fixed-size
+/// HMAC-blinded slot table (no raw IP retention in RAM).
 /// </summary>
 public sealed class UdpStunResponderService : IUdpStunEndpointProvider, IHostedService, IAsyncDisposable
 {
+    private struct RateSlot
+    {
+        public ulong BlindedKey;
+        public long WindowSecond;
+        public int Count;
+    }
+
     private readonly IRelayHostingPolicyProvider _policyProvider;
     private readonly UdpStunResponderOptions _options;
     private readonly IDateTimeProvider _clock;
     private readonly object _sync = new();
-    private readonly Dictionary<IPAddress, (long WindowSecond, int Count)> _rateLimits = new();
+    private readonly object _rateSync = new();
+    private readonly RateSlot[] _rateSlots;
+    private readonly byte[] _ipBlindingKey = RandomNumberGenerator.GetBytes(32);
+    private long _globalWindowSecond = -1;
+    private int _globalCount;
 
     private UdpClient? _udpClient;
     private CancellationTokenSource? _loopCts;
@@ -281,6 +296,7 @@ public sealed class UdpStunResponderService : IUdpStunEndpointProvider, IHostedS
         _policyProvider = policyProvider ?? throw new ArgumentNullException(nameof(policyProvider));
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        _rateSlots = new RateSlot[Math.Max(1, options.MaxTrackedRateLimitIps)];
 
         if (_policyProvider is RelayHostingPolicyHolder holder)
         {
@@ -368,6 +384,16 @@ public sealed class UdpStunResponderService : IUdpStunEndpointProvider, IHostedS
         _loopCts = null;
         _receiveLoopTask = null;
 
+        // Retire the rate-limit state with the listener — stale sender slots must
+        // not carry across a feature-flag stop/start cycle. Lock ordering is
+        // _sync → _rateSync, matching the only other path that takes both.
+        lock (_rateSync)
+        {
+            Array.Clear(_rateSlots);
+            _globalWindowSecond = -1;
+            _globalCount = 0;
+        }
+
         try { cts?.Cancel(); } catch { }
         try { client?.Dispose(); } catch { }
         try { cts?.Dispose(); } catch { }
@@ -435,25 +461,49 @@ public sealed class UdpStunResponderService : IUdpStunEndpointProvider, IHostedS
     private bool TryConsumeRateLimit(IPAddress sourceIp)
     {
         long currentSecond = _clock.UtcNow.ToUnixTimeSeconds();
-        lock (_rateLimits)
+
+        // Blind the source address: the slot table holds only HMAC-SHA256-derived keys,
+        // so visitor IPs never persist in RAM. Spoofed collisions merely evict a random
+        // slot instead of wiping all per-sender state (the old Dictionary.Clear() bug).
+        Span<byte> ipBytes = stackalloc byte[16];
+        if (!sourceIp.TryWriteBytes(ipBytes, out int ipLen))
         {
-            if (_rateLimits.Count >= _options.MaxTrackedRateLimitIps && !_rateLimits.ContainsKey(sourceIp))
+            return false;
+        }
+
+        Span<byte> mac = stackalloc byte[32];
+        HMACSHA256.HashData(_ipBlindingKey, ipBytes[..ipLen], mac);
+        ulong blindedKey = BinaryPrimitives.ReadUInt64LittleEndian(mac);
+        int slotIndex = (int)(blindedKey % (ulong)_rateSlots.Length);
+
+        lock (_rateSync)
+        {
+            if (_globalWindowSecond != currentSecond)
             {
-                _rateLimits.Clear();
+                _globalWindowSecond = currentSecond;
+                _globalCount = 0;
             }
 
-            if (_rateLimits.TryGetValue(sourceIp, out var state) && state.WindowSecond == currentSecond)
+            if (_globalCount >= _options.MaxGlobalRequestsPerSecond)
             {
-                if (state.Count >= _options.MaxRequestsPerSecondPerIp)
-                {
-                    return false;
-                }
+                return false;
+            }
 
-                _rateLimits[sourceIp] = (currentSecond, state.Count + 1);
+            _globalCount++;
+
+            ref RateSlot slot = ref _rateSlots[slotIndex];
+            if (slot.BlindedKey != blindedKey || slot.WindowSecond != currentSecond)
+            {
+                slot = new RateSlot { BlindedKey = blindedKey, WindowSecond = currentSecond, Count = 1 };
                 return true;
             }
 
-            _rateLimits[sourceIp] = (currentSecond, 1);
+            if (slot.Count >= _options.MaxRequestsPerSecondPerIp)
+            {
+                return false;
+            }
+
+            slot.Count++;
             return true;
         }
     }
@@ -478,6 +528,10 @@ public sealed class UdpStunResponderService : IUdpStunEndpointProvider, IHostedS
             loopTask = StopListenerLocked();
         }
 
+        // The receive loop must be fully stopped before the blinding key is
+        // zeroized — TryConsumeRateLimit reads it on every packet. Clearing the
+        // slot table only after the loop ends also guarantees no residual writes
+        // resurrect entries post-clear.
         if (loopTask != null)
         {
             try
@@ -488,5 +542,14 @@ public sealed class UdpStunResponderService : IUdpStunEndpointProvider, IHostedS
             {
             }
         }
+
+        lock (_rateSync)
+        {
+            Array.Clear(_rateSlots);
+            _globalWindowSecond = -1;
+            _globalCount = 0;
+        }
+
+        CryptographicOperations.ZeroMemory(_ipBlindingKey);
     }
 }

@@ -1419,17 +1419,26 @@ public sealed partial class ChatViewModel : ViewModelBase
         var destinationFolder = await _filePickerService.PickFolderAsync("Select Destination Folder").ConfigureAwait(true);
         if (string.IsNullOrEmpty(destinationFolder)) return;
 
-        var result = await _fileTransferActionHandler.AcceptTransferAsync(
-            sessionId,
-            RootDirectoryPath.Parse(destinationFolder)).ConfigureAwait(true);
+        try
+        {
+            var result = await _fileTransferActionHandler.AcceptTransferAsync(
+                sessionId,
+                RootDirectoryPath.Parse(destinationFolder)).ConfigureAwait(true);
 
-        if (result.IsSuccess)
-        {
-            await RefreshTransfersAsync().ConfigureAwait(true);
+            if (result.IsSuccess)
+            {
+                await RefreshTransfersAsync().ConfigureAwait(true);
+            }
+            else
+            {
+                _logger.LogWarning("Failed to accept transfer: {Error}", result.Error.Description);
+                _toastService.Show("File transfer could not be accepted", ToastKind.Error);
+            }
         }
-        else
+        catch (Exception ex)
         {
-            _logger.LogWarning("Failed to accept transfer: {Error}", result.Error.Description);
+            _logger.LogError(ex, "Unexpected error accepting file transfer {SessionId}", sessionId);
+            _toastService.Show("File transfer could not be accepted — an unexpected error occurred", ToastKind.Error);
         }
     }
 

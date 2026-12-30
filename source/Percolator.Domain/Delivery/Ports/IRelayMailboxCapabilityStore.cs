@@ -60,19 +60,31 @@ public interface IRelayMailboxCapabilityStore
         long maxMailboxBytes,
         CancellationToken ct = default);
 
+    /// <param name="identityKey">
+    /// Account identity key proven by PoP on the caller path. Pinned to the mailbox at
+    /// first claim; a re-claim of an occupied mailbox with a non-matching key is rejected
+    /// unless a matching drain token is presented. Null on drain-token rotation paths.
+    /// </param>
     ValueTask<DomainResult> RegisterDeviceAsync(
         RelayDeviceAccountId account,
         RegistrationId registrationId,
         DeliveryToken accountUak,
         DrainToken drainToken,
         DrainToken? existingDrainToken = null,
+        IdentityKey? identityKey = null,
         CancellationToken ct = default);
 
+    /// <param name="maxDevicesPerAccount">
+    /// Device cap enforced atomically inside the store's registration lock —
+    /// endpoint-level count checks are a TOCTOU race between concurrent links.
+    /// Re-linking an already-registered device id is always permitted.
+    /// </param>
     ValueTask<DomainResult> LinkDeviceAsync(
         PublicIdentityId ownerIdentityId,
         DeviceId newDeviceId,
         RegistrationId newRegistrationId,
         DrainToken newDrainToken,
+        int maxDevicesPerAccount,
         CancellationToken ct = default);
 
     ValueTask<DomainResult> UnlinkDeviceAsync(

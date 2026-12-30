@@ -57,11 +57,12 @@ public sealed class AuthenticatedRelayEndpointTests
         }
         public Task UpdateStatusAsync(PublicIdentityId applicantIdentityId, PublicIdentityId relayIdentityId, RegistrationModerationStatus status, CancellationToken ct = default) => Task.CompletedTask;
         public Task DeleteAsync(PublicIdentityId applicantIdentityId, CancellationToken ct = default) => Task.CompletedTask;
+        public Task DeleteByApplicantAsync(PublicIdentityId applicantIdentityId, CancellationToken ct = default) => Task.CompletedTask;
     }
 
     private sealed class StubRateLimiter : IAuthenticatedMemberRateLimiter
     {
-        public Task<bool> TryConsumeAsync(PublicIdentityId ownerIdentityId, string operation, CancellationToken ct = default) => Task.FromResult(true);
+        public Task<bool> TryConsumeAsync(PublicIdentityId ownerIdentityId, string operation, long cost = 1, CancellationToken ct = default) => Task.FromResult(true);
     }
 
     private sealed class SimpleCallContext : ServerCallContext
@@ -104,10 +105,17 @@ public sealed class AuthenticatedRelayEndpointTests
             Task.FromResult<IdentityKey?>(_pub);
     }
 
+    private static byte[] ValidSecret32() =>
+        Enumerable.Range(0, 32).Select(i => (byte)(i * 31 + 7)).ToArray();
+
+    private static byte[] ValidSecret16() =>
+        Enumerable.Range(0, 16).Select(i => (byte)(i * 31 + 7)).ToArray();
+
     private static AuthenticatedRelayEndpoint CreateSut(RelayHostingPolicy? policy = null, StubPendingRegRepo? pendingRepo = null)
     {
         var time = new FixedTime();
         var engine = new SignalCryptoEngine(new CryptographyOptions());
+        var policyProvider = new StubPolicyProvider(policy ?? RelayHostingPolicy.Default);
         var broker = new Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<Percolator.Infrastructure.Transport.InMemoryMailboxNotificationBroker>.Instance);
         return new AuthenticatedRelayEndpoint(
@@ -115,7 +123,7 @@ public sealed class AuthenticatedRelayEndpointTests
             broker,
             new UnauthenticatedDeliveryEndpointTestsFakes.StubPreKeyRepo(),
             engine,
-            new StubPolicyProvider(policy ?? RelayHostingPolicy.Default),
+            policyProvider,
             new StubLocalAssociationRepo(),
             pendingRepo ?? new StubPendingRegRepo(),
             new StubRateLimiter(),
@@ -124,7 +132,9 @@ public sealed class AuthenticatedRelayEndpointTests
             time,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<AuthenticatedRelayEndpoint>.Instance,
             PublicIdentityId.New(),
-            new StubSigningKeyProvider(engine));
+            new StubSigningKeyProvider(engine),
+            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), time),
+            new RelayEndpointRateLimiters(policyProvider, time));
     }
 
     [Test]
@@ -136,8 +146,8 @@ public sealed class AuthenticatedRelayEndpointTests
             OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
             DeviceId = 1,
             RegistrationId = 0, // Must be 1..16383
-            DeliveryToken = ByteString.CopyFrom(new byte[16]),
-            DrainToken = ByteString.CopyFrom(new byte[32])
+            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
+            DrainToken = ByteString.CopyFrom(ValidSecret32())
         };
 
         Func<Task> act = () => sut.RegisterMailbox(request, new SimpleCallContext());
@@ -156,7 +166,7 @@ public sealed class AuthenticatedRelayEndpointTests
             DeviceId = 1,
             RegistrationId = 42,
             DeliveryToken = ByteString.CopyFrom(new byte[32]), // Must be 16-byte UAK
-            DrainToken = ByteString.CopyFrom(new byte[32])
+            DrainToken = ByteString.CopyFrom(ValidSecret32())
         };
 
         Func<Task> act = () => sut.RegisterMailbox(request, new SimpleCallContext());
@@ -175,9 +185,9 @@ public sealed class AuthenticatedRelayEndpointTests
             OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
             DeviceId = 1,
             RegistrationId = 42,
-            DeliveryToken = ByteString.CopyFrom(new byte[16]),
-            DrainToken = ByteString.CopyFrom(new byte[32]),
-            ExistingDrainToken = ByteString.CopyFrom(new byte[32])
+            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
+            DrainToken = ByteString.CopyFrom(ValidSecret32()),
+            ExistingDrainToken = ByteString.CopyFrom(ValidSecret32())
         };
 
         Func<Task> act = () => sut.RegisterMailbox(request, new SimpleCallContext());
@@ -197,9 +207,9 @@ public sealed class AuthenticatedRelayEndpointTests
             OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
             DeviceId = 1,
             RegistrationId = 42,
-            DeliveryToken = ByteString.CopyFrom(new byte[16]),
-            DrainToken = ByteString.CopyFrom(new byte[32]),
-            ExistingDrainToken = ByteString.CopyFrom(new byte[32])
+            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
+            DrainToken = ByteString.CopyFrom(ValidSecret32()),
+            ExistingDrainToken = ByteString.CopyFrom(ValidSecret32())
         };
 
         var response = await sut.RegisterMailbox(request, new SimpleCallContext());
@@ -223,9 +233,9 @@ public sealed class AuthenticatedRelayEndpointTests
             OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
             DeviceId = 1,
             RegistrationId = 42,
-            DeliveryToken = ByteString.CopyFrom(new byte[16]),
-            DrainToken = ByteString.CopyFrom(new byte[32]),
-            ExistingDrainToken = ByteString.CopyFrom(new byte[32])
+            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
+            DrainToken = ByteString.CopyFrom(ValidSecret32()),
+            ExistingDrainToken = ByteString.CopyFrom(ValidSecret32())
         };
 
         Func<Task> act = () => sut.RegisterMailbox(request, new SimpleCallContext());
@@ -248,9 +258,9 @@ public sealed class AuthenticatedRelayEndpointTests
             OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
             DeviceId = 1,
             RegistrationId = 42,
-            DeliveryToken = ByteString.CopyFrom(new byte[16]),
-            DrainToken = ByteString.CopyFrom(new byte[32]),
-            ExistingDrainToken = ByteString.CopyFrom(new byte[32])
+            DeliveryToken = ByteString.CopyFrom(ValidSecret16()),
+            DrainToken = ByteString.CopyFrom(ValidSecret32()),
+            ExistingDrainToken = ByteString.CopyFrom(ValidSecret32())
         };
 
         var response = await sut.RegisterMailbox(request, new SimpleCallContext());
@@ -269,7 +279,7 @@ public sealed class AuthenticatedRelayEndpointTests
             OwnerIdentityId = ByteString.CopyFrom(PublicIdentityId.New().ToByteArray()),
             DeviceId = 1,
             RegistrationId = 42,
-            DrainToken = ByteString.CopyFrom(new byte[32])
+            DrainToken = ByteString.CopyFrom(ValidSecret32())
         };
 
         Func<Task> act = () => sut.PublishPreKeyBundle(request, new SimpleCallContext());

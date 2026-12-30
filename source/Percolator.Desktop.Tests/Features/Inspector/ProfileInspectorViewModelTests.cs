@@ -295,7 +295,7 @@ public sealed class ProfileInspectorViewModelTests
     {
         using var vm = CreateViewModel();
         var relayId = PublicIdentityId.New();
-        var endpoint = RelayEndpoint.Parse("percolator://relay.example.com:8443");
+        var endpoint = RelayEndpoint.Parse("percolator://relay.example.com:5144");
         _relayList.Add(new RelayChannelModel(relayId, "Home Relay", endpoint,
             RelayConnectionStatus.Connected, latencyMs: 42));
         var signingKey = IdentityKey.FromSpan(Enumerable.Range(0, 32).Select(i => (byte)(i + 9)).ToArray());
@@ -313,7 +313,7 @@ public sealed class ProfileInspectorViewModelTests
         vm.Relay.HostingKindText.Should().Be("Self-hosted exchange");
         vm.Relay.SigningPublicKeyHex.Should().Be(Convert.ToHexString(signingKey.Span));
         vm.Relay.LatencyMs.Should().Be(42);
-        vm.Relay.EndpointHostPort.Should().Be("relay.example.com:8443");
+        vm.Relay.EndpointHostPort.Should().Be("relay.example.com:5144");
     }
 
     [Test]
@@ -321,7 +321,7 @@ public sealed class ProfileInspectorViewModelTests
     {
         using var vm = CreateViewModel();
         var relayId = PublicIdentityId.New();
-        var endpoint = RelayEndpoint.Parse("percolator://relay.example.com:8443");
+        var endpoint = RelayEndpoint.Parse("percolator://relay.example.com:5144");
         _relayList.Add(new RelayChannelModel(relayId, "Home Relay", endpoint));
         _actionsMock
             .Setup(a => a.GetRelayEntryAsync(relayId, It.IsAny<CancellationToken>()))
@@ -332,7 +332,7 @@ public sealed class ProfileInspectorViewModelTests
         _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.Relay, relayId));
         await vm.CopyEndpointCommand.ExecuteAsync(null);
 
-        _clipboardMock.Verify(c => c.SetTextAsync("relay.example.com:8443"), Times.Once);
+        _clipboardMock.Verify(c => c.SetTextAsync("relay.example.com:5144"), Times.Once);
     }
 
     [Test]

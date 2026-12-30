@@ -681,7 +681,7 @@ public sealed class AddConnectionDialogViewModelTests
     public async Task SubmitRelayConnectionAsync_WhenPersonaLinkedToOtherRelay_PromptsCrossRelayWarning()
     {
         var expectedEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
-        var otherEndpoint = RelayEndpoint.FromHostAndPort("10.0.0.2", 5200);
+        var otherEndpoint = RelayEndpoint.FromHostAndPort("10.0.0.2", 5152);
         var linkedEntry = new RelayDirectoryEntry(PublicIdentityId.New(), "Other Relay", otherEndpoint, false,
             new List<PublicIdentityId> { _testPersonaId });
 
@@ -735,7 +735,7 @@ public sealed class AddConnectionDialogViewModelTests
     public async Task SubmitRelayConnectionAsync_WhenCrossRelayWarningDeclined_AbortsWithoutLinking()
     {
         var expectedEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
-        var otherEndpoint = RelayEndpoint.FromHostAndPort("10.0.0.2", 5200);
+        var otherEndpoint = RelayEndpoint.FromHostAndPort("10.0.0.2", 5152);
         var linkedEntry = new RelayDirectoryEntry(PublicIdentityId.New(), "Other Relay", otherEndpoint, false,
             new List<PublicIdentityId> { _testPersonaId });
 

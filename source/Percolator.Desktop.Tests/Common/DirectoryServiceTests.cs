@@ -91,7 +91,7 @@ public sealed class DirectoryServiceTests
             .Setup(s => s.GetAllAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<(PublicIdentityId, IdentityLaunchSettings)>
             {
-                (bobId, new IdentityLaunchSettings(5200, 5201, true, 0))
+                (bobId, new IdentityLaunchSettings(5152, 5153, true, 0))
             });
 
         var entries = await svc.ListAsync();
@@ -204,7 +204,7 @@ public sealed class DirectoryServiceTests
             .Setup(d => d.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<RelayDirectoryEntry>
             {
-                new(relayId, "Hub", RelayEndpoint.FromHostAndPort("127.0.0.1", 5200), true,
+                new(relayId, "Hub", RelayEndpoint.FromHostAndPort("127.0.0.1", 5152), true,
                     new List<PublicIdentityId> { linked })
             });
         settings
@@ -296,7 +296,7 @@ public sealed class DirectoryServiceTests
         transport.SetupGet(t => t.BoundPort).Returns(new PortNumber(5400));
 
         var descriptor = new ExchangeLaunchDescriptor(
-            Guid.NewGuid(), "Hub", 5200, new Mock<IPortLease>().Object);
+            Guid.NewGuid(), "Hub", 5152, new Mock<IPortLease>().Object);
         var bound = await svc.StartSelfHostedEndpointAsync(descriptor);
 
         bound.Should().Be(5400,

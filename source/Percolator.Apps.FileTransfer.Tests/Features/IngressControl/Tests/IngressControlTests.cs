@@ -111,7 +111,7 @@ public sealed class IngressControlTests
         RelayPipeEndpointUri blockedRelay = RelayPipeEndpointUri.Parse("https://malicious-relay.com/pipe");
         await _policyRepository.SavePolicyAsync(FileTransferFilterPolicy.DefaultPermissive(recipientId).BlockRelay(blockedRelay));
 
-        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore, new FakeRelayDirectory());
+        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore, new FakeChannelRelayLookup());
 
         TransferSessionId sessionId = TransferSessionId.New();
         FileTransferOfferPayload offer = CreateValidOffer(sessionId, relayUri: blockedRelay);
@@ -136,7 +136,7 @@ public sealed class IngressControlTests
     [Test]
     public async Task UT_ING_04_IngressOfferStagingForAllowedPeer()
     {
-        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore, new FakeRelayDirectory());
+        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore, new FakeChannelRelayLookup());
 
         TransferSessionId sessionId = TransferSessionId.New();
         FileTransferOfferPayload offer = CreateValidOffer(sessionId);
@@ -259,7 +259,7 @@ public sealed class IngressControlTests
             new BlobId("abcdef123456"),
             ChunkHash.FromBytes(new byte[32]),
             TotalBundleBytes.FromBytes(8_388_609L), // Cap is 8 MB (8,388,608 bytes)
-            RelayPipeEndpointUri.Parse("https://relay.example.com/pipe"));
+            RelayPipeEndpointUri.Parse("https://relay.example.com:5100/pipe"));
 
         FileTransferOfferPayload offer = new(
             sessionId,
@@ -277,7 +277,7 @@ public sealed class IngressControlTests
     [Test]
     public async Task UT_ING_10_InboundCancellationFromAuthorizedInitiator()
     {
-        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore, new FakeRelayDirectory());
+        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore, new FakeChannelRelayLookup());
 
         TransferSessionId sessionId = TransferSessionId.New();
         PublicIdentityId initiatorId = PublicIdentityId.New();
@@ -314,7 +314,7 @@ public sealed class IngressControlTests
     [Test]
     public async Task UT_ING_11_InboundCancellationFromUnauthorizedThirdParty()
     {
-        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore, new FakeRelayDirectory());
+        FileTransferPayloadHandler handler = new(_sessionRepository, _policyRepository, _serializer, _clock, new InMemoryBlobStorageService(), _runtime, new DirectBackgroundPayloadDispatcher(_payloadSender), new InMemoryTransferSessionCertificateStore(), _transportStore, new FakeChannelRelayLookup());
 
         TransferSessionId sessionId = TransferSessionId.New();
         byte[] idBytes1 = new byte[16];
@@ -387,11 +387,15 @@ public sealed class IngressControlTests
             DirectCandidates: []);
     }
 
-    [TestCase("https://127.0.0.1/manifest", "BLOCKED_SSRF_ENDPOINT")]
-    [TestCase("https://untrusted-relay.example.com/manifest", "UNTRUSTED_RELAY_ENDPOINT")]
-    public async Task InboundRemoteManifestBlobEndpoint_FailsClosedWithoutDownload(string endpointUri, string expectedErrorCode)
+    [TestCase("https://127.0.0.1/manifest")]
+    [TestCase("https://untrusted-relay.example.com/manifest")]
+    public async Task InboundRemoteManifestBlob_IgnoresPeerEndpointUri_FetchesFromChannelResolvedRelay(string endpointUri)
     {
+        // The descriptor's RelayEndpointUri is a peer-supplied dial hint only — it is neither
+        // validated nor dialed (a sender's own 127.0.0.1 is legitimate cross-host). The blob is
+        // fetched from the channel's locally resolved relay endpoint instead.
         InMemoryBlobStorageService blobStorage = new();
+        FakeChannelRelayLookup channelRelayLookup = new();
         FileTransferPayloadHandler handler = new(
             _sessionRepository,
             _policyRepository,
@@ -402,7 +406,7 @@ public sealed class IngressControlTests
             new DirectBackgroundPayloadDispatcher(_payloadSender),
             new InMemoryTransferSessionCertificateStore(),
             _transportStore,
-            new FakeRelayDirectory());
+            channelRelayLookup);
 
         TransferSessionId sessionId = TransferSessionId.New();
         ManifestBlobDescriptor blob = new(
@@ -426,9 +430,10 @@ public sealed class IngressControlTests
             payloadBytes,
             _clock.UtcNow));
 
-        result.IsFailure.Should().BeTrue();
-        result.Error.Code.Should().Be(expectedErrorCode);
-        blobStorage.DownloadCallCount.Should().Be(0);
+        result.IsSuccess.Should().BeTrue(); // silent discard: blob not found at channel relay
+        blobStorage.DownloadCallCount.Should().Be(1);
+        blobStorage.LastDownloadedReference!.RelayEndpointUri.Should()
+            .Be(channelRelayLookup.EndpointToReturn!.ToUri().ToString());
         (await _sessionRepository.GetActiveSessionsAsync()).Should().BeEmpty();
     }
 

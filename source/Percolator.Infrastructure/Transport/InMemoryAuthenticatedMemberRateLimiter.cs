@@ -11,15 +11,33 @@ using Percolator.Domain.Identities;
 
 public sealed class AuthenticatedMemberRateLimiterOptions
 {
+    /// <summary>Bucket capacity in permit units (requests, or bytes for byte-costed operations).</summary>
     public int MaxRequestsPerMinute { get; set; } = 120;
+
+    /// <summary>Time to fully refill a drained bucket.</summary>
     public TimeSpan Window { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>Upper bound on tracked (member, operation) keys — eviction prefers
+    /// stale buckets first, then the least-recently-active key, so a flood of
+    /// distinct keys can never grow the map without bound.</summary>
+    public int MaxTrackedKeys { get; set; } = 100_000;
 }
 
+/// <summary>
+/// Per-(member, operation) leaky buckets. <paramref name="cost"/> units support both
+/// request-counted operations (cost 1) and byte-budgeted operations (cost = bytes).
+/// </summary>
 public sealed class InMemoryAuthenticatedMemberRateLimiter : IAuthenticatedMemberRateLimiter
 {
+    private sealed class Bucket
+    {
+        public double Tokens;
+        public DateTimeOffset LastRefill;
+    }
+
     private readonly AuthenticatedMemberRateLimiterOptions _options;
     private readonly IDateTimeProvider _timeProvider;
-    private readonly ConcurrentDictionary<string, List<DateTimeOffset>> _requestTimestamps = new();
+    private readonly ConcurrentDictionary<string, Bucket> _buckets = new();
     private long _rateLimitedDropCount;
 
     public InMemoryAuthenticatedMemberRateLimiter(
@@ -30,27 +48,76 @@ public sealed class InMemoryAuthenticatedMemberRateLimiter : IAuthenticatedMembe
         _timeProvider = timeProvider ?? new Percolator.Infrastructure.Common.SystemDateTimeProvider();
     }
 
-    /// <summary>Requests rejected by the per-member window limit (read-only cumulative counter).</summary>
+    /// <summary>Requests rejected by the per-member bucket limit (read-only cumulative counter).</summary>
     public long RateLimitedDropCount => Interlocked.Read(ref _rateLimitedDropCount);
 
-    public Task<bool> TryConsumeAsync(PublicIdentityId memberIdentityId, string operation, CancellationToken ct = default)
+    public Task<bool> TryConsumeAsync(
+        PublicIdentityId memberIdentityId,
+        string operation,
+        long cost = 1,
+        CancellationToken ct = default)
     {
         var key = $"{memberIdentityId.Value:N}:{operation}";
-        var timestamps = _requestTimestamps.GetOrAdd(key, _ => new List<DateTimeOffset>());
         var now = _timeProvider.UtcNow;
-        var cutoff = now - _options.Window;
 
-        lock (timestamps)
+        var bucket = _buckets.GetOrAdd(key, _ =>
         {
-            timestamps.RemoveAll(t => t < cutoff);
-            if (timestamps.Count >= _options.MaxRequestsPerMinute)
+            EnsureMapBound(now);
+            return new Bucket { Tokens = _options.MaxRequestsPerMinute, LastRefill = now };
+        });
+
+        lock (bucket)
+        {
+            var refill = (now - bucket.LastRefill).TotalSeconds / _options.Window.TotalSeconds
+                * _options.MaxRequestsPerMinute;
+            bucket.Tokens = Math.Min(_options.MaxRequestsPerMinute, bucket.Tokens + refill);
+            bucket.LastRefill = now;
+
+            if (bucket.Tokens < cost)
             {
                 Interlocked.Increment(ref _rateLimitedDropCount);
                 return Task.FromResult(false);
             }
 
-            timestamps.Add(now);
+            bucket.Tokens -= cost;
             return Task.FromResult(true);
+        }
+    }
+
+    private void EnsureMapBound(DateTimeOffset now)
+    {
+        if (_buckets.Count < _options.MaxTrackedKeys)
+        {
+            return;
+        }
+
+        // Bounded-sample eviction: scanning and locking every bucket is an
+        // O(MaxTrackedKeys) lock-storm under key flooding, so sample a fixed slice
+        // and evict the stalest bucket found. Iteration order is unspecified but
+        // stable enough to be an effective victim selector under flood.
+        const int ScanBudget = 256;
+        string? stalestKey = null;
+        var stalestActivity = DateTimeOffset.MaxValue;
+        var scanned = 0;
+        foreach (var pair in _buckets)
+        {
+            if (++scanned > ScanBudget)
+            {
+                break;
+            }
+
+            // Heuristic only — an unlocked/torn LastRefill read just picks a
+            // slightly-less-ideal victim; bucket state is never mutated here.
+            if (pair.Value.LastRefill < stalestActivity)
+            {
+                stalestActivity = pair.Value.LastRefill;
+                stalestKey = pair.Key;
+            }
+        }
+
+        if (stalestKey != null)
+        {
+            _buckets.TryRemove(stalestKey, out _);
         }
     }
 }

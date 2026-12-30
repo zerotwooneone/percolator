@@ -78,7 +78,8 @@ internal static class ServeComposition
 
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
-        services.AddSingleton<ITransportCertificateProvider, InMemoryTransportCertificateProvider>();
+        services.AddSingleton<ITransportCertificateProvider>(
+            _ => new InMemoryTransportCertificateProvider(includeNetworkInterfaceSans: false));
         services.AddSingleton<IRelayHostingPolicyProvider>(
             new RelayHostingPolicyHolder(bundle.HostingPolicy));
 
@@ -249,44 +250,24 @@ internal static class ServeComposition
     /// <summary>
     /// The §3.8 H-1 single unpack point: applies the relay-local
     /// <see cref="TransportLimits"/> VO onto <see cref="PeerTransportServerOptions"/>.
-    /// Null bounds leave the conservative option defaults in place.
+    /// The VO resolves every unset bound to the relay's documented default, so a
+    /// public relay is always bounded (§3.8 H-1); the null-defaulted options
+    /// surface stays untouched for embedded hosts.
     /// </summary>
     private static void ApplyTransportLimits(PeerTransportServerOptions options, TransportLimits limits)
     {
-        if (limits.MaxConcurrentConnections is { } maxConnections)
-        {
-            options.MaxConcurrentConnections = maxConnections;
-        }
-
-        if (limits.MaxStreamsPerConnection is { } maxStreams)
-        {
-            options.Http2.MaxStreamsPerConnection = maxStreams;
-        }
-
-        if (limits.InitialConnectionWindowSize is { } connectionWindow)
-        {
-            options.Http2.InitialConnectionWindowSize = connectionWindow;
-        }
-
-        if (limits.InitialStreamWindowSize is { } streamWindow)
-        {
-            options.Http2.InitialStreamWindowSize = streamWindow;
-        }
-
-        if (limits.KeepAlivePingDelay is { } pingDelay)
-        {
-            options.Http2.KeepAlivePingDelay = pingDelay;
-        }
-
-        if (limits.KeepAlivePingTimeout is { } pingTimeout)
-        {
-            options.Http2.KeepAlivePingTimeout = pingTimeout;
-        }
-
-        if (limits.MaxReceiveMessageSize is { } maxMessageSize)
-        {
-            options.MaxReceiveMessageSize = maxMessageSize;
-        }
+        options.MaxConcurrentConnections = limits.MaxConcurrentConnections;
+        options.Http2.MaxStreamsPerConnection = limits.MaxStreamsPerConnection;
+        options.Http2.InitialConnectionWindowSize = limits.InitialConnectionWindowSize;
+        options.Http2.InitialStreamWindowSize = limits.InitialStreamWindowSize;
+        options.Http2.KeepAlivePingDelay = limits.KeepAlivePingDelay;
+        options.Http2.KeepAlivePingTimeout = limits.KeepAlivePingTimeout;
+        options.MaxReceiveMessageSize = limits.MaxReceiveMessageSize;
+        options.RequestHeadersTimeout = limits.RequestHeadersTimeout;
+        options.KeepAliveTimeout = limits.KeepAliveTimeout;
+        options.MaxRequestHeaderCount = limits.MaxRequestHeaderCount;
+        options.MaxRequestHeadersTotalSize = limits.MaxRequestHeadersTotalSize;
+        options.TlsHandshakeTimeout = limits.TlsHandshakeTimeout;
     }
 
     /// <summary>

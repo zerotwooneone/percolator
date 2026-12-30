@@ -25,7 +25,7 @@ public sealed class GroupStateSynchronizerSelfRemovalTests
     private readonly ChannelId _channelId = ChannelId.New();
     private readonly PublicIdentityId _ownerId = PublicIdentityId.New();
     private readonly PublicIdentityId _relayIdentityId = PublicIdentityId.New();
-    private readonly RelayEndpoint _endpoint = RelayEndpoint.Parse("percolator://relay.test:5001");
+    private readonly RelayEndpoint _endpoint = RelayEndpoint.Parse("percolator://relay.test:5101");
 
     private FakeDateTimeProvider _timeProvider = null!;
     private InMemoryChannelRepository _channelRepo = null!;
