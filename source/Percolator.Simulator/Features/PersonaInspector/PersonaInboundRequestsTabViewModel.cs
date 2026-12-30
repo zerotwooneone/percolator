@@ -36,6 +36,7 @@ public sealed partial class PersonaInboundRequestsTabViewModel : ViewModelBase
                        or PersonaInboundRequestResolvedEvent
                        or PersonaGroupInvitationReceivedEvent
                        or PersonaChannelUpdatedEvent)
+            .ObserveOnCurrentSynchronizationContext()
             .SubscribeAwait(async (_,ct) =>
             {
                 await RefreshRequestsAsync();

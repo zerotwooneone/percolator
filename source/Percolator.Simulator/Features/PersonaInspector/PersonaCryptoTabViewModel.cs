@@ -53,6 +53,7 @@ public sealed partial class PersonaCryptoTabViewModel : ViewModelBase
 
         _facade.Events
             .Where(evt => evt is PersonaCryptoStateChangedEvent)
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(evt =>
             {
                 _ = RefreshCryptoStateAsync();

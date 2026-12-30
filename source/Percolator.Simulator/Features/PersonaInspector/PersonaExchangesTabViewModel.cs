@@ -37,6 +37,7 @@ public sealed partial class PersonaExchangesTabViewModel : ViewModelBase
 
         _facade.Events
             .Where(evt => evt is PersonaExchangeBindingChangedEvent)
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(evt =>
             {
                 _ = RefreshExchangesAsync();

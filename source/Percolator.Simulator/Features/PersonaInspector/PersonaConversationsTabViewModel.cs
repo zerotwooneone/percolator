@@ -76,6 +76,7 @@ public sealed partial class PersonaConversationsTabViewModel : ViewModelBase
         SelectedTtl = TtlOptions[0];
 
         _facade.Events
+            .ObserveOnCurrentSynchronizationContext()
             .Subscribe(evt =>
             {
                 if (evt is PersonaChannelUpdatedEvent)
