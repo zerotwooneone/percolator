@@ -47,7 +47,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
         var invitation = PeerInvitation.Create(
             remoteId,
             IdentityKey.FromBytes(new byte[32]),
-            RelayEndpoint.Create("percolator://relay.example.com:443").Value!,
+            RelayEndpoint.Create("percolator://relay.example.com:5143").Value!,
             IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray())).Value;
 
         var consent = new PeerIntroductionConsent(
@@ -83,7 +83,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
         retrieved.ForwardChannelId.Should().Be(forwardChannelId);
         retrieved.Invitation.Should().NotBeNull();
         retrieved.Invitation!.InviterIdentityId.Should().Be(remoteId);
-        retrieved.Invitation.RelayEndpoint.Value.Should().Be("percolator://relay.example.com:443");
+        retrieved.Invitation.RelayEndpoint.Value.Should().Be("percolator://relay.example.com:5143");
     }
 
     [Test]
@@ -113,7 +113,7 @@ public sealed class SqlitePeerIntroductionConsentRepositoryTests
         var invitation = PeerInvitation.Create(
             localId,
             IdentityKey.FromBytes(new byte[32]),
-            RelayEndpoint.Create("percolator://relay.example.com:443").Value!,
+            RelayEndpoint.Create("percolator://relay.example.com:5143").Value!,
             IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray())).Value;
 
         var respondedAt = DateTimeOffset.UtcNow;

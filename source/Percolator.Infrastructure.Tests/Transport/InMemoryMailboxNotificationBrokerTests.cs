@@ -30,7 +30,8 @@ public sealed class InMemoryMailboxNotificationBrokerTests
         broker.SubscriberCount.Should().Be(0);
 
         var first = broker.Subscribe(account, Channel.CreateUnbounded<RelayQueuedEnvelopeRecord>().Writer);
-        var second = broker.Subscribe(account, Channel.CreateUnbounded<RelayQueuedEnvelopeRecord>().Writer);
+        var otherAccount = NewAccount();
+        var second = broker.Subscribe(otherAccount, Channel.CreateUnbounded<RelayQueuedEnvelopeRecord>().Writer);
         broker.SubscriberCount.Should().Be(2);
 
         first.Dispose();
@@ -39,6 +40,64 @@ public sealed class InMemoryMailboxNotificationBrokerTests
 
         second.Dispose();
         broker.SubscriberCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task Subscribe_SameAccount_DisplacesOlderSubscriber()
+    {
+        var broker = new InMemoryMailboxNotificationBroker(
+            NullLogger<InMemoryMailboxNotificationBroker>.Instance);
+        var account = NewAccount();
+
+        var olderChannel = Channel.CreateUnbounded<RelayQueuedEnvelopeRecord>();
+        using var older = broker.Subscribe(account, olderChannel.Writer);
+        broker.SubscriberCount.Should().Be(1);
+
+        // A newer stream on the same (owner, device) displaces the older one.
+        var newerChannel = Channel.CreateUnbounded<RelayQueuedEnvelopeRecord>();
+        using var newer = broker.Subscribe(account, newerChannel.Writer);
+
+        broker.SubscriberCount.Should().Be(1);
+        broker.DisplacedSubscriberCount.Should().Be(1L);
+
+        // The displaced channel completes so its stream reader loop terminates.
+        (await olderChannel.Reader.WaitToReadAsync()).Should().BeFalse();
+
+        // Pushes reach only the newer subscriber.
+        broker.Publish(account, Envelope("q1"));
+        newerChannel.Reader.TryRead(out var delivered).Should().BeTrue();
+        delivered!.QueueId.Value.Should().Be("q1");
+    }
+
+    [Test]
+    public async Task Disconnect_EndsLiveStreamAndReleasesSlot()
+    {
+        var broker = new InMemoryMailboxNotificationBroker(
+            NullLogger<InMemoryMailboxNotificationBroker>.Instance);
+        var account = NewAccount();
+
+        var channel = Channel.CreateUnbounded<RelayQueuedEnvelopeRecord>();
+        using var subscription = broker.Subscribe(account, channel.Writer);
+
+        broker.Disconnect(account).Should().BeTrue();
+        broker.SubscriberCount.Should().Be(0);
+        (await channel.Reader.WaitToReadAsync()).Should().BeFalse();
+
+        broker.Disconnect(account).Should().BeFalse();
+    }
+
+    [Test]
+    public void DisplacedSubscriber_Dispose_DoesNotDecrementOrRemoveNewer()
+    {
+        var broker = new InMemoryMailboxNotificationBroker(
+            NullLogger<InMemoryMailboxNotificationBroker>.Instance);
+        var account = NewAccount();
+
+        var older = broker.Subscribe(account, Channel.CreateUnbounded<RelayQueuedEnvelopeRecord>().Writer);
+        using var newer = broker.Subscribe(account, Channel.CreateUnbounded<RelayQueuedEnvelopeRecord>().Writer);
+
+        older.Dispose();
+        broker.SubscriberCount.Should().Be(1);
     }
 
     [Test]

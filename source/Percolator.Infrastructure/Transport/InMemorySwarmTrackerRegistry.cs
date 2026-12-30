@@ -3,6 +3,7 @@ namespace Percolator.Infrastructure.Transport;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 
@@ -52,6 +53,7 @@ public sealed class InMemorySwarmTrackerRegistry
     public DomainResult<IReadOnlyList<byte[]>> Announce(
         ReadOnlySpan<byte> swarmRendezvousId,
         ReadOnlySpan<byte> ephemeralPeerId,
+        ReadOnlySpan<byte> peerKey,
         uint peerRole,
         RelayHostingPolicy policy)
     {
@@ -69,6 +71,12 @@ public sealed class InMemorySwarmTrackerRegistry
                 new DomainError("SWARM_INVALID_PEER_ID", "EphemeralSwarmPeerId must be exactly 32 bytes."));
         }
 
+        if (peerKey.Length != 32)
+        {
+            return DomainResult<IReadOnlyList<byte[]>>.Failure(
+                new DomainError("SWARM_INVALID_PEER_KEY", "PeerKey must be exactly 32 bytes."));
+        }
+
         if (peerRole is not (1u or 2u))
         {
             return DomainResult<IReadOnlyList<byte[]>>.Failure(
@@ -76,7 +84,8 @@ public sealed class InMemorySwarmTrackerRegistry
         }
 
         var swarmKey = new Bytes32Key(swarmRendezvousId);
-        var peerKey = new Bytes32Key(ephemeralPeerId);
+        var peerKeyDigest = new Bytes32Key(SHA256.HashData(peerKey));
+        var slotKey = new Bytes32Key(ephemeralPeerId);
         var peerIdCopy = ephemeralPeerId.ToArray();
         var now = _clock.UtcNow;
         var expiresAt = now + policy.SwarmPeerEntryTtl;
@@ -97,18 +106,26 @@ public sealed class InMemorySwarmTrackerRegistry
                 _swarms[swarmKey] = peers;
             }
 
-            if (!peers.ContainsKey(peerKey) && peers.Count >= policy.MaxPeersPerSwarm)
+            if (peers.TryGetValue(slotKey, out var existing) &&
+                !existing.PeerKeyDigest.Equals(peerKeyDigest))
+            {
+                return DomainResult<IReadOnlyList<byte[]>>.Failure(
+                    new DomainError("SWARM_PEER_KEY_MISMATCH",
+                        "EphemeralSwarmPeerId slot is held under a different peer key."));
+            }
+
+            if (!peers.ContainsKey(slotKey) && peers.Count >= policy.MaxPeersPerSwarm)
             {
                 return DomainResult<IReadOnlyList<byte[]>>.Failure(
                     new DomainError("SWARM_PEER_QUOTA_EXCEEDED", $"Maximum peers per swarm ({policy.MaxPeersPerSwarm}) reached."));
             }
 
-            peers[peerKey] = new SwarmPeerEntry(peerIdCopy, peerRole, expiresAt);
+            peers[slotKey] = new SwarmPeerEntry(peerIdCopy, peerKeyDigest, peerRole, expiresAt);
 
             var activeOthers = new List<byte[]>(Math.Max(0, peers.Count - 1));
             foreach (var (otherKey, entry) in peers)
             {
-                if (!otherKey.Equals(peerKey))
+                if (!otherKey.Equals(slotKey))
                 {
                     activeOthers.Add(entry.EphemeralPeerId.ToArray());
                 }
@@ -118,15 +135,19 @@ public sealed class InMemorySwarmTrackerRegistry
         }
     }
 
-    public bool Unregister(ReadOnlySpan<byte> swarmRendezvousId, ReadOnlySpan<byte> ephemeralPeerId)
+    public bool Unregister(
+        ReadOnlySpan<byte> swarmRendezvousId,
+        ReadOnlySpan<byte> ephemeralPeerId,
+        ReadOnlySpan<byte> peerKey)
     {
-        if (swarmRendezvousId.Length != 32 || ephemeralPeerId.Length != 32)
+        if (swarmRendezvousId.Length != 32 || ephemeralPeerId.Length != 32 || peerKey.Length != 32)
         {
             return false;
         }
 
         var swarmKey = new Bytes32Key(swarmRendezvousId);
-        var peerKey = new Bytes32Key(ephemeralPeerId);
+        var peerKeyDigest = new Bytes32Key(SHA256.HashData(peerKey));
+        var slotKey = new Bytes32Key(ephemeralPeerId);
 
         lock (_sync)
         {
@@ -137,7 +158,15 @@ public sealed class InMemorySwarmTrackerRegistry
                 return false;
             }
 
-            bool removed = peers.Remove(peerKey);
+            // peer_key ownership check: only the holder of the slot's Announce-time
+            // secret may remove it — tenancy alone grants no in-swarm griefing.
+            if (!peers.TryGetValue(slotKey, out var entry) ||
+                !entry.PeerKeyDigest.Equals(peerKeyDigest))
+            {
+                return false;
+            }
+
+            bool removed = peers.Remove(slotKey);
             if (peers.Count == 0)
             {
                 _swarms.Remove(swarmKey);
@@ -191,7 +220,7 @@ public sealed class InMemorySwarmTrackerRegistry
         }
     }
 
-    private sealed record SwarmPeerEntry(byte[] EphemeralPeerId, uint PeerRole, DateTimeOffset ExpiresAtUtc);
+    private sealed record SwarmPeerEntry(byte[] EphemeralPeerId, Bytes32Key PeerKeyDigest, uint PeerRole, DateTimeOffset ExpiresAtUtc);
 }
 
 internal readonly struct Bytes32Key : IEquatable<Bytes32Key>

@@ -17,7 +17,7 @@ public sealed class PreKeyMaintenanceServiceTests
 {
     private static readonly PublicIdentityId OwnerId = PublicIdentityId.New();
     private static readonly PublicIdentityId RelayId = PublicIdentityId.New();
-    private static readonly RelayEndpoint Endpoint = RelayEndpoint.FromHostAndPort("localhost", 5001);
+    private static readonly RelayEndpoint Endpoint = RelayEndpoint.FromHostAndPort("localhost", 5101);
 
     private InMemoryPrivatePreKeyStore _preKeyStore = null!;
     private InMemoryLocalIdentityKeyStore _identityStore = null!;

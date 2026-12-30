@@ -11,9 +11,18 @@ public sealed class InMemoryTransportCertificateProvider : ITransportCertificate
     private static readonly Oid ServerAuthenticationOid = new("1.3.6.1.5.5.7.3.1");
     private static readonly Oid ClientAuthenticationOid = new("1.3.6.1.5.5.7.3.2");
 
+    private readonly bool _includeNetworkInterfaceSans;
     private readonly object _lock = new();
     private X509Certificate2? _certificate;
     private bool _disposed;
+
+    /// <param name="includeNetworkInterfaceSans">True to enumerate local NIC IPs into the
+    /// cert SAN (LAN-facing peers); false for internet-facing listeners so the cert does
+    /// not disclose internal interface topology.</param>
+    public InMemoryTransportCertificateProvider(bool includeNetworkInterfaceSans = true)
+    {
+        _includeNetworkInterfaceSans = includeNetworkInterfaceSans;
+    }
 
     public X509Certificate2 GetCertificate()
     {
@@ -82,7 +91,7 @@ public sealed class InMemoryTransportCertificateProvider : ITransportCertificate
         }
     }
 
-    private static X509Certificate2 CreateEphemeralCertificate()
+    private X509Certificate2 CreateEphemeralCertificate()
     {
         using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var req = new CertificateRequest(new X500DistinguishedName("CN=PercolatorEphemeralPeer"), ecdsa, HashAlgorithmName.SHA256);
@@ -100,7 +109,7 @@ public sealed class InMemoryTransportCertificateProvider : ITransportCertificate
         req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(eku, false));
 
         var sanBuilder = new SubjectAlternativeNameBuilder();
-        TransportCertificateSanBuilder.PopulateSan(sanBuilder);
+        TransportCertificateSanBuilder.PopulateSan(sanBuilder, _includeNetworkInterfaceSans);
         req.CertificateExtensions.Add(sanBuilder.Build());
 
         using var selfSigned = req.CreateSelfSigned(

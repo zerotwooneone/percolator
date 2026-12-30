@@ -53,7 +53,7 @@ public sealed class InvitationLinkTests
         var deviceId = DeviceId.Primary;
         var identityKey = IdentityKey.FromSpan(new byte[32]);
         var deliveryToken = DeliveryToken.FromBytesOwned(new byte[16]);
-        var relayEndpoint = RelayEndpoint.Parse("relay.percolator.net:15003");
+        var relayEndpoint = RelayEndpoint.Parse("relay.percolator.net:5103");
 
         var relayed = InvitationLink.CreateRelayed(
             peerId,

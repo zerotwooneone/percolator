@@ -34,7 +34,7 @@ public sealed class ChatIntroductionTests
     private ChatService _chatService = null!;
     private ChatPayloadHandler _payloadHandler = null!;
 
-    private readonly RelayEndpoint _relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com:443").Value!;
+    private readonly RelayEndpoint _relayEndpoint = RelayEndpoint.Create("percolator://relay.example.com:5143").Value!;
     private readonly IdentityKey _relaySigningKey = IdentityKey.FromBytes(Enumerable.Repeat((byte)0x09, 32).ToArray());
 
     [SetUp]

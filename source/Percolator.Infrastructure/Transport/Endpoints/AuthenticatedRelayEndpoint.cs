@@ -35,6 +35,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
     private static readonly byte[] DeleteAccountPopPrefix = Encoding.UTF8.GetBytes("Percolator.DeleteAccount");
     private static readonly TimeSpan DeleteAccountClockSkew = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan SenderCertificateTtl = TimeSpan.FromHours(24);
+    private static readonly TimeSpan MailboxStreamAuthTimeout = TimeSpan.FromSeconds(30);
 
     private readonly IRelayMailboxCapabilityStore _capabilityStore;
     private readonly IMailboxNotificationBroker _notificationBroker;
@@ -52,6 +53,10 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
     private readonly ZkgroupCryptographyService? _zkgroupCrypto;
     private readonly PublicIdentityId _relayIdentityId;
     private readonly ILogger<AuthenticatedRelayEndpoint> _logger;
+    private readonly IPreAuthRateLimiter _preAuthRateLimiter;
+    private readonly InMemoryAuthenticatedMemberRateLimiter _uploadFormIssuanceLimiter;
+    private readonly InMemoryAuthenticatedMemberRateLimiter _transferCredentialIssuanceLimiter;
+    private readonly InMemoryAuthenticatedMemberRateLimiter _preKeyFetchPairLimiter;
 
     public AuthenticatedRelayEndpoint(
         IRelayMailboxCapabilityStore capabilityStore,
@@ -68,6 +73,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         ILogger<AuthenticatedRelayEndpoint> logger,
         PublicIdentityId relayIdentityId,
         IRelaySigningKeyProvider signingKeyProvider,
+        IPreAuthRateLimiter preAuthRateLimiter,
         IRelayServerSecretParamsProvider? serverSecretParamsProvider = null,
         ZkgroupCryptographyService? zkgroupCrypto = null)
     {
@@ -87,9 +93,26 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             ? relayIdentityId
             : throw new ArgumentException("Relay identity must be a valid PublicIdentityId — the hosting exchange must set it before endpoints are constructed.", nameof(relayIdentityId));
         _signingKeyProvider = signingKeyProvider ?? throw new ArgumentNullException(nameof(signingKeyProvider));
+        _preAuthRateLimiter = preAuthRateLimiter ?? throw new ArgumentNullException(nameof(preAuthRateLimiter));
         _serverSecretParamsProvider = serverSecretParamsProvider;
         _zkgroupCrypto = zkgroupCrypto;
+
+        var issuancePolicy = _policyProvider.GetPolicy();
+        _uploadFormIssuanceLimiter = CreateBurstRefillLimiter(
+            issuancePolicy.UploadFormIssuanceBurst, issuancePolicy.UploadFormIssuanceRefillInterval, _timeProvider);
+        _transferCredentialIssuanceLimiter = CreateBurstRefillLimiter(
+            issuancePolicy.TransferCredentialIssuanceBurst, issuancePolicy.TransferCredentialIssuanceRefillInterval, _timeProvider);
+        _preKeyFetchPairLimiter = CreateBurstRefillLimiter(
+            issuancePolicy.PreKeyFetchBurst, issuancePolicy.PreKeyFetchRefillInterval, _timeProvider);
     }
+
+    private static InMemoryAuthenticatedMemberRateLimiter CreateBurstRefillLimiter(
+        int burst, TimeSpan refillInterval, IDateTimeProvider clock) =>
+        new(new AuthenticatedMemberRateLimiterOptions
+        {
+            MaxRequestsPerMinute = Math.Max(1, burst),
+            Window = TimeSpan.FromTicks(Math.Max(1, refillInterval.Ticks) * Math.Max(1, burst))
+        }, clock);
 
     public override async Task<GetRelayIdentityResponse> GetRelayIdentity(GetRelayIdentityRequest request, ServerCallContext context)
     {
@@ -134,6 +157,11 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             (request.HasExistingDrainToken && request.ExistingDrainToken.Length != 32))
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Owner identity id (16B), device id, registration id (1..16383), delivery token (16B), and drain token (32B) are required."));
+        }
+
+        if (ClientBearerSecret.Create(request.DrainToken.Span).IsFailure)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Drain token fails minimum-entropy requirements."));
         }
 
         var ownerIdentityId = PublicIdentityId.FromBytes(request.OwnerIdentityId.Span);
@@ -235,6 +263,11 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         var existingDrainToken = request.HasExistingDrainToken
             ? DrainToken.FromSpan(request.ExistingDrainToken.Span)
             : null;
+        // PoP claims carry the account IK for pinning at first claim and for
+        // pin-matching on re-claims; drain-token rotations present no IK.
+        IdentityKey? identityKey = !request.HasExistingDrainToken && request.IdentityKey.Length == 32
+            ? IdentityKey.FromSpan(request.IdentityKey.Span)
+            : null;
 
         var regResult = await _capabilityStore.RegisterDeviceAsync(
             account,
@@ -242,11 +275,19 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             deliveryToken,
             drainToken,
             existingDrainToken,
+            identityKey,
             context.CancellationToken);
 
         if (regResult.IsFailure)
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, regResult.Error!.Description));
+        }
+
+        // A successful claim presenting an existing drain token rotated the credential —
+        // any live stream authenticated under the old token is revoked.
+        if (existingDrainToken != null)
+        {
+            _notificationBroker.Disconnect(account);
         }
 
         var relayPublicKey = await _signingKeyProvider.GetSigningPublicKeyAsync(_relayIdentityId, context.CancellationToken);
@@ -264,7 +305,21 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         IServerStreamWriter<MailboxStreamServerMessage> responseStream,
         ServerCallContext context)
     {
-        if (!await requestStream.MoveNext(context.CancellationToken))
+        bool hasFirstMessage;
+        using (var authCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken))
+        {
+            authCts.CancelAfter(MailboxStreamAuthTimeout);
+            try
+            {
+                hasFirstMessage = await requestStream.MoveNext(authCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested)
+            {
+                throw new RpcException(new Status(StatusCode.DeadlineExceeded, "Timed out waiting for mailbox stream authentication."));
+            }
+        }
+
+        if (!hasFirstMessage)
         {
             return;
         }
@@ -295,6 +350,17 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             PublicIdentityId.FromBytes(authResp.OwnerIdentityId.Span),
             new DeviceId(authResp.DeviceId));
 
+        var streamRemoteIp = ResolveRemoteIp(context);
+        if (_preAuthRateLimiter.IsAuthThrottled(streamRemoteIp))
+        {
+            await responseStream.WriteAsync(new MailboxStreamServerMessage
+            {
+                AuthResult = new AuthResultProto { Authenticated = false, Reason = "Too many authentication failures from this source" },
+                ServerTimeEpochMillis = CurrentEpochMillis()
+            });
+            return;
+        }
+
         byte[] drainTokenBytes = authResp.DrainToken.ToByteArray();
         DrainToken presentedDrainToken;
         bool authenticated;
@@ -310,6 +376,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
         if (!authenticated)
         {
+            _preAuthRateLimiter.RecordAuthFailure(streamRemoteIp);
             await responseStream.WriteAsync(new MailboxStreamServerMessage
             {
                 AuthResult = new AuthResultProto { Authenticated = false, Reason = "Drain token authentication failed" },
@@ -333,17 +400,18 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             });
 
         using var subscription = _notificationBroker.Subscribe(account, liveChannel.Writer);
-        _logger.LogDebug(
-            "Mailbox stream authenticated for owner {OwnerId} device {DeviceId}",
-            account.OwnerIdentityId.Value, account.DeviceId.Value);
+        _logger.LogDebug("Mailbox stream authenticated.");
 
         // Drain persisted envelopes once from the single SQLite queue, recording sent QueueIds
-        // so concurrent live pushes arriving during initial drain are never duplicated.
+        // so concurrent live pushes arriving during initial drain are never duplicated. The
+        // dedup set is bounded — beyond the cap entries simply stop being tracked, which can
+        // re-push an envelope but cannot grow memory unboundedly.
+        var maxUnacked = _policyProvider.GetPolicy().MaxUnackedEnvelopesPerStream;
         var sentQueueIds = new HashSet<string>(StringComparer.Ordinal);
         var persisted = await _capabilityStore.GetEnvelopesAsync(account, context.CancellationToken);
         foreach (var envelope in persisted)
         {
-            if (sentQueueIds.Add(envelope.QueueId.Value))
+            if (sentQueueIds.Count >= maxUnacked || sentQueueIds.Add(envelope.QueueId.Value))
             {
                 await responseStream.WriteAsync(new MailboxStreamServerMessage
                 {
@@ -361,10 +429,12 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         });
 
         _logger.LogDebug(
-            "Mailbox stream for owner {OwnerId} device {DeviceId} drained {PersistedCount} persisted envelope(s)",
-            account.OwnerIdentityId.Value, account.DeviceId.Value, sentQueueIds.Count);
+            "Mailbox stream drained {PersistedCount} persisted envelope(s)",
+            sentQueueIds.Count);
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        var streamIdleTimeout = _policyProvider.GetPolicy().MailboxStreamIdleTimeout;
+        linkedCts.CancelAfter(streamIdleTimeout);
 
         var readTask = Task.Run(async () =>
         {
@@ -372,6 +442,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             {
                 while (await requestStream.MoveNext(linkedCts.Token))
                 {
+                    linkedCts.CancelAfter(streamIdleTimeout);
                     var msg = requestStream.Current;
                     if (msg.PayloadCase == MailboxStreamClientMessage.PayloadOneofCase.Ack &&
                         msg.Ack.Acknowledged &&
@@ -393,7 +464,10 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
                 {
                     while (liveChannel.Reader.TryRead(out var liveEnvelope))
                     {
-                        if (!sentQueueIds.Add(liveEnvelope.QueueId.Value))
+                        var isNew = sentQueueIds.Count < maxUnacked
+                            ? sentQueueIds.Add(liveEnvelope.QueueId.Value)
+                            : !sentQueueIds.Contains(liveEnvelope.QueueId.Value);
+                        if (!isNew)
                         {
                             continue;
                         }
@@ -411,8 +485,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
         var winner = await Task.WhenAny(readTask, writeTask);
         _logger.LogInformation(
-            "Mailbox stream for owner {OwnerId} device {DeviceId} ending: {Winner} task finished first (readTask faulted: {ReadFaulted}, writeTask faulted: {WriteFaulted})",
-            account.OwnerIdentityId.Value, account.DeviceId.Value,
+            "Mailbox stream ending: {Winner} task finished first (readTask faulted: {ReadFaulted}, writeTask faulted: {WriteFaulted})",
             winner == readTask ? "read" : "write",
             readTask.IsFaulted, writeTask.IsFaulted);
         linkedCts.Cancel();
@@ -443,7 +516,14 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.InvalidArgument, "All bundle fields are required and must have exact sizes."));
         }
 
-        var account = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.PermissionDenied, context.CancellationToken);
+        var account = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.PermissionDenied, context);
+
+        bool allowed = await _rateLimiter.TryConsumeAsync(account.OwnerIdentityId, "PublishPreKeyBundle", ct: context.CancellationToken);
+        if (!allowed)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for PublishPreKeyBundle."));
+        }
+
         var registrationId = new RegistrationId(request.RegistrationId);
         var identityKey = IdentityKey.FromSpan(request.IdentityKey.Span);
 
@@ -552,7 +632,14 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
     public override async Task<GetPreKeyStatusResponse> GetPreKeyStatus(GetPreKeyStatusRequest request, ServerCallContext context)
     {
-        var account = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.PermissionDenied, context.CancellationToken);
+        var account = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.PermissionDenied, context);
+
+        bool allowed = await _rateLimiter.TryConsumeAsync(account.OwnerIdentityId, "GetPreKeyStatus", ct: context.CancellationToken);
+        if (!allowed)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for GetPreKeyStatus."));
+        }
+
         var bundle = await _preKeyRepository.GetAsync(account, context.CancellationToken);
 
         if (bundle == null)
@@ -582,15 +669,22 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Target identity id (16B) is required."));
         }
 
-        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context.CancellationToken);
+        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context);
 
-        bool allowed = await _rateLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "FetchPreKeyBundle", context.CancellationToken);
+        bool allowed = await _rateLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "FetchPreKeyBundle", ct: context.CancellationToken);
         if (!allowed)
         {
             throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for FetchPreKeyBundle."));
         }
 
         var targetOwnerId = PublicIdentityId.FromBytes(request.TargetIdentityId.Span);
+        bool pairAllowed = await _preKeyFetchPairLimiter.TryConsumeAsync(
+            callerAccount.OwnerIdentityId, $"prekey.fetch:{targetOwnerId.Value:N}", ct: context.CancellationToken);
+        if (!pairAllowed)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for FetchPreKeyBundle to this target."));
+        }
+
         RelayDeviceAccountId targetAccount;
         if (request.HasTargetDeviceId)
         {
@@ -646,9 +740,9 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Recipient identity id (16B), device id, and registration id (1..16383) are required."));
         }
 
-        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context.CancellationToken);
+        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context);
 
-        bool allowed = await _rateLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "SendInitialHandshake", context.CancellationToken);
+        bool allowed = await _rateLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "SendInitialHandshake", ct: context.CancellationToken);
         if (!allowed)
         {
             throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for SendInitialHandshake."));
@@ -717,13 +811,20 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Redemption time must be aligned to UTC midnight."));
         }
 
-        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context.CancellationToken);
+        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context);
+
+        bool allowed = await _rateLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "IssueAuthCredential", ct: context.CancellationToken);
+        if (!allowed)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for IssueAuthCredential."));
+        }
+
         var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
 
         var issuance = _zkgroupCrypto.IssueAuthCredential(callerAccount.OwnerIdentityId, request.RedemptionTimeEpochSeconds, serverSecretParams);
         if (issuance.IsFailure)
         {
-            throw new RpcException(new Status(StatusCode.Internal, issuance.Error!.Description));
+            throw new RpcException(new Status(StatusCode.Internal, issuance.Error!.Code));
         }
 
         var serverPublicParams = _zkgroupCrypto.GetServerPublicParams(serverSecretParams);
@@ -737,7 +838,13 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
     public override async Task<GetDeliveryCertificateResponse> GetDeliveryCertificate(GetDeliveryCertificateRequest request, ServerCallContext context)
     {
-        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context.CancellationToken);
+        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context);
+
+        bool allowed = await _rateLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "GetDeliveryCertificate", ct: context.CancellationToken);
+        if (!allowed)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for GetDeliveryCertificate."));
+        }
 
         var hostedBundle = await _preKeyRepository.GetAsync(callerAccount, context.CancellationToken);
         if (hostedBundle == null)
@@ -785,7 +892,19 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
     public override async Task<GetUploadFormResponse> GetUploadForm(GetUploadFormRequest request, ServerCallContext context)
     {
-        await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context.CancellationToken);
+        var policy = _policyProvider.GetPolicy();
+        if (request.MaxBytes < 1 || request.MaxBytes > policy.MaxUploadBlobBytes)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, $"max_bytes must be in 1..{policy.MaxUploadBlobBytes}."));
+        }
+
+        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context);
+
+        bool allowed = await _uploadFormIssuanceLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "GetUploadForm", ct: context.CancellationToken);
+        if (!allowed)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for GetUploadForm."));
+        }
 
         var issued = _ephemeralTokenStore.IssueUploadFormToken(request.MaxBytes);
         if (issued.IsFailure)
@@ -804,9 +923,9 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
     public override async Task<GetTransferRelayCredentialResponse> GetTransferRelayCredential(GetTransferRelayCredentialRequest request, ServerCallContext context)
     {
-        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context.CancellationToken);
+        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context);
 
-        bool allowed = await _rateLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "GetTransferRelayCredential", context.CancellationToken);
+        bool allowed = await _transferCredentialIssuanceLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "GetTransferRelayCredential", ct: context.CancellationToken);
         if (!allowed)
         {
             throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for GetTransferRelayCredential."));
@@ -827,7 +946,18 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
 
     public override async Task<GetDeviceProvisioningCodeResponse> GetDeviceProvisioningCode(GetDeviceProvisioningCodeRequest request, ServerCallContext context)
     {
-        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context.CancellationToken);
+        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context);
+
+        if (callerAccount.DeviceId != DeviceId.Primary)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "Provisioning codes may only be issued to the primary device."));
+        }
+
+        bool allowed = await _rateLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "GetDeviceProvisioningCode", ct: context.CancellationToken);
+        if (!allowed)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for GetDeviceProvisioningCode."));
+        }
 
         var issued = _ephemeralTokenStore.IssueDeviceProvisioningCode(callerAccount.OwnerIdentityId);
         if (issued.IsFailure)
@@ -852,11 +982,28 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Owner identity id (16B), provisioning code, new device id, registration id (1..16383), and new drain token (32B) are required."));
         }
 
+        if (ClientBearerSecret.Create(request.NewDrainToken.Span).IsFailure)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "New drain token fails minimum-entropy requirements."));
+        }
+
         var ownerIdentityId = PublicIdentityId.FromBytes(request.OwnerIdentityId.Span);
+        bool allowed = _preAuthRateLimiter.TryConsume(ResolveRemoteIp(context));
+        if (!allowed)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for LinkDevice."));
+        }
+
         var consumed = _ephemeralTokenStore.TryConsumeDeviceProvisioningCode(request.ProvisioningCode, ownerIdentityId);
         if (consumed.IsFailure)
         {
             throw new RpcException(new Status(StatusCode.PermissionDenied, consumed.Error!.Description));
+        }
+
+        var deviceCount = (await _capabilityStore.ListDevicesAsync(ownerIdentityId, context.CancellationToken)).Count;
+        if (deviceCount >= _policyProvider.GetPolicy().MaxDevicesPerAccount)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Account has reached the maximum number of linked devices."));
         }
 
         var linkResult = await _capabilityStore.LinkDeviceAsync(
@@ -881,18 +1028,42 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Target device id is required."));
         }
 
-        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context.CancellationToken);
+        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context);
+
+        bool allowed = await _rateLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "UnlinkDevice", ct: context.CancellationToken);
+        if (!allowed)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for UnlinkDevice."));
+        }
+
         var targetAccount = new RelayDeviceAccountId(callerAccount.OwnerIdentityId, new DeviceId(request.TargetDeviceId));
+
+        // Signal DeviceController.removeDevice parity: nobody unlinks the primary
+        // device (account suicide is DeleteAccount's job), and a secondary device
+        // may only unlink itself — only the primary unlinks other secondaries.
+        if (targetAccount.DeviceId == DeviceId.Primary ||
+            (callerAccount.DeviceId != DeviceId.Primary && targetAccount.DeviceId != callerAccount.DeviceId))
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "This device is not permitted to unlink the target device."));
+        }
 
         await _capabilityStore.UnlinkDeviceAsync(targetAccount, context.CancellationToken);
         await _preKeyRepository.DeleteAsync(targetAccount, context.CancellationToken);
+        _notificationBroker.Disconnect(targetAccount);
 
         return new UnlinkDeviceResponse { Success = true };
     }
 
     public override async Task<ListDevicesResponse> ListDevices(ListDevicesRequest request, ServerCallContext context)
     {
-        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context.CancellationToken);
+        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context);
+
+        bool allowed = await _rateLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "ListDevices", ct: context.CancellationToken);
+        if (!allowed)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for ListDevices."));
+        }
+
         var devices = await _capabilityStore.ListDevicesAsync(callerAccount.OwnerIdentityId, context.CancellationToken);
 
         var response = new ListDevicesResponse();
@@ -915,7 +1086,18 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.InvalidArgument, "64-byte Account-IK pop_signature is required."));
         }
 
-        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context.CancellationToken);
+        var callerAccount = await AuthenticateDeviceAsync(request.OwnerIdentityId, request.DeviceId, request.DrainToken, StatusCode.Unauthenticated, context);
+
+        if (callerAccount.DeviceId != DeviceId.Primary)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "Only the primary device may delete the account."));
+        }
+
+        bool allowed = await _rateLimiter.TryConsumeAsync(callerAccount.OwnerIdentityId, "DeleteAccount", ct: context.CancellationToken);
+        if (!allowed)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Rate limit exceeded for DeleteAccount."));
+        }
 
         var nowUnix = _timeProvider.UtcNow.ToUnixTimeSeconds();
         var deltaSeconds = Math.Abs(nowUnix - (long)request.TimestampUnixSeconds);
@@ -937,10 +1119,19 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             throw new RpcException(new Status(StatusCode.PermissionDenied, "DeleteAccount Account-IK proof-of-possession verification failed."));
         }
 
+        var devices = await _capabilityStore.ListDevicesAsync(callerAccount.OwnerIdentityId, context.CancellationToken);
+
         await _capabilityStore.DeleteAccountAsync(callerAccount.OwnerIdentityId, context.CancellationToken);
         foreach (var bundle in accountBundles)
         {
             await _preKeyRepository.DeleteAsync(bundle.Account, context.CancellationToken);
+        }
+
+        await _pendingRegistrationRepo.DeleteByApplicantAsync(callerAccount.OwnerIdentityId, context.CancellationToken);
+
+        foreach (var (deviceId, _) in devices)
+        {
+            _notificationBroker.Disconnect(new RelayDeviceAccountId(callerAccount.OwnerIdentityId, deviceId));
         }
 
         return new DeleteAccountResponse { Success = true };
@@ -951,11 +1142,17 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         uint deviceIdValue,
         ByteString drainTokenBytes,
         StatusCode failureStatusCode,
-        CancellationToken ct)
+        ServerCallContext context)
     {
         if (ownerIdentityIdBytes.Length != 16 || deviceIdValue == 0 || drainTokenBytes.Length != 32)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Owner identity id (16B), device id, and drain token (32B) are required."));
+        }
+
+        var remoteIp = ResolveRemoteIp(context);
+        if (_preAuthRateLimiter.IsAuthThrottled(remoteIp))
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, "Too many authentication failures from this source."));
         }
 
         var account = new RelayDeviceAccountId(
@@ -965,9 +1162,10 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         byte[] rawDrainToken = drainTokenBytes.ToByteArray();
         try
         {
-            bool valid = await _capabilityStore.VerifyDrainTokenAsync(account, DrainToken.FromSpan(rawDrainToken), ct);
+            bool valid = await _capabilityStore.VerifyDrainTokenAsync(account, DrainToken.FromSpan(rawDrainToken), context.CancellationToken);
             if (!valid)
             {
+                _preAuthRateLimiter.RecordAuthFailure(remoteIp);
                 throw new RpcException(new Status(failureStatusCode, "Invalid drain token capability."));
             }
 
@@ -976,6 +1174,18 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         finally
         {
             CryptographicOperations.ZeroMemory(rawDrainToken);
+        }
+    }
+
+    private static IPAddress? ResolveRemoteIp(ServerCallContext context)
+    {
+        try
+        {
+            return context.GetHttpContext()?.Connection.RemoteIpAddress;
+        }
+        catch
+        {
+            return null;
         }
     }
 

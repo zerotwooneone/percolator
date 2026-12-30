@@ -118,7 +118,7 @@ public sealed class SqlitePersonaDeletionWorkflowTests
             ChannelId = channelId,
             PayloadKind = 0,
             DeliveryRouteType = 0,
-            TargetRelayEndpoint = "percolator://r:1",
+            TargetRelayEndpoint = "percolator://r:5101",
             TargetRoutingToken = new byte[] { 1 },
             Payload = new byte[] { 1 }
         });
@@ -296,7 +296,7 @@ public sealed class SqlitePersonaDeletionWorkflowTests
         (await _capabilities.GetEnvelopesAsync(account)).Should().HaveCount(1);
 
         var directory = new RecordingRelayDirectory(new RelayDirectoryEntry(
-            _relay, "Local", RelayEndpoint.FromHostAndPort("127.0.0.1", 5200), true,
+            _relay, "Local", RelayEndpoint.FromHostAndPort("127.0.0.1", 5152), true,
             new List<PublicIdentityId> { _persona }));
         _workflow = CreateWorkflow(directory);
 
@@ -318,7 +318,7 @@ public sealed class SqlitePersonaDeletionWorkflowTests
         await _testDb.DbContext.SaveChangesAsync();
 
         var entry = new RelayDirectoryEntry(
-            _relay, "Remote", RelayEndpoint.FromHostAndPort("relay.example", 443), false,
+            _relay, "Remote", RelayEndpoint.FromHostAndPort("relay.example", 5143), false,
             new List<PublicIdentityId> { _persona });
         var directory = new RecordingRelayDirectory(entry)
         {

@@ -99,10 +99,11 @@ internal sealed class SimulatorNotifyingRelayCapabilityStoreDecorator : IRelayMa
         DeliveryToken accountUak,
         DrainToken drainToken,
         DrainToken? existingDrainToken = null,
+        IdentityKey? identityKey = null,
         CancellationToken ct = default)
     {
         var result = await _inner.RegisterDeviceAsync(
-            account, registrationId, accountUak, drainToken, existingDrainToken, ct).ConfigureAwait(false);
+            account, registrationId, accountUak, drainToken, existingDrainToken, identityKey, ct).ConfigureAwait(false);
 
         if (result.IsSuccess)
         {

@@ -22,6 +22,7 @@ public sealed class InMemoryTransferPipeBroker
 
     private readonly object _sync = new();
     private readonly Dictionary<Bytes32Key, PipeSessionSlot> _pending = new();
+    private readonly Dictionary<Bytes32Key, int> _pipesPerCredential = new();
     private int _activePipeCount;
 
     public int ActivePipeCount
@@ -46,8 +47,12 @@ public sealed class InMemoryTransferPipeBroker
         }
     }
 
+    /// <param name="credentialDigest">SHA-256 digest of the presented relay transfer
+    /// credential — the pipe is charged against this credential's concurrency allowance
+    /// (once, at pipe creation); the raw credential never enters the broker.</param>
     internal DomainResult<PipeParticipantHandle> JoinOrCreate(
         ReadOnlySpan<byte> rendezvousToken,
+        Bytes32Key credentialDigest,
         RelayHostingPolicy policy)
     {
         ArgumentNullException.ThrowIfNull(policy);
@@ -76,9 +81,17 @@ public sealed class InMemoryTransferPipeBroker
                     new DomainError("PIPE_CONCURRENCY_EXCEEDED", $"Maximum concurrent transfer pipes ({policy.MaxConcurrentPipes}) reached."));
             }
 
-            var slot = new PipeSessionSlot(policy);
+            if (_pipesPerCredential.TryGetValue(credentialDigest, out var credentialPipeCount) &&
+                credentialPipeCount >= policy.MaxConcurrentPipesPerCredential)
+            {
+                return DomainResult<PipeParticipantHandle>.Failure(
+                    new DomainError("PIPE_CREDENTIAL_CONCURRENCY_EXCEEDED", $"Maximum concurrent transfer pipes per credential ({policy.MaxConcurrentPipesPerCredential}) reached."));
+            }
+
+            var slot = new PipeSessionSlot(policy) { CredentialDigest = credentialDigest };
             _pending[key] = slot;
             _activePipeCount++;
+            _pipesPerCredential[credentialDigest] = credentialPipeCount + 1;
 
             return DomainResult<PipeParticipantHandle>.Success(
                 new PipeParticipantHandle(this, key, slot, isInitiator: true));
@@ -98,6 +111,18 @@ public sealed class InMemoryTransferPipeBroker
             if (slot.DecrementParticipantLocked() == 0)
             {
                 _activePipeCount = Math.Max(0, _activePipeCount - 1);
+                if (slot.CredentialDigest is { } credentialDigest &&
+                    _pipesPerCredential.TryGetValue(credentialDigest, out var credentialPipeCount))
+                {
+                    if (credentialPipeCount <= 1)
+                    {
+                        _pipesPerCredential.Remove(credentialDigest);
+                    }
+                    else
+                    {
+                        _pipesPerCredential[credentialDigest] = credentialPipeCount - 1;
+                    }
+                }
                 shouldDisposeSlot = true;
             }
         }
@@ -155,6 +180,7 @@ internal sealed class PipeSessionSlot : IDisposable
     private int _aborted;
 
     public TimeSpan IdleTimeout { get; }
+    public Bytes32Key? CredentialDigest { get; init; }
     public bool WasPaired { get; private set; }
     public TaskCompletionSource<bool> PeerJoinedTcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public CancellationTokenSource SessionCts { get; } = new();

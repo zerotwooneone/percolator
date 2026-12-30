@@ -112,6 +112,7 @@ public class AnonymousGroupRelayEndpointTests
             crypto,
             new StubTimeProvider(),
             new StubServerSecretProvider(),
+            new RelayHostingPolicyHolder(),
             PublicIdentityId.New());
 
         var channelId = ChannelId.New();
@@ -167,7 +168,8 @@ public class AnonymousGroupRelayEndpointTests
         var ledgerRepo = new InMemoryRelayLedgerRepo();
         var endpoint = new AnonymousGroupRelayEndpoint(
             ledgerRepo, new StubVerifier(), codec, keyStore, crypto,
-            new StubTimeProvider(), new StubServerSecretProvider(), PublicIdentityId.New());
+            new StubTimeProvider(), new StubServerSecretProvider(),
+            new RelayHostingPolicyHolder(), PublicIdentityId.New());
 
         var channelId = ChannelId.New();
         var convBytes = ByteString.CopyFrom(channelId.ToByteArray());
@@ -225,7 +227,8 @@ public class AnonymousGroupRelayEndpointTests
         var codec = new ProtobufGroupWireCodec(crypto);
         var endpoint = new AnonymousGroupRelayEndpoint(
             new InMemoryRelayLedgerRepo(), new StubVerifier(), codec, new StubKeyStore(crypto), crypto,
-            new StubTimeProvider(), new StubServerSecretProvider(), PublicIdentityId.New());
+            new StubTimeProvider(), new StubServerSecretProvider(),
+            new RelayHostingPolicyHolder(), PublicIdentityId.New());
 
         var convBytes = ByteString.CopyFrom(ChannelId.New().ToByteArray());
 
@@ -248,5 +251,34 @@ public class AnonymousGroupRelayEndpointTests
             ZkPresentationProof = Proof(1)
         }, CreateCallContext());
         (await oversizedTitleAct.Should().ThrowAsync<RpcException>()).Which.StatusCode.Should().Be(StatusCode.ResourceExhausted);
+    }
+
+    [Test]
+    public async Task Endpoint_WhenGroupsFeatureDisabled_DeniesAllRpcs()
+    {
+        var crypto = new SignalCryptoEngine(new CryptographyOptions());
+        var codec = new ProtobufGroupWireCodec(crypto);
+        var endpoint = new AnonymousGroupRelayEndpoint(
+            new InMemoryRelayLedgerRepo(), new StubVerifier(), codec, new StubKeyStore(crypto), crypto,
+            new StubTimeProvider(), new StubServerSecretProvider(),
+            new RelayHostingPolicyHolder(new RelayHostingPolicy(enabledFeatures: RelayFeatureFlags.PreKeys)),
+            PublicIdentityId.New());
+
+        var convBytes = ByteString.CopyFrom(ChannelId.New().ToByteArray());
+
+        Func<Task> createAct = () => endpoint.CreateGroup(new CreateGroupRequest(), CreateCallContext());
+        (await createAct.Should().ThrowAsync<RpcException>()).Which.StatusCode.Should().Be(StatusCode.PermissionDenied);
+
+        Func<Task> fetchAct = () => endpoint.FetchGroupState(new FetchGroupStateRequest
+        {
+            ConversationId = convBytes
+        }, CreateCallContext());
+        (await fetchAct.Should().ThrowAsync<RpcException>()).Which.StatusCode.Should().Be(StatusCode.PermissionDenied);
+
+        Func<Task> commitAct = () => endpoint.CommitRosterMutation(new CommitRosterMutationRequest
+        {
+            ConversationId = convBytes
+        }, CreateCallContext());
+        (await commitAct.Should().ThrowAsync<RpcException>()).Which.StatusCode.Should().Be(StatusCode.PermissionDenied);
     }
 }

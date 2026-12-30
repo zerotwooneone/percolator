@@ -166,6 +166,19 @@ public sealed class SqlitePendingMailboxRegistrationRepository : IPendingMailbox
             .ConfigureAwait(false);
     }
 
+    public async Task DeleteByApplicantAsync(
+        PublicIdentityId applicantIdentityId,
+        CancellationToken ct = default)
+    {
+        var identityBytes = applicantIdentityId.ToByteArray();
+
+        await using var db = await _contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        await db.PendingMailboxRegistrations
+            .Where(p => p.ApplicantRoutingToken == identityBytes)
+            .ExecuteDeleteAsync(ct)
+            .ConfigureAwait(false);
+    }
+
     private static PendingMailboxRegistration MapEntityToDomain(PendingMailboxRegistrationEntity entity)
     {
         Guid relayGuid = Guid.TryParse(entity.RelayId, out var g) ? g : Guid.Empty;

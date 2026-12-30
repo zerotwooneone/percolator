@@ -259,7 +259,7 @@ public sealed class IngressControlTests
             new BlobId("abcdef123456"),
             ChunkHash.FromBytes(new byte[32]),
             TotalBundleBytes.FromBytes(8_388_609L), // Cap is 8 MB (8,388,608 bytes)
-            RelayPipeEndpointUri.Parse("https://relay.example.com/pipe"));
+            RelayPipeEndpointUri.Parse("https://relay.example.com:5100/pipe"));
 
         FileTransferOfferPayload offer = new(
             sessionId,

@@ -164,8 +164,9 @@ public sealed class RelayMailboxCapabilityEntity
     public Guid OwnerIdentityId { get; set; }
     public uint DeviceId { get; set; }
     public uint RegistrationId { get; set; } = 1u;
-    public byte[] DeliveryToken { get; set; } = Array.Empty<byte>();  // 16 bytes
-    public byte[] DrainToken { get; set; } = Array.Empty<byte>();     // 32 bytes
+    public byte[] DeliveryToken { get; set; } = Array.Empty<byte>();  // SHA-256 digest (32B); legacy rows may hold the raw 16B token
+    public byte[] DrainToken { get; set; } = Array.Empty<byte>();     // 32 bytes — always a digest
+    public byte[] IdentityKey { get; set; } = Array.Empty<byte>();    // 32 bytes — account IK pinned at first claim; empty on legacy rows
 }
 
 public sealed class RelayMailboxAuthorizedTokenEntity

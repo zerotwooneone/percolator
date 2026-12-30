@@ -11,5 +11,5 @@ namespace Percolator.Application.Services;
 /// </summary>
 public static class RelayEndpointFallback
 {
-    public static readonly RelayEndpoint Canonical = RelayEndpoint.Parse("percolator://127.0.0.1:5000");
+    public static readonly RelayEndpoint Canonical = RelayEndpoint.Parse("percolator://127.0.0.1:5100");
 }

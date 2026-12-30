@@ -727,6 +727,7 @@ public class PercolatorDbContext : DbContext
             entity.Property(e => e.RoutingToken).HasColumnType("BLOB").Metadata.SetValueComparer(byteArrayComparer);
             entity.Property(e => e.DeliveryToken).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
             entity.Property(e => e.DrainToken).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
+            entity.Property(e => e.IdentityKey).HasColumnType("BLOB").IsRequired().Metadata.SetValueComparer(byteArrayComparer);
         });
         modelBuilder.Entity<RelayMailboxAuthorizedTokenEntity>(entity =>
         {

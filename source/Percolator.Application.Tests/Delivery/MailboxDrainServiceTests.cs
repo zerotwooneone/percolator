@@ -49,7 +49,7 @@ public sealed class MailboxDrainServiceTests
             new FakeLocalDeviceContext(DeviceId.Primary),
             _coordinator,
             NullLogger<MailboxDrainService>.Instance);
-        _target = new MailboxDrainTarget(Owner, PublicIdentityId.New(), RelayEndpoint.FromHostAndPort("127.0.0.1", 5000));
+        _target = new MailboxDrainTarget(Owner, PublicIdentityId.New(), RelayEndpoint.FromHostAndPort("127.0.0.1", 5100));
         _unwrapper.Result = DomainResult<InboundEnvelope>.Success(Handshake(Peer, opkId: null));
     }
 
@@ -252,7 +252,7 @@ public sealed class MailboxDrainServiceTests
     public void MailboxDrainTarget_InvalidParameters_Throws()
     {
         var validId = PublicIdentityId.New();
-        var validEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5000);
+        var validEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5100);
 
         Assert.Throws<ArgumentException>(() => new MailboxDrainTarget(default, validId, validEndpoint));
         Assert.Throws<ArgumentException>(() => new MailboxDrainTarget(validId, default, validEndpoint));

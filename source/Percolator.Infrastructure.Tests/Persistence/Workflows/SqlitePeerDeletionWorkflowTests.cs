@@ -119,7 +119,7 @@ public sealed class SqlitePeerDeletionWorkflowTests
             OwnerIdentityId = ownerGuid,
             PeerId = peerGuid,
             RelayIdentityId = Guid.NewGuid(),
-            RelayEndpoint = "percolator://x:1",
+            RelayEndpoint = "percolator://x:5101",
             DeliveryToken = new byte[] { 1 },
             LastObservedAtUtc = DateTimeOffset.UtcNow,
             UpdatedAtUtc = DateTimeOffset.UtcNow

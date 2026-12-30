@@ -110,14 +110,14 @@ public sealed class DrainSchedulerTests
     public async Task Reconcile_StartsDrain_ForActiveLinkedOwner()
     {
         _active.Add(OwnerA);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
 
         await WaitForAsync(() => _mailboxClient.Opened.Count == 1, "stream opened");
-        _mailboxClient.Opened[0].Should().Be(Endpoint(5001));
-        _scheduler.HasEstablishedSession(new MailboxDrainTarget(OwnerA, Relay1, Endpoint(5001)))
+        _mailboxClient.Opened[0].Should().Be(Endpoint(5101));
+        _scheduler.HasEstablishedSession(new MailboxDrainTarget(OwnerA, Relay1, Endpoint(5101)))
             .Should().BeTrue("connected stream marks the session established");
 
         // Replay happens before the stream opens (persist-then-ack spool drains first).
@@ -132,7 +132,7 @@ public sealed class DrainSchedulerTests
     {
         // OwnerB linked but not active; OwnerA active but not linked anywhere.
         _active.Add(OwnerA);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerB));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerB));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
@@ -147,7 +147,7 @@ public sealed class DrainSchedulerTests
     [Test]
     public async Task PersonaActivated_EventTriggersReconcile_StartsDrain()
     {
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
@@ -166,7 +166,7 @@ public sealed class DrainSchedulerTests
     public async Task RosterSynchronized_Event_ReplaysPendingSpool()
     {
         _active.Add(OwnerA);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
@@ -197,7 +197,7 @@ public sealed class DrainSchedulerTests
     public async Task PersonaDeactivated_TearsDownStream_WithoutRequeue()
     {
         _active.Add(OwnerA);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
@@ -218,7 +218,7 @@ public sealed class DrainSchedulerTests
     public async Task BindingChanged_Unlink_StopsDrain()
     {
         _active.Add(OwnerA);
-        var entry = Entry(Relay1, 5001, OwnerA);
+        var entry = Entry(Relay1, 5101, OwnerA);
         _directory.AddEntry(entry);
 
         using var cts = new CancellationTokenSource();
@@ -243,8 +243,8 @@ public sealed class DrainSchedulerTests
             _active, _bus, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
         _active.Add(OwnerA);
         _active.Add(OwnerB);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
-        _directory.AddEntry(Entry(Relay1, 5002, OwnerB));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5102, OwnerB));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
@@ -272,7 +272,7 @@ public sealed class DrainSchedulerTests
             TaskCreationOptions.RunContinuationsAsynchronously);
 
         _active.Add(OwnerA);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
@@ -309,10 +309,10 @@ public sealed class DrainSchedulerTests
             _active, _bus, _bus, _scopeProvider, new LiveDateTimeProvider(), new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
         _active.Add(OwnerA);
         _active.Add(OwnerB);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
-        _directory.AddEntry(Entry(Relay2, 5002, OwnerB));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
+        _directory.AddEntry(Entry(Relay2, 5102, OwnerB));
 
-        _mailboxClient.Override = endpoint => endpoint.Port == 5002
+        _mailboxClient.Override = endpoint => endpoint.Port == 5102
             ? DomainResult<IMailboxStreamSession>.Failure(new DomainError("STREAM", "refused"))
             : null;
 
@@ -320,19 +320,19 @@ public sealed class DrainSchedulerTests
         var run = _scheduler.RunAsync(cts.Token);
 
         await WaitForAsync(
-            () => _mailboxClient.Opened.Count(e => e.Port == 5002) >= 2,
-            $"faulted target retried (opens5002={_mailboxClient.Opened.Count(e => e.Port == 5002)}, total={_mailboxClient.Opened.Count})");
+            () => _mailboxClient.Opened.Count(e => e.Port == 5102) >= 2,
+            $"faulted target retried (opens5102={_mailboxClient.Opened.Count(e => e.Port == 5102)}, total={_mailboxClient.Opened.Count})");
         await WaitForAsync(
-            () => _mailboxClient.Opened.Count(e => e.Port == 5001) == 1,
-            $"healthy target opened once (opens5001={_mailboxClient.Opened.Count(e => e.Port == 5001)})");
+            () => _mailboxClient.Opened.Count(e => e.Port == 5101) == 1,
+            $"healthy target opened once (opens5101={_mailboxClient.Opened.Count(e => e.Port == 5101)})");
 
-        var retries = _mailboxClient.OpenTimesFor(5002);
+        var retries = _mailboxClient.OpenTimesFor(5102);
         (retries[1] - retries[0]).Should().BeGreaterThanOrEqualTo(
             TimeSpan.FromMilliseconds(30), "retry respects InitialBackoff");
 
         // Healthy target stays connected — no churn from the faulted neighbour.
         await Task.Delay(150);
-        _mailboxClient.Opened.Count(e => e.Port == 5001).Should().Be(1);
+        _mailboxClient.Opened.Count(e => e.Port == 5101).Should().Be(1);
 
         cts.Cancel();
         await run;
@@ -346,10 +346,10 @@ public sealed class DrainSchedulerTests
             _active, _bus, _bus, _scopeProvider, new LiveDateTimeProvider(), new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
         _active.Add(OwnerA);
         _active.Add(OwnerB);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
-        _directory.AddEntry(Entry(Relay2, 5002, OwnerB));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
+        _directory.AddEntry(Entry(Relay2, 5102, OwnerB));
 
-        _mailboxClient.Override = endpoint => endpoint.Port == 5002
+        _mailboxClient.Override = endpoint => endpoint.Port == 5102
             ? DomainResult<IMailboxStreamSession>.Failure(new DomainError("STREAM", "refused"))
             : null;
 
@@ -421,7 +421,7 @@ public sealed class DrainSchedulerTests
         _mailboxClient.Opened.Should().BeEmpty();
 
         // Binding appears with no event — the periodic tick must pick it up.
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         await WaitForAsync(() => _mailboxClient.Opened.Count == 1, "stream opened on periodic reconcile");
 
@@ -433,7 +433,7 @@ public sealed class DrainSchedulerTests
     public async Task EnsureProvisioned_RunsBeforeStreamOpen()
     {
         _active.Add(OwnerA);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
@@ -441,7 +441,7 @@ public sealed class DrainSchedulerTests
         await WaitForAsync(() => _mailboxClient.Opened.Count == 1, "stream opened");
 
         _directory.EnsureCallCount.Should().Be(1);
-        _directory.EnsureTimes()[0].Should().BeBefore(_mailboxClient.OpenTimesFor(5001)[0],
+        _directory.EnsureTimes()[0].Should().BeBefore(_mailboxClient.OpenTimesFor(5101)[0],
             "provision-on-connect precedes the stream open");
 
         cts.Cancel();
@@ -462,7 +462,7 @@ public sealed class DrainSchedulerTests
             : DomainResult.Success();
 
         _active.Add(OwnerA);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
@@ -487,7 +487,7 @@ public sealed class DrainSchedulerTests
             _active, _bus, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
 
         _active.Add(OwnerA);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
@@ -507,7 +507,7 @@ public sealed class DrainSchedulerTests
             new RelayPreKeyStatus(false, 0, SignedPreKeyId.None, 0));
 
         _active.Add(OwnerA);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
@@ -528,7 +528,7 @@ public sealed class DrainSchedulerTests
             new DomainError("RELAY_PREKEY_STATUS_UNAVAILABLE", "status RPC not implemented"));
 
         _active.Add(OwnerA);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
@@ -546,7 +546,7 @@ public sealed class DrainSchedulerTests
     public async Task FirstConnect_BundleFound_SkipsPublish()
     {
         _active.Add(OwnerA);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);
@@ -568,7 +568,7 @@ public sealed class DrainSchedulerTests
             _active, _bus, _bus, _scopeProvider, _time, new PrimaryLocalDeviceContext(), _options, NullLogger<DrainScheduler>.Instance);
 
         _active.Add(OwnerA);
-        _directory.AddEntry(Entry(Relay1, 5001, OwnerA));
+        _directory.AddEntry(Entry(Relay1, 5101, OwnerA));
 
         using var cts = new CancellationTokenSource();
         var run = _scheduler.RunAsync(cts.Token);

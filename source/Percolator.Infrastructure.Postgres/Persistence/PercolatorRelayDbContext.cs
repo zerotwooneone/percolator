@@ -152,6 +152,7 @@ public class PercolatorRelayDbContext : DbContext
             entity.Property(e => e.RegistrationId).HasConversion<long>();
             entity.Property(e => e.DeliveryToken).IsRequired().Metadata.SetValueComparer(byteArrayComparer);
             entity.Property(e => e.DrainToken).IsRequired().Metadata.SetValueComparer(byteArrayComparer);
+            entity.Property(e => e.IdentityKey).IsRequired().Metadata.SetValueComparer(byteArrayComparer);
         });
         modelBuilder.Entity<RelayMailboxAuthorizedTokenEntity>(entity =>
         {

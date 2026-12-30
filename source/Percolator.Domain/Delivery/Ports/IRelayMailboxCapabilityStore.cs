@@ -60,12 +60,18 @@ public interface IRelayMailboxCapabilityStore
         long maxMailboxBytes,
         CancellationToken ct = default);
 
+    /// <param name="identityKey">
+    /// Account identity key proven by PoP on the caller path. Pinned to the mailbox at
+    /// first claim; a re-claim of an occupied mailbox with a non-matching key is rejected
+    /// unless a matching drain token is presented. Null on drain-token rotation paths.
+    /// </param>
     ValueTask<DomainResult> RegisterDeviceAsync(
         RelayDeviceAccountId account,
         RegistrationId registrationId,
         DeliveryToken accountUak,
         DrainToken drainToken,
         DrainToken? existingDrainToken = null,
+        IdentityKey? identityKey = null,
         CancellationToken ct = default);
 
     ValueTask<DomainResult> LinkDeviceAsync(

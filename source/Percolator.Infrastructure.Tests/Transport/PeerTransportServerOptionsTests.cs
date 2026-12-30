@@ -9,6 +9,8 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using Percolator.Application.Ports;
+using Percolator.Domain.Delivery.Ports;
+using Percolator.Infrastructure.Common;
 using Percolator.Infrastructure.Transport;
 
 [TestFixture]
@@ -72,6 +74,8 @@ public sealed class PeerTransportServerOptionsTests
     {
         var services = new ServiceCollection();
         services.AddSingleton<ITransportCertificateProvider, InMemoryTransportCertificateProvider>();
+        services.AddSingleton<IPreAuthRateLimiter>(
+            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), new SystemDateTimeProvider()));
         var sp = services.BuildServiceProvider();
         var cert = sp.GetRequiredService<ITransportCertificateProvider>();
 

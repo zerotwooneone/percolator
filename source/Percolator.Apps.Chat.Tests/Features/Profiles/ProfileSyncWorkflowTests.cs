@@ -31,7 +31,7 @@ public class ProfileSyncWorkflowTests
     private RecordingEventPublisher _eventPublisher = null!;
     private ProfileSyncWorkflow _sut = null!;
 
-    private static readonly RelayEndpoint Endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5300);
+    private static readonly RelayEndpoint Endpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5130);
 
     [SetUp]
     public void SetUp()
@@ -177,8 +177,8 @@ public class ProfileSyncWorkflowTests
         var peerId = PublicIdentityId.New();
         var relayAIdentityId = PublicIdentityId.New();
         var relayBIdentityId = PublicIdentityId.New();
-        var endpointA = RelayEndpoint.FromHostAndPort("127.0.0.1", 5300);
-        var endpointB = RelayEndpoint.FromHostAndPort("127.0.0.1", 5400);
+        var endpointA = RelayEndpoint.FromHostAndPort("127.0.0.1", 5130);
+        var endpointB = RelayEndpoint.FromHostAndPort("127.0.0.1", 5140);
         await SeedOwnerKeysAsync(ownerId);
 
         foreach (var (endpoint, relayId) in new[] { (endpointA, relayAIdentityId), (endpointB, relayBIdentityId) })
@@ -222,8 +222,8 @@ public class ProfileSyncWorkflowTests
         var peerId = PublicIdentityId.New();
         var relayAIdentityId = PublicIdentityId.New();
         var relayBIdentityId = PublicIdentityId.New();
-        var endpointA = RelayEndpoint.FromHostAndPort("127.0.0.1", 5300);
-        var endpointB = RelayEndpoint.FromHostAndPort("127.0.0.1", 5400);
+        var endpointA = RelayEndpoint.FromHostAndPort("127.0.0.1", 5130);
+        var endpointB = RelayEndpoint.FromHostAndPort("127.0.0.1", 5140);
         await SeedOwnerKeysAsync(ownerId);
         _relayDirectory.SeedLink(endpointA, ownerId, relayAIdentityId);
         _relayDirectory.SeedLink(endpointB, ownerId, relayBIdentityId);

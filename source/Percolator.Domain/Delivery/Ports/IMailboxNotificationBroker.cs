@@ -20,4 +20,8 @@ public interface IMailboxNotificationBroker
 
     /// <summary>Pushes an already-persisted envelope to the account's live subscribers.</summary>
     void Publish(RelayDeviceAccountId account, RelayQueuedEnvelopeRecord envelope);
+
+    /// <summary>Ends the account's active stream, if any. Used for credential revocation
+    /// (unlink, delete, drain-token rotation) — the displaced subscriber's channel completes.</summary>
+    bool Disconnect(RelayDeviceAccountId account);
 }

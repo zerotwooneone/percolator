@@ -2,6 +2,7 @@ namespace Percolator.Infrastructure.Plugins.FileTransfer;
 
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Protobuf;
@@ -20,13 +21,35 @@ using Percolator.Infrastructure.Transport;
 /// endpoint and persona-scoped transfer credential. Thread-safe Singleton; zero
 /// local JSON, zero Persona IDs.
 /// </summary>
-public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
+public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort, IDisposable
 {
     private readonly IPeerGrpcChannelFactory _channelFactory;
+
+    // Per-process CSPRNG seed for deriving swarm peer keys; lives only in RAM and is
+    // zeroized on dispose so peer keys cannot be reconstructed after vault lock.
+    private readonly byte[] _peerKeySeed = RandomNumberGenerator.GetBytes(32);
 
     public GrpcSwarmTrackerClient(IPeerGrpcChannelFactory channelFactory)
     {
         _channelFactory = channelFactory ?? throw new ArgumentNullException(nameof(channelFactory));
+    }
+
+    public void Dispose()
+    {
+        CryptographicOperations.ZeroMemory(_peerKeySeed);
+    }
+
+    /// <summary>
+    /// Deterministic per-(swarm, peer) slot-ownership secret. The relay stores only
+    /// SHA-256(peer_key), so this value proves ownership on re-announce and unregister
+    /// without revealing anything linkable to the peer list.
+    /// </summary>
+    private byte[] DerivePeerKey(SwarmRendezvousId rendezvousId, EphemeralSwarmPeerId ephemeralPeerId)
+    {
+        Span<byte> preimage = stackalloc byte[64];
+        rendezvousId.Span.CopyTo(preimage);
+        ephemeralPeerId.Span.CopyTo(preimage[32..]);
+        return HMACSHA256.HashData(_peerKeySeed, preimage);
     }
 
     public async ValueTask<DomainResult<SwarmAnnounceResult>> AnnounceAsync(
@@ -46,6 +69,7 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
         var client = new SwarmTrackerService.SwarmTrackerServiceClient(channel);
 
         SwarmAnnounceResponseProto response;
+        var peerKey = DerivePeerKey(rendezvousId, ephemeralPeerId);
         try
         {
             var request = new SwarmAnnounceRequestProto
@@ -53,7 +77,8 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
                 SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
                 EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span),
                 PeerRole = role == SwarmPeerRole.Seeder ? 1u : 2u,
-                RelayTransferCredential = ByteString.CopyFrom(Convert.FromBase64String(transferCredential.Token))
+                RelayTransferCredential = ByteString.CopyFrom(Convert.FromBase64String(transferCredential.Token)),
+                PeerKey = ByteString.CopyFrom(peerKey)
             };
 
             response = await client.AnnounceAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
@@ -69,6 +94,10 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
             return DomainResult<SwarmAnnounceResult>.Failure(new DomainError(
                 "INVALID_TRANSFER_CREDENTIAL",
                 $"Relay transfer credential is not valid base64: {ex.Message}"));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(peerKey);
         }
 
         var activePeers = new List<EphemeralSwarmPeerId>(response.ActiveEphemeralPeerIds.Count);
@@ -106,14 +135,17 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
         var channel = _channelFactory.GetOrCreateChannel(relayEndpoint.ToUri(), ChannelPoolKind.Unauthenticated);
         var client = new SwarmTrackerService.SwarmTrackerServiceClient(channel);
 
+        // peer_key proves slot ownership — no authenticated credential RPC on teardown.
+        var peerKey = DerivePeerKey(rendezvousId, ephemeralPeerId);
+        var request = new SwarmUnregisterRequestProto
+        {
+            SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
+            EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span),
+            PeerKey = ByteString.CopyFrom(peerKey)
+        };
+
         try
         {
-            var request = new SwarmUnregisterRequestProto
-            {
-                SwarmRendezvousId = ByteString.CopyFrom(rendezvousId.Span),
-                EphemeralPeerId = ByteString.CopyFrom(ephemeralPeerId.Span)
-            };
-
             await client.UnregisterAsync(request, cancellationToken: ct).ResponseAsync.ConfigureAwait(false);
         }
         catch (RpcException ex)
@@ -121,6 +153,10 @@ public sealed class GrpcSwarmTrackerClient : IDistributedTrackerPort
             return DomainResult.Failure(new DomainError(
                 ex.StatusCode.ToString(),
                 $"Swarm tracker unregister failed: {ex.Status.Detail ?? ex.Message}"));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(peerKey);
         }
 
         return DomainResult.Success();

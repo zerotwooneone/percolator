@@ -21,7 +21,7 @@ public class PeerProfileMetadataStorageSerializerTests
         MimeType = "image/png",
         ExpiresAtUtc = new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero),
         StorageMode = BlobStorageMode.RelayHosted,
-        RelayEndpointUri = "percolator://relay.example.test:5001",
+        RelayEndpointUri = "percolator://relay.example.test:5101",
         BlurHash = "LEHV6nWB2yk8",
         InlineThumbnail = new byte[] { 0x09 },
         Waveform = new byte[] { 0x0A, 0x0B },

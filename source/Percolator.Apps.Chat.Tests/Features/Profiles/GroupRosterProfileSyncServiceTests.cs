@@ -50,7 +50,7 @@ public class GroupRosterProfileSyncServiceTests
         _localOwnerId = PublicIdentityId.New();
         _coMemberId = PublicIdentityId.New();
         _groupId = ChannelId.New();
-        _relayEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5300);
+        _relayEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5130);
         _relayDirectory.SeedLink(_relayEndpoint, _localOwnerId);
 
         _sut = new GroupRosterProfileSyncService(

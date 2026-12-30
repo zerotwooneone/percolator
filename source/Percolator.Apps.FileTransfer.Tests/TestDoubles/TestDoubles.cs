@@ -625,7 +625,7 @@ public sealed class InMemoryBlobStorageService : IBlobStorageService
             MimeType = request.MimeType,
             ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(1),
             StorageMode = BlobStorageMode.ChannelRelay,
-            RelayEndpointUri = "https://exchange.test.local/blobs"
+            RelayEndpointUri = "https://exchange.test.local:5100/blobs"
         };
 
         return DomainResult<BlobUploadResult>.Success(new BlobUploadResult(reference, BlobStorageMode.ChannelRelay));

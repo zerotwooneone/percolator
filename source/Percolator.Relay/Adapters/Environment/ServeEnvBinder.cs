@@ -69,6 +69,10 @@ internal static class ServeEnvBinder
     internal const string LimitsKeepAlivePingDelayKey = Prefix + "LIMITS__KEEPALIVEPINGDELAY";
     internal const string LimitsKeepAlivePingTimeoutKey = Prefix + "LIMITS__KEEPALIVEPINGTIMEOUT";
     internal const string LimitsMaxReceiveMessageSizeKey = Prefix + "LIMITS__MAXRECEIVEMESSAGESIZE";
+    internal const string LimitsRequestHeadersTimeoutKey = Prefix + "LIMITS__REQUESTHEADERSTIMEOUT";
+    internal const string LimitsKeepAliveTimeoutKey = Prefix + "LIMITS__KEEPALIVETIMEOUT";
+    internal const string LimitsMaxRequestHeaderCountKey = Prefix + "LIMITS__MAXREQUESTHEADERCOUNT";
+    internal const string LimitsMaxRequestHeadersTotalSizeKey = Prefix + "LIMITS__MAXREQUESTHEADERSTOTALSIZE";
 
     internal const string BlobMaxQuotaBytesKey = Prefix + "BLOBS__MAXQUOTABYTES";
     internal const string BlobTtlKey = Prefix + "BLOBS__TTL";
@@ -275,6 +279,30 @@ internal static class ServeEnvBinder
             return Fail(keepAlivePingTimeout.Error);
         }
 
+        var requestHeadersTimeout = EnvParsing.OptionalNullableSeconds(env, LimitsRequestHeadersTimeoutKey);
+        if (requestHeadersTimeout.IsFailure)
+        {
+            return Fail(requestHeadersTimeout.Error);
+        }
+
+        var keepAliveTimeout = EnvParsing.OptionalNullableSeconds(env, LimitsKeepAliveTimeoutKey);
+        if (keepAliveTimeout.IsFailure)
+        {
+            return Fail(keepAliveTimeout.Error);
+        }
+
+        var maxRequestHeaderCount = EnvParsing.OptionalNullablePositiveInt(env, LimitsMaxRequestHeaderCountKey);
+        if (maxRequestHeaderCount.IsFailure)
+        {
+            return Fail(maxRequestHeaderCount.Error);
+        }
+
+        var maxRequestHeadersTotalSize = EnvParsing.OptionalNullablePositiveInt(env, LimitsMaxRequestHeadersTotalSizeKey);
+        if (maxRequestHeadersTotalSize.IsFailure)
+        {
+            return Fail(maxRequestHeadersTotalSize.Error);
+        }
+
         var transportLimits = TransportLimits.Create(
             maxConcurrentConnections: maxConcurrentConnections.Value,
             maxStreamsPerConnection: maxStreamsPerConnection.Value,
@@ -282,7 +310,11 @@ internal static class ServeEnvBinder
             initialStreamWindowSize: initialStreamWindowSize.Value,
             maxReceiveMessageSize: maxReceiveMessageSize.Value,
             keepAlivePingDelay: keepAlivePingDelay.Value,
-            keepAlivePingTimeout: keepAlivePingTimeout.Value);
+            keepAlivePingTimeout: keepAlivePingTimeout.Value,
+            requestHeadersTimeout: requestHeadersTimeout.Value,
+            keepAliveTimeout: keepAliveTimeout.Value,
+            maxRequestHeaderCount: maxRequestHeaderCount.Value,
+            maxRequestHeadersTotalSize: maxRequestHeadersTotalSize.Value);
         if (transportLimits.IsFailure)
         {
             return Fail(transportLimits.Error);

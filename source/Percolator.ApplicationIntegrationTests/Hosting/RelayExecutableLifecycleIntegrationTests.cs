@@ -223,10 +223,22 @@ public sealed class RelayExecutableLifecycleIntegrationTests
 
     private static int ProbeFreeTcpPort()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
+        // DEC-CANONICAL-PORT-RANGE: serve rejects ports outside 5100–5199, so the
+        // probe must pick a free port inside the canonical range.
+        for (var candidate = 5100; candidate <= 5199; candidate++)
+        {
+            try
+            {
+                var listener = new TcpListener(IPAddress.Loopback, candidate);
+                listener.Start();
+                listener.Stop();
+                return candidate;
+            }
+            catch (System.Net.Sockets.SocketException)
+            {
+            }
+        }
+
+        throw new InvalidOperationException("No free TCP port in canonical relay range 5100-5199.");
     }
 }

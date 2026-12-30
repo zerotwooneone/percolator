@@ -78,7 +78,8 @@ internal static class ServeComposition
 
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
-        services.AddSingleton<ITransportCertificateProvider, InMemoryTransportCertificateProvider>();
+        services.AddSingleton<ITransportCertificateProvider>(
+            _ => new InMemoryTransportCertificateProvider(includeNetworkInterfaceSans: false));
         services.AddSingleton<IRelayHostingPolicyProvider>(
             new RelayHostingPolicyHolder(bundle.HostingPolicy));
 
@@ -286,6 +287,26 @@ internal static class ServeComposition
         if (limits.MaxReceiveMessageSize is { } maxMessageSize)
         {
             options.MaxReceiveMessageSize = maxMessageSize;
+        }
+
+        if (limits.RequestHeadersTimeout is { } requestHeadersTimeout)
+        {
+            options.RequestHeadersTimeout = requestHeadersTimeout;
+        }
+
+        if (limits.KeepAliveTimeout is { } keepAliveTimeout)
+        {
+            options.KeepAliveTimeout = keepAliveTimeout;
+        }
+
+        if (limits.MaxRequestHeaderCount is { } maxRequestHeaderCount)
+        {
+            options.MaxRequestHeaderCount = maxRequestHeaderCount;
+        }
+
+        if (limits.MaxRequestHeadersTotalSize is { } maxRequestHeadersTotalSize)
+        {
+            options.MaxRequestHeadersTotalSize = maxRequestHeadersTotalSize;
         }
     }
 

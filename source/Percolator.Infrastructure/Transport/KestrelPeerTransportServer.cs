@@ -15,6 +15,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Percolator.Application.Ports;
+using Percolator.Domain.Delivery.Ports;
 using Percolator.Infrastructure.DependencyInjection;
 using Percolator.Infrastructure.Transport.Endpoints;
 
@@ -95,7 +96,13 @@ public sealed class KestrelPeerTransportServer : IPeerTransportServer, IHostedSe
                 });
             });
 
-            builder.Services.AddGrpc(grpcOptions => ApplyGrpcLimits(_options, grpcOptions));
+            builder.Services.AddSingleton(_serviceProvider.GetRequiredService<IPreAuthRateLimiter>());
+
+            builder.Services.AddGrpc(grpcOptions =>
+            {
+                ApplyGrpcLimits(_options, grpcOptions);
+                grpcOptions.Interceptors.Add<PreAuthIngressInterceptor>();
+            });
 
             // Bridge endpoint activation to the parent Stage 2 DI container per request
             builder.Services.AddSingleton<IGrpcServiceActivator<UnauthenticatedDeliveryEndpoint>>(
@@ -248,6 +255,26 @@ public sealed class KestrelPeerTransportServer : IPeerTransportServer, IHostedSe
         if (http2.KeepAlivePingTimeout is { } keepAlivePingTimeout)
         {
             limits.Http2.KeepAlivePingTimeout = keepAlivePingTimeout;
+        }
+
+        if (options.RequestHeadersTimeout is { } requestHeadersTimeout)
+        {
+            limits.RequestHeadersTimeout = requestHeadersTimeout;
+        }
+
+        if (options.KeepAliveTimeout is { } keepAliveTimeout)
+        {
+            limits.KeepAliveTimeout = keepAliveTimeout;
+        }
+
+        if (options.MaxRequestHeaderCount is { } maxRequestHeaderCount)
+        {
+            limits.MaxRequestHeaderCount = maxRequestHeaderCount;
+        }
+
+        if (options.MaxRequestHeadersTotalSize is { } maxRequestHeadersTotalSize)
+        {
+            limits.MaxRequestHeadersTotalSize = maxRequestHeadersTotalSize;
         }
     }
 

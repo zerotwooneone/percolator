@@ -5,12 +5,12 @@ namespace Percolator.Domain.Tests.Delivery;
 [TestFixture]
 public class RelayEndpointTests
 {
-    [TestCase("localhost:15003", "localhost", 15003, "percolator://localhost:15003")]
-    [TestCase("127.0.0.1:8080", "127.0.0.1", 8080, "percolator://127.0.0.1:8080")]
-    [TestCase("relay.example.com:443", "relay.example.com", 443, "percolator://relay.example.com:443")]
-    [TestCase("percolator://relay.example.com:8080", "relay.example.com", 8080, "percolator://relay.example.com:8080")]
-    [TestCase("percolator://relay.example.com:443", "relay.example.com", 443, "percolator://relay.example.com:443")]
-    [TestCase("[::1]:9000", "::1", 9000, "percolator://[::1]:9000")]
+    [TestCase("localhost:5100", "localhost", 5100, "percolator://localhost:5100")]
+    [TestCase("127.0.0.1:5150", "127.0.0.1", 5150, "percolator://127.0.0.1:5150")]
+    [TestCase("relay.example.com:5199", "relay.example.com", 5199, "percolator://relay.example.com:5199")]
+    [TestCase("percolator://relay.example.com:5123", "relay.example.com", 5123, "percolator://relay.example.com:5123")]
+    [TestCase("percolator://relay.example.com:5199", "relay.example.com", 5199, "percolator://relay.example.com:5199")]
+    [TestCase("[::1]:5177", "::1", 5177, "percolator://[::1]:5177")]
     public void Create_ValidHostAndPort_ReturnsSuccessWithExpectedProperties(string input, string expectedHost, int expectedPort, string expectedValue)
     {
         var result = RelayEndpoint.Create(input);
@@ -23,7 +23,23 @@ public class RelayEndpointTests
         result.Value.ToString().Should().Be(expectedValue);
     }
 
-    [TestCase("http://relay.example.com:8080")]
+    [TestCase("localhost:15003")]
+    [TestCase("127.0.0.1:8080")]
+    [TestCase("relay.example.com:443")]
+    [TestCase("percolator://relay.example.com:8080")]
+    [TestCase("percolator://relay.example.com:443")]
+    [TestCase("percolator://relay.example.com:5099")]
+    [TestCase("percolator://relay.example.com:5200")]
+    [TestCase("[::1]:9000")]
+    public void Create_PortOutsideCanonicalRange_ReturnsNonCanonicalPortError(string input)
+    {
+        var result = RelayEndpoint.Create(input);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("NON_CANONICAL_RELAY_PORT");
+    }
+
+    [TestCase("http://relay.example.com:5100")]
     [TestCase("https://relay.example.com:443")]
     [TestCase("relay://relay.example.com:443")]
     public void Create_DisallowedScheme_ReturnsInvalidSchemeError(string input)
@@ -75,30 +91,41 @@ public class RelayEndpointTests
     [Test]
     public void FromHostAndPort_ValidArguments_ConstructsRelayEndpoint()
     {
-        var endpoint = RelayEndpoint.FromHostAndPort("relay.percolator.net", 443);
+        var endpoint = RelayEndpoint.FromHostAndPort("relay.percolator.net", 5144);
 
         endpoint.Host.Should().Be("relay.percolator.net");
-        endpoint.Port.Should().Be(443);
-        endpoint.Value.Should().Be("percolator://relay.percolator.net:443");
-        endpoint.ToUri().Should().Be(new Uri("percolator://relay.percolator.net:443"));
+        endpoint.Port.Should().Be(5144);
+        endpoint.Value.Should().Be("percolator://relay.percolator.net:5144");
+        endpoint.ToUri().Should().Be(new Uri("percolator://relay.percolator.net:5144"));
+    }
+
+    [TestCase(443)]
+    [TestCase(5099)]
+    [TestCase(5200)]
+    [TestCase(8080)]
+    public void FromHostAndPort_PortOutsideCanonicalRange_Throws(int port)
+    {
+        var act = () => RelayEndpoint.FromHostAndPort("relay.percolator.net", port);
+
+        act.Should().Throw<ArgumentOutOfRangeException>();
     }
 
     [Test]
     public void FromUri_ValidUri_ConstructsRelayEndpoint()
     {
-        var uri = new Uri("percolator://relay.percolator.net:8443");
+        var uri = new Uri("percolator://relay.percolator.net:5101");
         var endpoint = RelayEndpoint.FromUri(uri);
 
         endpoint.Host.Should().Be("relay.percolator.net");
-        endpoint.Port.Should().Be(8443);
-        endpoint.Value.Should().Be("percolator://relay.percolator.net:8443");
+        endpoint.Port.Should().Be(5101);
+        endpoint.Value.Should().Be("percolator://relay.percolator.net:5101");
     }
 
     [Test]
     public void ValueEquality_TwoInstancesWithSameEndpoint_AreEqual()
     {
-        var ep1 = RelayEndpoint.Parse("localhost:15003");
-        var ep2 = RelayEndpoint.FromHostAndPort("localhost", 15003);
+        var ep1 = RelayEndpoint.Parse("localhost:5103");
+        var ep2 = RelayEndpoint.FromHostAndPort("localhost", 5103);
 
         ep1.Should().Be(ep2);
         (ep1 == ep2).Should().BeTrue();

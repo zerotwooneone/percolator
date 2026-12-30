@@ -52,7 +52,7 @@ public sealed class RelayRegistrationTests
 
         var result = RelayRegistration.Create(
             derivedId,
-            RelayEndpoint.FromHostAndPort("127.0.0.1", 9000),
+            RelayEndpoint.FromHostAndPort("127.0.0.1", 5100),
             pinnedCertificate: null,
             new FakeDateTimeProvider(),
             key);
@@ -70,7 +70,7 @@ public sealed class RelayRegistrationTests
 
         var result = RelayRegistration.Create(
             wrongId,
-            RelayEndpoint.FromHostAndPort("127.0.0.1", 9000),
+            RelayEndpoint.FromHostAndPort("127.0.0.1", 5100),
             pinnedCertificate: null,
             new FakeDateTimeProvider(),
             key);
@@ -86,7 +86,7 @@ public sealed class RelayRegistrationTests
 
         var result = RelayRegistration.Create(
             new PublicIdentityId(),
-            RelayEndpoint.FromHostAndPort("127.0.0.1", 9000),
+            RelayEndpoint.FromHostAndPort("127.0.0.1", 5100),
             pinnedCertificate: null,
             new FakeDateTimeProvider(),
             key);
@@ -103,7 +103,7 @@ public sealed class RelayRegistrationTests
 
         var registration = RelayRegistration.Rehydrate(
             derivedId,
-            RelayEndpoint.FromHostAndPort("127.0.0.1", 9000),
+            RelayEndpoint.FromHostAndPort("127.0.0.1", 5100),
             pinnedCertificate: null,
             DateTimeOffset.UtcNow,
             Array.Empty<RelayMailboxBinding>(),
@@ -120,7 +120,7 @@ public sealed class RelayRegistrationTests
 
         var act = () => RelayRegistration.Rehydrate(
             PublicIdentityId.New(),
-            RelayEndpoint.FromHostAndPort("127.0.0.1", 9000),
+            RelayEndpoint.FromHostAndPort("127.0.0.1", 5100),
             pinnedCertificate: null,
             DateTimeOffset.UtcNow,
             Array.Empty<RelayMailboxBinding>(),

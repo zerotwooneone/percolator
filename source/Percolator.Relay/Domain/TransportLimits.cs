@@ -17,6 +17,10 @@ internal sealed record TransportLimits
     public int? MaxReceiveMessageSize { get; }
     public TimeSpan? KeepAlivePingDelay { get; }
     public TimeSpan? KeepAlivePingTimeout { get; }
+    public TimeSpan? RequestHeadersTimeout { get; }
+    public TimeSpan? KeepAliveTimeout { get; }
+    public int? MaxRequestHeaderCount { get; }
+    public int? MaxRequestHeadersTotalSize { get; }
 
     private TransportLimits(
         int? maxConcurrentConnections,
@@ -25,7 +29,11 @@ internal sealed record TransportLimits
         int? initialStreamWindowSize,
         int? maxReceiveMessageSize,
         TimeSpan? keepAlivePingDelay,
-        TimeSpan? keepAlivePingTimeout)
+        TimeSpan? keepAlivePingTimeout,
+        TimeSpan? requestHeadersTimeout,
+        TimeSpan? keepAliveTimeout,
+        int? maxRequestHeaderCount,
+        int? maxRequestHeadersTotalSize)
     {
         MaxConcurrentConnections = maxConcurrentConnections;
         MaxStreamsPerConnection = maxStreamsPerConnection;
@@ -34,6 +42,10 @@ internal sealed record TransportLimits
         MaxReceiveMessageSize = maxReceiveMessageSize;
         KeepAlivePingDelay = keepAlivePingDelay;
         KeepAlivePingTimeout = keepAlivePingTimeout;
+        RequestHeadersTimeout = requestHeadersTimeout;
+        KeepAliveTimeout = keepAliveTimeout;
+        MaxRequestHeaderCount = maxRequestHeaderCount;
+        MaxRequestHeadersTotalSize = maxRequestHeadersTotalSize;
     }
 
     public static DomainResult<TransportLimits> Create(
@@ -43,7 +55,11 @@ internal sealed record TransportLimits
         int? initialStreamWindowSize = null,
         int? maxReceiveMessageSize = null,
         TimeSpan? keepAlivePingDelay = null,
-        TimeSpan? keepAlivePingTimeout = null)
+        TimeSpan? keepAlivePingTimeout = null,
+        TimeSpan? requestHeadersTimeout = null,
+        TimeSpan? keepAliveTimeout = null,
+        int? maxRequestHeaderCount = null,
+        int? maxRequestHeadersTotalSize = null)
     {
         if (maxConcurrentConnections is <= 0)
         {
@@ -80,6 +96,26 @@ internal sealed record TransportLimits
             return Invalid(nameof(KeepAlivePingTimeout));
         }
 
+        if (IsSetAndNonPositive(requestHeadersTimeout))
+        {
+            return Invalid(nameof(RequestHeadersTimeout));
+        }
+
+        if (IsSetAndNonPositive(keepAliveTimeout))
+        {
+            return Invalid(nameof(KeepAliveTimeout));
+        }
+
+        if (maxRequestHeaderCount is <= 0)
+        {
+            return Invalid(nameof(MaxRequestHeaderCount));
+        }
+
+        if (maxRequestHeadersTotalSize is <= 0)
+        {
+            return Invalid(nameof(MaxRequestHeadersTotalSize));
+        }
+
         return DomainResult<TransportLimits>.Success(new TransportLimits(
             maxConcurrentConnections,
             maxStreamsPerConnection,
@@ -87,7 +123,11 @@ internal sealed record TransportLimits
             initialStreamWindowSize,
             maxReceiveMessageSize,
             keepAlivePingDelay,
-            keepAlivePingTimeout));
+            keepAlivePingTimeout,
+            requestHeadersTimeout,
+            keepAliveTimeout,
+            maxRequestHeaderCount,
+            maxRequestHeadersTotalSize));
     }
 
     private static bool IsSetAndNonPositive(TimeSpan? value) =>

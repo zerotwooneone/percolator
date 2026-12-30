@@ -40,6 +40,10 @@ using Percolator.PluginSdk.Events;
 
 public sealed class TestRelayServer : IAsyncDisposable
 {
+    // Shared process-wide allocator so concurrently-started harnesses never pick
+    // the same canonical-range port.
+    private static readonly PortReservationService PortAllocator = new();
+
     private readonly SqliteConnection? _keeperConnection;
     private readonly ServiceProvider _serviceProvider;
     private readonly KestrelPeerTransportServer _server;
@@ -264,6 +268,16 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddSingleton<IBlobRootInitializer>(new FileSystemBlobRootInitializer(blobDir));
         services.AddSingleton(new BlobStagingOptions(blobDir));
 
+        // Every harness persona shares one loopback source address — grant a wide
+        // ingress budget so multi-peer scenarios exercise product logic rather
+        // than the per-IP flood bound meant for distinct internet sources.
+        services.AddSingleton(new PreAuthRateLimiterOptions
+        {
+            IngressBurst = 100_000,
+            IngressRefillPerMinute = 100_000,
+            AuthFailureThreshold = 100_000
+        });
+
         services.AddPercolatorRelayServer(relayIdentityId);
 
         // Aggregate-only ops telemetry — the host's sole observability surface
@@ -288,9 +302,10 @@ public sealed class TestRelayServer : IAsyncDisposable
             certProvider, serviceProvider, transportOptions ?? new PeerTransportServerOptions());
 
         // The shared ordered step list (§2.2): Postgres includes ApplyMigrationsStep;
-        // the Sqlite harness omits it (schema is EnsureCreated'd above). preferredPort
-        // stays null/ephemeral — StartTransportStep passes it to
-        // IPeerTransportServer.StartAsync verbatim.
+        // the Sqlite harness omits it (schema is EnsureCreated'd above). The harness
+        // binds inside the canonical 5100–5199 range (DEC-CANONICAL-PORT-RANGE) —
+        // RelayEndpoint strict validation rejects out-of-range ports, so ephemeral
+        // OS-assigned binds are no longer representable.
         var steps = new List<IRelayLifecycleStep>();
         if (postgresOptions is not null)
         {
@@ -303,7 +318,8 @@ public sealed class TestRelayServer : IAsyncDisposable
             relayIdentityId,
             identityPin));
         steps.Add(new StartStunResponderStep(stunPort));
-        steps.Add(new StartTransportStep(server, IPAddress.Loopback, preferredPort: null));
+        steps.Add(new StartTransportStep(
+            server, IPAddress.Loopback, preferredPort: new PortNumber(PortAllocator.AllocateAvailablePort())));
 
         var boot = new BootComposition
         {

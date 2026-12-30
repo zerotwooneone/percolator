@@ -324,7 +324,7 @@ public sealed class TransferNegotiationTests
             new BlobId("abcdef123456"),
             ChunkHash.FromBytes(new byte[32]),
             TotalBundleBytes.FromBytes(9_000_000L), // > 8 MB cap
-            RelayPipeEndpointUri.Parse("https://relay.example.com/pipe"));
+            RelayPipeEndpointUri.Parse("https://relay.example.com:5100/pipe"));
 
         TransferSessionId sessionId = TransferSessionId.New();
         TransferBundleSummary summary = TransferBundleSummary.Create(

@@ -544,7 +544,7 @@ public sealed class HandshakeServiceTests
             initialCiphertext = _wirePacker.PackDirectRatchetMessage(ratchetHeader, aeadCiphertext).ToArray();
         }
 
-        var relayEndpoint = RelayEndpoint.Create("percolator://relay2.example.test:9443").Value!;
+        var relayEndpoint = RelayEndpoint.Create("percolator://relay2.example.test:5145").Value!;
         var expectedChannelId = ChannelId.DeterministicForDirect(_bobId, _aliceId, TestRelayIdentityId);
 
         var envelope = new InboundHandshakeEnvelope(
