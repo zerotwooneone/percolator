@@ -979,3 +979,212 @@ real Wave 1 APIs:
   `DesktopContainerAndViewSmokeTests`).
 - Spec compliance audit against `View.spec.md`, `Style.spec.md`,
   `CodeBehind.spec.md`, and `ViewModel.spec.md`.
+
+
+---
+
+## Wave 5 — Live-App QA Findings (Post-Wave-4 Fixes)
+
+Defects observed during live manual testing on `polish/desktop-ux` after Wave 4:
+
+1. **Unread badge does not clear on window re-focus (A2 regression):**
+   - **Repro:** unfocus Desktop window → receive DM in the currently open
+     conversation → click the Desktop window to focus it → unread badge
+     stays non-zero.
+   - **Investigate & fix:** trace `ChatTranscriptView.OnTopLevelWindowActivated`
+     → `TryMarkTailReadIfPinned()` → `MarkTailReadCommand` →
+     `ChatService.MarkAsReadAsync` → `ChannelMessagesReadEvent` →
+     `ConversationStateService` reload → `PushRelayUnreadCounts` (check
+     whether `Window.Activated` fires before `IsActive` flips `true`,
+     whether `MarkTailReadCommand` skips due to stale tail ID, or whether
+     `ConversationStateService` misses the event).
+2. **Hover `😊` emoji picker button does nothing (confirmed root cause):**
+   - `ChatMessageBubble.OnQuickReactClick` raises
+     `ReactionPickerRequestedEvent` with `source = _quickReact`. Avalonia
+     re-targets `RoutedEventArgs.Source` to `TemplatedParent`
+     (`ChatMessageBubble`) when bubbling out of a `ControlTemplate`, so
+     `ChatTranscriptView.OnBubbleReactionPickerRequested` (`~L461`) calls
+     `anchor.FindAncestorOfType<ChatMessageBubble>()` (`includeSelf: false`
+     by default) → returns `null` and silently exits.
+   - **Fix:** `var bubble = anchor as ChatMessageBubble ??
+     anchor.FindAncestorOfType<ChatMessageBubble>();` and anchor the flyout
+     at `bubble.QuickReactPart ?? anchor`. Add a headless test clicking
+     `PART_QuickReact` and asserting the flyout opens.
+3. **Hover pill covers short bubble text:**
+   - `PART_HoverPill` overlaid inside `PART_BubbleRow` (`Margin="0,-14,6,0"`)
+     sits directly over the author name and text on short bubbles (e.g.,
+     `"from sparrow"`).
+   - **Fix:** place `PART_HoverPill` adjacent to `PART_Bubble` (right of
+     incoming, left of outgoing) using `Opacity="0"` /
+     `IsHitTestVisible="False"` when unhovered so it never shifts layout
+     and never obscures bubble text.
+4. **Nerd Font glyphs render as `□` tofu in sidebar snippets:**
+   - `ChatsSidebarView.axaml` `LastMessageSnippet` `TextBlock` is missing
+     `FontFamily="{DynamicResource ChatGlyphFallbackFamily}"` (bubbles
+     render `</>` cleanly; sidebar shows `□`).
+5. **Delivery tick renders a capsule/pill button fill behind the checkmark:**
+   - `PART_DeliveryTick` (`<Button Classes="plain">`) inherits a subtle
+     Fluent button fill (looks like a tiny white capsule in Light Mode).
+     Apply a transparent, borderless style class so only the glyph renders.
+6. **Relay sidebar header duplicates and wraps the URL:**
+   - When the relay has no friendly alias (`DisplayName == Endpoint`),
+     `ChatsSidebarView` renders the URL twice (bold wrapped 2-line title +
+     identical subtitle below). Hide the subtitle when equal to the title
+     and enforce single-line `TextTrimming="CharacterEllipsis"` on the title.
+7. **`DIRECT MESSAGES` / `GROUPS` headers styled as bright accent pills:**
+   - Restyle the collapsible section header toggles as quiet, subtle
+     section headers (`Classes="subtle"` / transparent background) rather
+     than bright accent primary buttons.
+8. **`"Load older messages"` & `"1 unread messages"` edge cases:**
+   - `"Load older messages"` appears on a 2-message conversation before
+     initial page size `< 100` clears `HasOlderMessages` (default to `false`
+     until a full page is returned).
+   - Fix singular/plural grammar (`"1 unread message"` vs. `"N unread
+     messages"`) and clear the unread divider once the user reads/replies.
+
+---
+
+## Wave 5.1 — Hover Pill Adjacent Placement (Finding #3)
+
+### Current anatomy (ChatMessageBubble.axaml)
+
+- Outer template `Grid` is `[Auto,*]`: `PART_AvatarSlot` in col0
+  (`IsVisible="{Binding !IsOutgoing}"` — incoming only) and `PART_Column`
+  (`StackPanel`) in col1 holding `PART_AuthorHeader`, `PART_BubbleRow`,
+  `PART_FailedRow`, `PART_Reactions`. `PART_Column` is Left-aligned
+  incoming / Right-aligned outgoing inside the `*` cell.
+- `PART_BubbleRow` is a single-cell `Grid` (auto width, `HorizontalAlignment`
+  Left incoming / Right outgoing). Both `PART_Bubble` and `PART_HoverPill`
+  occupy the same cell, so the pill **overlays** the bubble surface.
+- Pill placement today: `VerticalAlignment="Top"`, `Margin="0,-14,6,0"`
+  (incoming, right-aligned) / `Margin="6,-14,0,0"` (outgoing, left-aligned).
+  The −14 top margin hangs the ~96–105px pill (three 32–34px glyph buttons:
+  😊 ↩ ⋯) across the row's top — overlapping `PART_AuthorHeader` (which sits
+  directly above the row) AND the bubble's first text line on short bubbles.
+- Visibility state machine via `IsVisible`: hidden baseline; shown on
+  `^:pointerover` or `^:flyout-open`; force-hidden on `:tombstone`/`:sending`.
+- The CONTROL already sets `Background="Transparent"` (theme setter, ~L43)
+  so the entire row hit-tests and `:pointerover` spans the full transcript
+  width — this is what keeps the pill shown while hovering empty row space
+  today, and it also covers any adjacent pill slot for free.
+
+### Target design: measured adjacent slot (no overlay, no layout shift)
+
+Give `PART_BubbleRow` two auto columns and place the pill in the empty
+horizontal space beside the bubble:
+
+- Incoming: `[bubble col0][pill col1]` — row is left-aligned; the pill slot
+  sits in empty transcript space right of the bubble; bubble's left edge
+  never moves.
+- Outgoing: `[pill col0][bubble col1]` — row is right-aligned; the pill slot
+  sits in empty transcript space left of the bubble; bubble's right edge
+  never moves.
+
+The pill column stays **reserved** — visibility toggles `Opacity` +
+`IsHitTestVisible`, not `IsVisible`:
+
+- With `IsVisible`-collapse, hovering a long wrapped message at narrow
+  transcript widths (inspector open, `MinWidth=800`) injects ~105px into the
+  row → the bubble's auto column shrinks → text re-wraps taller → the
+  transcript **jumps vertically under the cursor**.
+- With the reserved slot, the bubble wraps once to fit beside the ~105px
+  gutter and never re-wraps on hover. Cost: a permanent ~105px gutter per
+  row (empty space where the pill will appear) — accepted as the price of a
+  stable layout.
+
+[STYLE-002] **No inline `Grid.Column` on the template elements** —
+`Grid.Column="0"` in markup assigns `LocalValue` (priority 0), which blocks
+ALL style setters (`StyleTrigger`=1, `Style`=3) — the `^:outgoing` flip would
+silently never apply. Incoming defaults must live in the baseline
+`^ /template/` rules so `^:outgoing` overrides them.
+
+### Template diff
+
+```xml
+<!-- NO Grid.Column on either element — see [STYLE-002] above. -->
+<Grid Name="PART_BubbleRow" ColumnDefinitions="Auto,Auto">
+    <Border Name="PART_Bubble" ... />
+    <Border Name="PART_HoverPill" ... VerticalAlignment="Top" ... />
+</Grid>
+```
+
+### Style diff (lines ~438-458)
+
+- `^ /template/ Border#PART_Bubble` — add `Grid.Column=0` (baseline so
+  `:outgoing` can override; element has NO inline column — [STYLE-002]).
+- `^:outgoing /template/ Border#PART_Bubble` — add `Grid.Column=1`.
+- `^ /template/ Border#PART_HoverPill` — `Grid.Column=1`;
+  `Opacity=0` + `IsHitTestVisible=False` replaces the `IsVisible=False`
+  baseline (reserved-slot model); `HorizontalAlignment="Left"`;
+  `Margin="4,0,0,0"` (side gap only — `VerticalAlignment="Top"` already puts
+  the pill flush with the bubble's top edge; the −14 float goes away).
+- `^:outgoing /template/ Border#PART_HoverPill` — `Grid.Column=0`,
+  `HorizontalAlignment="Right"`, `Margin="0,0,4,0"`.
+- `^:pointerover` / `^:flyout-open` — `Opacity=1` + `IsHitTestVisible=True`
+  (replacing `IsVisible=True`).
+- `^:tombstone` / `^:sending` — `Opacity=0` + `IsHitTestVisible=False`
+  (explicit reset; keep these AFTER the show rules so they win when a
+  hovered message transitions state). Do NOT use `IsVisible=False` here —
+  collapsing the slot on state transition would re-wrap the bubble exactly
+  like the defect being avoided.
+
+### Why adjacent over alternatives
+
+- **Overlay moved fully above the bubble** (`Margin="0,-32,…"`): the pill
+  covers the *previous* row's bottom edge instead — same defect class,
+  different victim; also breaks on the first row (clipped at transcript top).
+- **Absolute overlay in empty space** (negative margins to escape the cell):
+  adjacent position depends on bubble width — not expressible without a
+  measured slot or code-behind bounds math. Column placement gets it for free.
+- **Column-collapse via `IsVisible`**: zero gutter, but hovering a wide
+  message at narrow transcript widths injects ~105px into the row — the
+  bubble re-wraps taller and the transcript jumps vertically. Rejected in
+  favor of the reserved slot (permanent ~105px gutter, zero jump).
+
+### Edge cases
+
+- **Pointer transit**: `IsPointerOver` is set by `PointerEntered` bubbling
+  through visual ancestors; the margin gap between bubble and pill would be
+  dead hit-test space at the *row* level — but the CONTROL-level
+  `Background="Transparent"` (~L43) hit-tests the control's full bounds, so
+  the gap and the pill's adjacent slot keep `:pointerover` alive. No
+  additional background on `PART_BubbleRow` needed (verified: the control
+  stretches to the transcript row width, so its rect covers the empty space).
+- **Hover region is unchanged**: today's transparent control background
+  already makes the whole row hoverable — the adjacent pill doesn't widen
+  or shrink that region, it just moves where the pill renders inside it.
+- **Reserved-slot cost**: every row reserves ~105px beside the bubble —
+  visible as a blank gutter on narrow panes. Accepted: predictable width is
+  preferable to a hover-triggered re-wrap (see alternatives).
+- **Flyout anchoring**: `IsHitTestVisible` + `Opacity` (not `IsVisible`)
+  keep the pill measured while `:flyout-open` holds — anchors stay valid.
+- **Narrow viewport**: reserved slot means the bubble's max width is
+  `pane − ~105px` permanently (e.g. ~295px in a 400px transcript). This is
+  the trade-off; it does NOT re-wrap on hover.
+- **Opacity vs hit-test**: `Opacity=0` leaves the pill rendered-but-clear —
+  `IsHitTestVisible=False` must accompany it or the invisible pill would
+  swallow clicks intended for the bubble's right edge / row context menu.
+- **Hover pill over reactions row**: pill sits beside the bubble, not over
+  `PART_Reactions` (reactions live below `PART_BubbleRow`, unaffected).
+- **Hit testing**: no more occlusion of bubble text; text selection across
+  the author header works while hovered.
+
+### Verification
+
+- Extend `ViewRealizationSmokeTests` / mixed-row test: force `:pointerover`
+  on a realized bubble via `bubble.PseudoClasses.Add(":pointerover")`
+  (`IPseudoClasses.Add` is public API — verified against Avalonia 12.2.2),
+  run a layout pass, then assert:
+  (a) `PART_HoverPill.Opacity` flips 0→1 and `IsHitTestVisible` flips F→T;
+  (b) its `Bounds`/`TranslatePoint` rect does not intersect `PART_Bubble`'s
+      visual rect (adjacent, not overlaid);
+  (c) `PART_BubbleRow.Bounds.Width` is identical before and after the
+      pointerover toggle (reserved slot — proves no re-wrap/jump);
+  (d) `PART_Bubble.Grid.GetColumn(bubble)` is 0 incoming / 1 outgoing —
+      catches a [STYLE-002] LocalValue regression where `:outgoing` can't
+      override an inline column.
+- Manual: short incoming + outgoing bubbles ("hi"), hover — pill appears
+  beside the bubble; sweep pointer bubble→gap→pill (no flicker — the
+  control-level transparent background keeps `:pointerover` alive); react /
+  reply / more flyouts still anchor; tombstoned and sending states keep the
+  pill hidden; pill never overlaps text.
