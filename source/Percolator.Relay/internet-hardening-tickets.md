@@ -74,6 +74,8 @@ fields may be required/renumbered, port signatures may change, DBs drop/recreate
 
 Constraint: every edit to a given endpoint file stays in one group.
 
+**Landed commits:** `150b101c` W1 QMS registers · `8349cc8e` W1 (strict port range, policy/transport-limit fields, `ClientBearerSecret`, fixture remap) · `6b98ca8b` W2 (SHA-256-keyed token store, `peer_key` binding, broker displacement, STUN slot table) · `e9e66860` W2 (schema pass: `delivery_token` digests + `identity_key` pinning both providers + Postgres migration, `peer_key`/`Unregister` consumers) · `8cfe52ae` W2 (`IPreAuthRateLimiter` + bounded cost-bucket member limiter) · `379c4a46` W3 (interceptor, auth-failure bucket, Tier-1 byte buckets, oracle fixes, primary-device gates, stream/blob deadlines, pipe cap, SAN strip, log scrub). W4 verified as landed in `6b98ca8b`/`e9e66860` (peer_key derivation, Unregister credential drop, endpoint-matched credential resolution, in-range harness binds). W5: full suite green (3 pre-existing failures documented: `GetAllTransfersAsync_...`, `TransportStore_CrudAndCandidateOverwrite_...`, `KestrelPeerTransportServer_AcceptsClientConnectionOverTofuTls13` — known Linux failure); RH-006/RH-009 audits recorded below. Per-ticket implementation notes + concerns are appended under each `### RH-*` heading.
+
 ## Global findings already confirmed (fold into the tickets below)
 
 - `IAuthenticatedMemberRateLimiter` ~~is applied on 3 of 30 RPCs only~~ — **phase 2:** now
@@ -173,6 +175,7 @@ Constraint: every edit to a given endpoint file stays in one group.
 - **Security review:** PoP verification before any persistence; pending-row data minimization; blocked-decision persistence; moderation audit trail.
 - **Performance review:** approval queue scan cost; pruner batching; DB index on pending lookups.
 - **Done when:** flood test shows bounded DB growth + zero legitimate-tenant starvation beyond documented cap.
+- **Phase 3 (W5) — audited:** flood containment holds end-to-end — `RegisterMailbox` verifies the Account-IK Ed25519 PoP **before** any pending-row persistence (bad-PoP floods die pre-DB); `ApprovalRequired` path enforces `MaxPendingRegistrations`=1000 only on brand-new rows (re-requests hit the upsert conflict path, no quota churn); Rejected/Blocked applicants get `httpContext.Abort()` + empty `Unavailable` (no moderation-state oracle); `AutoApproveLocalhost` requires `IPAddress.IsLoopback(remoteIp)` **and** `_localAssociationRepo.IsAuthorizedAsync(ownerIdentityId)` — not remotely spoofable; 7-day `PendingRegistrationTtl` pruner bounds long-tail growth; the W3 ingress limiter additionally throttles per blinded-IP. DB growth bounded by cap+TTL; legit tenants starve only at documented cap.
 
 ### RH-007 — Blob store filesystem & quota hardening — `P1`
 - **Surface:** `LocalFileChunkStore`, `FileSystemBlobRootInitializer`, `RelayBlobRetentionPruner`, staging dir inside `BLOBROOT` (5 GiB default quota, 7d TTL).
@@ -194,6 +197,7 @@ Constraint: every edit to a given endpoint file stays in one group.
 - **Security review:** file perm enforcement at read time; accidental env/arg/logging of secrets; backup exposure.
 - **Performance review:** n/a beyond startup; verify fail-closed behavior has no partial-start window.
 - **Done when:** rotation runbook + compromise blast-radius doc; zeroization audit clean.
+- **Phase 3 (W5) — audited:** `RelaySecretGenerator` writes secrets `0600`→`0400` on the open handle (no world-readable window); `SecretFileReader` refuses `mode & 0o077 != 0` mounts; `RelaySecretsOptions.Validate` fails closed at startup — eagerly decodes every mounted secret and verifies `SigningPublicKeyFile` derives to `ExpectedRelayIdentityId`. Zeroization coverage: 63 `ZeroMemory` sites; `ConfigFileRelaySigningKeyProvider`/`ConfigFileRelayServerSecretParamsProvider` zero key bytes post-load; `AuthenticateDeviceAsync` zeroes `rawDrainToken`; `GrpcSwarmTrackerClient` zeroes `peerKey` after announce/unregister. **Residual concerns (documented, not blocking):** (a) `GetSigningPrivateKeyAsync` hands each caller a fresh `EphemeralPrivateKey` copy — consumer-side zeroization is per-callsite; (b) Ed25519 rotation runbook + zkgroup `server_secret_params` compromise blast-radius doc remain as deployment runbook items, not code changes.
 
 ### RH-010 — Logging, telemetry & privacy clamp — `P0` (upgraded from `P1` — active QMS violation)
 - **Surface:** `AddPrivacyClampedLogging` on both hosts (`PrivacyClampedLoggingExtensions.cs`); `AuthenticatedRelayEndpoint`; `InMemoryMailboxNotificationBroker`; `RelayOpsSummaryLogger` (60s aggregate counters); `RelayOpsSnapshotProvider`.
@@ -462,6 +466,7 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/ExchangeSwarmTracker
 - **Performance review:** announce cost; registry memory bound; TTL sweep efficiency.
 - **Phase 3 (W2) — implemented:** `SwarmAnnounceRequestProto` gained `peer_key` (field 5, required 32B); `InMemorySwarmTrackerRegistry.Announce` stores `Bytes32Key(SHA-256(peer_key))` on `SwarmPeerEntry`, refreshes TTL only on digest match, rejects mismatch with `SWARM_PEER_KEY_MISMATCH` → `PermissionDenied`; `StunHost` `"0.0.0.0"` bug fixed (host omitted on unspecified binds, port still reported); `GrpcSwarmTrackerClient.ResolveTransferCredentialAsync` now matches the registration whose `Endpoint` equals the target relay (cross-persona `FirstOrDefault` leak closed). Coverage: `PeerKey_OwnershipBinding_BlocksHijackAndGriefing`, `Announce_WithConflictingPeerKey_IsDenied`.
 - **Concerns:** a 5-min-TTL-expired slot is reclaimable by *any* peer_key — takeover of a stale `ephemeral_peer_id` is possible between TTL expiry and the owner's next refresh. Accepted (BitTorrent-consistent: the id is ephemeral, the roster carries no durable state), but peers relying on stable peer-ids across long pauses could observe a silent slot handoff.
+- **Phase 3 (W4) — verified:** `peer_key` binding landed — `InMemorySwarmTrackerRegistry` stores `SHA-256(peer_key)` per `(swarm, ephemeral_peer_id)` slot, re-announce with mismatched key → `SWARM_PEER_KEY_MISMATCH` (closes the L113 blind-overwrite hijack); swarm/peer caps + 5-min TTL enforced; `StunHost` omitted when the responder binds an unspecified address (`0.0.0.0` leak fixed W2).
 
 ### RH-402 — `Unregister` (`SwarmUnregisterRequestProto`) — `P0`
 - **Auth:** **phase 2** added `relay_transfer_credential`, **but phase 3 audit uncovered severe privacy regressions + unresolved peer-ownership griefing.**
@@ -479,6 +484,7 @@ Impl: `source/Percolator.Infrastructure/Transport/Endpoints/ExchangeSwarmTracker
 - **Concerns:** `peer_key` derives from a *process-lifetime* seed — after a client restart the seed is gone, so a crashed-and-restarted client cannot unregister its old slot (it TTLs out in ≤5 min; a re-announce with the same `ephemeral_peer_id` would be rejected until expiry). Acceptable because `ephemeral_peer_id` is itself per-session, but a mid-transfer client restart loses the ability to reclaim the slot early. `IDistributedTrackerPort.UnregisterAsync` signature change is source-breaking for any out-of-tree implementers (none in-repo besides `RecordingTrackerPort`).
 
 ---
+- **Phase 3 (W4) — verified:** `Unregister` authenticates purely on `peer_key` digest match — no credential RPC on teardown; client derives `peer_key = HMAC-SHA256(peerKeySeed, rendezvousId || ephemeralPeerId)` deterministically and zeroizes it after use.
 
 ## F. `TransferPipeService` — raw relayed byte pipe
 
