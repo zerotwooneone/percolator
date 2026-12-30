@@ -48,6 +48,14 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
         {
             grpcRequest.CreatorEncryptedProfile = ByteString.CopyFrom(request.CreatorEncryptedProfile.Span);
         }
+        if (request.EncryptedAvatar is not null)
+        {
+            grpcRequest.EncryptedAvatar = ByteString.CopyFrom(request.EncryptedAvatar.Span);
+        }
+        if (request.EncryptedDescription is not null)
+        {
+            grpcRequest.EncryptedDescription = ByteString.CopyFrom(request.EncryptedDescription.Span);
+        }
 
         foreach (var (inviteeCiphertext, role) in request.InitialPendingMembers)
         {
@@ -126,6 +134,18 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
                 if (setProfile.EncryptedProfileCredential is not null)
                 {
                     grpcRequest.EncryptedField = ByteString.CopyFrom(setProfile.EncryptedProfileCredential.Span);
+                }
+                break;
+            case RelayMutationDelta.SetAvatar setAvatar:
+                if (setAvatar.EncryptedAvatar is not null)
+                {
+                    grpcRequest.EncryptedField = ByteString.CopyFrom(setAvatar.EncryptedAvatar.Span);
+                }
+                break;
+            case RelayMutationDelta.SetDescription setDescription:
+                if (setDescription.EncryptedDescription is not null)
+                {
+                    grpcRequest.EncryptedField = ByteString.CopyFrom(setDescription.EncryptedDescription.Span);
                 }
                 break;
         }
@@ -220,7 +240,13 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
                 EncryptedFieldBytes.FromSpan(response.EncryptedDisappearingTimer.Span),
                 active,
                 pending,
-                gse));
+                gse,
+                response.HasEncryptedAvatar && !response.EncryptedAvatar.IsEmpty
+                    ? EncryptedFieldBytes.FromSpan(response.EncryptedAvatar.Span)
+                    : null,
+                response.HasEncryptedDescription && !response.EncryptedDescription.IsEmpty
+                    ? EncryptedFieldBytes.FromSpan(response.EncryptedDescription.Span)
+                    : null));
         }
         catch (RpcException rpcEx)
         {
@@ -240,6 +266,8 @@ public sealed class GrpcAnonymousGroupRelayClient : IAnonymousGroupRelayClient
             GroupLedgerMutationKind.ModifyTimer => GroupMutationAction.ModifyTimer,
             GroupLedgerMutationKind.ModifyRole => GroupMutationAction.ModifyRole,
             GroupLedgerMutationKind.ModifyMemberProfile => GroupMutationAction.ModifyMemberProfile,
+            GroupLedgerMutationKind.ModifyAvatar => GroupMutationAction.ModifyAvatar,
+            GroupLedgerMutationKind.ModifyDescription => GroupMutationAction.ModifyDescription,
             _ => GroupMutationAction.Unspecified
         };
     }

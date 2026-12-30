@@ -56,4 +56,10 @@ public sealed class FakeGroupLifecycleService : IGroupLifecycleService
         UpdateOwnProfileCallCount++;
         return ValueTask.FromResult(ResultToReturn);
     }
+
+    public ValueTask<DomainResult> SetGroupAvatarAsync(SetGroupAvatarCommand command, CancellationToken ct = default)
+        => ValueTask.FromResult(ResultToReturn);
+
+    public ValueTask<DomainResult> SetGroupDescriptionAsync(SetGroupDescriptionCommand command, CancellationToken ct = default)
+        => ValueTask.FromResult(ResultToReturn);
 }

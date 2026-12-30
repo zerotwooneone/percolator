@@ -56,7 +56,9 @@ public sealed class PostgresRelayLedgerRepository : IRelayLedgerRepository
                 ZkGroupPublicParams.FromSpan(entity.ZkPublicParams),
                 active,
                 pending,
-                entity.UpdatedAtUtc);
+                entity.UpdatedAtUtc,
+                entity.EncryptedAvatar is { Length: > 0 } ? EncryptedFieldBytes.FromSpan(entity.EncryptedAvatar) : null,
+                entity.EncryptedDescription is { Length: > 0 } ? EncryptedFieldBytes.FromSpan(entity.EncryptedDescription) : null);
         });
     }
 
@@ -118,7 +120,9 @@ public sealed class PostgresRelayLedgerRepository : IRelayLedgerRepository
                     ZkGroupPublicParams.FromSpan(entity.ZkPublicParams),
                     active,
                     pending,
-                    entity.UpdatedAtUtc));
+                    entity.UpdatedAtUtc,
+                    entity.EncryptedAvatar is { Length: > 0 } ? EncryptedFieldBytes.FromSpan(entity.EncryptedAvatar) : null,
+                    entity.EncryptedDescription is { Length: > 0 } ? EncryptedFieldBytes.FromSpan(entity.EncryptedDescription) : null));
             }
 
             return result;
@@ -133,6 +137,8 @@ public sealed class PostgresRelayLedgerRepository : IRelayLedgerRepository
         var relayGuid = ledger.RelayIdentityId.Value;
         var titleBytes = ledger.EncryptedTitle.Span.ToArray();
         var timerBytes = ledger.EncryptedDisappearingTimer.Span.ToArray();
+        var avatarBytes = ledger.EncryptedAvatar?.Span.ToArray();
+        var descriptionBytes = ledger.EncryptedDescription?.Span.ToArray();
         var paramsBytes = ledger.PublicParams.Span.ToArray();
         var now = DateTimeOffset.UtcNow;
 
@@ -154,6 +160,8 @@ public sealed class PostgresRelayLedgerRepository : IRelayLedgerRepository
                     CurrentEpoch = ledger.CurrentEpoch.Value,
                     EncryptedTitle = titleBytes,
                     EncryptedDisappearingTimer = timerBytes,
+                    EncryptedAvatar = avatarBytes,
+                    EncryptedDescription = descriptionBytes,
                     ZkPublicParams = paramsBytes,
                     UpdatedAtUtc = now
                 });
@@ -171,6 +179,8 @@ public sealed class PostgresRelayLedgerRepository : IRelayLedgerRepository
                         .SetProperty(e => e.CurrentEpoch, ledger.CurrentEpoch.Value)
                         .SetProperty(e => e.EncryptedTitle, titleBytes)
                         .SetProperty(e => e.EncryptedDisappearingTimer, timerBytes)
+                        .SetProperty(e => e.EncryptedAvatar, avatarBytes)
+                        .SetProperty(e => e.EncryptedDescription, descriptionBytes)
                         .SetProperty(e => e.UpdatedAtUtc, now), cancellationToken)
                     .ConfigureAwait(false);
 

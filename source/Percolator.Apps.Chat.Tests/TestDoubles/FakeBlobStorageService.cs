@@ -11,11 +11,25 @@ public sealed class FakeBlobStorageService : IBlobStorageService
     public int DownloadCallCount { get; private set; }
     public DomainResult<BlobDownloadResult>? NextDownloadResult { get; set; }
 
+    /// <summary>
+    /// Optional upload override for tests that exercise out-of-band blob uploads
+    /// (e.g. group avatar flow). When set, it receives the request and produces the
+    /// result; when null, uploads fail as before.
+    /// </summary>
+    public Func<BlobUploadRequest, DomainResult<BlobUploadResult>>? UploadHandler { get; set; }
+    public List<BlobUploadRequest> UploadRequests { get; } = [];
+
     public ValueTask<DomainResult<BlobUploadResult>> UploadBlobAsync(
         BlobUploadRequest request,
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default)
     {
+        UploadRequests.Add(request);
+        if (UploadHandler is { } handler)
+        {
+            return ValueTask.FromResult(handler(request));
+        }
+
         return ValueTask.FromResult(DomainResult<BlobUploadResult>.Failure(
             new DomainError("BLOB_STORAGE_UNAVAILABLE", "Fake blob storage does not persist uploads.")));
     }

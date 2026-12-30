@@ -75,7 +75,13 @@ public sealed class FakeAnonymousGroupRelayClient : IAnonymousGroupRelayClient
             zkGroupCrypto.DerivePublicParams(masterKey),
             active,
             pending,
-            _timeProvider.UtcNow);
+            _timeProvider.UtcNow,
+            group.Avatar is Percolator.Domain.Channels.ValueObjects.GroupAvatarState.Custom seededAvatar
+                ? wireCodec.EncryptAvatar(seededAvatar.Avatar, blobKey, group.Id)
+                : null,
+            group.Description is not null
+                ? wireCodec.EncryptDescription(group.Description.Value, blobKey, group.Id)
+                : null);
     }
 
     public Task<DomainResult<CreateGroupRelayResult>> CreateGroupAsync(CreateGroupRelayRequest request, CancellationToken ct)
@@ -97,7 +103,9 @@ public sealed class FakeAnonymousGroupRelayClient : IAnonymousGroupRelayClient
             request.AuthPresentation,
             _serverSecretParams,
             _verifier,
-            _timeProvider);
+            _timeProvider,
+            request.EncryptedAvatar,
+            request.EncryptedDescription);
         if (createResult.IsFailure)
         {
             return Task.FromResult(DomainResult<CreateGroupRelayResult>.Failure(createResult.Error!));
@@ -180,6 +188,8 @@ public sealed class FakeAnonymousGroupRelayClient : IAnonymousGroupRelayClient
                 ledger.EncryptedDisappearingTimer,
                 ledger.ActiveMembers.Values.ToArray(),
                 ledger.PendingMembers.Values.ToArray(),
-                null)));
+                null,
+                ledger.EncryptedAvatar,
+                ledger.EncryptedDescription)));
     }
 }

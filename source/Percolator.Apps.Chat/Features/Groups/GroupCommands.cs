@@ -6,11 +6,24 @@ using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.Chat.Features.Groups;
 
+/// <summary>
+/// Caller-supplied avatar image for group creation / avatar mutation. The stream is
+/// sanitized (metadata stripped, format sniffed, size-bounded) by the service before
+/// upload; the caller retains ownership and must dispose it.
+/// </summary>
+public sealed record GroupAvatarUpload(
+    Stream ImageStream,
+    string MimeType,
+    int? Width = null,
+    int? Height = null);
+
 public sealed record CreateGroupCommand(
     PublicIdentityId CreatorId,
     string Title,
     RelayEndpoint Relay,
-    IReadOnlyList<PublicIdentityId> Invitees);
+    IReadOnlyList<PublicIdentityId> Invitees,
+    string? Description = null,
+    GroupAvatarUpload? Avatar = null);
 
 public sealed record AcceptGroupInvitationCommand(
     InvitationId InvitationId,
@@ -50,3 +63,21 @@ public sealed record InviteGroupMemberCommand(
 public sealed record UpdateOwnGroupProfileCommand(
     ChannelId ChannelId,
     PublicIdentityId ActorId);
+
+/// <summary>
+/// Admin-only group avatar mutation (Signal GV2 group profile). A <c>null</c>
+/// <see cref="Avatar"/> clears the custom avatar back to the identicon fallback.
+/// </summary>
+public sealed record SetGroupAvatarCommand(
+    ChannelId ChannelId,
+    PublicIdentityId ActorId,
+    GroupAvatarUpload? Avatar);
+
+/// <summary>
+/// Admin-only group description mutation (Signal GV2 group profile). A <c>null</c>
+/// or whitespace <see cref="Description"/> clears the description.
+/// </summary>
+public sealed record SetGroupDescriptionCommand(
+    ChannelId ChannelId,
+    PublicIdentityId ActorId,
+    string? Description);

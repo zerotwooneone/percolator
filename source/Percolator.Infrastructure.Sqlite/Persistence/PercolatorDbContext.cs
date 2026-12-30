@@ -297,6 +297,9 @@ public class PercolatorDbContext : DbContext
             entity.HasKey(e => e.Id);
             entity.Property(e => e.Name).HasMaxLength(128).IsRequired();
             entity.Property(e => e.RelayEndpoint).HasMaxLength(256);
+            entity.Property(e => e.GroupDescription).HasMaxLength(480);
+            entity.Property(e => e.GroupAvatarSerializedReference).HasColumnType("BLOB");
+            entity.Property(e => e.GroupAvatarMimeType).HasMaxLength(64);
             entity.HasIndex(e => e.LastActivityUtc)
                 .HasDatabaseName("ix_chat_channel_activity");
             entity.HasIndex(e => new { e.Type, e.OwnerIdentityId, e.RemotePeerId })
@@ -390,6 +393,8 @@ public class PercolatorDbContext : DbContext
             entity.HasKey(e => e.ChannelId);
             entity.Property(e => e.EncryptedTitle).HasColumnType("BLOB");
             entity.Property(e => e.EncryptedDisappearingTimer).HasColumnType("BLOB");
+            entity.Property(e => e.EncryptedAvatar).HasColumnType("BLOB");
+            entity.Property(e => e.EncryptedDescription).HasColumnType("BLOB");
             entity.Property(e => e.ZkPublicParams).HasColumnType("BLOB");
             entity.HasIndex(e => e.RelayIdentityId)
                 .HasDatabaseName("ix_relay_ledger_relay");

@@ -6,10 +6,12 @@ using Percolator.Apps.Chat.Tests.TestDoubles;
 using Percolator.Application.Services;
 using Percolator.Application.Sessions;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.Hosting;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
+using Percolator.PluginSdk;
 using Percolator.PluginSdk.Events;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
@@ -42,6 +44,9 @@ public sealed class GroupLifecycleServiceTests
 
     private InMemoryPeerContactRepository _contactRepo = null!;
     private FakeProfileDeliveryClient _profileDeliveryClient = null!;
+    private FakeBlobStorageService _blobStorage = null!;
+    private FakeGroupAvatarReferenceSerializer _avatarReferenceSerializer = null!;
+    private FakeChannelRelayResolver _channelRelayResolver = null!;
 
     private PublicIdentityId _creatorId;
     private PublicIdentityId _inviteeId;
@@ -121,6 +126,9 @@ public sealed class GroupLifecycleServiceTests
             endorsementCoordinator,
             persistenceUnit,
             _profileDeliveryClient = new FakeProfileDeliveryClient(),
+            _blobStorage = new FakeBlobStorageService(),
+            _avatarReferenceSerializer = new FakeGroupAvatarReferenceSerializer(),
+            _channelRelayResolver = new FakeChannelRelayResolver(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<GroupLifecycleService>.Instance);
 
         _creatorId = PublicIdentityId.New();
@@ -1090,6 +1098,202 @@ public sealed class GroupLifecycleServiceTests
         result.IsSuccess.Should().BeTrue(result.Error.Description);
         _relayClient.CommittedChanges.Should().BeEmpty();
         _payloadSender.SentPayloads.Should().BeEmpty();
+    }
+
+    // --- Group profile: description + avatar ---
+
+    private void ConfigureAvatarUpload()
+    {
+        _blobStorage.UploadHandler = request =>
+        {
+            var reference = new BlobReference
+            {
+                Id = new BlobId(Guid.NewGuid().ToString("N")),
+                CiphertextSha256 = new byte[32],
+                EncryptionKey = new byte[32],
+                BaseNonce = new byte[12],
+                PlaintextSizeBytes = request.ContentLength,
+                CiphertextSizeBytes = request.ContentLength,
+                MimeType = request.MimeType,
+                ExpiresAtUtc = _timeProvider.UtcNow.AddDays(30),
+                StorageMode = BlobStorageMode.RelayHosted,
+                Width = request.Width,
+                Height = request.Height
+            };
+            return DomainResult<BlobUploadResult>.Success(new BlobUploadResult(reference, BlobStorageMode.RelayHosted));
+        };
+    }
+
+    [Test]
+    public async Task CreateGroupAsync_WithDescription_CommitsEncryptedDescriptionAndPersistsLocally()
+    {
+        var result = await _sut.CreateGroupAsync(new CreateGroupCommand(
+            _creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>(),
+            Description: "  Release coordination "));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        var channelId = result.Value!;
+
+        var request = _relayClient.CreateRequests.Should().ContainSingle().Subject;
+        request.EncryptedDescription.Should().NotBeNull();
+
+        var material = _zkCrypto.GenerateGroupMaterial();
+        var decoded = _wireCodec.DecryptDescription(request.EncryptedDescription!, material.BlobKey, channelId);
+        decoded.IsSuccess.Should().BeTrue();
+        decoded.Value.Should().Be("Release coordination");
+
+        var group = await _channelRepo.GetGroupByIdAsync(channelId);
+        group!.Description!.Value.Should().Be("Release coordination");
+    }
+
+    [Test]
+    public async Task CreateGroupAsync_WithInvalidDescription_FailsBeforeAnyRelayOrBlobUse()
+    {
+        var result = await _sut.CreateGroupAsync(new CreateGroupCommand(
+            _creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>(),
+            Description: new string('x', GroupDescription.MaxLength + 1)));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("INVALID_GROUP_DESCRIPTION");
+        _relayClient.CreateRequests.Should().BeEmpty();
+        _blobStorage.UploadRequests.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task CreateGroupAsync_WithAvatar_SanitizesUploadsAndCommitsEncryptedAvatar()
+    {
+        ConfigureAvatarUpload();
+
+        var result = await _sut.CreateGroupAsync(new CreateGroupCommand(
+            _creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>(),
+            Avatar: new GroupAvatarUpload(new MemoryStream(TestImages.PngWithMetadata()), "image/png")));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        var channelId = result.Value!;
+
+        _blobStorage.UploadRequests.Should().ContainSingle();
+        _channelRelayResolver.Registrations[channelId].Should().Be(_relayEndpoint.ToUri());
+
+        var request = _relayClient.CreateRequests.Should().ContainSingle().Subject;
+        request.EncryptedAvatar.Should().NotBeNull();
+
+        var material = _zkCrypto.GenerateGroupMaterial();
+        var decoded = _wireCodec.DecryptAvatar(request.EncryptedAvatar!, material.BlobKey, channelId);
+        decoded.IsSuccess.Should().BeTrue(decoded.Error.Description);
+        decoded.Value!.MimeType.Should().Be("image/png");
+
+        var group = await _channelRepo.GetGroupByIdAsync(channelId);
+        group!.Avatar.Should().BeOfType<GroupAvatarState.Custom>();
+    }
+
+    [Test]
+    public async Task SetGroupDescriptionAsync_ByAdmin_CommitsEncryptedMutation_AndReachesRelayLedger()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+        var before = (await _channelRepo.GetGroupByIdAsync(channelId))!;
+
+        var result = await _sut.SetGroupDescriptionAsync(
+            new SetGroupDescriptionCommand(channelId, _creatorId, "New charter"));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        AssertLastCommittedMutationKind(GroupLedgerMutationKind.ModifyDescription);
+
+        var group = (await _channelRepo.GetGroupByIdAsync(channelId))!;
+        group.Description!.Value.Should().Be("New charter");
+        group.CurrentEpoch.Value.Should().Be(before.CurrentEpoch.Value + 1);
+
+        var snapshot = (await _relayClient.FetchGroupStateAsync(
+            channelId, _relayEndpoint, ZkPresentationBytes.FromSpan(new byte[3]), CancellationToken.None)).Value!;
+        snapshot.EncryptedDescription.Should().NotBeNull();
+    }
+
+    [Test]
+    public async Task SetGroupDescriptionAsync_ByActiveNonAdmin_FailsUnauthorized()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+
+        var result = await _sut.SetGroupDescriptionAsync(
+            new SetGroupDescriptionCommand(channelId, _inviteeId, "hijacked description"));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("UNAUTHORIZED_ROLE");
+    }
+
+    [Test]
+    public async Task SetGroupDescriptionAsync_WhenIdentical_IsNoOpWithoutRelayCommit()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+        (await _sut.SetGroupDescriptionAsync(
+            new SetGroupDescriptionCommand(channelId, _creatorId, "same text"))).IsSuccess.Should().BeTrue();
+        var applyCountBefore = _relayClient.ApplyCallCount;
+
+        var result = await _sut.SetGroupDescriptionAsync(
+            new SetGroupDescriptionCommand(channelId, _creatorId, "same text"));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        _relayClient.ApplyCallCount.Should().Be(applyCountBefore);
+    }
+
+    [Test]
+    public async Task SetGroupAvatarAsync_ByAdmin_UploadsSanitizedBlobAndCommitsMutation()
+    {
+        ConfigureAvatarUpload();
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+
+        var result = await _sut.SetGroupAvatarAsync(new SetGroupAvatarCommand(
+            channelId, _creatorId,
+            new GroupAvatarUpload(new MemoryStream(TestImages.PngWithMetadata()), "image/png")));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        AssertLastCommittedMutationKind(GroupLedgerMutationKind.ModifyAvatar);
+        _blobStorage.UploadRequests.Should().ContainSingle();
+
+        // The uploaded payload must be the sanitized image — the tEXt metadata chunk is gone.
+        var upload = _blobStorage.UploadRequests[0];
+        upload.ContentStream.Position = 0;
+        using var copy = new MemoryStream();
+        await upload.ContentStream.CopyToAsync(copy);
+        System.Text.Encoding.ASCII.GetString(copy.ToArray()).Should().NotContain("tEXt");
+
+        var group = (await _channelRepo.GetGroupByIdAsync(channelId))!;
+        group.Avatar.Should().BeOfType<GroupAvatarState.Custom>();
+
+        var snapshot = (await _relayClient.FetchGroupStateAsync(
+            channelId, _relayEndpoint, ZkPresentationBytes.FromSpan(new byte[3]), CancellationToken.None)).Value!;
+        snapshot.EncryptedAvatar.Should().NotBeNull();
+    }
+
+    [Test]
+    public async Task SetGroupAvatarAsync_ByNonAdmin_FailsBeforeUpload()
+    {
+        ConfigureAvatarUpload();
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+
+        var result = await _sut.SetGroupAvatarAsync(new SetGroupAvatarCommand(
+            channelId, _inviteeId,
+            new GroupAvatarUpload(new MemoryStream(TestImages.MinimalPng()), "image/png")));
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("UNAUTHORIZED_ROLE");
+        _blobStorage.UploadRequests.Should().BeEmpty("a non-admin must never reach the blob upload");
+    }
+
+    [Test]
+    public async Task SetGroupAvatarAsync_NullAvatar_ClearsExistingAvatar()
+    {
+        ConfigureAvatarUpload();
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+        (await _sut.SetGroupAvatarAsync(new SetGroupAvatarCommand(
+            channelId, _creatorId,
+            new GroupAvatarUpload(new MemoryStream(TestImages.MinimalPng()), "image/png"))))
+            .IsSuccess.Should().BeTrue();
+
+        var clearResult = await _sut.SetGroupAvatarAsync(
+            new SetGroupAvatarCommand(channelId, _creatorId, null));
+
+        clearResult.IsSuccess.Should().BeTrue(clearResult.Error.Description);
+        var group = (await _channelRepo.GetGroupByIdAsync(channelId))!;
+        group.Avatar.Should().BeOfType<GroupAvatarState.None>();
     }
 
     private sealed class NoOpPeerIdentityKeyPinStore : Percolator.Application.Ports.IPeerIdentityKeyPinStore

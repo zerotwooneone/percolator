@@ -40,6 +40,10 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
     private const int MaxEncryptedTitleBytes = 2076;
     private const int ExactEncryptedTimerBytes = 33;
     private const int ExactEncryptedProfileBytes = 160;
+    // GV2 group profile fields (avatar reference, description): 12-byte nonce +
+    // 16-byte tag + ≥1-byte ciphertext lower bound; same upper bound as title.
+    private const int MinEncryptedFieldBytes = 29;
+    private const int MaxEncryptedFieldBytes = MaxEncryptedTitleBytes;
     private const int MaxGroupMembers = Domain.Channels.Model.GroupChannel.MaxGroupMembers;
     private const int MinZkProofBytes = 64;
     private const int MaxZkProofBytes = 4096;
@@ -113,6 +117,16 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Creator encrypted profile must be absent or 160 bytes."));
         }
+        if (request.HasEncryptedAvatar &&
+            (request.EncryptedAvatar.Length < MinEncryptedFieldBytes || request.EncryptedAvatar.Length > MaxEncryptedFieldBytes))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted avatar is out of bounds."));
+        }
+        if (request.HasEncryptedDescription &&
+            (request.EncryptedDescription.Length < MinEncryptedFieldBytes || request.EncryptedDescription.Length > MaxEncryptedFieldBytes))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted description is out of bounds."));
+        }
         if (request.InitialPendingMembers.Count + 1 > MaxGroupMembers)
         {
             throw new RpcException(new Status(StatusCode.ResourceExhausted, "Group member count exceeds maximum."));
@@ -152,7 +166,13 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
             creatorPresentation,
             serverSecretParams,
             _zkGroupVerifier,
-            _timeProvider);
+            _timeProvider,
+            request.HasEncryptedAvatar && !request.EncryptedAvatar.IsEmpty
+                ? EncryptedFieldBytes.FromSpan(request.EncryptedAvatar.Span)
+                : null,
+            request.HasEncryptedDescription && !request.EncryptedDescription.IsEmpty
+                ? EncryptedFieldBytes.FromSpan(request.EncryptedDescription.Span)
+                : null);
 
         if (createResult.IsFailure)
         {
@@ -225,6 +245,14 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
         if (!gseBytes.IsEmpty)
         {
             response.GroupSendEndorsementsResponse = gseBytes;
+        }
+        if (ledger.EncryptedAvatar is not null)
+        {
+            response.EncryptedAvatar = ByteString.CopyFrom(ledger.EncryptedAvatar.Span);
+        }
+        if (ledger.EncryptedDescription is not null)
+        {
+            response.EncryptedDescription = ByteString.CopyFrom(ledger.EncryptedDescription.Span);
         }
 
         foreach (var member in ledger.ActiveMembers.Values)
@@ -377,6 +405,15 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
                     throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted profile must be absent or 160 bytes."));
                 }
                 break;
+
+            case GroupMutationAction.ModifyAvatar:
+            case GroupMutationAction.ModifyDescription:
+                if (request.HasEncryptedField && !request.EncryptedField.IsEmpty &&
+                    (request.EncryptedField.Length < MinEncryptedFieldBytes || request.EncryptedField.Length > MaxEncryptedFieldBytes))
+                {
+                    throw new RpcException(new Status(StatusCode.InvalidArgument, "Encrypted group profile field is out of bounds."));
+                }
+                break;
         }
     }
 
@@ -483,6 +520,22 @@ public sealed class AnonymousGroupRelayEndpoint : AnonymousGroupRelayService.Ano
                 RejectTarget(request);
                 RejectRole(request);
                 return new RelayMutationDelta.SetOwnProfileCredential(
+                    request.HasEncryptedField && !request.EncryptedField.IsEmpty
+                        ? EncryptedFieldBytes.FromSpan(request.EncryptedField.Span)
+                        : null);
+
+            case GroupMutationAction.ModifyAvatar:
+                RejectTarget(request);
+                RejectRole(request);
+                return new RelayMutationDelta.SetAvatar(
+                    request.HasEncryptedField && !request.EncryptedField.IsEmpty
+                        ? EncryptedFieldBytes.FromSpan(request.EncryptedField.Span)
+                        : null);
+
+            case GroupMutationAction.ModifyDescription:
+                RejectTarget(request);
+                RejectRole(request);
+                return new RelayMutationDelta.SetDescription(
                     request.HasEncryptedField && !request.EncryptedField.IsEmpty
                         ? EncryptedFieldBytes.FromSpan(request.EncryptedField.Span)
                         : null);

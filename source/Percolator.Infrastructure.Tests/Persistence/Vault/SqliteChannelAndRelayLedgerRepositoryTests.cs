@@ -150,4 +150,84 @@ public sealed class SqliteChannelAndRelayLedgerRepositoryTests
         loaded.PendingMembers[pendingCipher].Role.Should().Be(ChannelRole.Member);
         loaded.PendingMembers[pendingCipher].InvitedAtUtc.Should().Be(time.UtcNow);
     }
+
+    [Test]
+    public async Task SqliteChannelRepository_GroupProfileAvatarAndDescription_RoundTrips_AndClears()
+    {
+        using var dbFactory = new TestDbFactory();
+        var repo = new SqliteChannelRepository(dbFactory);
+        var time = new FixedTimeProvider();
+
+        var channelId = ChannelId.New();
+        var ownerId = PublicIdentityId.New();
+        var avatar = new GroupAvatarState.Custom(new EncryptedGroupAvatar(
+            [1, 2, 3, 4, 5], 1024, "image/png", 64, 64));
+        var description = GroupDescription.Create("Release coordination").Value!;
+
+        var group = GroupChannel.CreateGenesis(
+            channelId, ownerId, "Profiled Group", time,
+            avatar: avatar, description: description).Value!;
+        await repo.SaveGroupAsync(group);
+
+        var loaded = (await repo.GetGroupByIdAsync(channelId))!;
+        loaded.Avatar.Should().Be(avatar);
+        loaded.Description.Should().Be(description);
+
+        // Clearing must null every profile column — no stale reference can linger.
+        loaded.SetAvatar(ownerId, new GroupAvatarState.None(), time).IsSuccess.Should().BeTrue();
+        loaded.SetDescription(ownerId, null, time).IsSuccess.Should().BeTrue();
+        await repo.SaveGroupAsync(loaded);
+
+        var reloaded = (await repo.GetGroupByIdAsync(channelId))!;
+        reloaded.Avatar.Should().BeOfType<GroupAvatarState.None>();
+        reloaded.Description.Should().BeNull();
+    }
+
+    [Test]
+    public async Task SqliteRelayLedgerRepository_EncryptedAvatarAndDescription_RoundTrips()
+    {
+        using var dbFactory = new TestDbFactory();
+        var repo = new SqliteRelayLedgerRepository(dbFactory);
+        var time = new FixedTimeProvider();
+
+        var channelId = ChannelId.New();
+        var relayId = PublicIdentityId.New();
+        var avatar = EncryptedFieldBytes.FromSpan(new byte[64]);
+        var description = EncryptedFieldBytes.FromSpan(new byte[300]);
+
+        var ledger = RelayGroupLedger.CreateGenesis(
+            channelId,
+            relayId,
+            EncryptedFieldBytes.FromSpan(new byte[284]),
+            EncryptedFieldBytes.FromSpan(new byte[33]),
+            EncryptedFieldBytes.FromSpan(new byte[160]),
+            Array.Empty<(UuidCiphertextBytes, ChannelRole)>(),
+            ZkGroupPublicParams.FromSpan(new byte[64]),
+            ZkPresentationBytes.FromSpan(new byte[65]),
+            ServerSecretParamsBytes.FromSpan(new byte[64]),
+            new StubZkVerifier(),
+            time,
+            avatar,
+            description).Value!;
+
+        await repo.SaveAsync(ledger);
+
+        var loaded = (await repo.GetByChannelIdAsync(channelId))!;
+        loaded.EncryptedAvatar.Should().Be(avatar);
+        loaded.EncryptedDescription.Should().Be(description);
+
+        // Admin clears the avatar — the persisted head row must store NULL.
+        loaded.CommitMutation(
+            loaded.CurrentEpoch,
+            new RelayMutationDelta.SetAvatar(null),
+            ZkPresentationBytes.FromSpan(new byte[65]),
+            ServerSecretParamsBytes.FromSpan(new byte[64]),
+            new StubZkVerifier(),
+            time).IsSuccess.Should().BeTrue();
+        (await repo.SaveAsync(loaded)).IsSuccess.Should().BeTrue();
+
+        var cleared = (await repo.GetByChannelIdAsync(channelId))!;
+        cleared.EncryptedAvatar.Should().BeNull();
+        cleared.EncryptedDescription.Should().Be(description);
+    }
 }

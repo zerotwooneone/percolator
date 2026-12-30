@@ -186,6 +186,78 @@ public class ProtobufGroupWireCodecTests
     }
 
     [Test]
+    public void EncryptAvatar_RoundTripsSerializedReference_AndMetadataFromPayload()
+    {
+        var reference = new Percolator.PluginSdk.BlobReference
+        {
+            Id = new Percolator.PluginSdk.BlobId("0123456789abcdef0123456789abcdef"),
+            CiphertextSha256 = Enumerable.Repeat((byte)0x51, 32).ToArray(),
+            EncryptionKey = Enumerable.Repeat((byte)0x52, 32).ToArray(),
+            BaseNonce = Enumerable.Repeat((byte)0x53, 12).ToArray(),
+            PlaintextSizeBytes = 2048,
+            CiphertextSizeBytes = 2100,
+            MimeType = "image/png",
+            ExpiresAtUtc = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero),
+            StorageMode = Percolator.PluginSdk.BlobStorageMode.RelayHosted,
+            RelayEndpointUri = "percolator://relay.test:5001",
+            Width = 64,
+            Height = 64
+        };
+        var serialized = new ProtobufGroupAvatarReferenceSerializer().Serialize(reference).Value!;
+        var avatar = new EncryptedGroupAvatar(serialized, 2048, "image/png", 64, 64);
+
+        var enc = _codec.EncryptAvatar(avatar, _blobKey, _channelId);
+
+        enc.Length.Should().BeGreaterThan(12 + 16, "nonce + tag overhead must wrap the sealed reference");
+
+        var dec = _codec.DecryptAvatar(enc, _blobKey, _channelId);
+        dec.IsSuccess.Should().BeTrue(dec.Error.Description);
+        dec.Value!.SerializedReference.Should().Equal(serialized);
+        dec.Value.MimeType.Should().Be("image/png");
+        dec.Value.PlaintextSizeBytes.Should().Be(2048);
+        dec.Value.Width.Should().Be(64);
+        dec.Value.Height.Should().Be(64);
+    }
+
+    [Test]
+    public void EncryptAvatar_CrossSlotAad_FailsDecryption()
+    {
+        var reference = new Percolator.PluginSdk.BlobReference
+        {
+            Id = new Percolator.PluginSdk.BlobId("0123456789abcdef0123456789abcdef"),
+            CiphertextSha256 = new byte[32],
+            EncryptionKey = new byte[32],
+            BaseNonce = new byte[12],
+            PlaintextSizeBytes = 10,
+            CiphertextSizeBytes = 10,
+            MimeType = "image/jpeg",
+            ExpiresAtUtc = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero),
+            StorageMode = Percolator.PluginSdk.BlobStorageMode.RelayHosted
+        };
+        var serialized = new ProtobufGroupAvatarReferenceSerializer().Serialize(reference).Value!;
+        var enc = _codec.EncryptAvatar(
+            new EncryptedGroupAvatar(serialized, 10, "image/jpeg", null, null), _blobKey, _channelId);
+
+        _codec.DecryptAvatar(enc, _blobKey, ChannelId.New()).IsFailure.Should().BeTrue();
+        _codec.DecryptDescription(enc, _blobKey, _channelId).IsFailure.Should().BeTrue();
+        _codec.DecryptTitle(enc, _blobKey, _channelId).IsFailure.Should().BeTrue();
+    }
+
+    [Test]
+    public void EncryptDescription_PadsToTitleBuckets_RoundTrips_AndRejectsCrossContext()
+    {
+        var enc = _codec.EncryptDescription("Release coordination channel", _blobKey, _channelId);
+
+        enc.Length.Should().Be(284, "description shares the title's 256-byte padding bucket");
+        var dec = _codec.DecryptDescription(enc, _blobKey, _channelId);
+        dec.IsSuccess.Should().BeTrue();
+        dec.Value.Should().Be("Release coordination channel");
+
+        _codec.DecryptDescription(enc, _blobKey, ChannelId.New()).IsFailure.Should().BeTrue();
+        _codec.DecryptTitle(enc, _blobKey, _channelId).IsFailure.Should().BeTrue();
+    }
+
+    [Test]
     public void DecryptMemberProfile_WhenProfileRevisionZero_ReturnsDecodeFailed()
     {
         var memberCipher = UuidCiphertextBytes.FromSpan(Enumerable.Repeat((byte)0x11, 65).ToArray());

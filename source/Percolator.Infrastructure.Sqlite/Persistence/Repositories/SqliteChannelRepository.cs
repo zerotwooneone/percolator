@@ -137,6 +137,8 @@ public sealed class SqliteChannelRepository : IChannelRepository
         var payloads = await LoadPayloadsAsync(db, channelIdGuid, cancellationToken);
         var epoch = entity.CurrentEpoch.HasValue ? new EpochNumber(entity.CurrentEpoch.Value) : EpochNumber.Genesis;
 
+        var (avatar, description) = MapGroupProfileToDomain(entity);
+
         return GroupChannel.Rehydrate(
             id,
             entity.Name,
@@ -146,7 +148,9 @@ public sealed class SqliteChannelRepository : IChannelRepository
             members,
             payloads,
             !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null,
-            entity.DisappearingMessageTimerSeconds, entity.RelayIdentityId.HasValue ? new Domain.Identities.PublicIdentityId(entity.RelayIdentityId.Value) : null);
+            entity.DisappearingMessageTimerSeconds, entity.RelayIdentityId.HasValue ? new Domain.Identities.PublicIdentityId(entity.RelayIdentityId.Value) : null,
+            avatar,
+            description);
     }
 
     public async Task<IReadOnlyList<GroupChannel>> GetAllGroupsForOwnerAsync(Domain.Identities.PublicIdentityId ownerId, CancellationToken cancellationToken = default)
@@ -177,6 +181,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             var members = memberEntities.Select(MapMemberToDomain).ToList();
 
             var epoch = entity.CurrentEpoch.HasValue ? new EpochNumber(entity.CurrentEpoch.Value) : EpochNumber.Genesis;
+            var (avatar, description) = MapGroupProfileToDomain(entity);
 
             result.Add(GroupChannel.Rehydrate(
                 new ChannelId(entity.Id),
@@ -187,7 +192,9 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 members,
                 payloads: null,
                 relayEndpoint: !string.IsNullOrWhiteSpace(entity.RelayEndpoint) ? RelayEndpoint.Parse(entity.RelayEndpoint) : null,
-                disappearingMessageTimerSeconds: entity.DisappearingMessageTimerSeconds, relayIdentityId: entity.RelayIdentityId.HasValue ? new Domain.Identities.PublicIdentityId(entity.RelayIdentityId.Value) : null));
+                disappearingMessageTimerSeconds: entity.DisappearingMessageTimerSeconds, relayIdentityId: entity.RelayIdentityId.HasValue ? new Domain.Identities.PublicIdentityId(entity.RelayIdentityId.Value) : null,
+                avatar: avatar,
+                description: description));
         }
 
         return result;
@@ -270,6 +277,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
                 RelayIdentityId = channel.RelayIdentityId?.Value,
                 DisappearingMessageTimerSeconds = channel.DisappearingMessageTimerSeconds
             };
+            MapGroupProfileToEntity(channel, entity);
             await db.ChatChannels.AddAsync(entity, cancellationToken);
         }
         else
@@ -280,6 +288,7 @@ public sealed class SqliteChannelRepository : IChannelRepository
             existing.RelayEndpoint = channel.RelayEndpoint?.ToString();
             existing.RelayIdentityId = channel.RelayIdentityId?.Value;
             existing.DisappearingMessageTimerSeconds = channel.DisappearingMessageTimerSeconds;
+            MapGroupProfileToEntity(channel, existing);
         }
 
         // Sync members
@@ -369,6 +378,56 @@ public sealed class SqliteChannelRepository : IChannelRepository
             (ChannelRole)entity.Role,
             state,
             cred);
+    }
+
+    /// <summary>
+    /// Shared entity→domain mapping for the group profile columns (Signal GV2 parity).
+    /// <see cref="GroupAvatarState.None"/> whenever the serialized reference column is
+    /// absent; the optional metadata columns mirror the blob reference descriptor.
+    /// </summary>
+    internal static (GroupAvatarState Avatar, GroupDescription? Description) MapGroupProfileToDomain(ChatChannelEntity entity)
+    {
+        GroupAvatarState avatar = entity.GroupAvatarSerializedReference is { Length: > 0 } serialized
+            ? new GroupAvatarState.Custom(new EncryptedGroupAvatar(
+                serialized,
+                entity.GroupAvatarPlaintextSizeBytes ?? 0,
+                entity.GroupAvatarMimeType ?? string.Empty,
+                entity.GroupAvatarWidth,
+                entity.GroupAvatarHeight))
+            : new GroupAvatarState.None();
+
+        GroupDescription? description = entity.GroupDescription is { Length: > 0 } text
+            ? GroupDescription.Create(text).Value
+            : null;
+
+        return (avatar, description);
+    }
+
+    /// <summary>
+    /// Domain→entity mapping for the group profile columns. Writing is all-or-nothing:
+    /// a <see cref="GroupAvatarState.None"/> clears every avatar column so a stale
+    /// serialized reference can never linger under a cleared avatar.
+    /// </summary>
+    internal static void MapGroupProfileToEntity(GroupChannel channel, ChatChannelEntity entity)
+    {
+        entity.GroupDescription = channel.Description?.Value;
+
+        if (channel.Avatar is GroupAvatarState.Custom custom)
+        {
+            entity.GroupAvatarSerializedReference = custom.Avatar.SerializedReference;
+            entity.GroupAvatarPlaintextSizeBytes = custom.Avatar.PlaintextSizeBytes;
+            entity.GroupAvatarMimeType = custom.Avatar.MimeType;
+            entity.GroupAvatarWidth = custom.Avatar.Width;
+            entity.GroupAvatarHeight = custom.Avatar.Height;
+        }
+        else
+        {
+            entity.GroupAvatarSerializedReference = null;
+            entity.GroupAvatarPlaintextSizeBytes = null;
+            entity.GroupAvatarMimeType = null;
+            entity.GroupAvatarWidth = null;
+            entity.GroupAvatarHeight = null;
+        }
     }
 
     private static void MapMemberToEntity(ChannelMember member, ChatChannelMemberEntity entity)
