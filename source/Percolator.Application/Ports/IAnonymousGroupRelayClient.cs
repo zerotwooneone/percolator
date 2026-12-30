@@ -14,7 +14,9 @@ public sealed record CreateGroupRelayRequest(
     EncryptedFieldBytes EncryptedTitle,
     EncryptedFieldBytes EncryptedDisappearingTimer,
     EncryptedFieldBytes? CreatorEncryptedProfile,
-    IReadOnlyList<(UuidCiphertextBytes InviteeCiphertext, ChannelRole Role)> InitialPendingMembers);
+    IReadOnlyList<(UuidCiphertextBytes InviteeCiphertext, ChannelRole Role)> InitialPendingMembers,
+    EncryptedFieldBytes? EncryptedAvatar = null,
+    EncryptedFieldBytes? EncryptedDescription = null);
 
 public sealed record ApplyGroupChangeRelayRequest(
     ChannelId ChannelId,
@@ -39,7 +41,9 @@ public sealed record GroupStateRelaySnapshot(
     EncryptedFieldBytes EncryptedDisappearingTimer,
     IReadOnlyList<RelayMemberEntry> ActiveMembers,
     IReadOnlyList<RelayPendingMemberEntry> PendingMembers,
-    GroupSendEndorsementsResponseBytes? GroupSendEndorsements);
+    GroupSendEndorsementsResponseBytes? GroupSendEndorsements,
+    EncryptedFieldBytes? EncryptedAvatar = null,
+    EncryptedFieldBytes? EncryptedDescription = null);
 
 /// <summary>
 /// Driven port for the anonymous group relay operations used by clients.

@@ -17,5 +17,7 @@ public enum GroupLedgerMutationKind
     ModifyTitle = 5,
     ModifyTimer = 6,
     ModifyRole = 7,
-    ModifyMemberProfile = 8
+    ModifyMemberProfile = 8,
+    ModifyAvatar = 9,
+    ModifyDescription = 10
 }

@@ -300,6 +300,10 @@ public sealed class GroupStateSynchronizerSelfRemovalTests
     {
         public EncryptedFieldBytes EncryptTitle(string title, BlobKey blobKey, ChannelId channelId) => throw new NotSupportedException();
         public DomainResult<string> DecryptTitle(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId) => throw new NotSupportedException();
+        public EncryptedFieldBytes EncryptAvatar(EncryptedGroupAvatar avatar, BlobKey blobKey, ChannelId channelId) => throw new NotSupportedException();
+        public DomainResult<EncryptedGroupAvatar> DecryptAvatar(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId) => throw new NotSupportedException();
+        public EncryptedFieldBytes EncryptDescription(string description, BlobKey blobKey, ChannelId channelId) => throw new NotSupportedException();
+        public DomainResult<string> DecryptDescription(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId) => throw new NotSupportedException();
         public EncryptedFieldBytes EncryptDisappearingTimer(uint? timerSeconds, BlobKey blobKey, ChannelId channelId) => throw new NotSupportedException();
         public DomainResult<uint?> DecryptDisappearingTimer(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId) => throw new NotSupportedException();
         public EncryptedFieldBytes EncryptMemberProfile(GroupMemberProfileCredential credential, BlobKey blobKey, ChannelId channelId, UuidCiphertextBytes memberCiphertext) => throw new NotSupportedException();

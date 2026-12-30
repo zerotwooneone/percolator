@@ -473,6 +473,137 @@ public class GroupChannelTests
         result.Error.Code.Should().Be("INVALID_NAME");
     }
 
+    // --- Group profile (avatar + description) ---
+
+    private static GroupAvatarState.Custom CustomAvatar(byte seed = 0xAB) =>
+        new(new EncryptedGroupAvatar([seed, seed, seed, seed], 1234, "image/png", 64, 64));
+
+    [Test]
+    public void SetAvatar_ByActiveAdmin_UpdatesAvatar_AdvancesEpoch_AndEmitsEvent()
+    {
+        var group = CreateGroup();
+        group.ClearDomainEvents();
+        var avatar = CustomAvatar();
+
+        var result = group.SetAvatar(_ownerId, avatar, _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        group.Avatar.Should().Be(avatar);
+        group.CurrentEpoch.Value.Should().Be(1);
+        var evt = group.DomainEvents.Should().ContainSingle(e => e is GroupAvatarChangedEvent).Subject as GroupAvatarChangedEvent;
+        evt!.ActorId.Should().Be(_ownerId);
+        evt.NewAvatar.Should().Be(avatar);
+    }
+
+    [Test]
+    public void SetAvatar_ByNonAdmin_ReturnsUnauthorizedRoleError()
+    {
+        var group = CreateGroup();
+        var memberId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, memberId, ChannelRole.Member, _timeProvider);
+        group.PromotePendingMember(memberId, _timeProvider);
+
+        var result = group.SetAvatar(memberId, CustomAvatar(), _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("UNAUTHORIZED_ROLE");
+        group.Avatar.Should().BeOfType<GroupAvatarState.None>();
+    }
+
+    [Test]
+    public void SetAvatar_WhenUnchanged_DoesNotAdvanceEpoch()
+    {
+        var group = CreateGroup();
+        var avatar = CustomAvatar();
+        group.SetAvatar(_ownerId, avatar, _timeProvider);
+        var epochAfterFirst = group.CurrentEpoch;
+        group.ClearDomainEvents();
+
+        var result = group.SetAvatar(_ownerId, CustomAvatar(), _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        group.CurrentEpoch.Should().Be(epochAfterFirst);
+        group.DomainEvents.Should().BeEmpty("an identical avatar is a no-op");
+    }
+
+    [Test]
+    public void SetAvatar_ToNone_ClearsCustomAvatar()
+    {
+        var group = CreateGroup();
+        group.SetAvatar(_ownerId, CustomAvatar(), _timeProvider);
+        group.ClearDomainEvents();
+
+        var result = group.SetAvatar(_ownerId, new GroupAvatarState.None(), _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        group.Avatar.Should().BeOfType<GroupAvatarState.None>();
+        group.DomainEvents.Should().ContainSingle(e => e is GroupAvatarChangedEvent);
+    }
+
+    [Test]
+    public void SetDescription_ByActiveAdmin_UpdatesDescription_AdvancesEpoch_AndEmitsEvent()
+    {
+        var group = CreateGroup();
+        group.ClearDomainEvents();
+        var description = GroupDescription.Create("Engineering announcements only").Value!;
+
+        var result = group.SetDescription(_ownerId, description, _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        group.Description.Should().Be(description);
+        group.CurrentEpoch.Value.Should().Be(1);
+        var evt = group.DomainEvents.Should().ContainSingle(e => e is GroupDescriptionChangedEvent).Subject as GroupDescriptionChangedEvent;
+        evt!.ActorId.Should().Be(_ownerId);
+        evt.NewDescription.Should().Be(description);
+    }
+
+    [Test]
+    public void SetDescription_ByNonAdmin_ReturnsUnauthorizedRoleError()
+    {
+        var group = CreateGroup();
+        var memberId = PublicIdentityId.New();
+        group.InviteMember(_ownerId, memberId, ChannelRole.Member, _timeProvider);
+        group.PromotePendingMember(memberId, _timeProvider);
+
+        var result = group.SetDescription(memberId, GroupDescription.Create("nope").Value!, _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error.Code.Should().Be("UNAUTHORIZED_ROLE");
+        group.Description.Should().BeNull();
+    }
+
+    [Test]
+    public void SetDescription_ToNull_ClearsDescription_AndIdenticalSetIsNoOp()
+    {
+        var group = CreateGroup();
+        group.SetDescription(_ownerId, GroupDescription.Create("to clear").Value!, _timeProvider);
+        group.ClearDomainEvents();
+
+        var cleared = group.SetDescription(_ownerId, null, _timeProvider);
+        cleared.IsSuccess.Should().BeTrue();
+        group.Description.Should().BeNull();
+        group.DomainEvents.Should().ContainSingle(e => e is GroupDescriptionChangedEvent);
+        group.ClearDomainEvents();
+
+        var epochAfterClear = group.CurrentEpoch;
+        var repeat = group.SetDescription(_ownerId, null, _timeProvider);
+        repeat.IsSuccess.Should().BeTrue();
+        group.CurrentEpoch.Should().Be(epochAfterClear);
+        group.DomainEvents.Should().BeEmpty();
+    }
+
+    [Test]
+    public void GroupDescription_Create_ValidatesTrimBoundsAndNull()
+    {
+        GroupDescription.Create(null).IsFailure.Should().BeTrue();
+        GroupDescription.Create("   ").IsFailure.Should().BeTrue();
+        GroupDescription.Create(new string('x', GroupDescription.MaxLength + 1)).IsFailure.Should().BeTrue();
+
+        var ok = GroupDescription.Create("  padded  ");
+        ok.IsSuccess.Should().BeTrue();
+        ok.Value!.Value.Should().Be("padded");
+    }
+
     // --- AppendPayload ---
 
     [Test]

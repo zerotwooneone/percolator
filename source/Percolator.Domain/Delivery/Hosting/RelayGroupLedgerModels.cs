@@ -43,6 +43,20 @@ public abstract record RelayMutationDelta(GroupLedgerMutationKind Kind)
 
     public sealed record SetOwnProfileCredential(EncryptedFieldBytes? EncryptedProfileCredential)
         : RelayMutationDelta(GroupLedgerMutationKind.ModifyMemberProfile);
+
+    /// <summary>
+    /// Sets or clears the group's encrypted avatar blob reference (Signal GV2 group profile).
+    /// <c>null</c> clears the avatar back to the identicon fallback.
+    /// </summary>
+    public sealed record SetAvatar(EncryptedFieldBytes? EncryptedAvatar)
+        : RelayMutationDelta(GroupLedgerMutationKind.ModifyAvatar);
+
+    /// <summary>
+    /// Sets or clears the group's encrypted description (Signal GV2 group profile).
+    /// <c>null</c> clears the description.
+    /// </summary>
+    public sealed record SetDescription(EncryptedFieldBytes? EncryptedDescription)
+        : RelayMutationDelta(GroupLedgerMutationKind.ModifyDescription);
 }
 
 public sealed record RelayAppliedMutation(

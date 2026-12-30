@@ -33,6 +33,20 @@ public interface IGroupWireCodec
     EncryptedFieldBytes EncryptDisappearingTimer(uint? timerSeconds, BlobKey blobKey, ChannelId channelId);
     DomainResult<uint?> DecryptDisappearingTimer(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId);
 
+    /// <summary>
+    /// Seals the group's avatar reference (a <c>GroupAvatarState.Custom</c> payload). Only the
+    /// serialized blob reference bytes are encrypted; the avatar metadata fields are
+    /// rehydrated from that payload on decrypt.
+    /// </summary>
+    EncryptedFieldBytes EncryptAvatar(EncryptedGroupAvatar avatar, BlobKey blobKey, ChannelId channelId);
+    DomainResult<EncryptedGroupAvatar> DecryptAvatar(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId);
+
+    /// <summary>
+    /// Seals/opens the group's free-text description (UTF-8, padded to the title bucket size).
+    /// </summary>
+    EncryptedFieldBytes EncryptDescription(string description, BlobKey blobKey, ChannelId channelId);
+    DomainResult<string> DecryptDescription(EncryptedFieldBytes ciphertext, BlobKey blobKey, ChannelId channelId);
+
     EncryptedFieldBytes EncryptMemberProfile(
         GroupMemberProfileCredential credential,
         BlobKey blobKey,

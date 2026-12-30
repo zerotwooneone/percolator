@@ -39,6 +39,17 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
     /// </summary>
     public uint? DisappearingMessageTimerSeconds { get; private set; }
 
+    /// <summary>
+    /// Group profile avatar state (Signal GV2 parity); <see cref="GroupAvatarState.None"/>
+    /// means clients render a deterministic identicon fallback.
+    /// </summary>
+    public GroupAvatarState Avatar { get; private set; } = new GroupAvatarState.None();
+
+    /// <summary>
+    /// Optional group description (Signal GV2 parity); <c>null</c> means unset.
+    /// </summary>
+    public GroupDescription? Description { get; private set; }
+
     private readonly List<ChannelMember> _members = [];
     private readonly Dictionary<PublicIdentityId, ChannelMember> _membersById = [];
     public IReadOnlyCollection<ChannelMember> Members => _members.AsReadOnly();
@@ -56,7 +67,9 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         EpochNumber initialEpoch,
         DateTimeOffset createdAtUtc,
         RelayEndpoint? relayEndpoint = null,
-        PublicIdentityId? relayIdentityId = null)
+        PublicIdentityId? relayIdentityId = null,
+        GroupAvatarState? avatar = null,
+        GroupDescription? description = null)
     {
         Id = id;
         Name = name;
@@ -65,6 +78,8 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         LastActivityUtc = createdAtUtc;
         RelayEndpoint = relayEndpoint;
         RelayIdentityId = relayIdentityId;
+        Avatar = avatar ?? new GroupAvatarState.None();
+        Description = description;
     }
 
     /// <summary>
@@ -80,8 +95,10 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         IDateTimeProvider timeProvider,
         RelayEndpoint? relayEndpoint = null,
         IEnumerable<PublicIdentityId>? initialInvitees = null,
-        PublicIdentityId? relayIdentityId = null)
-        => CreateGenesisInternal(id, creatorId, name, timeProvider, relayEndpoint, initialInvitees, creatorProfileCredential: null, relayIdentityId);
+        PublicIdentityId? relayIdentityId = null,
+        GroupAvatarState? avatar = null,
+        GroupDescription? description = null)
+        => CreateGenesisInternal(id, creatorId, name, timeProvider, relayEndpoint, initialInvitees, creatorProfileCredential: null, relayIdentityId, avatar, description);
 
     public static DomainResult<GroupChannel> CreateGenesis(
         ChannelId id,
@@ -92,7 +109,9 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         IDateTimeProvider timeProvider,
         RelayEndpoint? relayEndpoint = null,
         IEnumerable<PublicIdentityId>? initialInvitees = null,
-        PublicIdentityId? relayIdentityId = null)
+        PublicIdentityId? relayIdentityId = null,
+        GroupAvatarState? avatar = null,
+        GroupDescription? description = null)
     {
         ArgumentNullException.ThrowIfNull(creatorProfileCredential);
         ArgumentNullException.ThrowIfNull(cryptoEngine);
@@ -103,7 +122,7 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
                 new DomainError("INVALID_CREDENTIAL_SIGNATURE", "Member profile credential signature verification failed."));
         }
 
-        return CreateGenesisInternal(id, creatorId, name, timeProvider, relayEndpoint, initialInvitees, creatorProfileCredential, relayIdentityId);
+        return CreateGenesisInternal(id, creatorId, name, timeProvider, relayEndpoint, initialInvitees, creatorProfileCredential, relayIdentityId, avatar, description);
     }
 
     private static DomainResult<GroupChannel> CreateGenesisInternal(
@@ -114,14 +133,16 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         RelayEndpoint? relayEndpoint,
         IEnumerable<PublicIdentityId>? initialInvitees,
         GroupMemberProfileCredential? creatorProfileCredential,
-        PublicIdentityId? relayIdentityId = null)
+        PublicIdentityId? relayIdentityId = null,
+        GroupAvatarState? avatar = null,
+        GroupDescription? description = null)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
             return DomainResult<GroupChannel>.Failure(new DomainError("INVALID_NAME", "Channel name cannot be empty."));
         }
 
-        var group = new GroupChannel(id, name, EpochNumber.Genesis, timeProvider.UtcNow, relayEndpoint, relayIdentityId);
+        var group = new GroupChannel(id, name, EpochNumber.Genesis, timeProvider.UtcNow, relayEndpoint, relayIdentityId, avatar, description);
         var creatorMember = new ChannelMember(
             creatorId,
             ChannelRole.Admin,
@@ -162,7 +183,9 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         IEnumerable<ChannelPayload>? payloads = null,
         RelayEndpoint? relayEndpoint = null,
         uint? disappearingMessageTimerSeconds = null,
-        PublicIdentityId? relayIdentityId = null)
+        PublicIdentityId? relayIdentityId = null,
+        GroupAvatarState? avatar = null,
+        GroupDescription? description = null)
     {
         if (!id.IsValid) throw new ArgumentException("ChannelId cannot be empty.", nameof(id));
         if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Group name cannot be null or whitespace.", nameof(name));
@@ -170,7 +193,7 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
 
         if (!DisappearingMessageTimerRules.TryNormalize(disappearingMessageTimerSeconds, out var normalizedTimer)) throw new ArgumentOutOfRangeException(nameof(disappearingMessageTimerSeconds), disappearingMessageTimerSeconds, "Invalid disappearing message timer.");
 
-        var channel = new GroupChannel(id, name, epoch, createdAtUtc, relayEndpoint, relayIdentityId)
+        var channel = new GroupChannel(id, name, epoch, createdAtUtc, relayEndpoint, relayIdentityId, avatar, description)
         {
             LastActivityUtc = lastActivityUtc,
             DisappearingMessageTimerSeconds = normalizedTimer
@@ -553,6 +576,66 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         return DomainResult.Success();
     }
 
+    /// <summary>
+    /// Admin-authorized avatar mutation mirroring the relay ledger's <c>ModifyAvatar</c>
+    /// mutation. Passing <see cref="GroupAvatarState.None"/> clears a custom avatar back
+    /// to the identicon fallback. Increments the epoch 1:1 with the relay ledger revision.
+    /// </summary>
+    public DomainResult SetAvatar(
+        PublicIdentityId actorId,
+        GroupAvatarState avatar,
+        IDateTimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(avatar);
+
+        if (!IsActiveAdmin(actorId))
+        {
+            return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only active channel admins can change the group avatar."));
+        }
+
+        if (Avatar.Equals(avatar))
+        {
+            return DomainResult.Success();
+        }
+
+        Avatar = avatar;
+        CurrentEpoch = CurrentEpoch.Next();
+        LastActivityUtc = timeProvider.UtcNow;
+
+        AddDomainEvent(new GroupAvatarChangedEvent(Id, actorId, avatar, CurrentEpoch, LastActivityUtc));
+
+        return DomainResult.Success();
+    }
+
+    /// <summary>
+    /// Admin-authorized description mutation mirroring the relay ledger's
+    /// <c>ModifyDescription</c> mutation. Passing <c>null</c> clears the description.
+    /// Increments the epoch 1:1 with the relay ledger revision.
+    /// </summary>
+    public DomainResult SetDescription(
+        PublicIdentityId actorId,
+        GroupDescription? description,
+        IDateTimeProvider timeProvider)
+    {
+        if (!IsActiveAdmin(actorId))
+        {
+            return DomainResult.Failure(new DomainError("UNAUTHORIZED_ROLE", "Only active channel admins can change the group description."));
+        }
+
+        if (Equals(Description, description))
+        {
+            return DomainResult.Success();
+        }
+
+        Description = description;
+        CurrentEpoch = CurrentEpoch.Next();
+        LastActivityUtc = timeProvider.UtcNow;
+
+        AddDomainEvent(new GroupDescriptionChangedEvent(Id, actorId, description, CurrentEpoch, LastActivityUtc));
+
+        return DomainResult.Success();
+    }
+
     public DomainResult UpdateMemberProfileCredential(
         PublicIdentityId actorId,
         GroupMemberProfileCredential credential,
@@ -634,7 +717,10 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         IDateTimeProvider timeProvider,
         string? title = null,
         bool updateDisappearingTimer = false,
-        uint? disappearingMessageTimerSeconds = null)
+        uint? disappearingMessageTimerSeconds = null,
+        bool updateGroupProfile = false,
+        GroupAvatarState? avatar = null,
+        GroupDescription? description = null)
     {
         if (newEpoch.Value < CurrentEpoch.Value)
         {
@@ -740,6 +826,12 @@ public sealed class GroupChannel : AggregateRoot<ChannelId>
         if (updateDisappearingTimer)
         {
             DisappearingMessageTimerSeconds = normalizedTimer;
+        }
+
+        if (updateGroupProfile)
+        {
+            Avatar = avatar ?? new GroupAvatarState.None();
+            Description = description;
         }
 
         LastActivityUtc = timeProvider.UtcNow;

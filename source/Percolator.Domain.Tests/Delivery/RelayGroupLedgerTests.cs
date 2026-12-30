@@ -255,6 +255,141 @@ public class RelayGroupLedgerTests
     }
 
     [Test]
+    public void CreateGenesis_SeedsEncryptedAvatarAndDescription()
+    {
+        var avatar = EncryptedFieldBytes.FromSpan(new byte[] { 8, 8, 8 });
+        var description = EncryptedFieldBytes.FromSpan(new byte[] { 9, 9, 9 });
+
+        var ledger = RelayGroupLedger.CreateGenesis(
+            _channelId,
+            _relayIdentityId,
+            _title,
+            _timer,
+            _cred,
+            Array.Empty<(UuidCiphertextBytes, ChannelRole)>(),
+            _dummyParams,
+            _adminProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider,
+            avatar,
+            description).Value!;
+
+        ledger.EncryptedAvatar.Should().Be(avatar);
+        ledger.EncryptedDescription.Should().Be(description);
+    }
+
+    [Test]
+    public void CreateGenesis_WithoutProfile_LeavesAvatarAndDescriptionNull()
+    {
+        var ledger = CreateGenesisWithPendingMember();
+
+        ledger.EncryptedAvatar.Should().BeNull();
+        ledger.EncryptedDescription.Should().BeNull();
+    }
+
+    [Test]
+    public void CommitMutation_SetAvatar_ByAdmin_UpdatesField_AndBumpsEpoch()
+    {
+        var ledger = CreateLedgerWithActiveMember();
+        var epochBefore = ledger.CurrentEpoch;
+        var avatar = EncryptedFieldBytes.FromSpan(new byte[] { 10, 11, 12 });
+
+        var result = ledger.CommitMutation(
+            epochBefore,
+            new RelayMutationDelta.SetAvatar(avatar),
+            _adminProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        result.Value!.NewEpoch.Value.Should().Be(epochBefore.Value + 1);
+        ledger.EncryptedAvatar.Should().Be(avatar);
+    }
+
+    [Test]
+    public void CommitMutation_SetAvatar_ByNonAdmin_ReturnsUnauthorizedMutation()
+    {
+        var ledger = CreateLedgerWithActiveMember();
+        var avatar = EncryptedFieldBytes.FromSpan(new byte[] { 10, 11, 12 });
+
+        var result = ledger.CommitMutation(
+            ledger.CurrentEpoch,
+            new RelayMutationDelta.SetAvatar(avatar),
+            _memberProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("UNAUTHORIZED_MUTATION");
+        ledger.EncryptedAvatar.Should().BeNull();
+    }
+
+    [Test]
+    public void CommitMutation_SetAvatar_WithNullField_ClearsAvatar()
+    {
+        var ledger = CreateLedgerWithActiveMember();
+        ledger.CommitMutation(
+            ledger.CurrentEpoch,
+            new RelayMutationDelta.SetAvatar(EncryptedFieldBytes.FromSpan(new byte[] { 1 })),
+            _adminProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider);
+        ledger.EncryptedAvatar.Should().NotBeNull();
+
+        var result = ledger.CommitMutation(
+            ledger.CurrentEpoch,
+            new RelayMutationDelta.SetAvatar(null),
+            _adminProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        ledger.EncryptedAvatar.Should().BeNull();
+    }
+
+    [Test]
+    public void CommitMutation_SetDescription_ByAdmin_UpdatesField()
+    {
+        var ledger = CreateLedgerWithActiveMember();
+        var description = EncryptedFieldBytes.FromSpan(new byte[] { 20, 21, 22 });
+
+        var result = ledger.CommitMutation(
+            ledger.CurrentEpoch,
+            new RelayMutationDelta.SetDescription(description),
+            _adminProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider);
+
+        result.IsSuccess.Should().BeTrue();
+        ledger.EncryptedDescription.Should().Be(description);
+    }
+
+    [Test]
+    public void CommitMutation_SetDescription_ByNonAdmin_ReturnsUnauthorizedMutation()
+    {
+        var ledger = CreateLedgerWithActiveMember();
+        var description = EncryptedFieldBytes.FromSpan(new byte[] { 20, 21, 22 });
+
+        var result = ledger.CommitMutation(
+            ledger.CurrentEpoch,
+            new RelayMutationDelta.SetDescription(description),
+            _memberProof,
+            _serverSecretParams,
+            _verifier,
+            _timeProvider);
+
+        result.IsFailure.Should().BeTrue();
+        result.Error!.Code.Should().Be("UNAUTHORIZED_MUTATION");
+        ledger.EncryptedDescription.Should().BeNull();
+    }
+
+    [Test]
     public void VerifyAccess_EnforcesActiveForDispatch_AndActiveOrPendingForRead()
     {
         var ledger = CreateGenesisWithPendingMember();
