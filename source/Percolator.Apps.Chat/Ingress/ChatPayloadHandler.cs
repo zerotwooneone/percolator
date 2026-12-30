@@ -738,6 +738,18 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         }
 
         await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
+
+        // Inspector/header timer surfaces refresh off this event — deliberately not
+        // ChannelPayloadAppendedEvent so notification fanout stays silent.
+        await _eventPublisher.PublishAsync(
+            new ChannelDisappearingTimerChangedEvent(
+                context.ChannelId,
+                directChannel.DisappearingMessageTimerSeconds,
+                context.ReceivedAtUtc,
+                context.RecipientIdentityId,
+                context.SenderIdentityId),
+            ct).ConfigureAwait(false);
+
         return DomainResult.Success();
     }
 
@@ -931,7 +943,11 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var targetMessage = await _chatRepo.GetByIdAsync(dto.UpToPayloadId, ct).ConfigureAwait(false);
         if (targetMessage is not null && targetMessage.ChannelId == context.ChannelId)
         {
-            if (targetMessage.AuthorId != context.SenderIdentityId && targetMessage.ReadAtUnixMs is null)
+            // Scalar "read by at least one member" semantics: a peer's receipt can only
+            // attest to OUR outgoing messages (AuthorId == the local recipient persona).
+            // Matching on AuthorId != sender would mis-mark every other member's messages
+            // in a group channel.
+            if (targetMessage.AuthorId == context.RecipientIdentityId && targetMessage.ReadAtUnixMs is null)
             {
                 targetMessage.MarkAsRead(effectiveReadMs);
                 await _chatRepo.UpdateAsync(targetMessage, ct).ConfigureAwait(false);
@@ -941,8 +957,8 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             foreach (var msg in channelMessages)
             {
                 if (msg.Id != targetMessage.Id &&
-                    msg.AuthorId != context.SenderIdentityId &&
-                    msg.TimestampUnixMs <= targetMessage.TimestampUnixMs &&
+                    msg.AuthorId == context.RecipientIdentityId &&
+                    msg.OrderingTimestampUnixMs <= targetMessage.OrderingTimestampUnixMs &&
                     msg.ReadAtUnixMs is null)
                 {
                     msg.MarkAsRead(effectiveReadMs);
@@ -978,7 +994,9 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
         var targetMessage = await _chatRepo.GetByIdAsync(dto.UpToPayloadId, ct).ConfigureAwait(false);
         if (targetMessage is not null && targetMessage.ChannelId == context.ChannelId)
         {
-            if (targetMessage.AuthorId != context.SenderIdentityId && targetMessage.DeliveredAtUnixMs is null)
+            // Same local-owner restriction as read receipts: a peer's delivery receipt
+            // marks only OUR outgoing messages delivered, never other members' rows.
+            if (targetMessage.AuthorId == context.RecipientIdentityId && targetMessage.DeliveredAtUnixMs is null)
             {
                 targetMessage.MarkAsDelivered(effectiveDeliveredMs);
                 await _chatRepo.UpdateAsync(targetMessage, ct).ConfigureAwait(false);
@@ -988,8 +1006,8 @@ public sealed class ChatPayloadHandler : IAppPayloadHandler
             foreach (var msg in channelMessages)
             {
                 if (msg.Id != targetMessage.Id &&
-                    msg.AuthorId != context.SenderIdentityId &&
-                    msg.TimestampUnixMs <= targetMessage.TimestampUnixMs &&
+                    msg.AuthorId == context.RecipientIdentityId &&
+                    msg.OrderingTimestampUnixMs <= targetMessage.OrderingTimestampUnixMs &&
                     msg.DeliveredAtUnixMs is null)
                 {
                     msg.MarkAsDelivered(effectiveDeliveredMs);

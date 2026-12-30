@@ -175,13 +175,25 @@ public sealed class ChatService : IChatService
             command.RecipientDeviceId,
             AppId.Chat,
             envelopeBytes,
-            command.Route);
+            directChannel is not null ? DeliveryRoute.RelayedOneToOne : DeliveryRoute.RelayedGroup);
 
         var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
         if (sendResult.IsFailure)
         {
             return DomainResult<PayloadId>.Failure(sendResult.Error);
         }
+
+        // Sidebar snippet/recency refresh (A4): outbound appends must raise the same
+        // event inbound appends do — the transcript row was committed above. Sender
+        // and owner are both the local author, so notification fanout stays silent.
+        await _eventPublisher.PublishAsync(
+            new ChannelPayloadAppendedEvent(
+                command.ChannelId,
+                payloadId,
+                _timeProvider.UtcNow,
+                command.AuthorId,
+                command.AuthorId),
+            ct).ConfigureAwait(false);
 
         return DomainResult<PayloadId>.Success(payloadId);
     }
@@ -204,6 +216,17 @@ public sealed class ChatService : IChatService
         }
 
         await _channelRepo.SaveDirectAsync(directChannel, ct).ConfigureAwait(false);
+
+        // Local timer is persisted — surfaces refresh regardless of whether the
+        // outbound ExpirationTimerUpdate payload below reaches the peer.
+        await _eventPublisher.PublishAsync(
+            new ChannelDisappearingTimerChangedEvent(
+                channelId,
+                directChannel.DisappearingMessageTimerSeconds,
+                _timeProvider.UtcNow,
+                directChannel.OwnerIdentityId,
+                directChannel.OwnerIdentityId),
+            ct).ConfigureAwait(false);
 
         ulong timestampUnixMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
         ExpirationTimerLwwState.RecordLocal(directChannel.OwnerIdentityId, channelId, timestampUnixMs);
@@ -275,9 +298,24 @@ public sealed class ChatService : IChatService
             command.RecipientDeviceId,
             AppId.Chat,
             envelopeBytes,
-            command.Route);
+            await ResolveDeliveryRouteAsync(command.ChannelId, command.Route, ct).ConfigureAwait(false));
 
-        return await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
+        var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
+        if (sendResult.IsFailure)
+        {
+            return sendResult;
+        }
+
+        await _eventPublisher.PublishAsync(
+            new ChannelPayloadAppendedEvent(
+                command.ChannelId,
+                command.TargetPayloadId,
+                _timeProvider.UtcNow,
+                command.AuthorId,
+                command.AuthorId),
+            ct).ConfigureAwait(false);
+
+        return sendResult;
     }
 
     public async ValueTask<DomainResult> DeleteMessageAsync(DeleteMessageCommand command, CancellationToken ct = default)
@@ -345,9 +383,24 @@ public sealed class ChatService : IChatService
             command.RecipientDeviceId,
             AppId.Chat,
             envelopeBytes,
-            command.Route);
+            await ResolveDeliveryRouteAsync(command.ChannelId, command.Route, ct).ConfigureAwait(false));
 
-        return await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
+        var sendResult = await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
+        if (sendResult.IsFailure)
+        {
+            return sendResult;
+        }
+
+        await _eventPublisher.PublishAsync(
+            new ChannelPayloadAppendedEvent(
+                command.ChannelId,
+                command.TargetPayloadId,
+                _timeProvider.UtcNow,
+                command.RequestedBy,
+                command.RequestedBy),
+            ct).ConfigureAwait(false);
+
+        return sendResult;
     }
 
     public async ValueTask<DomainResult> AddReactionAsync(AddReactionCommand command, CancellationToken ct = default)
@@ -385,7 +438,7 @@ public sealed class ChatService : IChatService
             command.RecipientDeviceId,
             AppId.Chat,
             envelopeBytes,
-            command.Route);
+            await ResolveDeliveryRouteAsync(command.ChannelId, command.Route, ct).ConfigureAwait(false));
 
         return await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
     }
@@ -425,7 +478,7 @@ public sealed class ChatService : IChatService
             command.RecipientDeviceId,
             AppId.Chat,
             envelopeBytes,
-            command.Route);
+            await ResolveDeliveryRouteAsync(command.ChannelId, command.Route, ct).ConfigureAwait(false));
 
         return await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
     }
@@ -436,6 +489,7 @@ public sealed class ChatService : IChatService
 
         ulong nowMs = (ulong)_timeProvider.UtcNow.ToUnixTimeMilliseconds();
 
+        bool markedAny = false;
         var targetMessage = await _chatRepo.GetByIdAsync(command.UpToPayloadId, ct).ConfigureAwait(false);
         if (targetMessage is not null && targetMessage.ChannelId == command.ChannelId)
         {
@@ -443,20 +497,45 @@ public sealed class ChatService : IChatService
             {
                 targetMessage.MarkAsRead(nowMs);
                 await _chatRepo.UpdateAsync(targetMessage, ct).ConfigureAwait(false);
+                markedAny = true;
             }
 
             var channelMessages = await _chatRepo.GetByChannelIdAsync(command.ChannelId, ct).ConfigureAwait(false);
             foreach (var msg in channelMessages)
             {
+                // Bulk-compare on the ordering clock (receive time for inbound rows)
+                // rather than the sender-claimed timestamp — a peer whose clock runs
+                // ahead must not strand older-received messages unread.
                 if (msg.Id != targetMessage.Id &&
                     msg.AuthorId != command.ReaderId &&
-                    msg.TimestampUnixMs <= targetMessage.TimestampUnixMs &&
+                    msg.OrderingTimestampUnixMs <= targetMessage.OrderingTimestampUnixMs &&
                     msg.ReadAtUnixMs is null)
                 {
                     msg.MarkAsRead(nowMs);
                     await _chatRepo.UpdateAsync(msg, ct).ConfigureAwait(false);
+                    markedAny = true;
                 }
             }
+        }
+
+        if (markedAny)
+        {
+            // Unread badges / relay unread counts refresh off this event — it must fire
+            // even on the local-only path where no wire receipt exists.
+            await _eventPublisher.PublishAsync(
+                new ChannelMessagesReadEvent(
+                    command.ChannelId,
+                    command.UpToPayloadId,
+                    _timeProvider.UtcNow,
+                    command.ReaderId,
+                    command.ReaderId),
+                ct).ConfigureAwait(false);
+        }
+
+        if (command.ReceiptPolicy == ReadReceiptPolicy.LocalOnly)
+        {
+            // Privacy opt-out: local unread clearing already ran; emit zero receipt traffic.
+            return DomainResult.Success();
         }
 
         var receiptDto = new ReadReceiptDto(
@@ -473,7 +552,7 @@ public sealed class ChatService : IChatService
             command.RecipientDeviceId,
             AppId.Chat,
             envelopeBytes,
-            command.Route);
+            await ResolveDeliveryRouteAsync(command.ChannelId, command.Route, ct).ConfigureAwait(false));
 
         return await _payloadSender.SendPayloadAsync(outboundContext, ct).ConfigureAwait(false);
     }
@@ -831,6 +910,27 @@ public sealed class ChatService : IChatService
 
         await _introConsentRepo.UpdateAsync(consent, ct).ConfigureAwait(false);
         return DomainResult.Success();
+    }
+
+    /// <summary>
+    /// Resolves the wire route from the persisted channel type rather than trusting the
+    /// caller's command — callers historically hardcode <see cref="DeliveryRoute.RelayedOneToOne"/>
+    /// even for group sends, which only worked because the egress pipeline branches on
+    /// <see cref="OutboundPayloadContext.RecipientIdentityId"/> instead.
+    /// </summary>
+    private async ValueTask<DeliveryRoute> ResolveDeliveryRouteAsync(
+        ChannelId channelId,
+        DeliveryRoute requestedRoute,
+        CancellationToken ct)
+    {
+        if (requestedRoute == DeliveryRoute.RelayedGroup)
+        {
+            return DeliveryRoute.RelayedGroup;
+        }
+
+        return await _channelRepo.GetGroupByIdAsync(channelId, ct).ConfigureAwait(false) is not null
+            ? DeliveryRoute.RelayedGroup
+            : requestedRoute;
     }
 
     private static IReadOnlyList<MediaAttachmentDto> SanitizeAttachments(IReadOnlyList<MediaAttachmentDto>? attachments)

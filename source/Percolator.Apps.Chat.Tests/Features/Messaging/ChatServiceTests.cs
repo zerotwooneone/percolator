@@ -8,6 +8,7 @@ using Percolator.Domain.Common;
 using Percolator.Domain.Delivery.ValueObjects;
 using Percolator.Domain.Security.ValueObjects;
 using Percolator.PluginSdk;
+using Percolator.PluginSdk.Events;
 using PublicIdentityId = Percolator.Domain.Identities.PublicIdentityId;
 
 namespace Percolator.Apps.Chat.Tests.Features.Messaging;
@@ -25,6 +26,7 @@ public class ChatServiceTests
     private FakePeerInvitationService _invitationService = null!;
     private InMemoryPeerContactRepository _contactRepo = null!;
     private FakePeerConnectionService _peerConnectionService = null!;
+    private RecordingEventPublisher _eventPublisher = null!;
     private ChatService _sut = null!;
 
     [SetUp]
@@ -40,6 +42,7 @@ public class ChatServiceTests
         _invitationService = new FakePeerInvitationService();
         _contactRepo = new InMemoryPeerContactRepository();
         _peerConnectionService = new FakePeerConnectionService();
+        _eventPublisher = new RecordingEventPublisher();
 
         _sut = new ChatService(
             _chatRepo,
@@ -52,7 +55,7 @@ public class ChatServiceTests
             _invitationService,
             _contactRepo,
             _peerConnectionService,
-            new RecordingEventPublisher());
+            _eventPublisher);
     }
 
 
@@ -404,6 +407,236 @@ public class ChatServiceTests
         var lastSent = _payloadSender.SentPayloads.Last();
         var envelope = _serializer.Deserialize<ChatPayloadEnvelopeDto>(lastSent.Payload).Value;
         envelope.Type.Should().Be(ChatPayloadType.ReadReceipt);
+    }
+
+    [Test]
+    public async Task MarkAsReadAsync_SendPolicy_PublishesChannelMessagesReadEvent()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var msgId = PayloadId.New();
+        await _chatRepo.AddAsync(new ChatMessage(
+            msgId, channel.Id, channel.RemotePeerId, _timeProvider.UtcNowUnixMs, "unread"));
+
+        var readCmd = new MarkAsReadCommand(
+            channel.Id,
+            channel.OwnerIdentityId,
+            msgId,
+            channel.RemotePeerId,
+            ChatTestFactory.BobDeviceId,
+            DeliveryRoute.RelayedOneToOne,
+            ReadReceiptPolicy.Send);
+
+        var result = await _sut.MarkAsReadAsync(readCmd);
+
+        result.IsSuccess.Should().BeTrue();
+        _eventPublisher.PublishedEvents.OfType<ChannelMessagesReadEvent>()
+            .Should().ContainSingle(e =>
+                e.ChannelId == channel.Id &&
+                e.UpToPayloadId == msgId &&
+                e.OwnerIdentityId == channel.OwnerIdentityId &&
+                e.ReaderIdentityId == channel.OwnerIdentityId);
+        // Send policy still emits the wire receipt.
+        _payloadSender.SentPayloads.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task MarkAsReadAsync_LocalOnlyPolicy_MarksLocally_WithoutReceiptPayload()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var msgId = PayloadId.New();
+        await _chatRepo.AddAsync(new ChatMessage(
+            msgId, channel.Id, channel.RemotePeerId, _timeProvider.UtcNowUnixMs, "unread"));
+
+        var readCmd = new MarkAsReadCommand(
+            channel.Id,
+            channel.OwnerIdentityId,
+            msgId,
+            channel.RemotePeerId,
+            ChatTestFactory.BobDeviceId,
+            DeliveryRoute.RelayedOneToOne,
+            ReadReceiptPolicy.LocalOnly);
+
+        var result = await _sut.MarkAsReadAsync(readCmd);
+
+        result.IsSuccess.Should().BeTrue();
+        var updated = await _chatRepo.GetByIdAsync(msgId);
+        updated!.ReadAtUnixMs.Should().NotBeNull("local unread clearing always runs");
+        _payloadSender.SentPayloads.Should().BeEmpty("LocalOnly emits zero receipt traffic");
+        _eventPublisher.PublishedEvents.OfType<ChannelMessagesReadEvent>()
+            .Should().ContainSingle(e => e.ChannelId == channel.Id && e.UpToPayloadId == msgId);
+    }
+
+    [Test]
+    public async Task MarkAsReadAsync_BulkComparison_UsesReceiveOrderingKey_NotSenderTimestamp()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        // Peer clock runs fast: these sender timestamps disagree with receive order.
+        var receivedFirst = new ChatMessage(
+            PayloadId.New(), channel.Id, channel.RemotePeerId, 1500UL, "received first, claims late",
+            receivedAtUnixMs: 900UL);
+        var target = new ChatMessage(
+            PayloadId.New(), channel.Id, channel.RemotePeerId, 1000UL, "mark up to here",
+            receivedAtUnixMs: 1000UL);
+        var receivedAfter = new ChatMessage(
+            PayloadId.New(), channel.Id, channel.RemotePeerId, 800UL, "claims early, received after",
+            receivedAtUnixMs: 1200UL);
+
+        await _chatRepo.AddAsync(receivedFirst);
+        await _chatRepo.AddAsync(target);
+        await _chatRepo.AddAsync(receivedAfter);
+
+        var readCmd = new MarkAsReadCommand(
+            channel.Id,
+            channel.OwnerIdentityId,
+            target.Id,
+            channel.RemotePeerId,
+            ChatTestFactory.BobDeviceId,
+            DeliveryRoute.RelayedOneToOne);
+
+        var result = await _sut.MarkAsReadAsync(readCmd);
+
+        result.IsSuccess.Should().BeTrue();
+        (await _chatRepo.GetByIdAsync(receivedFirst.Id))!.ReadAtUnixMs.Should().NotBeNull(
+            "ordering key 900 <= 1000 — it was received before the target");
+        (await _chatRepo.GetByIdAsync(receivedAfter.Id))!.ReadAtUnixMs.Should().BeNull(
+            "ordering key 1200 > 1000 — received after the target despite its early sender timestamp");
+    }
+
+    [Test]
+    public async Task SendMessageAsync_PublishesChannelPayloadAppendedEvent()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var cmd = ChatTestFactory.CreateSendMessageCommand(
+            channelId: channel.Id,
+            authorId: channel.OwnerIdentityId,
+            recipientId: channel.RemotePeerId,
+            content: "Sidebar should refresh");
+
+        var result = await _sut.SendMessageAsync(cmd);
+
+        result.IsSuccess.Should().BeTrue();
+        _eventPublisher.PublishedEvents.OfType<ChannelPayloadAppendedEvent>()
+            .Should().ContainSingle(e =>
+                e.ChannelId == channel.Id &&
+                e.PayloadId == result.Value &&
+                e.OwnerIdentityId == channel.OwnerIdentityId &&
+                e.SenderIdentityId == channel.OwnerIdentityId);
+    }
+
+    [Test]
+    public async Task EditMessageAsync_PublishesChannelPayloadAppendedEvent()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var sendCmd = ChatTestFactory.CreateSendMessageCommand(
+            channelId: channel.Id, authorId: channel.OwnerIdentityId, recipientId: channel.RemotePeerId, content: "Original");
+        var messageId = (await _sut.SendMessageAsync(sendCmd)).Value;
+        _eventPublisher.PublishedEvents.Clear();
+
+        var editResult = await _sut.EditMessageAsync(new EditMessageCommand(
+            messageId,
+            channel.Id,
+            channel.OwnerIdentityId,
+            channel.RemotePeerId,
+            ChatTestFactory.BobDeviceId,
+            DeliveryRoute.RelayedOneToOne,
+            "Edited"));
+
+        editResult.IsSuccess.Should().BeTrue();
+        _eventPublisher.PublishedEvents.OfType<ChannelPayloadAppendedEvent>()
+            .Should().ContainSingle(e => e.ChannelId == channel.Id && e.PayloadId == messageId);
+    }
+
+    [Test]
+    public async Task DeleteMessageAsync_PublishesChannelPayloadAppendedEvent()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var sendCmd = ChatTestFactory.CreateSendMessageCommand(
+            channelId: channel.Id, authorId: channel.OwnerIdentityId, recipientId: channel.RemotePeerId, content: "Soon deleted");
+        var messageId = (await _sut.SendMessageAsync(sendCmd)).Value;
+        _eventPublisher.PublishedEvents.Clear();
+
+        var deleteResult = await _sut.DeleteMessageAsync(new DeleteMessageCommand(
+            messageId,
+            channel.Id,
+            channel.OwnerIdentityId,
+            channel.RemotePeerId,
+            ChatTestFactory.BobDeviceId,
+            DeliveryRoute.RelayedOneToOne));
+
+        deleteResult.IsSuccess.Should().BeTrue();
+        _eventPublisher.PublishedEvents.OfType<ChannelPayloadAppendedEvent>()
+            .Should().ContainSingle(e => e.ChannelId == channel.Id && e.PayloadId == messageId);
+    }
+
+    [Test]
+    public async Task SendMessageAsync_GroupChannel_ResolvesRelayedGroupRoute()
+    {
+        var group = ChatTestFactory.CreateGroupChannel(_timeProvider);
+        await _channelRepo.SaveGroupAsync(group);
+
+        var creatorId = group.Members.First().Id;
+        var cmd = ChatTestFactory.CreateSendMessageCommand(
+            channelId: group.Id,
+            authorId: creatorId,
+            recipientId: null,
+            content: "Hello group!");
+
+        var result = await _sut.SendMessageAsync(cmd);
+
+        result.IsSuccess.Should().BeTrue();
+        _payloadSender.SentPayloads.Should().ContainSingle();
+        _payloadSender.SentPayloads[0].Route.Should().Be(DeliveryRoute.RelayedGroup,
+            "the route is a property of the channel, not the caller's hardcoded command value");
+    }
+
+    [Test]
+    public async Task SendMessageAsync_ChannelDisappearingTimer_StampsExpiresAtUnixMs()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        channel.SetDisappearingMessageTimer(60u).IsSuccess.Should().BeTrue();
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var cmd = ChatTestFactory.CreateSendMessageCommand(
+            channelId: channel.Id,
+            authorId: channel.OwnerIdentityId,
+            recipientId: channel.RemotePeerId,
+            content: "Vanishing");
+
+        var result = await _sut.SendMessageAsync(cmd);
+
+        result.IsSuccess.Should().BeTrue();
+        var saved = await _chatRepo.GetByIdAsync(result.Value);
+        saved!.ExpiresAtUnixMs.Should().Be(_timeProvider.UtcNowUnixMs + 60_000UL);
+    }
+
+    [Test]
+    public async Task SetDisappearingTimerAsync_PersistsTimer_AndPublishesTimerChangedEvent()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var result = await _sut.SetDisappearingTimerAsync(channel.Id, 120u);
+
+        result.IsSuccess.Should().BeTrue();
+        (await _channelRepo.GetDirectByIdAsync(channel.Id))!
+            .DisappearingMessageTimerSeconds.Should().Be(120u);
+        _eventPublisher.PublishedEvents.OfType<ChannelDisappearingTimerChangedEvent>()
+            .Should().ContainSingle(e =>
+                e.ChannelId == channel.Id &&
+                e.TimerSeconds == 120u &&
+                e.OwnerIdentityId == channel.OwnerIdentityId);
     }
 
     [Test]

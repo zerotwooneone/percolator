@@ -773,6 +773,161 @@ public class ChatPayloadHandlerTests
         result.IsSuccess.Should().BeTrue();
     }
 
+    [Test]
+    public async Task HandleInboundAsync_GroupReadReceipt_MarksOnlyLocalOwnersOutgoingMessages()
+    {
+        var carol = PublicIdentityId.New();
+        var group = ChatTestFactory.CreateGroupChannel(
+            _timeProvider,
+            creatorId: ChatTestFactory.AliceId,
+            activeMembers: new[] { ChatTestFactory.BobId, carol });
+        await _channelRepo.SaveGroupAsync(group);
+
+        // Alice (local persona) authored two; Carol authored two interleaved.
+        var alice1 = new ChatMessage(PayloadId.New(), group.Id, ChatTestFactory.AliceId, 1000UL, "mine 1",
+            receivedAtUnixMs: 1000UL);
+        var carol1 = new ChatMessage(PayloadId.New(), group.Id, carol, 1100UL, "carol 1",
+            receivedAtUnixMs: 1100UL);
+        var alice2 = new ChatMessage(PayloadId.New(), group.Id, ChatTestFactory.AliceId, 1200UL, "mine 2 (upTo)",
+            receivedAtUnixMs: 1200UL);
+        var carol2 = new ChatMessage(PayloadId.New(), group.Id, carol, 1300UL, "carol 2",
+            receivedAtUnixMs: 1300UL);
+
+        await _chatRepo.AddAsync(alice1);
+        await _chatRepo.AddAsync(carol1);
+        await _chatRepo.AddAsync(alice2);
+        await _chatRepo.AddAsync(carol2);
+
+        var receipt = new ReadReceiptDto(group.Id, alice2.Id, _timeProvider.UtcNowUnixMs);
+        var envelope = new ChatPayloadEnvelopeDto(
+            ChatPayloadType.ReadReceipt, _serializer.Serialize(receipt), Array.Empty<byte>());
+        var context = new InboundPayloadContext(
+            group.Id,
+            ChatTestFactory.AliceId,   // local recipient persona
+            ChatTestFactory.BobId,     // receipt sent by Bob
+            ChatTestFactory.BobDeviceId,
+            AppId.Chat,
+            _serializer.Serialize(envelope),
+            _timeProvider.UtcNow);
+
+        var result = await _sut.HandleInboundAsync(context);
+
+        result.IsSuccess.Should().BeTrue(result.Error.Code + ": " + result.Error.Description);
+        (await _chatRepo.GetByIdAsync(alice1.Id))!.ReadAtUnixMs.Should().NotBeNull(
+            "scalar 'read by at least one member' marks our earlier outgoing messages");
+        (await _chatRepo.GetByIdAsync(alice2.Id))!.ReadAtUnixMs.Should().NotBeNull();
+        (await _chatRepo.GetByIdAsync(carol1.Id))!.ReadAtUnixMs.Should().BeNull(
+            "Bob's receipt must not mark Carol's messages read");
+        (await _chatRepo.GetByIdAsync(carol2.Id))!.ReadAtUnixMs.Should().BeNull();
+    }
+
+    [Test]
+    public async Task HandleInboundAsync_DirectReadReceipt_MarksLocalOwnersMessagesOnly()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var mine = new ChatMessage(PayloadId.New(), channel.Id, channel.OwnerIdentityId, 1000UL, "outgoing",
+            receivedAtUnixMs: 1000UL);
+        var theirs = new ChatMessage(PayloadId.New(), channel.Id, channel.RemotePeerId, 1100UL, "incoming",
+            receivedAtUnixMs: 1100UL);
+        var mineUpTo = new ChatMessage(PayloadId.New(), channel.Id, channel.OwnerIdentityId, 1200UL, "outgoing upTo",
+            receivedAtUnixMs: 1200UL);
+
+        await _chatRepo.AddAsync(mine);
+        await _chatRepo.AddAsync(theirs);
+        await _chatRepo.AddAsync(mineUpTo);
+
+        var receipt = new ReadReceiptDto(channel.Id, mineUpTo.Id, _timeProvider.UtcNowUnixMs);
+        var envelope = new ChatPayloadEnvelopeDto(
+            ChatPayloadType.ReadReceipt, _serializer.Serialize(receipt), Array.Empty<byte>());
+        var context = new InboundPayloadContext(
+            channel.Id,
+            channel.OwnerIdentityId,
+            channel.RemotePeerId,
+            ChatTestFactory.BobDeviceId,
+            AppId.Chat,
+            _serializer.Serialize(envelope),
+            _timeProvider.UtcNow);
+
+        var result = await _sut.HandleInboundAsync(context);
+
+        result.IsSuccess.Should().BeTrue();
+        (await _chatRepo.GetByIdAsync(mine.Id))!.ReadAtUnixMs.Should().NotBeNull();
+        (await _chatRepo.GetByIdAsync(mineUpTo.Id))!.ReadAtUnixMs.Should().NotBeNull();
+        (await _chatRepo.GetByIdAsync(theirs.Id))!.ReadAtUnixMs.Should().BeNull(
+            "the peer's own messages are never marked by their receipt");
+    }
+
+    [Test]
+    public async Task HandleInboundAsync_GroupDeliveryReceipt_MarksOnlyLocalOwnersOutgoingMessages()
+    {
+        var carol = PublicIdentityId.New();
+        var group = ChatTestFactory.CreateGroupChannel(
+            _timeProvider,
+            creatorId: ChatTestFactory.AliceId,
+            activeMembers: new[] { ChatTestFactory.BobId, carol });
+        await _channelRepo.SaveGroupAsync(group);
+
+        var mine = new ChatMessage(PayloadId.New(), group.Id, ChatTestFactory.AliceId, 1000UL, "mine",
+            receivedAtUnixMs: 1000UL);
+        var carols = new ChatMessage(PayloadId.New(), group.Id, carol, 1100UL, "carol's",
+            receivedAtUnixMs: 1100UL);
+
+        await _chatRepo.AddAsync(mine);
+        await _chatRepo.AddAsync(carols);
+
+        var receipt = new DeliveryReceiptDto(group.Id, carols.Id, _timeProvider.UtcNowUnixMs);
+        var envelope = new ChatPayloadEnvelopeDto(
+            ChatPayloadType.DeliveryReceipt, _serializer.Serialize(receipt), Array.Empty<byte>());
+        var context = new InboundPayloadContext(
+            group.Id,
+            ChatTestFactory.AliceId,
+            ChatTestFactory.BobId,
+            ChatTestFactory.BobDeviceId,
+            AppId.Chat,
+            _serializer.Serialize(envelope),
+            _timeProvider.UtcNow);
+
+        var result = await _sut.HandleInboundAsync(context);
+
+        result.IsSuccess.Should().BeTrue(result.Error.Code + ": " + result.Error.Description);
+        (await _chatRepo.GetByIdAsync(mine.Id))!.DeliveredAtUnixMs.Should().NotBeNull(
+            "our earlier outgoing messages are marked delivered");
+        (await _chatRepo.GetByIdAsync(carols.Id))!.DeliveredAtUnixMs.Should().BeNull(
+            "other members' messages are never marked by a peer receipt");
+    }
+
+    [Test]
+    public async Task HandleInboundAsync_ExpirationTimerUpdate_PublishesTimerChangedEvent()
+    {
+        var channel = ChatTestFactory.CreateDirectChannel(_timeProvider);
+        await _channelRepo.SaveDirectAsync(channel);
+
+        var updateDto = new ExpirationTimerUpdateDto(channel.Id, 45u, _timeProvider.UtcNowUnixMs);
+        var envelope = new ChatPayloadEnvelopeDto(
+            ChatPayloadType.ExpirationTimerUpdate, _serializer.Serialize(updateDto), Array.Empty<byte>());
+        var context = new InboundPayloadContext(
+            channel.Id,
+            channel.OwnerIdentityId,
+            channel.RemotePeerId,
+            ChatTestFactory.BobDeviceId,
+            AppId.Chat,
+            _serializer.Serialize(envelope),
+            _timeProvider.UtcNow);
+
+        var result = await _sut.HandleInboundAsync(context);
+
+        result.IsSuccess.Should().BeTrue(result.Error.Code + ": " + result.Error.Description);
+        (await _channelRepo.GetDirectByIdAsync(channel.Id))!.DisappearingMessageTimerSeconds.Should().Be(45u);
+        _eventPublisher.PublishedEvents.OfType<ChannelDisappearingTimerChangedEvent>()
+            .Should().ContainSingle(e =>
+                e.ChannelId == channel.Id &&
+                e.TimerSeconds == 45u &&
+                e.OwnerIdentityId == channel.OwnerIdentityId &&
+                e.SenderIdentityId == channel.RemotePeerId);
+    }
+
     #region Profile Capability Tests
 
     [Test]
