@@ -10,18 +10,21 @@ using Percolator.ApplicationIntegrationTests.Harness;
 public sealed class MultiRelayIsolationAndOfflineRecoveryIntegrationTests
 {
     /// <summary>
-    /// Heterogeneous topology (the dominant real-world deployment): relayA is the
-    /// embedded Desktop exchange (Sqlite), relayB is a standalone community relay
-    /// on Postgres — including StopAsync/RestartAsync outage recovery. One
-    /// Postgres database models exactly one relay (unpartitioned capability/
-    /// envelope/envelope-PK schema), so relayB gets the shared fixture DB and
-    /// relayA stays on Sqlite.
+    /// Two deployment legs: relayA is always the embedded Desktop exchange
+    /// (Sqlite); relayB runs Sqlite (Docker-free baseline — Option 3A isolation,
+    /// offline buffering, and outage retry coverage never skips) or Postgres
+    /// (heterogeneous topology — standalone community relay incl.
+    /// StopAsync/RestartAsync recovery). One Postgres database models exactly
+    /// one relay (unpartitioned capability/envelope schema), so the Postgres
+    /// leg gives relayB the shared fixture DB while relayA stays on Sqlite.
     /// </summary>
-    [Test]
-    public async Task MultiRelay_Option3AChannelAndRatchetIsolation_OfflineBuffering_And_OutboxOutageRetry()
+    [TestCase(RelayPersistenceProvider.Sqlite)]
+    [TestCase(RelayPersistenceProvider.Postgres)]
+    public async Task MultiRelay_Option3AChannelAndRatchetIsolation_OfflineBuffering_And_OutboxOutageRetry(
+        RelayPersistenceProvider relayBProvider)
     {
         var postgresOptions = await TestRelayServerBootstrap
-            .ResolvePostgresOptionsAsync(RelayPersistenceProvider.Postgres)
+            .ResolvePostgresOptionsAsync(relayBProvider)
             .ConfigureAwait(false);
         await using var topology = new TestNetworkTopology();
         var relayA = await topology.CreateRelayAsync().ConfigureAwait(false);

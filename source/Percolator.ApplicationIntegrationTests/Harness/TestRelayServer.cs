@@ -45,6 +45,7 @@ public sealed class TestRelayServer : IAsyncDisposable
     private readonly KestrelPeerTransportServer _server;
     private readonly RelayHostingPolicyHolder _policyHolder;
     private readonly string _blobStorageDir;
+    private readonly string? _secretsDir;
     private readonly RelayLifecycleContext _lifecycleContext;
 
     public PublicIdentityId RelayIdentityId { get; }
@@ -64,6 +65,7 @@ public sealed class TestRelayServer : IAsyncDisposable
         _server = boot.Transport;
         _policyHolder = boot.PolicyHolder;
         _blobStorageDir = boot.BlobStorageDirectory;
+        _secretsDir = boot.SecretsDirectory;
         _lifecycleContext = lifecycleContext;
         RelayIdentityId = boot.RelayIdentityId;
         RelaySigningPublicKey = boot.RelaySigningPublicKey;
@@ -523,15 +525,18 @@ public sealed class TestRelayServer : IAsyncDisposable
             await _keeperConnection.DisposeAsync().ConfigureAwait(false);
         }
 
-        if (Directory.Exists(_blobStorageDir))
+        foreach (var dir in new[] { _blobStorageDir, _secretsDir })
         {
-            try
+            if (dir is not null && Directory.Exists(dir))
             {
-                Directory.Delete(_blobStorageDir, recursive: true);
-            }
-            catch
-            {
-                // Best-effort directory cleanup
+                try
+                {
+                    Directory.Delete(dir, recursive: true);
+                }
+                catch
+                {
+                    // Best-effort directory cleanup
+                }
             }
         }
     }
