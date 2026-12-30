@@ -541,7 +541,7 @@ public sealed class TransferNegotiationTests
         ChannelId channelId = ChannelId.New();
         PublicIdentityId initiatorId = PublicIdentityId.New();
         PublicIdentityId recipientId = PublicIdentityId.New();
-        RelayEndpoint channelRelay = RelayEndpoint.Create("channel-relay.test.local:5001").Value!;
+        RelayEndpoint channelRelay = RelayEndpoint.Create("channel-relay.test.local:5101").Value!;
         _channelRelayLookup.EndpointToReturn = channelRelay;
 
         RootDirectoryPath sourceRoot = RootDirectoryPath.Parse(@"C:\SourceRelay");

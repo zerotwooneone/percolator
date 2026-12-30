@@ -15,7 +15,7 @@ using Percolator.Infrastructure.Transport;
 [TestFixture]
 public sealed class GrpcSwarmTrackerClientTests
 {
-    private static readonly RelayEndpoint DeadEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 1);
+    private static readonly RelayEndpoint DeadEndpoint = RelayEndpoint.FromHostAndPort("127.0.0.1", 5199);
 
     private static GrpcSwarmTrackerClient CreateClient()
         => new(new StubPeerGrpcChannelFactory());

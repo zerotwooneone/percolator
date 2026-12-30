@@ -38,10 +38,10 @@ public sealed class ChannelRelayLookupTests
     [Test]
     public async Task ResolveRelayAsync_DirectChannel_WithAnchoredRegistration_ReturnsRegistrationEndpoint()
     {
-        var anchored = await SeedRegistrationAsync("anchor.test.local:5001");
+        var anchored = await SeedRegistrationAsync("anchor.test.local:5101");
         var channel = DirectChannel.Create(
             ChannelId.New(), PublicIdentityId.New(), PublicIdentityId.New(), _timeProvider,
-            relayEndpoint: RelayEndpoint.Create("stale-hint.test.local:5002").Value,
+            relayEndpoint: RelayEndpoint.Create("stale-hint.test.local:5102").Value,
             relayIdentityId: anchored.Id).Value!;
         await _channelRepository.SaveDirectAsync(channel);
 
@@ -54,25 +54,25 @@ public sealed class ChannelRelayLookupTests
     [Test]
     public async Task ResolveRelayAsync_DirectChannel_AnchoredRegistrationMoved_ReturnsFreshestEndpoint()
     {
-        var anchored = await SeedRegistrationAsync("old.test.local:5001");
-        anchored.UpdateEndpoint(RelayEndpoint.Create("new.test.local:5003").Value!);
+        var anchored = await SeedRegistrationAsync("old.test.local:5101");
+        anchored.UpdateEndpoint(RelayEndpoint.Create("new.test.local:5103").Value!);
         await _registrationRepository.SaveAsync(anchored);
         var channel = DirectChannel.Create(
             ChannelId.New(), PublicIdentityId.New(), PublicIdentityId.New(), _timeProvider,
-            relayEndpoint: RelayEndpoint.Create("stale-hint.test.local:5002").Value,
+            relayEndpoint: RelayEndpoint.Create("stale-hint.test.local:5102").Value,
             relayIdentityId: anchored.Id).Value!;
         await _channelRepository.SaveDirectAsync(channel);
 
         var result = await _lookup.ResolveRelayAsync(channel.Id);
 
         result.IsSuccess.Should().BeTrue();
-        result.Value.Should().Be(RelayEndpoint.Create("new.test.local:5003").Value);
+        result.Value.Should().Be(RelayEndpoint.Create("new.test.local:5103").Value);
     }
 
     [Test]
     public async Task ResolveRelayAsync_DirectChannel_AnchorWithoutRegistration_FallsBackToHint()
     {
-        var hint = RelayEndpoint.Create("hint.test.local:5002").Value!;
+        var hint = RelayEndpoint.Create("hint.test.local:5102").Value!;
         var channel = DirectChannel.Create(
             ChannelId.New(), PublicIdentityId.New(), PublicIdentityId.New(), _timeProvider,
             relayEndpoint: hint,
@@ -88,7 +88,7 @@ public sealed class ChannelRelayLookupTests
     [Test]
     public async Task ResolveRelayAsync_DirectChannel_HintOnly_ReturnsHint()
     {
-        var hint = RelayEndpoint.Create("hint.test.local:5002").Value!;
+        var hint = RelayEndpoint.Create("hint.test.local:5102").Value!;
         var channel = DirectChannel.Create(
             ChannelId.New(), PublicIdentityId.New(), PublicIdentityId.New(), _timeProvider,
             relayEndpoint: hint).Value!;
@@ -125,10 +125,10 @@ public sealed class ChannelRelayLookupTests
     [Test]
     public async Task ResolveRelayAsync_GroupChannel_WithAnchoredRegistration_ReturnsRegistrationEndpoint()
     {
-        var anchored = await SeedRegistrationAsync("anchor.test.local:5001");
+        var anchored = await SeedRegistrationAsync("anchor.test.local:5101");
         var group = GroupChannel.CreateGenesis(
             ChannelId.New(), PublicIdentityId.New(), "grp", _timeProvider,
-            relayEndpoint: RelayEndpoint.Create("stale-hint.test.local:5002").Value,
+            relayEndpoint: RelayEndpoint.Create("stale-hint.test.local:5102").Value,
             relayIdentityId: anchored.Id).Value!;
         await _channelRepository.SaveGroupAsync(group);
 
@@ -141,7 +141,7 @@ public sealed class ChannelRelayLookupTests
     [Test]
     public async Task ResolveRelayAsync_GroupChannel_HintOnly_ReturnsHint()
     {
-        var hint = RelayEndpoint.Create("hint.test.local:5002").Value!;
+        var hint = RelayEndpoint.Create("hint.test.local:5102").Value!;
         var group = GroupChannel.CreateGenesis(
             ChannelId.New(), PublicIdentityId.New(), "grp", _timeProvider,
             relayEndpoint: hint).Value!;

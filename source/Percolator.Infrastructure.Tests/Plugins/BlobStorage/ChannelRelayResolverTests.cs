@@ -36,7 +36,7 @@ public sealed class ChannelRelayResolverTests
     {
         // Arrange
         var defaultEndpoint = RelayEndpoint.Create("default.relay.net:5100").Value!;
-        var channelEndpoint = RelayEndpoint.Create("channel.relay.net:5200").Value!;
+        var channelEndpoint = RelayEndpoint.Create("channel.relay.net:5120").Value!;
         var lookup = new FakeChannelRelayLookup();
         var channelId = ChannelId.New();
         lookup.SetRelay(channelId, channelEndpoint);
@@ -55,8 +55,8 @@ public sealed class ChannelRelayResolverTests
         // Arrange
         var channelId = ChannelId.New();
         var lookup = new FakeChannelRelayLookup();
-        lookup.SetRelay(channelId, RelayEndpoint.Create("lookup.relay.net:5300").Value!);
-        var registered = RelayEndpoint.Create("channel.relay.net:5200").Value!;
+        lookup.SetRelay(channelId, RelayEndpoint.Create("lookup.relay.net:5130").Value!);
+        var registered = RelayEndpoint.Create("channel.relay.net:5120").Value!;
         var resolver = new ChannelRelayResolver(lookup);
 
         // Act
@@ -85,8 +85,8 @@ public sealed class ChannelRelayResolverTests
     public async Task RegisterRelayForChannel_OverwritingExisting_UpdatesEndpoint()
     {
         // Arrange
-        var initialEndpoint = RelayEndpoint.Create("initial.relay.net:5400").Value!;
-        var updatedEndpoint = RelayEndpoint.Create("updated.relay.net:5500").Value!;
+        var initialEndpoint = RelayEndpoint.Create("initial.relay.net:5140").Value!;
+        var updatedEndpoint = RelayEndpoint.Create("updated.relay.net:5150").Value!;
         var resolver = new ChannelRelayResolver(new FakeChannelRelayLookup());
         var channelId = ChannelId.New();
 
@@ -109,7 +109,7 @@ public sealed class ChannelRelayResolverTests
         // Act
         var tasks = channels.Select((channelId, index) => Task.Run(async () =>
         {
-            var endpoint = RelayEndpoint.Create($"node-{index}.relay.net:{5600 + index}").Value!;
+            var endpoint = RelayEndpoint.Create($"node-{index}.relay.net:{5100 + index}").Value!;
             resolver.RegisterRelayForChannel(channelId, endpoint);
             var resolved = await resolver.ResolveRelayForChannelAsync(channelId);
             resolved.Should().Be(endpoint);
