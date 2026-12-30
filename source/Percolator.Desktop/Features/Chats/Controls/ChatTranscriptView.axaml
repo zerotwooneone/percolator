@@ -1,0 +1,173 @@
+<!-- SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/View.spec.md before modifying this file. -->
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Percolator.Desktop.Features.Chats.ViewModels"
+             xmlns:models="using:Percolator.Desktop.Features.Chats.Models"
+             xmlns:controls="using:Percolator.Desktop.Features.Chats.Controls"
+             xmlns:layout="using:Avalonia.Layout"
+             x:Class="Percolator.Desktop.Features.Chats.Controls.ChatTranscriptView"
+             x:DataType="vm:ChatViewModel">
+
+    <!--
+      F2 transcript surface: ScrollViewer + ItemsRepeater + StackLayout ([VIEW-005] sanctioned
+      for unified scrolling) — virtualized, zero selection chrome, heterogeneous rows via
+      ChatTranscriptTemplateSelector. All scroll mechanics live in code-behind.
+    -->
+    <UserControl.Resources>
+        <controls:ChatTranscriptTemplateSelector x:Key="TranscriptTemplateSelector">
+
+            <!-- Message row. WAVE-3 INTEGRATION POINT: replace the ContentControl with
+                 <controls:ChatMessageBubble ... /> once wt-chat-bubble lands. Until then the
+                 implicit ChatMessageViewModel template below renders a minimal bubble. -->
+            <controls:ChatTranscriptTemplateSelector.MessageTemplate>
+                <DataTemplate x:DataType="models:TranscriptMessageRow">
+                    <ContentControl Content="{Binding Message}"
+                                    Margin="{Binding Message.IsContinuation, Converter={x:Static controls:TranscriptRowSpacingConverter.Instance}}" />
+                </DataTemplate>
+            </controls:ChatTranscriptTemplateSelector.MessageTemplate>
+
+            <!-- Date separator row -->
+            <controls:ChatTranscriptTemplateSelector.DateSeparatorTemplate>
+                <DataTemplate x:DataType="models:TranscriptDateSeparatorRow">
+                    <Border HorizontalAlignment="Center"
+                            Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="{StaticResource ChatHoverPillCornerRadius}"
+                            Padding="12,3"
+                            Margin="0,10,0,0">
+                        <TextBlock Text="{Binding Date, StringFormat='{}{0:dddd, MMMM d}'}"
+                                   Theme="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </Border>
+                </DataTemplate>
+            </controls:ChatTranscriptTemplateSelector.DateSeparatorTemplate>
+
+            <!-- Unread-divider row ("N unread messages" accent divider on conversation open) -->
+            <controls:ChatTranscriptTemplateSelector.UnreadDividerTemplate>
+                <DataTemplate x:DataType="models:TranscriptUnreadDividerRow">
+                    <Grid ColumnDefinitions="*,Auto,*" Margin="0,10" VerticalAlignment="Center">
+                        <Border Grid.Column="0"
+                                Height="1"
+                                Background="{DynamicResource AccentFillColorDefaultBrush}"
+                                Opacity="0.4"
+                                VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding UnreadCount, StringFormat='{}{0} unread messages'}"
+                                   Theme="{StaticResource CaptionTextBlockStyle}"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource AccentFillColorDefaultBrush}"
+                                   Margin="10,0"
+                                   VerticalAlignment="Center" />
+                        <Border Grid.Column="2"
+                                Height="1"
+                                Background="{DynamicResource AccentFillColorDefaultBrush}"
+                                Opacity="0.4"
+                                VerticalAlignment="Center" />
+                    </Grid>
+                </DataTemplate>
+            </controls:ChatTranscriptTemplateSelector.UnreadDividerTemplate>
+
+            <!-- Load-older header row (backward-pagination affordance / spinner) -->
+            <controls:ChatTranscriptTemplateSelector.LoadMoreHeaderTemplate>
+                <DataTemplate x:DataType="models:TranscriptLoadMoreHeaderRow">
+                    <Grid HorizontalAlignment="Stretch"
+                          Margin="0,4"
+                          IsVisible="{Binding HasOlderMessages}">
+                        <TextBlock Text="Loading older messages…"
+                                   Theme="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   HorizontalAlignment="Center"
+                                   IsVisible="{Binding IsLoading}" />
+                        <Button Content="Load older messages"
+                                Classes="subtle"
+                                HorizontalAlignment="Center"
+                                IsVisible="{Binding !IsLoading}"
+                                Command="{Binding $parent[controls:ChatTranscriptView].LoadOlderCommand}" />
+                    </Grid>
+                </DataTemplate>
+            </controls:ChatTranscriptTemplateSelector.LoadMoreHeaderTemplate>
+        </controls:ChatTranscriptTemplateSelector>
+
+    </UserControl.Resources>
+
+    <!-- Fallback bubble until Features/Chats/Controls/ChatMessageBubble.cs arrives
+         from wt-chat-bubble. Intentionally minimal — the sibling worktree owns the
+         real TemplatedControl + ControlTheme (F1). -->
+    <UserControl.DataTemplates>
+        <DataTemplate x:DataType="vm:ChatMessageViewModel">
+            <Grid>
+                <!-- Outgoing: right-aligned accent bubble -->
+                <Border IsVisible="{Binding IsOutgoing}"
+                        HorizontalAlignment="Right"
+                        MaxWidth="520"
+                        Background="{DynamicResource AccentFillColorDefaultBrush}"
+                        CornerRadius="{StaticResource ChatBubbleCornerRadius}"
+                        Padding="{StaticResource ChatBubblePadding}">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding DisplayContent}"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
+                        <TextBlock Text="{Binding FormattedTime}"
+                                   Theme="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{DynamicResource TextOnAccentFillColorSecondaryBrush}"
+                                   HorizontalAlignment="Right" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Incoming: left-aligned card bubble -->
+                <StackPanel IsVisible="{Binding !IsOutgoing}"
+                            HorizontalAlignment="Left"
+                            MaxWidth="520">
+                    <TextBlock Text="{Binding AuthorDisplayName}"
+                               Theme="{StaticResource CaptionTextBlockStyle}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                               Margin="4,0,0,2"
+                               IsVisible="{Binding ShowAuthorHeader}" />
+                    <Border Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="{StaticResource ChatBubbleCornerRadius}"
+                            Padding="{StaticResource ChatBubblePadding}">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="{Binding DisplayContent}"
+                                       TextWrapping="Wrap"
+                                       Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                            <TextBlock Text="{Binding FormattedTime}"
+                                       Theme="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       HorizontalAlignment="Right" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
+    </UserControl.DataTemplates>
+
+    <Grid>
+        <ScrollViewer x:Name="TranscriptScrollViewer"
+                      HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollBarVisibility="Auto">
+            <Border Padding="{StaticResource ChatTranscriptPadding}">
+                <ItemsRepeater x:Name="TranscriptRepeater"
+                               ItemTemplate="{StaticResource TranscriptTemplateSelector}">
+                    <ItemsRepeater.Layout>
+                        <layout:StackLayout Orientation="Vertical" />
+                    </ItemsRepeater.Layout>
+                </ItemsRepeater>
+            </Border>
+        </ScrollViewer>
+
+        <!-- Floating "N new messages ↓" pill (anchored bottom-right; content set in code-behind) -->
+        <Button x:Name="NewMessagesPill"
+                Classes="accent"
+                CornerRadius="{StaticResource ChatHoverPillCornerRadius}"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Margin="{StaticResource CardPadding}"
+                IsVisible="False"
+                ZIndex="10"
+                ToolTip.Tip="Jump to latest messages" />
+    </Grid>
+</UserControl>
