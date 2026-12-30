@@ -236,6 +236,11 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
         var existingDrainToken = request.HasExistingDrainToken
             ? DrainToken.FromSpan(request.ExistingDrainToken.Span)
             : null;
+        // PoP claims carry the account IK for pinning at first claim and for
+        // pin-matching on re-claims; drain-token rotations present no IK.
+        IdentityKey? identityKey = !request.HasExistingDrainToken && request.IdentityKey.Length == 32
+            ? IdentityKey.FromSpan(request.IdentityKey.Span)
+            : null;
 
         var regResult = await _capabilityStore.RegisterDeviceAsync(
             account,
@@ -243,6 +248,7 @@ public sealed class AuthenticatedRelayEndpoint : AuthenticatedRelayService.Authe
             deliveryToken,
             drainToken,
             existingDrainToken,
+            identityKey,
             context.CancellationToken);
 
         if (regResult.IsFailure)

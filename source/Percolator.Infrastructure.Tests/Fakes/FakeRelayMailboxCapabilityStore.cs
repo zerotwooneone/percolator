@@ -25,6 +25,7 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         public byte[] DeliveryToken { get; set; } = Array.Empty<byte>();
         public List<byte[]> AuthorizedDeliveryTokens { get; } = new();
         public byte[] DrainToken { get; set; } = Array.Empty<byte>();
+        public byte[] IdentityKey { get; set; } = Array.Empty<byte>();
         public List<(RelayQueuedEnvelopeRecord Record, DateTimeOffset ExpiresAtUtc)> Envelopes { get; } = new();
         public object Lock { get; } = new();
     }
@@ -65,7 +66,8 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         RelayDeviceAccountId account,
         DeliveryToken deliveryToken,
         DrainToken drainToken,
-        DrainToken? existingDrainToken)
+        DrainToken? existingDrainToken,
+        IdentityKey? identityKey = null)
     {
         var entry = _mailboxes.GetOrAdd(account, _ => new MailboxEntry());
         lock (entry.Lock)
@@ -79,8 +81,13 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
                     CryptographicOperations.FixedTimeEquals(entry.DrainToken, existingDrainToken.Span);
                 if (!drainMatches && !existingMatches)
                 {
-                    return DomainResult.Failure(new DomainError(
-                        "MAILBOX_OWNERSHIP_MISMATCH", "Cannot overwrite existing mailbox without valid drain token."));
+                    bool ikMatches = identityKey != null && entry.IdentityKey.Length > 0 &&
+                        CryptographicOperations.FixedTimeEquals(entry.IdentityKey, identityKey.Span);
+                    if (!ikMatches)
+                    {
+                        return DomainResult.Failure(new DomainError(
+                            "MAILBOX_OWNERSHIP_MISMATCH", "Cannot overwrite existing mailbox without valid drain token."));
+                    }
                 }
             }
 
@@ -91,6 +98,10 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
                 entry.AuthorizedDeliveryTokens.RemoveAt(0);
             }
             entry.DrainToken = drainToken.ToArray();
+            if (entry.IdentityKey.Length == 0 && identityKey != null)
+            {
+                entry.IdentityKey = identityKey.Span.ToArray();
+            }
         }
 
         return DomainResult.Success();
@@ -210,9 +221,10 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         DeliveryToken accountUak,
         DrainToken drainToken,
         DrainToken? existingDrainToken = null,
+        IdentityKey? identityKey = null,
         CancellationToken ct = default)
     {
-        var result = RegisterVerifiedInternal(account, accountUak, drainToken, existingDrainToken);
+        var result = RegisterVerifiedInternal(account, accountUak, drainToken, existingDrainToken, identityKey);
         if (result.IsSuccess && _mailboxes.TryGetValue(account, out var entry))
         {
             lock (entry.Lock)
@@ -237,7 +249,8 @@ public sealed class FakeRelayMailboxCapabilityStore : IRelayMailboxCapabilitySto
         }
 
         var uak = DeliveryToken.FromSpan(primary.DeliveryToken);
-        return RegisterDeviceAsync(new RelayDeviceAccountId(ownerIdentityId, newDeviceId), newRegistrationId, uak, newDrainToken, null, ct);
+        var ik = primary.IdentityKey.Length > 0 ? IdentityKey.FromSpan(primary.IdentityKey) : (IdentityKey?)null;
+        return RegisterDeviceAsync(new RelayDeviceAccountId(ownerIdentityId, newDeviceId), newRegistrationId, uak, newDrainToken, null, ik, ct);
     }
 
     public ValueTask<DomainResult> UnlinkDeviceAsync(RelayDeviceAccountId account, CancellationToken ct = default)

@@ -80,7 +80,7 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
         DrainToken drainToken,
         DrainToken? existingDrainToken = null,
         CancellationToken ct = default)
-        => RegisterDeviceAsync(account, new RegistrationId(1u), deliveryToken, drainToken, existingDrainToken, ct);
+        => RegisterDeviceAsync(account, new RegistrationId(1u), deliveryToken, drainToken, existingDrainToken, null, ct);
 
     public async ValueTask<DomainResult> RegisterDeviceAsync(
         RelayDeviceAccountId account,
@@ -88,6 +88,7 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
         DeliveryToken accountUak,
         DrainToken drainToken,
         DrainToken? existingDrainToken = null,
+        IdentityKey? identityKey = null,
         CancellationToken ct = default)
     {
         if (!registrationId.IsValid)
@@ -109,10 +110,11 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                 .ConfigureAwait(false);
 
             var capability = accountCapabilities.FirstOrDefault(c => c.DeviceId == account.DeviceId.Value);
-            var uakBytes = accountUak.ToArray();
-            // Drain tokens persist only as SHA-256 digests — a read-only dump must
-            // not yield a usable drain credential (§3.1 of postgres-sql.md).
+            // Delivery and drain tokens persist only as SHA-256 digests — a read-only
+            // dump must not yield a usable credential (§3.1 of postgres-sql.md).
+            var uakDigest = SHA256.HashData(accountUak.Span);
             var drainBytes = SHA256.HashData(drainToken.Span);
+            var identityKeyBytes = identityKey is null ? Array.Empty<byte>() : identityKey.Span.ToArray();
             var isNew = false;
 
             if (capability == null)
@@ -123,9 +125,9 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                 var inserted = await db.Database.ExecuteSqlAsync(
                     $"""
                     INSERT INTO relay_mailbox_capabilities
-                        (routing_token, owner_identity_id, device_id, registration_id, delivery_token, drain_token)
+                        (routing_token, owner_identity_id, device_id, registration_id, delivery_token, drain_token, identity_key)
                     VALUES ({routing}, {ownerGuid}, {(long)account.DeviceId.Value}, {(long)registrationId.Value},
-                            {uakBytes}, {drainBytes})
+                            {uakDigest}, {drainBytes}, {identityKeyBytes})
                     ON CONFLICT (routing_token) DO NOTHING
                     """).ConfigureAwait(false);
 
@@ -138,8 +140,9 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                         OwnerIdentityId = ownerGuid,
                         DeviceId = account.DeviceId.Value,
                         RegistrationId = registrationId.Value,
-                        DeliveryToken = uakBytes,
-                        DrainToken = drainBytes
+                        DeliveryToken = uakDigest,
+                        DrainToken = drainBytes,
+                        IdentityKey = identityKeyBytes
                     };
                     accountCapabilities.Add(capability);
                 }
@@ -167,23 +170,36 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
 
                     if (!drainTokenMatches && !existingDrainTokenMatches)
                     {
-                        return DomainResult.Failure(new DomainError(
-                            "MAILBOX_OWNERSHIP_MISMATCH", "Cannot overwrite existing mailbox without valid drain token."));
+                        // A PoP re-claim on an occupied ACI must present the identity
+                        // key pinned at first claim — a fresh PoP under a different
+                        // IK is an attempted mailbox hijack.
+                        bool ikMatches = identityKey != null &&
+                            capability.IdentityKey.Length > 0 &&
+                            CryptographicOperations.FixedTimeEquals(capability.IdentityKey, identityKey.Span);
+                        if (!ikMatches)
+                        {
+                            return DomainResult.Failure(new DomainError(
+                                "MAILBOX_OWNERSHIP_MISMATCH", "Cannot overwrite existing mailbox without valid drain token."));
+                        }
                     }
                 }
 
                 capability.OwnerIdentityId = ownerGuid;
                 capability.DeviceId = account.DeviceId.Value;
                 capability.RegistrationId = registrationId.Value;
-                capability.DeliveryToken = uakBytes;
+                capability.DeliveryToken = uakDigest;
                 capability.DrainToken = drainBytes;
+                if (capability.IdentityKey.Length == 0 && identityKey != null)
+                {
+                    capability.IdentityKey = identityKeyBytes;
+                }
             }
 
             // Propagate account-wide UAK rotation across all registered device rows for this account.
             foreach (var deviceRow in accountCapabilities)
             {
-                deviceRow.DeliveryToken = uakBytes;
-                await AppendAuthorizedTokenAsync(db, deviceRow.RoutingToken, uakBytes, ct).ConfigureAwait(false);
+                deviceRow.DeliveryToken = uakDigest;
+                await AppendAuthorizedTokenAsync(db, deviceRow.RoutingToken, uakDigest, ct).ConfigureAwait(false);
             }
 
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
@@ -230,7 +246,8 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
 
             var newAccount = new RelayDeviceAccountId(ownerIdentityId, newDeviceId);
             var routing = ToAccountKey(newAccount);
-            var uakBytes = primary.DeliveryToken.ToArray();
+            // primary.DeliveryToken already holds the at-rest digest — propagate as-is.
+            var uakDigest = primary.DeliveryToken.ToArray();
             var drainBytes = SHA256.HashData(newDrainToken.Span);
 
             var existing = existingDevices.FirstOrDefault(c => c.DeviceId == newDeviceId.Value);
@@ -241,9 +258,9 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                 var inserted = await db.Database.ExecuteSqlAsync(
                     $"""
                     INSERT INTO relay_mailbox_capabilities
-                        (routing_token, owner_identity_id, device_id, registration_id, delivery_token, drain_token)
+                        (routing_token, owner_identity_id, device_id, registration_id, delivery_token, drain_token, identity_key)
                     VALUES ({routing}, {ownerGuid}, {(long)newDeviceId.Value}, {(long)newRegistrationId.Value},
-                            {uakBytes}, {drainBytes})
+                            {uakDigest}, {drainBytes}, {primary.IdentityKey})
                     ON CONFLICT (routing_token) DO NOTHING
                     """).ConfigureAwait(false);
 
@@ -254,18 +271,23 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                         .FirstAsync(c => c.RoutingToken == routing, ct)
                         .ConfigureAwait(false);
                     existing.RegistrationId = newRegistrationId.Value;
-                    existing.DeliveryToken = uakBytes;
+                    existing.DeliveryToken = uakDigest;
                     existing.DrainToken = drainBytes;
                 }
             }
             else
             {
                 existing.RegistrationId = newRegistrationId.Value;
-                existing.DeliveryToken = uakBytes;
+                existing.DeliveryToken = uakDigest;
                 existing.DrainToken = drainBytes;
             }
 
-            await AppendAuthorizedTokenAsync(db, routing, uakBytes, ct).ConfigureAwait(false);
+            if (existing.IdentityKey.Length == 0)
+            {
+                existing.IdentityKey = primary.IdentityKey;
+            }
+
+            await AppendAuthorizedTokenAsync(db, routing, uakDigest, ct).ConfigureAwait(false);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
             return DomainResult.Success();
         }
@@ -957,7 +979,7 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
     private static async Task AppendAuthorizedTokenAsync(
         PercolatorRelayDbContext db,
         byte[] routing,
-        byte[] uakBytes,
+        byte[] uakDigest,
         CancellationToken ct)
     {
         var authorizedTokens = await db.RelayMailboxAuthorizedTokens
@@ -984,7 +1006,7 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                 await db.Database.ExecuteSqlAsync(
                     $"""
                     INSERT INTO relay_mailbox_authorized_tokens (routing_token, ordinal, delivery_token)
-                    SELECT {routing}, COALESCE(MAX(ordinal), -1) + 1, {uakBytes}
+                    SELECT {routing}, COALESCE(MAX(ordinal), -1) + 1, {uakDigest}
                     FROM relay_mailbox_authorized_tokens
                     WHERE routing_token = {routing}
                     """).ConfigureAwait(false);
@@ -1002,9 +1024,8 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
         DeliveryToken deliveryToken,
         CancellationToken ct)
     {
-        if (capability.DeliveryToken.Length > 0 &&
-            capability.DeliveryToken.Length == deliveryToken.Length &&
-            CryptographicOperations.FixedTimeEquals(capability.DeliveryToken, deliveryToken.Span))
+        var presentedDigest = SHA256.HashData(deliveryToken.Span);
+        if (StoredTokenMatches(capability.DeliveryToken, deliveryToken, presentedDigest))
         {
             return true;
         }
@@ -1017,14 +1038,32 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
 
         foreach (var token in authorized)
         {
-            if (token.DeliveryToken.Length == deliveryToken.Length &&
-                CryptographicOperations.FixedTimeEquals(token.DeliveryToken, deliveryToken.Span))
+            if (StoredTokenMatches(token.DeliveryToken, deliveryToken, presentedDigest))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    // New rows store SHA-256(presented); rows written before digest-at-rest may still
+    // hold the raw token — accept either so existing deployments keep working until rotation.
+    private static bool StoredTokenMatches(byte[] stored, DeliveryToken presented, byte[] presentedDigest)
+    {
+        if (stored.Length == 0)
+        {
+            return false;
+        }
+
+        if (stored.Length == presentedDigest.Length &&
+            CryptographicOperations.FixedTimeEquals(stored, presentedDigest))
+        {
+            return true;
+        }
+
+        return stored.Length == presented.Length &&
+            CryptographicOperations.FixedTimeEquals(stored, presented.Span);
     }
 
     private static MismatchedDeviceSet? ComputeMismatch(
