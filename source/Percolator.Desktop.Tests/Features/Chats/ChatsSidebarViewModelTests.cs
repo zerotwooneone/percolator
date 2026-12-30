@@ -35,6 +35,7 @@ public sealed class ChatsSidebarViewModelTests
     private Mock<IDialogService> _dialogServiceMock = null!;
     private Mock<Percolator.Application.Connections.IPeerDeletionWorkflow> _peerDeletionWorkflowMock = null!;
     private Mock<IDesktopSettingsRepository> _settingsMock = null!;
+    private Mock<Percolator.Desktop.Features.Inspector.Services.IInspectorActionService> _inspectorActionsMock = null!;
     private ObservableList<RelayChannelModel> _relaysList = null!;
     private SynchronizationContext? _previousSyncContext;
 
@@ -61,6 +62,10 @@ public sealed class ChatsSidebarViewModelTests
         _dialogServiceMock = new Mock<IDialogService>();
         _peerDeletionWorkflowMock = new Mock<Percolator.Application.Connections.IPeerDeletionWorkflow>();
         _settingsMock = new Mock<IDesktopSettingsRepository>();
+        _inspectorActionsMock = new Mock<Percolator.Desktop.Features.Inspector.Services.IInspectorActionService>();
+        _inspectorActionsMock
+            .Setup(a => a.GetGroupAvatarBytesAsync(It.IsAny<ChannelId>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((byte[]?)null);
 
         _relayId = PublicIdentityId.New();
         _personaId = PublicIdentityId.New();
@@ -92,6 +97,7 @@ public sealed class ChatsSidebarViewModelTests
             _dialogServiceMock.Object,
             _peerDeletionWorkflowMock.Object,
             _settingsMock.Object,
+            _inspectorActionsMock.Object,
             NullLogger<ChatsSidebarViewModel>.Instance);
     }
 
@@ -101,15 +107,17 @@ public sealed class ChatsSidebarViewModelTests
         var logger = NullLogger<ChatsSidebarViewModel>.Instance;
 
         var settings = _settingsMock.Object;
-        Action act1 = () => new ChatsSidebarViewModel(null!, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, logger);
-        Action act2 = () => new ChatsSidebarViewModel(_navigationService, null!, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, logger);
-        Action act3 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, null!, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, logger);
-        Action act4 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, null!, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, logger);
-        Action act5 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, null!, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, logger);
-        Action act6 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, null!, _peerDeletionWorkflowMock.Object, settings, logger);
-        Action act7 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, null!, settings, logger);
-        Action act8 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, null!, logger);
-        Action act9 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, null!);
+        var inspector = _inspectorActionsMock.Object;
+        Action act1 = () => new ChatsSidebarViewModel(null!, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, inspector, logger);
+        Action act2 = () => new ChatsSidebarViewModel(_navigationService, null!, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, inspector, logger);
+        Action act3 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, null!, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, inspector, logger);
+        Action act4 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, null!, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, inspector, logger);
+        Action act5 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, null!, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, inspector, logger);
+        Action act6 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, null!, _peerDeletionWorkflowMock.Object, settings, inspector, logger);
+        Action act7 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, null!, settings, inspector, logger);
+        Action act8 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, null!, _inspectorActionsMock.Object, logger);
+        Action act9 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, null!, logger);
+        Action act10 = () => new ChatsSidebarViewModel(_navigationService, _fakeConversationService, _relayStateServiceMock.Object, _currentPersonaMock.Object, _windowManagerMock.Object, _dialogServiceMock.Object, _peerDeletionWorkflowMock.Object, settings, _inspectorActionsMock.Object, null!);
 
         act1.Should().Throw<ArgumentNullException>();
         act2.Should().Throw<ArgumentNullException>();
@@ -120,6 +128,7 @@ public sealed class ChatsSidebarViewModelTests
         act7.Should().Throw<ArgumentNullException>();
         act8.Should().Throw<ArgumentNullException>();
         act9.Should().Throw<ArgumentNullException>();
+        act10.Should().Throw<ArgumentNullException>();
     }
 
     [Test]
@@ -349,5 +358,49 @@ public sealed class ChatsSidebarViewModelTests
         vm.SelectedConversation.Should().BeSameAs(directConv);
         vm.DirectConversations.Should().ContainSingle()
             .Which.Should().BeSameAs(directConv);
+    }
+
+    [Test]
+    public void SelectionFlags_TrackSelectedConversation_ForRowHighlight()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        var directConv = new ConversationSummaryModel(
+            channelId, PublicIdentityId.New(), "Bob", ConversationChannelKind.Direct,
+            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
+        _fakeConversationService.BackingList.Add(directConv);
+
+        _navigationService.NavigateToRelay(_relayId);
+        directConv.IsSelected.Should().BeFalse();
+
+        _navigationService.SelectConversation(channelId);
+
+        directConv.IsSelected.Should().BeTrue(
+            "ItemsRepeater rows highlight through the model's IsSelected flag");
+
+        _navigationService.SelectConversation(null);
+        directConv.IsSelected.Should().BeFalse();
+    }
+
+    [Test]
+    public void GroupConversations_FillAvatarBytesFromBlobStore()
+    {
+        var avatarBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        var channelId = ChannelId.New();
+        _inspectorActionsMock
+            .Setup(a => a.GetGroupAvatarBytesAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(avatarBytes);
+
+        using var vm = CreateViewModel();
+        var groupConv = new ConversationSummaryModel(
+            channelId, PublicIdentityId.New(), "Ops Group", ConversationChannelKind.Group,
+            ConversationRouteType.Relayed, _relayId, "", DateTimeOffset.UtcNow);
+        _fakeConversationService.BackingList.Add(groupConv);
+
+        _navigationService.NavigateToRelay(_relayId);
+
+        vm.GroupConversations.Should().ContainSingle()
+            .Which.AvatarBytes.Should().BeSameAs(avatarBytes,
+                "group rows resolve their encrypted avatar through the inspector action facade");
     }
 }

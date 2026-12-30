@@ -16,7 +16,7 @@
             <!-- Header -->
             <Border Grid.Row="0" Padding="12,8">
                 <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Grid.Column="0" Text="Inspector"
+                    <TextBlock Grid.Column="0" Text="{Binding InspectorTitle}"
                                Theme="{StaticResource SubtitleTextBlockStyle}"
                                VerticalAlignment="Center" />
                     <Button Grid.Column="1" Classes="shell-icon"
@@ -132,11 +132,6 @@
                                     </DataTemplate>
                                 </ComboBox.ItemTemplate>
                             </ComboBox>
-                            <Button Content="Apply Timer"
-                                    HorizontalAlignment="Stretch"
-                                    Command="{Binding SetDisappearingTimerCommand}"
-                                    CommandParameter="{Binding SelectedTimerOption}"
-                                    IsEnabled="{Binding SelectedTimerOption, Converter={x:Static ObjectConverters.IsNotNull}}" />
                         </StackPanel>
 
                         <!-- Mute -->
@@ -166,6 +161,23 @@
 
                     <!-- ============ Group variant ============ -->
                     <StackPanel Spacing="12" IsVisible="{Binding HasGroup}">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <controls:PeerAvatar DisplayName="{Binding Group.Title}"
+                                                 IdentityKeyHex="{Binding Group.ChannelId.Value}"
+                                                 AvatarBytes="{Binding Group.AvatarBytes}"
+                                                 AvatarSize="56" />
+                            <StackPanel VerticalAlignment="Center" Spacing="6"
+                                        IsVisible="{Binding Group.IsLocalPersonaAdmin}">
+                                <Button Content="Change avatar"
+                                        Classes="subtle"
+                                        Command="{Binding PickGroupAvatarCommand}" />
+                                <Button Content="Remove avatar"
+                                        Classes="subtle"
+                                        Command="{Binding ClearGroupAvatarCommand}"
+                                        IsVisible="{Binding Group.HasAvatar}" />
+                            </StackPanel>
+                        </StackPanel>
+
                         <StackPanel Spacing="4">
                             <TextBlock Text="Group name" FontSize="11"
                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
@@ -176,6 +188,26 @@
                                         Command="{Binding RenameGroupCommand}"
                                         IsVisible="{Binding Group.IsLocalPersonaAdmin}" />
                             </Grid>
+                        </StackPanel>
+
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="Description" FontSize="11"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Text="{Binding Group.Description, FallbackValue='No description'}"
+                                       FontSize="12"
+                                       TextWrapping="Wrap"
+                                       IsVisible="{Binding !Group.IsLocalPersonaAdmin}" />
+                            <StackPanel Spacing="4" IsVisible="{Binding Group.IsLocalPersonaAdmin}">
+                                <TextBox Text="{Binding DescriptionDraft}"
+                                         Watermark="Add a group description"
+                                         AcceptsReturn="True"
+                                         TextWrapping="Wrap"
+                                         Height="64"
+                                         MaxLength="480" />
+                                <Button Content="Save description"
+                                        HorizontalAlignment="Right"
+                                        Command="{Binding SaveGroupDescriptionCommand}" />
+                            </StackPanel>
                         </StackPanel>
 
                         <StackPanel Orientation="Horizontal" Spacing="8">
@@ -204,11 +236,6 @@
                                     </DataTemplate>
                                 </ComboBox.ItemTemplate>
                             </ComboBox>
-                            <Button Content="Apply Timer"
-                                    HorizontalAlignment="Stretch"
-                                    Command="{Binding SetDisappearingTimerCommand}"
-                                    CommandParameter="{Binding SelectedTimerOption}"
-                                    IsEnabled="{Binding Group.IsLocalPersonaAdmin}" />
                         </StackPanel>
 
                         <StackPanel Spacing="4">
@@ -250,7 +277,7 @@
                             <ItemsControl ItemsSource="{Binding Group.Members}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="m:GroupMemberItemModel">
-                                        <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2">
+                                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,2">
                                             <controls:PeerAvatar Grid.Column="0"
                                                                  DisplayName="{Binding DisplayName}"
                                                                  IdentityKeyHex="{Binding MemberId.Value}"
@@ -268,7 +295,26 @@
                                                                Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                                 </StackPanel>
                                             </Button>
-                                            <Button Grid.Column="2" Classes="shell-icon"
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal">
+                                                <Button Classes="shell-icon"
+                                                        ToolTip.Tip="Make admin"
+                                                        Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).PromoteMemberCommand}"
+                                                        CommandParameter="{Binding}"
+                                                        IsVisible="{Binding CanPromote}">
+                                                    Content="↑"
+                                                </Button>
+                                                <!-- Wrapper keeps the reason tooltip reachable while the button is disabled. -->
+                                                <Border ToolTip.Tip="{Binding DemoteDisabledReason, TargetNullValue='Revoke admin', FallbackValue='Revoke admin'}"
+                                                        IsVisible="{Binding CanDemote}">
+                                                    <Button Classes="shell-icon"
+                                                            Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).DemoteMemberCommand}"
+                                                            CommandParameter="{Binding}"
+                                                            IsEnabled="{Binding IsDemoteEnabled}">
+                                                        Content="↓"
+                                                    </Button>
+                                                </Border>
+                                            </StackPanel>
+                                            <Button Grid.Column="3" Classes="shell-icon"
                                                     Content="✕"
                                                     ToolTip.Tip="Remove member"
                                                     Command="{Binding $parent[UserControl].((vm:ProfileInspectorViewModel)DataContext).EvictMemberCommand}"

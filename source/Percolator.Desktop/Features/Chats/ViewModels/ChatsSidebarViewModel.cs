@@ -21,6 +21,7 @@ using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
+using Percolator.Desktop.Features.Inspector.Services;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.Features.Transports.ViewModels;
@@ -43,10 +44,12 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
     private readonly IDialogService _dialogService;
     private readonly IPeerDeletionWorkflow _peerDeletionWorkflow;
     private readonly IDesktopSettingsRepository _settings;
+    private readonly IInspectorActionService _inspectorActions;
     private readonly ILogger<ChatsSidebarViewModel> _logger;
 
     private readonly ObservableList<ConversationSummaryModel> _directList = new();
     private readonly ObservableList<ConversationSummaryModel> _groupList = new();
+    private readonly HashSet<Guid> _groupAvatarFetches = new();
     private readonly object _lock = new();
     private RelayChatOrderDto? _chatOrder;
 
@@ -93,6 +96,7 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         IDialogService dialogService,
         IPeerDeletionWorkflow peerDeletionWorkflow,
         IDesktopSettingsRepository settings,
+        IInspectorActionService inspectorActions,
         ILogger<ChatsSidebarViewModel> logger)
     {
         _navigationService = navigationService ?? throw new ArgumentNullException(nameof(navigationService));
@@ -103,6 +107,7 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         _dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
         _peerDeletionWorkflow = peerDeletionWorkflow ?? throw new ArgumentNullException(nameof(peerDeletionWorkflow));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _inspectorActions = inspectorActions ?? throw new ArgumentNullException(nameof(inspectorActions));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         var directView = _directList.CreateView(x => x);
@@ -155,6 +160,8 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
                         OnPropertyChanged(nameof(SelectedConversation));
                     }
                 }
+
+                ApplySelectionFlags();
             })
             .AddTo(ref Bag);
     }
@@ -179,6 +186,32 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
         if (value != null && value.ConversationId.HasValue)
         {
             _navigationService.SelectConversation(value.ConversationId.Value);
+        }
+    }
+
+    /// <summary>Row click in an ItemsRepeater-backed list (no ListBox SelectedItem).</summary>
+    [RelayCommand]
+    private void SelectConversation(ConversationSummaryModel? conversation)
+    {
+        if (conversation is { ConversationId: not null })
+        {
+            _navigationService.SelectConversation(conversation.ConversationId.Value);
+        }
+    }
+
+    private void ApplySelectionFlags()
+    {
+        var selectedId = _navigationService.SelectedConversationId.CurrentValue;
+        lock (_lock)
+        {
+            foreach (var c in _directList)
+            {
+                c.IsSelected = selectedId is not null && c.ConversationId == selectedId;
+            }
+            foreach (var c in _groupList)
+            {
+                c.IsSelected = selectedId is not null && c.ConversationId == selectedId;
+            }
         }
     }
 
@@ -491,5 +524,42 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
 
         DirectCount = direct.Count;
         GroupCount = groups.Count;
+        ApplySelectionFlags();
+        _ = RefreshGroupAvatarsAsync(groups);
+    }
+
+    /// <summary>
+    /// Fills group avatars from the encrypted blob store — <see cref="ConversationStateService"/>
+    /// does not carry group avatar bytes, so the sidebar resolves them lazily, at most
+    /// once per channel per session.
+    /// </summary>
+    private async Task RefreshGroupAvatarsAsync(IReadOnlyList<ConversationSummaryModel> groups)
+    {
+        foreach (var group in groups)
+        {
+            if (group.ConversationId is not { } channelId || group.AvatarBytes is { Length: > 0 })
+            {
+                continue;
+            }
+            if (!_groupAvatarFetches.Add(channelId.Value))
+            {
+                continue;
+            }
+
+            try
+            {
+                var bytes = await _inspectorActions
+                    .GetGroupAvatarBytesAsync(channelId)
+                    .ConfigureAwait(true);
+                if (bytes is { Length: > 0 })
+                {
+                    group.AvatarBytes = bytes;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Group avatar fetch failed for channel {ChannelId}", channelId.Value);
+            }
+        }
     }
 }

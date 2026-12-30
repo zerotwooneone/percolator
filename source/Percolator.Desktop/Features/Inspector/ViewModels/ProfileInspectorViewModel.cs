@@ -3,6 +3,7 @@ namespace Percolator.Desktop.Features.Inspector.ViewModels;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -46,11 +47,13 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     private readonly IPersonaAvatarCache _avatarCache;
     private readonly IGroupMemberQueryService _groupMembers;
     private readonly IGroupEpochQueryService _groupEpochs;
+    private readonly IGroupProfileQueryService _groupProfile;
     private readonly IConversationMuteStateService _mute;
     private readonly IInspectorActionService _actions;
     private readonly IClipboardService _clipboard;
     private readonly IDialogService _dialogs;
     private readonly IWindowManager _windows;
+    private readonly IFilePickerService _filePicker;
     private readonly TimeProvider _time;
     private readonly ILogger<ProfileInspectorViewModel> _logger;
 
@@ -58,15 +61,15 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     private bool _suppressOptionEvents;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasDirectPeer), nameof(HasGroup), nameof(HasRelay), nameof(HasAnyTarget))]
+    [NotifyPropertyChangedFor(nameof(HasDirectPeer), nameof(HasGroup), nameof(HasRelay), nameof(HasAnyTarget), nameof(InspectorTitle))]
     private DirectPeerInspectorModel? _directPeer;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasDirectPeer), nameof(HasGroup), nameof(HasRelay), nameof(HasAnyTarget))]
+    [NotifyPropertyChangedFor(nameof(HasDirectPeer), nameof(HasGroup), nameof(HasRelay), nameof(HasAnyTarget), nameof(InspectorTitle))]
     private GroupInspectorModel? _group;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasDirectPeer), nameof(HasGroup), nameof(HasRelay), nameof(HasAnyTarget))]
+    [NotifyPropertyChangedFor(nameof(HasDirectPeer), nameof(HasGroup), nameof(HasRelay), nameof(HasAnyTarget), nameof(InspectorTitle))]
     private RelayInspectorModel? _relay;
 
     [ObservableProperty]
@@ -88,6 +91,9 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     private string _titleDraft = string.Empty;
 
     [ObservableProperty]
+    private string _descriptionDraft = string.Empty;
+
+    [ObservableProperty]
     private ObservableCollection<PeerInviteCandidateModel> _inviteCandidates = new();
 
     public ProfileInspectorViewModel(
@@ -99,11 +105,13 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         IPersonaAvatarCache avatarCache,
         IGroupMemberQueryService groupMembers,
         IGroupEpochQueryService groupEpochs,
+        IGroupProfileQueryService groupProfile,
         IConversationMuteStateService mute,
         IInspectorActionService actions,
         IClipboardService clipboard,
         IDialogService dialogs,
         IWindowManager windows,
+        IFilePickerService filePicker,
         IEventSubscriber eventSubscriber,
         TimeProvider time,
         ILogger<ProfileInspectorViewModel> logger)
@@ -116,11 +124,13 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         _avatarCache = avatarCache ?? throw new ArgumentNullException(nameof(avatarCache));
         _groupMembers = groupMembers ?? throw new ArgumentNullException(nameof(groupMembers));
         _groupEpochs = groupEpochs ?? throw new ArgumentNullException(nameof(groupEpochs));
+        _groupProfile = groupProfile ?? throw new ArgumentNullException(nameof(groupProfile));
         _mute = mute ?? throw new ArgumentNullException(nameof(mute));
         _actions = actions ?? throw new ArgumentNullException(nameof(actions));
         _clipboard = clipboard ?? throw new ArgumentNullException(nameof(clipboard));
         _dialogs = dialogs ?? throw new ArgumentNullException(nameof(dialogs));
         _windows = windows ?? throw new ArgumentNullException(nameof(windows));
+        _filePicker = filePicker ?? throw new ArgumentNullException(nameof(filePicker));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -129,9 +139,16 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
             .Subscribe(target => _ = target is null ? ClearAll() : LoadTargetAsync(target))
             .AddTo(ref Bag);
 
-        // Keep the drawer tracking the selected conversation while it is open.
+        // The inspector is a per-conversation surface: picking another conversation
+        // closes the drawer rather than retargeting it mid-flight.
         _navigation.SelectedConversationId
-            .Subscribe(_ => MaybeTrackSelectedConversation())
+            .Subscribe(_ =>
+            {
+                if (_navigation.IsInspectorOpen.CurrentValue)
+                {
+                    _navigation.CloseInspector();
+                }
+            })
             .AddTo(ref Bag);
 
         // Key rotations and verification toggles refresh the safety-number surface live.
@@ -153,12 +170,55 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
                 }
             }, AwaitOperation.Sequential)
             .AddTo(ref Bag);
+
+        // Local and inbound (ExpirationTimerUpdate) timer changes refresh the combo live.
+        eventSubscriber.ObserveEvent<ChannelDisappearingTimerChangedEvent>()
+            .ObserveOnCurrentSynchronizationContext()
+            .Subscribe(evt =>
+            {
+                var open = DirectPeer?.ChannelId ?? Group?.ChannelId;
+                if (open is not { } channelId || !channelId.IsValid || channelId != evt.ChannelId)
+                {
+                    return;
+                }
+
+                _suppressOptionEvents = true;
+                try
+                {
+                    SelectedTimerOption = DisappearingTimerOption.ForSeconds(evt.TimerSeconds);
+                }
+                finally
+                {
+                    _suppressOptionEvents = false;
+                }
+            })
+            .AddTo(ref Bag);
+
+        // Remote admin edits (role/avatar/description) surface through the roster-sync
+        // event — group profile mutations publish no dedicated application event.
+        eventSubscriber.ObserveEvent<GroupRosterSynchronizedApplicationEvent>()
+            .ObserveOnCurrentSynchronizationContext()
+            .SubscribeAwait(async (evt, ct) =>
+            {
+                if (Group?.ChannelId == evt.ChannelId)
+                {
+                    await LoadGroupAsync(evt.ChannelId, ++_loadVersion).ConfigureAwait(true);
+                }
+            }, AwaitOperation.Sequential)
+            .AddTo(ref Bag);
     }
 
     public bool HasDirectPeer => DirectPeer != null;
     public bool HasGroup => Group != null;
     public bool HasRelay => Relay != null;
     public bool HasAnyTarget => DirectPeer != null || Group != null || Relay != null;
+
+    /// <summary>Variant-aware header: Contact Info / Group Info / Relay Info.</summary>
+    public string InspectorTitle =>
+        Group is not null ? "Group Info"
+        : DirectPeer is not null ? "Contact Info"
+        : Relay is not null ? "Relay Info"
+        : "Inspector";
 
     public IReadOnlyList<DisappearingTimerOption> TimerOptions => DisappearingTimerOption.All;
 
@@ -172,32 +232,6 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         Relay = null;
         ErrorMessage = null;
         return Task.CompletedTask;
-    }
-
-    private void MaybeTrackSelectedConversation()
-    {
-        if (!_navigation.IsInspectorOpen.CurrentValue)
-        {
-            return;
-        }
-
-        var channelId = _navigation.SelectedConversationId.CurrentValue;
-        if (channelId is null)
-        {
-            return;
-        }
-
-        var conversation = _conversations.Conversations
-            .FirstOrDefault(c => c.ConversationId == channelId);
-        if (conversation is null)
-        {
-            return;
-        }
-
-        var target = conversation.Kind == ConversationChannelKind.Group
-            ? new InspectorTarget(InspectorTargetKind.Group, new PublicIdentityId(conversation.ConversationId!.Value.Value))
-            : new InspectorTarget(InspectorTargetKind.DirectPeer, conversation.PeerOrGroupId);
-        _navigation.OpenInspector(target);
     }
 
     private async Task LoadTargetAsync(InspectorTarget target)
@@ -256,11 +290,16 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         {
             IsSafetyNumberExpanded = needsAttention;
             IsMarkedVerified = verification.VerificationStatus == IdentityVerificationStatus.Verified;
-            SelectedTimerOption = null;
             if (conversation?.ConversationId is { } channelId)
             {
+                var timerSeconds = await _actions.GetDirectChannelTimerAsync(channelId).ConfigureAwait(true);
+                SelectedTimerOption = DisappearingTimerOption.ForSeconds(timerSeconds);
                 var muteState = await _mute.GetMuteStateAsync(persona.IdentityId, channelId).ConfigureAwait(true);
                 SelectedMutePreset = PresetFromState(muteState, _time.GetUtcNow());
+            }
+            else
+            {
+                SelectedTimerOption = null;
             }
         }
         finally
@@ -324,26 +363,45 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
 
         var conversation = _conversations.Conversations
             .FirstOrDefault(c => c.ConversationId == channelId);
+        var profile = await _groupProfile.GetGroupProfileAsync(channelId).ConfigureAwait(true);
         var members = await _groupMembers.GetGroupMembersAsync(channelId).ConfigureAwait(true);
         var epoch = await _groupEpochs.GetCurrentEpochAsync(channelId).ConfigureAwait(true);
-        var profiles = await _actions.GetPeerProfilesAsync(
+        var memberProfiles = await _actions.GetPeerProfilesAsync(
             persona.IdentityId, members.Select(m => m.MemberId).ToList()).ConfigureAwait(true);
+        var groupAvatar = profile?.Avatar is GroupAvatarState.Custom
+            ? await _actions.GetGroupAvatarBytesAsync(channelId).ConfigureAwait(true)
+            : null;
 
-        var isAdmin = members.Any(m => m.MemberId == persona.IdentityId && m.Role == ChannelRole.Admin);
+        var isAdmin = members.Any(m =>
+            m.MemberId == persona.IdentityId
+            && m.Role == ChannelRole.Admin
+            && m.State is MembershipState.Active);
+        var activeAdminCount = members.Count(m =>
+            m.Role == ChannelRole.Admin && m.State is MembershipState.Active);
         var items = new List<GroupMemberItemModel>(members.Count);
         foreach (var member in members)
         {
-            profiles.TryGetValue(member.MemberId, out var profile);
+            memberProfiles.TryGetValue(member.MemberId, out var memberProfile);
             var avatar = member.MemberId == persona.IdentityId
                 ? null
                 : await _avatarCache.GetPeerAvatarAsync(persona.IdentityId, member.MemberId).ConfigureAwait(true);
+            var isActive = member.State is MembershipState.Active;
+            var canPromote = isAdmin && isActive && member.Role != ChannelRole.Admin;
+            var canDemote = isAdmin && isActive && member.Role == ChannelRole.Admin;
+            var isLastAdmin = canDemote && activeAdminCount <= 1;
             items.Add(new GroupMemberItemModel(
                 member.MemberId,
-                profile?.DisplayName ?? member.MemberId.Value.ToString("N")[..8],
+                memberProfile?.DisplayName ?? member.MemberId.Value.ToString("N")[..8],
                 avatar,
                 member.Role,
                 member.State,
-                CanEvict: isAdmin && member.MemberId != persona.IdentityId));
+                CanEvict: isAdmin && member.MemberId != persona.IdentityId,
+                CanPromote: canPromote,
+                CanDemote: canDemote,
+                IsDemoteEnabled: !isLastAdmin,
+                DemoteDisabledReason: isLastAdmin
+                    ? "Last remaining admin — promote another member before demoting."
+                    : null));
         }
 
         if (version != _loadVersion) return;
@@ -355,7 +413,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         _suppressOptionEvents = true;
         try
         {
-            SelectedTimerOption = null;
+            SelectedTimerOption = DisappearingTimerOption.ForSeconds(profile?.DisappearingMessageTimerSeconds);
             var muteState = await _mute.GetMuteStateAsync(persona.IdentityId, channelId).ConfigureAwait(true);
             SelectedMutePreset = PresetFromState(muteState, _time.GetUtcNow());
         }
@@ -369,7 +427,9 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         Group = new GroupInspectorModel
         {
             ChannelId = channelId,
-            Title = conversation?.DisplayName ?? "Group",
+            Title = profile?.Title ?? conversation?.DisplayName ?? "Group",
+            Description = profile?.Description?.Value,
+            AvatarBytes = groupAvatar,
             RelayDisplayName = relay?.DisplayName,
             RelayIdentityId = conversation?.RelayId,
             CurrentEpoch = epoch,
@@ -377,6 +437,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
             Members = items
         };
         TitleDraft = Group.Title;
+        DescriptionDraft = Group.Description ?? string.Empty;
     }
 
     private async Task LoadRelayAsync(PublicIdentityId relayId, int version)
@@ -427,25 +488,28 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
         await _mute.SetMuteAsync(persona.IdentityId, channelId, preset, _time.GetUtcNow()).ConfigureAwait(true);
     }
 
-    [RelayCommand]
-    private async Task SetDisappearingTimerAsync(DisappearingTimerOption? option, CancellationToken ct)
+    // Apply-on-select: picking a preset persists immediately — no separate Apply button.
+    partial void OnSelectedTimerOptionChanged(DisappearingTimerOption? value)
     {
-        if (option is null) return;
+        if (_suppressOptionEvents || value is null) return;
+        _ = ApplyTimerAsync(value);
+    }
+
+    private async Task ApplyTimerAsync(DisappearingTimerOption option)
+    {
         var persona = _currentPersona.CurrentPersona;
         var channelId = DirectPeer?.ChannelId ?? Group?.ChannelId ?? default;
         if (persona == null || !channelId.IsValid) return;
+        if (Group is not null && !Group.IsLocalPersonaAdmin) return;
 
+        // Seconds == 0 is the "Off" preset — the domain normalizes null/0 to disabled.
+        uint? seconds = option.Seconds == 0 ? null : option.Seconds;
         var result = Group is not null
-            ? await _actions.SetGroupDisappearingTimerAsync(channelId, persona.IdentityId, option.Seconds, ct).ConfigureAwait(true)
-            : await _actions.SetDisappearingTimerAsync(channelId, option.Seconds, ct).ConfigureAwait(true);
-        if (result.IsFailure)
-        {
-            ErrorMessage = result.Error.Description;
-            return;
-        }
-
-        ErrorMessage = null;
-        SelectedTimerOption = option;
+            ? await _actions.SetGroupDisappearingTimerAsync(
+                channelId, persona.IdentityId, seconds, CancellationToken.None).ConfigureAwait(true)
+            : await _actions.SetDisappearingTimerAsync(
+                channelId, seconds, CancellationToken.None).ConfigureAwait(true);
+        ErrorMessage = result.IsFailure ? result.Error.Description : null;
     }
 
     [RelayCommand]
@@ -598,6 +662,101 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     }
 
     [RelayCommand]
+    private async Task SaveGroupDescriptionAsync(CancellationToken ct)
+    {
+        var persona = _currentPersona.CurrentPersona;
+        if (persona == null || Group is null || !Group.IsLocalPersonaAdmin) return;
+
+        var description = string.IsNullOrWhiteSpace(DescriptionDraft) ? null : DescriptionDraft.Trim();
+        var result = await _actions.SetGroupDescriptionAsync(
+            Group.ChannelId, persona.IdentityId, description, ct).ConfigureAwait(true);
+        if (result.IsFailure)
+        {
+            ErrorMessage = result.Error.Description;
+            return;
+        }
+
+        ErrorMessage = null;
+        Group = Group with { Description = description };
+    }
+
+    [RelayCommand]
+    private async Task PickGroupAvatarAsync(CancellationToken ct)
+    {
+        var persona = _currentPersona.CurrentPersona;
+        if (persona == null || Group is null || !Group.IsLocalPersonaAdmin) return;
+
+        var paths = await _filePicker.PickFilesAsync("Select Group Avatar", allowMultiple: false, ct).ConfigureAwait(true);
+        if (paths.Count == 0) return;
+
+        var png = await Task.Run(() => LoadDownscaledPngBytes(paths[0]), ct).ConfigureAwait(true);
+        if (png is null)
+        {
+            ErrorMessage = "The selected file could not be loaded as an image, or exceeds 512 KiB after downscaling.";
+            return;
+        }
+
+        using var stream = new MemoryStream(png);
+        var result = await _actions.SetGroupAvatarAsync(
+            Group.ChannelId, persona.IdentityId, new GroupAvatarUpload(stream, "image/png"), ct)
+            .ConfigureAwait(true);
+        if (result.IsFailure)
+        {
+            ErrorMessage = result.Error.Description;
+            return;
+        }
+
+        ErrorMessage = null;
+        // Domain events for avatar changes don't reach the desktop bus — refresh locally.
+        // Fall back to the uploaded bytes when the fresh blob isn't downloadable yet.
+        var bytes = await _actions.GetGroupAvatarBytesAsync(Group.ChannelId, ct).ConfigureAwait(true);
+        Group = Group with { AvatarBytes = bytes ?? png };
+    }
+
+    [RelayCommand]
+    private async Task ClearGroupAvatarAsync(CancellationToken ct)
+    {
+        var persona = _currentPersona.CurrentPersona;
+        if (persona == null || Group is null || !Group.IsLocalPersonaAdmin) return;
+
+        var result = await _actions.SetGroupAvatarAsync(
+            Group.ChannelId, persona.IdentityId, null, ct).ConfigureAwait(true);
+        if (result.IsFailure)
+        {
+            ErrorMessage = result.Error.Description;
+            return;
+        }
+
+        ErrorMessage = null;
+        Group = Group with { AvatarBytes = null };
+    }
+
+    [RelayCommand]
+    private async Task PromoteMemberAsync(GroupMemberItemModel? member, CancellationToken ct) =>
+        await ChangeMemberRoleAsync(member, ChannelRole.Admin, ct).ConfigureAwait(true);
+
+    [RelayCommand]
+    private async Task DemoteMemberAsync(GroupMemberItemModel? member, CancellationToken ct) =>
+        await ChangeMemberRoleAsync(member, ChannelRole.Member, ct).ConfigureAwait(true);
+
+    private async Task ChangeMemberRoleAsync(GroupMemberItemModel? member, ChannelRole newRole, CancellationToken ct)
+    {
+        var persona = _currentPersona.CurrentPersona;
+        if (persona == null || Group is null || member is null || !Group.IsLocalPersonaAdmin) return;
+
+        var result = await _actions.ChangeGroupMemberRoleAsync(
+            Group.ChannelId, persona.IdentityId, member.MemberId, newRole, ct).ConfigureAwait(true);
+        if (result.IsFailure)
+        {
+            ErrorMessage = result.Error.Description;
+            return;
+        }
+
+        ErrorMessage = null;
+        await LoadGroupAsync(Group.ChannelId, ++_loadVersion).ConfigureAwait(true);
+    }
+
+    [RelayCommand]
     private async Task EvictMemberAsync(GroupMemberItemModel? member, CancellationToken ct)
     {
         var persona = _currentPersona.CurrentPersona;
@@ -708,4 +867,40 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
 
     [RelayCommand]
     private void Close() => _navigation.CloseInspector();
+
+    // Mirrors PersonaProfileDrawerViewModel.LoadDownscaledPngBytes — ≤256px PNG, ≤512 KiB.
+    private static byte[]? LoadDownscaledPngBytes(string path)
+    {
+        try
+        {
+            using var source = new Avalonia.Media.Imaging.Bitmap(path);
+            var largest = Math.Max(source.PixelSize.Width, source.PixelSize.Height);
+            var bitmap = source;
+            Avalonia.Media.Imaging.Bitmap? scaled = null;
+            if (largest > 256)
+            {
+                var ratio = 256.0 / largest;
+                scaled = source.CreateScaledBitmap(
+                    new Avalonia.PixelSize(
+                        Math.Max(1, (int)(source.PixelSize.Width * ratio)),
+                        Math.Max(1, (int)(source.PixelSize.Height * ratio))),
+                    Avalonia.Media.Imaging.BitmapInterpolationMode.HighQuality);
+                bitmap = scaled;
+            }
+
+            using (scaled)
+            using (var ms = new MemoryStream())
+            {
+                bitmap.Save(ms);
+                var bytes = ms.ToArray();
+                return bytes.Length <= Percolator.Domain.Identities.ValueObjects.AvatarPng.MaxBytes
+                    ? bytes
+                    : null;
+            }
+        }
+        catch
+        {
+            return null;
+        }
+    }
 }

@@ -33,6 +33,7 @@ public sealed class GroupCreationDialogViewModelTests
     private Mock<IPersonaRelayQueryService> _relayQueryMock = null!;
     private Mock<IConversationListQueryService> _conversationQueryMock = null!;
     private Mock<IGroupLifecycleService> _groupLifecycleMock = null!;
+    private Mock<Percolator.Desktop.Common.Services.IFilePickerService> _filePickerMock = null!;
     private FakeConversationStateService _conversationStateService = null!;
 
     private RelayEndpoint _relayEndpoint;
@@ -74,6 +75,7 @@ public sealed class GroupCreationDialogViewModelTests
             });
 
         _groupLifecycleMock = new Mock<IGroupLifecycleService>();
+        _filePickerMock = new Mock<Percolator.Desktop.Common.Services.IFilePickerService>();
         _groupLifecycleMock
             .Setup(g => g.CreateGroupAsync(It.IsAny<CreateGroupCommand>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DomainResult<ChannelId>.Success(ChannelId.New()));
@@ -96,6 +98,7 @@ public sealed class GroupCreationDialogViewModelTests
             _conversationQueryMock.Object,
             _conversationStateService,
             _groupLifecycleMock.Object,
+            _filePickerMock.Object,
             TimeProvider.System,
             NullLogger<GroupCreationDialogViewModel>.Instance);
     }
@@ -110,6 +113,7 @@ public sealed class GroupCreationDialogViewModelTests
             _conversationQueryMock.Object,
             _conversationStateService,
             _groupLifecycleMock.Object,
+            _filePickerMock.Object,
             TimeProvider.System,
             NullLogger<GroupCreationDialogViewModel>.Instance);
         act1.Should().Throw<ArgumentNullException>().WithParameterName("dialogContext");
@@ -121,6 +125,7 @@ public sealed class GroupCreationDialogViewModelTests
             _conversationQueryMock.Object,
             _conversationStateService,
             _groupLifecycleMock.Object,
+            _filePickerMock.Object,
             TimeProvider.System,
             NullLogger<GroupCreationDialogViewModel>.Instance);
         act2.Should().Throw<ArgumentNullException>().WithParameterName("contactQueryService");
@@ -172,6 +177,53 @@ public sealed class GroupCreationDialogViewModelTests
             r.RelayEndpoint == _relayEndpoint &&
             r.SelectedMemberIds != null &&
             r.SelectedMemberIds.Contains(_contactId))), Times.Once);
+    }
+
+    [Test]
+    public async Task CreateGroupCommand_PassesDescriptionAndAvatarToLifecycleService()
+    {
+        using var vm = CreateViewModel();
+        await vm.LoadAsync(_dialogContextMock.Object.Data);
+
+        vm.GroupName = "Alpha Team";
+        vm.GroupDescription = "weekly sync channel";
+        vm.GroupAvatarPng = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        vm.Contacts[0].IsSelected = true;
+
+        CreateGroupCommand? captured = null;
+        _groupLifecycleMock
+            .Setup(g => g.CreateGroupAsync(It.IsAny<CreateGroupCommand>(), It.IsAny<CancellationToken>()))
+            .Callback<CreateGroupCommand, CancellationToken>((cmd, _) => captured = cmd)
+            .ReturnsAsync(DomainResult<ChannelId>.Success(ChannelId.New()));
+
+        await vm.CreateGroupCommand.ExecuteAsync(null);
+
+        captured.Should().NotBeNull();
+        captured!.Description.Should().Be("weekly sync channel");
+        captured.Avatar.Should().NotBeNull();
+        captured.Avatar!.MimeType.Should().Be("image/png");
+    }
+
+    [Test]
+    public async Task CreateGroupCommand_OmitsDescriptionAndAvatarWhenUnset()
+    {
+        using var vm = CreateViewModel();
+        await vm.LoadAsync(_dialogContextMock.Object.Data);
+
+        vm.GroupName = "Alpha Team";
+        vm.Contacts[0].IsSelected = true;
+
+        CreateGroupCommand? captured = null;
+        _groupLifecycleMock
+            .Setup(g => g.CreateGroupAsync(It.IsAny<CreateGroupCommand>(), It.IsAny<CancellationToken>()))
+            .Callback<CreateGroupCommand, CancellationToken>((cmd, _) => captured = cmd)
+            .ReturnsAsync(DomainResult<ChannelId>.Success(ChannelId.New()));
+
+        await vm.CreateGroupCommand.ExecuteAsync(null);
+
+        captured.Should().NotBeNull();
+        captured!.Description.Should().BeNull();
+        captured.Avatar.Should().BeNull();
     }
 
     [Test]

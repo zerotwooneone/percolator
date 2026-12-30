@@ -69,6 +69,10 @@ public sealed partial class ConversationSummaryModel : ObservableObject
     [ObservableProperty]
     private ConversationDeliveryStatus _deliveryStatus;
 
+    /// <summary>Row-highlight flag for ItemsRepeater-based sidebar lists ([VIEW-005]).</summary>
+    [ObservableProperty]
+    private bool _isSelected;
+
     public ConversationSummaryModel(
         ChannelId? conversationId,
         PublicIdentityId peerOrGroupId,
