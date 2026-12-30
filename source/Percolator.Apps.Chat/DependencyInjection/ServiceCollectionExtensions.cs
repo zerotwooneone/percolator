@@ -24,6 +24,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IProfileSyncWorkflow, ProfileSyncWorkflow>();
         services.AddScoped<IGroupRosterProfileSyncService, GroupRosterProfileSyncService>();
         services.AddScoped<ChatMediaService>();
+        services.AddSingleton<MediaMetadataSanitizer>();
+        services.AddScoped<IRelayedAttachmentUploadService, RelayedAttachmentUploadService>();
         services.AddScoped<GroupInvitationService>();
         services.AddScoped<Features.Groups.IGroupLifecycleService, Features.Groups.GroupLifecycleService>();
 
