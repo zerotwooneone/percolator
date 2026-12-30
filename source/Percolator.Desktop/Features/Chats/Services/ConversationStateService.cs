@@ -284,6 +284,25 @@ public sealed class ConversationStateService : IConversationStateService
             })
             .AddTo(ref _bag);
 
+        // A2: marking messages read mutates unread state without any ChannelPayloadAppendedEvent
+        // (including the LocalOnly receipt path) — reload so the sidebar unread badge, snippet,
+        // and PushRelayUnreadCounts refresh immediately.
+        eventSubscriber.ObserveEvent<ChannelMessagesReadEvent>()
+            .Subscribe(evt =>
+            {
+                lock (_lock)
+                {
+                    if (_disposed || !_activePersonaId.HasValue) return;
+
+                    if (evt.OwnerIdentityId == _activePersonaId.Value
+                        && _conversationsList.Any(c => c.ConversationId == evt.ChannelId))
+                    {
+                        TriggerReload(_activePersonaId.Value);
+                    }
+                }
+            })
+            .AddTo(ref _bag);
+
         if (_currentPersonaService.CurrentPersona is { } initialPersona && initialPersona.IdentityId.IsValid)
         {
             _ = LoadConversationsInternalAsync(initialPersona.IdentityId, requireAlreadyActive: false, _disposeCts.Token);

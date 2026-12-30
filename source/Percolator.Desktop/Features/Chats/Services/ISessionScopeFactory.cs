@@ -14,7 +14,9 @@ public interface ISessionScopeFactory : IDisposable
 {
     /// <summary>
     /// Retrieves an existing active conversation ViewModel or instantiates a new one
-    /// inside an isolated child DI scope. Evicts the least recently used scope if capacity exceeds 5.
+    /// inside an isolated child DI scope. Evicts the least recently used scope if capacity
+    /// exceeds 5 — skipping (temporarily exceeding capacity for) scopes whose ViewModel
+    /// still owns in-flight or seeding file transfers, so eviction never kills a transfer.
     /// </summary>
     ChatViewModel GetOrCreateChatViewModel(ChannelId channelId);
 

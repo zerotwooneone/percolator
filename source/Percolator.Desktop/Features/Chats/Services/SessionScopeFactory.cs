@@ -113,20 +113,39 @@ public sealed class SessionScopeFactory : ISessionScopeFactory
                 return entry.ViewModel;
             }
 
-            // Evict LRU if at or above capacity
+            // Evict the LRU scope if at or above capacity — but never one that still owns
+            // live transfers. Disposal runs ChatViewModel.DisposeCore → TeardownTransfersOnLock,
+            // which cancels every in-flight/seeding transfer, so capacity eviction walks the
+            // LRU list oldest→newest and picks the first scope whose ViewModel reports no
+            // in-flight or seeding transfers (the exact predicate teardown would cancel).
+            // The transfer engine itself is the session-level ITransferSessionRuntime
+            // singleton, so a surviving scope keeps its transfers alive until they settle;
+            // surplus entries simply extend past MaxCachedScopes and evict on a later call.
             if (_cache.Count >= MaxCachedScopes)
             {
-                var oldestNode = _lruList.Last;
-                if (oldestNode != null)
+                var candidateNode = _lruList.Last;
+                while (candidateNode != null)
                 {
-                    var oldestChannelId = oldestNode.Value;
-                    if (_cache.TryGetValue(oldestChannelId, out var toEvict))
+                    var candidateChannelId = candidateNode.Value;
+                    var older = candidateNode.Previous;
+                    if (_cache.TryGetValue(candidateChannelId, out var candidate)
+                        && !HasLiveTransfers(candidate.ViewModel))
                     {
-                        _cache.Remove(oldestChannelId);
-                        _lruList.RemoveLast();
-                        evicted = (toEvict.Scope, toEvict.ViewModel);
-                        _logger.LogDebug("Evicting LRU chat session for channel {ChannelId}", oldestChannelId);
+                        _cache.Remove(candidateChannelId);
+                        _lruList.Remove(candidateNode);
+                        evicted = (candidate.Scope, candidate.ViewModel);
+                        _logger.LogDebug("Evicting LRU chat session for channel {ChannelId}", candidateChannelId);
+                        break;
                     }
+
+                    candidateNode = older;
+                }
+
+                if (evicted == null)
+                {
+                    _logger.LogDebug(
+                        "All {Count} cached chat sessions report live transfers; cache temporarily exceeds MaxCachedScopes={Max}",
+                        _cache.Count, MaxCachedScopes);
                 }
             }
 
@@ -197,6 +216,37 @@ public sealed class SessionScopeFactory : ISessionScopeFactory
         {
             DisposeScopeEntry(scope, vm);
         }
+    }
+
+    /// <summary>
+    /// True when the ViewModel's transfer list contains any session the eviction-time
+    /// teardown (<c>ChatViewModel.TeardownTransfersOnLock</c>) would cancel —
+    /// <c>IsInFlight</c> or <c>IsSeeding</c>. Reads only the ViewModel's own transfer
+    /// projection, so a session the ViewModel has not yet observed is never counted —
+    /// the same blind spot teardown itself has. A mid-enumeration mutation by the UI
+    /// thread is treated as "live" (conservative: defer eviction rather than cancel).
+    /// </summary>
+    private bool HasLiveTransfers(ChatViewModel viewModel)
+    {
+        try
+        {
+            foreach (var transfer in viewModel.Transfers)
+            {
+                if (transfer.IsInFlight || transfer.IsSeeding)
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex,
+                "Transfer list mutated during eviction check for channel {ChannelId}; treating scope as live",
+                viewModel.ChannelId);
+            return true;
+        }
+
+        return false;
     }
 
     private void DisposeScopeEntry(IServiceScope scope, ChatViewModel viewModel)

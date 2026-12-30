@@ -471,4 +471,94 @@ public sealed class ConversationStateServiceTests
 
         service.Conversations.Should().BeEmpty();
     }
+
+    [Test]
+    public async Task ChannelMessagesReadEvent_TriggersReload_AndClearsUnreadBadge()
+    {
+        var channelId = ChannelId.New();
+        var unreadCount = 2;
+        _conversationQueryMock
+            .Setup(q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new List<ConversationSummaryReadModel>
+            {
+                new(channelId,
+                    ConversationChannelKind.Direct,
+                    _peerId,
+                    "Bob Chat",
+                    "Hey Alice",
+                    (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+                    unreadCount,
+                    _peerId,
+                    IsPendingAcceptance: false,
+                    RelayEndpoint: null,
+                    RelayIdentityId: null)
+            });
+
+        // Null persona suppresses the ctor's auto-load so the sequence is deterministic.
+        _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns((ActivePersonaModel?)null);
+        using var service = CreateService();
+        await service.LoadConversationsForPersonaAsync(_personaId);
+        service.Conversations.Should().ContainSingle();
+        service.Conversations.First().UnreadCount.Should().Be(2);
+
+        // MarkAsReadAsync ran — the query now reports zero unread for the channel.
+        unreadCount = 0;
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.ChannelMessagesReadEvent(
+            channelId,
+            PayloadId.New(),
+            _timeProvider.GetUtcNow(),
+            _personaId,
+            _personaId));
+
+        service.Conversations.First().UnreadCount.Should().Be(0);
+    }
+
+    [Test]
+    public async Task ChannelMessagesReadEvent_ForOtherOwnerOrUnknownChannel_DoesNotReload()
+    {
+        var channelId = ChannelId.New();
+        _conversationQueryMock
+            .Setup(q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<ConversationSummaryReadModel>
+            {
+                new(channelId,
+                    ConversationChannelKind.Direct,
+                    _peerId,
+                    "Bob Chat",
+                    "Hey Alice",
+                    (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+                    2,
+                    _peerId,
+                    IsPendingAcceptance: false,
+                    RelayEndpoint: null,
+                    RelayIdentityId: null)
+            });
+
+        _currentPersonaMock.SetupGet(p => p.CurrentPersona).Returns((ActivePersonaModel?)null);
+        using var service = CreateService();
+        await service.LoadConversationsForPersonaAsync(_personaId);
+
+        // Different owner persona — not ours.
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.ChannelMessagesReadEvent(
+            channelId,
+            PayloadId.New(),
+            _timeProvider.GetUtcNow(),
+            PublicIdentityId.New(),
+            PublicIdentityId.New()));
+
+        // Right owner, but a channel absent from the loaded list.
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.ChannelMessagesReadEvent(
+            ChannelId.New(),
+            PayloadId.New(),
+            _timeProvider.GetUtcNow(),
+            _personaId,
+            _personaId));
+
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(200));
+
+        // Only the explicit initial load ran — no event-driven reload (idempotency check).
+        _conversationQueryMock.Verify(
+            q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
 }

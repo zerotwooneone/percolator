@@ -12,6 +12,10 @@ using Moq;
 using NUnit.Framework;
 using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Messaging;
+using Percolator.Apps.FileTransfer.Domain.Common;
+using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
+using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
+using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Features.Chats.Services;
@@ -31,6 +35,8 @@ public sealed class SessionScopeFactoryTests
     private SessionScopeFactory _factory = null!;
     private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
     private Mock<IChatMessageQueryService> _queryServiceMock = null!;
+    private Mock<IFileTransferQueryService> _ftQueryServiceMock = null!;
+    private Mock<IFileTransferActionHandler> _actionHandlerMock = null!;
 
     [SetUp]
     public void SetUp()
@@ -57,8 +63,12 @@ public sealed class SessionScopeFactoryTests
         services.AddSingleton<ILogger<ChatViewModel>>(NullLogger<ChatViewModel>.Instance);
         services.AddSingleton<ILogger<ChatReloadCoordinator>>(NullLogger<ChatReloadCoordinator>.Instance);
         services.AddSingleton<ILogger<SessionScopeFactory>>(NullLogger<SessionScopeFactory>.Instance);
-        services.AddSingleton(Mock.Of<IFileTransferActionHandler>());
-        services.AddSingleton(Mock.Of<IFileTransferQueryService>());
+        _actionHandlerMock = new Mock<IFileTransferActionHandler>();
+        services.AddSingleton(_actionHandlerMock.Object);
+        _ftQueryServiceMock = new Mock<IFileTransferQueryService>();
+        _ftQueryServiceMock.Setup(q => q.GetAllTransfersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<TransferSessionReadModel>());
+        services.AddSingleton(_ftQueryServiceMock.Object);
         services.AddSingleton(Mock.Of<IDialogService>());
         services.AddSingleton(Mock.Of<IFilePickerService>());
         services.AddSingleton(Mock.Of<IIntroductionQueryService>());
@@ -238,5 +248,99 @@ public sealed class SessionScopeFactoryTests
             It.IsAny<int>(),
             It.IsAny<ulong>(),
             It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static TransferSessionReadModel BuildTransfer(
+        TransferSessionId sessionId, ChannelId channelId, TransferSessionState state) =>
+        new(
+            sessionId,
+            RootBundleName.Parse("bundle.tar"),
+            PublicIdentityId.New(),
+            new TransferTopology.IncomingStaged(PublicIdentityId.New()),
+            null,
+            TotalBundleBytes.FromBytes(1000),
+            TotalBundleBytes.FromBytes(500),
+            TotalBundleBytes.FromBytes(0),
+            SeedRatio.FromMultiplier(0),
+            SeedRatio.FromMultiplier(1.0),
+            CompletedChunkCount.FromInt(5),
+            ChunkCount.FromInt(10),
+            TransferBandwidth.FromBytesPerSecond(100),
+            TransferBandwidth.FromBytesPerSecond(0),
+            StreamCount.Default,
+            PeerCount.FromInt(1),
+            state,
+            TransferRole.Sender,
+            DateTimeOffset.UtcNow,
+            state == TransferSessionState.Completed ? DateTimeOffset.UtcNow : null,
+            channelId);
+
+    [Test]
+    public async Task GetOrCreateChatViewModel_LruEvictionSkipsScopeWithInFlightTransfer()
+    {
+        var channels = new List<ChannelId>();
+        var vms = new List<ChatViewModel>();
+        for (int i = 0; i < 5; i++)
+        {
+            var cid = ChannelId.New();
+            channels.Add(cid);
+            vms.Add(_factory.GetOrCreateChatViewModel(cid));
+        }
+
+        // Give the LRU scope (channels[0]) an in-flight transfer on its channel —
+        // the exact state ChatViewModel.TeardownTransfersOnLock would cancel on Dispose.
+        var sessionId = TransferSessionId.New();
+        _ftQueryServiceMock.Setup(q => q.GetAllTransfersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { BuildTransfer(sessionId, channels[0], TransferSessionState.InFlight) });
+        await vms[0].RefreshTransfersAsync();
+
+        ((IReadOnlyList<FileTransferItemViewModel>)vms[0].Transfers)
+            .Should().ContainSingle(t => t.IsInFlight);
+
+        // Act: a 6th chat forces capacity eviction.
+        _factory.GetOrCreateChatViewModel(ChannelId.New());
+
+        // The live-transfer scope survives (transfer not torn down); the next-oldest
+        // transfer-free scope (channels[1]) is evicted instead.
+        _factory.GetOrCreateChatViewModel(channels[0]).Should().BeSameAs(vms[0]);
+        _factory.GetOrCreateChatViewModel(channels[1]).Should().NotBeSameAs(vms[1]);
+        _actionHandlerMock.Verify(a => a.CancelTransferAsync(
+            sessionId, It.IsAny<TransferTerminationReason>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
+    public async Task GetOrCreateChatViewModel_ScopeBecomesEvictableOnceTransferSettles()
+    {
+        var channels = new List<ChannelId>();
+        var vms = new List<ChatViewModel>();
+        for (int i = 0; i < 5; i++)
+        {
+            var cid = ChannelId.New();
+            channels.Add(cid);
+            vms.Add(_factory.GetOrCreateChatViewModel(cid));
+        }
+
+        var sessionId = TransferSessionId.New();
+        _ftQueryServiceMock.Setup(q => q.GetAllTransfersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { BuildTransfer(sessionId, channels[0], TransferSessionState.InFlight) });
+        await vms[0].RefreshTransfersAsync();
+
+        // 6th chat: channels[0] survives eviction while the transfer is live (survival
+        // asserted in the sibling test; re-requesting it here would promote it to MRU and
+        // perturb the eviction order this test verifies next).
+        _factory.GetOrCreateChatViewModel(ChannelId.New());
+
+        // Transfer settles (still listed, no longer in-flight/seeding) → scope is
+        // eviction-eligible again on the next capacity miss.
+        _ftQueryServiceMock.Setup(q => q.GetAllTransfersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { BuildTransfer(sessionId, channels[0], TransferSessionState.Completed) });
+        await vms[0].RefreshTransfersAsync();
+
+        _factory.GetOrCreateChatViewModel(ChannelId.New());
+
+        _factory.GetOrCreateChatViewModel(channels[0]).Should().NotBeSameAs(vms[0]);
+        // Disposal of the settled scope must not cancel the already-completed transfer.
+        _actionHandlerMock.Verify(a => a.CancelTransferAsync(
+            sessionId, It.IsAny<TransferTerminationReason>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

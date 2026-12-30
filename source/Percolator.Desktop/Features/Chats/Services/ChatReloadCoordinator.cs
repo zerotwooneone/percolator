@@ -90,6 +90,10 @@ public sealed class ChatReloadCoordinator : IDisposable
 
     /// <summary>
     /// Stream of reloaded message batches emitted after debounced database queries.
+    /// Emitted exclusively by the debounced <see cref="TriggerReload"/> pipeline —
+    /// <see cref="ReloadImmediateAsync"/> deliberately does not emit here; its return value
+    /// is the single authoritative delivery path for immediate loads, so consumers process
+    /// each batch exactly once.
     /// </summary>
     public Observable<IReadOnlyList<ChatMessageReadModel>> MessagesLoaded => _messagesLoaded;
 
@@ -106,21 +110,23 @@ public sealed class ChatReloadCoordinator : IDisposable
 
     /// <summary>
     /// Directly executes an immediate, non-debounced read from SQLite (e.g. for initial view load).
+    /// The returned list is the single authoritative delivery path — this method intentionally
+    /// does not emit <see cref="MessagesLoaded"/> (reserved for debounced <see cref="TriggerReload"/>
+    /// reloads), so callers must consume the return value rather than expecting a stream emission.
+    /// The query runs off the UI thread via <see cref="OffUiThread"/> — Microsoft.Data.Sqlite's
+    /// *Async APIs are synchronous under the hood, so an unwrapped call would block the caller.
     /// </summary>
     public async Task<IReadOnlyList<ChatMessageReadModel>> ReloadImmediateAsync(int limit = 100, CancellationToken ct = default)
     {
         if (_disposed) return Array.Empty<ChatMessageReadModel>();
 
         var nowMs = (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-        var messages = await _queryService.GetMessagesAsync(
+        return await OffUiThread.RunAsync(t => _queryService.GetMessagesAsync(
             _channelId,
             before: null,
             limit: limit,
             currentTimestampMs: nowMs,
-            ct: ct).ConfigureAwait(false);
-
-        _messagesLoaded.OnNext(messages);
-        return messages;
+            ct: t), ct).ConfigureAwait(false);
     }
 
     public void Dispose()
