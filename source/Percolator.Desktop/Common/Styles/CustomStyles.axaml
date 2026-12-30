@@ -2,21 +2,76 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
+    <!-- Danger palette ([STYLE-005]): FluentAvalonia's SystemFillColorCriticalBrush flips to
+         a light pastel in the Dark variant, which washes out the white label. Pin readable
+         reds per theme variant instead. -->
+    <Styles.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default"> <!-- Dark variant -->
+                    <SolidColorBrush x:Key="DangerButtonBackgroundBrush" Color="#C4423B" />
+                    <SolidColorBrush x:Key="DangerButtonPointerOverBrush" Color="#D7513F" />
+                    <SolidColorBrush x:Key="DangerButtonPressedBrush" Color="#A93528" />
+                    <SolidColorBrush x:Key="DangerButtonDisabledBrush" Color="#5E2A26" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="DangerButtonBackgroundBrush" Color="#C42B1C" />
+                    <SolidColorBrush x:Key="DangerButtonPointerOverBrush" Color="#B02418" />
+                    <SolidColorBrush x:Key="DangerButtonPressedBrush" Color="#8F1A11" />
+                    <SolidColorBrush x:Key="DangerButtonDisabledBrush" Color="#D98B86" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Styles.Resources>
+
     <!-- Destructive action button ([STYLE-002], [STYLE-004], [STYLE-008]):
          baseline brushes via classed style setter so :pointerover triggers still apply. -->
     <Style Selector="Button.danger">
-        <Setter Property="Background" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+        <Setter Property="Background" Value="{DynamicResource DangerButtonBackgroundBrush}" />
         <Setter Property="Foreground" Value="White" />
         <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
         <Style Selector="^:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SystemFillColorCriticalBackgroundBrush}" />
+            <Setter Property="Background" Value="{DynamicResource DangerButtonPointerOverBrush}" />
         </Style>
         <Style Selector="^:pressed /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SystemFillColorCriticalBrush}" />
+            <Setter Property="Background" Value="{DynamicResource DangerButtonPressedBrush}" />
         </Style>
         <Style Selector="^:disabled /template/ ContentPresenter">
-            <Setter Property="Background" Value="{DynamicResource SystemFillColorCriticalBackgroundBrush}" />
+            <Setter Property="Background" Value="{DynamicResource DangerButtonDisabledBrush}" />
             <Setter Property="Opacity" Value="0.5" />
+        </Style>
+    </Style>
+
+    <!-- Conversation row in ItemsRepeater-backed sidebar lists ([VIEW-005]) — flat button
+         row with hover/pressed/selected chrome replacing ListBox selection visuals. -->
+    <Style Selector="Button.conversation-row">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
+        <Setter Property="Padding" Value="8,4" />
+        <Style Selector="^:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="^:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+        </Style>
+        <Style Selector="^.selected /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="^.selected:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
+        </Style>
+    </Style>
+
+    <!-- Collapsible sidebar section header chevron host. -->
+    <Style Selector="ToggleButton.section-toggle">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
+        <Setter Property="Padding" Value="4,2" />
+        <Style Selector="^:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+        </Style>
+        <Style Selector="^:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}" />
         </Style>
     </Style>
 

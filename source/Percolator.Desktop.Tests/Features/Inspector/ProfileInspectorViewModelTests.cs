@@ -47,6 +47,8 @@ public sealed class ProfileInspectorViewModelTests
     private Mock<IPersonaAvatarCache> _avatarCacheMock = null!;
     private Mock<IGroupMemberQueryService> _groupMembersMock = null!;
     private Mock<IGroupEpochQueryService> _groupEpochsMock = null!;
+    private Mock<IGroupProfileQueryService> _groupProfileMock = null!;
+    private Mock<IFilePickerService> _filePickerMock = null!;
     private Mock<IConversationMuteStateService> _muteMock = null!;
     private Mock<IInspectorActionService> _actionsMock = null!;
     private Mock<IClipboardService> _clipboardMock = null!;
@@ -80,6 +82,8 @@ public sealed class ProfileInspectorViewModelTests
         _avatarCacheMock = new Mock<IPersonaAvatarCache>();
         _groupMembersMock = new Mock<IGroupMemberQueryService>();
         _groupEpochsMock = new Mock<IGroupEpochQueryService>();
+        _groupProfileMock = new Mock<IGroupProfileQueryService>();
+        _filePickerMock = new Mock<IFilePickerService>();
         _muteMock = new Mock<IConversationMuteStateService>();
         _actionsMock = new Mock<IInspectorActionService>();
         _clipboardMock = new Mock<IClipboardService>();
@@ -146,11 +150,13 @@ public sealed class ProfileInspectorViewModelTests
         _avatarCacheMock.Object,
         _groupMembersMock.Object,
         _groupEpochsMock.Object,
+        _groupProfileMock.Object,
         _muteMock.Object,
         _actionsMock.Object,
         _clipboardMock.Object,
         _dialogsMock.Object,
         _windowsMock.Object,
+        _filePickerMock.Object,
         _eventBus,
         TimeProvider.System,
         NullLogger<ProfileInspectorViewModel>.Instance);
@@ -330,7 +336,7 @@ public sealed class ProfileInspectorViewModelTests
     }
 
     [Test]
-    public void SelectedConversationChanged_WhileOpen_TracksNewTarget()
+    public void SelectedConversationChanged_WhileOpen_ClosesInspector()
     {
         using var vm = CreateViewModel();
         var peerA = PublicIdentityId.New();
@@ -346,11 +352,280 @@ public sealed class ProfileInspectorViewModelTests
 
         _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, peerA));
         vm.DirectPeer!.PeerId.Should().Be(peerA);
+        _navigation.IsInspectorOpen.CurrentValue.Should().BeTrue();
 
         _navigation.SelectConversation(convB);
 
-        vm.DirectPeer!.PeerId.Should().Be(peerB,
-            "the drawer follows the selected conversation while it is open");
+        _navigation.IsInspectorOpen.CurrentValue.Should().BeFalse(
+            "the inspector is a per-conversation surface, not a master-detail companion");
+    }
+
+    [Test]
+    public void InspectorTitle_ReflectsOpenVariant()
+    {
+        using var vm = CreateViewModel();
+        vm.InspectorTitle.Should().Be("Inspector");
+
+        _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, PublicIdentityId.New()));
+        vm.InspectorTitle.Should().Be("Contact Info");
+
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+        vm.InspectorTitle.Should().Be("Group Info");
+
+        _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.Relay, PublicIdentityId.New()));
+        vm.InspectorTitle.Should().Be("Relay Info");
+    }
+
+    [Test]
+    public void OpenInspector_DirectPeer_LoadsPersistedTimerOption()
+    {
+        using var vm = CreateViewModel();
+        var peerId = PublicIdentityId.New();
+        var channelId = ChannelId.New();
+        _conversations.BackingList.Add(new ConversationSummaryModel(
+            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            null, "", DateTimeOffset.UtcNow));
+        _actionsMock
+            .Setup(a => a.GetDirectChannelTimerAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((uint?)300u);
+
+        _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, peerId));
+
+        vm.SelectedTimerOption.Should().NotBeNull();
+        vm.SelectedTimerOption!.Seconds.Should().Be(300u);
+    }
+
+    [Test]
+    public async Task SelectedTimerOption_AppliesImmediatelyToDirectChannel()
+    {
+        using var vm = CreateViewModel();
+        var peerId = PublicIdentityId.New();
+        var channelId = ChannelId.New();
+        _conversations.BackingList.Add(new ConversationSummaryModel(
+            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            null, "", DateTimeOffset.UtcNow));
+
+        var applied = new TaskCompletionSource<uint?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _actionsMock
+            .Setup(a => a.SetDisappearingTimerAsync(channelId, It.IsAny<uint?>(), It.IsAny<CancellationToken>()))
+            .Callback<ChannelId, uint?, CancellationToken>((_, s, _) => applied.TrySetResult(s))
+            .ReturnsAsync(DomainResult.Success());
+
+        _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, peerId));
+        vm.SelectedTimerOption = Percolator.Desktop.Features.Inspector.Models.DisappearingTimerOption.All
+            .Single(o => o.Seconds == 300u);
+
+        var appliedSeconds = await applied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        appliedSeconds.Should().Be(300u, "apply-on-select persists the preset without an Apply button");
+    }
+
+    [Test]
+    public async Task SelectedTimerOption_OffPreset_ClearsTimer()
+    {
+        using var vm = CreateViewModel();
+        var peerId = PublicIdentityId.New();
+        var channelId = ChannelId.New();
+        _conversations.BackingList.Add(new ConversationSummaryModel(
+            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            null, "", DateTimeOffset.UtcNow));
+
+        var applied = new TaskCompletionSource<uint?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _actionsMock
+            .Setup(a => a.SetDisappearingTimerAsync(channelId, It.IsAny<uint?>(), It.IsAny<CancellationToken>()))
+            .Callback<ChannelId, uint?, CancellationToken>((_, s, _) => applied.TrySetResult(s))
+            .ReturnsAsync(DomainResult.Success());
+        // Seed an active timer so selecting Off is a real state change (no-op selection
+        // short-circuits inside OnSelectedTimerOptionChanged when the value is already Off).
+        _actionsMock
+            .Setup(a => a.GetDirectChannelTimerAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(300u);
+
+        _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, peerId));
+        vm.SelectedTimerOption = Percolator.Desktop.Features.Inspector.Models.DisappearingTimerOption.Off;
+
+        var appliedSeconds = await applied.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        appliedSeconds.Should().BeNull("the Off preset clears the timer (null → disabled)");
+    }
+
+    [Test]
+    public async Task TimerChangedEvent_RefreshesSelectedOption()
+    {
+        using var vm = CreateViewModel();
+        var peerId = PublicIdentityId.New();
+        var channelId = ChannelId.New();
+        _conversations.BackingList.Add(new ConversationSummaryModel(
+            channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
+            null, "", DateTimeOffset.UtcNow));
+        _actionsMock
+            .Setup(a => a.GetDirectChannelTimerAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((uint?)300u);
+
+        _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, peerId));
+        vm.SelectedTimerOption!.Seconds.Should().Be(300u);
+
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.ChannelDisappearingTimerChangedEvent(
+            channelId, 3600u, DateTimeOffset.UtcNow, _personaId, peerId));
+
+        vm.SelectedTimerOption!.Seconds.Should().Be(3600u,
+            "inbound ExpirationTimerUpdate refreshes the combo selection live");
+    }
+
+    [Test]
+    public void OpenInspector_Group_PersistedTimerAndDescription_Load()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        _groupProfileMock
+            .Setup(g => g.GetGroupProfileAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GroupProfileReadModel(
+                channelId, "Team Title", 3600u, new GroupAvatarState.None(),
+                GroupDescription.Create("ops channel").Value,
+                new List<GroupMemberReadModel>()));
+
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        vm.Group!.Title.Should().Be("Team Title");
+        vm.Group.Description.Should().Be("ops channel");
+        vm.DescriptionDraft.Should().Be("ops channel");
+        vm.SelectedTimerOption.Should().NotBeNull();
+        vm.SelectedTimerOption!.Seconds.Should().Be(3600u);
+    }
+
+    [Test]
+    public void OpenInspector_Group_NonAdmin_HidesAdminControls()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        var bobId = PublicIdentityId.New();
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Member, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow)),
+                new(bobId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        vm.Group!.IsLocalPersonaAdmin.Should().BeFalse();
+        vm.Group.Members.Should().OnlyContain(m => !m.CanEvict && !m.CanPromote && !m.CanDemote,
+            "non-admin viewers never see admin affordances");
+    }
+
+    [Test]
+    public void OpenInspector_Group_LastAdmin_DemoteDisabled()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        var bobId = PublicIdentityId.New();
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow)),
+                new(bobId, ChannelRole.Member, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        var self = vm.Group!.Members.Single(m => m.MemberId == _personaId);
+        self.CanDemote.Should().BeTrue();
+        self.IsDemoteEnabled.Should().BeFalse("the last remaining admin cannot be demoted");
+        self.DemoteDisabledReason.Should().NotBeNullOrEmpty();
+
+        var bob = vm.Group.Members.Single(m => m.MemberId == bobId);
+        bob.CanPromote.Should().BeTrue();
+        bob.CanDemote.Should().BeFalse();
+    }
+
+    [Test]
+    public void OpenInspector_Group_TwoAdmins_DemoteEnabled()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        var bobId = PublicIdentityId.New();
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow)),
+                new(bobId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        vm.Group!.Members.Should().OnlyContain(m => m.CanDemote && m.IsDemoteEnabled,
+            "with two admins, either can step down");
+    }
+
+    [Test]
+    public async Task PromoteMember_PersistsRoleChange()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        var bobId = PublicIdentityId.New();
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow)),
+                new(bobId, ChannelRole.Member, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+
+        ChannelRole appliedRole = ChannelRole.Member;
+        _actionsMock
+            .Setup(a => a.ChangeGroupMemberRoleAsync(
+                channelId, _personaId, bobId, It.IsAny<ChannelRole>(), It.IsAny<CancellationToken>()))
+            .Callback<ChannelId, PublicIdentityId, PublicIdentityId, ChannelRole, CancellationToken>(
+                (_, _, _, role, _) => appliedRole = role)
+            .ReturnsAsync(DomainResult.Success());
+
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        await vm.PromoteMemberCommand.ExecuteAsync(vm.Group!.Members.Single(m => m.MemberId == bobId));
+
+        appliedRole.Should().Be(ChannelRole.Admin);
+        vm.ErrorMessage.Should().BeNull();
+    }
+
+    [Test]
+    public async Task SaveGroupDescription_PersistsAndUpdatesSurface()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+        _actionsMock
+            .Setup(a => a.SetGroupDescriptionAsync(
+                channelId, _personaId, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DomainResult.Success());
+
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        vm.DescriptionDraft = "weekly sync notes";
+        await vm.SaveGroupDescriptionCommand.ExecuteAsync(null);
+
+        vm.Group!.Description.Should().Be("weekly sync notes");
+        vm.ErrorMessage.Should().BeNull();
     }
 
     [Test]
@@ -380,15 +655,18 @@ public sealed class ProfileInspectorViewModelTests
             channelId, peerId, "Bob", ConversationChannelKind.Direct, ConversationRouteType.Relayed,
             null, "", DateTimeOffset.UtcNow));
 
+        var muteApplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _muteMock
+            .Setup(m => m.SetMuteAsync(
+                _personaId, channelId, MuteDurationPreset.Always,
+                It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .Callback(() => muteApplied.TrySetResult())
+            .Returns(Task.CompletedTask);
+
         _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, peerId));
         vm.SelectedMutePreset = MuteDurationPreset.Always;
 
-        // fire-and-forget apply on the immediate sync context — yield until the mock records the call
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (DateTime.UtcNow < deadline && _muteMock.Invocations.Count == 0)
-        {
-            await Task.Yield();
-        }
+        await muteApplied.Task.WaitAsync(TimeSpan.FromSeconds(5));
         _muteMock.Verify(m => m.SetMuteAsync(
             _personaId, channelId, MuteDurationPreset.Always,
             It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Once);

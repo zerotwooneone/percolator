@@ -4,6 +4,7 @@ namespace Percolator.Desktop.Features.Chats.ViewModels;
 
 using System;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,6 +15,7 @@ using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Application.Delivery.Ports;
 using Percolator.Application.Ports;
+using Percolator.Desktop.Common.Services;
 using Percolator.Desktop.Common.Windowing;
 using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Chats.Models;
@@ -35,6 +37,7 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
     private readonly IConversationListQueryService _conversationQueryService;
     private readonly IConversationStateService _conversationStateService;
     private readonly IGroupLifecycleService _groupLifecycleService;
+    private readonly IFilePickerService _filePickerService;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<GroupCreationDialogViewModel> _logger;
 
@@ -55,6 +58,20 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
     [ObservableProperty]
     private string? _errorMessage;
 
+    [ObservableProperty]
+    private string _groupDescription = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasGroupAvatar))]
+    private byte[]? _groupAvatarPng;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasGroupAvatar))]
+    private string? _groupAvatarFileName;
+
+    /// <summary>True once an avatar PNG has been staged for upload.</summary>
+    public bool HasGroupAvatar => GroupAvatarPng is { Length: > 0 };
+
     public ObservableCollection<PersonaRelayLinkReadModel> AvailableRelays { get; } = new();
     public ObservableCollection<ContactSelectionItemModel> Contacts { get; } = new();
 
@@ -69,6 +86,7 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
         IConversationListQueryService conversationQueryService,
         IConversationStateService conversationStateService,
         IGroupLifecycleService groupLifecycleService,
+        IFilePickerService filePickerService,
         TimeProvider timeProvider,
         ILogger<GroupCreationDialogViewModel> logger)
     {
@@ -78,6 +96,7 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
         _conversationQueryService = conversationQueryService ?? throw new ArgumentNullException(nameof(conversationQueryService));
         _conversationStateService = conversationStateService ?? throw new ArgumentNullException(nameof(conversationStateService));
         _groupLifecycleService = groupLifecycleService ?? throw new ArgumentNullException(nameof(groupLifecycleService));
+        _filePickerService = filePickerService ?? throw new ArgumentNullException(nameof(filePickerService));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
@@ -161,6 +180,36 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
         CreateGroupCommand.NotifyCanExecuteChanged();
     }
 
+    [RelayCommand]
+    private async Task BrowseAvatarAsync(CancellationToken ct)
+    {
+        var paths = await _filePickerService
+            .PickFilesAsync("Select Group Avatar", allowMultiple: false, ct)
+            .ConfigureAwait(true);
+        if (paths.Count == 0)
+        {
+            return;
+        }
+
+        var png = await Task.Run(() => LoadDownscaledPngBytes(paths[0]), ct).ConfigureAwait(true);
+        if (png is null)
+        {
+            ErrorMessage = "The selected file could not be loaded as an image, or exceeds 512 KiB after downscaling.";
+            return;
+        }
+
+        ErrorMessage = null;
+        GroupAvatarPng = png;
+        GroupAvatarFileName = Path.GetFileName(paths[0]);
+    }
+
+    [RelayCommand]
+    private void ClearAvatar()
+    {
+        GroupAvatarPng = null;
+        GroupAvatarFileName = null;
+    }
+
     [RelayCommand(CanExecute = nameof(CanCreate))]
     private async Task CreateGroupAsync(CancellationToken ct)
     {
@@ -169,14 +218,20 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
 
         var selectedMemberIds = Contacts.Where(c => c.IsSelected).Select(c => c.IdentityId).ToList();
         var groupName = GroupName.Trim();
+        var description = string.IsNullOrWhiteSpace(GroupDescription) ? null : GroupDescription.Trim();
         var relay = SelectedRelay;
+        var avatarPng = GroupAvatarPng;
 
         IsLoading = true;
         try
         {
+            using var avatarStream = avatarPng is null ? null : new MemoryStream(avatarPng);
+            var avatar = avatarStream is null ? null : new GroupAvatarUpload(avatarStream, "image/png");
             var result = await OffUiThread.RunAsync(
                     t => _groupLifecycleService.CreateGroupAsync(
-                        new CreateGroupCommand(_activePersonaId, groupName, relay.Endpoint, selectedMemberIds), t).AsTask(),
+                        new CreateGroupCommand(
+                            _activePersonaId, groupName, relay.Endpoint, selectedMemberIds,
+                            description, avatar), t).AsTask(),
                     ct)
                 .ConfigureAwait(true);
 
@@ -233,5 +288,41 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
         }
         Contacts.Clear();
         base.DisposeCore();
+    }
+
+    // Mirrors PersonaProfileDrawerViewModel.LoadDownscaledPngBytes — ≤256px PNG, ≤512 KiB.
+    private static byte[]? LoadDownscaledPngBytes(string path)
+    {
+        try
+        {
+            using var source = new Avalonia.Media.Imaging.Bitmap(path);
+            var largest = Math.Max(source.PixelSize.Width, source.PixelSize.Height);
+            var bitmap = source;
+            Avalonia.Media.Imaging.Bitmap? scaled = null;
+            if (largest > 256)
+            {
+                var ratio = 256.0 / largest;
+                scaled = source.CreateScaledBitmap(
+                    new Avalonia.PixelSize(
+                        Math.Max(1, (int)(source.PixelSize.Width * ratio)),
+                        Math.Max(1, (int)(source.PixelSize.Height * ratio))),
+                    Avalonia.Media.Imaging.BitmapInterpolationMode.HighQuality);
+                bitmap = scaled;
+            }
+
+            using (scaled)
+            using (var ms = new MemoryStream())
+            {
+                bitmap.Save(ms);
+                var bytes = ms.ToArray();
+                return bytes.Length <= Percolator.Domain.Identities.ValueObjects.AvatarPng.MaxBytes
+                    ? bytes
+                    : null;
+            }
+        }
+        catch
+        {
+            return null;
+        }
     }
 }

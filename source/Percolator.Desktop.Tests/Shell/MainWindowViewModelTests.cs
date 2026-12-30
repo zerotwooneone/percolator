@@ -129,6 +129,7 @@ public sealed class MainWindowViewModelTests
             _dialogServiceMock.Object,
             _peerDeletionWorkflowMock.Object,
             new Mock<IDesktopSettingsRepository>().Object,
+            new Mock<IInspectorActionService>().Object,
             NullLogger<ChatsSidebarViewModel>.Instance);
 
         var eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(
@@ -142,11 +143,13 @@ public sealed class MainWindowViewModelTests
             new Mock<IPersonaAvatarCache>().Object,
             new Mock<Percolator.Apps.Chat.Features.Groups.IGroupMemberQueryService>().Object,
             new Mock<Percolator.Apps.Chat.Features.Groups.IGroupEpochQueryService>().Object,
+            new Mock<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>().Object,
             new Mock<IConversationMuteStateService>().Object,
             new Mock<IInspectorActionService>().Object,
             new Mock<IClipboardService>().Object,
             _dialogServiceMock.Object,
             _windowManagerMock.Object,
+            new Mock<Percolator.Desktop.Common.Services.IFilePickerService>().Object,
             eventBus,
             TimeProvider.System,
             NullLogger<ProfileInspectorViewModel>.Instance);
