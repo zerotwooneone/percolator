@@ -286,8 +286,6 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
         SeedRatio enforcedSeedRatio = targetSeedRatio ?? SeedRatio.Unlimited;
         bool effectiveIsGroup = isGroupTransfer || recipients.Count > 1;
 
-        using TransferSessionCertificateMaterial certMaterial = await _certificateStore.GetOrCreateAsync(sessionId, ct);
-
         TransferSession session = effectiveIsGroup
             ? TransferSession.CreateOutgoingMultiPeer(sessionId, localInitiator, recipients, manifest, enforcedSeedRatio, _clock)
             : TransferSession.CreateOutgoing1to1(sessionId, localInitiator, recipients[0], manifest, enforcedSeedRatio, _clock);
@@ -341,6 +339,9 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
                 blobRef.EncryptionKey,
                 blobRef.BaseNonce));
         }
+
+        // Cert minted last so early failures leave zero persisted artifacts.
+        using TransferSessionCertificateMaterial certMaterial = await _certificateStore.GetOrCreateAsync(sessionId, ct);
 
         // Announce as Seeder to the blinded Exchange swarm tracker (zero Persona IDs, zero IP candidates)
         var announceOutcome = await _trackerPort.AnnounceAsync(
@@ -666,13 +667,32 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
         bool resumingFromVaultLock = !_runtime.HasActiveSession(sessionId) &&
             session.State is TransferSessionState.InFlight or TransferSessionState.Seeding or TransferSessionState.Stalled;
 
+        // Resolve + credential before the Resume mutation so failure leaves Paused state intact.
+        TransferSessionTransportContext? transportContext = await _transportStore.GetTransportContextAsync(sessionId, ct);
+        RelayEndpoint? relayEndpoint = null;
+        RelayTransferCredential? transferCredential = null;
+        if (transportContext != null)
+        {
+            var relayResolve = await _channelRelayLookup.ResolveRelayAsync(transportContext.ChannelId, ct).ConfigureAwait(false);
+            if (relayResolve.IsFailure)
+                return DomainResult.Failure(relayResolve.Error);
+            relayEndpoint = relayResolve.Value;
+
+            DomainResult<RelayTransferCredential> credentialResult = await _relayTransferCredentialClient.GetTransferCredentialAsync(
+                relayEndpoint,
+                transportContext.LocalIdentityId,
+                ct).ConfigureAwait(false);
+            if (credentialResult.IsFailure)
+                return DomainResult.Failure(credentialResult.Error);
+            transferCredential = credentialResult.Value;
+        }
+
         DomainResult result = resumingFromVaultLock
             ? DomainResult.Success()
             : session.Resume(_clock);
 
         if (result.IsSuccess)
         {
-            TransferSessionTransportContext? transportContext = await _transportStore.GetTransportContextAsync(sessionId, ct);
             if (transportContext?.LocalRootPath != null &&
                 session.Role == TransferRole.Recipient &&
                 !session.IsDownloadComplete)
@@ -689,31 +709,18 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
 
             await _sessionRepository.SaveSessionAsync(session, ct);
 
-            if (transportContext != null)
+            if (transportContext != null && relayEndpoint is { } announceEndpoint && transferCredential is { } announceCredential)
             {
                 SwarmPeerRole role = session.Role == TransferRole.Sender || session.IsDownloadComplete
                     ? SwarmPeerRole.Seeder
                     : SwarmPeerRole.Leecher;
 
-                var relayResolve = await _channelRelayLookup.ResolveRelayAsync(transportContext.ChannelId, ct).ConfigureAwait(false);
-                if (relayResolve.IsFailure)
-                    return DomainResult.Failure(relayResolve.Error);
-                RelayEndpoint relayEndpoint = relayResolve.Value;
-
-                DomainResult<RelayTransferCredential> credentialResult = await _relayTransferCredentialClient.GetTransferCredentialAsync(
-                    relayEndpoint,
-                    transportContext.LocalIdentityId,
-                    ct).ConfigureAwait(false);
-                if (credentialResult.IsFailure)
-                    return DomainResult.Failure(credentialResult.Error);
-                RelayTransferCredential transferCredential = credentialResult.Value;
-
                 var announceOutcome = await _trackerPort.AnnounceAsync(
                     transportContext.SwarmRendezvousId,
                     transportContext.EphemeralPeerId,
                     role,
-                    relayEndpoint,
-                    transferCredential,
+                    announceEndpoint,
+                    announceCredential,
                     ct: ct);
                 if (announceOutcome.IsFailure)
                     return DomainResult.Failure(announceOutcome.Error);
@@ -869,17 +876,24 @@ public sealed class FileTransferActionHandler : IFileTransferActionHandler
 
     private async ValueTask UnregisterFromTrackerAsync(TransferSessionTransportContext transportContext, CancellationToken ct)
     {
-        var relayResolve = await _channelRelayLookup.ResolveRelayAsync(transportContext.ChannelId, ct).ConfigureAwait(false);
-        if (relayResolve.IsFailure)
+        try
         {
-            return; // Best-effort: tracker unreachable must not block session teardown.
-        }
+            var relayResolve = await _channelRelayLookup.ResolveRelayAsync(transportContext.ChannelId, ct).ConfigureAwait(false);
+            if (relayResolve.IsFailure)
+            {
+                return;
+            }
 
-        await _trackerPort.UnregisterAsync(
-            transportContext.SwarmRendezvousId,
-            transportContext.EphemeralPeerId,
-            relayResolve.Value,
-            ct: ct).ConfigureAwait(false);
+            await _trackerPort.UnregisterAsync(
+                transportContext.SwarmRendezvousId,
+                transportContext.EphemeralPeerId,
+                relayResolve.Value,
+                ct: ct).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Best-effort: lookup or tracker failures must not block session teardown.
+        }
     }
 
     private static PublicIdentityId DetermineCancelTarget(TransferSession session, PublicIdentityId localIdentity)
