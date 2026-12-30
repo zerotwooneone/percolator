@@ -9,19 +9,23 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using NUnit.Framework;
+using ObservableCollections;
 using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Chats.ViewModels;
+using Percolator.Desktop.Features.Inspector.Services;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
@@ -50,6 +54,12 @@ public sealed class ChatViewModelTests
     private Mock<Percolator.Application.Ports.IPeerContactQueryService> _peerContactQueryMock = null!;
     private Mock<Percolator.Desktop.Common.Services.IToastService> _toastServiceMock = null!;
     private Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService> _relayStateServiceMock = null!;
+    private Mock<IClipboardService> _clipboardServiceMock = null!;
+    private Mock<IDesktopSettingsRepository> _settingsRepositoryMock = null!;
+    private Mock<IInspectorActionService> _inspectorActionsMock = null!;
+    private Mock<IRelayedAttachmentUploadService> _relayedUploadMock = null!;
+    private Mock<IEmojiCatalogService> _emojiCatalogMock = null!;
+    private IServiceProvider _serviceProvider = null!;
     private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
     private SynchronizationContext? _previousSyncContext;
 
@@ -98,7 +108,40 @@ public sealed class ChatViewModelTests
         _peerContactQueryMock = new Mock<Percolator.Application.Ports.IPeerContactQueryService>();
         _toastServiceMock = new Mock<Percolator.Desktop.Common.Services.IToastService>();
         _relayStateServiceMock = new Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService>();
+        _relayStateServiceMock.Setup(r => r.Relays)
+            .Returns(new ObservableList<Percolator.Desktop.Features.Transports.Models.RelayChannelModel>().CreateView(r => r));
+        _clipboardServiceMock = new Mock<IClipboardService>();
+        _settingsRepositoryMock = new Mock<IDesktopSettingsRepository>();
+        _settingsRepositoryMock
+            .Setup(r => r.GetAppSettingAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string?)null);
+        _inspectorActionsMock = new Mock<IInspectorActionService>();
+        _inspectorActionsMock
+            .Setup(a => a.GetDirectChannelTimerAsync(It.IsAny<ChannelId>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((uint?)null);
+        _relayedUploadMock = new Mock<IRelayedAttachmentUploadService>();
+        _emojiCatalogMock = new Mock<IEmojiCatalogService>();
         _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
+
+        // Channel-scope stand-in: ActivatorUtilities resolves the composer's
+        // dependencies from this provider (mirrors SessionScopeFactory's scope).
+        var services = new ServiceCollection();
+        services.AddSingleton(_chatServiceMock.Object);
+        services.AddSingleton<IConversationStateService>(_conversationStateService);
+        services.AddSingleton<IChatDraftStateService>(_draftStateService);
+        services.AddSingleton(_currentPersonaServiceMock.Object);
+        services.AddSingleton(_relayedUploadMock.Object);
+        services.AddSingleton(_filePickerMock.Object);
+        services.AddSingleton(_settingsRepositoryMock.Object);
+        services.AddSingleton(_actionHandlerMock.Object);
+        services.AddSingleton(_toastServiceMock.Object);
+        services.AddSingleton(_relayStateServiceMock.Object);
+        services.AddSingleton(_peerContactQueryMock.Object);
+        services.AddSingleton(_ftQueryServiceMock.Object);
+        services.AddSingleton<Percolator.PluginSdk.Events.IEventSubscriber>(_eventBus);
+        services.AddSingleton<ILogger<ChatComposerViewModel>>(NullLogger<ChatComposerViewModel>.Instance);
+        services.AddTransient(_ => new EmojiPickerViewModel(_emojiCatalogMock.Object, _timeProvider));
+        _serviceProvider = services.BuildServiceProvider();
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
                 _channelId,
@@ -119,6 +162,7 @@ public sealed class ChatViewModelTests
         _conversationStateService.Dispose();
         _draftStateService.Dispose();
         _eventBus.Dispose();
+        (_serviceProvider as IDisposable)?.Dispose();
     }
 
     private ChatViewModel CreateViewModel()
@@ -144,6 +188,13 @@ public sealed class ChatViewModelTests
             _peerContactQueryMock.Object,
             _toastServiceMock.Object,
             _relayStateServiceMock.Object,
+            new ChatComposerViewModelFactory(_serviceProvider),
+            () => _serviceProvider.GetRequiredService<EmojiPickerViewModel>(),
+            Mock.Of<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>(),
+            Mock.Of<Percolator.PluginSdk.IBlobStorageService>(),
+            _clipboardServiceMock.Object,
+            _settingsRepositoryMock.Object,
+            _inspectorActionsMock.Object,
             _eventBus);
     }
 
@@ -171,6 +222,13 @@ public sealed class ChatViewModelTests
             _peerContactQueryMock.Object,
             _toastServiceMock.Object,
             _relayStateServiceMock.Object,
+            new ChatComposerViewModelFactory(_serviceProvider),
+            () => _serviceProvider.GetRequiredService<EmojiPickerViewModel>(),
+            Mock.Of<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>(),
+            Mock.Of<Percolator.PluginSdk.IBlobStorageService>(),
+            _clipboardServiceMock.Object,
+            _settingsRepositoryMock.Object,
+            _inspectorActionsMock.Object,
             _eventBus);
         act1.Should().Throw<ArgumentNullException>().WithParameterName("chatService");
 
@@ -195,6 +253,13 @@ public sealed class ChatViewModelTests
             _peerContactQueryMock.Object,
             _toastServiceMock.Object,
             _relayStateServiceMock.Object,
+            new ChatComposerViewModelFactory(_serviceProvider),
+            () => _serviceProvider.GetRequiredService<EmojiPickerViewModel>(),
+            Mock.Of<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>(),
+            Mock.Of<Percolator.PluginSdk.IBlobStorageService>(),
+            _clipboardServiceMock.Object,
+            _settingsRepositoryMock.Object,
+            _inspectorActionsMock.Object,
             _eventBus);
         act2.Should().Throw<ArgumentNullException>().WithParameterName("queryService");
 
@@ -219,6 +284,13 @@ public sealed class ChatViewModelTests
             _peerContactQueryMock.Object,
             _toastServiceMock.Object,
             _relayStateServiceMock.Object,
+            new ChatComposerViewModelFactory(_serviceProvider),
+            () => _serviceProvider.GetRequiredService<EmojiPickerViewModel>(),
+            Mock.Of<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>(),
+            Mock.Of<Percolator.PluginSdk.IBlobStorageService>(),
+            _clipboardServiceMock.Object,
+            _settingsRepositoryMock.Object,
+            _inspectorActionsMock.Object,
             _eventBus);
         act3.Should().Throw<ArgumentNullException>().WithParameterName("fileTransferActionHandler");
 
@@ -243,6 +315,13 @@ public sealed class ChatViewModelTests
             _peerContactQueryMock.Object,
             _toastServiceMock.Object,
             _relayStateServiceMock.Object,
+            new ChatComposerViewModelFactory(_serviceProvider),
+            () => _serviceProvider.GetRequiredService<EmojiPickerViewModel>(),
+            Mock.Of<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>(),
+            Mock.Of<Percolator.PluginSdk.IBlobStorageService>(),
+            _clipboardServiceMock.Object,
+            _settingsRepositoryMock.Object,
+            _inspectorActionsMock.Object,
             _eventBus);
         act4.Should().Throw<ArgumentNullException>().WithParameterName("fileTransferQueryService");
 
@@ -267,6 +346,13 @@ public sealed class ChatViewModelTests
             _peerContactQueryMock.Object,
             _toastServiceMock.Object,
             _relayStateServiceMock.Object,
+            new ChatComposerViewModelFactory(_serviceProvider),
+            () => _serviceProvider.GetRequiredService<EmojiPickerViewModel>(),
+            Mock.Of<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>(),
+            Mock.Of<Percolator.PluginSdk.IBlobStorageService>(),
+            _clipboardServiceMock.Object,
+            _settingsRepositoryMock.Object,
+            _inspectorActionsMock.Object,
             _eventBus);
         act5.Should().Throw<ArgumentNullException>().WithParameterName("dialogService");
 
@@ -291,6 +377,13 @@ public sealed class ChatViewModelTests
             _peerContactQueryMock.Object,
             _toastServiceMock.Object,
             _relayStateServiceMock.Object,
+            new ChatComposerViewModelFactory(_serviceProvider),
+            () => _serviceProvider.GetRequiredService<EmojiPickerViewModel>(),
+            Mock.Of<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>(),
+            Mock.Of<Percolator.PluginSdk.IBlobStorageService>(),
+            _clipboardServiceMock.Object,
+            _settingsRepositoryMock.Object,
+            _inspectorActionsMock.Object,
             _eventBus);
         act6.Should().Throw<ArgumentNullException>().WithParameterName("filePickerService");
 
@@ -315,6 +408,13 @@ public sealed class ChatViewModelTests
             _peerContactQueryMock.Object,
             _toastServiceMock.Object,
             _relayStateServiceMock.Object,
+            new ChatComposerViewModelFactory(_serviceProvider),
+            () => _serviceProvider.GetRequiredService<EmojiPickerViewModel>(),
+            Mock.Of<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>(),
+            Mock.Of<Percolator.PluginSdk.IBlobStorageService>(),
+            _clipboardServiceMock.Object,
+            _settingsRepositoryMock.Object,
+            _inspectorActionsMock.Object,
             _eventBus);
         act7.Should().Throw<ArgumentNullException>().WithParameterName("introductionQueryService");
     }
@@ -326,40 +426,36 @@ public sealed class ChatViewModelTests
 
         using var vm = CreateViewModel();
 
-        vm.ComposerText.Should().Be("Unsent text");
-        vm.CursorPosition.Should().Be(4);
-        vm.ComposerAttachments.Should().ContainSingle().Which.Should().Be("att.png");
-        vm.ExpireAfterSeconds.Should().Be(300);
-        vm.ExpiringTimerLabel.Should().Be("5m");
+        // Wave 3: the composer owns the draft — attachment file names and the
+        // ephemeral per-message timer are intentionally not restored.
+        vm.Composer.ComposerText.Should().Be("Unsent text");
+        vm.Composer.CaretIndex.Should().Be(4);
+        vm.Composer.ComposerAttachments.Should().BeEmpty();
+        vm.ExpiringTimerLabel.Should().Be("Off");
     }
 
     [Test]
     public void ComposerText_WhenChanged_PersistsToVolatileDraftService()
     {
         using var vm = CreateViewModel();
-        vm.ComposerText = "Typing new message...";
+        vm.Composer.ComposerText = "Typing new message...";
 
         var draft = _draftStateService.GetDraft(_myPersonaId, _channelId);
         draft.Text.Should().Be("Typing new message...");
     }
 
     [Test]
-    public void CycleDisappearingTimerCommand_CyclesThroughPresets()
+    public void DisappearingTimerHeader_ReflectsPersistedChannelTimer()
     {
+        // A3: the header indicator reads the persisted channel timer (no local toggle).
+        _inspectorActionsMock
+            .Setup(a => a.GetDirectChannelTimerAsync(_channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((uint?)3600);
+        _conversationStateService.RegisterDirectConversation(PublicIdentityId.New(), "Bob", _channelId);
+
         using var vm = CreateViewModel();
-        vm.ExpireAfterSeconds.Should().BeNull();
-        vm.ExpiringTimerLabel.Should().Be("Off");
 
-        vm.CycleDisappearingTimerCommand.Execute(null);
-        vm.ExpireAfterSeconds.Should().Be(30);
-        vm.ExpiringTimerLabel.Should().Be("30s");
-
-        vm.CycleDisappearingTimerCommand.Execute(null);
-        vm.ExpireAfterSeconds.Should().Be(300);
-        vm.ExpiringTimerLabel.Should().Be("5m");
-
-        vm.CycleDisappearingTimerCommand.Execute(null);
-        vm.ExpireAfterSeconds.Should().Be(3600);
+        vm.IsExpiringMessagesEnabled.Should().BeTrue();
         vm.ExpiringTimerLabel.Should().Be("1h");
     }
 
@@ -369,12 +465,12 @@ public sealed class ChatViewModelTests
         _conversationStateService.RegisterDirectConversation(PublicIdentityId.New(), "Bob", _channelId);
 
         using var vm = CreateViewModel();
-        vm.ComposerText = "Hello Bob!";
-        vm.CanSendMessage.Should().BeTrue();
+        vm.Composer.ComposerText = "Hello Bob!";
+        vm.Composer.CanSendMessage.Should().BeTrue();
 
-        await vm.SendMessageCommand.ExecuteAsync(null);
+        await vm.Composer.SendMessageCommand.ExecuteAsync(null);
 
-        vm.ComposerText.Should().BeEmpty();
+        vm.Composer.ComposerText.Should().BeEmpty();
         var draft = _draftStateService.GetDraft(_myPersonaId, _channelId);
         draft.Text.Should().BeEmpty();
 
@@ -384,7 +480,7 @@ public sealed class ChatViewModelTests
     }
 
     [Test]
-    public async Task MessageExpiration_TransitionsToTombstone_WhenTimeAdvances()
+    public async Task MessageExpiration_RemovesRow_WhenTimeAdvances()
     {
         var now = _timeProvider.GetUtcNow();
         var expiresAtUnixMs = (ulong)now.AddSeconds(30).ToUnixTimeMilliseconds();
@@ -424,8 +520,9 @@ public sealed class ChatViewModelTests
         // Advance time past expiration (e.g. 31 seconds)
         _timeProvider.Advance(TimeSpan.FromSeconds(31));
 
+        // Signal-style vanish: the expired row is removed, not tombstoned in place.
+        vm.Messages.Should().BeEmpty();
         messageVm.IsExpired.Should().BeTrue();
-        messageVm.IsTombstone.Should().BeTrue();
         messageVm.DisplayContent.Should().Be("This message was deleted");
     }
 
@@ -449,9 +546,11 @@ public sealed class ChatViewModelTests
         using var vm = CreateViewModel();
 
         vm.IsPendingOutbound.Should().BeTrue();
-        vm.ComposerText = "Hello?";
-        vm.CanSendMessage.Should().BeFalse();
-        vm.SendMessageCommand.CanExecute(null).Should().BeFalse();
+        vm.Composer.ComposerText = "Hello?";
+        vm.Composer.Gate.Should().Be(ComposerGate.PendingAcceptance);
+        vm.Composer.IsInputEnabled.Should().BeFalse();
+        vm.Composer.CanSendMessage.Should().BeFalse();
+        vm.Composer.SendMessageCommand.CanExecute(null).Should().BeFalse();
     }
 
     private ChatMessageReadModel BuildMessage(

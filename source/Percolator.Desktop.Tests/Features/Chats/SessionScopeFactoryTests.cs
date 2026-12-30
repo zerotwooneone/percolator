@@ -80,6 +80,29 @@ public sealed class SessionScopeFactoryTests
         services.AddSingleton(Mock.Of<Percolator.Desktop.Features.Transports.Services.IRelayStateService>());
         services.AddSingleton<Percolator.PluginSdk.Events.IEventSubscriber>(new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance));
 
+        // Wave 3 ctor additions + nested ChatComposerViewModel dependencies.
+        services.AddSingleton(Mock.Of<IClipboardService>());
+        var settingsRepoMock = new Mock<Percolator.Desktop.Common.Storage.IDesktopSettingsRepository>();
+        settingsRepoMock
+            .Setup(r => r.GetAppSettingAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string?)null);
+        services.AddSingleton(settingsRepoMock.Object);
+        var inspectorActionsMock = new Mock<Percolator.Desktop.Features.Inspector.Services.IInspectorActionService>();
+        inspectorActionsMock
+            .Setup(a => a.GetDirectChannelTimerAsync(It.IsAny<ChannelId>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((uint?)null);
+        services.AddSingleton(inspectorActionsMock.Object);
+        services.AddSingleton(Mock.Of<Percolator.Apps.Chat.Features.Media.IRelayedAttachmentUploadService>());
+        services.AddSingleton<ILogger<ChatComposerViewModel>>(NullLogger<ChatComposerViewModel>.Instance);
+        services.AddTransient(_ => new EmojiPickerViewModel(
+            Mock.Of<Percolator.Desktop.Features.Chats.Services.IEmojiCatalogService>(),
+            TimeProvider.System));
+        services.AddTransient<Func<EmojiPickerViewModel>>(sp => sp.GetRequiredService<EmojiPickerViewModel>);
+        services.AddSingleton<Percolator.Desktop.Features.Chats.Services.IChatComposerViewModelFactory,
+            Percolator.Desktop.Features.Chats.Services.ChatComposerViewModelFactory>();
+        services.AddSingleton(Mock.Of<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>());
+        services.AddSingleton(Mock.Of<Percolator.PluginSdk.IBlobStorageService>());
+
         _serviceProvider = services.BuildServiceProvider();
         var scopeFactory = _serviceProvider.GetRequiredService<IServiceScopeFactory>();
 

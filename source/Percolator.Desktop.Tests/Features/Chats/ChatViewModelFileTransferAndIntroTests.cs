@@ -9,12 +9,15 @@ using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using NUnit.Framework;
+using ObservableCollections;
 using Percolator.Application.Ports;
 using Percolator.Apps.Chat.Features.Introductions;
+using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;
 using Percolator.Apps.FileTransfer.Domain.Common;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
@@ -22,8 +25,10 @@ using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Features.TransferNegotiation;
 using Percolator.Apps.FileTransfer.Ports;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Features.Chats.Services;
 using Percolator.Desktop.Features.Chats.ViewModels;
+using Percolator.Desktop.Features.Inspector.Services;
 using Percolator.Desktop.Features.Shell.Models;
 using Percolator.Domain.Channels.ValueObjects;
 using Percolator.Domain.Common;
@@ -55,6 +60,12 @@ public sealed class ChatViewModelFileTransferAndIntroTests
     private Mock<Percolator.Application.Ports.IPeerContactQueryService> _peerContactQueryMock = null!;
     private Mock<Percolator.Desktop.Common.Services.IToastService> _toastServiceMock = null!;
     private Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService> _relayStateServiceMock = null!;
+    private Mock<IClipboardService> _clipboardServiceMock = null!;
+    private Mock<IDesktopSettingsRepository> _settingsRepositoryMock = null!;
+    private Mock<IInspectorActionService> _inspectorActionsMock = null!;
+    private Mock<IRelayedAttachmentUploadService> _relayedUploadMock = null!;
+    private Mock<IEmojiCatalogService> _emojiCatalogMock = null!;
+    private IServiceProvider _serviceProvider = null!;
     private Percolator.Infrastructure.Events.InMemoryEventBus _eventBus = null!;
     private SynchronizationContext? _previousSyncContext;
     private string _tempDir = null!;
@@ -107,7 +118,38 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _peerContactQueryMock = new Mock<Percolator.Application.Ports.IPeerContactQueryService>();
         _toastServiceMock = new Mock<Percolator.Desktop.Common.Services.IToastService>();
         _relayStateServiceMock = new Mock<Percolator.Desktop.Features.Transports.Services.IRelayStateService>();
+        _relayStateServiceMock.Setup(r => r.Relays)
+            .Returns(new ObservableList<Percolator.Desktop.Features.Transports.Models.RelayChannelModel>().CreateView(r => r));
+        _clipboardServiceMock = new Mock<IClipboardService>();
+        _settingsRepositoryMock = new Mock<IDesktopSettingsRepository>();
+        _settingsRepositoryMock
+            .Setup(r => r.GetAppSettingAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string?)null);
+        _inspectorActionsMock = new Mock<IInspectorActionService>();
+        _inspectorActionsMock
+            .Setup(a => a.GetDirectChannelTimerAsync(It.IsAny<ChannelId>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((uint?)null);
+        _relayedUploadMock = new Mock<IRelayedAttachmentUploadService>();
+        _emojiCatalogMock = new Mock<IEmojiCatalogService>();
         _eventBus = new Percolator.Infrastructure.Events.InMemoryEventBus(NullLogger<Percolator.Infrastructure.Events.InMemoryEventBus>.Instance);
+
+        // Channel-scope stand-in for the nested composer (mirrors SessionScopeFactory).
+        var services = new ServiceCollection();
+        services.AddSingleton(_chatServiceMock.Object);
+        services.AddSingleton<IConversationStateService>(_conversationStateService);
+        services.AddSingleton<IChatDraftStateService>(_draftStateService);
+        services.AddSingleton(_currentPersonaServiceMock.Object);
+        services.AddSingleton(_relayedUploadMock.Object);
+        services.AddSingleton(_filePickerMock.Object);
+        services.AddSingleton(_settingsRepositoryMock.Object);
+        services.AddSingleton(_actionHandlerMock.Object);
+        services.AddSingleton(_toastServiceMock.Object);
+        services.AddSingleton(_relayStateServiceMock.Object);
+        services.AddSingleton(_peerContactQueryMock.Object);
+        services.AddSingleton<Percolator.PluginSdk.Events.IEventSubscriber>(_eventBus);
+        services.AddSingleton<ILogger<ChatComposerViewModel>>(NullLogger<ChatComposerViewModel>.Instance);
+        services.AddTransient(_ => new EmojiPickerViewModel(_emojiCatalogMock.Object, _timeProvider));
+        _serviceProvider = services.BuildServiceProvider();
 
         _queryServiceMock.Setup(q => q.GetMessagesAsync(
                 _channelId,
@@ -131,6 +173,7 @@ public sealed class ChatViewModelFileTransferAndIntroTests
         _conversationStateService.Dispose();
         _draftStateService.Dispose();
         _eventBus.Dispose();
+        (_serviceProvider as IDisposable)?.Dispose();
         if (Directory.Exists(_tempDir))
         {
             try { Directory.Delete(_tempDir, true); } catch { }
@@ -160,93 +203,18 @@ public sealed class ChatViewModelFileTransferAndIntroTests
             _peerContactQueryMock.Object,
             _toastServiceMock.Object,
             _relayStateServiceMock.Object,
+            new ChatComposerViewModelFactory(_serviceProvider),
+            () => _serviceProvider.GetRequiredService<EmojiPickerViewModel>(),
+            Mock.Of<Percolator.Apps.Chat.Features.Groups.IGroupProfileQueryService>(),
+            Mock.Of<Percolator.PluginSdk.IBlobStorageService>(),
+            _clipboardServiceMock.Object,
+            _settingsRepositoryMock.Object,
+            _inspectorActionsMock.Object,
             _eventBus);
     }
 
-    [Test]
-    public async Task SendFile_IPDisclosureDeclined_DoesNotOpenPickerNorInitiateTransfer()
-    {
-        // Arrange: User declines disclosure
-        _dialogServiceMock.Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DialogResult.None);
-
-        using var vm = CreateViewModel();
-
-        // Act
-        await vm.SendFileCommand.ExecuteAsync(null);
-
-        // Assert
-        _dialogServiceMock.Verify(d => d.ShowAsync(
-            It.Is<DialogRequest>(r => r.Title.Contains("IP Disclosure") && r.Message.Contains("reveals your IP address")),
-            It.IsAny<CancellationToken>()), Times.Once);
-
-        _filePickerMock.Verify(p => p.PickFilesAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
-        _actionHandlerMock.Verify(a => a.InitiateTransferAsync(
-            It.IsAny<ChannelId>(),
-            It.IsAny<PublicIdentityId>(),
-            It.IsAny<IReadOnlyList<PublicIdentityId>>(),
-            It.IsAny<RootDirectoryPath>(),
-            It.IsAny<IReadOnlyList<SanitizedRelativePath>>(),
-            It.IsAny<DirectWanPolicy>(),
-            It.IsAny<RootBundleName>(),
-            It.IsAny<SeedRatio>(),
-            It.IsAny<bool>(),
-            It.IsAny<IProgress<TransferPreparationProgress>?>(),
-            It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Test]
-    public async Task SendFile_IPDisclosureAccepted_InitiatesTransferWithVerbatimNotice()
-    {
-        // Arrange: User accepts disclosure
-        DialogRequest? capturedRequest = null;
-        _dialogServiceMock.Setup(d => d.ShowAsync(It.IsAny<DialogRequest>(), It.IsAny<CancellationToken>()))
-            .Callback<DialogRequest, CancellationToken, global::Percolator.Desktop.Common.Windowing.IWindowHandle?>((req, _, _) => capturedRequest = req)
-            .ReturnsAsync(DialogResult.Primary);
-
-        var testFile = Path.Combine(_tempDir, "document.pdf");
-        await File.WriteAllTextAsync(testFile, "test data");
-
-        _filePickerMock.Setup(p => p.PickFilesAsync(It.IsAny<string>(), true, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { testFile });
-
-        var expectedSessionId = TransferSessionId.New();
-        _actionHandlerMock.Setup(a => a.InitiateTransferAsync(
-                _channelId,
-                _myPersonaId,
-                It.Is<IReadOnlyList<PublicIdentityId>>(r => r.Contains(_remotePeerId)),
-                It.IsAny<RootDirectoryPath>(),
-                It.IsAny<IReadOnlyList<SanitizedRelativePath>>(),
-                DirectWanPolicy.ExplicitlyAllowed,
-                It.IsAny<RootBundleName>(),
-                null,
-                false,
-                It.IsAny<IProgress<TransferPreparationProgress>?>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DomainResult<TransferSessionId>.Success(expectedSessionId));
-
-        using var vm = CreateViewModel();
-
-        // Act
-        await vm.SendFileCommand.ExecuteAsync(null);
-
-        // Assert
-        capturedRequest.Should().NotBeNull();
-        capturedRequest!.Message.Should().Contain("Direct P2P file transfer connects directly to Bob (and group swarm peers) without relaying through the Exchange. This reveals your IP address to participating peers.");
-
-        _actionHandlerMock.Verify(a => a.InitiateTransferAsync(
-            _channelId,
-            _myPersonaId,
-            It.Is<IReadOnlyList<PublicIdentityId>>(r => r.Contains(_remotePeerId)),
-            It.IsAny<RootDirectoryPath>(),
-            It.IsAny<IReadOnlyList<SanitizedRelativePath>>(),
-            DirectWanPolicy.ExplicitlyAllowed,
-            It.IsAny<RootBundleName>(),
-            null,
-            false,
-            It.IsAny<IProgress<TransferPreparationProgress>?>(),
-            It.IsAny<CancellationToken>()), Times.Once);
-    }
+    // NOTE: outbound P2P SendFile now lives on ChatComposerViewModel (in-composer
+    // disclosure banner + persisted opt-out) and is covered by ChatComposerViewModelTests.
 
     [Test]
     public async Task AcceptTransfer_IPDisclosureDeclined_DoesNotOpenFolderPickerNorAccept()

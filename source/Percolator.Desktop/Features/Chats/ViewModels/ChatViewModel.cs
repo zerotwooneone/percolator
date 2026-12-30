@@ -16,9 +16,10 @@ using Microsoft.Extensions.Logging;
 using ObservableCollections;
 using Percolator.Application.Connections.Events;
 using Percolator.Application.Ports;
+using Percolator.Apps.Chat.Features.Groups;
 using Percolator.Apps.Chat.Features.Introductions;
+using Percolator.Apps.Chat.Features.Media;
 using Percolator.Apps.Chat.Features.Messaging;
-using Percolator.Apps.Chat.Features.Profiles;
 using Percolator.Apps.Chat.Features.Reactions;
 using Percolator.Apps.FileTransfer.Domain.ManifestManagement;
 using Percolator.Apps.FileTransfer.Domain.TransferNegotiation;
@@ -29,13 +30,16 @@ using Percolator.Desktop.Common;
 using Percolator.Desktop.Common.Collections;
 using Percolator.Desktop.Common.Navigation;
 using Percolator.Desktop.Common.Services;
+using Percolator.Desktop.Common.Storage;
 using Percolator.Desktop.Common.Threading;
 using Percolator.Desktop.Features.Chats.Models;
 using Percolator.Desktop.Features.Chats.Services;
+using Percolator.Desktop.Features.Inspector.Services;
 using Percolator.Desktop.Features.Transports.Models;
 using Percolator.Desktop.Features.Transports.Services;
 using Percolator.Desktop.ViewModels;
 using Percolator.Domain.Channels.ValueObjects;
+using Percolator.Domain.Common;
 using Percolator.Domain.Identities;
 using Percolator.Domain.Identities.ValueObjects;
 using Percolator.PluginSdk;
@@ -43,16 +47,21 @@ using Percolator.PluginSdk.Events;
 using R3;
 
 /// <summary>
-/// Primary conversation ViewModel governing active chat transcripts, real-time message ingress,
-/// volatile draft persistence, and disappearing message expiration countdowns ([DESK-07], [VM-001]).
+/// Primary conversation ViewModel governing the active chat transcript ([DESK-07], [VM-001]).
+/// Wave 3: composes the Wave-2 surfaces — <see cref="ChatComposerViewModel"/> owns drafting,
+/// sending and P2P transfers; this VM owns the heterogeneous transcript rows
+/// (<see cref="IChatTranscriptItem"/>), backward pagination, mark-read + receipt policy,
+/// and per-message <see cref="ChatMessageActions"/> wiring.
 /// </summary>
 public sealed partial class ChatViewModel : ViewModelBase
 {
+    private const int BackwardPageSize = 50;
+    private static readonly TimeSpan MarkReadThrottle = TimeSpan.FromSeconds(2);
+
     private readonly ChannelId _channelId;
     private readonly IChatService _chatService;
     private readonly IChatMessageQueryService _queryService;
     private readonly IConversationStateService _conversationStateService;
-    private readonly IChatDraftStateService _draftStateService;
     private readonly ICurrentPersonaService _currentPersonaService;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ChatViewModel> _logger;
@@ -67,6 +76,13 @@ public sealed partial class ChatViewModel : ViewModelBase
     private readonly IPeerContactQueryService _peerContactQuery;
     private readonly IToastService _toastService;
     private readonly IRelayStateService _relayStateService;
+    private readonly IChatComposerViewModelFactory _composerFactory;
+    private readonly Func<EmojiPickerViewModel> _emojiPickerViewModelFactory;
+    private readonly IGroupProfileQueryService _groupProfileQuery;
+    private readonly IBlobStorageService _blobStorage;
+    private readonly IClipboardService _clipboardService;
+    private readonly IDesktopSettingsRepository _settingsRepository;
+    private readonly IInspectorActionService _inspectorActions;
     private PublicIdentityId? _remotePeerId;
 
     /// <summary>
@@ -79,42 +95,75 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     private readonly ObservableList<ChatMessageViewModel> _messagesList = new();
     private readonly Dictionary<PayloadId, ChatMessageModel> _modelsById = new();
+
+    /// <summary>Ids covered by the most recent head-snapshot reload; backward-paginated
+    /// rows merge below that window and are not evicted by head reloads.</summary>
+    private HashSet<PayloadId> _headWindowIds = new();
     private readonly ChatReloadCoordinator _reloadCoordinator;
     private readonly object _lock = new();
+
+    private readonly ObservableList<IChatTranscriptItem> _transcriptRows = new();
+
+    /// <summary>Unread count captured at conversation open, before mark-read clears it.</summary>
+    private int _initialUnreadCount;
+    private bool _unreadCountCaptured;
+    private bool _unreadDividerAnchored;
+    private PayloadId? _unreadDividerMessageId;
+
+    private bool _sendReadReceipts = true;
+    private DateTimeOffset _lastMarkReadRequest = DateTimeOffset.MinValue;
 
     private readonly ObservableList<FileTransferItemViewModel> _transfersList = new();
     private readonly object _transfersLock = new();
 
     public ChannelId ChannelId => _channelId;
 
+    /// <summary>Per-channel composer (draft/send/reply/edit/P2P attach) created inside the
+    /// channel's DI scope so its scoped dependencies share this conversation's lifetime.</summary>
+    public ChatComposerViewModel Composer { get; }
+
     [ObservableProperty]
     private string _conversationTitle = "Conversation";
+
+    /// <summary>Peer avatar bytes for the header pill (null → identicon fallback).</summary>
+    [ObservableProperty]
+    private byte[]? _conversationAvatarBytes;
+
+    /// <summary>Identity-key hex backing the header pill's identicon.</summary>
+    [ObservableProperty]
+    private string _headerIdentityKeyHex = string.Empty;
 
     [ObservableProperty]
     private ConversationRouteType _routeType = ConversationRouteType.Relayed;
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(SendMessageCommand))]
     private bool _isPendingOutbound;
-
-    [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(SendMessageCommand))]
-    private string _composerText = string.Empty;
-
-    [ObservableProperty]
-    private int _cursorPosition;
-
-    [ObservableProperty]
-    private int? _expireAfterSeconds;
 
     [ObservableProperty]
     private bool _isExpiringMessagesEnabled;
 
     [ObservableProperty]
-    private string _expiringTimerLabel = "4 weeks";
+    private string _expiringTimerLabel = "Off";
 
     [ObservableProperty]
     private bool _isLoading;
+
+    /// <summary>Backward-pagination in flight; drives the transcript header spinner.</summary>
+    [ObservableProperty]
+    private bool _isLoadingOlder;
+
+    /// <summary>Whether older pages remain on the channel (false once a short page lands).</summary>
+    [ObservableProperty]
+    private bool _hasOlderMessages = true;
+
+    /// <summary>True when the transcript holds no message rows (empty-state placeholder).</summary>
+    [ObservableProperty]
+    private bool _isTranscriptEmpty = true;
+
+    /// <summary>Mirrors <see cref="IShellNavigationStateService.IsInspectorOpen"/> for the
+    /// header toggle's active state; kept as a VM property so headless tests can assert it.</summary>
+    [ObservableProperty]
+    private bool _isInspectorOpen;
 
     [ObservableProperty]
     private bool _hasActiveTransfers;
@@ -122,7 +171,7 @@ public sealed partial class ChatViewModel : ViewModelBase
     [ObservableProperty]
     private bool _is1To1Conversation;
 
-    /// <summary>DESK-12: peer key rotated and needs review — drives the amber banner.</summary>
+    /// <summary>DESK-12: peer key rotated and needs review — mirrors the composer's urgent gate.</summary>
     [ObservableProperty]
     private bool _safetyNumberNeedsApproval;
 
@@ -144,14 +193,19 @@ public sealed partial class ChatViewModel : ViewModelBase
     [ObservableProperty]
     private IntroductionConsentId? _pendingIntroductionRequestId;
 
+    /// <summary>Flat VM list retained for tests/header grouping; the view binds <see cref="TranscriptItems"/>.</summary>
     public INotifyCollectionChangedSynchronizedViewList<ChatMessageViewModel> Messages { get; }
+
+    /// <summary>Heterogeneous transcript rows (header / date separators / unread divider / messages).</summary>
+    public INotifyCollectionChangedSynchronizedViewList<IChatTranscriptItem> TranscriptItems { get; }
+
     public INotifyCollectionChangedSynchronizedViewList<FileTransferItemViewModel> Transfers { get; }
     public ObservableList<ConversationSummaryModel> AvailableCandidatesForIntro { get; } = new();
 
-    public ObservableList<string> ComposerAttachments { get; } = new();
+    /// <summary>Raised when a reply quote is invoked — the view scrolls the parent row into view.</summary>
+    public event Action<PayloadId>? JumpToMessageRequested;
 
-    public bool CanSendMessage => !IsPendingOutbound &&
-        (!string.IsNullOrWhiteSpace(ComposerText) || ComposerAttachments.Count > 0);
+    public string RouteBadgeText => RouteType == ConversationRouteType.Relayed ? "Relayed" : RouteType.ToString();
 
     public ChatViewModel(
         ChannelId channelId,
@@ -174,13 +228,20 @@ public sealed partial class ChatViewModel : ViewModelBase
         IPeerContactQueryService peerContactQuery,
         IToastService toastService,
         IRelayStateService relayStateService,
+        IChatComposerViewModelFactory composerFactory,
+        Func<EmojiPickerViewModel> emojiPickerViewModelFactory,
+        IGroupProfileQueryService groupProfileQuery,
+        IBlobStorageService blobStorage,
+        IClipboardService clipboardService,
+        IDesktopSettingsRepository settingsRepository,
+        IInspectorActionService inspectorActions,
         IEventSubscriber eventSubscriber)
     {
         _channelId = channelId;
         _chatService = chatService ?? throw new ArgumentNullException(nameof(chatService));
         _queryService = queryService ?? throw new ArgumentNullException(nameof(queryService));
         _conversationStateService = conversationStateService ?? throw new ArgumentNullException(nameof(conversationStateService));
-        _draftStateService = draftStateService ?? throw new ArgumentNullException(nameof(draftStateService));
+        ArgumentNullException.ThrowIfNull(draftStateService);
         _currentPersonaService = currentPersonaService ?? throw new ArgumentNullException(nameof(currentPersonaService));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -197,6 +258,13 @@ public sealed partial class ChatViewModel : ViewModelBase
         _peerContactQuery = peerContactQuery ?? throw new ArgumentNullException(nameof(peerContactQuery));
         _toastService = toastService ?? throw new ArgumentNullException(nameof(toastService));
         _relayStateService = relayStateService ?? throw new ArgumentNullException(nameof(relayStateService));
+        _composerFactory = composerFactory ?? throw new ArgumentNullException(nameof(composerFactory));
+        _emojiPickerViewModelFactory = emojiPickerViewModelFactory ?? throw new ArgumentNullException(nameof(emojiPickerViewModelFactory));
+        _groupProfileQuery = groupProfileQuery ?? throw new ArgumentNullException(nameof(groupProfileQuery));
+        _blobStorage = blobStorage ?? throw new ArgumentNullException(nameof(blobStorage));
+        _clipboardService = clipboardService ?? throw new ArgumentNullException(nameof(clipboardService));
+        _settingsRepository = settingsRepository ?? throw new ArgumentNullException(nameof(settingsRepository));
+        _inspectorActions = inspectorActions ?? throw new ArgumentNullException(nameof(inspectorActions));
         ArgumentNullException.ThrowIfNull(eventSubscriber);
 
         var view = _messagesList.CreateView(x => x);
@@ -204,6 +272,12 @@ public sealed partial class ChatViewModel : ViewModelBase
             ? view.ToNotifyCollectionChanged(SynchronizationContextCollectionEventDispatcher.Current)
             : view.ToNotifyCollectionChanged();
         Messages.AddTo(ref Bag);
+
+        var rowsView = _transcriptRows.CreateView(x => x);
+        TranscriptItems = SynchronizationContext.Current != null
+            ? rowsView.ToNotifyCollectionChanged(SynchronizationContextCollectionEventDispatcher.Current)
+            : rowsView.ToNotifyCollectionChanged();
+        TranscriptItems.AddTo(ref Bag);
 
         var transfersView = _transfersList.CreateView(x => x);
         Transfers = SynchronizationContext.Current != null
@@ -237,6 +311,14 @@ public sealed partial class ChatViewModel : ViewModelBase
             })
             .AddTo(ref Bag);
 
+        // Inspector drawer open state → header toggle active styling.
+        if (_navigationService.IsInspectorOpen is { } inspectorOpen)
+        {
+            inspectorOpen
+                .Subscribe(v => IsInspectorOpen = v)
+                .AddTo(ref Bag);
+        }
+
         // DESK-12: key rotation / verification events refresh the amber banner live.
         eventSubscriber.ObserveEvent<PeerIdentityKeyChangedEvent>()
             .SubscribeAwait(async (evt, ct) =>
@@ -257,8 +339,40 @@ public sealed partial class ChatViewModel : ViewModelBase
             }, AwaitOperation.Sequential)
             .AddTo(ref Bag);
 
+        // A3: peer-applied disappearing-timer changes refresh the header indicator live.
+        eventSubscriber.ObserveEvent<ChannelDisappearingTimerChangedEvent>()
+            .Subscribe(evt =>
+            {
+                if (evt.ChannelId == _channelId)
+                {
+                    ApplyDisappearingTimer(evt.TimerSeconds);
+                }
+            })
+            .AddTo(ref Bag);
+
+        // A2: local marks and peer receipt applications refresh the transcript snapshot.
+        eventSubscriber.ObserveEvent<ChannelMessagesReadEvent>()
+            .Subscribe(evt =>
+            {
+                if (evt.ChannelId == _channelId)
+                {
+                    _reloadCoordinator.TriggerReload();
+                }
+            })
+            .AddTo(ref Bag);
+
+        // Per-channel composer resolved inside the channel's DI scope (SessionScopeFactory
+        // pattern) — scoped deps (IChatService, IRelayedAttachmentUploadService) share the
+        // channel lifetime and are disposed with the scope.
+        Composer = _composerFactory.Create(channelId);
+        Composer.MessageSent += OnComposerMessageSent;
+        Composer.TransfersChanged += OnComposerTransfersChanged;
+        Composer.ReviewSafetyNumberRequested += OnComposerReviewSafetyNumber;
+        Composer.QuickEditRequested += OnComposerQuickEdit;
+        Composer.EmojiPickerViewModelFactory = _emojiPickerViewModelFactory;
+
         UpdateConversationMetadata();
-        RestoreVolatileDraft();
+        SyncTranscriptRows();
 
         // Expiring message countdown timer & transfer polling: ticks every 1 second
         Observable.Interval(TimeSpan.FromSeconds(1), _timeProvider)
@@ -266,10 +380,17 @@ public sealed partial class ChatViewModel : ViewModelBase
             .Subscribe(_ => OnPeriodicTimerTick())
             .AddTo(ref Bag);
 
+        // Read-receipt posture (A2 mutual reciprocity) + persisted disappearing timer (A3).
+        _ = LoadReadReceiptPreferenceAsync();
+        _ = RefreshDisappearingTimerAsync();
+
         // Initial message and transfer load
         _ = LoadInitialMessagesAsync();
         _ = RefreshTransfersAndPendingIntroductionsAsync();
     }
+
+    /// <summary>Re-runs the paginated message query (e.g., after channel history was cleared).</summary>
+    public void TriggerMessageReload() => _reloadCoordinator.TriggerReload();
 
     private void OnPeriodicTimerTick()
     {
@@ -280,8 +401,56 @@ public sealed partial class ChatViewModel : ViewModelBase
         }
     }
 
-    /// <summary>Re-runs the paginated message query (e.g., after channel history was cleared).</summary>
-    public void TriggerMessageReload() => _reloadCoordinator.TriggerReload();
+    // ----- Composer host integration ---------------------------------------------
+
+    private void OnComposerMessageSent(object? sender, EventArgs e) => _reloadCoordinator.TriggerReload();
+
+    private void OnComposerTransfersChanged(object? sender, EventArgs e) => _ = RefreshTransfersAsync();
+
+    private void OnComposerReviewSafetyNumber(object? sender, EventArgs e) => OpenInspector();
+
+    private void OnComposerQuickEdit(object? sender, EventArgs e)
+    {
+        ChatMessageViewModel? last;
+        lock (_lock)
+        {
+            last = _messagesList.LastOrDefault(m =>
+                m.IsOutgoing && !m.Model.IsTombstone && !m.Model.IsExpired);
+        }
+
+        if (last is not null)
+        {
+            Composer.BeginEdit(last.Model.ToSnapshot());
+        }
+    }
+
+    // ----- Header ----------------------------------------------------------------
+
+    /// <summary>Opens the right-anchored inspector drawer on this conversation's target.</summary>
+    [RelayCommand]
+    private void OpenInspector()
+    {
+        InspectorTarget target = Is1To1Conversation && _remotePeerId is { } pid
+            ? new InspectorTarget(InspectorTargetKind.DirectPeer, pid)
+            : new InspectorTarget(InspectorTargetKind.Group, new PublicIdentityId(_channelId.Value));
+        _navigationService.OpenInspector(target);
+    }
+
+    /// <summary>Header panel toggle: opens the targeted inspector when closed, closes it when open.</summary>
+    [RelayCommand]
+    private void ToggleInspector()
+    {
+        if (IsInspectorOpen)
+        {
+            _navigationService.CloseInspector();
+        }
+        else
+        {
+            OpenInspector();
+        }
+    }
+
+    // ----- Transcript sync --------------------------------------------------------
 
     private async Task LoadInitialMessagesAsync()
     {
@@ -301,107 +470,198 @@ public sealed partial class ChatViewModel : ViewModelBase
         }
     }
 
+    /// <summary>Backward pagination: merges the page before the oldest loaded message.</summary>
+    [RelayCommand]
+    private async Task LoadOlderMessagesAsync()
+    {
+        if (IsLoadingOlder || !HasOlderMessages)
+        {
+            return;
+        }
+
+        ChatMessageViewModel? oldest;
+        lock (_lock)
+        {
+            oldest = _messagesList.FirstOrDefault();
+        }
+
+        if (oldest is null)
+        {
+            return;
+        }
+
+        IsLoadingOlder = true;
+        SyncTranscriptRows();
+        try
+        {
+            var cursor = MessagePageCursor.Create(
+                (ulong)oldest.Model.OrderingTimestampUtc.ToUnixTimeMilliseconds(),
+                oldest.Id);
+            var nowMs = (ulong)_timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+            var page = await OffUiThread.RunAsync(
+                    t => _queryService.GetMessagesAsync(_channelId, cursor, BackwardPageSize, nowMs, t))
+                .ConfigureAwait(true);
+
+            HasOlderMessages = page.Count >= BackwardPageSize;
+            if (page.Count > 0)
+            {
+                MergeReadModels(page);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load older messages for channel {ChannelId}", _channelId);
+        }
+        finally
+        {
+            IsLoadingOlder = false;
+            SyncTranscriptRows();
+        }
+    }
+
     private void OnMessagesLoaded(IReadOnlyList<ChatMessageReadModel> readModels)
     {
         _ = RefreshTransfersAndPendingIntroductionsAsync();
 
+        // Head-window eviction: rows dropped from the newest snapshot (tombstone sweep,
+        // history clear) leave; backward-paginated rows live outside the window.
+        var loadedIds = new HashSet<PayloadId>(readModels.Select(r => r.Id));
+        lock (_lock)
+        {
+            foreach (var staleId in _headWindowIds.Where(id => !loadedIds.Contains(id)).ToList())
+            {
+                _modelsById.Remove(staleId);
+                for (var i = _messagesList.Count - 1; i >= 0; i--)
+                {
+                    if (_messagesList[i].Id == staleId)
+                    {
+                        _messagesList[i].Dispose();
+                        _messagesList.RemoveAt(i);
+                        break;
+                    }
+                }
+            }
+
+            _headWindowIds = loadedIds;
+            MergeReadModelsLocked(readModels);
+            AnchorUnreadDivider();
+            RecomputeAuthorHeaders();
+            SyncTranscriptRows();
+        }
+    }
+
+    /// <summary>Merges a non-head page (backward pagination): upsert + sorted-insert only.</summary>
+    private void MergeReadModels(IReadOnlyList<ChatMessageReadModel> readModels)
+    {
+        lock (_lock)
+        {
+            MergeReadModelsLocked(readModels);
+            AnchorUnreadDivider();
+            RecomputeAuthorHeaders();
+            SyncTranscriptRows();
+        }
+    }
+
+    /// <summary>Upserts read models into <see cref="_messagesList"/>, keeping
+    /// (OrderingTimestampUtc, Id) sorted order for delayed/decrypted deliveries.</summary>
+    private void MergeReadModelsLocked(IReadOnlyList<ChatMessageReadModel> readModels)
+    {
         var currentPersona = _currentPersonaService.CurrentPersona;
         var myId = currentPersona?.IdentityId ?? default;
         var nowUtc = _timeProvider.GetUtcNow();
         var incomingAuthorIds = new HashSet<PublicIdentityId>();
 
-        lock (_lock)
+        foreach (var readModel in readModels)
         {
-            // Evict rows whose message no longer exists in the reloaded snapshot (e.g. after
-            // ChannelHistoryClearedEvent) — an empty snapshot clears everything. When backward
-            // pagination lands, older pages must merge here rather than evict.
-            var loadedIds = new HashSet<PayloadId>(readModels.Select(r => r.Id));
-            for (var i = _messagesList.Count - 1; i >= 0; i--)
+            var isOutgoing = myId.IsValid && readModel.AuthorId == myId;
+            var timestampUtc = DateTimeOffset.FromUnixTimeMilliseconds((long)readModel.TimestampUnixMs);
+            var receivedAtUtc = readModel.ReceivedAtUnixMs.HasValue
+                ? DateTimeOffset.FromUnixTimeMilliseconds((long)readModel.ReceivedAtUnixMs.Value)
+                : (DateTimeOffset?)null;
+
+            var deliveryStatus = MessageDeliveryStatus.Sent;
+            if (readModel.ReadAtUnixMs.HasValue) deliveryStatus = MessageDeliveryStatus.Read;
+            else if (readModel.DeliveredAtUnixMs.HasValue) deliveryStatus = MessageDeliveryStatus.Delivered;
+
+            var reactions = readModel.Reactions.Select(r =>
             {
-                if (!loadedIds.Contains(_messagesList[i].Id))
-                {
-                    _messagesList[i].Dispose();
-                    _messagesList.RemoveAt(i);
-                }
-            }
-            foreach (var staleId in _modelsById.Keys.Where(id => !loadedIds.Contains(id)).ToList())
+                var emojiRes = Emoji.Create(r.Emoji);
+                var emojiVal = emojiRes.IsSuccess ? emojiRes.Value : default;
+                return new ReactionGroupModel(
+                    emojiVal,
+                    r.Count,
+                    r.HasReactedByCurrentUser || (myId.IsValid && r.Reactors.Contains(myId)));
+            }).ToList();
+
+            var attachmentNames = readModel.Attachments
+                .Select(a => a.FileName ?? string.Empty)
+                .ToList();
+            var attachments = readModel.Attachments
+                .Select(a => new ChatAttachmentModel(a))
+                .ToList();
+
+            DateTimeOffset? expiresAtUtc = readModel.ExpiresAtUnixMs.HasValue
+                ? DateTimeOffset.FromUnixTimeMilliseconds((long)readModel.ExpiresAtUnixMs.Value)
+                : null;
+            DateTimeOffset? editedAtUtc = readModel.EditedAtUnixMs.HasValue
+                ? DateTimeOffset.FromUnixTimeMilliseconds((long)readModel.EditedAtUnixMs.Value)
+                : null;
+
+            var linkPreview = readModel.LinkPreview is { } lp
+                ? new LinkPreviewModel(lp.Title, lp.Description, lp.CanonicalUrl, lp.ThumbnailBlob is not null)
+                : null;
+
+            if (_modelsById.TryGetValue(readModel.Id, out var existing))
             {
-                _modelsById.Remove(staleId);
-            }
-
-            foreach (var readModel in readModels)
-            {
-                var isOutgoing = myId.IsValid && readModel.AuthorId == myId;
-                var timestampUtc = DateTimeOffset.FromUnixTimeMilliseconds((long)readModel.TimestampUnixMs);
-
-                var deliveryStatus = MessageDeliveryStatus.Sent;
-                if (readModel.ReadAtUnixMs.HasValue) deliveryStatus = MessageDeliveryStatus.Read;
-                else if (readModel.DeliveredAtUnixMs.HasValue) deliveryStatus = MessageDeliveryStatus.Delivered;
-
-                var reactions = readModel.Reactions.Select(r =>
+                existing.Content = readModel.Content;
+                existing.IsTombstone = readModel.IsTombstone;
+                existing.DeliveryStatus = deliveryStatus;
+                existing.Reactions = reactions;
+                existing.AttachmentFileNames = attachmentNames;
+                existing.Attachments = attachments;
+                existing.EditedAtUtc = editedAtUtc;
+                existing.ReplyPreview = ResolveReplyPreview(readModel, myId);
+                existing.LinkPreview = linkPreview;
+                if (expiresAtUtc.HasValue)
                 {
-                    var emojiRes = Emoji.Create(r.Emoji);
-                    var emojiVal = emojiRes.IsSuccess ? emojiRes.Value : default;
-                    return new ReactionGroupModel(
-                        emojiVal,
-                        r.Count,
-                        r.HasReactedByCurrentUser || (myId.IsValid && r.Reactors.Contains(myId)));
-                }).ToList();
-
-                var attachmentNames = readModel.Attachments
-                    .Select(a => a.FileName ?? string.Empty)
-                    .ToList();
-
-                DateTimeOffset? expiresAtUtc = readModel.ExpiresAtUnixMs.HasValue
-                    ? DateTimeOffset.FromUnixTimeMilliseconds((long)readModel.ExpiresAtUnixMs.Value)
-                    : null;
-
-                if (_modelsById.TryGetValue(readModel.Id, out var existing))
-                {
-                    existing.Content = readModel.Content;
-                    existing.IsTombstone = readModel.IsTombstone;
-                    existing.DeliveryStatus = deliveryStatus;
-                    existing.Reactions = reactions;
-                    existing.AttachmentFileNames = attachmentNames;
-                    if (expiresAtUtc.HasValue)
-                    {
-                        existing.ExpiresAtUtc = expiresAtUtc;
-                    }
-                    existing.UpdateExpiration(nowUtc);
+                    existing.ExpiresAtUtc = expiresAtUtc;
                 }
-                else
-                {
-                    var model = new ChatMessageModel(
-                        readModel.Id,
-                        _channelId,
-                        readModel.AuthorId,
-                        isOutgoing ? "You" : $"Peer {readModel.AuthorId.Value:N}"[..12],
-                        readModel.Content,
-                        timestampUtc,
-                        isOutgoing,
-                        deliveryStatus,
-                        readModel.IsTombstone,
-                        expiresAtUtc,
-                        reactions,
-                        attachmentNames);
-
-                    model.UpdateExpiration(nowUtc);
-                    _modelsById[readModel.Id] = model;
-                    if (!isOutgoing)
-                    {
-                        incomingAuthorIds.Add(readModel.AuthorId);
-                    }
-
-                    var vm = new ChatMessageViewModel(
-                        model,
-                        onAddReaction: (msgVm, emoji) => HandleAddReactionAsync(msgVm, emoji),
-                        onDeleteMessage: msgVm => HandleDeleteMessageAsync(msgVm));
-
-                    _messagesList.Add(vm);
-                }
+                existing.UpdateExpiration(nowUtc);
+                continue;
             }
 
-            RecomputeAuthorHeaders();
+            var model = new ChatMessageModel(
+                readModel.Id,
+                _channelId,
+                readModel.AuthorId,
+                isOutgoing ? "You" : $"Peer {readModel.AuthorId.Value:N}"[..12],
+                readModel.Content,
+                timestampUtc,
+                isOutgoing,
+                deliveryStatus,
+                readModel.IsTombstone,
+                expiresAtUtc,
+                reactions,
+                attachmentNames,
+                avatarBytes: null,
+                attachments: attachments,
+                editedAtUtc: editedAtUtc,
+                replyPreview: ResolveReplyPreview(readModel, myId),
+                linkPreview: linkPreview,
+                receivedAtUtc: receivedAtUtc);
+
+            model.UpdateExpiration(nowUtc);
+            _modelsById[readModel.Id] = model;
+            if (!isOutgoing)
+            {
+                incomingAuthorIds.Add(readModel.AuthorId);
+            }
+
+            var vm = new ChatMessageViewModel(
+                model,
+                actions: BuildMessageActions(),
+                capReadAtDelivered: !_sendReadReceipts);
+            _messagesList.Insert(FindInsertionIndex(model), vm);
         }
 
         if (incomingAuthorIds.Count > 0 && myId.IsValid)
@@ -409,6 +669,116 @@ public sealed partial class ChatViewModel : ViewModelBase
             _ = EnrichAuthorProfilesAsync(myId, incomingAuthorIds);
         }
     }
+
+    /// <summary>Binary-search the (OrderingTimestampUtc, PayloadId) insertion slot.</summary>
+    private int FindInsertionIndex(ChatMessageModel model)
+    {
+        var lo = 0;
+        var hi = _messagesList.Count;
+        while (lo < hi)
+        {
+            var mid = (lo + hi) / 2;
+            var other = _messagesList[mid].Model;
+            var cmp = other.OrderingTimestampUtc.CompareTo(model.OrderingTimestampUtc);
+            if (cmp == 0)
+            {
+                cmp = other.Id.CompareTo(model.Id);
+            }
+
+            if (cmp < 0)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        return lo;
+    }
+
+    /// <summary>Builds the quote-card preview for a reply, resolving the parent from the
+    /// already-merged transcript when available (callers must hold <see cref="_lock"/>).</summary>
+    private ReplyPreviewModel? ResolveReplyPreview(ChatMessageReadModel readModel, PublicIdentityId myId)
+    {
+        if (readModel.ReplyContext is not { } rc)
+        {
+            return null;
+        }
+
+        _modelsById.TryGetValue(rc.ParentPayloadId, out var parent);
+        var parentName = parent?.AuthorDisplayName
+            ?? (rc.ParentAuthorId == myId ? "You" : $"Peer {rc.ParentAuthorId.Value:N}"[..12]);
+        var snippet = parent switch
+        {
+            null => "Original message unavailable",
+            { IsTombstone: true } or { IsExpired: true } => "This message was deleted",
+            _ => parent.Content.Length <= 96 ? parent.Content : parent.Content[..96] + "…",
+        };
+        return new ReplyPreviewModel(rc.ParentPayloadId, rc.ParentAuthorId, parentName, snippet);
+    }
+
+    /// <summary>Anchors the "N unread" divider to the first unread inbound row — once,
+    /// at first non-empty load (callers must hold <see cref="_lock"/>).</summary>
+    private void AnchorUnreadDivider()
+    {
+        if (_unreadDividerAnchored || _initialUnreadCount <= 0)
+        {
+            return;
+        }
+
+        var inbound = _messagesList.Where(m => !m.IsOutgoing).ToList();
+        if (inbound.Count == 0)
+        {
+            return;
+        }
+
+        _unreadDividerMessageId = inbound[Math.Max(0, inbound.Count - _initialUnreadCount)].Id;
+        _unreadDividerAnchored = true;
+    }
+
+    /// <summary>
+    /// Rebuilds the heterogeneous row list keyed-in-place: load-more header, date
+    /// separators, the unread divider, then one <see cref="TranscriptMessageRow"/> per VM.
+    /// </summary>
+    private void SyncTranscriptRows()
+    {
+        var desired = new List<IChatTranscriptItem>(_messagesList.Count + 4)
+        {
+            new TranscriptLoadMoreHeaderRow(IsLoadingOlder, HasOlderMessages)
+        };
+
+        DateTime? lastDate = null;
+        foreach (var vm in _messagesList)
+        {
+            var localDate = vm.Model.OrderingTimestampUtc.ToLocalTime().Date;
+            if (lastDate != localDate)
+            {
+                desired.Add(new TranscriptDateSeparatorRow(localDate));
+                lastDate = localDate;
+            }
+
+            if (_unreadDividerMessageId.HasValue && vm.Id == _unreadDividerMessageId.Value)
+            {
+                desired.Add(new TranscriptUnreadDividerRow(_initialUnreadCount));
+            }
+
+            desired.Add(new TranscriptMessageRow(vm));
+        }
+
+        ObservableListDiff.SyncInPlace(_transcriptRows, desired, TranscriptRowKey);
+        IsTranscriptEmpty = _messagesList.Count == 0;
+    }
+
+    private static object TranscriptRowKey(IChatTranscriptItem item) => item switch
+    {
+        TranscriptLoadMoreHeaderRow => "load-more",
+        TranscriptUnreadDividerRow => "unread-divider",
+        TranscriptDateSeparatorRow sep => ("sep", sep.Date.Date),
+        TranscriptMessageRow msg => ("msg", msg.Message.Id.Value),
+        _ => item,
+    };
 
     /// <summary>
     /// Recomputes the 5-minute sender-group headers in a single pass. Runs after every
@@ -475,7 +845,7 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     private void UpdateConversationMetadata()
     {
-        var match = _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
+        var match = FindConversation();
         if (match != null)
         {
             ConversationTitle = match.DisplayName;
@@ -483,7 +853,18 @@ public sealed partial class ChatViewModel : ViewModelBase
             IsPendingOutbound = match.IsPendingOutbound;
             Is1To1Conversation = match.Kind == ConversationChannelKind.Direct;
             _remotePeerId = Is1To1Conversation ? match.PeerOrGroupId : null;
+            ConversationAvatarBytes = match.AvatarBytes;
+            HeaderIdentityKeyHex = (_remotePeerId is { } pid ? pid.Value : _channelId.Value).ToString("N");
+            OnPropertyChanged(nameof(RouteBadgeText));
             _ = RefreshSafetyNumberStateAsync(CancellationToken.None);
+
+            // The open-time unread baseline for the transcript divider — captured before
+            // the first mark-read clears the badge.
+            if (!_unreadCountCaptured)
+            {
+                _unreadCountCaptured = true;
+                _initialUnreadCount = match.UnreadCount;
+            }
 
             // [HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK]: prompt once per chat-open for avatars
             // hosted on relays this persona is not linked to.
@@ -510,6 +891,9 @@ public sealed partial class ChatViewModel : ViewModelBase
         }
     }
 
+    private ConversationSummaryModel? FindConversation() =>
+        _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
+
     /// <summary>
     /// DESK-12: loads the pin-store verification state for the remote peer so the
     /// amber "safety number changed" banner reflects rotation/acknowledgement live.
@@ -535,16 +919,6 @@ public sealed partial class ChatViewModel : ViewModelBase
         {
             _logger.LogWarning(ex, "Failed to refresh safety-number state for channel {ChannelId}", _channelId);
         }
-    }
-
-    /// <summary>Opens the right-anchored inspector drawer on this conversation's target.</summary>
-    [RelayCommand]
-    private void OpenInspector()
-    {
-        InspectorTarget target = Is1To1Conversation && _remotePeerId is { } pid
-            ? new InspectorTarget(InspectorTargetKind.DirectPeer, pid)
-            : new InspectorTarget(InspectorTargetKind.Group, new PublicIdentityId(_channelId.Value));
-        _navigationService.OpenInspector(target);
     }
 
     /// <summary>
@@ -606,154 +980,375 @@ public sealed partial class ChatViewModel : ViewModelBase
         }
     }
 
-    private void RestoreVolatileDraft()
+    // ----- Read receipts & disappearing timer --------------------------------------
+
+    /// <summary>A2: one-time posture read — when receipts are withheld, peer Read ticks cap at Delivered.</summary>
+    private async Task LoadReadReceiptPreferenceAsync()
     {
-        var currentPersona = _currentPersonaService.CurrentPersona;
-        if (currentPersona == null || !currentPersona.IdentityId.IsValid) return;
-
-        var draft = _draftStateService.GetDraft(currentPersona.IdentityId, _channelId);
-        ComposerText = draft.Text;
-        CursorPosition = draft.CursorPosition;
-        ExpireAfterSeconds = draft.ExpireAfterSeconds;
-        UpdateExpirationLabel();
-
-        ComposerAttachments.Clear();
-        foreach (var att in draft.Attachments)
-        {
-            ComposerAttachments.Add(att);
-        }
-
-        OnPropertyChanged(nameof(ComposerText));
-        OnPropertyChanged(nameof(CursorPosition));
-        OnPropertyChanged(nameof(CanSendMessage));
-    }
-
-    partial void OnComposerTextChanged(string value)
-    {
-        SaveVolatileDraft();
-    }
-
-    partial void OnExpireAfterSecondsChanged(int? value)
-    {
-        UpdateExpirationLabel();
-        SaveVolatileDraft();
-    }
-
-    private void UpdateExpirationLabel()
-    {
-        IsExpiringMessagesEnabled = ExpireAfterSeconds.HasValue && ExpireAfterSeconds.Value > 0;
-        ExpiringTimerLabel = ExpireAfterSeconds switch
-        {
-            30 => "30s",
-            300 => "5m",
-            3600 => "1h",
-            86400 => "1d",
-            604800 => "1w",
-            2419200 => "4w",
-            _ => "Off"
-        };
-    }
-
-    private void SaveVolatileDraft()
-    {
-        var currentPersona = _currentPersonaService.CurrentPersona;
-        if (currentPersona == null || !currentPersona.IdentityId.IsValid) return;
-
-        var draft = new ChatDraftModel(
-            ComposerText,
-            CursorPosition,
-            ComposerAttachments.ToList(),
-            ExpireAfterSeconds);
-
-        _draftStateService.SaveDraft(currentPersona.IdentityId, _channelId, draft);
-    }
-
-    [RelayCommand(CanExecute = nameof(CanSendMessage))]
-    private async Task SendMessageAsync()
-    {
-        var currentPersona = _currentPersonaService.CurrentPersona;
-        if (currentPersona == null || !currentPersona.IdentityId.IsValid)
-        {
-            _logger.LogWarning("Cannot send message: no active persona");
-            return;
-        }
-
-        var text = ComposerText.Trim();
-        if (string.IsNullOrEmpty(text) && ComposerAttachments.Count == 0) return;
-
-        var conversation = _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
-        PublicIdentityId? recipientId = conversation is { Kind: ConversationChannelKind.Direct }
-            ? conversation.PeerOrGroupId
-            : null;
-
-        var route = DeliveryRoute.RelayedOneToOne;
-
-        var command = new SendMessageCommand(
-            ChannelId: _channelId,
-            AuthorId: currentPersona.IdentityId,
-            RecipientIdentityId: recipientId,
-            RecipientDeviceId: DeviceId.Primary,
-            Route: route,
-            Content: text,
-            Mentions: null,
-            ReplyContext: null,
-            LinkPreview: null,
-            Attachments: null);
-
         try
         {
-            var result = await OffUiThread.RunAsync(t => _chatService.SendMessageAsync(command, t).AsTask()).ConfigureAwait(true);
-            if (result.IsSuccess)
+            var pref = await OffUiThread.RunAsync(
+                    t => _settingsRepository.GetReadReceiptPreferenceAsync(t))
+                .ConfigureAwait(true);
+            _sendReadReceipts = pref == ReadReceiptPreference.Send;
+
+            lock (_lock)
             {
-                ComposerText = string.Empty;
-                ComposerAttachments.Clear();
-                _draftStateService.ClearDraft(currentPersona.IdentityId, _channelId);
-
-                // Optimistically request reload to pick up saved message
-                _reloadCoordinator.TriggerReload();
-
-                // The outbox job is durably pending regardless — surface the queue when
-                // no relay is reachable so the user isn't surprised by a quiet send.
-                if (_relayStateService.Relays.Any()
-                    && _relayStateService.Relays.All(r => r.Status != RelayConnectionStatus.Connected))
+                foreach (var vm in _messagesList)
                 {
-                    _toastService.Show(
-                        "No relay connected — message queued and will send when the connection returns",
-                        ToastKind.Warning);
+                    vm.ApplyReadReceiptCap(!_sendReadReceipts);
                 }
-            }
-            else
-            {
-                _logger.LogWarning("Failed to send message: {Error}", result.Error.Description);
-                _toastService.Show("Message could not be sent", ToastKind.Error);
             }
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Unexpected error sending message on channel {ChannelId}", _channelId);
-            _toastService.Show("Message could not be sent — an unexpected error occurred", ToastKind.Error);
+            _logger.LogWarning(ex, "Failed to load read-receipt preference for channel {ChannelId}", _channelId);
         }
     }
 
-    private async Task HandleAddReactionAsync(ChatMessageViewModel msgVm, Emoji emoji)
+    /// <summary>
+    /// Marks the visible tail read (A2): the transcript invokes this when pinned + window
+    /// active. Local marking always runs; the wire receipt honors the persisted
+    /// <see cref="ReadReceiptPreference"/> (mutual reciprocity).
+    /// </summary>
+    [RelayCommand]
+    private async Task MarkTailReadAsync()
+    {
+        var persona = _currentPersonaService.CurrentPersona;
+        if (persona is null || !persona.IdentityId.IsValid)
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        if (now - _lastMarkReadRequest < MarkReadThrottle)
+        {
+            return;
+        }
+        _lastMarkReadRequest = now;
+
+        PayloadId tailId;
+        lock (_lock)
+        {
+            tailId = _messagesList.Count > 0 ? _messagesList[^1].Id : default;
+        }
+
+        if (!tailId.IsValid)
+        {
+            return;
+        }
+
+        var match = FindConversation();
+        var recipientId = match is { Kind: ConversationChannelKind.Direct }
+            ? match.PeerOrGroupId
+            : (PublicIdentityId?)null;
+
+        var policy = _sendReadReceipts ? ReadReceiptPolicy.Send : ReadReceiptPolicy.LocalOnly;
+        var command = new MarkAsReadCommand(
+            _channelId,
+            persona.IdentityId,
+            tailId,
+            recipientId,
+            DeviceId.Primary,
+            DeliveryRoute.RelayedOneToOne,
+            policy);
+
+        try
+        {
+            var result = await OffUiThread.RunAsync(
+                    t => _chatService.MarkAsReadAsync(command, t).AsTask())
+                .ConfigureAwait(true);
+            if (result.IsFailure)
+            {
+                _logger.LogWarning("Failed to mark channel {ChannelId} read: {Error}", _channelId, result.Error.Description);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to mark channel {ChannelId} read", _channelId);
+        }
+    }
+
+    /// <summary>A3: loads the persisted channel timer for the header indicator.</summary>
+    private async Task RefreshDisappearingTimerAsync()
+    {
+        try
+        {
+            uint? seconds;
+            if (Is1To1Conversation)
+            {
+                seconds = await OffUiThread.RunAsync(
+                        t => _inspectorActions.GetDirectChannelTimerAsync(_channelId, t))
+                    .ConfigureAwait(true);
+            }
+            else
+            {
+                var profile = await OffUiThread.RunAsync(
+                        t => _groupProfileQuery.GetGroupProfileAsync(_channelId, t))
+                    .ConfigureAwait(true);
+                seconds = profile?.DisappearingMessageTimerSeconds;
+            }
+
+            ApplyDisappearingTimer(seconds);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to load disappearing timer for channel {ChannelId}", _channelId);
+        }
+    }
+
+    private void ApplyDisappearingTimer(uint? seconds)
+    {
+        IsExpiringMessagesEnabled = seconds is > 0;
+        ExpiringTimerLabel = FormatTimerLabel(seconds);
+    }
+
+    private static string FormatTimerLabel(uint? seconds) => seconds switch
+    {
+        null or 0 => "Off",
+        30 => "30s",
+        300 => "5m",
+        3600 => "1h",
+        86400 => "1d",
+        604800 => "1w",
+        2419200 => "4w",
+        { } s => $"{s}s",
+    };
+
+    /// <summary>
+    /// Signal-style expiration sweep: expired messages vanish from the transcript
+    /// (no tombstone remnant) rather than lingering as placeholders.
+    /// </summary>
+    private void TickExpirations()
+    {
+        var nowUtc = _timeProvider.GetUtcNow();
+        var removed = false;
+        lock (_lock)
+        {
+            for (var i = _messagesList.Count - 1; i >= 0; i--)
+            {
+                var vm = _messagesList[i];
+                vm.Model.UpdateExpiration(nowUtc);
+                if (vm.Model.IsExpired)
+                {
+                    _modelsById.Remove(vm.Id);
+                    _messagesList.RemoveAt(i);
+                    vm.Dispose();
+                    removed = true;
+                }
+            }
+
+            if (removed)
+            {
+                RecomputeAuthorHeaders();
+                SyncTranscriptRows();
+            }
+        }
+    }
+
+    // ----- Per-message actions (bubble hover pill + context menu) ------------------
+
+    private ChatMessageActions BuildMessageActions() => new(
+        OnToggleReaction: HandleToggleReactionAsync,
+        OnReply: vm =>
+        {
+            Composer.BeginReply(vm.Model.ToSnapshot());
+            return Task.CompletedTask;
+        },
+        OnEdit: vm =>
+        {
+            if (vm.IsOutgoing && !vm.Model.IsTombstone && !vm.Model.IsExpired)
+            {
+                Composer.BeginEdit(vm.Model.ToSnapshot());
+            }
+
+            return Task.CompletedTask;
+        },
+        OnCopy: vm => _clipboardService.SetTextAsync(vm.Model.Content),
+        OnRetrySend: HandleRetrySendAsync,
+        OnDownloadAttachment: HandleDownloadAttachmentAsync,
+        OnJumpToReplyTarget: vm =>
+        {
+            if (vm.Model.ReplyPreview?.ParentPayloadId is { IsValid: true } parentId)
+            {
+                JumpToMessageRequested?.Invoke(parentId);
+            }
+
+            return Task.CompletedTask;
+        },
+        OnDelete: HandleDeleteMessageAsync);
+
+    /// <summary>A1: toggles the reaction — removes when the local user already reacted, else adds.</summary>
+    private async Task HandleToggleReactionAsync(ChatMessageViewModel msgVm, Emoji emoji)
     {
         var currentPersona = _currentPersonaService.CurrentPersona;
         if (currentPersona == null || !currentPersona.IdentityId.IsValid) return;
 
-        var conversation = _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
+        var conversation = FindConversation();
+        var recipientId = conversation is { Kind: ConversationChannelKind.Direct }
+            ? conversation.PeerOrGroupId
+            : (PublicIdentityId?)null;
         var route = DeliveryRoute.RelayedOneToOne;
 
-        var command = new AddReactionCommand(
-            TargetPayloadId: msgVm.Id,
-            ChannelId: _channelId,
-            AuthorId: currentPersona.IdentityId,
-            RecipientIdentityId: conversation is { Kind: ConversationChannelKind.Direct } ? conversation.PeerOrGroupId : null,
-            RecipientDeviceId: DeviceId.Primary,
-            Route: route,
-            Emoji: emoji);
+        var alreadyReacted = msgVm.Model.Reactions
+            .Any(r => r.Emoji.Value == emoji.Value && r.HasLocalUserReacted);
 
-        await OffUiThread.RunAsync(t => _chatService.AddReactionAsync(command, t).AsTask()).ConfigureAwait(true);
+        DomainResult result;
+        if (alreadyReacted)
+        {
+            result = await OffUiThread.RunAsync(t => _chatService.RemoveReactionAsync(
+                new RemoveReactionCommand(
+                    msgVm.Id,
+                    _channelId,
+                    currentPersona.IdentityId,
+                    recipientId,
+                    DeviceId.Primary,
+                    route,
+                    emoji), t).AsTask()).ConfigureAwait(true);
+        }
+        else
+        {
+            result = await OffUiThread.RunAsync(t => _chatService.AddReactionAsync(
+                new AddReactionCommand(
+                    msgVm.Id,
+                    _channelId,
+                    currentPersona.IdentityId,
+                    recipientId,
+                    DeviceId.Primary,
+                    route,
+                    emoji), t).AsTask()).ConfigureAwait(true);
+        }
+
+        if (result.IsFailure)
+        {
+            _toastService.Show("Couldn't update reaction", ToastKind.Error);
+        }
+
         _reloadCoordinator.TriggerReload();
+    }
+
+    /// <summary>Re-dispatches the content of a failed optimistic send via the normal send path.</summary>
+    private async Task HandleRetrySendAsync(ChatMessageViewModel msgVm)
+    {
+        var currentPersona = _currentPersonaService.CurrentPersona;
+        if (currentPersona == null || !currentPersona.IdentityId.IsValid) return;
+
+        var conversation = FindConversation();
+        var recipientId = conversation is { Kind: ConversationChannelKind.Direct }
+            ? conversation.PeerOrGroupId
+            : (PublicIdentityId?)null;
+
+        var command = new SendMessageCommand(
+            _channelId,
+            currentPersona.IdentityId,
+            recipientId,
+            DeviceId.Primary,
+            DeliveryRoute.RelayedOneToOne,
+            msgVm.Model.Content);
+
+        var result = await OffUiThread.RunAsync(t => _chatService.SendMessageAsync(command, t).AsTask()).ConfigureAwait(true);
+        if (result.IsFailure)
+        {
+            _logger.LogWarning("Retry send failed for message {PayloadId}: {Error}", msgVm.Id, result.Error.Description);
+            _toastService.Show("Message could not be sent", ToastKind.Error);
+        }
+
+        _reloadCoordinator.TriggerReload();
+    }
+
+    /// <summary>
+    /// Click-to-download an attachment card: pick a destination folder, then fetch +
+    /// decrypt + verify via <see cref="IBlobStorageService"/> (resolved from the channel
+    /// scope). Inline bytes skip the network entirely; out-of-band blobs on a relay this
+    /// persona is not linked to get an IP-disclosure consent prompt first
+    /// ([HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK]).
+    /// </summary>
+    private async Task HandleDownloadAttachmentAsync(ChatMessageViewModel msgVm, ChatAttachmentModel attachment)
+    {
+        var blob = attachment.Attachment.OutOfBandReference;
+        var inline = attachment.Attachment.InlineBytes;
+
+        if (blob is not null && !string.IsNullOrEmpty(blob.RelayEndpointUri)
+            && !IsLinkedRelayUri(blob.RelayEndpointUri))
+        {
+            var result = await _dialogService.ShowAsync(new DialogRequest(
+                "External Relay Attachment",
+                $"Download {attachment.FileName} from unlinked Relay '{blob.RelayEndpointUri}'? Connecting discloses your IP address to that Relay.",
+                "Download",
+                "Skip")).ConfigureAwait(true);
+            if (result != DialogResult.Primary)
+            {
+                return;
+            }
+        }
+
+        var folder = await _filePickerService
+            .PickFolderAsync($"Save {attachment.FileName} to").ConfigureAwait(true);
+        if (string.IsNullOrEmpty(folder))
+        {
+            return;
+        }
+
+        try
+        {
+            Stream content;
+            if (blob is not null)
+            {
+                var download = await OffUiThread.RunAsync(
+                        t => _blobStorage.DownloadBlobAsync(
+                            new BlobDownloadRequest(blob, _remotePeerId), ct: t).AsTask())
+                    .ConfigureAwait(true);
+                if (download.IsFailure)
+                {
+                    _logger.LogWarning("Attachment download failed for {FileName}: {Error}",
+                        attachment.FileName, download.Error.Description);
+                    _toastService.Show($"Could not download {attachment.FileName}", ToastKind.Error);
+                    return;
+                }
+
+                content = download.Value!.ContentStream;
+            }
+            else if (inline is { } inlineBytes)
+            {
+                content = new MemoryStream(inlineBytes.ToArray());
+            }
+            else
+            {
+                _toastService.Show($"{attachment.FileName} has no downloadable content", ToastKind.Warning);
+                return;
+            }
+
+            await using (content)
+            {
+                var path = Path.Combine(folder, attachment.FileName);
+                await OffUiThread.RunAsync(async t =>
+                {
+                    await using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+                    await content.CopyToAsync(file, t).ConfigureAwait(false);
+                }).ConfigureAwait(true);
+            }
+
+            _toastService.Show($"Saved {attachment.FileName}", ToastKind.Success);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Attachment download failed for {FileName}", attachment.FileName);
+            _toastService.Show($"Could not download {attachment.FileName}", ToastKind.Error);
+        }
+    }
+
+    /// <summary>True when the blob endpoint matches a relay this persona is already linked to.</summary>
+    private bool IsLinkedRelayUri(string relayEndpointUri)
+    {
+        try
+        {
+            return _relayStateService.Relays
+                .Any(r => relayEndpointUri.Contains(r.Endpoint.HostPort, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private async Task HandleDeleteMessageAsync(ChatMessageViewModel msgVm)
@@ -761,7 +1356,7 @@ public sealed partial class ChatViewModel : ViewModelBase
         var currentPersona = _currentPersonaService.CurrentPersona;
         if (currentPersona == null || !currentPersona.IdentityId.IsValid) return;
 
-        var conversation = _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
+        var conversation = FindConversation();
         var route = DeliveryRoute.RelayedOneToOne;
 
         var command = new DeleteMessageCommand(
@@ -772,113 +1367,20 @@ public sealed partial class ChatViewModel : ViewModelBase
             RecipientDeviceId: DeviceId.Primary,
             Route: route);
 
-        await OffUiThread.RunAsync(t => _chatService.DeleteMessageAsync(command, t).AsTask()).ConfigureAwait(true);
-        _reloadCoordinator.TriggerReload();
-    }
-
-    [RelayCommand]
-    private void CycleDisappearingTimer()
-    {
-        ExpireAfterSeconds = ExpireAfterSeconds switch
+        var result = await OffUiThread.RunAsync(t => _chatService.DeleteMessageAsync(command, t).AsTask()).ConfigureAwait(true);
+        if (result.IsFailure)
         {
-            null => 30,
-            30 => 300,
-            300 => 3600,
-            3600 => 86400,
-            86400 => 604800,
-            604800 => 2419200,
-            _ => null
-        };
-    }
-
-    [RelayCommand]
-    private void RemoveAttachment(string fileName)
-    {
-        ComposerAttachments.Remove(fileName);
-        SaveVolatileDraft();
-        OnPropertyChanged(nameof(CanSendMessage));
-    }
-
-    private void TickExpirations()
-    {
-        var nowUtc = _timeProvider.GetUtcNow();
-        lock (_lock)
-        {
-            foreach (var vm in _messagesList)
-            {
-                vm.Model.UpdateExpiration(nowUtc);
-            }
+            _toastService.Show("Message could not be deleted", ToastKind.Error);
         }
+
+        _reloadCoordinator.TriggerReload();
     }
 
     #region File Transfer Operations
 
-    [RelayCommand]
-    public async Task SendFileAsync()
-    {
-        var currentPersona = _currentPersonaService.CurrentPersona;
-        if (currentPersona == null || !currentPersona.IdentityId.IsValid)
-        {
-            _logger.LogWarning("Cannot initiate file transfer: no active persona.");
-            return;
-        }
-
-        var match = _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
-        var contactName = match?.DisplayName ?? "Peer";
-
-        // Unavoidable IP-disclosure notice
-        var disclosureResult = await _dialogService.ShowAsync(new DialogRequest(
-            Title: "Direct P2P File Transfer IP Disclosure",
-            Message: $"Direct P2P file transfer connects directly to {contactName} (and group swarm peers) without relaying through the Exchange. This reveals your IP address to participating peers.",
-            PrimaryButtonText: "I Understand & Connect Directly",
-            CloseButtonText: "Cancel")).ConfigureAwait(true);
-
-        if (disclosureResult != DialogResult.Primary)
-        {
-            _logger.LogInformation("File transfer cancelled by user at IP disclosure notice.");
-            return;
-        }
-
-        var selectedFiles = await _filePickerService.PickFilesAsync("Select file(s) to transfer", allowMultiple: true).ConfigureAwait(true);
-        if (selectedFiles == null || selectedFiles.Count == 0) return;
-
-        var firstFile = selectedFiles[0];
-        var directory = Path.GetDirectoryName(firstFile);
-        if (string.IsNullOrEmpty(directory)) return;
-
-        var rootPath = RootDirectoryPath.Parse(directory);
-        var relativePaths = selectedFiles
-            .Select(f => SanitizedRelativePath.Parse(Path.GetRelativePath(directory, f)))
-            .ToList();
-
-        var recipients = match != null && match.PeerOrGroupId.IsValid
-            ? new[] { match.PeerOrGroupId }
-            : Array.Empty<PublicIdentityId>();
-
-        var bundleName = RootBundleName.Parse(Path.GetFileName(firstFile));
-
-        var result = await _fileTransferActionHandler.InitiateTransferAsync(
-            channelId: _channelId,
-            localInitiator: currentPersona.IdentityId,
-            recipients: recipients,
-            sourceRoot: rootPath,
-            filePaths: relativePaths,
-            wanPolicy: DirectWanPolicy.ExplicitlyAllowed,
-            customBundleName: bundleName).ConfigureAwait(true);
-
-        if (result.IsSuccess)
-        {
-            await RefreshTransfersAsync().ConfigureAwait(true);
-        }
-        else
-        {
-            _logger.LogWarning("Failed to initiate transfer: {Error}", result.Error.Description);
-        }
-    }
-
     public async Task AcceptTransferAsync(TransferSessionId sessionId)
     {
-        var match = _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
+        var match = FindConversation();
         var contactName = match?.DisplayName ?? "Peer";
 
         // Unavoidable IP-disclosure notice
@@ -945,7 +1447,7 @@ public sealed partial class ChatViewModel : ViewModelBase
     {
         try
         {
-            var match = _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
+            var match = FindConversation();
             var recipientId = match?.PeerOrGroupId;
 
             var all = await _fileTransferQueryService.GetAllTransfersAsync().ConfigureAwait(true);
@@ -1100,7 +1602,7 @@ public sealed partial class ChatViewModel : ViewModelBase
 
         try
         {
-            var match = _conversationStateService.Conversations.FirstOrDefault(c => c.ConversationId == _channelId);
+            var match = FindConversation();
             var recipientId = match?.PeerOrGroupId;
 
             var pending = await _introductionQueryService.GetPendingInboundRequestsAsync(currentPersona.IdentityId).ConfigureAwait(true);
@@ -1132,7 +1634,13 @@ public sealed partial class ChatViewModel : ViewModelBase
 
     protected override void DisposeCore()
     {
-        SaveVolatileDraft();
+        Composer.MessageSent -= OnComposerMessageSent;
+        Composer.TransfersChanged -= OnComposerTransfersChanged;
+        Composer.ReviewSafetyNumberRequested -= OnComposerReviewSafetyNumber;
+        Composer.QuickEditRequested -= OnComposerQuickEdit;
+        Composer.EmojiPickerViewModelFactory = null;
+        Composer.Dispose();
+
         TeardownTransfersOnLock();
 
         lock (_lock)
@@ -1143,6 +1651,7 @@ public sealed partial class ChatViewModel : ViewModelBase
             }
             _messagesList.Clear();
             _modelsById.Clear();
+            _transcriptRows.Clear();
         }
 
         lock (_transfersLock)

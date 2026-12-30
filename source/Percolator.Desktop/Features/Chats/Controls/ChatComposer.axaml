@@ -176,7 +176,6 @@
                                             Classes="plain"
                                             FontSize="10"
                                             Padding="2"
-                                            Cursor="Hand"
                                             VerticalAlignment="Center"
                                             ToolTip.Tip="Remove attachment"
                                             Command="{Binding $parent[UserControl].((vm:ChatComposerViewModel)DataContext).RemoveAttachmentCommand}"
@@ -222,6 +221,7 @@
                              IsEnabled="{Binding IsInputEnabled}" />
 
                     <Button Grid.Column="2"
+                            x:Name="EmojiButton"
                             Classes="plain"
                             Padding="8,6"
                             Margin="4,0,4,0"

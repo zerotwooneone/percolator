@@ -320,6 +320,13 @@ public partial class ChatComposerViewModel : ViewModelBase
     /// <summary>Raised when the VM wants input focus returned to the text box (reply/edit entry, send completion).</summary>
     public event EventHandler? FocusRequested;
 
+    /// <summary>
+    /// Host seam: the per-channel scope supplies a factory that produces a fresh
+    /// <see cref="EmojiPickerViewModel"/> when <see cref="EmojiPickerRequested"/> fires.
+    /// Null → the emoji picker stays inert (headless tests without a provider).
+    /// </summary>
+    public Func<EmojiPickerViewModel?>? EmojiPickerViewModelFactory { get; set; }
+
     #endregion
 
     #region Commands
