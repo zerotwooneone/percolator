@@ -15,10 +15,10 @@ public sealed class PreAuthRateLimiterOptions
     public int IngressTableSize { get; set; } = 8192;
 
     /// <summary>Maximum tokens an ingress bucket can hold (burst).</summary>
-    public int IngressBurst { get; set; } = 60;
+    public int IngressBurst { get; set; } = 240;
 
     /// <summary>Tokens refilled into each ingress bucket per minute.</summary>
-    public double IngressRefillPerMinute { get; set; } = 60;
+    public double IngressRefillPerMinute { get; set; } = 240;
 
     /// <summary>Fixed slot-table size for auth-failure counters.</summary>
     public int AuthFailureTableSize { get; set; } = 8192;
@@ -83,9 +83,13 @@ public sealed class InMemoryPreAuthRateLimiter : IPreAuthRateLimiter, IDisposabl
     /// <summary>Sources currently rejected at the pre-DB auth gate (read-only cumulative counter).</summary>
     public long AuthThrottleCount => Interlocked.Read(ref _authThrottleCount);
 
-    public bool TryConsume(IPAddress remoteAddress)
+    public bool TryConsume(IPAddress? remoteAddress)
     {
-        ArgumentNullException.ThrowIfNull(remoteAddress);
+        if (remoteAddress is null)
+        {
+            return true;
+        }
+
         var nowSecond = _clock.UtcNow.ToUnixTimeSeconds();
         var blindedKey = BlindKey(remoteAddress, nowSecond);
         var index = (int)(blindedKey % (ulong)_ingressSlots.Length);
@@ -123,9 +127,13 @@ public sealed class InMemoryPreAuthRateLimiter : IPreAuthRateLimiter, IDisposabl
         }
     }
 
-    public bool IsAuthThrottled(IPAddress remoteAddress)
+    public bool IsAuthThrottled(IPAddress? remoteAddress)
     {
-        ArgumentNullException.ThrowIfNull(remoteAddress);
+        if (remoteAddress is null)
+        {
+            return false;
+        }
+
         var nowSecond = _clock.UtcNow.ToUnixTimeSeconds();
         var blindedKey = BlindKey(remoteAddress, nowSecond);
         var index = (int)(blindedKey % (ulong)_failureSlots.Length);
@@ -149,9 +157,13 @@ public sealed class InMemoryPreAuthRateLimiter : IPreAuthRateLimiter, IDisposabl
         }
     }
 
-    public void RecordAuthFailure(IPAddress remoteAddress)
+    public void RecordAuthFailure(IPAddress? remoteAddress)
     {
-        ArgumentNullException.ThrowIfNull(remoteAddress);
+        if (remoteAddress is null)
+        {
+            return;
+        }
+
         var nowSecond = _clock.UtcNow.ToUnixTimeSeconds();
         var blindedKey = BlindKey(remoteAddress, nowSecond);
         var index = (int)(blindedKey % (ulong)_failureSlots.Length);

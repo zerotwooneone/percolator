@@ -82,7 +82,8 @@ public sealed class UnauthenticatedDeliveryEndpointTests
             new StubServerSecretParamsProvider(),
             time,
             PublicIdentityId.New(),
-            new BlobStagingOptions(Path.Combine(Path.GetTempPath(), "percolator-staging-" + Guid.NewGuid().ToString("N"))));
+            new BlobStagingOptions(Path.Combine(Path.GetTempPath(), "percolator-staging-" + Guid.NewGuid().ToString("N"))),
+            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), time));
     }
 
     [Test]

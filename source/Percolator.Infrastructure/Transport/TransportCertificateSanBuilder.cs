@@ -9,7 +9,7 @@ using System.Security.Cryptography.X509Certificates;
 
 public static class TransportCertificateSanBuilder
 {
-    public static void PopulateSan(SubjectAlternativeNameBuilder builder)
+    public static void PopulateSan(SubjectAlternativeNameBuilder builder, bool includeNetworkInterfaces = true)
     {
         ArgumentNullException.ThrowIfNull(builder);
 
@@ -19,6 +19,14 @@ public static class TransportCertificateSanBuilder
         builder.AddDnsName("localhost");
         builder.AddIpAddress(IPAddress.Loopback);
         builder.AddIpAddress(IPAddress.IPv6Loopback);
+
+        // Internet-facing listeners skip NIC enumeration: the cert is ephemeral and
+        // channel authentication is the signing-key PoP, so enumerating every local
+        // interface would only leak the host's internal/container IP topology.
+        if (!includeNetworkInterfaces)
+        {
+            return;
+        }
 
         try
         {

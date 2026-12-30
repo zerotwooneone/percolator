@@ -107,6 +107,8 @@ public sealed class LiveMailboxPushTests
             => Task.CompletedTask;
         public Task UpdateStatusAsync(PublicIdentityId relayIdentityId, PublicIdentityId applicantIdentityId, RegistrationModerationStatus status, CancellationToken ct = default)
             => Task.CompletedTask;
+        public Task DeleteByApplicantAsync(PublicIdentityId applicantIdentityId, CancellationToken ct = default)
+            => Task.CompletedTask;
     }
 
     private sealed class StubRateLimiter : IAuthenticatedMemberRateLimiter
@@ -186,6 +188,7 @@ public sealed class LiveMailboxPushTests
         services.AddSingleton<ILocalRelayAssociationRepository, StubLocalRelayAssociationRepository>();
         services.AddSingleton<IPendingMailboxRegistrationRepository, StubPendingMailboxRegistrationRepository>();
         services.AddSingleton<IAuthenticatedMemberRateLimiter, StubRateLimiter>();
+        services.AddSingleton<IPreAuthRateLimiter>(sp => new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), sp.GetRequiredService<IDateTimeProvider>()));
         services.AddSingleton<RelayEphemeralTokenStore>();
         services.AddSingleton<NativeSealedSenderAdapter>();
         services.AddSingleton<Percolator.Domain.Delivery.Ports.IZkGroupVerifier, ZkgroupCryptographyService>();
@@ -373,6 +376,7 @@ public sealed class LiveMailboxPushTests
         services.AddSingleton<ILocalRelayAssociationRepository, StubLocalRelayAssociationRepository>();
         services.AddSingleton<IPendingMailboxRegistrationRepository, StubPendingMailboxRegistrationRepository>();
         services.AddSingleton<IAuthenticatedMemberRateLimiter, StubRateLimiter>();
+        services.AddSingleton<IPreAuthRateLimiter>(sp => new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), sp.GetRequiredService<IDateTimeProvider>()));
         services.AddSingleton<RelayEphemeralTokenStore>();
         services.AddSingleton<NativeSealedSenderAdapter>();
         services.AddSingleton<Percolator.Domain.Delivery.Ports.IZkGroupVerifier, ZkgroupCryptographyService>();

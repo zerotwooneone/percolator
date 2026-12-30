@@ -45,6 +45,8 @@ public sealed record RelayHostingPolicy
     public static readonly TimeSpan DefaultPipeIdleTimeout = TimeSpan.FromSeconds(60);
 
     public const int DefaultMaxDevicesPerAccount = 6;
+    public const int DefaultMaxMultiRecipientCount = 250;
+    public const int DefaultMaxInboundEnvelopeBytesPerMinute = 16 * 1024 * 1024;
     public const int DefaultMaxUnackedEnvelopesPerStream = 256;
     public static readonly TimeSpan DefaultMailboxStreamIdleTimeout = TimeSpan.FromSeconds(60);
 
@@ -79,6 +81,13 @@ public sealed record RelayHostingPolicy
     public long MaxBytesPerSession { get; init; }
     public TimeSpan PipeIdleTimeout { get; init; }
     public int MaxDevicesPerAccount { get; init; }
+    /// <summary>Upper bound on deduplicated recipient entries parsed from one MRM payload
+    /// — bounds the single-RPC write-amplification of SendMultiRecipientMessage.</summary>
+    public int MaxMultiRecipientCount { get; init; } = DefaultMaxMultiRecipientCount;
+    /// <summary>Tier-1 per-destination-account inbound envelope byte budget per minute
+    /// (Signal INBOUND_MESSAGE_BYTES analogue) — bounds sealed-sender write floods
+    /// aimed at one victim independent of the sender's source address.</summary>
+    public int MaxInboundEnvelopeBytesPerMinute { get; init; } = DefaultMaxInboundEnvelopeBytesPerMinute;
     public int MaxUnackedEnvelopesPerStream { get; init; }
     public TimeSpan MailboxStreamIdleTimeout { get; init; }
     public long MaxUploadBlobBytes { get; init; }

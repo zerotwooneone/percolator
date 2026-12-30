@@ -70,7 +70,8 @@ public sealed class RelayBlobClientTests
             new StubServerSecretParamsProvider(),
             time,
             PublicIdentityId.New(),
-            new BlobStagingOptions(_tempDirectory));
+            new BlobStagingOptions(_tempDirectory),
+            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), time));
 
         _directClient = new RelayBlobClient(uri => new DirectEndpointClient(_endpoint));
     }

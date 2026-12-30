@@ -23,6 +23,7 @@ using Percolator.Infrastructure.Plugins.BlobStorage;
 using Percolator.Infrastructure.Protos;
 using Percolator.Infrastructure.Transport.Relay;
 using Percolator.PluginSdk;
+using System.Net;
 
 public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliveryService.UnauthenticatedDeliveryServiceBase
 {
@@ -38,6 +39,9 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
     private readonly IDateTimeProvider _timeProvider;
     private readonly PublicIdentityId _relayIdentityId;
     private readonly BlobStagingOptions _blobStagingOptions;
+    private readonly IPreAuthRateLimiter _preAuthRateLimiter;
+    private readonly InMemoryAuthenticatedMemberRateLimiter _inboundBytesLimiter;
+    private readonly InMemoryAuthenticatedMemberRateLimiter _anonymousFetchPairLimiter;
 
     public UnauthenticatedDeliveryEndpoint(
         IRelayProfileRepository profileRepository,
@@ -51,7 +55,8 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         IRelayServerSecretParamsProvider serverSecretParamsProvider,
         IDateTimeProvider timeProvider,
         PublicIdentityId relayIdentityId,
-        BlobStagingOptions blobStagingOptions)
+        BlobStagingOptions blobStagingOptions,
+        IPreAuthRateLimiter preAuthRateLimiter)
     {
         _profileRepository = profileRepository ?? throw new ArgumentNullException(nameof(profileRepository));
         _chunkStore = chunkStore ?? throw new ArgumentNullException(nameof(chunkStore));
@@ -67,6 +72,20 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             ? relayIdentityId
             : throw new ArgumentException("Relay identity must be a valid PublicIdentityId — the hosting exchange must set it before endpoints are constructed.", nameof(relayIdentityId));
         _blobStagingOptions = blobStagingOptions ?? throw new ArgumentNullException(nameof(blobStagingOptions));
+        _preAuthRateLimiter = preAuthRateLimiter ?? throw new ArgumentNullException(nameof(preAuthRateLimiter));
+        var policy = _policyProvider.GetPolicy();
+        _inboundBytesLimiter = new InMemoryAuthenticatedMemberRateLimiter(
+            new AuthenticatedMemberRateLimiterOptions
+            {
+                MaxRequestsPerMinute = Math.Max(1, policy.MaxInboundEnvelopeBytesPerMinute),
+                Window = TimeSpan.FromMinutes(1)
+            }, _timeProvider);
+        _anonymousFetchPairLimiter = new InMemoryAuthenticatedMemberRateLimiter(
+            new AuthenticatedMemberRateLimiterOptions
+            {
+                MaxRequestsPerMinute = Math.Max(1, policy.PreKeyFetchBurst),
+                Window = TimeSpan.FromTicks(Math.Max(1, policy.PreKeyFetchRefillInterval.Ticks) * Math.Max(1, policy.PreKeyFetchBurst))
+            }, _timeProvider);
     }
 
     public override async Task<EnqueueMailboxResponseProto> EnqueueMailbox(EnqueueMailboxRequestProto request, ServerCallContext context)
@@ -90,9 +109,15 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         }
 
         uint envelopeType = request.EnvelopeType == 0u ? 1u : request.EnvelopeType;
-        if (envelopeType is not (1u or 2u))
+        if (envelopeType != 1u)
         {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, "envelope_type must be 1 (UNIDENTIFIED_SENDER) or 2 (PLAINTEXT_CONTENT)."));
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Anonymous delivery requires envelope_type 1 (UNIDENTIFIED_SENDER); PLAINTEXT_CONTENT is not accepted."));
+        }
+
+        var remoteIp = ResolveRemoteIp(context);
+        if (_preAuthRateLimiter.IsAuthThrottled(remoteIp))
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, "Too many authentication failures from this source."));
         }
 
         var targetIdentityId = PublicIdentityId.FromBytes(request.TargetIdentityId.Span);
@@ -123,6 +148,7 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                     serverSecretParams);
                 if (!gseValid)
                 {
+                    _preAuthRateLimiter.RecordAuthFailure(remoteIp);
                     throw new RpcException(new Status(StatusCode.PermissionDenied, "GROUP_SEND_TOKEN_INVALID"));
                 }
 
@@ -162,6 +188,19 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             deviceEnvelopes[deviceId] = (registrationId, envelope);
         }
 
+        // Tier-1 destination-account byte bucket: bounds sealed-sender write floods
+        // aimed at one victim regardless of the sender's source address.
+        long inboundCost = 0;
+        foreach (var kv in deviceEnvelopes)
+        {
+            inboundCost += kv.Value.Envelope.Ciphertext.Length;
+        }
+
+        if (!await _inboundBytesLimiter.TryConsumeAsync(targetIdentityId, "inbound.bytes", cost: inboundCost, ct: context.CancellationToken))
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Inbound envelope byte budget exceeded for this destination."));
+        }
+
         var enqueueResult = await _capabilityStore.EnqueueMultiDeviceAsync(
             targetIdentityId,
             deliveryToken,
@@ -174,6 +213,11 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
 
         if (enqueueResult.IsFailure)
         {
+            if (enqueueResult.Error!.Code == "PERMISSION_DENIED")
+            {
+                _preAuthRateLimiter.RecordAuthFailure(remoteIp);
+            }
+
             var statusCode = enqueueResult.Error!.Code is "MAILBOX_QUOTA_EXCEEDED" or "ENVELOPE_TOO_LARGE"
                 ? StatusCode.ResourceExhausted
                 : StatusCode.PermissionDenied;
@@ -238,6 +282,11 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             throw new RpcException(new Status(StatusCode.InvalidArgument, "MRM payload contains zero recipients."));
         }
 
+        if (slicedRecipients.Count > policy.MaxMultiRecipientCount)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "MRM recipient count exceeds the relay ceiling."));
+        }
+
         // Deduplicate recipient ACIs before verifying the GroupSendFullToken.
         var uniqueRecipientIds = new List<PublicIdentityId>(slicedRecipients.Count);
         var seenAcis = new HashSet<PublicIdentityId>();
@@ -255,6 +304,12 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             }
         }
 
+        var remoteIp = ResolveRemoteIp(context);
+        if (_preAuthRateLimiter.IsAuthThrottled(remoteIp))
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, "Too many authentication failures from this source."));
+        }
+
         var serverSecretParams = await _serverSecretParamsProvider.GetOrCreateAsync(_relayIdentityId, context.CancellationToken);
         var fullToken = GroupSendFullTokenBytes.FromSpan(request.GroupSendToken.Span);
         bool tokenValid = _zkGroupVerifier.VerifyGroupSendFullToken(
@@ -265,7 +320,30 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
 
         if (!tokenValid)
         {
+            _preAuthRateLimiter.RecordAuthFailure(remoteIp);
             throw new RpcException(new Status(StatusCode.PermissionDenied, "GROUP_SEND_TOKEN_INVALID"));
+        }
+
+        // Tier-1 per-destination byte bucket — charge each victim its own received bytes.
+        var inboundCost = new Dictionary<PublicIdentityId, long>();
+        foreach (var recipient in slicedRecipients)
+        {
+            if (recipient.ReceivedMessageBytes == null || recipient.ReceivedMessageBytes.Length == 0)
+            {
+                continue;
+            }
+
+            var rid = PublicIdentityId.FromBytes(recipient.RecipientAci16);
+            inboundCost.TryGetValue(rid, out var acc);
+            inboundCost[rid] = acc + recipient.ReceivedMessageBytes.Length;
+        }
+
+        foreach (var (rid, cost) in inboundCost)
+        {
+            if (!await _inboundBytesLimiter.TryConsumeAsync(rid, "inbound.bytes", cost: cost, ct: context.CancellationToken))
+            {
+                throw new RpcException(new Status(StatusCode.ResourceExhausted, "Inbound envelope byte budget exceeded for a destination."));
+            }
         }
 
         var now = _timeProvider.UtcNow;
@@ -366,26 +444,14 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Target identity id (16B) is required."));
         }
 
+        var remoteIp = ResolveRemoteIp(context);
+        if (_preAuthRateLimiter.IsAuthThrottled(remoteIp))
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, "Too many authentication failures from this source."));
+        }
+
         var targetOwnerId = PublicIdentityId.FromBytes(request.TargetIdentityId.Span);
-
-        // Resolve target account-device (absent device_id selects primary/default active device).
-        RelayDeviceAccountId targetAccount;
-        if (request.HasDeviceId)
-        {
-            targetAccount = new RelayDeviceAccountId(targetOwnerId, new DeviceId(request.DeviceId));
-        }
-        else
-        {
-            var bundles = await _preKeyRepository.GetAllForAccountAsync(targetOwnerId, context.CancellationToken);
-            var selected = bundles.FirstOrDefault(b => b.DeviceId == DeviceId.Primary)
-                ?? bundles.OrderBy(b => b.DeviceId.Value).FirstOrDefault();
-            if (selected == null)
-            {
-                throw new RpcException(new Status(StatusCode.NotFound, "Target pre-key bundle not found."));
-            }
-
-            targetAccount = selected.Account;
-        }
+        RelayDeviceAccountId? targetAccount;
 
         switch (request.AuthCase)
         {
@@ -395,12 +461,17 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                     throw new RpcException(new Status(StatusCode.InvalidArgument, "Delivery token UAK must be 16 bytes."));
                 }
 
-                bool uakValid = await _capabilityStore.VerifyDeliveryTokenAsync(
-                    targetAccount,
+                // Signal OptionalAccess parity: a missing account, missing device, and a
+                // bad UAK are indistinguishable — collapse all three to PermissionDenied
+                // so the pre-auth path is not an existence oracle.
+                targetAccount = await ResolveFetchTargetAsync(targetOwnerId, request, context);
+                bool uakValid = targetAccount.HasValue && await _capabilityStore.VerifyDeliveryTokenAsync(
+                    targetAccount.Value,
                     DeliveryToken.FromSpan(request.DeliveryToken.Span),
                     context.CancellationToken);
                 if (!uakValid)
                 {
+                    _preAuthRateLimiter.RecordAuthFailure(remoteIp);
                     throw new RpcException(new Status(StatusCode.PermissionDenied, "UNAUTHORIZED_DELIVERY_TOKEN"));
                 }
                 break;
@@ -419,7 +490,14 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                     serverSecretParams);
                 if (!gseValid)
                 {
+                    _preAuthRateLimiter.RecordAuthFailure(remoteIp);
                     throw new RpcException(new Status(StatusCode.PermissionDenied, "GROUP_SEND_TOKEN_INVALID"));
+                }
+
+                targetAccount = await ResolveFetchTargetAsync(targetOwnerId, request, context);
+                if (!targetAccount.HasValue)
+                {
+                    throw new RpcException(new Status(StatusCode.NotFound, "Target pre-key bundle not found."));
                 }
                 break;
 
@@ -427,8 +505,17 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                 throw new RpcException(new Status(StatusCode.PermissionDenied, "Either delivery_token or group_send_token is required."));
         }
 
-        var hostedBefore = await _preKeyRepository.GetAsync(targetAccount, context.CancellationToken);
-        var consumed = await _preKeyRepository.ConsumePreKeyBundleAsync(targetAccount, context.CancellationToken);
+        // (blinded source IP → target) dispense limiter: bounds anonymous pre-key pool
+        // draining without storing the caller's raw address.
+        var ipKey = Convert.ToHexString(SHA256.HashData(remoteIp?.GetAddressBytes() ?? [0])[..8]);
+        if (!await _anonymousFetchPairLimiter.TryConsumeAsync(targetOwnerId, $"anon.fetch:{ipKey}", ct: context.CancellationToken))
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, "Anonymous pre-key fetch rate exceeded."));
+        }
+
+        var account = targetAccount!.Value;
+        var hostedBefore = await _preKeyRepository.GetAsync(account, context.CancellationToken);
+        var consumed = await _preKeyRepository.ConsumePreKeyBundleAsync(account, context.CancellationToken);
         if (consumed == null || hostedBefore == null)
         {
             throw new RpcException(new Status(StatusCode.NotFound, "Target pre-key bundle not found."));
@@ -443,7 +530,7 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             PqPrekeyId = consumed.PqPreKeyId.Value,
             PqPrekey = ByteString.CopyFrom(consumed.PqPreKeyPublic.Span),
             PqPrekeySignature = ByteString.CopyFrom(consumed.PqPreKeySignature.Span),
-            SelectedDeviceId = targetAccount.DeviceId.Value,
+            SelectedDeviceId = account.DeviceId.Value,
             RegistrationId = hostedBefore.RegistrationId.Value
         };
 
@@ -454,6 +541,34 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         }
 
         return response;
+    }
+
+    private static IPAddress? ResolveRemoteIp(ServerCallContext context)
+    {
+        try
+        {
+            return context.GetHttpContext()?.Connection.RemoteIpAddress;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<RelayDeviceAccountId?> ResolveFetchTargetAsync(
+        PublicIdentityId targetOwnerId,
+        FetchPreKeyBundleAnonymousRequestProto request,
+        ServerCallContext context)
+    {
+        if (request.HasDeviceId)
+        {
+            return new RelayDeviceAccountId(targetOwnerId, new DeviceId(request.DeviceId));
+        }
+
+        var bundles = await _preKeyRepository.GetAllForAccountAsync(targetOwnerId, context.CancellationToken);
+        var selected = bundles.FirstOrDefault(b => b.DeviceId == DeviceId.Primary)
+            ?? bundles.OrderBy(b => b.DeviceId.Value).FirstOrDefault();
+        return selected?.Account;
     }
 
     public override async Task<ProfileFetchResponseProto> GetProfile(ProfileFetchRequestProto request, ServerCallContext context)
@@ -511,12 +626,8 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Upload token must be exactly 32 bytes."));
         }
 
-        var tokenCheck = _ephemeralTokenStore.TryConsumeUploadFormToken(request.UploadToken.Span, request.Ciphertext.Length);
-        if (tokenCheck.IsFailure)
-        {
-            throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
-        }
-
+        // Validate request shape before consuming the single-use upload token so a
+        // malformed call cannot burn a caller's legitimately-issued token.
         if (request.BlindedLocator.Length != 32)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Blinded locator must be exactly 32 bytes."));
@@ -535,6 +646,12 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         if (request.Ciphertext.Length != RelayHostedProfileSlot.ExactPackageSizeBytes)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, $"Ciphertext package must be exactly {RelayHostedProfileSlot.ExactPackageSizeBytes} bytes."));
+        }
+
+        var tokenCheck = _ephemeralTokenStore.TryConsumeUploadFormToken(request.UploadToken.Span, request.Ciphertext.Length);
+        if (tokenCheck.IsFailure)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
         }
 
         try
@@ -617,12 +734,18 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             throw new RpcException(new Status(StatusCode.NotFound, $"Blob {blobId} not found."));
         }
 
-        using var stream = await _chunkStore.OpenReadAsync(blobId, context.CancellationToken);
+        // Total-duration deadline: a client trickling reads at ~1 B/s would otherwise pin
+        // a server stream and file handle indefinitely; egress bytes are inherently
+        // bounded by MaxUploadBlobBytes (blobs cannot exceed it).
+        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        deadlineCts.CancelAfter(policy.DownloadIdleTimeout);
+
+        using var stream = await _chunkStore.OpenReadAsync(blobId, deadlineCts.Token);
         byte[] buffer = new byte[64 * 1024];
         uint chunkIndex = 0;
         int bytesRead;
 
-        while ((bytesRead = await stream.ReadAsync(buffer, context.CancellationToken)) > 0)
+        while ((bytesRead = await stream.ReadAsync(buffer, deadlineCts.Token)) > 0)
         {
             var chunk = new BlindBlobChunkProto
             {
@@ -646,6 +769,32 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             throw new RpcException(new Status(StatusCode.PermissionDenied, "Blobs feature is disabled on this relay."));
         }
 
+        // Consume the caller's single-use upload token BEFORE touching disk — an
+        // unauthenticated stream must not churn staging-file I/O.
+        if (!await requestStream.MoveNext(context.CancellationToken))
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
+        }
+
+        var firstChunk = requestStream.Current;
+        if (!firstChunk.HasUploadToken || firstChunk.UploadToken.IsEmpty)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
+        }
+
+        var tokenResult = _ephemeralTokenStore.TryConsumeUploadFormToken(firstChunk.UploadToken.Span, firstChunk.ChunkData.Length);
+        if (tokenResult.IsFailure)
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
+        }
+
+        long authorizedMaxBytes = Math.Min(policy.MaxUploadBlobBytes, tokenResult.Value);
+
+        // Total-duration deadline bounds slow-upload handle retention independent of
+        // the byte budget.
+        using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
+        deadlineCts.CancelAfter(policy.UploadDeadline);
+
         // Stage inside the composition's blob root as .percolator-part residue —
         // same filesystem as the chunk store (so commit is a same-device write)
         // and inside the host's designated writable mount; the shared blob-root
@@ -654,9 +803,6 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
         string tempPath = Path.Combine(_blobStagingOptions.StagingDirectory, $"blob_up_{Guid.NewGuid():N}.percolator-part");
         byte[]? blobIdBytes = null;
         long totalBytes = 0;
-        const long maxBlobSize = 100 * 1024 * 1024; // 100 MB
-        long authorizedMaxBytes = 0;
-        bool uploadTokenValidated = false;
 
         try
         {
@@ -670,26 +816,9 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
             {
                 using var incrementalHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 
-                while (await requestStream.MoveNext(context.CancellationToken))
+                var chunk = firstChunk;
+                while (true)
                 {
-                    var chunk = requestStream.Current;
-                    if (!uploadTokenValidated)
-                    {
-                        if (!chunk.HasUploadToken || chunk.UploadToken.IsEmpty)
-                        {
-                            throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
-                        }
-
-                        var tokenResult = _ephemeralTokenStore.TryConsumeUploadFormToken(chunk.UploadToken.Span, chunk.ChunkData.Length);
-                        if (tokenResult.IsFailure)
-                        {
-                            throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
-                        }
-
-                        authorizedMaxBytes = Math.Min(maxBlobSize, tokenResult.Value);
-                        uploadTokenValidated = true;
-                    }
-
                     if (chunk.HasBlobId)
                     {
                         if (chunk.BlobId.Length != 32)
@@ -714,16 +843,17 @@ public sealed class UnauthenticatedDeliveryEndpoint : UnauthenticatedDeliverySer
                     }
 
                     incrementalHash.AppendData(chunk.ChunkData.Span);
-                    await tempFile.WriteAsync(chunk.ChunkData.Memory, context.CancellationToken);
+                    await tempFile.WriteAsync(chunk.ChunkData.Memory, deadlineCts.Token);
                     if (chunk.IsFinalChunk)
                     {
                         break;
                     }
-                }
 
-                if (!uploadTokenValidated)
-                {
-                    throw new RpcException(new Status(StatusCode.PermissionDenied, "UPLOAD_TOKEN_INVALID"));
+                    if (!await requestStream.MoveNext(deadlineCts.Token))
+                    {
+                        break;
+                    }
+                    chunk = requestStream.Current;
                 }
 
                 if (blobIdBytes == null)

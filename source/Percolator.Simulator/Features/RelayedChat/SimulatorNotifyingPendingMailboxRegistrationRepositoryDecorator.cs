@@ -74,4 +74,9 @@ internal sealed class SimulatorNotifyingPendingMailboxRegistrationRepositoryDeco
             Convert.ToHexString(applicantIdentityId.ToByteArray()),
             DateTimeOffset.UtcNow));
     }
+
+    public Task DeleteByApplicantAsync(
+        PublicIdentityId applicantIdentityId,
+        CancellationToken ct = default) =>
+        _inner.DeleteByApplicantAsync(applicantIdentityId, ct);
 }

@@ -12,6 +12,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using NUnit.Framework;
 using Percolator.Application.Ports;
+using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.Ports;
+using Percolator.Infrastructure.Common;
 using Percolator.Infrastructure.Transport;
 
 [TestFixture]
@@ -21,6 +24,8 @@ public sealed class KestrelPeerTransportServerTests
     {
         var services = new ServiceCollection();
         services.AddSingleton<ITransportCertificateProvider, InMemoryTransportCertificateProvider>();
+        services.AddSingleton<IPreAuthRateLimiter>(
+            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), new SystemDateTimeProvider()));
         return services.BuildServiceProvider();
     }
 

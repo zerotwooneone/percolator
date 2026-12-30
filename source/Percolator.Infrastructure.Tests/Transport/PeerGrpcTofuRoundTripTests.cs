@@ -89,6 +89,8 @@ public sealed class PeerGrpcTofuRoundTripTests
     {
         var services = new ServiceCollection();
         services.AddSingleton<ITransportCertificateProvider, InMemoryTransportCertificateProvider>();
+        services.AddSingleton<IPreAuthRateLimiter>(
+            new InMemoryPreAuthRateLimiter(new PreAuthRateLimiterOptions(), new SystemDateTimeProvider()));
         services.AddSingleton<IRelayProfileRepository, StubRelayProfileRepository>();
         services.AddSingleton<IRelayPreKeyRepository, StubRelayPreKeyRepository>();
         services.AddSingleton<ILocalChunkStore, StubLocalChunkStore>();

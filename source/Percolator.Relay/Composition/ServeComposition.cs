@@ -78,7 +78,8 @@ internal static class ServeComposition
 
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IDateTimeProvider, SystemDateTimeProvider>();
-        services.AddSingleton<ITransportCertificateProvider, InMemoryTransportCertificateProvider>();
+        services.AddSingleton<ITransportCertificateProvider>(
+            _ => new InMemoryTransportCertificateProvider(includeNetworkInterfaceSans: false));
         services.AddSingleton<IRelayHostingPolicyProvider>(
             new RelayHostingPolicyHolder(bundle.HostingPolicy));
 

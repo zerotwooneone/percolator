@@ -268,6 +268,16 @@ public sealed class TestRelayServer : IAsyncDisposable
         services.AddSingleton<IBlobRootInitializer>(new FileSystemBlobRootInitializer(blobDir));
         services.AddSingleton(new BlobStagingOptions(blobDir));
 
+        // Every harness persona shares one loopback source address — grant a wide
+        // ingress budget so multi-peer scenarios exercise product logic rather
+        // than the per-IP flood bound meant for distinct internet sources.
+        services.AddSingleton(new PreAuthRateLimiterOptions
+        {
+            IngressBurst = 100_000,
+            IngressRefillPerMinute = 100_000,
+            AuthFailureThreshold = 100_000
+        });
+
         services.AddPercolatorRelayServer(relayIdentityId);
 
         // Aggregate-only ops telemetry — the host's sole observability surface

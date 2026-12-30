@@ -282,7 +282,7 @@ public sealed class PostgresRelayMailboxCapabilityStore : IRelayMailboxCapabilit
                 existing.DrainToken = drainBytes;
             }
 
-            if (existing.IdentityKey.Length == 0)
+            if (existing != null && existing.IdentityKey.Length == 0)
             {
                 existing.IdentityKey = primary.IdentityKey;
             }

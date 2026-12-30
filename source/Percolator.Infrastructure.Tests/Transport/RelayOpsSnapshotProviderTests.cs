@@ -31,7 +31,7 @@ public sealed class RelayOpsSnapshotProviderTests
             new AuthenticatedMemberRateLimiterOptions { MaxRequestsPerMinute = 1 }, clock);
 
         // One unpaired pipe rendezvous: +1 pending, +1 active.
-        var join = pipeBroker.JoinOrCreate(RandomNumberGenerator.GetBytes(32), RelayHostingPolicy.Default);
+        var join = pipeBroker.JoinOrCreate(RandomNumberGenerator.GetBytes(32), new Percolator.Infrastructure.Transport.Bytes32Key(RandomNumberGenerator.GetBytes(32)), RelayHostingPolicy.Default);
         join.IsSuccess.Should().BeTrue();
         using var handle = join.Value;
 
