@@ -24,6 +24,7 @@
                     <StackPanel IsVisible="{Binding HasSelectedRelay}" Spacing="2">
                         <TextBlock Text="{Binding HeaderTitle}"
                                    Theme="{StaticResource SubtitleTextBlockStyle}"
+                                   MaxLines="1"
                                    TextTrimming="CharacterEllipsis" />
                         <TextBlock Text="{Binding SelectedRelayEndpoint.Value}"
                                    Theme="{StaticResource CaptionTextBlockStyle}"
@@ -31,7 +32,7 @@
                                    TextTrimming="CharacterEllipsis"
                                    MaxLines="1"
                                    ToolTip.Tip="{Binding SelectedRelayEndpoint.Value}"
-                                   IsVisible="{Binding SelectedRelayEndpoint, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                   IsVisible="{Binding ShowRelayEndpoint}" />
                     </StackPanel>
                     <Button HorizontalAlignment="Stretch"
                             HorizontalContentAlignment="Left"
@@ -137,6 +138,7 @@
                                             <TextBlock Text="{Binding LastMessageSnippet}"
                                                        Theme="{StaticResource CaptionTextBlockStyle}"
                                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                       FontFamily="{DynamicResource ChatGlyphFallbackFamily}"
                                                        TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
 
@@ -225,6 +227,7 @@
                                             <TextBlock Text="{Binding LastMessageSnippet}"
                                                        Theme="{StaticResource CaptionTextBlockStyle}"
                                                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                       FontFamily="{DynamicResource ChatGlyphFallbackFamily}"
                                                        TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
 

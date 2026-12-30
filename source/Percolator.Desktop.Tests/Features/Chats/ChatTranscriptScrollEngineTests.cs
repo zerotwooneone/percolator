@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Headless;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Percolator.Desktop;
@@ -439,6 +440,25 @@ public sealed class ChatTranscriptScrollEngineTests
                 quotedButtons.Should().Contain(b =>
                         b.GetVisualDescendants().OfType<ContentPresenter>().Any(),
                     "a visible button's template inflated — this is where Button.Styles children evaluate");
+
+                // The 😊 button raises ReactionPickerRequested with itself as source, but
+                // bubbling out of the ControlTemplate re-targets e.Source to the bubble —
+                // the transcript handler must resolve the bubble via 'as' OR ancestor-walk.
+                ChatMessageBubble? resolved = null;
+                Control? requestedSource = null;
+                quotedBubble.AddHandler(ChatMessageBubble.ReactionPickerRequestedEvent, (_, e) =>
+                {
+                    requestedSource = e.Source as Control;
+                    resolved = requestedSource as ChatMessageBubble
+                        ?? requestedSource?.FindAncestorOfType<ChatMessageBubble>();
+                });
+                quotedBubble.QuickReactPart.Should().NotBeNull("the quick-react part exists in the template");
+                quotedBubble.QuickReactPart!.RaiseEvent(
+                    new RoutedEventArgs(Button.ClickEvent, quotedBubble.QuickReactPart));
+                resolved.Should().BeSameAs(quotedBubble,
+                    "handler must find the bubble regardless of Source re-targeting");
+                requestedSource.Should().BeSameAs(quotedBubble,
+                    "documents the retargeting: Source is the templated parent, not the button");
 
                 // The bubble's ControlTheme applied and its palette resolves —
                 // CardBackgroundFillColorSecondaryBrush is the incoming-bubble surface,

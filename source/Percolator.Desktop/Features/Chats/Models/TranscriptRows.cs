@@ -18,7 +18,11 @@ public interface IChatTranscriptItem
 public sealed record TranscriptDateSeparatorRow(DateTimeOffset Date) : IChatTranscriptItem;
 
 /// <summary>"N unread messages" divider marking the read boundary on conversation open.</summary>
-public sealed record TranscriptUnreadDividerRow(int UnreadCount) : IChatTranscriptItem;
+public sealed record TranscriptUnreadDividerRow(int UnreadCount) : IChatTranscriptItem
+{
+    /// <summary>Singular/plural-aware label ("1 unread message" / "N unread messages").</summary>
+    public string Label => UnreadCount == 1 ? "1 unread message" : $"{UnreadCount} unread messages";
+}
 
 /// <summary>Top-of-transcript "load older messages" affordance / spinner.</summary>
 public sealed record TranscriptLoadMoreHeaderRow(bool IsLoading, bool HasOlderMessages) : IChatTranscriptItem;

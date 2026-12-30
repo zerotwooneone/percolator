@@ -550,6 +550,9 @@ public sealed partial class ChatViewModel : ViewModelBase
             }
 
             _headWindowIds = loadedIds;
+            // A short head-window page means the channel's history is fully loaded —
+            // default-off until a full page proves older messages may exist.
+            HasOlderMessages = readModels.Count >= ChatReloadCoordinator.DefaultPageSize;
             MergeReadModelsLocked(readModels);
             AnchorUnreadDivider();
             RecomputeAuthorHeaders();
@@ -1068,6 +1071,16 @@ public sealed partial class ChatViewModel : ViewModelBase
             if (result.IsFailure)
             {
                 _logger.LogWarning("Failed to mark channel {ChannelId} read: {Error}", _channelId, result.Error.Description);
+            }
+            else
+            {
+                // The read boundary passed — drop the divider anchor so the row
+                // disappears on the next transcript sync.
+                lock (_lock)
+                {
+                    _unreadDividerMessageId = null;
+                }
+                SyncTranscriptRows();
             }
         }
         catch (Exception ex)

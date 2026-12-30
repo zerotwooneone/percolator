@@ -87,6 +87,11 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
     /// <summary>Endpoint of the selected relay, used to pre-seed group creation.</summary>
     public Percolator.Domain.Delivery.ValueObjects.RelayEndpoint? SelectedRelayEndpoint { get; private set; }
 
+    /// <summary>True when the relay has an alias distinct from its endpoint — hides the
+    /// redundant subtitle when <see cref="HeaderTitle"/> already renders the raw endpoint.</summary>
+    [ObservableProperty]
+    private bool _showRelayEndpoint;
+
     public ChatsSidebarViewModel(
         IShellNavigationStateService navigationService,
         IConversationStateService conversationStateService,
@@ -302,6 +307,7 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
             HeaderTitle = relay != null ? relay.DisplayName : "Relayed Chats";
             SelectedRelayId = relayTarget.RelayIdentityId;
             SelectedRelayEndpoint = relay?.Endpoint;
+            ShowRelayEndpoint = relay != null && relay.DisplayName != relay.Endpoint.Value;
             OnPropertyChanged(nameof(SelectedRelayEndpoint));
             HasSelectedRelay = true;
             _chatOrder = null;
@@ -312,6 +318,7 @@ public sealed partial class ChatsSidebarViewModel : ViewModelBase
             HeaderTitle = "Percolator";
             SelectedRelayId = null;
             SelectedRelayEndpoint = null;
+            ShowRelayEndpoint = false;
             OnPropertyChanged(nameof(SelectedRelayEndpoint));
             HasSelectedRelay = false;
             _chatOrder = null;

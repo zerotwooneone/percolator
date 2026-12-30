@@ -456,8 +456,15 @@ public partial class ChatTranscriptView : UserControl
     /// </summary>
     private void OnBubbleReactionPickerRequested(object? sender, RoutedEventArgs e)
     {
-        if (e.Source is not Control anchor ||
-            anchor.FindAncestorOfType<ChatMessageBubble>() is not { } bubble ||
+        if (e.Source is not Control anchor)
+        {
+            return;
+        }
+
+        // Routed events bubbling out of a ControlTemplate re-target Source to the
+        // templated parent — Source may BE the bubble rather than the inner button.
+        var bubble = anchor as ChatMessageBubble ?? anchor.FindAncestorOfType<ChatMessageBubble>();
+        if (bubble is null ||
             bubble.DataContext is not ChatMessageViewModel messageVm ||
             DataContext is not ChatViewModel chatVm)
         {
@@ -494,7 +501,7 @@ public partial class ChatTranscriptView : UserControl
             pickerVm.Dispose();
         };
 
-        flyout.ShowAt(anchor);
+        flyout.ShowAt(bubble.QuickReactPart ?? anchor);
     }
 
     private void OnTopLevelWindowActivated(object? sender, EventArgs e) => TryMarkTailReadIfPinned();

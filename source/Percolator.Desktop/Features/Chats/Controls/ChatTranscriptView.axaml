@@ -53,7 +53,7 @@
                                 Opacity="0.4"
                                 VerticalAlignment="Center" />
                         <TextBlock Grid.Column="1"
-                                   Text="{Binding UnreadCount, StringFormat='{}{0} unread messages'}"
+                                   Text="{Binding Label}"
                                    Theme="{StaticResource CaptionTextBlockStyle}"
                                    FontWeight="SemiBold"
                                    Foreground="{DynamicResource AccentFillColorDefaultBrush}"

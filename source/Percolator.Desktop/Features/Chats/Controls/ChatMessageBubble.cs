@@ -174,6 +174,10 @@ public class ChatMessageBubble : TemplatedControl
     private void OnQuickReactClick(object? sender, RoutedEventArgs e) =>
         RaiseEvent(new RoutedEventArgs(ReactionPickerRequestedEvent, _quickReact));
 
+    /// <summary>The 😊 button part, exposed for flyout anchoring — bubbling re-targets
+    /// <see cref="RoutedEventArgs.Source"/> to this bubble, losing the original button.</summary>
+    internal Control? QuickReactPart => _quickReact;
+
     private void OnPillFlyoutOpened(object? sender, EventArgs e) => SetFlyoutOpen(true);
 
     private void OnPillFlyoutClosed(object? sender, EventArgs e) => SetFlyoutOpen(false);
