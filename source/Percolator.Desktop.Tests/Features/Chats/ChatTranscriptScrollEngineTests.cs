@@ -399,6 +399,17 @@ public sealed class ChatTranscriptScrollEngineTests
                 repeater.TryGetElement(5)
                     .Should().BeOfType<ChatMessageBubble>()
                     .Which.DataContext.Should().BeSameAs(outgoing);
+
+                // Theme-variant dictionary built cleanly: ChatBubble* accent aliases
+                // resolve to FluentAvalonia's existing *Brush resources (the bare
+                // Accent*FillColor* Color keys do not exist — StaticResource refs to
+                // them threw KeyNotFoundException during deferred dict build).
+                window.TryFindResource("ChatBubbleOutgoingBackgroundBrush", out var outgoingBrush)
+                    .Should().BeTrue();
+                window.TryFindResource("AccentFillColorDefaultBrush", out var accentBrush)
+                    .Should().BeTrue();
+                outgoingBrush.Should().BeSameAs(accentBrush,
+                    "the ChatBubble accent aliases resolve to the theme's accent brush");
             }
             finally
             {
@@ -406,4 +417,5 @@ public sealed class ChatTranscriptScrollEngineTests
             }
         }, CancellationToken.None);
     }
+
 }

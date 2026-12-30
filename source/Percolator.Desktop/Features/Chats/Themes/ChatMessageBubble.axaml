@@ -24,32 +24,36 @@
             <SolidColorBrush x:Key="ChatBubbleIncomingBackgroundBrush" Color="{StaticResource CardBackgroundFillColorSecondary}" />
             <SolidColorBrush x:Key="ChatBubbleIncomingForegroundBrush" Color="{StaticResource TextFillColorPrimary}" />
             <SolidColorBrush x:Key="ChatBubbleIncomingMetadataForegroundBrush" Color="{StaticResource TextFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleOutgoingBackgroundBrush" Color="{StaticResource AccentFillColorDefault}" />
+            <!-- Accent*FillColor* tokens exist only as *Brush resources in FluentAvalonia;
+                 alias them rather than synthesizing SolidColorBrushes from missing Color keys. -->
+            <DynamicResource x:Key="ChatBubbleOutgoingBackgroundBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <SolidColorBrush x:Key="ChatBubbleOutgoingForegroundBrush" Color="{StaticResource TextOnAccentFillColorPrimary}" />
             <SolidColorBrush x:Key="ChatBubbleOutgoingMetadataForegroundBrush" Color="{StaticResource TextOnAccentFillColorSecondary}" />
             <SolidColorBrush x:Key="ChatBubbleQuoteBackgroundBrush" Color="{StaticResource SubtleFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleQuoteAccentBrush" Color="{StaticResource AccentFillColorDefault}" />
+            <DynamicResource x:Key="ChatBubbleQuoteAccentBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <SolidColorBrush x:Key="ChatBubbleAttachmentBackgroundBrush" Color="{StaticResource SubtleFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleLinkForegroundBrush" Color="{StaticResource AccentTextFillColorPrimary}" />
+            <DynamicResource x:Key="ChatBubbleLinkForegroundBrush" ResourceKey="AccentTextFillColorPrimaryBrush" />
             <SolidColorBrush x:Key="ChatReactionChipBackgroundBrush" Color="{StaticResource CardBackgroundFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatReactionChipReactedBackgroundBrush" Color="{StaticResource AccentFillColorTertiary}" />
-            <SolidColorBrush x:Key="ChatReactionChipReactedBorderBrush" Color="{StaticResource AccentFillColorDefault}" />
+            <DynamicResource x:Key="ChatReactionChipReactedBackgroundBrush" ResourceKey="AccentFillColorTertiaryBrush" />
+            <DynamicResource x:Key="ChatReactionChipReactedBorderBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <SolidColorBrush x:Key="ChatHoverPillBackgroundBrush" Color="{StaticResource SolidBackgroundFillColorBase}" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Light">
             <SolidColorBrush x:Key="ChatBubbleIncomingBackgroundBrush" Color="{StaticResource CardBackgroundFillColorSecondary}" />
             <SolidColorBrush x:Key="ChatBubbleIncomingForegroundBrush" Color="{StaticResource TextFillColorPrimary}" />
             <SolidColorBrush x:Key="ChatBubbleIncomingMetadataForegroundBrush" Color="{StaticResource TextFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleOutgoingBackgroundBrush" Color="{StaticResource AccentFillColorDefault}" />
+            <!-- Accent*FillColor* tokens exist only as *Brush resources in FluentAvalonia;
+                 alias them rather than synthesizing SolidColorBrushes from missing Color keys. -->
+            <DynamicResource x:Key="ChatBubbleOutgoingBackgroundBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <SolidColorBrush x:Key="ChatBubbleOutgoingForegroundBrush" Color="{StaticResource TextOnAccentFillColorPrimary}" />
             <SolidColorBrush x:Key="ChatBubbleOutgoingMetadataForegroundBrush" Color="{StaticResource TextOnAccentFillColorSecondary}" />
             <SolidColorBrush x:Key="ChatBubbleQuoteBackgroundBrush" Color="{StaticResource SubtleFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleQuoteAccentBrush" Color="{StaticResource AccentFillColorDefault}" />
+            <DynamicResource x:Key="ChatBubbleQuoteAccentBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <SolidColorBrush x:Key="ChatBubbleAttachmentBackgroundBrush" Color="{StaticResource SubtleFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatBubbleLinkForegroundBrush" Color="{StaticResource AccentTextFillColorPrimary}" />
+            <DynamicResource x:Key="ChatBubbleLinkForegroundBrush" ResourceKey="AccentTextFillColorPrimaryBrush" />
             <SolidColorBrush x:Key="ChatReactionChipBackgroundBrush" Color="{StaticResource CardBackgroundFillColorSecondary}" />
-            <SolidColorBrush x:Key="ChatReactionChipReactedBackgroundBrush" Color="{StaticResource AccentFillColorTertiary}" />
-            <SolidColorBrush x:Key="ChatReactionChipReactedBorderBrush" Color="{StaticResource AccentFillColorDefault}" />
+            <DynamicResource x:Key="ChatReactionChipReactedBackgroundBrush" ResourceKey="AccentFillColorTertiaryBrush" />
+            <DynamicResource x:Key="ChatReactionChipReactedBorderBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <SolidColorBrush x:Key="ChatHoverPillBackgroundBrush" Color="{StaticResource SolidBackgroundFillColorBase}" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
