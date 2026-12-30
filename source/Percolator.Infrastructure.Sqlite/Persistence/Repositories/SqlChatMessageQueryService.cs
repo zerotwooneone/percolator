@@ -42,18 +42,42 @@ public sealed class SqlChatMessageQueryService : IChatMessageQueryService
             .Where(m => m.ChannelId == channelGuid &&
                         (m.ExpiresAtUnixMs == null || (long)m.ExpiresAtUnixMs > (long)currentTimestampMs));
 
+        // Timeline ordering key: COALESCE(ReceivedAtUnixMs, TimestampUnixMs) is exactly
+        // the Signal dateReceived/dateSent model in one table — inbound rows carry the
+        // relay enqueued_at_utc clock (immune to peer clock skew), outbound rows stamp
+        // ReceivedAtUnixMs == send time, and legacy/local rows fall back to the
+        // sender-claimed timestamp. Matches ChatMessage.OrderingTimestampUnixMs.
         if (before.HasValue)
         {
-            // Transitional: wave-1 replaces this with the composite
-            // (OrderingTimestamp, Id) cursor predicate + ReceivedAtUnixMs ordering.
-            var beforeKey = before.Value.SortKeyUnixMs;
-            query = query.Where(m => m.TimestampUnixMs < beforeKey);
+            var cursor = before.Value;
+
+            // Guid comparisons are not EF-translatable, so the composite
+            // (sortKey, id) cursor is evaluated in two steps: the millisecond-burst
+            // boundary set is resolved client-side in the same ordinal order SQLite
+            // applies to the stored Guid text, then pushed back as a NOT IN list.
+            var boundaryIds = await query
+                .Where(m => (m.ReceivedAtUnixMs ?? m.TimestampUnixMs) == cursor.SortKeyUnixMs)
+                .Select(m => m.Id)
+                .ToListAsync(ct)
+                .ConfigureAwait(false);
+
+            var boundaryIdText = cursor.TieBreaker.Value.ToString();
+            var alreadyEmitted = boundaryIds
+                .Where(id => string.Compare(id.ToString(), boundaryIdText, StringComparison.OrdinalIgnoreCase) >= 0)
+                .ToArray();
+
+            query = query.Where(m =>
+                (m.ReceivedAtUnixMs ?? m.TimestampUnixMs) < cursor.SortKeyUnixMs ||
+                ((m.ReceivedAtUnixMs ?? m.TimestampUnixMs) == cursor.SortKeyUnixMs &&
+                 !alreadyEmitted.Contains(m.Id)));
         }
 
         var entities = await query
-            .OrderByDescending(m => m.TimestampUnixMs)
+            .OrderByDescending(m => m.ReceivedAtUnixMs ?? m.TimestampUnixMs)
+            .ThenByDescending(m => m.Id)
             .Take(limit)
-            .ToListAsync(ct);
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
 
         if (entities.Count == 0)
         {

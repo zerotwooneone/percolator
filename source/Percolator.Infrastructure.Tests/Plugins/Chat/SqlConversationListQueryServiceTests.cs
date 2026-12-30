@@ -83,6 +83,92 @@ public sealed class SqlConversationListQueryServiceTests
     }
 
     [Test]
+    public async Task LatestSnippetAndActivity_UseReceiveTimeOrdering_NotSenderTimestamp()
+    {
+        using var testDb = new SqliteTestDb();
+        var repo = new SqlChatMessageRepository(testDb.ContextFactory);
+        var convQueryService = new SqlConversationListQueryService(testDb.ContextFactory);
+
+        var channelId = ChannelId.New();
+        var currentUserId = Domain.Identities.PublicIdentityId.New();
+        var peerId = Domain.Identities.PublicIdentityId.New();
+
+        testDb.DbContext.ChatChannels.Add(new ChatChannelEntity
+        {
+            Id = channelId.Value,
+            Type = 0,
+            Name = "Skewed Clocks",
+            OwnerIdentityId = currentUserId.Value,
+            RemotePeerId = peerId.Value,
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+            LastActivityUtc = DateTimeOffset.UtcNow
+        });
+        await testDb.DbContext.SaveChangesAsync();
+
+        // Peer clock runs fast: this message claims a later sender timestamp but was
+        // received BEFORE the other message. The sidebar must follow receive time.
+        var claimedLatest = new ChatMessage(
+            PayloadId.New(), channelId, peerId, 3000UL, "claims to be latest",
+            receivedAtUnixMs: 1000UL);
+        var receivedLatest = new ChatMessage(
+            PayloadId.New(), channelId, peerId, 1000UL, "actually latest",
+            receivedAtUnixMs: 2000UL);
+
+        await repo.AddAsync(claimedLatest);
+        await repo.AddAsync(receivedLatest);
+
+        var summaries = await convQueryService.GetConversationsAsync(
+            currentUserId, currentTimestampMs: 4000UL);
+
+        var summary = summaries.Should().ContainSingle().Subject;
+        summary.LastMessageSnippet.Should().Be("actually latest");
+        summary.LastActivityTimestampUnixMs.Should().Be(2000UL);
+    }
+
+    [Test]
+    public async Task UnreadCount_ClearsToZero_AfterMessagesMarkedRead()
+    {
+        using var testDb = new SqliteTestDb();
+        var repo = new SqlChatMessageRepository(testDb.ContextFactory);
+        var convQueryService = new SqlConversationListQueryService(testDb.ContextFactory);
+
+        var channelId = ChannelId.New();
+        var currentUserId = Domain.Identities.PublicIdentityId.New();
+        var peerId = Domain.Identities.PublicIdentityId.New();
+
+        testDb.DbContext.ChatChannels.Add(new ChatChannelEntity
+        {
+            Id = channelId.Value,
+            Type = 0,
+            Name = "Peer",
+            OwnerIdentityId = currentUserId.Value,
+            RemotePeerId = peerId.Value,
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+            LastActivityUtc = DateTimeOffset.UtcNow
+        });
+        await testDb.DbContext.SaveChangesAsync();
+
+        var msg1 = new ChatMessage(PayloadId.New(), channelId, peerId, 1000UL, "unread 1",
+            receivedAtUnixMs: 1000UL);
+        var msg2 = new ChatMessage(PayloadId.New(), channelId, peerId, 1100UL, "unread 2",
+            receivedAtUnixMs: 1100UL);
+        await repo.AddAsync(msg1);
+        await repo.AddAsync(msg2);
+
+        var before = await convQueryService.GetConversationsAsync(currentUserId, 2000UL);
+        before[0].UnreadCount.Should().Be(2);
+
+        // Same persistence effect MarkAsReadAsync produces: ReadAtUnixMs stamped locally.
+        msg1.MarkAsRead(1500UL);
+        msg2.MarkAsRead(1500UL);
+        await repo.UpdateAsync(msg1);
+        await repo.UpdateAsync(msg2);
+
+        var after = await convQueryService.GetConversationsAsync(currentUserId, 2000UL);
+        after[0].UnreadCount.Should().Be(0, "marked-read inbound rows must clear the badge");
+    }
+
+    [Test]
     public async Task ReturnsZeroMessageChannels_WithEmptySnippetAndActivityTimestamp()
     {
         using var testDb = new SqliteTestDb();

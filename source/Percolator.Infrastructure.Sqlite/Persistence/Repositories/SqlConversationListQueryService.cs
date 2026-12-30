@@ -96,9 +96,14 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
                             (m.ExpiresAtUnixMs == null || (long)m.ExpiresAtUnixMs > (long)currentTimestampMs))
                 .ToListAsync(ct).ConfigureAwait(false);
 
+            // Effective ordering matches SqlChatMessageQueryService: receive/send
+            // ordering key first, message id as the deterministic same-ms tie-breaker.
             var latestByChannel = unexpiredMessages
                 .GroupBy(m => m.ChannelId)
-                .ToDictionary(g => g.Key, g => g.OrderByDescending(m => m.TimestampUnixMs).First());
+                .ToDictionary(g => g.Key, g => g
+                    .OrderByDescending(m => m.ReceivedAtUnixMs ?? m.TimestampUnixMs)
+                    .ThenByDescending(m => m.Id)
+                    .First());
 
             var unreadCountByChannel = unexpiredMessages
                 .Where(m => m.ReadAtUnixMs == null && !m.AuthorId.AsSpan().SequenceEqual(currentUserBytes))
@@ -187,7 +192,10 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
                             (m.ExpiresAtUnixMs == null || (long)m.ExpiresAtUnixMs > (long)currentTimestampMs))
                 .ToListAsync(ct).ConfigureAwait(false);
 
-            var latest = unexpiredMessages.OrderByDescending(m => m.TimestampUnixMs).FirstOrDefault();
+            var latest = unexpiredMessages
+                .OrderByDescending(m => m.ReceivedAtUnixMs ?? m.TimestampUnixMs)
+                .ThenByDescending(m => m.Id)
+                .FirstOrDefault();
             var unreadCount = unexpiredMessages
                 .Count(m => m.ReadAtUnixMs == null && !m.AuthorId.AsSpan().SequenceEqual(currentUserBytes));
 
@@ -316,7 +324,9 @@ public sealed class SqlConversationListQueryService : IConversationListQueryServ
         }
 
         ulong channelActivityMs = (ulong)Math.Max(0L, channel.LastActivityUtc.ToUnixTimeMilliseconds());
-        ulong lastActivityTimestamp = latest?.TimestampUnixMs ?? channelActivityMs;
+        ulong lastActivityTimestamp = latest is null
+            ? channelActivityMs
+            : latest.ReceivedAtUnixMs ?? latest.TimestampUnixMs;
 
         return new ConversationSummaryReadModel(
             ChannelId.FromGuid(channel.Id),
