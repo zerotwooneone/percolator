@@ -23,7 +23,7 @@
 
     <ItemGroup>
         <PackageReference Include="Avalonia" Version="12.2.2" />
-        <!-- ItemsRepeater was extracted from core Avalonia (F2 ChatTranscriptView virtualized transcript). -->
+        <!-- ItemsRepeater was extracted from core Avalonia (F2 transcript + F4 emoji grid). -->
         <PackageReference Include="Avalonia.Controls.ItemsRepeater" Version="12.0.0" />
         <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
         <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
@@ -33,8 +33,7 @@
             <PrivateAssets Condition="'$(Configuration)' != 'Debug'">All</PrivateAssets>
         </PackageReference>
         <PackageReference Include="FluentAvaloniaUI" Version="3.1.0" />
-        <!-- F4 emoji picker: virtualized tile grid (ItemsRepeater + UniformGridLayout). -->
-        <PackageReference Include="Avalonia.Controls.ItemsRepeater" Version="12.0.0" />
+
         <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
         <PackageReference Include="QRCoder" Version="1.10.0" />
         <PackageReference Include="R3" Version="1.3.1" />
