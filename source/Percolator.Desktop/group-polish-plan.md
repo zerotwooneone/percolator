@@ -55,7 +55,7 @@ as the create-group dialog fixed previously.
 
 ---
 
-## Implementation — 7 commits
+## Implementation — 8 commits
 
 ### Commit 1: `GroupStateChangedApplicationEvent` + propagation
 
@@ -346,6 +346,27 @@ in memory. O(all messages) CPU/GC per UI refresh.
 - **Acceptance criterion: no full-entity materialization; rows returned are
   O(channels + latest-only)**, identical ordering semantics.
 
+### Commit 8: bounded LRU for binary asset caches (`PersonaAvatarCache` + `GroupAvatarCache`)
+
+Both `PersonaAvatarCache` and `GroupAvatarCache` hold decrypted PNGs (up to 512 KiB each)
+in unbounded `ConcurrentDictionary`s. Because both are lossless read-through caches over
+local storage, bounding them with an LRU prevents unbounded RAM growth in long sessions
+without ever losing data:
+
+- **New `BoundedLruCache<TKey, TValue>`** in `Percolator.Desktop/Common/Collections` —
+  thread-safe (`lock`), O(1) `TryGet` (promotes to MRU), `Set` (evicts LRU past capacity),
+  `Remove`, `Clear`.
+- **Generous capacity:** `MaxEntries = 256` (easily covers active rosters and sidebars
+  without thrashing, while capping worst-case memory even at 512 KiB/image).
+- **Adopt in both binary caches:**
+  - `PersonaAvatarCache`: replace unbounded `ConcurrentDictionary` with
+    `BoundedLruCache<(PublicIdentityId Owner, PublicIdentityId Peer), (uint Revision, byte[] Png)>(256)`.
+  - `GroupAvatarCache`: replace unbounded `ConcurrentDictionary` with
+    `BoundedLruCache<Guid, (string? Hint, string RefHash, byte[] Bytes)>(256)`.
+- Canonical SQLite projections (`ConversationStateService`, `RelayStateService`,
+  `InboundRequestStateService`) intentionally stay **non-LRU** so persisted items are
+  never silently hidden from the UI.
+
 ---
 
 ## Test plan
@@ -363,6 +384,7 @@ in memory. O(all messages) CPU/GC per UI refresh.
 | `ChatDraftStateServiceTests` | `GroupMemberRemovedApplicationEvent` clears `(member, channel)` drafts; `ExpireAfterSeconds`-free model round-trips |
 | `IImageDownscalerService` tests | ≤256px bound, ≤512 KiB cap, non-image → null (port the mirrored VM behavior) |
 | `SqlConversationListQueryServiceTests` | same observable results with aggregation pushed to SQL (existing tests are the regression net); ordering tie-break preserved |
+| `BoundedLruCacheTests` | promotes on `TryGet`, evicts least-recently-used past capacity, `Remove`/`Clear` behave cleanly under concurrent access |
 
 ## Edge cases
 
