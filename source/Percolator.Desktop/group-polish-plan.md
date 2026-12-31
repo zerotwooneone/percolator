@@ -104,8 +104,11 @@ crosses the layer boundary via `RelayMutationDelta`.
   Channel-membership covers shared-group vaults where another local persona committed the
   edit. Group title then refreshes for free (`conv.Title` reads `channel.Name`).
 - `ProfileInspectorViewModel` — same event → `LoadGroupAsync(evt.ChannelId, ++_loadVersion)`
-  when `Group?.ChannelId == evt.ChannelId` (`SubscribeAwait`, `AwaitOperation.Sequential`,
-  `AddTo(ref Bag)`). Replace the stale comment at ~L197.
+  when `Group?.ChannelId == evt.ChannelId`, marshaled onto the UI thread via
+  `.ObserveOnCurrentSynchronizationContext()` before `.SubscribeAwait(..., AwaitOperation.Sequential)`
+  (`[VM-017]`/`[R3-011]` — `Group?.ChannelId` and `++_loadVersion` must stay on-UI; matches
+  the existing `GroupRosterSynchronizedApplicationEvent` handler at ~L200). `AddTo(ref Bag)`.
+  Replace the stale comment at ~L197.
 
 ### Commit 2: group avatars move into `ConversationStateService` (canonical owner)
 
@@ -116,30 +119,55 @@ is shared by every VM. Groups get the identical pipeline:
 - **New `IGroupAvatarCache` + `GroupAvatarCache`** in `Percolator.Desktop/Common/Services`
   (singleton, mirrors `IPersonaAvatarCache`):
   ```csharp
-  Task<byte[]?> GetAvatarAsync(ChannelId channelId, string? avatarHash, CancellationToken ct = default);
+  Task<byte[]?> GetAvatarAsync(ChannelId channelId, string? avatarHashHint = null, CancellationToken ct = default);
   ```
-  Hash-keyed `ConcurrentDictionary<Guid, (string Hash, byte[] Bytes)>`:
-  `avatarHash == null` → evict + return null (avatar cleared); cached hash matches → cached
-  bytes; otherwise fetch → store under the new hash.
+  Cache entry: `ConcurrentDictionary<Guid /* channelId */, (string? Hint, string RefHash, byte[] Bytes)>`.
+  **The hint is a pure optimization, never an eviction signal** — `null` means "no
+  fast-path hint", *not* "avatar cleared":
+
+  1. `avatarHashHint != null` && `entry.Hint == hint` → return `entry.Bytes`
+     (no profile query, no blob IO — the reload fast path).
+  2. Otherwise resolve the channel's `GroupProfileReadModel`:
+     - `Avatar is None` → evict entry + return `null` (the only eviction path —
+       covers avatar removal).
+     - `Avatar is Custom` → `refHash = SHA256(SerializedReference)`;
+       `entry.RefHash == refHash` → return cached bytes (same ref, new hint —
+       bytes still valid); else `DownloadBlobAsync` → store `(hint, refHash, bytes)`.
+
+  This kills the null-delegation footgun: `DesktopInspectorActionService.
+  GetGroupAvatarBytesAsync(channelId)` delegates with `hint: null` and still returns
+  correct fresh bytes (it must — callers other than the read model have no hint).
+
   The fetch pipeline (profile → `IGroupAvatarReferenceSerializer` → `IBlobStorageService.
   DownloadBlobAsync`) moves **out of `DesktopInspectorActionService.GetGroupAvatarBytesAsync`**
-  into `GroupAvatarCache`; the inspector action service delegates to the cache so nothing
+  into `GroupAvatarCache`; the action service delegates to the cache so nothing
   duplicates.
+
+- **Lifecycle ([UISS-007])**: `GroupAvatarCache : IDisposable`, registered singleton in
+  `DesktopSessionServiceCollectionExtensions` alongside `PersonaAvatarCache` — vault
+  lock / session teardown disposes it, so decrypted PNGs never linger across sessions.
+  No explicit per-persona invalidation is needed: entries are keyed by globally-unique
+  `ChannelId` and verified by ref-hash, so a stale entry can never serve wrong bytes.
 - `ConversationSummaryReadModel` gains `string? AvatarHash` — populated **only for groups**
   as `Convert.ToHexString(SHA256(row.EncryptedAvatar))[..16]` in
   `SqlConversationListQueryService` (ciphertext flips on every avatar mutation; null when
-  cleared). Directs stay null — peer-avatar path untouched.
+  cleared). This is the **hint** value — deliberately computed from the encrypted column,
+  not the decrypted reference, since the read model must not decrypt. The cache's internal
+  `RefHash` (from `SerializedReference`) is the correctness gate; the hint only needs to be
+  a stable, mutation-sensitive token.
 - `ConversationStateService` injects `IGroupAvatarCache`; `FetchConversationsAsync` resolves
-  group avatars **off the UI thread** and seeds `avatarByPeer` with the existing synthetic
-  key `new PublicIdentityId(conv.ChannelId.Value)` — the desired-list builder's
+  group avatars **off the UI thread** (`GetAvatarAsync(conv.ChannelId, conv.AvatarHash, ct)`)
+  and seeds `avatarByPeer` with the existing synthetic key
+  `new PublicIdentityId(conv.ChannelId.Value)` — the desired-list builder's
   `avatarByPeer.GetValueOrDefault(peerId)` then yields real bytes for groups, and
   `SyncInPlace` can no longer wipe them. Desired build also passes
   `avatarHash: conv.AvatarHash` into `ConversationSummaryModel`.
 - **Delete `ChatsSidebarViewModel.RefreshGroupAvatarsAsync` + `_groupAvatarFetches`
   entirely**; drop the `_inspectorActions` dependency if nothing else uses it.
-- Bonus: `ChatViewModel` header pill and `ProfileInspectorViewModel` can read
-  `ConversationSummaryModel.AvatarBytes` directly — cuts redundant blob fetches (optional
-  cleanup, not required).
+- Bonus: `ProfileInspectorViewModel` may fast-path `conversation?.AvatarBytes` /
+  `conversation?.AvatarHash` in `LoadGroupAsync` before delegating to the action service —
+  and `ChatViewModel`'s header pill can read `ConversationSummaryModel.AvatarBytes`
+  directly (optional cleanup, not required).
 
 ### Commit 3: invite candidate enrichment (unchanged)
 
@@ -159,7 +187,7 @@ is shared by every VM. Groups get the identical pipeline:
 | Layer | Coverage |
 |---|---|
 | `GroupLifecycleServiceTests` | every committed mutation publishes `GroupStateChangedApplicationEvent` with the right `MutationKind` (`RecordingEventPublisher`); no-op rename publishes nothing; evict still publishes `GroupMemberRemovedApplicationEvent`; already-pending invite skips publish |
-| `GroupAvatarCache` tests | hash match → cache hit (no repo/blob calls); hash change → refetch; null hash → evict + null |
+| `GroupAvatarCache` tests | matching hint → hit, zero profile/blob IO; differing hint + same ref → cached bytes (no re-download); differing hint + new ref → re-download; `Avatar is None` → evict + null; `hint: null` delegation still resolves correctly (no footgun) |
 | `ConversationStateService` tests | event → reload; group rows carry `AvatarBytes` + `AvatarHash` post-reload |
 | `SqlConversationListQueryServiceTests` | `AvatarHash` populated for groups, null for directs, changes across avatar mutations |
 | Inspector VM tests | event → `LoadGroupAsync` reload; invite candidates carry enriched name + avatar bytes |
@@ -167,8 +195,9 @@ is shared by every VM. Groups get the identical pipeline:
 ## Edge cases
 
 - Rename to identical title → `signedChange == null` → no publish (no phantom reload).
-- Avatar clear → `ModifyAvatar` publishes → read-model hash goes null → cache evicts →
-  `SyncInPlace` writes `AvatarBytes = null` — row goes identicon, correct.
+- Avatar clear → `ModifyAvatar` publishes → read-model hash goes null → `GetAvatarAsync`
+  resolves profile → `Avatar is None` → evict + null → `SyncInPlace` writes
+  `AvatarBytes = null` — row goes identicon, correct.
 - Inbound avatar change → rebase → roster-synced event → reload → new hash → cache miss →
   refetch — reactive end to end.
 - Shared group across two local personas → channel-membership check still reloads.
