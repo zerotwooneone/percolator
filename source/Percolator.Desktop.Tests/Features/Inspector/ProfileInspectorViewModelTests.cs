@@ -497,6 +497,60 @@ public sealed class ProfileInspectorViewModelTests
     }
 
     [Test]
+    public async Task GroupStateChanged_MatchingChannel_ReloadsGroupSurface()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        var title = "Team Title";
+        _groupProfileMock
+            .Setup(g => g.GetGroupProfileAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new GroupProfileReadModel(
+                channelId, title, null, new GroupAvatarState.None(), null,
+                new List<GroupMemberReadModel>()));
+
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+        vm.Group!.Title.Should().Be("Team Title");
+
+        title = "Renamed Team";
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.GroupStateChangedApplicationEvent(
+            channelId, _personaId, new EpochNumber(2),
+            Percolator.Domain.Delivery.Hosting.GroupLedgerMutationKind.ModifyTitle,
+            DateTimeOffset.UtcNow));
+
+        vm.Group!.Title.Should().Be("Renamed Team",
+            "a locally committed group mutation must refresh the open inspector");
+    }
+
+    [Test]
+    public async Task GroupStateChanged_OtherChannel_LeavesGroupSurface()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        _groupProfileMock
+            .Setup(g => g.GetGroupProfileAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GroupProfileReadModel(
+                channelId, "Team Title", null, new GroupAvatarState.None(), null,
+                new List<GroupMemberReadModel>()));
+
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.GroupStateChangedApplicationEvent(
+            ChannelId.New(), _personaId, new EpochNumber(2),
+            Percolator.Domain.Delivery.Hosting.GroupLedgerMutationKind.ModifyTitle,
+            DateTimeOffset.UtcNow));
+
+        vm.Group!.Title.Should().Be("Team Title");
+        _groupProfileMock.Verify(
+            g => g.GetGroupProfileAsync(channelId, It.IsAny<CancellationToken>()),
+            Times.Once,
+            "mutations on other channels must not reload the open inspector");
+    }
+
+    [Test]
     public void OpenInspector_Group_NonAdmin_HidesAdminControls()
     {
         using var vm = CreateViewModel();

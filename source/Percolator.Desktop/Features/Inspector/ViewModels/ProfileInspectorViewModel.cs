@@ -195,8 +195,19 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
             .AddTo(ref Bag);
 
         // Remote admin edits (role/avatar/description) surface through the roster-sync
-        // event — group profile mutations publish no dedicated application event.
+        // event; locally committed mutations surface through GroupStateChanged.
         eventSubscriber.ObserveEvent<GroupRosterSynchronizedApplicationEvent>()
+            .ObserveOnCurrentSynchronizationContext()
+            .SubscribeAwait(async (evt, ct) =>
+            {
+                if (Group?.ChannelId == evt.ChannelId)
+                {
+                    await LoadGroupAsync(evt.ChannelId, ++_loadVersion).ConfigureAwait(true);
+                }
+            }, AwaitOperation.Sequential)
+            .AddTo(ref Bag);
+
+        eventSubscriber.ObserveEvent<GroupStateChangedApplicationEvent>()
             .ObserveOnCurrentSynchronizationContext()
             .SubscribeAwait(async (evt, ct) =>
             {

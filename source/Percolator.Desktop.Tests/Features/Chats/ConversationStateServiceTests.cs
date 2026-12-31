@@ -358,6 +358,56 @@ public sealed class ConversationStateServiceTests
     }
 
     [Test]
+    public async Task EventSubscriber_GroupStateChanged_OwnedByActivePersona_TriggersReload()
+    {
+        using var service = CreateService();
+
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.GroupStateChangedApplicationEvent(
+            ChannelId.New(), _personaId, new EpochNumber(1),
+            Percolator.Domain.Delivery.Hosting.GroupLedgerMutationKind.ModifyTitle,
+            DateTimeOffset.UtcNow));
+
+        _conversationQueryMock.Verify(
+            q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()),
+            Times.AtLeast(2));
+    }
+
+    [Test]
+    public async Task EventSubscriber_GroupStateChanged_OtherOwnerOnKnownChannel_TriggersReload()
+    {
+        using var service = CreateService();
+        var channelId = ChannelId.New();
+        service.RegisterRelayedConversation(channelId, "Shared Group", PublicIdentityId.New(), isGroup: true);
+
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.GroupStateChangedApplicationEvent(
+            channelId, PublicIdentityId.New(), new EpochNumber(2),
+            Percolator.Domain.Delivery.Hosting.GroupLedgerMutationKind.ModifyAvatar,
+            DateTimeOffset.UtcNow));
+
+        _conversationQueryMock.Verify(
+            q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()),
+            Times.AtLeast(2),
+            "a shared group mutated by another local persona still reloads via channel membership");
+    }
+
+    [Test]
+    public async Task EventSubscriber_GroupStateChanged_OtherOwnerOnUnknownChannel_NoReload()
+    {
+        using var service = CreateService();
+
+        await _eventBus.PublishAsync(new Percolator.PluginSdk.Events.GroupStateChangedApplicationEvent(
+            ChannelId.New(), PublicIdentityId.New(), new EpochNumber(2),
+            Percolator.Domain.Delivery.Hosting.GroupLedgerMutationKind.ModifyTitle,
+            DateTimeOffset.UtcNow));
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(100));
+
+        _conversationQueryMock.Verify(
+            q => q.GetConversationsAsync(_personaId, It.IsAny<ulong>(), It.IsAny<CancellationToken>()),
+            Times.Once,
+            "an event for a channel this persona doesn't know must not reload");
+    }
+
+    [Test]
     public async Task EventSubscriber_BurstOfDirectChannelCreatedEvents_CoalescesViaThrottleFirstLast()
     {
         using var service = CreateService();

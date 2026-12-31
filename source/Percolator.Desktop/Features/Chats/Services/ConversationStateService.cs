@@ -223,6 +223,27 @@ public sealed class ConversationStateService : IConversationStateService
             })
             .AddTo(ref _bag);
 
+        // Local group mutations (rename/avatar/description/role/member changes) publish
+        // nothing the drain can see — this event is the reload signal. LocalOwnerId covers
+        // the committing persona; channel membership covers shared-group vaults where
+        // another local persona committed the edit.
+        eventSubscriber.ObserveEvent<GroupStateChangedApplicationEvent>()
+            .Subscribe(evt =>
+            {
+                lock (_lock)
+                {
+                    if (_disposed || !_activePersonaId.HasValue) return;
+
+                    var relevant = evt.LocalOwnerId == _activePersonaId.Value
+                        || _conversationsList.Any(c => c.ConversationId == evt.ChannelId);
+                    if (relevant)
+                    {
+                        TriggerReload(_activePersonaId.Value);
+                    }
+                }
+            })
+            .AddTo(ref _bag);
+
         eventSubscriber.ObserveEvent<ChannelPayloadAppendedEvent>()
             .Subscribe(evt =>
             {

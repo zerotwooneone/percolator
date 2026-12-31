@@ -802,6 +802,224 @@ public sealed class GroupLifecycleServiceTests
             .Should().BeEmpty("a rebase that removes nobody must not notify verticals");
     }
 
+    private GroupStateChangedApplicationEvent AssertSingleGroupStateChanged(
+        ChannelId channelId, GroupLedgerMutationKind kind)
+    {
+        var evt = _eventPublisher.PublishedEvents
+            .OfType<GroupStateChangedApplicationEvent>()
+            .Should().ContainSingle().Subject;
+        evt.ChannelId.Should().Be(channelId);
+        evt.MutationKind.Should().Be(kind);
+        evt.LocalOwnerId.Should().Be(_creatorId);
+        return evt;
+    }
+
+    [Test]
+    public async Task RenameGroupAsync_Commit_PublishesGroupStateChanged()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Old Name", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createResult.Value!;
+        _eventPublisher.PublishedEvents.Clear();
+
+        var renameResult = await _sut.RenameGroupAsync(
+            new RenameGroupCommand(channelId, _creatorId, "New Name"));
+
+        renameResult.IsSuccess.Should().BeTrue(renameResult.Error.Description);
+        AssertSingleGroupStateChanged(channelId, GroupLedgerMutationKind.ModifyTitle)
+            .Epoch.Value.Should().Be(1);
+    }
+
+    [Test]
+    public async Task RenameGroupAsync_NoOp_DoesNotPublishGroupStateChanged()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Same Name", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createResult.Value!;
+        _eventPublisher.PublishedEvents.Clear();
+
+        var noOpResult = await _sut.RenameGroupAsync(
+            new RenameGroupCommand(channelId, _creatorId, "Same Name"));
+
+        noOpResult.IsSuccess.Should().BeTrue(noOpResult.Error.Description);
+        _eventPublisher.PublishedEvents
+            .OfType<GroupStateChangedApplicationEvent>()
+            .Should().BeEmpty("a rename that mutates nothing must not trigger UI reloads");
+    }
+
+    [Test]
+    public async Task SetGroupDisappearingTimerAsync_Commit_PublishesGroupStateChanged()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Timed", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createResult.Value!;
+        _eventPublisher.PublishedEvents.Clear();
+
+        var timerResult = await _sut.SetGroupDisappearingTimerAsync(channelId, _creatorId, 45u);
+
+        timerResult.IsSuccess.Should().BeTrue(timerResult.Error.Description);
+        AssertSingleGroupStateChanged(channelId, GroupLedgerMutationKind.ModifyTimer);
+    }
+
+    [Test]
+    public async Task SetGroupAvatarAsync_Commit_PublishesGroupStateChanged()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Avatar Group", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createResult.Value!;
+        ConfigureAvatarUpload();
+        _eventPublisher.PublishedEvents.Clear();
+
+        var result = await _sut.SetGroupAvatarAsync(new SetGroupAvatarCommand(
+            channelId,
+            _creatorId,
+            new GroupAvatarUpload(new MemoryStream(TestImages.MinimalPng()), "image/png")));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        AssertSingleGroupStateChanged(channelId, GroupLedgerMutationKind.ModifyAvatar);
+    }
+
+    [Test]
+    public async Task SetGroupAvatarAsync_Clear_PublishesGroupStateChanged()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Avatar Group", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createResult.Value!;
+        ConfigureAvatarUpload();
+        (await _sut.SetGroupAvatarAsync(new SetGroupAvatarCommand(
+            channelId,
+            _creatorId,
+            new GroupAvatarUpload(new MemoryStream(TestImages.MinimalPng()), "image/png"))))
+            .IsSuccess.Should().BeTrue();
+        _eventPublisher.PublishedEvents.Clear();
+
+        var clearResult = await _sut.SetGroupAvatarAsync(
+            new SetGroupAvatarCommand(channelId, _creatorId, Avatar: null));
+
+        clearResult.IsSuccess.Should().BeTrue(clearResult.Error.Description);
+        AssertSingleGroupStateChanged(channelId, GroupLedgerMutationKind.ModifyAvatar);
+    }
+
+    [Test]
+    public async Task SetGroupDescriptionAsync_Commit_PublishesGroupStateChanged()
+    {
+        var createResult = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Described", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createResult.Value!;
+        _eventPublisher.PublishedEvents.Clear();
+
+        var result = await _sut.SetGroupDescriptionAsync(
+            new SetGroupDescriptionCommand(channelId, _creatorId, "A description"));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        AssertSingleGroupStateChanged(channelId, GroupLedgerMutationKind.ModifyDescription);
+    }
+
+    [Test]
+    public async Task ChangeMemberRoleAsync_Commit_PublishesGroupStateChanged()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+        _eventPublisher.PublishedEvents.Clear();
+
+        var result = await _sut.ChangeMemberRoleAsync(
+            new ChangeGroupMemberRoleCommand(channelId, _creatorId, _inviteeId, ChannelRole.Admin));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        AssertSingleGroupStateChanged(channelId, GroupLedgerMutationKind.ModifyRole);
+    }
+
+    [Test]
+    public async Task EvictGroupMemberAsync_Commit_PublishesGroupStateChangedAlongsideMemberRemoved()
+    {
+        var channelId = await CreateGroupWithAcceptedMemberAsync();
+        _eventPublisher.PublishedEvents.Clear();
+
+        var evictResult = await _sut.EvictGroupMemberAsync(
+            new EvictGroupMemberCommand(channelId, _creatorId, _inviteeId));
+
+        evictResult.IsSuccess.Should().BeTrue(evictResult.Error.Description);
+        AssertSingleGroupStateChanged(channelId, GroupLedgerMutationKind.DeleteMember);
+        _eventPublisher.PublishedEvents
+            .OfType<GroupMemberRemovedApplicationEvent>()
+            .Should().ContainSingle("eviction semantics still ride the dedicated member-removed event");
+    }
+
+    [Test]
+    public async Task InviteGroupMemberAsync_Commit_PublishesGroupStateChanged()
+    {
+        var createRes = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createRes.Value!;
+        var newInvitee = PublicIdentityId.New();
+        var newContact = PeerContact.CreateOutboundRequest(
+            _creatorId, newInvitee, IdentityKey.FromSpan(new byte[32]), _timeProvider).Value!;
+        newContact.Approve(PeerTrustLevel.Verified, _timeProvider);
+        await _contactRepo.SaveAsync(newContact);
+        var directChannel = ChatTestFactory.CreateDirectChannel(_timeProvider, ownerId: _creatorId, peerId: newInvitee);
+        await _channelRepo.SaveDirectAsync(directChannel);
+        _eventPublisher.PublishedEvents.Clear();
+
+        var okRes = await _sut.InviteGroupMemberAsync(
+            new InviteGroupMemberCommand(channelId, _creatorId, newInvitee));
+
+        okRes.IsSuccess.Should().BeTrue(okRes.Error.Description);
+        AssertSingleGroupStateChanged(channelId, GroupLedgerMutationKind.AddPending);
+    }
+
+    [Test]
+    public async Task InviteGroupMemberAsync_AlreadyPending_DoesNotPublishGroupStateChanged()
+    {
+        var createRes = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createRes.Value!;
+        var newInvitee = PublicIdentityId.New();
+        var newContact = PeerContact.CreateOutboundRequest(
+            _creatorId, newInvitee, IdentityKey.FromSpan(new byte[32]), _timeProvider).Value!;
+        newContact.Approve(PeerTrustLevel.Verified, _timeProvider);
+        await _contactRepo.SaveAsync(newContact);
+        var directChannel = ChatTestFactory.CreateDirectChannel(_timeProvider, ownerId: _creatorId, peerId: newInvitee);
+        await _channelRepo.SaveDirectAsync(directChannel);
+        (await _sut.InviteGroupMemberAsync(new InviteGroupMemberCommand(channelId, _creatorId, newInvitee)))
+            .IsSuccess.Should().BeTrue();
+        _eventPublisher.PublishedEvents.Clear();
+
+        var resend = await _sut.InviteGroupMemberAsync(
+            new InviteGroupMemberCommand(channelId, _creatorId, newInvitee));
+
+        resend.IsSuccess.Should().BeTrue(resend.Error.Description);
+        _eventPublisher.PublishedEvents
+            .OfType<GroupStateChangedApplicationEvent>()
+            .Should().BeEmpty("the already-pending short-circuit commits no ledger mutation");
+    }
+
+    [Test]
+    public async Task UpdateOwnMemberProfileAsync_Commit_PublishesGroupStateChanged()
+    {
+        var (priv, pubRaw) = _cryptoEngine.GenerateEphemeralKeyPair();
+        var pub = IdentityKey.FromSpan(pubRaw.Span);
+        using var profileKey = ProfileKey.Generate();
+        await _localIdentityKeyStore.SaveIdentityKeysAsync(_creatorId, priv, pub, profileKey);
+        var ownerProfile = IdentityProfile.Create(_creatorId, "Alice", IdentityRole.UserPersona, _timeProvider).Value!;
+        await _identityProfileRepo.SaveAsync(ownerProfile);
+        var locator = BlindedProfileLocator.Derive(pub, profileKey, _cryptoEngine);
+        _profileDeliveryClient.HostedProfiles[locator] = new ProfileCiphertextPackage(new byte[12], new byte[1040]);
+        _profileDeliveryClient.HostedRevisions[locator] = 1;
+
+        var createRes = await _sut.CreateGroupAsync(
+            new CreateGroupCommand(_creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>()));
+        var channelId = createRes.Value!;
+
+        ownerProfile.AdvanceProfileRevision();
+        await _identityProfileRepo.SaveAsync(ownerProfile);
+        _profileDeliveryClient.HostedRevisions[locator] = 2;
+        _eventPublisher.PublishedEvents.Clear();
+
+        var result = await _sut.UpdateOwnMemberProfileAsync(new UpdateOwnGroupProfileCommand(channelId, _creatorId));
+
+        result.IsSuccess.Should().BeTrue(result.Error.Description);
+        AssertSingleGroupStateChanged(channelId, GroupLedgerMutationKind.ModifyMemberProfile);
+    }
+
     [Test]
     public async Task ExpireStaleInvitationsAsync_ExpiresInboundInvitationsPastTtl()
     {
