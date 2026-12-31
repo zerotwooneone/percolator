@@ -1,0 +1,9 @@
+# Card D — Desktop (`Percolator.Desktop*`)
+
+- **Purity:** VMs contain zero Avalonia types/pixels/`Window` (`[VM-002]`); dialogs via injected dialog service (`[VM-014]`, `[CB-007]`); code-behind is imperative view mechanics only (`[CB-001]`), Loaded/Unloaded + Attached/Detached pairing (`[CB-004]`).
+- **DI:** mandatory ctor DI (`[VM-003]`); child VMs via injected factories (`[VM-009]`).
+- **State:** `[ObservableProperty]`/`[RelayCommand]` only (`[VM-005]`); CQRS read projections (`[VM-006]`); shared state only via UI-state services mutated on UI thread (`[VM-017]`, `[UISS-002]`); computed props over one-off converters (`[VM-015]`).
+- **Reactive:** anchor to `ref Bag` (`[R3-005]`); marshal off-thread sources via `.ObserveOnUIThread()`/`.ObserveOnCurrentSynchronizationContext()` (`[R3-011]`); dispose projected items (`[R3-009]`); `SelectAwait` with explicit `AwaitOperation` + forwarded ct (`[R3-010]`); `FakeTimeProvider` for timers (`[VM-007]`, `[R3-012]`).
+- **State services:** justify cross-VM sharing (`[UISS-001]`); lock all state (`[UISS-003]`); publish outside locks (`[UISS-004]`); read-only public projections (`[UISS-005]`); subjects for ephemeral events, RRP for continuous state (`[UISS-006]`); persona/session teardown clears state (`[UISS-007]`); deterministic disposal (`[UISS-009]`).
+- **XAML:** `x:DataType` on roots + DataTemplates (`[VIEW-001]`, `[VM-018]`); compiled ancestor casts (`[VIEW-002]`); semantic Fluent tokens `{DynamicResource}` (`[VIEW-004]`, `[STYLE-004..008]`); text trimming in `*`/`Auto` cells (`[VIEW-007]`); virtualization constraints (`[VIEW-005]`).
+- **Tests:** state-based asserts, never `Received(N)`/`Verify()` (`[VM-010]`); no property-setter/`Task.Delay`/`HaveCount` tests (`[VM-011]`); in-memory runner unless real dispatcher needed (`[VM-012]`); mandatory suite for logic-bearing VMs (`[VM-013]`).
