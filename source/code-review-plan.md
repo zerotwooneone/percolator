@@ -225,7 +225,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-1a — Relay secrets, env binding & domain VOs (19 files)
 
-- **Status:** pending
+- **Status:** done (3 candidates survive → shortlist)
 - **Scope:** `source/Percolator.Relay/Adapters/Environment`,
   `source/Percolator.Relay/Adapters/Secrets`, `source/Percolator.Relay/Domain`
 - **Cards:** U, R
@@ -257,7 +257,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-1b — Relay composition, verbs, lifecycle & ops (13 files)
 
-- **Status:** pending
+- **Status:** done (1 candidate survives → shortlist; merges with SL-3b hit)
 - **Scope:** `source/Percolator.Relay/Program.cs`, `source/Percolator.Relay/Composition`,
   `source/Percolator.Relay/Application`, `source/Percolator.Relay/Adapters/Cli`,
   `source/Percolator.Relay/Adapters/Hosting`
@@ -281,7 +281,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-1c — Relay deploy & container artifacts (13 files)
 
-- **Status:** pending
+- **Status:** done (2 candidates survive → shortlist; #1 merges with SL-1a #2)
 - **Scope:** `source/Percolator.Relay/Dockerfile`, `source/Percolator.Relay/Deploy`,
   `source/Percolator.Relay/docker-compose.yml`, `source/Percolator.Relay/docker-compose.dev.yml`,
   `source/Percolator.Relay/.env.example`, `source/Percolator.Relay/.dockerignore`,
@@ -305,7 +305,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-1d — Relay host tests (23 files — targeted pass)
 
-- **Status:** pending
+- **Status:** done (2 candidates survive → shortlist)
 - **Scope:** `source/Percolator.Relay.Tests`
 - **Cards:** T
 - **Focus:** Card T only — `SecretFileReaderTests` exercise real mode bits/temp files;
@@ -324,7 +324,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-2a — Relay lifecycle engine & hosting steps (23 files)
 
-- **Status:** pending
+- **Status:** done (2 candidates survive → shortlist; OCE one has a reachability caveat)
 - **Scope:** `source/Percolator.Application/Hosting`,
   `source/Percolator.Application.Tests/Hosting`
 - **Cards:** U, A, R, T
@@ -349,7 +349,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-2b — Pending-registration backlog, mailbox provisioning & blob staging (13 files)
 
-- **Status:** pending
+- **Status:** done (1 candidate survives → shortlist)
 - **Scope:** `source/Percolator.Application/Delivery`,
   `source/Percolator.Infrastructure/Maintenance`,
   `source/Percolator.Infrastructure/Channels`,
@@ -388,7 +388,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-3a — Relay transport endpoints, server & wire contracts (19 files)
 
-- **Status:** pending
+- **Status:** done (3 candidates survive → shortlist; #1 merges with SL-11 DEC overstatement)
 - **Scope:** `source/Percolator.Infrastructure/Protos`,
   `source/Percolator.Infrastructure/Serialization`,
   `source/Percolator.Infrastructure/Transport/Endpoints`,
@@ -448,7 +448,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-3b — Rate limiters, brokers, ops telemetry & secrets providers (15 files)
 
-- **Status:** pending
+- **Status:** done (1 candidate survives → shortlist; merges with SL-1b)
 - **Scope:** `source/Percolator.Infrastructure/Security`,
   `source/Percolator.Infrastructure/DependencyInjection`,
   `source/Percolator.Infrastructure/Transport/InMemory*.cs`,
@@ -475,7 +475,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-3c — Transport, security & serialization tests (23 files — targeted pass)
 
-- **Status:** pending
+- **Status:** done (3 candidates survive → shortlist)
 - **Scope:** `source/Percolator.Infrastructure.Tests/Transport`,
   `source/Percolator.Infrastructure.Tests/Serialization`,
   `source/Percolator.Infrastructure.Tests/DependencyInjection`,
@@ -496,18 +496,18 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
     — fakes accept `maxMailboxBytes` but never enforce the cumulative quota the
     real `SqliteRelayMailboxCapabilityStore` enforces at 4 sites (seam contract 2;
     `MAILBOX_QUOTA_EXCEEDED`→`ResourceExhausted` mapping unreachable under tests).
-  - `Percolator.Infrastructure.Tests/Transport/InMemoryAuthenticatedMemberRateLimiterTests.cs:~68-84`
-    — flood-bound test asserts via private-field reflection on `_buckets` and
-    never asserts a legit member's allowance survives eviction (weak behavioral
-    assert + VM-011 white-box coupling).
   - `Percolator.Infrastructure.Windows.Tests/Transport/LiveMailboxPushTests.cs:~172-193`
     — `FindFreeCanonicalPort` probe-release-bind TOCTOU; previous code used
     atomic `PortNumber(0)`. Trigger: flaky `SocketException` under parallel CI.
-- **Disproven:** _none yet_
+- **Disproven:**
+  - `InMemoryAuthenticatedMemberRateLimiterTests.cs:~68-84` flood-bound test —
+    eviction removes the *stalest* bucket and recreation grants fresh quota;
+    eviction can only grant, never deny → no hidden regression. Reflection
+    assert is a style nit.
 
 ### SL-4a — Domain: delivery, group ledger & channel VOs (21 files)
 
-- **Status:** pending
+- **Status:** done (both candidates disproven in Stage 2)
 - **Scope:** `source/Percolator.Domain/Channels`, `source/Percolator.Domain/Delivery`,
   `source/Percolator.Domain.Kernel`, `source/Percolator.PluginSdk`
 - **Cards:** U, A, C
@@ -533,11 +533,17 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
     containing blob key+nonce, held on `GroupChannel.Avatar` for the aggregate's
     lifetime, carried in `GroupAvatarChangedEvent`, abandoned unzeroed on
     `Rebase`/rotation (`INV-PLAINTEXT-ZEROIZATION`/`INV-AGGREGATE-ENCAPSULATION`).
-- **Disproven:** _none yet_
+- **Disproven:**
+  - `ClientBearerSecret.cs` — all 3 call sites are validate-then-discard; no
+    retention, `ToArray()` has no callers; the token bytes already sit in the
+    request buffer. Zeroization invariant targets long-lived secret VOs.
+  - `GroupAvatarState.SerializedReference` — it's a bearer capability
+    (`DEC-OOB-BLOB-REFERENCE` pattern: members must hold the key to fetch the
+    avatar), not private key material; durable retention is the feature.
 
 ### SL-4b — Application & Apps.Chat services (22 files)
 
-- **Status:** pending
+- **Status:** done (3 candidates survive → shortlist; 1 disproven)
 - **Scope:** `source/Percolator.Application/Ports`, `source/Percolator.Application/Services`,
   `source/Percolator.Application/Groups`,
   `source/Percolator.Apps.Chat` `:(exclude)source/Percolator.Apps.Chat/Features/Media`
@@ -562,7 +568,8 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
     mutate state without checking `context.SenderIdentityId` is an active
     channel member (the append path enforces `SenderNotMember`)
     (`INV-CHAT-SENDER-AUTH`). Trigger: receipt from non/expired member of a
-    group channel marks local outbound messages read.
+    group channel marks local outbound messages read. **DISPROVEN — see
+    Disproven.**
   - `ChatPayloadHandler.cs:970`/`1019` — inbound receipt handlers persist but
     publish no event; outbound path deliberately adds
     `ChannelMessagesReadEvent` — asymmetric bus gap leaves "peer read your
@@ -573,11 +580,15 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
     success → on failure a committed row is invisible to listeners
     (`DEC-OUTBOX-FIRST` gap). Trigger: send failure (relay offline/staging
     failure).
-- **Disproven:** _none yet_
+- **Disproven:**
+  - Receipt-membership candidate — `InboundIngressPipeline.cs:669-689` Phase 2b
+    hard-fails `UnauthorizedGroup` unless both recipient AND sender are
+    ActiveMembers before dispatch reaches the receipt handlers; direct path is
+    bound to an authenticated session. Membership guaranteed upstream.
 
 ### SL-4c — Chat/domain/application tests (28 files — targeted pass)
 
-- **Status:** pending
+- **Status:** done (all 4 candidates disproven in Stage 2)
 - **Scope:** `source/Percolator.Application.Tests` `:(exclude)source/Percolator.Application.Tests/Hosting`,
   `source/Percolator.Apps.Chat.Tests` `:(exclude)source/Percolator.Apps.Chat.Tests/Features/Media`
   `:(exclude)source/Percolator.Apps.Chat.Tests/Features/Groups/AvatarImageSanitizerTests.cs`
@@ -607,11 +618,22 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
   - `OutboxWorkerTests.cs:262` — uses real `DateTimeOffset.UtcNow` while repo
     reads injected fake clock; the backoff precondition is visually but not
     semantically exercised (VM-011 brittle hygiene).
-- **Disproven:** _none yet_
+- **Disproven:**
+  - `TransportDispatcher.cs:553` device-granularity gap — the filter line is
+    correct at HEAD and the member-granularity guard family is tested; a test
+    gap over correct code does not let a *current* regression ship.
+  - `InMemoryOutboxRepository.cs:18` — the `Now`-dependent methods are never
+    invoked by the parameterless suites; fallback is dead code there. Minor
+    r1-style smell, immaterial.
+  - `FakeBlobStorageService.UploadGenesisBlobAsync` — the real contract
+    (`UPLOAD_TENANCY_UNAVAILABLE`) is covered by passing tests of the real
+    `BlobStorageService`; fake-fidelity nit only.
+  - `OutboxWorkerTests.cs:262` — outcome is clock-independent (`RetryCount == 1`
+    drives the predicate); cosmetic.
 
 ### SL-5 — Media pipeline & group profile sanitizers (14 files)
 
-- **Status:** pending
+- **Status:** done (all candidates disproven in Stage 2)
 - **Scope:** `source/Percolator.Apps.Chat/Features/Media`,
   `source/Percolator.Apps.Chat/Features/Groups/AvatarImageSanitizer.cs`,
   `source/Percolator.Apps.Chat.Tests/Features/Media`,
@@ -626,28 +648,23 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
   `while (true)` bound; sanitizer can never be bypassed on an outbound path
   (`HAZ-PAYLOAD-METADATA-EXPOSURE`); `DEC-GENESIS-BLOB-TENANCY` honored by
   `2cb88a62`'s channel-existence bypass.
-- **Candidates:**
-  - `MediaMetadataSanitizer.cs:30` — `source.CopyToAsync(buffer, ct)` unbounded:
-    the sanitized branch buffers the whole stream before any size check; the
-    seekable early-reject is skipped for non-seekable sources
-    (`SYS-STREAM-AEAD-CHUNKED-TRANSFER`). Trigger: non-seekable `image/*`
-    `ContentStream` of arbitrary length → full RAM buffer; even normal ≤50 MB
-    images buffered 3×.
-  - `MediaMetadataSanitizer.cs:56-64` — `image/gif` (and `image/svg+xml`) map to
-    `ContainerKind.None` → verbatim pass-through on the outbound path; GIF
-    comment/application extensions (incl. XMP) unstripped
-    (`HAZ-PAYLOAD-METADATA-EXPOSURE`). Trigger: attach `.gif`/`.svg` with
-    metadata → sent unchanged.
-  - `MediaMetadataSanitizer.cs:199-203` — `StripPng` preserves bytes after IEND
-    verbatim — post-IEND covert channel survives sanitization.
-- **Disproven:**
+- **Candidates:** none survive — all three Stage-1 flags disproven in Stage 2
+  (see Disproven).
+- **Disproven (Stage 2):**
   - `RelayedAttachmentUploadService.cs:179` `staged MemoryStream` — bounded:
-    `staged.Length + read > MaxAttachmentBytes` aborts during the write; the
-    real unbounded path is the sanitizer branch (candidate above).
+    `staged.Length + read > MaxAttachmentBytes` aborts during the write.
+  - `MediaMetadataSanitizer.cs:30` unbounded copy — only production call chain
+    always supplies a seekable `FileStream` (early-reject applies); no reachable
+    oversized/non-seekable image trigger exists.
+  - GIF/SVG pass-through — documented scope in the class docstring ("all other
+    payloads pass through unchanged"); adequacy of JPEG/PNG/WebP-only scope is
+    a spec question, not an implementation defect.
+  - Post-IEND preservation — documented intent; sender already controls the
+    full plaintext, no third-party exfil primitive created.
 
 ### SL-6a — Transcript surface & scroll engine (17 files)
 
-- **Status:** pending
+- **Status:** done (4 candidates survive → shortlist; 1 disproven)
 - **Scope:** `source/Percolator.Desktop/Features/Chats/Controls/ChatTranscriptView.*`,
   `source/Percolator.Desktop/Features/Chats/Controls/ChatTranscriptScrollEngine.cs`,
   `source/Percolator.Desktop/Features/Chats/Controls/ChatTranscriptTemplateSelector.cs`,
@@ -697,11 +714,15 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
     transcript.
 - **Disproven:**
   - `ChatViewModel.cs:538,604,608,611,741` `.ToList()` sweeps — bounded
-    (head window / per-message / one-shot); real issue is the O(n²) reconcile.
+    (head window / per-message / one-shot).
+  - `ChatViewModel.cs:559,571` `SyncTranscriptRows`/`ObservableListDiff` —
+    `IndexOf` only fires for out-of-position items; rows kept in same order as
+    `desired` rebuild → O(n) dominant path, debounced. No realistic O(n²)
+    trigger.
 
 ### SL-6b — Composer, emoji & attachment staging (15 files)
 
-- **Status:** pending
+- **Status:** done (2 candidates survive → shortlist)
 - **Scope:** `source/Percolator.Desktop/Features/Chats/Controls/ChatComposer.*`,
   `source/Percolator.Desktop/Features/Chats/Controls/EmojiPickerFlyout.*`,
   `source/Percolator.Desktop/Features/Chats/ViewModels/ChatComposerViewModel.cs`,
@@ -740,7 +761,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-6c — Sidebar, inspector, shell & session plumbing (26 files)
 
-- **Status:** pending
+- **Status:** done (3 candidates survive → shortlist; 1 **blocker**)
 - **Scope:** `source/Percolator.Desktop/Features/Chats/ViewModels/ChatsSidebarViewModel.cs`,
   `source/Percolator.Desktop/Features/Chats/ViewModels/GroupCreationDialogViewModel.cs`,
   `source/Percolator.Desktop/Features/Chats/Views/ChatsSidebarView.axaml`,
@@ -784,7 +805,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-6d — Desktop tests & generators (29 files — targeted pass)
 
-- **Status:** pending
+- **Status:** done (all 5 candidates disproven in Stage 2)
 - **Scope:** `source/Percolator.Desktop.Tests`, `source/Percolator.Desktop.Generators`,
   `source/Percolator.SourceGenerators`
 - **Cards:** T, D
@@ -811,11 +832,22 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
   - `ChatReloadCoordinatorTests.cs:132` — `GetAwaiter().GetResult()`
     blocking-on-async in test (deliberate per comment; deadlock-shaped if
     dispatcher behavior changes).
-- **Disproven:** _none yet_
+- **Disproven (Stage 2 — all five):**
+  - Test-side `ServiceProvider` mirror — `DesktopContainerAndViewSmokeTests`
+    resolves `GetOrCreateChatViewModel` through the REAL container and the VM
+    ctor eagerly builds the composer → divergence fails loudly, nothing masked.
+  - Weakened consent assert — identical in `main`; not a net-diff change; the
+    load-bearing "IP address" phrase is still pinned.
+  - `Verify(Times.*)` asserts — no observable-state alternative exists for the
+    negative side-effects they guard; legitimate interaction verification.
+  - Pixel/layout asserts — `[VM-012]` explicitly reserves headless tests for
+    control-template geometry; the asserts ARE the contract.
+  - `GetAwaiter().GetResult()` — documented deadlock-avoidance on an unpumped
+    headless dispatcher, precedented (`OffUiThreadTests.cs:40`).
 
 ### SL-7 — File-transfer channel-relay coordination (17 files)
 
-- **Status:** pending
+- **Status:** done (3 candidates survive → shortlist)
 - **Scope:** `source/Percolator.Apps.FileTransfer*`,
   `source/Percolator.Infrastructure/Plugins/FileTransfer`,
   `source/Percolator.Infrastructure.Tests/Plugins/FileTransfer`
@@ -849,7 +881,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-8 — Simulator (13 files)
 
-- **Status:** pending
+- **Status:** done (clean)
 - **Scope:** `source/Percolator.Simulator`, `source/Percolator.Simulator.Tests`
 - **Cards:** U, Sim, T
 - **Focus:** `SimulatorNotifying*Decorator` pair — decorators must not create side-channel
@@ -862,7 +894,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
 
 ### SL-9 — Integration test harness & fixtures (25 files — test code, harness-contract pass)
 
-- **Status:** pending
+- **Status:** done (1 candidate survives → shortlist; 4 disproven)
 - **Scope:** `source/Percolator.ApplicationIntegrationTests`, `source/Percolator.ContractsTests`
 - **Cards:** U, T, R
 - **Focus:** `TestRelayServer.cs` (churn 9) — DI mutations must be read-only/harness-only
@@ -891,7 +923,7 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
     on undocumented sequential execution — no `[NonParallelizable]` guard.
   - `PostgresIntegrationFixture.cs:ResetAsync` — hardcoded 13-table TRUNCATE
     list; a 14th relay table added without updating leaves residue
-    (schema-drift flake).
+    (schema-drift flake). **DISPROVEN — see below.**
 - **Disproven:**
   - `RelayExecutableLifecycleIntegrationTests.cs:131` `Task.Delay(200)` —
     deadline-bounded poll on physical condition (rule-15 compliant).
@@ -900,10 +932,20 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
   - Bare catches (:188, :43) — cleanup-only.
   - `= null` ctor defaults in `TestRelayServer`/`TestNetworkTopology` — optional
     test config, not r1 evasion.
+  - PortAllocator leak — real (ReleasePort never called) but ~30 max boots per
+    suite run ≪ the ~100 needed to exhaust 5100–5199; no real flake.
+  - `ExchangeRegistrationModerationServiceIntegrationTests` DI staging — sibling
+    `PendingRegistrationLifecycleIntegrationTests` covers wire-driven staging
+    on BOTH providers + executable-level verb coverage; path not masked.
+  - `ProbeFreeTcpPort` TOCTOU + `Console.SetOut`/TRUNCATE sequential assumption —
+    NUnit default is sequential fixture execution; no `[Parallelizable]`
+    anywhere; no in-assembly race trigger.
+  - 13-table TRUNCATE — `PercolatorRelayDbContext` declares exactly 13 DbSets at
+    HEAD; "14th table" is speculative future drift; CASCADE sweeps dependents.
 
 ### SL-10 — Persistence schema, entities & repositories (25 files)
 
-- **Status:** pending
+- **Status:** done (1 candidate survives → shortlist; 1 disproven)
 - **Scope:** `source/Percolator.Infrastructure.Sqlite`
   `:(exclude)source/Percolator.Infrastructure.Sqlite/Persistence/Repositories/SqlitePendingMailboxRegistrationRepository.cs`,
   `source/Percolator.Infrastructure.Postgres`
@@ -936,10 +978,14 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
     by same-ms burst only; `:79` is `Take(limit)`-bounded.
   - `SqlGroupProfileQueryService.cs:45,50` — second `.ToList()` on the
     materialized roster page, not a re-query.
+  - `SqliteOutboxRepository.cs:113` narrowed predicate — `NextAttemptAtUtc` IS
+    the lease-expiry column (set by `ClaimDuePendingJobsAsync`); an executing
+    retry still blocks via the InFlight disjunct; backoff-job overtaking is the
+    documented bounded-liveness design (comment + `OutboxWorker.cs:217-221`).
 
 ### SL-10t — Persistence tests (19 files — targeted pass)
 
-- **Status:** pending
+- **Status:** done (1 candidate survives → shortlist; 3 disproven/dropped)
 - **Scope:** `source/Percolator.Infrastructure.Tests/Persistence`,
   `source/Percolator.Infrastructure.Tests/Plugins/Chat`,
   `source/Percolator.Infrastructure.Tests/Plugins/BlobStorage`,
@@ -966,11 +1012,17 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
     or stalling provider hangs the suite.
   - `PooledRelayDbContextFactoryTests.cs:51` — `HaveCount(concurrentCheckouts)`
     on a `Distinct()` projection (rule 12/VM-011 — borderline idiom).
-- **Disproven:** _none yet_
+- **Disproven:**
+  - Prune boundary-row gap — both providers use identical strict `<`; retention
+    of an exact-cutoff row is correct semantics; practically unreachable.
+  - `SqlChatMessageQueryServiceTests.cs:182` `while(true)` — bounded: empty page
+    breaks, monotonic `collected` growth guarantees `Assert.Fail`; no hang path.
+  - `HaveCount(concurrentCheckouts)` — dropped under drop criteria: idiomatic
+    distinctness check, no articulable trigger.
 
 ### SL-11 — Spec register & Design doc diffs (7 files)
 
-- **Status:** pending
+- **Status:** done (6 candidates survive → shortlist; 1 disproven)
 - **Scope:** `source/SystemRequirements.md`, `source/RiskRegister.md`,
   `source/DecisionRegister.md`, `source/Percolator.Infrastructure/Requirements.md`,
   `source/Percolator.Application/Design.md`,
@@ -1005,10 +1057,155 @@ Each slice: run `git diff 4899f202d2c3fc4b756092c309c0d5198e20d599..238349f5 -- 
     no claimant `identity_key` — **same root cause as SL-3a candidate 1 —
     merge.** The DEC overstates the control vs `HAZ-RELAY-IDENTITY-SQUAT`'s
     residual risk.
-- **Disproven:** _none yet_
+- **Disproven:**
+  - Desktop `IChatComposerViewModelFactory`/`IEmojiCatalogService` under-spec —
+    both carry `SPECIFICATION GOVERNANCE: ViewModel.spec.md` headers;
+    `[VM-009]`/`[VM-017]` govern them via Desktop-local specs — documented
+    exemption.
 
 ---
 
 ## Closer Look shortlist (final deliverable)
 
-- _pending Stage 2_
+Stage 1: ~40 candidates across 21 slices. Stage 2 (fresh-context adversarial
+verification): **30 entries survive** — 1 blocker, 29 high. ~20 candidates were
+disproven with evidence (see each slice's **Disproven** list). Duplicates across
+slices are merged below.
+
+### Blocker
+
+- [blocker] `Percolator.Desktop/Features/Inspector/Services/DesktopInspectorActionService.cs:125-135` — ungated SSRF + IP disclosure (`SYS-UNTRUSTED-ENDPOINT-SSRF-DENIAL`, `HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`). `GetGroupAvatarBytesAsync` fetches a remote-admin-controlled `BlobReference.RelayEndpointUri` with no `TrustedEndpointValidator`/consent gate — every sibling avatar path gates this field (`ChatPayloadHandler.cs:422-435`, `GroupRosterProfileSyncService.cs:219-226`).
+  Check: validate `RelayEndpointUri` against the group's own/linked relays before dialing; cap plaintext copy.
+  Trigger: hostile group admin commits `SetAvatar` with attacker URI → `GroupRosterSynchronizedApplicationEvent` → sidebar auto-refresh dials it with zero user interaction on every member's client.
+
+### High — relay host & deploy
+
+- [high] `Percolator.Relay/Adapters/Environment/PostgresEnvBinder.cs:122` — `SslMode.Allow`/`Prefer` (plaintext-fallback) accepted for non-loopback hosts; spec claims `Require` floor (security).
+  Check: reject all sub-`Require` modes for remote hosts, matching `soup/npgsql.md:32`'s claim.
+  Trigger: `POSTGRES__SSLMODE=Allow` + remote `POSTGRES__HOST` → silent plaintext-capable DB link.
+- [high] `Percolator.Relay/Adapters/Hosting/RelayOpsSummaryLogger.cs:87` + `Percolator.Infrastructure/DependencyInjection/PrivacyClampedLoggingExtensions.cs:28` — clamp floors `Percolator` at `Warning` with no `RelayOpsSummaryLogger` carve-out, though Design.md explicitly documents the exclusion → the relay's only observability surface emits nothing (correctness/observability).
+  Check: add a longer-prefix `AddFilter("Percolator.Relay.Adapters.Hosting.RelayOpsSummaryLogger", Information)` or log at Warning.
+  Trigger: normal `serve` — every 60s `EmitSummary()` is filtered before reaching any provider.
+- [high] `Percolator.Application/Hosting/RelayStartupWorkflow.cs:60` — all step failures re-coded to `STARTUP_FAILED`, making `SecretParamsInvalid → SecretLoadError(4)` unreachable (`DEC-RELAY-DISCRIMINATED-VERBS` fixed exit table; README §306 documents exit 4).
+  Check: propagate the step's `DomainError.Code` (at least for mapper-significant codes).
+  Trigger: `serve` with corrupt `SECRETS__SERVERSECRETPARAMSFILE` → exits 6 instead of 4.
+- [high] `Percolator.Application/Hosting/RelayStartupWorkflow.cs:44` — blanket `catch (Exception)` swallows `OperationCanceledException` → exit 6, not contract's `CANCELLED`(7); every sibling verb special-cases OCE. Reachability caveat: only via the in-process `RunAsync(argv, env, ct)` seam (OS SIGINT doesn't flow through the run token).
+  Check: special-case OCE when `ct.IsCancellationRequested`.
+  Trigger: in-process host cancels mid-`ApplyMigrationsStep` → exit 6.
+- [high] `Percolator.Relay/Adapters/Environment/SecretFileReader.cs:57` — `mode & 0o077` gate applies only to the bind-time open; the definitive load `RelaySecretsOptions.ReadFileBytes` is an ungated `File.ReadAllBytes` invoked twice later (INV-RELAY-SECRET-FILE-GATE — "the *loader* rejects").
+  Check: move the mode gate into the actual read path so every load is gated on its own handle.
+  Trigger: `chmod 0644`/symlink swap between bind and composition; or any direct `AddConfigFileRelaySecrets` caller (e.g. `TestRelayServer.cs:223`).
+- [high] `Percolator.Relay/Adapters/Environment/ServeEnvBinder.cs:72-76` + `Deploy/README.md:207` + `.env.example` — five bound `LIMITS__*` keys (`TLSHANDSHAKETIMEOUT`, `REQUESTHEADERSTIMEOUT`, `KEEPALIVETIMEOUT`, `MAXREQUESTHEADERCOUNT`, `MAXREQUESTHEADERSTOTALSIZE`) live but undocumented; §7 claims "complete" surface (INV-RELAY-ENV-ONLY-CONFIG / under-spec).
+  Check: document all five or mark internal.
+  Trigger: operator relying on §7 cannot discover the slowloris/header knobs.
+- [high] `Percolator.Relay/docker-compose.yml:61-62` — publish targets hardcoded `5100`/`3478` while `TRANSPORT__PORT`/`STUN__PORT` are documented settable required keys; changing them blackholes inbound while the healthcheck stays green (config incoherence).
+  Check: mark port keys "fixed in container" in docs, or parameterize the publish targets.
+  Trigger: operator sets `TRANSPORT__PORT=5200` in `.env`.
+
+### High — relay ingress & security
+
+- [high] `Percolator.Infrastructure/Channels/ChannelRelayLookup.cs:43` + `Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs:311` — peer-supplied `sourceEndpoint` persisted to `Channel.RelayEndpoint` unconditionally — even when `RequiresUserConsent` and even when no persona-linked relay matched; the hint fallback then dials it with no consent gate (`SYS-UNTRUSTED-ENDPOINT-CONSENT`, `HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`, `INV-CHANNEL-AUTHORITATIVE-RELAY` half-enforced). Compounding: the attacker host then classifies future URIs `AllowedTrusted`.
+  Check: gate the `UpdateRelayEndpoint` write behind persona-linked relay match, or gate the hint fallback behind the consent outcome.
+  Trigger: peer sends routing capability with attacker `sourceEndpoint` on a channel with no anchored relay → next `SendGroupAsync`/blob upload/file-transfer dial goes to attacker infrastructure.
+- [high] `Percolator.Infrastructure/Transport/Endpoints/AuthenticatedRelayEndpoint.cs:216-218` — approval binds to applicant ACI only; `PendingMailboxRegistration` stores no `identity_key`, so any caller knowing the ACI claims the approved mailbox under their own IK and wins the first-claim pin (`HAZ-RELAY-IDENTITY-SQUAT`; contradicts `DEC-ACCOUNT-IDENTITY-RANDOM-ACI`'s "bounded by pending-registration approval").
+  Check: record the requester's `identity_key` on the pending row and require it to match at `ProvisionMailboxAsync`.
+  Trigger: `ApprovalRequired` relay — attacker presents an `Approved` victim's ACI + own IK + valid PoP before the victim re-claims.
+- [high] `AuthenticatedRelayEndpoint.cs:744-746` — pair-limiter key `"{callerId}:prekey.fetch:{targetId}"` stores a cleartext caller→target ACI edge in `_buckets` with no TTL (evicts only at 100k keys) — the exact social-graph edge the anonymous path's own comment forbids recording (RH-003 metadata minimization).
+  Check: blind the pair key (HMAC under rotating salt) or key on caller only.
+  Trigger: any authenticated `FetchPreKeyBundle` — one edge retained per caller-target pair until restart.
+- [high] `Percolator.Infrastructure/Transport/Endpoints/UnauthenticatedDeliveryEndpoint.cs:350-356` — MRM per-destination byte buckets charged in a loop aborting on first exhausted destination: earlier destinations charged for bytes never enqueued → valid `GroupSendFullToken` holder drains a victim's inbound budget (quota integrity / `SYS-BOUNDED-RELAY-QUOTAS`).
+  Check: pre-flight all destinations then commit, or refund on abort.
+  Trigger: MRM listing victim first + a saturated destination → victim's `inbound.bytes` burned, nothing delivered; repeat each window.
+
+### High — chat application
+
+- [high] `Percolator.Apps.Chat/Ingress/ChatPayloadHandler.cs:961,1010` + `Percolator.Apps.Chat/Features/Messaging/ChatService.cs:511` — read/delivery receipt "mark up to X" sweeps compare `OrderingTimestampUnixMs <=` with no `PayloadId` tie-breaker — the same-ms boundary bug `MessagePageCursor` was built to fix, unfixed on mutation paths (correctness).
+  Check: add the composite-key comparison used by the page cursor.
+  Trigger: two local messages sharing a send-ms; peer receipt for the earlier one marks the later one read/delivered.
+- [high] `ChatPayloadHandler.cs:970,1019` — inbound read/delivery receipts persist but publish no application event; the outbound path deliberately raises `ChannelMessagesReadEvent` — asymmetric bus gap leaves "peer read your message" UI stale (`INV-APP-EVENT-BUS-DECOUPLING`).
+  Check: publish an event after successful inbound receipt mutation.
+  Trigger: any inbound receipt marking ≥1 message.
+- [high] `ChatService.cs:169-196` (+ `EditMessageAsync` ~:303, `DeleteMessageAsync` ~:388) — transcript row committed before `SendPayloadAsync`; `ChannelPayloadAppendedEvent` only on success; pre-outbox failure exits (`MISSING_RELAY_ENDPOINT`, distribution/encryption failures) leave a committed, undeliverable, unsignaled row (`DEC-OUTBOX-FIRST` gap).
+  Check: defer the row commit until outbox staging, or raise a failure/compensation signal.
+  Trigger: send on a group channel with no `RelayEndpoint`/`RelayIdentityId` → row persisted, no outbox job, no event.
+
+### High — desktop
+
+- [high] `Percolator.Desktop/Features/Chats/ViewModels/ChatViewModel.cs:350-358` — `ChannelDisappearingTimerChangedEvent` subscription mutates `[ObservableProperty]`s on the publisher's off-UI thread — no `ObserveOnCurrentSynchronizationContext` (`[R3-011]`/`[VM-017]`). **Systemic**: same pattern at `ChatViewModel.cs:330-347`, `ProfileInspectorViewModel.cs:155-172`, `ChatComposerViewModel.cs:202-211` (latter also races `RefreshSafetyNumberStateAsync` for a lost update).
+  Check: marshal via `ObserveEventOnUIThread`/`ObserveOnCurrentSynchronizationContext` at all four sites.
+  Trigger: peer timer-update payload or verification-state change published from the ingress thread while the VM is alive.
+- [high] `ChatViewModel.cs:535-552` — head-window eviction removes only `_headWindowIds`; `LoadOlderMessagesAsync`-merged rows are never evicted → `ChannelHistoryClearedEvent` leaves cleared messages rendered and retained in `_messagesList`/`_transcriptRows` (correctness + privacy residue).
+  Check: purge below-window rows on history clear / persona teardown.
+  Trigger: scroll up ≥1 page, then Inspector → Clear history → cleared messages still visible.
+- [high] `ChatViewModel.cs:1366` — `IsLinkedRelayUri` gates the IP-disclosure consent prompt via `relayEndpointUri.Contains(hostPort)` substring match on a peer-supplied URI → crafted URI embedding `linkedhost:port` bypasses consent and dials attacker infrastructure (`HAZ-UNTRUSTED-PEER-ENDPOINT-LEAK`).
+  Check: compare parsed `Uri.Host`/`Port`, not substring.
+  Trigger: attachment whose `RelayEndpointUri` embeds a linked relay's host:port in path/query; user clicks Download.
+- [high] `Percolator.Desktop/Features/Chats/Controls/ChatTranscriptView.axaml.cs:273-280` — prepend anchor consumed by ANY extent growth (incl. concurrent tail append) → wrong anchored offset; if extent never grows, `NotifyPrependApplied` never fires and `_loadOlderArmed` stays consumed (correctness).
+  Check: correlate the pending anchor to the prepend's own added rows / flush deterministically.
+  Trigger: `LoadOlderMessagesAsync` merge landing in the same debounced batch as an incoming tail append.
+- [high] `Percolator.Desktop/Features/Chats/Controls/ChatComposer.axaml.cs:111-124` — tunneling `KeyDown` consumes every `Enter`/`Return` with no IME/preedit guard → commit-Enter during CJK composition sends the partial draft (correctness).
+  Check: add `IsComposing`/`ImeProcessed` guard before `HandleEnterKey`.
+  Trigger: CJK IME active preedit; Enter to accept a candidate while `CanSendMessage`.
+- [high] `ChatsSidebarViewModel.cs:52,543-570` — `_groupAvatarFetches` only ever `Add`s (never invalidated), and each `ConversationStateService` reload overwrites `group.AvatarBytes` with null → any group avatar permanently disappears from the sidebar after the next reload (correctness).
+  Check: key the fetched-set on `(channelId, referenceHash)` or stop nulling `AvatarBytes` on reload.
+  Trigger: any group with a custom avatar + any conversation-list reload.
+- [high] `GroupCreationDialogViewModel.cs:308-341` + `ProfileInspectorViewModel.cs:872-905` (+clones at `CreatePersonaDialogViewModel.cs:259`, `PersonaProfileDrawerViewModel.cs:155`) — `LoadDownscaledPngBytes` uses `Avalonia.Media.Imaging.Bitmap`/`PixelSize` inside ViewModels — `VM-002` violation, still present and newly duplicated instead of excised into an imaging seam.
+  Check: extract into an injected imaging service so VMs stay Avalonia-free.
+  Trigger: avatar PNG picked in Group Creation or Inspector upload.
+
+### High — file transfer
+
+- [high] `Percolator.Infrastructure/Plugins/FileTransfer/GrpcSwarmTrackerClient.cs:47` — `DerivePeerKey` uses a RAM-only `_peerKeySeed` while `EphemeralSwarmPeerId` is persisted → post-restart re-announce fails `SWARM_PEER_KEY_MISMATCH` and `Unregister`'s `Removed=false` is swallowed as Success → orphaned relay slot for the 5-min TTL (contradicts "proves ownership on re-announce/unregister", RH-401/402/210).
+  Check: persist/derivably re-derive the seed per session, or rotate `EphemeralSwarmPeerId` on resume.
+  Trigger: crash/vault-lock while a transfer slot is live → `ResumeTransferAsync`/`UnregisterFromTrackerAsync` within the TTL.
+- [high] `Percolator.Apps.FileTransfer/Features/TransferNegotiation/FileTransferActionHandler.cs:710-726` — `ResumeTransferAsync` persists Resumed state before the now-fallible `AnnounceAsync` → announce failure leaves a committed session with no tracker registration (contradicts the adjacent "failure leaves Paused state intact" comment).
+  Check: announce before `SaveSessionAsync`, or roll back to Paused/Stalled on failure.
+  Trigger: resume against unreachable relay or `SWARM_PEER_KEY_MISMATCH`.
+- [high] `FileTransferActionHandler.cs:326-359` — oversized-manifest blob uploaded to the relay *before* `AnnounceAsync`; announce-fail cleanup deletes the cert but not the remote blob (no remote-delete port held) → orphaned ciphertext contradicts the "zero persisted artifacts" comment (`INV-EPHEMERAL-SESSION-LISTENER`-adjacent).
+  Check: delete via `IRelayBlobClient.DeleteBlobAsync` in the announce-failure branch, or reorder.
+  Trigger: manifest > `MaxInlineManifestBytes` + announce failure.
+
+### High — persistence & migrations
+
+- [high] `Percolator.Infrastructure.Postgres/Migrations/PercolatorRelayDbContextModelSnapshot.cs:19` — `LastMigrationId` claims `AddMailboxCapabilityIdentityKey` while the model already contains the later migration's columns; that migration's Designer predates `identity_key` and was scaffolded under EF 10.0.15 vs 11.0.15 — cross-branch merge artifact + `DEC-PG-SQUASHED-INITIAL-MIGRATION` violated (3 migrations vs the mandated one).
+  Check: fix `LastMigrationId`/regenerate the designer; reconcile the squashed-migration decision vs the actual chain.
+  Trigger: `dotnet ef migrations add` scaffolds duplicate `AddColumn`s / `remove` targets the wrong migration.
+
+### High — spec & register defects (QMS)
+
+- [high] `source/SystemRequirements.md:52` — `SYS-PRE-CRYPTO-INGRESS-PROTECTION` names the `HMAC-SHA256(salt, remoteIp)` mechanism and cites `DEC-SIGNAL-PARITY-RATE-LIMITING` — both forbidden in `SYS-*` per `system-requirements-spec.md:14-15,25` (over-spec / prohibited reference).
+  Check: drop the mechanism + `DEC-*` citation; keep the outcome-level requirement.
+  Trigger: spec-rule violation inverts traceability; conforming redesigns become spec violations.
+- [high] `Percolator.Relay/Design.md:20 vs :33` — `INV-RELAY-ADMIN-CONFINEMENT` ("zero root secrets, zero signing keys") vs `DEC-RELAY-PERVERB-ROOTS` ("admin composes secrets, identity, pending-registration store") — contradictory; code (`AdminComposition.cs:29-44`) matches the INV, so the DEC text is stale.
+  Check: fix the DEC text to describe the actual minimal slice.
+  Trigger: a maintainer "fixes" `AdminComposition` to register secrets per the DEC, breaking confinement.
+- [high] `Percolator.Application/Design.md` — the whole `Application.Hosting` subsystem and its public ports (`ILifecycleHandle`, `IStunResponderPort`, `IRelayOpsSnapshot`) plus `IGroupWireCodec` have zero spec trace (under-spec; `Relay/Design.md` explicitly treats it as inward).
+  Check: add scope/invariant entries owning the lifecycle engine and codec port.
+  Trigger: contract changes to live ports need no spec review.
+- [high] `Percolator.Relay/Design.md:22` + `:23` — §2 numbering corrupted (…5,7,6,8); `INV-RELAY-PENDING-BOUND` anchor links to the wrong `SystemRequirements.md` section; and `SYS-METADATA-MINIMIZATION` (cited at `Design.md:22`, `DecisionRegister.md:131`) does not exist in `SystemRequirements.md` — dangling reference.
+  Check: renumber §2, fix the anchor, add or remove the `SYS-METADATA-MINIMIZATION` citation.
+  Trigger: ordinal-based traceability and register audits misresolve.
+
+### High — test & harness gaps (coverage that masks regressions)
+
+- [high] `Percolator.Infrastructure.Tests/Fakes/FakeRelayMailboxCapabilityStore.cs:199,220,345,390` + `Percolator.Infrastructure.Windows.Tests` twin — fakes accept `maxMailboxBytes` but never enforce it; the real stores return `MAILBOX_QUOTA_EXCEEDED` at 4 sites each, and the endpoint mapping `→ ResourceExhausted` (`UnauthenticatedDeliveryEndpoint.cs:228,403`, `AuthenticatedRelayEndpoint.cs:840`) is unreachable under tests (seam contract 2).
+  Check: have the fakes enforce the cumulative quota or cover the endpoint mapping against the real store.
+  Trigger: a mis-mapping regression ships green; quota path certified by a fake that skips it.
+- [high] `Percolator.Infrastructure.Windows.Tests/Transport/WindowsPeerGrpcTofuRoundTripTests.cs:131,155` + `Percolator.Infrastructure.Tests/Transport/PeerGrpcTofuRoundTripTests.cs:115,139` — real-socket TLS round-trips with zero deadline/timeout/CTS (rule-15's exclusion requires *bounded* waits).
+  Check: add `WaitAsync`/deadline/`[Timeout]` bounds.
+  Trigger: handshake/dispatch regression hangs CI indefinitely.
+- [high] `Percolator.Infrastructure.Windows.Tests/Transport/LiveMailboxPushTests.cs:172-193` — `FindFreeCanonicalPort` probe-release-bind TOCTOU; the sibling suite uses atomic `PortNumber(0)`.
+  Check: bind port 0 or retry on bind failure.
+  Trigger: parallel CI / external process grabs the probed port → flaky bind failure.
+- [high] `Percolator.ApplicationIntegrationTests/Harness/TestRelayServer.cs:320-333` — **seam contract 1 drift**: harness omits `StartHostedServicesStep` entirely (pruners/ops-logger never run in-harness — lifecycle tests compensate by constructing `RelayPendingRegistrationPruner` manually) and adds `StartStunResponderStep` unconditionally vs production's `SwarmTracker` gate.
+  Check: add `StartHostedServicesStep` or document the omission; mirror the feature gate.
+  Trigger: a hosted-service registration defect (e.g. pruner never registered) can never surface in the harness.
+- [high] `Percolator.Infrastructure.Postgres.Tests/Contracts/PendingMailboxRegistrationContractTests.cs` — shared contract suite never exercises `DeleteByApplicantAsync`, implemented by both providers and called on account deletion (`AuthenticatedRelayEndpoint.cs:1203`) (`DEC-PG-CONTRACT-PARITY-VERIFICATION` gap).
+  Check: add contract coverage for the delete member.
+  Trigger: a provider whose delete misses rows ships green → stale moderation rows survive account deletion.
+- [high] `Percolator.Relay.Tests/Composition/ServeCompositionTests.cs:72,83` — gated-bundle tests assert only `NotContain(step)`; remaining-step order unasserted for `SkipMigrations`/no-`SwarmTracker` bundles (`INV-RELAY-ORDERED-LIFECYCLE` partial coverage).
+  Check: assert full ordered list per gated bundle.
+  Trigger: reorder inside `PopulateStepList`'s gated branches passes all tests.
+- [high] `Percolator.Relay.Tests/ProgramSmokeTests.cs:126-138` — healthcheck test does a real TCP connect to hard-coded `127.0.0.1:5178` (canonical range — a parallel relay test could legitimately bind it).
+  Check: use a probed/allocated port like the executable-lifecycle suite's `ProbeFreeTcpPort`.
+  Trigger: anything listening on 5178 during the run → connect succeeds → test fails environment-dependently.
