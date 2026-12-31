@@ -198,7 +198,8 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
         EncryptedFieldBytes? encryptedAvatar = null;
         if (command.Avatar is not null)
         {
-            var prepared = await PrepareAvatarUploadAsync(channelId, command.Relay, command.Avatar, ct).ConfigureAwait(false);
+            var prepared = await PrepareGenesisAvatarUploadAsync(
+                channelId, command.CreatorId, command.Relay, command.Avatar, ct).ConfigureAwait(false);
             if (prepared.IsFailure)
             {
                 return DomainResult<ChannelId>.Failure(prepared.Error!);
@@ -290,8 +291,11 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
             return DomainResult<ChannelId>.Failure(createResult.Error);
         }
 
-        // 3. Persist local state only after relay commit succeeds.
+        // 3. Persist local state only after relay commit succeeds. Pin the
+        // channel→relay binding here — registering it before genesis commits
+        // would leak a stale binding for a channel that never materialized.
         await _persistenceUnit.SaveGroupAndCredentialsAsync(group, credentialsResult.Value!, ct).ConfigureAwait(false);
+        _channelRelayResolver.RegisterRelayForChannel(channelId, command.Relay);
         await TryIngestEndorsementsAsync(
             channelId,
             command.CreatorId,
@@ -896,12 +900,48 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
     /// <summary>
     /// Sanitizes a caller-supplied avatar image (metadata stripped, format sniffed,
     /// size-bounded), uploads it as an encrypted blob on the group's relay, and
-    /// returns the domain <see cref="EncryptedGroupAvatar"/> descriptor.
+    /// returns the domain <see cref="EncryptedGroupAvatar"/> descriptor. For
+    /// post-genesis channels whose relay binding may safely be pinned up front.
     /// </summary>
-    private async Task<DomainResult<EncryptedGroupAvatar>> PrepareAvatarUploadAsync(
+    private Task<DomainResult<EncryptedGroupAvatar>> PrepareAvatarUploadAsync(
         ChannelId channelId,
         RelayEndpoint relayEndpoint,
         GroupAvatarUpload upload,
+        CancellationToken ct)
+    {
+        // Point the channel's blob uploads at the group's own relay — the default
+        // resolver URI may belong to a different host.
+        _channelRelayResolver.RegisterRelayForChannel(channelId, relayEndpoint);
+        return PrepareAvatarUploadCoreAsync(
+            channelId,
+            upload,
+            request => _blobStorage.UploadBlobAsync(request, progress: null, ct),
+            ct);
+    }
+
+    /// <summary>
+    /// Genesis variant of <see cref="PrepareAvatarUploadAsync"/>: the channel is not
+    /// yet persisted, so the channel-existence check in the standard upload path
+    /// cannot resolve it. The creator's active mailbox binding on the group's relay
+    /// authorizes the upload directly, and no channel→relay registration is made —
+    /// the binding is pinned only after genesis commits successfully.
+    /// </summary>
+    private Task<DomainResult<EncryptedGroupAvatar>> PrepareGenesisAvatarUploadAsync(
+        ChannelId channelId,
+        PublicIdentityId initiatorId,
+        RelayEndpoint relayEndpoint,
+        GroupAvatarUpload upload,
+        CancellationToken ct)
+        => PrepareAvatarUploadCoreAsync(
+            channelId,
+            upload,
+            request => _blobStorage.UploadGenesisBlobAsync(request, initiatorId, relayEndpoint, progress: null, ct),
+            ct);
+
+    private async Task<DomainResult<EncryptedGroupAvatar>> PrepareAvatarUploadCoreAsync(
+        ChannelId channelId,
+        GroupAvatarUpload upload,
+        Func<BlobUploadRequest, ValueTask<DomainResult<BlobUploadResult>>> uploadAsync,
         CancellationToken ct)
     {
         var sanitized = await AvatarImageSanitizer.SanitizeAsync(
@@ -913,11 +953,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
 
         var image = sanitized.Value!;
 
-        // Point the channel's blob uploads at the group's own relay — the default
-        // resolver URI may belong to a different host.
-        _channelRelayResolver.RegisterRelayForChannel(channelId, relayEndpoint);
-
-        var uploadResult = await _blobStorage.UploadBlobAsync(
+        var uploadResult = await uploadAsync(
             new BlobUploadRequest(
                 new MemoryStream(image.Data, writable: false),
                 image.MimeType,
@@ -925,9 +961,7 @@ public sealed class GroupLifecycleService : IGroupLifecycleService
                 channelId,
                 GroupAvatarImageRules.AvatarTimeToLive,
                 Width: image.Width,
-                Height: image.Height),
-            progress: null,
-            ct).ConfigureAwait(false);
+                Height: image.Height)).ConfigureAwait(false);
         if (uploadResult.IsFailure)
         {
             return DomainResult<EncryptedGroupAvatar>.Failure(uploadResult.Error!);

@@ -146,6 +146,30 @@ public sealed class GroupCreationDialogViewModelTests
     }
 
     [Test]
+    public async Task LoadAsync_EnrichesContactRowsWithConversationDisplayNameAndAvatar()
+    {
+        var avatar = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        _conversationStateService.BackingList.Add(new ConversationSummaryModel(
+            conversationId: ChannelId.New(),
+            peerOrGroupId: _contactId,
+            displayName: "Robert B.",
+            kind: ConversationChannelKind.Direct,
+            routeType: ConversationRouteType.Relayed,
+            relayId: _relayId,
+            lastMessageSnippet: string.Empty,
+            lastActivityUtc: DateTimeOffset.UtcNow,
+            avatarBytes: avatar));
+
+        using var vm = CreateViewModel();
+        await vm.LoadAsync(_dialogContextMock.Object.Data);
+
+        var contact = vm.Contacts.Should().ContainSingle().Subject;
+        contact.DisplayName.Should().Be("Robert B.",
+            "the enriched conversation display name wins over the raw contact nickname");
+        contact.AvatarBytes.Should().BeSameAs(avatar);
+    }
+
+    [Test]
     public async Task CanCreate_ValidatesRequiredFields()
     {
         using var vm = CreateViewModel();

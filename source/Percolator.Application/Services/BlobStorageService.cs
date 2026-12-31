@@ -66,6 +66,45 @@ public sealed class BlobStorageService : IBlobStorageService
                 DomainErrorCodes.ChannelNotFound, $"Channel {request.ChannelId} does not exist."));
         }
 
+        var resolvedEndpoint = await _relayResolver.ResolveRelayForChannelAsync(request.ChannelId, ct).ConfigureAwait(false);
+        if (resolvedEndpoint is not { } endpoint)
+        {
+            return DomainResult<BlobUploadResult>.Failure(new DomainError(
+                "CHANNEL_RELAY_UNAVAILABLE",
+                $"Relay for channel {request.ChannelId} is not configured or unavailable."));
+        }
+
+        var candidateOwnerIds = directChannel != null
+            ? new HashSet<PublicIdentityId> { directChannel.OwnerIdentityId }
+            : groupChannel!.ActiveMembers.Select(m => m.Id).ToHashSet();
+
+        return await UploadEncryptedAsync(request, endpoint, candidateOwnerIds, progress, ct)
+            .ConfigureAwait(false);
+    }
+
+    public async ValueTask<DomainResult<BlobUploadResult>> UploadGenesisBlobAsync(
+        BlobUploadRequest request,
+        PublicIdentityId initiatorId,
+        RelayEndpoint relayEndpoint,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        // Genesis channels are not yet persisted; the initiator's active mailbox
+        // binding on the target relay is the sole tenancy authority.
+        return await UploadEncryptedAsync(
+                request, relayEndpoint, new HashSet<PublicIdentityId> { initiatorId }, progress, ct)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<DomainResult<BlobUploadResult>> UploadEncryptedAsync(
+        BlobUploadRequest request,
+        RelayEndpoint endpoint,
+        HashSet<PublicIdentityId> candidateOwnerIds,
+        IProgress<TransferProgress>? progress,
+        CancellationToken ct)
+    {
         // 2. Encrypt & package out-of-band (EXIF stripped, bucket padded, 64 KB STREAM chunks)
         var packageResult = await _cryptoService.EncryptAndPackageAsync(
             request.ContentStream, request.MimeType, ct).ConfigureAwait(false);
@@ -80,14 +119,6 @@ public sealed class BlobStorageService : IBlobStorageService
         var ttl = request.TimeToLive ?? TimeSpan.FromDays(14);
         var expiresAtUtc = _timeProvider.UtcNow.Add(ttl);
 
-        var resolvedEndpoint = await _relayResolver.ResolveRelayForChannelAsync(request.ChannelId, ct).ConfigureAwait(false);
-        if (resolvedEndpoint is not { } endpoint)
-        {
-            return DomainResult<BlobUploadResult>.Failure(new DomainError(
-                "CHANNEL_RELAY_UNAVAILABLE",
-                $"Relay for channel {request.ChannelId} is not configured or unavailable."));
-        }
-
         var relayUri = endpoint.ToUri();
         var registrations = await _relayRegistrationRepository.GetAllAsync(ct).ConfigureAwait(false);
         var registration = registrations.FirstOrDefault(r => r.Endpoint == endpoint);
@@ -99,9 +130,6 @@ public sealed class BlobStorageService : IBlobStorageService
         }
 
         var localDeviceId = _localDeviceContext.LocalDeviceId;
-        var candidateOwnerIds = directChannel != null
-            ? new HashSet<PublicIdentityId> { directChannel.OwnerIdentityId }
-            : groupChannel!.ActiveMembers.Select(m => m.Id).ToHashSet();
         var tenancyBindings = registration.Bindings
             .Where(b => b.DeviceId == localDeviceId &&
                         b.Status == RelayBindingStatus.Active &&

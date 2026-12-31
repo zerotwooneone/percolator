@@ -1,4 +1,6 @@
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 using Percolator.PluginSdk;
 
 namespace Percolator.Apps.Chat.Tests.TestDoubles;
@@ -67,6 +69,20 @@ public sealed class RecordingBlobStorageService : IBlobStorageService
 
         return ValueTask.FromResult(DomainResult<BlobUploadResult>.Success(
             new BlobUploadResult(reference, BlobStorageMode.RelayHosted)));
+    }
+
+    /// <summary>Genesis uploads recorded as (initiator, endpoint) pairs alongside the normal request list.</summary>
+    public List<(PublicIdentityId InitiatorId, RelayEndpoint RelayEndpoint)> GenesisUploads { get; } = [];
+
+    public ValueTask<DomainResult<BlobUploadResult>> UploadGenesisBlobAsync(
+        BlobUploadRequest request,
+        PublicIdentityId initiatorId,
+        RelayEndpoint relayEndpoint,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        GenesisUploads.Add((initiatorId, relayEndpoint));
+        return UploadBlobAsync(request, progress, ct);
     }
 
     public ValueTask<DomainResult<BlobDownloadResult>> DownloadBlobAsync(

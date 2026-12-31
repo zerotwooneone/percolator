@@ -1,4 +1,6 @@
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 using Percolator.PluginSdk;
 
 namespace Percolator.Apps.Chat.Tests.TestDoubles;
@@ -32,6 +34,20 @@ public sealed class FakeBlobStorageService : IBlobStorageService
 
         return ValueTask.FromResult(DomainResult<BlobUploadResult>.Failure(
             new DomainError("BLOB_STORAGE_UNAVAILABLE", "Fake blob storage does not persist uploads.")));
+    }
+
+    /// <summary>Genesis uploads recorded as (request, initiator, endpoint) triples.</summary>
+    public List<(BlobUploadRequest Request, PublicIdentityId InitiatorId, RelayEndpoint RelayEndpoint)> GenesisUploads { get; } = [];
+
+    public ValueTask<DomainResult<BlobUploadResult>> UploadGenesisBlobAsync(
+        BlobUploadRequest request,
+        PublicIdentityId initiatorId,
+        RelayEndpoint relayEndpoint,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        GenesisUploads.Add((request, initiatorId, relayEndpoint));
+        return UploadBlobAsync(request, progress, ct);
     }
 
     public ValueTask<DomainResult<BlobDownloadResult>> DownloadBlobAsync(

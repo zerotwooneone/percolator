@@ -166,6 +166,13 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
             .Select(c => c.RemotePeerId!.Value)
             .ToHashSet();
 
+        // Reuse the sidebar's already-enriched read models: DisplayName resolves
+        // nickname → profile → truncated id, and AvatarBytes carries the peer PNG —
+        // no per-contact profile/avatar queries needed here.
+        var enrichedByPeer = _conversationStateService.Conversations
+            .Where(c => c.Kind == ConversationChannelKind.Direct)
+            .ToDictionary(c => c.PeerOrGroupId);
+
         foreach (var existing in Contacts)
         {
             existing.PropertyChanged -= OnContactItemPropertyChanged;
@@ -173,7 +180,11 @@ public sealed partial class GroupCreationDialogViewModel : ViewModelBase
         Contacts.Clear();
         foreach (var c in _activeContacts.Where(c => peerIdsOnRelay.Contains(c.IdentityId)))
         {
-            var item = new ContactSelectionItemModel(c.IdentityId, c.DisplayName);
+            enrichedByPeer.TryGetValue(c.IdentityId, out var enriched);
+            var item = new ContactSelectionItemModel(
+                c.IdentityId,
+                enriched?.DisplayName ?? c.DisplayName,
+                enriched?.AvatarBytes);
             item.PropertyChanged += OnContactItemPropertyChanged;
             Contacts.Add(item);
         }

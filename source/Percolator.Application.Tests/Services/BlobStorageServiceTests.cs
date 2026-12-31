@@ -215,6 +215,91 @@ public sealed class BlobStorageServiceTests
     }
 
     [Test]
+    public async Task UploadGenesisBlobAsync_UnpersistedChannel_UploadsUnderInitiatorBinding()
+    {
+        // Arrange — the channel is intentionally NOT saved: genesis uploads run
+        // before channel persistence, so the initiator's binding is the tenancy authority.
+        var channelId = ChannelId.New();
+        var creatorId = PublicIdentityId.New();
+
+        var groupRelayUri = new Uri("percolator://grouprelay.example.com");
+        var endpoint = RelayEndpoint.FromUri(groupRelayUri);
+        var tenancyBinding = await SeedRelayRegistrationAsync(groupRelayUri, creatorId);
+
+        var request = new BlobUploadRequest(
+            new MemoryStream([1, 2, 3]),
+            "image/png",
+            3,
+            channelId);
+
+        // Act
+        var result = await _service.UploadGenesisBlobAsync(request, creatorId, endpoint);
+
+        // Assert
+        result.IsSuccess.Should().BeTrue();
+        var uploadResult = result.Value!;
+        uploadResult.Reference.RelayEndpointUri.Should().Be(groupRelayUri.ToString());
+        (await _localChunkStore.HasBlobAsync(uploadResult.Reference.Id)).Should().BeTrue();
+        _relayBlobClient.UploadedBlobs.Should().ContainKey(uploadResult.Reference.Id);
+        _uploadFormClient.CallCount.Should().Be(1);
+        _uploadFormClient.LastAccountId.OwnerIdentityId.Should().Be(creatorId);
+        _uploadFormClient.LastAccountId.DeviceId.Should().Be(_localDeviceContext.LocalDeviceId);
+        _uploadFormClient.LastDrainToken.Should().BeSameAs(tenancyBinding.DrainToken);
+    }
+
+    [Test]
+    public async Task UploadGenesisBlobAsync_InitiatorWithoutBinding_DoesNotUpload()
+    {
+        // Arrange — a registration exists on the relay, but bound to a different owner:
+        // the initiator cannot borrow another owner's tenancy for a genesis upload.
+        var channelId = ChannelId.New();
+        var creatorId = PublicIdentityId.New();
+        var otherOwnerId = PublicIdentityId.New();
+
+        var groupRelayUri = new Uri("percolator://grouprelay.example.com");
+        var endpoint = RelayEndpoint.FromUri(groupRelayUri);
+        await SeedRelayRegistrationAsync(groupRelayUri, otherOwnerId);
+
+        var request = new BlobUploadRequest(
+            new MemoryStream([1, 2, 3]),
+            "image/png",
+            3,
+            channelId);
+
+        // Act
+        var result = await _service.UploadGenesisBlobAsync(request, creatorId, endpoint);
+
+        // Assert
+        result.IsSuccess.Should().BeFalse();
+        result.Error!.Code.Should().Be("UPLOAD_TENANCY_UNAVAILABLE");
+        _uploadFormClient.CallCount.Should().Be(0);
+        _relayBlobClient.UploadedBlobs.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task UploadGenesisBlobAsync_UnregisteredRelay_DoesNotUpload()
+    {
+        // Arrange — no local mailbox registration exists for the target relay at all.
+        var channelId = ChannelId.New();
+        var creatorId = PublicIdentityId.New();
+        var endpoint = RelayEndpoint.FromUri(new Uri("percolator://unregistered.example.com"));
+
+        var request = new BlobUploadRequest(
+            new MemoryStream([1, 2, 3]),
+            "image/png",
+            3,
+            channelId);
+
+        // Act
+        var result = await _service.UploadGenesisBlobAsync(request, creatorId, endpoint);
+
+        // Assert
+        result.IsSuccess.Should().BeFalse();
+        result.Error!.Code.Should().Be("UPLOAD_TENANCY_UNAVAILABLE");
+        _relayBlobClient.UploadedBlobs.Should().BeEmpty();
+    }
+
+    [Test]
     public async Task DownloadBlobAsync_WhenLocallyCached_ReturnsWithoutNetworkCall()
     {
         // Arrange

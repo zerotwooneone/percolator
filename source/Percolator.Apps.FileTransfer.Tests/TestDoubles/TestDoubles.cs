@@ -631,6 +631,14 @@ public sealed class InMemoryBlobStorageService : IBlobStorageService
         return DomainResult<BlobUploadResult>.Success(new BlobUploadResult(reference, BlobStorageMode.ChannelRelay));
     }
 
+    public ValueTask<DomainResult<BlobUploadResult>> UploadGenesisBlobAsync(
+        BlobUploadRequest request,
+        PublicIdentityId initiatorId,
+        RelayEndpoint relayEndpoint,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default) =>
+        UploadBlobAsync(request, progress, ct);
+
     public ValueTask<DomainResult<BlobDownloadResult>> DownloadBlobAsync(
         BlobDownloadRequest request,
         IProgress<TransferProgress>? progress = null,

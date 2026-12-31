@@ -43,13 +43,17 @@ public sealed partial class ContactSelectionItemModel : ObservableObject
     public PublicIdentityId IdentityId { get; }
     public string DisplayName { get; }
 
+    /// <summary>Peer-published PNG avatar; null falls back to identicon rendering.</summary>
+    public byte[]? AvatarBytes { get; }
+
     [ObservableProperty]
     private bool _isSelected;
 
-    public ContactSelectionItemModel(PublicIdentityId identityId, string displayName, bool isSelected = false)
+    public ContactSelectionItemModel(PublicIdentityId identityId, string displayName, byte[]? avatarBytes = null, bool isSelected = false)
     {
         IdentityId = identityId;
         DisplayName = displayName;
+        AvatarBytes = avatarBytes;
         _isSelected = isSelected;
     }
 }

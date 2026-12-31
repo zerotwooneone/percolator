@@ -692,6 +692,14 @@ public class ChatServiceTests
             CancellationToken ct = default) =>
             throw new NotSupportedException();
 
+        public ValueTask<DomainResult<BlobUploadResult>> UploadGenesisBlobAsync(
+            BlobUploadRequest request,
+            PublicIdentityId initiatorId,
+            RelayEndpoint relayEndpoint,
+            IProgress<TransferProgress>? progress = null,
+            CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
         public ValueTask<DomainResult<BlobDownloadResult>> DownloadBlobAsync(
             BlobDownloadRequest request,
             IProgress<TransferProgress>? progress = null,

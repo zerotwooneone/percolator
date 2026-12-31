@@ -1,4 +1,6 @@
 using Percolator.Domain.Common;
+using Percolator.Domain.Delivery.ValueObjects;
+using Percolator.Domain.Identities;
 using Percolator.PluginSdk;
 
 namespace Percolator.Application.Tests.TestDoubles;
@@ -22,6 +24,14 @@ public sealed class StubBlobStorageService : IBlobStorageService
         return ValueTask.FromResult(DomainResult<BlobUploadResult>.Failure(
             new DomainError("BLOB_STORAGE_UNAVAILABLE", "Stub blob storage does not persist uploads.")));
     }
+
+    public ValueTask<DomainResult<BlobUploadResult>> UploadGenesisBlobAsync(
+        BlobUploadRequest request,
+        PublicIdentityId initiatorId,
+        RelayEndpoint relayEndpoint,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default) =>
+        UploadBlobAsync(request, progress, ct);
 
     public ValueTask<DomainResult<BlobDownloadResult>> DownloadBlobAsync(
         BlobDownloadRequest request,

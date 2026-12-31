@@ -1171,6 +1171,11 @@ public sealed class GroupLifecycleServiceTests
         result.IsSuccess.Should().BeTrue(result.Error.Description);
         var channelId = result.Value!;
 
+        // Genesis upload: channel is not persisted yet, so the creator's binding on
+        // the group relay authorizes the upload — routed through the genesis path.
+        var genesisUpload = _blobStorage.GenesisUploads.Should().ContainSingle().Subject;
+        genesisUpload.InitiatorId.Should().Be(_creatorId);
+        genesisUpload.RelayEndpoint.Should().Be(_relayEndpoint);
         _blobStorage.UploadRequests.Should().ContainSingle();
         _channelRelayResolver.Registrations[channelId].Should().Be(_relayEndpoint);
 
@@ -1184,6 +1189,23 @@ public sealed class GroupLifecycleServiceTests
 
         var group = await _channelRepo.GetGroupByIdAsync(channelId);
         group!.Avatar.Should().BeOfType<GroupAvatarState.Custom>();
+    }
+
+    [Test]
+    public async Task CreateGroupAsync_WhenAvatarUploadFails_LeavesNoChannelRelayBinding()
+    {
+        _blobStorage.UploadHandler = _ => DomainResult<BlobUploadResult>.Failure(
+            new DomainError("UPLOAD_TENANCY_UNAVAILABLE", "simulated tenancy rejection"));
+
+        var result = await _sut.CreateGroupAsync(new CreateGroupCommand(
+            _creatorId, "Team Alpha", _relayEndpoint, Array.Empty<PublicIdentityId>(),
+            Avatar: new GroupAvatarUpload(new MemoryStream(TestImages.PngWithMetadata()), "image/png")));
+
+        result.IsFailure.Should().BeTrue();
+        _blobStorage.GenesisUploads.Should().ContainSingle();
+        _relayClient.CreateRequests.Should().BeEmpty("genesis must not commit after an avatar upload failure");
+        _channelRelayResolver.Registrations.Should().BeEmpty(
+            "a failed creation must not leak a channel→relay binding for a channel that never materialized");
     }
 
     [Test]
@@ -1247,6 +1269,7 @@ public sealed class GroupLifecycleServiceTests
         result.IsSuccess.Should().BeTrue(result.Error.Description);
         AssertLastCommittedMutationKind(GroupLedgerMutationKind.ModifyAvatar);
         _blobStorage.UploadRequests.Should().ContainSingle();
+        _blobStorage.GenesisUploads.Should().BeEmpty("post-genesis avatar changes use the standard channel-bound upload path");
 
         // The uploaded payload must be the sanitized image — the tEXt metadata chunk is gone.
         var upload = _blobStorage.UploadRequests[0];
