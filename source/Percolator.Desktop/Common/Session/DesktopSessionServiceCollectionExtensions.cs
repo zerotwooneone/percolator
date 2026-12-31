@@ -172,6 +172,7 @@ internal static class DesktopSessionServiceCollectionExtensions
         services.AddSingleton(_ => stage1.GetRequiredService<IToastService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IDialogService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IFilePickerService>());
+        services.AddSingleton(_ => stage1.GetRequiredService<IImageDownscalerService>());
         services.AddSingleton(_ => stage1.GetRequiredService<IPlatformNotificationBridge>());
         services.AddSingleton(_ => stage1.GetRequiredService<TimeProvider>());
 
