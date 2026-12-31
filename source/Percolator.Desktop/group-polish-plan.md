@@ -55,7 +55,7 @@ as the create-group dialog fixed previously.
 
 ---
 
-## Implementation — 3 commits
+## Implementation — 7 commits
 
 ### Commit 1: `GroupStateChangedApplicationEvent` + propagation
 
@@ -217,9 +217,8 @@ Fixes from the group/inspector sweep — all verified in this worktree:
   call with `Group.ChannelId`) + a `Clear History` button in `Group Info` above
   `Leave Group`.
 
-`LoadDownscaledPngBytes` using `Avalonia.Media.Imaging.Bitmap` inside the VM stays — it
-mirrors `PersonaProfileDrawerViewModel` (existing pattern); extracting a shared
-image-scaling service is a separate refactor.
+`LoadDownscaledPngBytes` (`Avalonia.Media.Imaging.Bitmap` inside the VM) is extracted
+into `IImageDownscalerService` in Commit 6 — not deferred after all.
 
 ### Commit 5: conversation-row context menus
 
@@ -232,6 +231,14 @@ none — add the same `Grid.ContextFlyout`.
 
 New sidebar commands on `ChatsSidebarViewModel`:
 
+- **Pending-outbound guard**: `IsPendingOutbound` direct rows have `ConversationId ==
+  null` — every command that touches the channel
+  (`OpenConversationInspector`, `ToggleConversationMute`, `ClearConversationHistory`)
+  must guard `row.ConversationId is { } channelId` rather than calling `.Value`
+  (unconditional `.Value` throws `InvalidOperationException` on right-click). For clean
+  UX also hide the channel-dependent items on pending rows
+  (`IsVisible="{Binding !IsPendingOutbound}"`); `Contact Info` may remain since the
+  inspector target is peer-keyed, but the command still no-ops without a channel.
 - `OpenConversationInspectorCommand(row)` — **select-then-open ordering is load-bearing**:
   `ProfileInspectorViewModel` closes the panel whenever `SelectedConversationId` changes
   (`ProfileInspectorViewModel.cs:144-152`). Right-clicking an *unselected* row must
@@ -265,7 +272,9 @@ New sidebar commands on `ChatsSidebarViewModel`:
   ChannelId, ConversationMuteState State)`) raised inside `SetMuteAsync` — both the
   inspector combo and the sidebar toggle funnel through it, so no caller-side patching.
   `ConversationStateService` subscribes and flips `IsMuted` in place on the matching
-  model — menu labels stay true regardless of which surface toggled.
+  model — **marshaled via `OnUiThread.Post`/`OnUiThread.RunAsync` under `_lock` per
+  [UISS-002]** (the observable fires off the `SetMuteAsync` call path, which isn't
+  UI-affine) — so menu labels stay true regardless of which surface toggled.
 
 ### Commit 6: thread-safety + session-leak sweep
 
