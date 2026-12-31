@@ -67,6 +67,8 @@ public sealed record GroupMemberItemModel(
 {
     public bool IsAdmin => Role == ChannelRole.Admin;
     public bool IsActive => State is MembershipState.Active;
+    /// <summary>Invited-but-not-yet-joined members render an "Invited" badge in the roster.</summary>
+    public bool IsInvited => State is MembershipState.Invited;
 }
 
 /// <summary>Bindable state for the Group inspector variant.</summary>

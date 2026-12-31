@@ -590,16 +590,21 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     private async Task ClearHistoryAsync(CancellationToken ct)
     {
         var persona = _currentPersona.CurrentPersona;
-        if (persona == null || DirectPeer is null) return;
+        var (channelId, prompt) = DirectPeer is { } direct
+            ? ((ChannelId?)direct.ChannelId, $"Erase all messages with {direct.DisplayName} on this device? The contact stays.")
+            : Group is { } group
+                ? (group.ChannelId, $"Erase all messages in {group.Title} on this device? You stay a member.")
+                : (null, string.Empty);
+        if (persona == null || channelId is not { } target) return;
 
         var confirm = await _dialogs.ShowAsync(new DialogRequest(
             "Clear History",
-            $"Erase all messages with {DirectPeer.DisplayName} on this device? The contact stays.",
+            prompt,
             "Clear History",
             "Cancel"), ct).ConfigureAwait(true);
         if (confirm != DialogResult.Primary) return;
 
-        var result = await _actions.ClearChannelHistoryAsync(persona.IdentityId, DirectPeer.ChannelId, ct).ConfigureAwait(true);
+        var result = await _actions.ClearChannelHistoryAsync(persona.IdentityId, target, ct).ConfigureAwait(true);
         if (result.IsFailure)
         {
             ErrorMessage = result.Error.Description;
@@ -672,7 +677,7 @@ public sealed partial class ProfileInspectorViewModel : ViewModelBase
     [RelayCommand]
     private void OpenMemberInspector(GroupMemberItemModel? member)
     {
-        if (member is null) return;
+        if (member is null || member.MemberId == _currentPersona.CurrentPersona?.IdentityId) return;
         _navigation.OpenInspector(new InspectorTarget(InspectorTargetKind.DirectPeer, member.MemberId));
     }
 

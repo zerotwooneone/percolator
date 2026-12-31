@@ -366,6 +366,76 @@ public sealed class ProfileInspectorViewModelTests
     }
 
     [Test]
+    public void OpenInspector_Group_MarksInvitedMembers()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        var invitedId = PublicIdentityId.New();
+        var activeId = PublicIdentityId.New();
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow)),
+                new(invitedId, ChannelRole.Member, new MembershipState.Invited(_personaId, DateTimeOffset.UtcNow)),
+                new(activeId, ChannelRole.Member, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        vm.Group!.Members.Single(m => m.MemberId == invitedId).IsInvited.Should().BeTrue();
+        vm.Group.Members.Single(m => m.MemberId == invitedId).IsActive.Should().BeFalse();
+        vm.Group.Members.Single(m => m.MemberId == activeId).IsInvited.Should().BeFalse();
+    }
+
+    [Test]
+    public void OpenMemberInspector_SelfMember_DoesNotNavigate()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        var self = vm.Group!.Members.Single(m => m.MemberId == _personaId);
+        vm.OpenMemberInspectorCommand.Execute(self);
+
+        _navigation.ActiveInspectorTarget.CurrentValue.Should().BeEquivalentTo(
+            new InspectorTarget(InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)),
+            "opening your own member row must not navigate to a broken self Contact Info");
+    }
+
+    [Test]
+    public async Task ClearHistory_GroupTarget_ClearsGroupChannel()
+    {
+        using var vm = CreateViewModel();
+        var channelId = ChannelId.New();
+        _conversations.RegisterRelayedConversation(channelId, "Team", PublicIdentityId.New(), isGroup: true);
+        _groupMembersMock
+            .Setup(g => g.GetGroupMembersAsync(channelId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<GroupMemberReadModel>
+            {
+                new(_personaId, ChannelRole.Admin, new MembershipState.Active(EpochNumber.Genesis, DateTimeOffset.UtcNow))
+            });
+        _navigation.OpenInspector(new InspectorTarget(
+            InspectorTargetKind.Group, new PublicIdentityId(channelId.Value)));
+
+        await vm.ClearHistoryCommand.ExecuteAsync(null);
+
+        _actionsMock.Verify(
+            a => a.ClearChannelHistoryAsync(_personaId, channelId, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Test]
     public void OpenInspector_Relay_PopulatesEntryFields()
     {
         using var vm = CreateViewModel();
