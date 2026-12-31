@@ -359,6 +359,20 @@ in memory. O(all messages) CPU/GC per UI refresh.
 - Local persona leaves/evicted → event-driven scope+draft teardown even when the leave
   was initiated outside the UI (e.g. a second client).
 
+## Working assumptions
+
+- **No users in production** — the app has no deployed user base, so no database
+  migrations or backwards-compatibility shims are required. Schema/read-model changes
+  (e.g. `ConversationSummaryReadModel.AvatarHash`, Commit 7's query rewrite) can alter
+  shapes freely; existing dev vaults may be discarded.
+- **Parallelization is welcome** — independent commits can run on separate worktrees
+  and/or via subagents. Natural parallel lanes: Commit 7 (Infrastructure-only) is
+  disjoint from all Desktop work; Commits 3+4 (inspector) are largely disjoint from
+  Commits 1+2 (event + avatar pipeline) except the inspector's new event subscription.
+  Commit 5 touches `ChatsSidebarViewModel`/`.axaml` — disjoint from the inspector
+  commits but shares `ConversationStateService` with Commit 2, so land 2 before 5 or
+  expect a small rebase.
+
 ## Deliberately out of scope
 
 - Relay-scoping invite candidates to the group's relay (orthogonal consent question).
