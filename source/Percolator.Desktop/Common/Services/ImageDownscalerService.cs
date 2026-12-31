@@ -36,7 +36,7 @@ public sealed class ImageDownscalerService : IImageDownscalerService
             using (scaled)
             using (var ms = new MemoryStream())
             {
-                bitmap.Save(ms);
+                bitmap.Save(ms, new PngBitmapEncoderOptions());
                 var bytes = ms.ToArray();
                 return bytes.Length <= Percolator.Domain.Identities.ValueObjects.AvatarPng.MaxBytes
                     ? bytes

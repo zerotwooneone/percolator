@@ -21,8 +21,13 @@ internal static class AvaloniaHeadlessSetup
     public static void Initialize()
     {
         AppBuilder.Configure<App>()
-            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = true })
+            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
+            .UseSkia()
             .SetupWithoutStarting();
+
+        // SetupWithoutStarting does not run the rendering subsystem initializer, so bind
+        // Skia's render interface explicitly — Bitmap encode/decode needs it in service tests.
+        Avalonia.Skia.SkiaPlatform.Initialize();
 
         // SetupWithoutStarting installs an AvaloniaSynchronizationContext on this thread but
         // never pumps it — a stranded context would capture test continuations on a dispatcher
