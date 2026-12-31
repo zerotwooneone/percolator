@@ -1,13 +1,13 @@
 // SPECIFICATION GOVERNANCE: Read Percolator.Desktop/spec/UiStateService.spec.md before modifying this file.
 
 using System;
-using System.Collections.Concurrent;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Percolator.Apps.Chat.Features.Groups;
+using Percolator.Desktop.Common.Collections;
 using Percolator.Application.Ports;
 using Percolator.Desktop.Common.Threading;
 using Percolator.Domain.Channels.ValueObjects;
@@ -26,7 +26,8 @@ namespace Percolator.Desktop.Common.Services;
 /// </summary>
 public sealed class GroupAvatarCache : IGroupAvatarCache
 {
-    private readonly ConcurrentDictionary<Guid, (string? Hint, string RefHash, byte[] Bytes)> _cache = new();
+    private const int MaxEntries = 256;
+    private readonly BoundedLruCache<Guid, (string? Hint, string RefHash, byte[] Bytes)> _cache = new(MaxEntries);
     private readonly IServiceScopeFactory _scopeFactory;
 
     public GroupAvatarCache(IServiceScopeFactory scopeFactory)
@@ -41,7 +42,7 @@ public sealed class GroupAvatarCache : IGroupAvatarCache
     private async Task<byte[]?> GetAvatarCoreAsync(ChannelId channelId, string? hint, CancellationToken ct)
     {
         if (hint is not null
-            && _cache.TryGetValue(channelId.Value, out var hinted)
+            && _cache.TryGet(channelId.Value, out var hinted)
             && hinted.Hint == hint)
         {
             return hinted.Bytes;
@@ -53,15 +54,15 @@ public sealed class GroupAvatarCache : IGroupAvatarCache
 
         if (profile?.Avatar is not GroupAvatarState.Custom custom)
         {
-            _cache.TryRemove(channelId.Value, out _);
+            _cache.Remove(channelId.Value);
             return null;
         }
 
         var refHash = Convert.ToHexString(SHA256.HashData(custom.Avatar.SerializedReference));
-        if (_cache.TryGetValue(channelId.Value, out var cached) && cached.RefHash == refHash)
+        if (_cache.TryGet(channelId.Value, out var cached) && cached.RefHash == refHash)
         {
             // Same avatar, new hint — refresh the fast-path key without re-downloading.
-            _cache[channelId.Value] = (hint, refHash, cached.Bytes);
+            _cache.Set(channelId.Value, (hint, refHash, cached.Bytes));
             return cached.Bytes;
         }
 
@@ -83,7 +84,7 @@ public sealed class GroupAvatarCache : IGroupAvatarCache
         using var buffer = new MemoryStream();
         await stream.CopyToAsync(buffer, ct).ConfigureAwait(false);
         var bytes = buffer.ToArray();
-        _cache[channelId.Value] = (hint, refHash, bytes);
+        _cache.Set(channelId.Value, (hint, refHash, bytes));
         return bytes;
     }
 
